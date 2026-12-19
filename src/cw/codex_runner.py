@@ -19,6 +19,7 @@ import dataclasses
 import os
 import subprocess
 import sys
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -89,8 +90,7 @@ def build_codex_run_env(worktree: Path) -> dict[str, str]:
 
     The one exception: TMPDIR/TMP/TEMP are force-set to *worktree*'s own
     scratch dir via :func:`cw.worktree.apply_worker_tmpdir` (#2470).
-    ``RealCodexRunner.run``'s ``Popen`` passes no ``env=``, so every per-role
-    ``codex exec`` the driver starts inherits this value transitively.
+    Individual roles inherit this value. One-turn engines override it (#4437).
     """
     env = dict(os.environ)
     apply_worker_tmpdir(env, worktree)
@@ -205,6 +205,11 @@ def relabeled(
     return runner
 
 
+# Scoped to one engine turn, including a possible audit retry through the
+# usage-recording wrapper. Never mutate the driver's process environment.
+engine_tmpdir: ContextVar[Path | None] = ContextVar("engine_tmpdir", default=None)
+
+
 class RealCodexRunner:
     """Production implementation: spawns codex as a real subprocess."""
 
@@ -216,9 +221,15 @@ class RealCodexRunner:
         *,
         stdin: str | None = None,
     ) -> CodexRunResult:
+        env = None
+        if (scratch := engine_tmpdir.get()) is not None:
+            env = dict(
+                os.environ, TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch)
+            )
         try:
             proc = subprocess.Popen(
                 argv,
+                env=env,
                 cwd=worktree,
                 stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,

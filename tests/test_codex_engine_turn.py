@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -107,6 +108,63 @@ def _summary_file(repo: EngineRepo, round_id: str = ROUND_ID) -> Path:
 
 
 class TestOneTurnRound:
+    def test_private_evidence(
+        self, skill_repo: EngineRepo, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from cw.codex_runner import RealCodexRunner, engine_tmpdir
+
+        monkeypatch.setenv("TMPDIR", str(skill_repo.worktree))
+
+        def skill(argv: list[str], stdin: str | None) -> CodexRunResult:
+            scratch = Path(argv[-1])
+            assert scratch == engine_tmpdir.get()
+            assert stdin
+            assert f"scratch_dir={scratch}" in stdin
+            assert scratch.stat().st_mode & 0o777 == 0o700
+            assert not scratch.is_relative_to(skill_repo.worktree.resolve())
+            evidence = scratch / "head"
+            child = RealCodexRunner().run(
+                skill_repo.worktree,
+                [
+                    sys.executable,
+                    "-c",
+                    "import tempfile, pathlib, sys; "
+                    "(pathlib.Path(tempfile.gettempdir()) / 'head')"
+                    ".write_text(sys.argv[1])",
+                    skill_repo.head,
+                ],
+                10,
+            )
+            assert child.returncode == 0
+            summary = make_summary(head_sha=evidence.read_text())
+            evidence.unlink()
+            return _turn(skill_repo, summary)(argv, stdin)
+
+        runner = _runner(skill)
+        assert run_pass(skill_repo, runner).result.status == "stage_complete"
+        assert engine_tmpdir.get() is None
+        assert not Path(runner.calls[0]["argv"][-1]).exists()
+
+    def test_scratch_unavailable(
+        self, skill_repo: EngineRepo, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import tempfile
+
+        original = tempfile.TemporaryDirectory
+
+        def unavailable(*args, **kwargs):
+            if kwargs.get("prefix") == "cw-engine-":
+                raise PermissionError
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(tempfile, "TemporaryDirectory", unavailable)
+        runner = _runner(_turn(skill_repo))
+        assert (
+            blocked_details(run_pass(skill_repo, runner), retry=False)
+            == "engine_turn_failed: engine_scratch_unavailable"
+        )
+        assert not runner.calls
+
     def test_one_turn_validates_the_summary_the_skill_wrote(
         self, skill_repo: EngineRepo
     ) -> None:
@@ -143,6 +201,7 @@ class TestOneTurnRound:
         assert _stdin(runner) == (
             f"{ENGINE_PREAMBLE}\n\n"
             f"{ENGINE_SKILL_INSTRUCTION.format(skill_md=skill_md)}\n\n"
+            f"scratch_dir={runner.calls[0]['argv'][-1]}\n\n"
             f"{args_line}"
         )
 
@@ -166,7 +225,7 @@ class TestOneTurnRound:
         run_pass(skill_repo, runner, inputs=inputs)
 
         (call,) = runner.calls
-        assert call["argv"] == expected
+        assert list(call["argv"])[:-1] == [*expected, "--add-dir"]
         assert set(_AUDIT_ARGV_FLAGS) <= set(expected)
 
     def test_the_turn_runs_in_the_worktree_under_the_wall_clock_budget(
@@ -368,3 +427,9 @@ class TestOneTurnFailures:
         assert "src/a.py" in details
         assert git_in(skill_repo.worktree, "status", "--porcelain") == ""
         assert (skill_repo.worktree / "src" / "a.py").read_text() == "x = 1\n"
+
+
+def test_scratch_requires_verified_git_metadata(tmp_path: Path) -> None:
+    from cw.codex_review._engine_turn import _private_scratch
+
+    assert _private_scratch(tmp_path) is None

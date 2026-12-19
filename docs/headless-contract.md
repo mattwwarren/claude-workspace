@@ -1587,13 +1587,12 @@ and `args_line`.
   `head_sha` is the pinned `CHECKPOINT_3A_SHA`; the summary's own `head_sha`
   must equal it.
 - **Summary path.** `.cw/review-engine/<round-id>/summary.json` under the
-  worktree. cw deletes a stale file before the run. The engine writes only
-  there and never edits the worktree; `.cw/review-engine/` is not tracked.
+  worktree. cw deletes a stale file before the run. This is the only
+  worktree output; `.cw/review-engine/` is not tracked.
 - **Read-only preamble.** The session reads `<skill_dir>/SKILL.md` with the
   Read tool (never the Skill tool) and gives the engine this preamble verbatim
   before the args line: "This is a gate step. The worktree is read-only: do not
-  edit, stage, commit, push or post anything. Write only the summary file named
-  in the args line. Do not ask questions; report what you could not verify as
+  edit, stage, commit, push or post anything. The summary file named in the args line is the only worktree output. Use only one private per-round directory outside the checkout and Git metadata for temporary evidence. Use the supplied scratch directory or create one if none was supplied. Clean up after the round. If unavailable, stop with engine_scratch_unavailable. Do not ask questions; report what you could not verify as
   coverage PARTIAL or FAILED." The constant is
   `cw.review_engine.constants.ENGINE_PREAMBLE`, and a test pins the prose to it.
 - **Findings.** `cw review engine record` maps the summary into the round's
@@ -1619,8 +1618,13 @@ and `args_line`.
   (`ENGINE_PREAMBLE`, above), a blank line, this one-line instruction
   (`cw.review_engine.constants.ENGINE_SKILL_INSTRUCTION`, with `{skill_md}` the
   materialized `SKILL.md` path): "Read the skill file at {skill_md} and follow
-  it.", a blank line, the unedited args line and, on a delta round, the delta
-  instructions. cw then runs the same precheck and validation as `cw review
+  it.", a blank line, a `scratch_dir=<absolute path>` line, a blank line,
+  the unedited args line and, on a delta round, the delta
+  instructions. cw supplies a fresh mode-0700 directory via `--add-dir` and
+  TMPDIR/TMP/TEMP for this turn, removes it on exit and blocks before launch
+  with `engine_turn_failed: engine_scratch_unavailable` if allocation fails.
+  Inline callers create and clean the same private directory themselves.
+  cw then runs the same precheck and validation as `cw review
   engine record`; it never writes, patches or completes the summary. The argv is
   `codex exec` with the approval override, `--json`, `--ephemeral`, the
   reasoning-effort pin and `-m <model>` when configured, and no
