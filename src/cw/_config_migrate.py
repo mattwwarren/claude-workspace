@@ -47,6 +47,17 @@ _HEX_SURFACE_REF_SCHEMA_VERSION = 5
 # handle included) as dead and harvest it out from under an in-flight session.
 _EPOCH_LIVENESS_SCHEMA_VERSION = 14
 ORIGIN_REMOVAL_VERSION = 22
+_TIMING_REMOVAL_VERSION = 23
+
+
+def _retire_interactive_timing(session_raw: dict[str, Any]) -> None:
+    session_raw.pop("backgrounded_at", None)
+    session_raw.pop("auto_backgrounded", None)
+    # Old writers only stamped surface_bound_at on initial spawn.
+    # A subsequent resume replaced that surface under the same id.
+    resumed = session_raw.pop("resumed_at", None)
+    if resumed is not None:
+        session_raw["surface_bound_at"] = resumed
 
 
 def _retire_session_origin(sessions: list[Any]) -> None:
@@ -101,6 +112,8 @@ def migrate_cw_state(raw: dict[str, Any]) -> dict[str, Any]:
         for session_raw in sessions:
             if not isinstance(session_raw, dict):
                 continue
+            if on_disk_version < _TIMING_REMOVAL_VERSION:
+                _retire_interactive_timing(session_raw)
             _migrate_zellij_fields(session_raw)
             # Only clear legacy multiplexer surface_refs during the v4→v5
             # upgrade pass.  After migration the field may legally hold any

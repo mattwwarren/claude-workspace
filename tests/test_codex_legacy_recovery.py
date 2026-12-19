@@ -661,7 +661,7 @@ def _complete_session(session_id: str) -> Callable[[], None]:
 
 def _resume_session() -> None:
     state = load_state()
-    state.sessions[0].resumed_at = _NOW
+    state.sessions[0].surface_bound_at = _NOW
     save_state(state)
 
 

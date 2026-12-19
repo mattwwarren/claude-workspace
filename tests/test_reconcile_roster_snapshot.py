@@ -321,7 +321,7 @@ class TestConstants:
     def test_registration_slack_covers_the_spawn_roster_poll(self) -> None:
         """The registration slack keeps headroom for the spawn/resume roster
         poll (``spawn._ROSTER_POLL_TIMEOUT_SECS``) that precedes a row's
-        committing stamp (``resumed_at``/``surface_bound_at``, #3339), plus
+        committing stamp (``surface_bound_at``, #3339), plus
         5 s of registration lag and skew."""
         assert spawn._ROSTER_POLL_TIMEOUT_SECS == 10.0
         assert ROSTER_REGISTRATION_SLACK_SECONDS == (

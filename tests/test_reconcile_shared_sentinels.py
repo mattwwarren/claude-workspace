@@ -224,17 +224,17 @@ def test_claude_agents_timeout_is_a_named_module_constant() -> None:
 
 def test_compute_drift_registration_slack_protects_a_resumed_session() -> None:
     """#2550 registration slack: a resume rewrites ``surface_ref`` and stamps
-    ``resumed_at`` without moving ``started_at``; a ref the roster snapshot
+    ``surface_bound_at`` without moving ``started_at``; a ref the roster snapshot
     may predate is not a phantom."""
     captured = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC)
     now = captured + timedelta(seconds=15)
     old_start = captured - timedelta(hours=2)
     resumed = _mk_session("resumed", "new-ref", started_at=old_start).model_copy(
-        update={"resumed_at": captured + timedelta(seconds=1)}
+        update={"surface_bound_at": captured + timedelta(seconds=1)}
     )
     just_inside = _mk_session("inside", "in-ref", started_at=old_start).model_copy(
         update={
-            "resumed_at": captured
+            "surface_bound_at": captured
             - timedelta(seconds=ROSTER_REGISTRATION_SLACK_SECONDS)
         }
     )
@@ -254,7 +254,7 @@ def test_compute_drift_registration_slack_still_flags_an_old_session() -> None:
     before = captured - timedelta(seconds=ROSTER_REGISTRATION_SLACK_SECONDS + 0.5)
     old = _mk_session(
         "old", "gone-ref", started_at=captured - timedelta(hours=2)
-    ).model_copy(update={"resumed_at": before})
+    ).model_copy(update={"surface_bound_at": before})
     never_resumed = _mk_session(
         "never", "gone-too", started_at=captured - timedelta(hours=2)
     )
@@ -298,7 +298,7 @@ _OLD_START = _CAPTURED_AT - timedelta(hours=2)
         ),
         pytest.param(
             _CAPTURED_AT,
-            {"started_at": _OLD_START, "resumed_at": _CAPTURED_AT - _SLACK},
+            {"started_at": _OLD_START, "surface_bound_at": _CAPTURED_AT - _SLACK},
             True,
             id="resumed-at-slack-edge",
         ),
@@ -318,7 +318,6 @@ _OLD_START = _CAPTURED_AT - timedelta(hours=2)
             _CAPTURED_AT,
             {
                 "started_at": _OLD_START,
-                "resumed_at": _CAPTURED_AT - _SLACK - timedelta(seconds=1),
                 "surface_bound_at": _CAPTURED_AT - _SLACK - timedelta(seconds=1),
             },
             False,
