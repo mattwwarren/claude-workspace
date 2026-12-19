@@ -520,7 +520,7 @@ def _write_hook_context(
                 )
 
     if write_stop_hook:
-        settings = {
+        settings: dict[str, object] = {
             **_build_hook_settings(context_path.resolve()),
             "env": daemon_worker_tmpdir_env(worktree.resolve()),
             **(extra_settings or {}),

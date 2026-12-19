@@ -615,6 +615,8 @@ def test_linked_spawn_honours_main_disable_but_replaces_old_worker_settings(
         write_settings(main, disabled, local=True)
     bindings = bindings_linear_mcp(harnesses=(), plugin_id="lin@m")
     argv = _spawn(_profiled(main, bindings=bindings), worktree)
+    (backup,) = (worktree / ".cw").glob("settings.local.*.backup")
+    assert json.loads(backup.read_text()) == disabled
     if disabled_in_main:
         assert argv == [_DENY]
     else:
