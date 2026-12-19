@@ -1235,7 +1235,9 @@ def test_detect_phantom_candidates_usage_limit_detected_true(
     save_state(state)
     save_dev_queue(DevQueueStore(tasks=[]))
 
-    candidates = detect_phantom_prefetched(state, phantom_set={sess.id}, now=started_at)
+    candidates = detect_phantom_prefetched(
+        state, phantom_set={sess.id}, now=started_at + timedelta(seconds=60)
+    )
 
     assert len(candidates) == 1
     c = candidates[0]
@@ -1300,12 +1302,119 @@ def test_detect_phantom_candidates_usage_limit_recent_at_tail_true(
     save_state(state)
     save_dev_queue(DevQueueStore(tasks=[]))
 
-    candidates = detect_phantom_prefetched(state, phantom_set={sess.id}, now=started_at)
+    candidates = detect_phantom_prefetched(
+        state, phantom_set={sess.id}, now=started_at + timedelta(seconds=60)
+    )
 
     assert len(candidates) == 1
     c = candidates[0]
     assert c.proposed_action == ProposedAction.CRASH_COMPLETE
     assert c.usage_limit_detected is True
+
+
+@pytest.mark.parametrize("timestamped", [True, False])
+@pytest.mark.parametrize(
+    ("age", "backoff", "expected"),
+    [(300, 3600, True), (301, 3600, False), (59, 60, True), (60, 60, False)],
+)
+def test_phantom_limit_wall_clock_bound(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    timestamped: bool,
+    age: int,
+    backoff: int,
+    expected: bool,
+) -> None:
+    """#4431: bound the last match by wall time even with a zero tail gap."""
+    observed = datetime(2026, 1, 1, tzinfo=UTC)
+    now = observed + timedelta(seconds=age)
+    worktree = tmp_path / "wt-limit"
+    sess = _mk_phantom_daemon_session(
+        "phantom-limit",
+        observed - timedelta(minutes=1),
+        surface_ref="fake-short-id",
+        worktree_path=worktree,
+    )
+    transcript = _write_transcript_records(
+        Path.home(),
+        worktree,
+        [
+            _ul_record(
+                "Usage limit reached, so I'm stopping.",
+                observed.isoformat() if timestamped else None,
+            )
+        ],
+    )
+    # An unrelated fresh write must not refresh a timestamped match.
+    modified = (now if timestamped else observed).timestamp()
+    os.utime(transcript, (modified, modified))
+    candidates = detect_phantom_prefetched(
+        CwState(sessions=[sess]),
+        {sess.id},
+        now=now,
+        config=OrchestratorConfig(usage_limit_backoff_seconds=backoff),
+    )
+    assert candidates[0].usage_limit_detected is expected
+
+
+@pytest.mark.parametrize("path_found", [False, True])
+def test_undated_phantom_limit_loses_transcript_after_scan(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path_found: bool,
+) -> None:
+    """No backoff if the undated match loses its only clock before stat."""
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    worktree = tmp_path / "wt-vanished"
+    sess = _mk_phantom_daemon_session(
+        "phantom-vanished",
+        now - timedelta(minutes=1),
+        surface_ref="fake-short-id",
+        worktree_path=worktree,
+    )
+    transcript = _write_transcript_records(
+        Path.home(), worktree, [_ul_record("Usage limit reached", None)]
+    )
+    os.utime(transcript, (now.timestamp(), now.timestamp()))
+    state = CwState(sessions=[sess])
+    assert detect_phantom_prefetched(state, {sess.id}, now=now)[0].usage_limit_detected
+    monkeypatch.setattr(
+        "cw.reconcile.phantom._detect._locate_session_transcript",
+        lambda _session: tmp_path / "gone.jsonl" if path_found else None,
+    )
+    (candidate,) = detect_phantom_prefetched(state, {sess.id}, now=now)
+    assert not candidate.usage_limit_detected
+
+
+def test_phantom_limit_clear_acknowledges_only_prior_client_evidence(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+) -> None:
+    """#4431: an operator clear holds until fresh evidence arrives."""
+    from cw.dispatch_state_marks import clear_usage_limited_until
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    worktree = tmp_path / "wt-clear"
+    sess = _mk_phantom_daemon_session(
+        "phantom-clear",
+        now - timedelta(minutes=2),
+        surface_ref="fake-short-id",
+        worktree_path=worktree,
+    )
+    state = CwState(sessions=[sess])
+    records = [_ul_record("Usage limit reached", now.isoformat())]
+    _write_transcript_records(Path.home(), worktree, records)
+    tick = now + timedelta(seconds=30)
+    clear_usage_limited_until("client-b", cleared_at=now)
+    assert detect_phantom_prefetched(state, {sess.id}, now=tick)[0].usage_limit_detected
+    clear_usage_limited_until(sess.client, cleared_at=now)
+    assert not detect_phantom_prefetched(state, {sess.id}, now=tick)[
+        0
+    ].usage_limit_detected
+    records.append(_ul_record("Usage limit reached", tick.isoformat()))
+    _write_transcript_records(Path.home(), worktree, records)
+    assert detect_phantom_prefetched(state, {sess.id}, now=tick)[0].usage_limit_detected
 
 
 def test_detect_phantom_candidates_usage_limit_stale_false(
@@ -1344,7 +1453,9 @@ def test_detect_phantom_candidates_usage_limit_stale_false(
     save_state(state)
     save_dev_queue(DevQueueStore(tasks=[]))
 
-    candidates = detect_phantom_prefetched(state, phantom_set={sess.id}, now=started_at)
+    candidates = detect_phantom_prefetched(
+        state, phantom_set={sess.id}, now=started_at + timedelta(seconds=60)
+    )
 
     assert len(candidates) == 1
     c = candidates[0]
