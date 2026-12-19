@@ -13,9 +13,12 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from pydantic import TypeAdapter
+
 from cw.models import (
     CW_STATE_SCHEMA_VERSION,
     DEFAULT_LOCAL_LIVENESS_BACKEND,
+    Session,
     SessionPurpose,
 )
 from cw.native_daemon import SHORT_SESSION_ID_RE
@@ -47,13 +50,25 @@ ORIGIN_REMOVAL_VERSION = 22
 _TIMING_REMOVAL_VERSION = 23
 
 
+def _retire_interactive_timing(session_raw: dict[str, Any]) -> None:
+    session_raw.pop("backgrounded_at", None)
+    session_raw.pop("auto_backgrounded", None)
+    # Old writers only stamped surface_bound_at on initial spawn.
+    # A subsequent resume replaced that surface under the same id.
+    resumed = session_raw.pop("resumed_at", None)
+    if resumed is not None:
+        session_raw["surface_bound_at"] = resumed
+
+
 def _retire_session_origin(sessions: list[Any]) -> None:
-    # Before v22, missing origins defaulted to USER and unknown
-    # strings were coerced to USER. Never promote either to workers.
+    """Validate before discarding rows so corrupt files still fail closed."""
+    origin_type = TypeAdapter(str)
     for row in sessions:
-        if isinstance(row, dict) and not isinstance(row.get("origin", "user"), str):
-            msg = "Invalid session origin in legacy state"
-            raise TypeError(msg)
+        if isinstance(row, dict):
+            # Missing and unknown string origins historically defaulted to USER.
+            origin = origin_type.validate_python(row.get("origin", "user"), strict=True)
+            if origin != "daemon":
+                Session.model_validate({k: v for k, v in row.items() if k != "origin"})
     before = len(sessions)
     sessions[:] = [
         row
@@ -65,16 +80,6 @@ def _retire_session_origin(sessions: list[Any]) -> None:
     for row in sessions:
         if isinstance(row, dict):
             row.pop("origin", None)
-
-
-def _retire_interactive_timing(session_raw: dict[str, Any]) -> None:
-    session_raw.pop("backgrounded_at", None)
-    session_raw.pop("auto_backgrounded", None)
-    # Old writers only stamped surface_bound_at on initial spawn.
-    # A subsequent resume replaced that surface under the same id.
-    resumed = session_raw.pop("resumed_at", None)
-    if resumed is not None:
-        session_raw["surface_bound_at"] = resumed
 
 
 def migrate_cw_state(raw: dict[str, Any]) -> dict[str, Any]:
@@ -104,8 +109,6 @@ def migrate_cw_state(raw: dict[str, Any]) -> dict[str, Any]:
     # can condition on "is this an upgrade from version X?".
     on_disk_version = int(raw.get("schema_version") or 0)
     if isinstance(sessions, list) and on_disk_version < CW_STATE_SCHEMA_VERSION:
-        if on_disk_version < ORIGIN_REMOVAL_VERSION:
-            _retire_session_origin(sessions)
         for session_raw in sessions:
             if not isinstance(session_raw, dict):
                 continue
@@ -135,6 +138,8 @@ def migrate_cw_state(raw: dict[str, Any]) -> dict[str, Any]:
             _fill_session_liveness_attention_next_eligible_at_default(session_raw)
             _fill_session_local_liveness_backend_default(session_raw)
             _fill_session_usage_default(session_raw)
+        if on_disk_version < ORIGIN_REMOVAL_VERSION:
+            _retire_session_origin(sessions)
     # Bump persisted schema_version to current after all migration steps.
     raw["schema_version"] = CW_STATE_SCHEMA_VERSION
     return raw

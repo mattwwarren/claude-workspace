@@ -1290,7 +1290,18 @@ class TestMigrateCwState:
     def test_unknown_origin_defaults_to_retired_user(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        raw = {"sessions": [{"id": "s1", "origin": "delegate"}]}
+        raw = {
+            "sessions": [
+                {
+                    "id": "s1",
+                    "origin": "delegate",
+                    "name": "c/impl",
+                    "purpose": "impl",
+                    "client": "c",
+                    "workspace_path": "/tmp",
+                }
+            ]
+        }
         with caplog.at_level("WARNING", logger="cw._config_migrate"):
             migrated = migrate_cw_state(raw)
         assert migrated["sessions"] == []
