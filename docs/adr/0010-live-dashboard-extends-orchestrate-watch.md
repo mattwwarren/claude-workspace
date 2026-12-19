@@ -50,7 +50,7 @@ missing signal ships as its own small ticket against that one surface.
 
 ## Alternatives considered
 
-- **Greenfield dashboard (rejected):** a new `cw watch` command or local web
+- **Greenfield dashboard (rejected):** a new `watch` subcommand or local web
   view per the original #537 sketch. Discovery found `orchestrate watch` already
   provided ~70% of the vision; a new surface would duplicate it and fragment the
   operator's mental model.

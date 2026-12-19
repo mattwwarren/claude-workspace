@@ -47,11 +47,10 @@ cw dev-queue add PROJ-123 --client my-project --scope large
 cw dev-queue run --once
 
 # Monitor
-cw watch                                    # live TUI work board
+cw board                                    # inspect the work board
 cw dev-queue wait PROJ-123 -c my-project   # block until terminal (6h ceiling), JSON exit codes
 
 # Clean up after terminal
-cw done <session-name>
 cw spawn close <session-id>
 cw dev-queue remove PROJ-123 -c my-project --all
 ```
@@ -74,10 +73,10 @@ and for gates they explicitly opted into (`signoff: operator`, finalize hold, `s
 2. **Scope** — take the epic; split into sub-tickets if large; note sequential deps
 3. **Harden** — run `/harden-ticket` on each ticket to resolve technical ambiguities upfront
 4. **Dispatch** — `cw dev-queue add <id> -c <client> -s large` → `cw dev-queue run --once`
-5. **Watch** — `cw watch` or `cw dev-queue wait`; monitor for transcript silence >25 min
+5. **Watch** — `cw dev-queue wait`; monitor for transcript silence >25 min
 6. **Triage gates** — adjudicate `plan_pending_approval`, `ambiguities_pending_resolution`, `review_pending_approval`, `blocked` as they surface
 7. **Verify** — read the worker's sentinel (`cw session result`), run the gate, check the PR
-8. **Clean up** — `cw done` → `cw spawn close` → `cw dev-queue remove`
+8. **Clean up** — `cw spawn close` → `cw dev-queue remove`
 
 ### Information flow
 
@@ -102,7 +101,7 @@ Orchestrator session (coordinator)
     │                 ▼
     │   reconcile() reads sentinel → updates queue task status
     │
-    ├─ cw watch / cw dev-queue wait ← monitor terminal status
+    ├─ cw dev-queue wait ← monitor terminal status
     │
     └─ triage gates, clean up
 ```
@@ -130,17 +129,12 @@ Use the `/cw-session-watch` skill to read a session's exit status without hand-g
 
 ## CLI Reference
 
-### Session lifecycle
+### Session inspection
 
 | Command | Description |
 |---------|-------------|
-| `cw start <client>` | Start or resume a Claude Code session for a client |
-| `cw bg [session]` | Background the current session (injects `/session-done`, generates handoff) |
-| `cw resume <session>` | Resume a backgrounded session with handoff context injected |
-| `cw done [session]` | Mark a session as completed (not resumable) |
 | `cw list` | List all sessions across clients (read-only; never reconciles) |
 | `cw status` | Show session health dashboard (read-only; never reconciles) |
-| `cw watch` | Live TUI work board (sessions + dev-queue tickets) |
 | `cw guide` | Print the operator guide (`cw/data/GUIDE.md`) |
 | `cw skills install [--force]` | Copy the skills, commands, agents and scripts packaged in this release into `~/.claude` |
 
@@ -311,7 +305,6 @@ Once tickets are enqueued, this is the toolkit for watching a wave and closing i
 
 | Command | When to use |
 |---------|-------------|
-| `/session-done` | End-of-session cleanup: generate handoff, background session. |
 | `/handoff` | Generate a handoff document for resume or context transfer. |
 | `/setup` | Onboard a new project into `cw` (config, hooks, MCP servers). |
 | `/install-cw` | Install `cw` and configure Claude Code integration on a fresh machine. |
@@ -380,9 +373,6 @@ clients:
       - name: default
         max_parallel: 2
         reap_policy: signal_only      # signal_only (default) or auto
-    purpose_prompts:
-      impl: |
-        Focus on implementation. Follow existing patterns.
 ```
 
 Key fields:
@@ -390,8 +380,8 @@ Key fields:
 | Field | Description |
 |-------|-------------|
 | `workspace_path` | Absolute path to the project repo (or use `repo_path` + `branch` for worktree mode) |
-| `worker_model` | Model for DAEMON-origin workers (`claude --bg`). USER-origin sessions inherit the operator's default. |
-| `worker_effort` | Effort for DAEMON-origin workers (`--effort`): `low`, `medium`, `high`, `xhigh`, `max`, or `inherit` (no flag). Default `medium` on `claude-opus-5-5` pins only. USER-origin sessions ignore it. |
+| `worker_model` | Model for workers (`claude --bg`). |
+| `worker_effort` | Effort for workers (`--effort`): `low`, `medium`, `high`, `xhigh`, `max`, or `inherit` (no flag). Default `medium` on `claude-opus-5-5` pins only. |
 | `lanes` | Named dispatch lanes with `max_parallel`, `reap_policy`, and `priority` |
 
 See [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md) for all options and worktree-mode configuration.
@@ -399,7 +389,7 @@ See [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md) for all options and
 ## Architecture
 
 - **Daemon workers** — `cw` spawns workers via `claude --bg`, tracked by short hex session ID in `~/.claude/daemon/roster.json`. No multiplexer required.
-- **Reconcile** — `cw start`, `cw doctor --reap` and each dispatch tick call `reconcile()` to detect phantom sessions (in state but absent from the daemon roster). Default `reap_policy: signal_only` emits `SESSION_REAP_PROPOSED` and routes to `BLOCKED_ON_USER` without destructive mutation. `reap_policy: auto` or `cw doctor --reap` performs actual cleanup. `cw list`/`cw status` never reconcile.
+- **Reconcile** — `cw doctor --reap` and each dispatch tick call `reconcile()` to detect phantom sessions (in state but absent from the daemon roster). Default `reap_policy: signal_only` emits `SESSION_REAP_PROPOSED` and routes to `BLOCKED_ON_USER` without destructive mutation. `reap_policy: auto` or `cw doctor --reap` performs actual cleanup. `cw list`/`cw status` never reconcile.
 - **Sentinel parsing** — the `/auto-dev --headless` worker emits a structured `AUTO_DEV_RESULT` JSON block at session end. `reconcile()` reads this from the transcript to advance the queue task.
 - **File-based locking** — prevents concurrent state corruption from parallel session operations.
 - **Event bus** — `~/.local/share/cw/events/inbox.jsonl` provides an audit trail; MCP servers (`cw pr-channel`, `cw queue-channel`, `cw operator-channel`) push filtered events to Claude Code sessions.
@@ -420,8 +410,7 @@ See [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md) for all options and
 
 See [`docs/adr/`](docs/adr/) for formal ADRs. Key decisions:
 
-- **Keystroke injection** — `cw bg` injects `/session-done` into active Claude sessions via the daemon API.
-- **On-demand reconciliation** — no background daemon; `reconcile()` runs from `cw start`, `cw doctor --reap` and each dispatch tick. `cw status`/`cw list` are pure reads.
+- **On-demand reconciliation** — no background daemon; `reconcile()` runs from `cw doctor --reap` and each dispatch tick. `cw status`/`cw list` are pure reads.
 - **Durable signals as state** — pipeline state lives in Linear comments, git commit trailers, and GitHub PR fields. No `.auto-dev-state.json` files. Resume detection is pure derivation from these durable signals.
 - **Fact gates advancement** — orchestrator completion gates (diff non-empty, tests pass, branch pushed) are deterministic; agent self-assessment is advisory only.
 

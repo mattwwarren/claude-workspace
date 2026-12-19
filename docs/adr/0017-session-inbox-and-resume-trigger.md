@@ -107,7 +107,7 @@ session is **not implemented** and is deferred to **#2255**.
   by definition not concurrently mid-task. A gate-eligible session that
   nevertheless still holds a live roster entry respawns without a preceding
   stop, which is pre-existing accepted behavior on that branch, not a new risk.
-- **Manual `cw resume` stays ungated (#2287).** `resume_session` does not read
+- **Manual resume was ungated (#2287).** `resume_session` does not read
   the owning row's disposition. It is an explicit operator action on a
   `BACKGROUNDED` or `IDLE` session, there is no message whose delivery could be
   wasted, and the operator may deliberately resume a mechanically parked

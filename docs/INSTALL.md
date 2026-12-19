@@ -304,13 +304,6 @@ clients:
   my-project:
     workspace_path: /home/user/projects/my-project
     default_branch: main
-    purpose_prompts:
-      impl: |
-        Focus on implementation. Follow existing patterns.
-      idea: |
-        Brainstorm and explore design options.
-      debt: |
-        Address tech debt and refactoring.
 ```
 
 ## Troubleshooting

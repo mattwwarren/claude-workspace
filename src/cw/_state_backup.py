@@ -111,7 +111,11 @@ class Retirement:
 
 
 def preview_retirement(path: Path) -> Retirement | None:
-    """Identify exactly which legacy records the v22 upgrade would retire."""
+    """Identify exactly which legacy records the v22 upgrade would retire.
+
+    on_disk_schema_version returns 0 for missing or null schema keys, so
+    unversioned session files require the same consent as v21.
+    """
     version = on_disk_schema_version(path)
     if version is None or version >= ORIGIN_REMOVAL_VERSION:
         return None

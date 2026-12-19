@@ -26,8 +26,8 @@ routing.
 - When the user asks "did 167 finish?" / "what was the exit?" / "is X done?"
 - When you previously dispatched something and need to surface its outcome
 
-Do **not** use this skill for interactive (USER-origin) sessions started via
-`cw start` — those don't emit sentinels and don't go through dev-queue.
+Do **not** use this skill for interactive sessions. They do not emit worker
+result sentinels or go through dev-queue.
 
 ## Required tools
 

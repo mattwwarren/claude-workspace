@@ -126,13 +126,21 @@ def test_audit_failure_preserves_original_for_retry(
     assert audit.read_bytes() == first
 
 
-def test_migration_cli_requires_review_of_exact_file(tmp_config_dir: Path) -> None:
+@pytest.mark.parametrize(
+    "schema", [{}, {"schema_version": None}, {"schema_version": 21}]
+)
+def test_migration_cli_requires_review_of_exact_file(
+    tmp_config_dir: Path, schema: dict[str, int | None]
+) -> None:
+    """Exercise the real non-reentrant sessions lock through confirmation."""
     runner = CliRunner()
     args = ["migrate-sessions"]
     path = tmp_config_dir / ".local" / "share" / "cw" / "sessions.json"
     row = _make_daemon_session(id="former").model_dump(mode="json")
-    legacy = json.dumps({"schema_version": 21, "sessions": [dict(row, origin="user")]})
+    legacy = json.dumps({**schema, "sessions": [dict(row, origin="user")]})
     path.write_text(legacy)
+    with pytest.raises(CwError, match="migrate-sessions"):
+        save_state(load_state())
     preview = runner.invoke(main, args)
     assert preview.exit_code == 0, preview.output
     data = json.loads(preview.stdout)

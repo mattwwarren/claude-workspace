@@ -11,7 +11,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Session state v23 removes interactive timestamps and uses the current surface binding time to guard resumed workers against stale roster snapshots (#2133).
 - Session state v22 drops legacy interactive rows and reports the count. Workers no longer carry an origin field. Drain all running tasks and stop writers before upgrading. Run `cw migrate-sessions` on the upgraded build. Review the IDs before running `cw migrate-sessions --confirm <digest>` if prompted. The private backup and JSON audit are saved beside `sessions.json`. Restart `cw dev-queue serve` afterwards (#2132).
 
+### Removed
+
+- Retired the interactive session commands `cw start`, `cw bg`, `cw resume`, `cw done`, `cw watch`, the `cw daemon` stub, the `cw.session`, `cw.prompts` and `cw.tui` modules, `cw init --purpose`, the `idea` and `debt` session purposes and the `auto_purposes` setting. Removed stale guidance for the previously retired `cw switch`. Use `cw status`, `cw list` and `cw peek` for inspection. Workers still use `cw.history` for event tracking (#2131).
+
 ### Fixed
+
+- Resumed engine reviews use the persisted round ID (#4313). Operator views recognize Codex failure reasons including `codex_error` (#4272).
 
 - Codex planning and tracker turns now use the configured tools on built-in apps. A ticket binding with an `asdk_app_…` connector ID can read issues and comments without declaring another MCP server (#3741).
 

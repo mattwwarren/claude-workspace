@@ -80,7 +80,7 @@ and #402 sit in.
 - **The lane's ORCHESTRATE session** (RFC 0004) consumes
   `SESSION_REAP_PROPOSED` from the event bus and authorizes or salvages
   per lane. Authorizing a reap in lane X never reaps a session in lane Y.
-- **`cw start` and bare `cw doctor --reap`** (the forms that run
+- **The former `start` command and bare `cw doctor --reap`** (the forms that run
   `reconcile()`): the `reconcile()` pass triggers detection only and never
   reaps under the default policy. It surfaces `REAP_PROPOSED` distinctly.
   `cw doctor --reap` (bare, via its wedge reap) and
@@ -137,7 +137,7 @@ supersedes their worktree clause.
 
 - **No reconcile act removes a worktree.** A worktree is removed only at
   dispatch claim time (an unoccupied, clean stale tree, after liveness and
-  dirt re-checks) or by an explicit operator command (`cw done --cleanup`,
+  dirt re-checks) or by an explicit operator command (the former `done --cleanup` command,
   `cw worktree gc --apply`).
   `tests/test_reconcile_worktree_removal_guard.py` pins the reconcile side
   as a tripwire, not a proof.

@@ -423,6 +423,13 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
     # tests/test_auto_dev_result.py pins the parse-side copies in lockstep.
     | frozenset(
         {
+            "budget_exhausted",
+            "codex_error",
+            "codex_timeout",
+            "codex_model_capacity",
+            "codex_input_too_large",
+            "codex_unpushed_at_exit",
+            "codex_reviewer_failure_discarded_findings",
             "codex_convergence_ledger_error",
             "codex_fix_constraint_violation",
             "codex_fix_dirty_start",

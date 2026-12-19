@@ -147,6 +147,7 @@ def test_step_maps_exit_codes_to_blockers() -> None:
 def test_step_records_the_engine_role_as_the_whole_roster() -> None:
     section = _step_section()
     assert f'--role "{ENGINE_ROLE}"' in section
+    assert "Set `ROUND_ID` to that JSON value, even on resume" in section
     assert f'["{ENGINE_ROLE}"]' in section
 
 

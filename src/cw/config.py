@@ -718,6 +718,7 @@ def load_state() -> CwState:
 def save_state(state: CwState, *, retirement_confirmation: str | None = None) -> None:
     """Persist session state to disk atomically.
 
+    The caller owns sessions_lock. This function never acquires it.
     On the first write over a legacy-schema file, copies the pre-migration
     bytes to ``.sessions.json.0.x-backup`` before overwriting (#2951). The
     backup is decided from the on-disk file, so it holds for any writer.

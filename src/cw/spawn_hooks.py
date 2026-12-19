@@ -12,13 +12,14 @@ while the context file still names the session whose files are being removed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import shlex
 from typing import TYPE_CHECKING, NamedTuple
 
 from cw._hook_context import _read_cw_context
-from cw.atomic import atomic_write_text
+from cw.atomic import atomic_write_bytes, atomic_write_text
 from cw.cli._lazy import (
     GUARD_GIT_STASH_COMMAND,
     GUARD_HOOK_INSTALL_COMMAND,
@@ -389,6 +390,23 @@ def check_worker_settings(
             ):
                 remaining.pop("env")
         if _prior_worker_profile(settings_path, remaining, generated):
+            return
+        # A linked worker's previous profile can contain only plugin
+        # disables. Retaining these in the active file breaks ticket routing.
+        # Keep a private recovery copy before installing the current profile.
+        prior = remaining.get("enabledPlugins")
+        if (
+            set(remaining) == {"enabledPlugins"}
+            and isinstance(prior, dict)
+            and all(value is False for value in prior.values())
+            and "enabledPlugins" in generated
+            and (worktree / ".git").is_file()
+        ):
+            payload = settings_path.read_bytes()
+            digest = hashlib.sha256(payload).hexdigest()
+            backup = worktree / ".cw" / f"settings.local.{digest}.backup"
+            backup.parent.mkdir(exist_ok=True)
+            atomic_write_bytes(backup, payload)
             return
         if all(k in generated and generated[k] == v for k, v in remaining.items()):
             return
