@@ -1,14 +1,18 @@
 """RFC 0013 forward migration fixtures. No operator state required."""
 
+import hashlib
 import json
 import logging
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 from pydantic import ValidationError
 
 from cw._config_migrate import migrate_cw_state
+from cw.cli import main
 from cw.config import load_state, save_state
+from cw.exceptions import CwError
 from cw.models import CwState
 from tests._shared.session_seeding import _make_daemon_session
 
@@ -33,7 +37,12 @@ def test_v21_retains_worker_graph_and_counts_user_rows(
         assert path.read_text() == legacy
         assert not list(path.parent.glob(".sessions.json.v22-*"))
         assert state.sessions == [parent, worker]
-        save_state(state)
+        with pytest.raises(CwError, match="migrate-sessions"):
+            save_state(state)
+        assert path.read_text() == legacy
+        save_state(
+            state, retirement_confirmation=hashlib.sha256(legacy.encode()).hexdigest()
+        )
         assert load_state() == state
     assert caplog.messages == ["State v22 dropped 3 legacy USER sessions"]
     assert old.read_text() == "old"
@@ -100,16 +109,44 @@ def test_audit_failure_preserves_original_for_retry(
     )
     path.write_text(legacy)
 
+    digest = hashlib.sha256(legacy.encode()).hexdigest()
+
     def fail_audit(path: Path, text: str) -> None:
         raise PermissionError
 
     with monkeypatch.context() as patch:
         patch.setattr(_state_backup, "atomic_write_text", fail_audit)
         with pytest.raises(PermissionError):
-            save_state(CwState())
+            save_state(CwState(), retirement_confirmation=digest)
     assert path.read_text() == legacy
-    _state_backup.backup_retired_sessions(path)
+    _state_backup.backup_retired_sessions(path, confirmation=digest)
     (audit,) = path.parent.glob(".sessions.json.v22-*.json")
     first = audit.read_bytes()
-    save_state(CwState())
+    save_state(CwState(), retirement_confirmation=digest)
     assert audit.read_bytes() == first
+
+
+def test_migration_cli_requires_review_of_exact_file(tmp_config_dir: Path) -> None:
+    runner = CliRunner()
+    args = ["migrate-sessions"]
+    path = tmp_config_dir / ".local" / "share" / "cw" / "sessions.json"
+    row = _make_daemon_session(id="former").model_dump(mode="json")
+    legacy = json.dumps({"schema_version": 21, "sessions": [dict(row, origin="user")]})
+    path.write_text(legacy)
+    preview = runner.invoke(main, args)
+    assert preview.exit_code == 0, preview.output
+    data = json.loads(preview.stdout)
+    assert data["session_ids"] == ["former"]
+    assert data["count"] == 1
+    assert path.read_text() == legacy
+    apply = [*args, "--confirm", data["digest"]]
+    path.write_text(legacy + " ")
+    refused = runner.invoke(main, apply)
+    assert refused.exit_code != 0
+    assert "State changed" in refused.output
+    assert path.read_text() == legacy + " "
+    path.write_text(legacy)
+    result = runner.invoke(main, apply)
+    assert result.exit_code == 0, result.output
+    assert load_state().sessions == []
+    assert "No legacy" in runner.invoke(main, args).output

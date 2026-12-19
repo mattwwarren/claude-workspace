@@ -7,10 +7,12 @@ Also holds ``completion``. The ``signal-stop`` backstop lives in
 from __future__ import annotations
 
 import importlib.resources
+import json
 from collections import deque
 
 import click
 
+from cw._state_backup import preview_retirement
 from cw._util import _iter_assistant_text_blocks, claude_project_dir
 from cw.cli._base import (
     _complete_session,
@@ -22,13 +24,50 @@ from cw.cli._freshness import (
     _emit_freshness_subline,
     _is_freshness_failure_detail,
 )
-from cw.config import load_clients, load_state
+from cw.config import load_clients, load_state, save_state, sessions_lock, state_file
 from cw.exceptions import CwError
 from cw.models import (
     DispatchSkipReason,
     SessionStatus,
 )
 from cw.orchestrate import latest_tick_summary_by_client
+
+
+@main.command(name="migrate-sessions")
+@click.option(
+    "--confirm",
+    metavar="DIGEST",
+    help="Apply only the exact file reviewed in the preview.",
+)
+@handle_errors
+def migrate_sessions(confirm: str | None) -> None:
+    """Preview or confirm retirement of legacy interactive sessions.
+
+    Drain the queue and stop writers first. Without --confirm this only
+    prints affected IDs and the digest of the file being reviewed.
+    """
+    if confirm is None:
+        plan = preview_retirement(state_file())
+        if plan is None:
+            click.echo("No legacy interactive sessions to retire.")
+            return
+        click.echo(
+            json.dumps(
+                {
+                    "session_ids": plan.dropped,
+                    "count": len(plan.dropped),
+                    "digest": plan.digest,
+                }
+            )
+        )
+        return
+    with sessions_lock():
+        plan = preview_retirement(state_file())
+        if plan is None or plan.digest != confirm:
+            msg = "State changed or digest invalid. Run cw migrate-sessions again."
+            raise CwError(msg)
+        save_state(load_state(), retirement_confirmation=confirm)
+    click.echo(f"Retired {len(plan.dropped)} sessions. Backup and audit saved.")
 
 
 @main.command(name="list")
