@@ -1357,6 +1357,36 @@ def test_phantom_limit_wall_clock_bound(
     assert candidates[0].usage_limit_detected is expected
 
 
+@pytest.mark.parametrize("path_found", [False, True])
+def test_undated_phantom_limit_loses_transcript_after_scan(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path_found: bool,
+) -> None:
+    """No backoff if the undated match loses its only clock before stat."""
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    worktree = tmp_path / "wt-vanished"
+    sess = _mk_phantom_daemon_session(
+        "phantom-vanished",
+        now - timedelta(minutes=1),
+        surface_ref="fake-short-id",
+        worktree_path=worktree,
+    )
+    transcript = _write_transcript_records(
+        Path.home(), worktree, [_ul_record("Usage limit reached", None)]
+    )
+    os.utime(transcript, (now.timestamp(), now.timestamp()))
+    state = CwState(sessions=[sess])
+    assert detect_phantom_prefetched(state, {sess.id}, now=now)[0].usage_limit_detected
+    monkeypatch.setattr(
+        "cw.reconcile.phantom._detect._locate_session_transcript",
+        lambda _session: tmp_path / "gone.jsonl" if path_found else None,
+    )
+    (candidate,) = detect_phantom_prefetched(state, {sess.id}, now=now)
+    assert not candidate.usage_limit_detected
+
+
 def test_phantom_limit_clear_acknowledges_only_prior_client_evidence(
     tmp_config_dir: Path,
     tmp_path: Path,
