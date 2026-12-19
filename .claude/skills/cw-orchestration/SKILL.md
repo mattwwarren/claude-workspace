@@ -124,7 +124,7 @@ Skills compose over the primitives; prefer them for in-flight work.
   documented `attach_ui_evidence` and `pr.auto_merge: false` recovery paths,
   where the orchestrator may run `gh pr merge` after the required recovery
   work.
-- Parse `cw list` or `cw watch` output: the text columns are unstable. Use
+- Parse `cw list` output: the text columns are unstable. Use
   `cw dev-queue show <T> -c <C>`, `cw dev-queue tasks -c <C> --json`,
   `cw session result <ref>` or `cw queue peek -c <C> --json`.
 - Guess sentinel semantics. The `AUTO_DEV_RESULT` schema is the contract

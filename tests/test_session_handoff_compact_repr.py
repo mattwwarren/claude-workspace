@@ -55,12 +55,12 @@ def test_handoff_scenarios_no_longer_duplicates_actions() -> None:
 
 def test_integration_points_table_deduped() -> None:
     """The situation->command table is removed from session-handoff.md,
-    while handoff.md still carries its own unchanged row."""
+    while handoff.md still carries the completed-work guidance."""
     agent_content = _agent()
     assert "| Work complete | `/session-done` |" not in agent_content
 
     cmd_content = _handoff_cmd()
-    assert "| Work complete | Use `/session-done` instead |" in cmd_content
+    assert "| Work complete | Record the outcome on the ticket |" in cmd_content
 
 
 def test_output_format_templates_still_carry_required_fields() -> None:

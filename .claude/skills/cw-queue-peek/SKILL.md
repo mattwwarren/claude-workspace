@@ -30,6 +30,7 @@ sessions.
 
 Do **not** use this skill for:
 
+- Interactive sessions. They do not go through dev-queue.
 - Post-mortem on a session that already ended — tail the event bus
   (`cw event tail --type session.needs_attention --type session.timed_out`)
   for its exit/attention state, or use `cw-validate-result` for the sentinel
@@ -38,7 +39,6 @@ Do **not** use this skill for:
   before push (an anomaly); absent key means ordinary slow timeout.
   See [`session-disposition.md §5a`](../../docs/session-disposition.md#5a-branch-absence-anomaly-on-session_timed_out-808).
 - Deciding what to do with the sentinel result — use `cw-followup`
-- Interactive (USER-origin) sessions started via `cw start` — they don't go through dev-queue
 
 ## Required tool
 

@@ -13,9 +13,8 @@ Multi-session workspace orchestrator for Claude Code.
   - `handoff.py` - Handoff document parsing
   - `history.py` - Event history tracking
   - `models.py` - Pydantic models (Session, Client, State)
-  - `prompts.py` - Prompt generation for Claude sessions
   - `queue.py` - Task queue for inter-session messaging
-  - `session.py` - Session lifecycle (start, bg, resume)
+  - `cli/sessions.py` - Session inspection
   - `worktree.py` - Git worktree management for parallel work
   - `native_daemon.py` - Native `claude --bg` daemon client and protocol
 - `config/` - Example configuration files
@@ -309,18 +308,9 @@ Completions provide:
 
 ## Common Workflows
 
-### Full session lifecycle
+### Inspect sessions
 
 ```bash
-# Start a new session (spawns Claude daemon workers for impl/idea/debt)
-cw start my-client
-
-# Background when done (triggers /session-done, waits for handoff)
-cw bg
-
-# Resume later with handoff context injected
-cw resume my-client/impl
-
 # Check what's running
 cw status
 ```
@@ -328,20 +318,15 @@ cw status
 ### Multi-client workflow
 
 ```bash
-# Start sessions for different projects
-cw start client-a
-cw start client-b
-
 # List all active sessions
 cw list
 ```
 
 ## Architecture Decisions
 
-- **Keystroke injection**: `cw bg` injects `/session-done` into active Claude sessions. Fragile but zero-coupling to Claude Code internals.
 - **Flat JSON state**: Simple, human-readable. Single-user tool.
 - **Native daemon backend**: Workers are spawned via `claude --bg` and tracked by short hex session id in `~/.claude/daemon/roster.json`. No multiplexer required.
-- **On-demand reconciliation**: `cw start`, `cw doctor --reap`, and each `dispatch_tick` call `reconcile()` to detect phantoms (sessions in state but absent from the daemon roster). By default (`reap_policy: signal_only`, per ADR-0006) detection emits `SESSION_REAP_PROPOSED` and routes the task to `BLOCKED_ON_USER` — no destructive mutation. Destructive act (the phantom sweep's RUNNING→PENDING revert, the mid-turn usage-limit daemon stop) requires `reap_policy: auto` for the lane, or an explicit `cw doctor --reap` (the orchestrator session runs it, per [ADR-0020](docs/adr/0020-the-operator-is-the-orchestrator-session.md)). No reconcile act removes a worktree; the ungated daemon stops (including the merged-PR, routed-sentinel and foreign-result completions and the leaked-worker sweep) act on workers whose owning session is terminal or absent. Two exceptions stop a session that was live at detect time: the shipped release (#2715, ADR-0006 amendment), once its recorded `shipped` result has its own OPEN/MERGED PR (it fails closed on an absent, unreadable or foreign drain stamp), and the finished fix-session completion (#4034, ADR-0014 clarification), once the harness roster reports the FIX session's `state` as `done` while a RUNNING row still names it. No background daemon needed. `cw status` and `cw list` are pure reads and never reconcile (#2938).
+- **On-demand reconciliation**: `cw doctor --reap`, and each `dispatch_tick` call `reconcile()` to detect phantoms (sessions in state but absent from the daemon roster). By default (`reap_policy: signal_only`, per ADR-0006) detection emits `SESSION_REAP_PROPOSED` and routes the task to `BLOCKED_ON_USER` — no destructive mutation. Destructive act (the phantom sweep's RUNNING→PENDING revert, the mid-turn usage-limit daemon stop) requires `reap_policy: auto` for the lane, or an explicit `cw doctor --reap` (the orchestrator session runs it, per [ADR-0020](docs/adr/0020-the-operator-is-the-orchestrator-session.md)). No reconcile act removes a worktree; the ungated daemon stops (including the merged-PR, routed-sentinel and foreign-result completions and the leaked-worker sweep) act on workers whose owning session is terminal or absent. Two exceptions stop a session that was live at detect time: the shipped release (#2715, ADR-0006 amendment), once its recorded `shipped` result has its own OPEN/MERGED PR (it fails closed on an absent, unreadable or foreign drain stamp), and the finished fix-session completion (#4034, ADR-0014 clarification), once the harness roster reports the FIX session's `state` as `done` while a RUNNING row still names it. No background daemon needed. `cw status` and `cw list` are pure reads and never reconcile (#2938).
 - **File-based locking**: Prevents concurrent state corruption from parallel session operations. Locks are ranked and re-entry raises instead of hanging; no subprocess runs under `sessions_lock` outside a ticketed allowlist ([ADR-0019](docs/adr/0019-lock-hierarchy-and-no-subprocess-under-sessions-lock.md)).
 - **Event history**: Audit trail for session lifecycle transitions.
 
@@ -363,16 +348,7 @@ cw list
 
 Each client can pin the model used by autonomous workers (auto-dev,
 dispatch) via the `worker_model` field in `clients.yaml`. When set, `cw`
-forwards `--model <worker_model>` to `claude --bg` from two chokepoints:
-
-- `src/cw/spawn.py:spawn_create_impl` — initial DAEMON spawn (auto-dev
-  worker creation).
-- `src/cw/session.py:resume_session` — DAEMON-origin resume of a dead
-  surface (re-spawn path).
-
-USER-origin sessions (interactive `cw start` / `cw resume`) always inherit
-the operator's logged-in default model and ignore `worker_model`. See
-`config/CONFIG_REFERENCE.md` for the cost-control example.
+forwards `--model <worker_model>` to `claude --bg` at worker creation in `src/cw/spawn.py`.
 
 ## Agent Spawning Decision Tree
 
@@ -747,7 +723,7 @@ Managing context effectively prevents session exhaustion and maintains quality w
 ### At 80% Context Usage
 
 Options:
-1. **Wrap up current work** - Complete immediate task, use `/session-done`
+1. **Wrap up current work** - Complete immediate task, record any remaining work
 2. **Generate handoff** - Use `/handoff --reason context` if work incomplete
 3. **Checkpoint and continue** - Summarize progress, continue carefully
 

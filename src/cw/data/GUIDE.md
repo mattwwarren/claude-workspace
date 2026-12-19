@@ -225,8 +225,8 @@ a sentinel carries one — and they never share values, so always say which.
 
 **Reconcile** (what the sweeps are called)
 
-- **Reconcile** — the pass every dispatch tick, `cw start` and
-  `cw doctor --reap` runs: compare `sessions.json`, the queue, and the daemon
+- **Reconcile** — the pass run on each dispatch tick and by
+  `cw doctor --reap`: compare `sessions.json`, the queue, and the daemon
   roster, then act on drift. `cw list` and `cw status` never run it. There is
   no background daemon of cw's own.
 - **Phantom** — a `running` session whose surface is gone from the roster.
@@ -291,16 +291,15 @@ For scripts use the `--json` forms (`cw session list --json`,
 Not pure reads, do not poll: `cw queue peek` (asks `gh` for PR state),
 `cw dev-queue status` without `--json` (its `Commit hooks:` block runs
 `git rev-parse` for each client that declares commit-stage hooks; run it by
-hand, as in Orient, but poll `--json`), `cw start` and `cw doctor --reap`
-(run `reconcile()`),
-`cw dev-queue refresh-all` (`git pull`), `cw watch` (its keys act on
-sessions) and every dispatch, spawn or mutating command. `cw doctor` without
+hand, as in Orient, but poll `--json`), `cw doctor --reap`
+(runs `reconcile()`),
+`cw dev-queue refresh-all` (`git pull`), and every dispatch, spawn or mutating command. `cw doctor` without
 `--reap`, `cw peek`, `cw dev-queue wait` and `cw orchestrate watch` have not
 been audited and are not listed.
 
 Staleness: `cw list` and `cw status` do not reconcile, so a session whose
-worker died keeps showing as recorded until the next dispatch tick,
-`cw start` or `cw doctor --reap`, and neither command detects phantoms. Bare
+worker died keeps showing as recorded until the next dispatch tick
+or `cw doctor --reap`. Neither read-only command detects phantoms. Bare
 `cw doctor` does report one without mutating anything (a
 `wedge/active-no-daemon-entry` finding for an ACTIVE/IDLE session with no
 daemon entry), but it queries the daemon, so it stays outside the pure-read
@@ -436,7 +435,6 @@ reconcile already self-heals, so the loop is an idempotent no-op there.
 
 **Watch & inspect:**
 ```bash
-cw watch                                 # live work board (j/k, p=peek, c=spawn-complete, o=open)
 cw board [--once]                        # lane x stage pipeline cockpit (--once for a snapshot)
 cw status                                # recorded sessions (pure read; no reconcile)
 cw dev-queue status|tasks [--json]       # queue summary / typed per-task rows
@@ -452,7 +450,6 @@ cw doctor --reap --ticket <T> -c <C>     # reap only that (client, ticket); no g
 cw orchestrate status|workers            # orchestrator view (live board: `cw board`)
 cw orchestrate watch -c <client>         # attention stream for one Monitor: silent while
                                          #   healthy; first line is the resolved scope
-cw done <session> [--cleanup]            # mark completed; --cleanup removes its worktree
 ```
 Prefer the **event bus and blocking waits** (`cw dev-queue wait`, `cw session wait`,
 `cw event tail -f`) over hand-rolled timed polling. `cw watchdog install` sets up a
@@ -505,7 +502,7 @@ cw `session_id` → `sessions.json` `surface_ref` / `claude_session_id` →
 4. **Dispatch**: `cw dev-queue add <id> -c <client> -s large` → `cw dev-queue run --once`
    (or `serve` for a self-healing loop). `--base <epic-branch>` merges the row into an epic base instead of the default branch (RFC 0020). The `cw-fanout` skill does steps 4–6 for a whole
    batch in one motion.
-5. **Watch**: `cw dev-queue wait <id>` / `cw watch` / `cw queue peek` (status + >25-min
+5. **Watch**: `cw dev-queue wait <id>` / `cw board` / `cw queue peek` (status + >25-min
    transcript silence). Gates park as BLOCKED_ON_USER — adjudicate them and clear with
    `cw dev-queue approve` (opted-in human gates — `signoff: operator`, a finalize hold, `scope_hint: large` — you notify the human about instead).
    After a MUST_FIX override, if the ticket or lane has a finalize hold, operator signoff or
@@ -534,7 +531,7 @@ cw `session_id` → `sessions.json` `surface_ref` / `claude_session_id` →
    > delegating** (or cut it yourself, as when shipping orchestrator-authored work). All
    > three failure modes come from the same wrong assumption about where you are standing.
    > Otherwise create the PR directly with `gh pr create` from the correct branch.
-8. **Clean up**: `cw done <dead-session> [--cleanup]`; `cw worktree gc` for squash-merged or
+8. **Clean up**: `cw worktree gc` for squash-merged or
    closed branches; `cw dev-queue clear -c <client> -s completed` (one status per call);
    `cw doctor` to confirm green.
 

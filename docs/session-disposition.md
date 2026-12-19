@@ -312,7 +312,6 @@ an unlocatable/unparseable transcript.
 2. Check the PR or issue for completion evidence.
 3. If the work is already done, the orchestrator cleans up:
    ```bash
-   cw done <session-name>
    cw dev-queue remove <TICKET-ID> --client <client> --all
    ```
 
@@ -621,8 +620,7 @@ follows from that:
   pre-#2135 behavior.
 - **Stale markers do not count.** `cw.spawn` rewrites `cw-context.json`
   wholesale on every dispatch, which is the *only* staleness guard — the
-  session-id and ticket-id checks compare that file with itself. A `cw bg`
-  followed by `cw resume` of the same daemon session re-enters under the same
+  session-id and ticket-id checks compare that file with itself. A resume of the same daemon session re-enters under the same
   session id **without** rewriting the file, so a marker stamped earlier in the
   session can still cover the row. That path is a documented limit, not closed
   in code.

@@ -132,7 +132,7 @@ ARCHITECTURE §8 #13, already permits the kill. The conditions are:
   `git push`. `_run_git` refuses a timeout on any verb other than `fetch`
   and `ls-remote`.
 - The tick fetch gate does not apply outside a dispatch tick (interactive
-  `cw start`, operator commands, a worker's `cw review converge verify-tip`).
+  the former `start` command, operator commands, a worker's `cw review converge verify-tip`).
 - Two older, separate timer mechanisms exist and are not part of this
   clarification: the changelog-repair recipe
   (`cw.reconcile.review_recipes.repair_git`) runs `git fetch`, `git ls-remote`,

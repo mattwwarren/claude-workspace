@@ -112,7 +112,7 @@ removed bf57fea0
 - Worktree **preserved** because of uncommitted work
 - Branch `worktree-spike-c-test` retained
 
-cw should adopt this safety in `cw done --cleanup`: never delete a worktree with uncommitted work unless `--force` is supplied.
+The safety rule for legacy cleanup was simple: never delete a worktree with uncommitted work unless `--force` is supplied.
 
 ## Gap analysis per ticket table
 
@@ -125,7 +125,7 @@ cw should adopt this safety in `cw done --cleanup`: never delete a worktree with
 | Submodule init via `.gitmodules` (worktree.py:166-174) | Not tested in this spike | unknown — defer to Phase 1 verification |
 | Branch already exists vs new branch (#92, #93) | Native creates `worktree-<name>` branch; presumably fails if exists | unknown — defer |
 | Idempotent reuse (worktree.py:129) | ✅ `--worktree=NAME` reuses if path exists | matches cw |
-| Cleanup on `cw done --cleanup` (cli.py:220) | `claude rm <id>` deletes session + worktree, but **refuses** if uncommitted | ✅ better — preserves uncommitted work |
+| Legacy cleanup (cli.py:220) | `claude rm <id>` deletes session + worktree, but **refuses** if uncommitted | ✅ better — preserves uncommitted work |
 | Parallel sessions on same branch | Each `--worktree=NAME` reuses; sessions share the worktree (race conditions possible) | ⚠️ same behavior as cw, but worth documenting |
 
 ### The per-client `worktree_base` gap
@@ -156,7 +156,7 @@ Native always puts worktrees at `<root>/.claude/worktrees/<name>` — there is n
 2. cw initializes submodules (existing `.gitmodules` step)
 3. cw dispatches `claude --bg [prompt]` with `cwd=` the new worktree
 4. cw does **not** pass `--worktree=…` (avoids the path lock-in and the `worktree-` branch-name prefix)
-5. cw maps `cw done --cleanup` to:
+5. cw maps the former `done --cleanup` command to:
    - `claude rm <short>` first (gets the safety check for uncommitted work)
    - if rm refused (uncommitted), prompt the user before falling back to `git worktree remove --force`
 
