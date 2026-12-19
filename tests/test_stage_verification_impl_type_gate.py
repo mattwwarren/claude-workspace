@@ -265,6 +265,17 @@ def test_a_path_outside_the_repo_keeps_the_tracked_default(
     repo: Path, command: str
 ) -> None:
     commit_tracked_file(repo, "mypy-baseline.txt", "x\n")
+    fork = git_in(repo, "rev-parse", "HEAD")
+
+    found = gate.detect_mypy_baseline(repo, fork, [command])
+
+    assert found == MypyBaseline(files=("mypy-baseline.txt",), commands=(command,))
+
+
+@pytest.mark.parametrize("command", _OUTSIDE_COMMANDS)
+@pytest.mark.usefixtures("non_utf8_filenames")
+def test_non_utf8_sibling_keeps_the_tracked_default(repo: Path, command: str) -> None:
+    commit_tracked_file(repo, "mypy-baseline.txt", "x\n")
     # The whole tree is listed: a non-UTF-8 name elsewhere must not raise.
     commit_tracked_file(repo, os.fsdecode(b"caf\xe9.md"), "x\n")
     # Set after the commit: git would print the raw name and the runner decodes.

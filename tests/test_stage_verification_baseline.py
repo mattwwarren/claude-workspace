@@ -456,6 +456,7 @@ class TestAdoptedMergeNonAsciiPaths:
         baseline = capture_cycle_baseline(repo, merge_files=spelled)
         assert isinstance(baseline, CycleBaseline)
 
+    @pytest.mark.usefixtures("non_utf8_filenames")
     def test_a_non_utf8_merge_path_is_tolerated(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
@@ -467,6 +468,7 @@ class TestAdoptedMergeNonAsciiPaths:
         baseline = capture_cycle_baseline(repo, merge_files=merge_files)
         assert isinstance(baseline, CycleBaseline)
 
+    @pytest.mark.usefixtures("non_utf8_filenames")
     def test_a_non_utf8_path_outside_the_merge_still_refuses_with_its_raw_line(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
@@ -728,6 +730,7 @@ class TestBestEffortDirtyPaths:
 
         assert best_effort_dirty_paths(repo) == ("a.py", "b.py")
 
+    @pytest.mark.usefixtures("non_utf8_filenames")
     def test_non_utf8_dirty_path_is_returned_not_raised(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
