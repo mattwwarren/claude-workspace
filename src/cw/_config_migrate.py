@@ -47,6 +47,36 @@ _ORIGIN_REMOVAL_VERSION = 22
 _TIMING_REMOVAL_VERSION = 23
 
 
+def _retire_session_origin(sessions: list[Any]) -> None:
+    # Before v22, missing origins defaulted to USER and unknown
+    # strings were coerced to USER. Never promote either to workers.
+    for row in sessions:
+        if isinstance(row, dict) and not isinstance(row.get("origin", "user"), str):
+            msg = "Invalid session origin in legacy state"
+            raise TypeError(msg)
+    before = len(sessions)
+    sessions[:] = [
+        row
+        for row in sessions
+        if not isinstance(row, dict) or row.get("origin") == "daemon"
+    ]
+    if dropped := before - len(sessions):
+        logger.warning("State v22 dropped %d legacy USER sessions", dropped)
+    for row in sessions:
+        if isinstance(row, dict):
+            row.pop("origin", None)
+
+
+def _retire_interactive_timing(session_raw: dict[str, Any]) -> None:
+    session_raw.pop("backgrounded_at", None)
+    session_raw.pop("auto_backgrounded", None)
+    # Old writers only stamped surface_bound_at on initial spawn.
+    # A subsequent resume replaced that surface under the same id.
+    resumed = session_raw.pop("resumed_at", None)
+    if resumed is not None:
+        session_raw["surface_bound_at"] = resumed
+
+
 def migrate_cw_state(raw: dict[str, Any]) -> dict[str, Any]:
     """Normalise a raw sessions.json payload into a currently-valid shape.
 
@@ -75,28 +105,12 @@ def migrate_cw_state(raw: dict[str, Any]) -> dict[str, Any]:
     on_disk_version = int(raw.get("schema_version") or 0)
     if isinstance(sessions, list) and on_disk_version < CW_STATE_SCHEMA_VERSION:
         if on_disk_version < _ORIGIN_REMOVAL_VERSION:
-            before = len(sessions)
-            sessions[:] = [
-                row
-                for row in sessions
-                if not isinstance(row, dict) or row.get("origin") != "user"
-            ]
-            if dropped := before - len(sessions):
-                logger.warning("State v22 dropped %d legacy USER sessions", dropped)
-            for row in sessions:
-                if isinstance(row, dict):
-                    row.pop("origin", None)
+            _retire_session_origin(sessions)
         for session_raw in sessions:
             if not isinstance(session_raw, dict):
                 continue
             if on_disk_version < _TIMING_REMOVAL_VERSION:
-                session_raw.pop("backgrounded_at", None)
-                session_raw.pop("auto_backgrounded", None)
-                # Old writers only stamped surface_bound_at on initial spawn.
-                # A subsequent resume replaced that surface under the same id.
-                resumed = session_raw.pop("resumed_at", None)
-                if resumed is not None:
-                    session_raw["surface_bound_at"] = resumed
+                _retire_interactive_timing(session_raw)
             _migrate_zellij_fields(session_raw)
             # Only clear legacy multiplexer surface_refs during the v4→v5
             # upgrade pass.  After migration the field may legally hold any
