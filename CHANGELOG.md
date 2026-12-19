@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
-- Retired the interactive session commands `cw start`, `cw bg`, `cw resume`, `cw done`, `cw watch`, the `cw daemon` stub, the `cw.session`, `cw.prompts` and `cw.tui` modules, `cw init --purpose`, the `idea` and `debt` session purposes and the `auto_purposes` setting. Use `cw status`, `cw list` and `cw peek` for inspection. Workers still use `cw.history` for event tracking (#2131).
+- Retired the interactive session commands `cw start`, `cw bg`, `cw resume`, `cw done`, `cw watch`, the `cw daemon` stub, the `cw.session`, `cw.prompts` and `cw.tui` modules, `cw init --purpose`, the `idea` and `debt` session purposes and the `auto_purposes` setting. Removed stale guidance for the previously retired `cw switch`. Use `cw status`, `cw list` and `cw peek` for inspection. Workers still use `cw.history` for event tracking (#2131).
 
 ### Fixed
 
