@@ -276,6 +276,7 @@ def write_legacy_sessions_json(
     if sessions is None:
         sessions = [
             {
+                "origin": "daemon",
                 "id": "legacy01",
                 "name": "c/impl",
                 "client": "c",

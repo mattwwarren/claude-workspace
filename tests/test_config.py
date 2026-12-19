@@ -1259,7 +1259,7 @@ class TestMigrateCwState:
         # migration that runs on files below schema_version 5. The rename step
         # still fires (zellij_pane is removed) but the subsequent non-hex
         # cleaner nulls out the legacy value.
-        raw = {"sessions": [{"id": "s1", "zellij_pane": "0:1.0"}]}
+        raw = {"sessions": [{"origin": "daemon", "id": "s1", "zellij_pane": "0:1.0"}]}
         migrated = migrate_cw_state(raw)
         session = migrated["sessions"][0]
         assert session["surface_ref"] is None
@@ -1269,7 +1269,12 @@ class TestMigrateCwState:
         # "fresh" is non-hex so it's also cleared by the v5 migration pass.
         raw = {
             "sessions": [
-                {"id": "s1", "zellij_pane": "stale", "surface_ref": "fresh"},
+                {
+                    "origin": "daemon",
+                    "id": "s1",
+                    "zellij_pane": "stale",
+                    "surface_ref": "fresh",
+                },
             ]
         }
         migrated = migrate_cw_state(raw)
@@ -1278,16 +1283,18 @@ class TestMigrateCwState:
         assert "zellij_pane" not in session
 
     def test_drop_zellij_tab_unconditionally(self) -> None:
-        raw = {"sessions": [{"id": "s1", "zellij_tab": "tab0"}]}
+        raw = {"sessions": [{"origin": "daemon", "id": "s1", "zellij_tab": "tab0"}]}
         migrated = migrate_cw_state(raw)
         assert "zellij_tab" not in migrated["sessions"][0]
 
-    def test_unknown_origin_removed(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_unknown_origin_defaults_to_retired_user(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         raw = {"sessions": [{"id": "s1", "origin": "delegate"}]}
         with caplog.at_level("WARNING", logger="cw._config_migrate"):
             migrated = migrate_cw_state(raw)
-        assert "origin" not in migrated["sessions"][0]
-        assert not any("unknown origin" in rec.message for rec in caplog.records)
+        assert migrated["sessions"] == []
+        assert caplog.messages == ["State v22 dropped 1 legacy USER sessions"]
 
     def test_daemon_origin_removed(self) -> None:
         raw = {"sessions": [{"id": "s1", "origin": "daemon"}]}
@@ -1300,9 +1307,9 @@ class TestMigrateCwState:
         raw = {
             "schema_version": 20,
             "sessions": [
-                {"id": "s1", "purpose": "idea"},
-                {"id": "s2", "purpose": "debt"},
-                {"id": "s3", "purpose": "impl"},
+                {"origin": "daemon", "id": "s1", "purpose": "idea"},
+                {"origin": "daemon", "id": "s2", "purpose": "debt"},
+                {"origin": "daemon", "id": "s3", "purpose": "impl"},
             ],
         }
         with caplog.at_level("WARNING", logger="cw._config_migrate"):
@@ -1332,7 +1339,7 @@ class TestMigrateCwState:
         state_dir = tmp_config_dir / ".local" / "share" / "cw"
         state_file = state_dir / "sessions.json"
         state_file.write_text(
-            '{"schema_version": 20, "sessions": [{'
+            '{"schema_version": 20, "sessions": [{"origin": "daemon",'
             '"id": "stale01",'
             '"name": "cw/impl",'
             '"client": "cw",'
@@ -1349,7 +1356,7 @@ class TestMigrateCwState:
         state_dir = tmp_config_dir / ".local" / "share" / "cw"
         state_file = state_dir / "sessions.json"
         state_file.write_text(
-            '{"schema_version": 20, "sessions": [{'
+            '{"schema_version": 20, "sessions": [{"origin": "daemon",'
             '"id": "bogus01",'
             '"name": "cw/bogus",'
             '"client": "cw",'
@@ -1379,12 +1386,12 @@ class TestMigrateCwState:
             "}]}"
         )
         state = load_state()
-        assert state.sessions[0].id
+        assert state.sessions == []
 
     def test_v1_to_v2_fills_linkage_fields(self) -> None:
         raw = {
             "schema_version": 1,
-            "sessions": [{"id": "s1"}],
+            "sessions": [{"origin": "daemon", "id": "s1"}],
         }
         migrated = migrate_cw_state(raw)
         session = migrated["sessions"][0]
@@ -1397,6 +1404,7 @@ class TestMigrateCwState:
             "schema_version": 2,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": "root0001",
                     "worker_session_ids": ["abc123"],
@@ -1412,7 +1420,11 @@ class TestMigrateCwState:
     def test_multiple_sessions_all_get_linkage_fields(self) -> None:
         raw = {
             "schema_version": 1,
-            "sessions": [{"id": "s1"}, {"id": "s2"}, {"id": "s3"}],
+            "sessions": [
+                {"origin": "daemon", "id": "s1"},
+                {"origin": "daemon", "id": "s2"},
+                {"origin": "daemon", "id": "s3"},
+            ],
         }
         migrated = migrate_cw_state(raw)
         for session in migrated["sessions"]:
@@ -1422,7 +1434,7 @@ class TestMigrateCwState:
     def test_v1_zellij_and_linkage_both_migrate(self) -> None:
         raw = {
             "schema_version": 1,
-            "sessions": [{"id": "s1", "zellij_pane": "0:1.0"}],
+            "sessions": [{"origin": "daemon", "id": "s1", "zellij_pane": "0:1.0"}],
         }
         migrated = migrate_cw_state(raw)
         session = migrated["sessions"][0]
@@ -1445,7 +1457,7 @@ class TestMigrateCwState:
     def test_missing_schema_version_gets_stamped(self) -> None:
         # A file without schema_version (very old or hand-crafted) should be
         # stamped with the current version after migration runs.
-        raw = {"sessions": [{"id": "s1"}]}
+        raw = {"sessions": [{"origin": "daemon", "id": "s1"}]}
         migrated = migrate_cw_state(raw)
         assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION
 
@@ -1454,6 +1466,7 @@ class TestMigrateCwState:
             "schema_version": 2,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1471,6 +1484,7 @@ class TestMigrateCwState:
             "schema_version": 3,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1495,6 +1509,7 @@ class TestMigrateCwState:
             "schema_version": 3,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1514,6 +1529,7 @@ class TestMigrateCwState:
             "schema_version": 4,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1534,6 +1550,7 @@ class TestMigrateCwState:
             "schema_version": 8,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1554,6 +1571,7 @@ class TestMigrateCwState:
             "schema_version": 9,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1574,6 +1592,7 @@ class TestMigrateCwState:
             "schema_version": 9,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1595,6 +1614,7 @@ class TestMigrateCwState:
             "schema_version": 10,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1617,6 +1637,7 @@ class TestMigrateCwState:
             "schema_version": 11,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1639,6 +1660,7 @@ class TestMigrateCwState:
             "schema_version": 12,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1662,6 +1684,7 @@ class TestMigrateCwState:
             "schema_version": 12,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1686,6 +1709,7 @@ class TestMigrateCwState:
             "schema_version": 14,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1710,6 +1734,7 @@ class TestMigrateCwState:
             "schema_version": 15,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1735,6 +1760,7 @@ class TestMigrateCwState:
             "schema_version": 15,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1760,6 +1786,7 @@ class TestMigrateCwState:
             "schema_version": 16,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1788,6 +1815,7 @@ class TestMigrateCwState:
             "schema_version": 16,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1817,6 +1845,7 @@ class TestMigrateCwState:
             "schema_version": 17,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1843,6 +1872,7 @@ class TestMigrateCwState:
         sid: str, local_liveness: dict[str, object] | None
     ) -> dict[str, object]:
         return {
+            "origin": "daemon",
             "id": sid,
             "parent_session_id": None,
             "worker_session_ids": [],
@@ -1934,6 +1964,7 @@ class TestMigrateCwState:
             "schema_version": 17,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1960,6 +1991,7 @@ class TestMigrateCwState:
             "schema_version": 13,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1986,6 +2018,7 @@ class TestMigrateCwState:
             "schema_version": 13,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -2013,6 +2046,7 @@ class TestMigrateCwState:
             "schema_version": 14,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -2049,6 +2083,7 @@ class TestMigrateCwState:
             "schema_version": 4,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "surface_ref": "ws:0.1",
                 }
@@ -2063,6 +2098,7 @@ class TestMigrateCwState:
             "schema_version": 4,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "surface_ref": "a1b2c3d4",
                 }
@@ -2077,6 +2113,7 @@ class TestMigrateCwState:
             "schema_version": 4,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "surface_ref": None,
                 }
@@ -2111,6 +2148,7 @@ class TestMigrateCwState:
                     "schema_version": 4,
                     "sessions": [
                         {
+                            "origin": "daemon",
                             "id": "roundtrip",
                             "name": "c/impl",
                             "client": "c",
@@ -2283,6 +2321,7 @@ class TestMigrateCwState:
                     "schema_version": 4,
                     "sessions": [
                         {
+                            "origin": "daemon",
                             "id": "chk01",
                             "name": "c/impl",
                             "client": "c",
@@ -2322,7 +2361,7 @@ class TestMigrateCwState:
         """Regression guard: an older file still gets the full normalisation."""
         raw = {
             "schema_version": CW_STATE_SCHEMA_VERSION - 1,
-            "sessions": [{"id": "s1", "origin": "delegate"}],
+            "sessions": [{"id": "s1", "origin": "daemon"}],
         }
         migrated = migrate_cw_state(raw)
         assert "origin" not in migrated["sessions"][0]

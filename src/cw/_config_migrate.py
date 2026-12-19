@@ -74,11 +74,19 @@ def migrate_cw_state(raw: dict[str, Any]) -> dict[str, Any]:
     on_disk_version = int(raw.get("schema_version") or 0)
     if isinstance(sessions, list) and on_disk_version < CW_STATE_SCHEMA_VERSION:
         if on_disk_version < _ORIGIN_REMOVAL_VERSION:
+            # Before v22, missing origins defaulted to USER and unknown
+            # strings were coerced to USER. Never promote either to workers.
+            for row in sessions:
+                if isinstance(row, dict) and not isinstance(
+                    row.get("origin", "user"), str
+                ):
+                    msg = "Invalid session origin in legacy state"
+                    raise TypeError(msg)
             before = len(sessions)
             sessions[:] = [
                 row
                 for row in sessions
-                if not isinstance(row, dict) or row.get("origin") != "user"
+                if not isinstance(row, dict) or row.get("origin") == "daemon"
             ]
             if dropped := before - len(sessions):
                 logger.warning("State v22 dropped %d legacy USER sessions", dropped)
