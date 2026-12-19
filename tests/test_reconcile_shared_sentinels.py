@@ -50,7 +50,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     TicketTask,
@@ -500,7 +499,6 @@ def test_has_terminal_sentinel_unit(
         name="client-a/unit-sentinel",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.ACTIVE,
         workspace_path=Path("/tmp/ws"),
         started_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -534,7 +532,6 @@ def _staged_session(
         name="client-a/staged-pred",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.ACTIVE,
         workspace_path=Path("/tmp/ws"),
         started_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -2229,7 +2226,7 @@ def test_backfill_claude_session_id_guard_branches(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Guard branches: surface_ref=None and non-DAEMON sessions are not backfilled."""
+    """Guard branches: only sessions with a matching surface are backfilled."""
     full_uuid = "04bf1c48-6b3a-401b-bc3a-0d61b5b7a6ac"
     short_id = full_uuid[:8]
     worktree = tmp_path / "wt-guard"
@@ -2240,10 +2237,8 @@ def test_backfill_claude_session_id_guard_branches(
     )
     assert daemon_no_ref.claude_session_id is None
 
-    # USER ACTIVE with matching surface_ref — should NOT be backfilled
+    # A matching surface ref is sufficient for backfill.
     user_sess = _mk_session("guard-user", short_id, status=SessionStatus.ACTIVE)
-    # _mk_session defaults to USER origin
-    assert user_sess.origin is SessionOrigin.USER
 
     save_state(CwState(sessions=[daemon_no_ref, user_sess]))
     monkeypatch.setattr(
@@ -2255,7 +2250,7 @@ def test_backfill_claude_session_id_guard_branches(
     reloaded_no_ref = next(s for s in state.sessions if s.id == "guard-no-ref")
     reloaded_user = next(s for s in state.sessions if s.id == "guard-user")
     assert reloaded_no_ref.claude_session_id is None
-    assert reloaded_user.claude_session_id is None
+    assert reloaded_user.claude_session_id == full_uuid
 
 
 @freezegun.freeze_time(_BACKFILL_FROZEN_NOW)
@@ -2509,7 +2504,6 @@ def test_transcript_recently_active_finds_dotted_worktree(
         name="client-a/auto-dev/DOTTED-1",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.ACTIVE,
         workspace_path=ClientConfig(
             name="client-a", workspace_path=tmp_path / "ws"
@@ -3029,7 +3023,6 @@ class TestDetectPostReviewClean:
             name="client-a/sess-nopath",
             client="client-a",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=Path("/tmp/ws"),
             worktree_path=None,
@@ -3050,7 +3043,6 @@ class TestDetectPostReviewClean:
             name="client-a/sess-match",
             client="client-a",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=Path("/tmp/ws"),
             worktree_path=tmp_path / "wt",
@@ -3074,7 +3066,6 @@ class TestDetectPostReviewClean:
             name="client-a/sess-nomatch",
             client="client-a",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=Path("/tmp/ws"),
             worktree_path=tmp_path / "wt",
@@ -3101,7 +3092,6 @@ class TestDetectPostReviewClean:
             name="client-a/sess-exc",
             client="client-a",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=Path("/tmp/ws"),
             worktree_path=tmp_path / "wt",
@@ -3699,7 +3689,7 @@ class TestReadUnresolvedSubagentSpawn:
         assert _read_unresolved_subagent_spawn(tmp_path / "gone") is False
 
     def test_fail_open_on_missing_worktree_path(self) -> None:
-        """worktree_path=None (USER-origin sessions) → False."""
+        """worktree_path=None → False."""
         from cw.reconcile._shared import _read_unresolved_subagent_spawn
 
         assert _read_unresolved_subagent_spawn(None) is False
@@ -3832,7 +3822,7 @@ class TestUnresolvedSubagentSpawnAgeSeconds:
         assert _unresolved_subagent_spawn_age_seconds(tmp_path, now) is None
 
     def test_none_on_missing_worktree_path(self) -> None:
-        """worktree_path=None (USER-origin sessions) → None."""
+        """worktree_path=None → None."""
         from cw.reconcile._shared import _unresolved_subagent_spawn_age_seconds
 
         now = datetime(2026, 1, 1, tzinfo=UTC)

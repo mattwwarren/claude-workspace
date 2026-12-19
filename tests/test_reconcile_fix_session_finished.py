@@ -27,7 +27,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     TicketTask,
@@ -321,7 +320,6 @@ class TestScope:
         [
             {"purpose": SessionPurpose.REVIEW},
             {"purpose": SessionPurpose.ORCHESTRATE},
-            {"origin": SessionOrigin.USER},
             {"status": SessionStatus.COMPLETED},
             {"status": SessionStatus.TIMED_OUT},
             {"surface_ref": None},

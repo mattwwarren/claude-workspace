@@ -18,7 +18,7 @@ import pytest
 from freezegun import freeze_time
 
 from cw.auto_dev_result import AutoDevResult
-from cw.models import CwState, SessionOrigin, SessionStatus
+from cw.models import CwState, SessionStatus
 from cw.reconcile._shared import (
     ScopeProbes,
     capture_scope_probe,
@@ -486,11 +486,11 @@ class TestTargets:
                 idle,
                 _session(wt, id="completed", status=SessionStatus.COMPLETED),
                 _session(wt, id="bg", status=SessionStatus.BACKGROUNDED),
-                _session(wt, id="user", origin=SessionOrigin.USER),
+                _session(wt, id="user"),
                 _session(None, id="no-wt"),
             ]
         )
 
         targets = scope_probe_targets(state)
 
-        assert [s.id for s in targets] == ["active", "idle"]
+        assert [s.id for s in targets] == ["active", "idle", "user"]

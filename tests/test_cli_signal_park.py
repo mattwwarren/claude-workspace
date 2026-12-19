@@ -30,7 +30,6 @@ from cw.models import (
     PARK_COMMENT_MARKER_KEY,
     DevQueueStore,
     QueueItemStatus,
-    SessionOrigin,
     Stage,
 )
 from tests._shared.stop_hook_context import (
@@ -199,7 +198,6 @@ class TestSignalParkStamps:
             client="client-a",
             purpose="impl",
             ticket_id="940",
-            origin=SessionOrigin.DAEMON,
         )
 
         assert PARK_COMMENT_MARKER_KEY not in _read_context(worktree)

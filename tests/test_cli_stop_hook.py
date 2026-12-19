@@ -52,7 +52,6 @@ from cw.models import (
     LastResultSource,
     OrchestratorEventType,
     QueueItemStatus,
-    SessionOrigin,
     SessionStatus,
     Stage,
 )
@@ -741,7 +740,6 @@ def _seed_headless_scope_case(
     *,
     last_result: dict[str, object] | None = None,
     status: SessionStatus = SessionStatus.ACTIVE,
-    origin: SessionOrigin = SessionOrigin.DAEMON,
 ) -> Session:
     """Seed a headless Stop case: persisted session, context, transcript sentinel.
 
@@ -757,7 +755,6 @@ def _seed_headless_scope_case(
     state = load_state()
     session = next(s for s in state.sessions if s.id == seeded.id)
     session.status = status
-    session.origin = origin
     if last_result is not None:
         session.last_result = last_result
         session.last_result_source = LastResultSource.EMIT_CLI
@@ -879,13 +876,12 @@ def test_signal_stop_scope_correction_still_lands_through_prepared_sentinel(
 
 
 @pytest.mark.parametrize(
-    ("headless_context", "cw_session_id", "status", "origin", "emitted"),
+    ("headless_context", "cw_session_id", "status", "emitted"),
     [
         pytest.param(
             False,
             None,
             SessionStatus.ACTIVE,
-            SessionOrigin.DAEMON,
             False,
             id="non-headless-context",
         ),
@@ -893,23 +889,13 @@ def test_signal_stop_scope_correction_still_lands_through_prepared_sentinel(
             True,
             "sess-missing",
             SessionStatus.ACTIVE,
-            SessionOrigin.DAEMON,
             False,
             id="session-missing",
         ),
         pytest.param(
             True,
             None,
-            SessionStatus.ACTIVE,
-            SessionOrigin.USER,
-            False,
-            id="user-origin",
-        ),
-        pytest.param(
-            True,
-            None,
             SessionStatus.COMPLETED,
-            SessionOrigin.DAEMON,
             False,
             id="completed",
         ),
@@ -917,7 +903,6 @@ def test_signal_stop_scope_correction_still_lands_through_prepared_sentinel(
             True,
             None,
             SessionStatus.IDLE,
-            SessionOrigin.DAEMON,
             False,
             id="idle",
         ),
@@ -925,7 +910,6 @@ def test_signal_stop_scope_correction_still_lands_through_prepared_sentinel(
             True,
             None,
             SessionStatus.TIMED_OUT,
-            SessionOrigin.DAEMON,
             False,
             id="timed-out",
         ),
@@ -933,7 +917,6 @@ def test_signal_stop_scope_correction_still_lands_through_prepared_sentinel(
             True,
             None,
             SessionStatus.ACTIVE,
-            SessionOrigin.DAEMON,
             True,
             id="emitted-terminal-last-result",
         ),
@@ -946,7 +929,6 @@ def test_prepare_sentinel_before_lock_skips(
     headless_context: bool,
     cw_session_id: str | None,
     status: SessionStatus,
-    origin: SessionOrigin,
     emitted: bool,
 ) -> None:
     """#2566: the pre-lock gate prepares nothing when the in-lock path would
@@ -960,7 +942,6 @@ def test_prepare_sentinel_before_lock_skips(
         monkeypatch,
         last_result=_sentinel_payload_2566() if emitted else None,
         status=status,
-        origin=origin,
     )
     monkeypatch.setattr(locked, "_prepare_headless_sentinel", _never_called)
     if not headless_context:

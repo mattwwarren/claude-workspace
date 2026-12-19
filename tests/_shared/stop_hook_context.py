@@ -19,7 +19,6 @@ from cw.models import (
     DevQueueStore,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     Stage,
     TicketTask,
 )
@@ -156,7 +155,6 @@ def _write_hook_context_file(
         client=client,
         purpose="impl",
         ticket_id=ticket_id,
-        origin=SessionOrigin.DAEMON,
         headless=headless,
         task=task,
         workspace_path=workspace_path,

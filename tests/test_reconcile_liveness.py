@@ -25,7 +25,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -265,12 +264,11 @@ def test_recovery_edge_back_to_live_emits_once(
 # ---------------------------------------------------------------------------
 
 
-def test_gating_skips_non_daemon_session(
+def test_gating_classifies_stale_worker(
     tmp_config_dir: Path, tmp_path: Path, home: Path
 ) -> None:
-    """USER-origin session is never classified, regardless of staleness."""
+    """A stale worker with a live surface is classified."""
     sess, worktree = _mk_liveness_session(tmp_path=tmp_path)
-    sess.origin = SessionOrigin.USER
     _stamp_transcript_stale_minutes(home, worktree, stale_minutes=60)
     state = CwState(sessions=[sess])
 
@@ -282,7 +280,7 @@ def test_gating_skips_non_daemon_session(
         task_by_ticket={},
     )
 
-    assert candidates == []
+    assert len(candidates) == 1
 
 
 def test_gating_skips_registered_orchestrator(

@@ -56,11 +56,6 @@ class CompletionReason(StrEnum):
     USAGE_LIMITED = "usage_limited"
 
 
-class SessionOrigin(StrEnum):
-    USER = "user"
-    DAEMON = "daemon"
-
-
 class LastResultSource(StrEnum):
     """RFC 0012 S2 — provenance of ``Session.last_result``.
 

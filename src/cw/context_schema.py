@@ -33,7 +33,7 @@ from __future__ import annotations
 #     override from inside the hook subprocess. The hook has no cw session or
 #     queue row in hand, only this file; without the key every worker would
 #     resolve the global default and the per-lane knob would be unreachable.
-#     Null for USER-origin sessions, which have no lane.)
+#     Null for legacy sessions with no lane.)
 # v7: added `queue_metadata.plan_approved_at` (dev-queue schema v35 — the
 #     tracker-neutral record that `cw dev-queue approve` released this row's
 #     PLAN-stage approval gate, as an ISO-8601 timestamp or null. Read by

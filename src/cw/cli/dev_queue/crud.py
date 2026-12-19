@@ -34,7 +34,6 @@ from cw.models import (
     DEFAULT_STAGE,
     OrchestratorEventType,
     QueueItemStatus,
-    SessionOrigin,
     Stage,
 )
 from cw.models.operator_constraint import OPERATOR_CONSTRAIN_COMMAND
@@ -828,11 +827,7 @@ def dev_queue_cancel(tickets: tuple[str, ...], client: str) -> None:
         for old_session_id in cleared_session_ids:
             if old_session_id is not None:
                 sess = state.find_by_name_or_id(old_session_id)
-                if (
-                    sess is not None
-                    and sess.surface_ref is not None
-                    and sess.origin is SessionOrigin.DAEMON
-                ):
+                if sess is not None and sess.surface_ref is not None:
                     daemon.stop(sess.surface_ref)
         click.echo(f"Cancelled {ticket} in {client} dev-queue.")
         echo_resulting_row(ticket, client, sources=sources)

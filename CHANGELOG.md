@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Session state v22 drops legacy interactive rows and reports the count. Workers no longer carry an origin field. Drain all running tasks before upgrading and restart `cw dev-queue serve` after the upgrade (#2132).
+
 ### Fixed
 
 - Codex planning and tracker turns now use the configured tools on built-in apps. A ticket binding with an `asdk_app_…` connector ID can read issues and comments without declaring another MCP server (#3741).

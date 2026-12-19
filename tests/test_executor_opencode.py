@@ -23,7 +23,6 @@ from cw.models import (
     LastResultSource,
     MustFixOverride,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -442,7 +441,6 @@ def _sess() -> Session:
         name="test/finalize",
         client="test",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         workspace_path=Path("/tmp"),
     )
 

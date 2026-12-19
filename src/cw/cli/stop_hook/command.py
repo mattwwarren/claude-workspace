@@ -48,7 +48,7 @@ from cw.cli.stop_hook.locked import (
 from cw.cli.stop_hook.payload import _resolve_signal_stop_context
 from cw.cli.stop_hook.staged_emit import _peek_staged_emit_result
 from cw.events import record_event
-from cw.models import OrchestratorEventType, SessionOrigin
+from cw.models import OrchestratorEventType
 from cw.native_daemon import get_native_daemon_client
 from cw.reconcile import holds_staged_emit_result
 from cw.spawn_hooks import remove_main_checkout_hook_files
@@ -178,7 +178,7 @@ def signal_stop() -> None:
     # sweep handles a daemon that has exited.
     if bg_count and not _peek_staged_emit_result(context):
         # #4034: the likeliest stranding site, so it is recorded. The
-        # lockless origin lookup keeps USER/unknown sessions log-only.
+        # lockless lookup keeps unknown sessions log-only.
         record_stop_early_return(
             StopEarlyReturn.BACKGROUND_TASKS_PENDING,
             identity,
@@ -240,7 +240,7 @@ def signal_stop() -> None:
     # mode that motivated GitHub issue #150 in the first place). The
     # stop call is best-effort: native_daemon.stop logs and swallows
     # missing-binary / timeout errors rather than failing the hook.
-    if session.origin is SessionOrigin.DAEMON and session.surface_ref is not None:
+    if session.surface_ref is not None:
         get_native_daemon_client().stop(session.surface_ref)
 
 
@@ -307,11 +307,7 @@ def _handle_unrouted_stop(
     # leaves landed_terminal False, so a still-legitimate worker is left
     # alone. Done after the lock releases, matching the
     # network-call-outside-lock convention in signal_stop.
-    if (
-        resolution.landed_terminal
-        and session.origin is SessionOrigin.DAEMON
-        and session.surface_ref is not None
-    ):
+    if resolution.landed_terminal and session.surface_ref is not None:
         logger.info(
             "landed_terminal daemon stop: session=%s surface_ref=%s "
             "pending_background_tasks=%d",

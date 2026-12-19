@@ -570,8 +570,8 @@ def _default_plan_draft_path(session: Session) -> Path:
     The target session's recorded ``worktree_path`` wins: with ``--session-id``
     an operator may run the command from any directory, and a draft that
     happens to sit in the invoker's cwd must never be bound to another
-    session's approval (#2382). A session without a recorded worktree (a
-    USER-origin session) falls back to ``<cwd>/.cw/plan-draft.md``, the same
+    session's approval (#2382). A session without a recorded worktree
+    falls back to ``<cwd>/.cw/plan-draft.md``, the same
     directory ``cw-context.json`` is read from.
     """
     if session.worktree_path is not None:

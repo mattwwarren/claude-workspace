@@ -16,15 +16,12 @@ from typing import Any
 from cw.models import (
     CW_STATE_SCHEMA_VERSION,
     DEFAULT_LOCAL_LIVENESS_BACKEND,
-    SessionOrigin,
     SessionPurpose,
 )
 from cw.native_daemon import SHORT_SESSION_ID_RE
 
 logger = logging.getLogger(__name__)
 
-
-_VALID_SESSION_ORIGINS = frozenset(v.value for v in SessionOrigin)
 
 # SessionPurpose values retired by #2130 (RFC 0013 A2), mapped to the nearest
 # live purpose. Only these two literals are coerced; any other unknown purpose
@@ -46,6 +43,7 @@ _HEX_SURFACE_REF_SCHEMA_VERSION = 5
 # version -- otherwise reconcile would misread a live process (a legacy aider
 # handle included) as dead and harvest it out from under an in-flight session.
 _EPOCH_LIVENESS_SCHEMA_VERSION = 14
+_ORIGIN_REMOVAL_VERSION = 22
 
 
 def migrate_cw_state(raw: dict[str, Any]) -> dict[str, Any]:
@@ -75,6 +73,18 @@ def migrate_cw_state(raw: dict[str, Any]) -> dict[str, Any]:
     # can condition on "is this an upgrade from version X?".
     on_disk_version = int(raw.get("schema_version") or 0)
     if isinstance(sessions, list) and on_disk_version < CW_STATE_SCHEMA_VERSION:
+        if on_disk_version < _ORIGIN_REMOVAL_VERSION:
+            before = len(sessions)
+            sessions[:] = [
+                row
+                for row in sessions
+                if not isinstance(row, dict) or row.get("origin") != "user"
+            ]
+            if dropped := before - len(sessions):
+                logger.warning("State v22 dropped %d legacy USER sessions", dropped)
+            for row in sessions:
+                if isinstance(row, dict):
+                    row.pop("origin", None)
         for session_raw in sessions:
             if not isinstance(session_raw, dict):
                 continue
@@ -88,7 +98,6 @@ def migrate_cw_state(raw: dict[str, Any]) -> dict[str, Any]:
                 _clear_non_hex_surface_refs(session_raw)
             if on_disk_version < _EPOCH_LIVENESS_SCHEMA_VERSION:
                 _clear_stale_local_liveness(session_raw)
-            _coerce_session_origin(session_raw)
             coerce_session_purpose(session_raw)
             _fill_linkage_field_defaults(session_raw)
             _fill_last_result_default(session_raw)
@@ -124,24 +133,6 @@ def _migrate_zellij_fields(session_raw: dict[str, Any]) -> None:
     else:
         session_raw.pop("zellij_pane", None)
     session_raw.pop("zellij_tab", None)
-
-
-def _coerce_session_origin(session_raw: dict[str, Any]) -> None:
-    """Reset unknown SessionOrigin values to 'user' with a warning.
-
-    A stale sessions.json containing, for example, `origin: "delegate"`
-    (a value that briefly existed in a branch but never landed) used to
-    crash every cw command at Pydantic validation. Coerce instead, so
-    users aren't locked out of their own state.
-    """
-    origin = session_raw.get("origin")
-    if isinstance(origin, str) and origin not in _VALID_SESSION_ORIGINS:
-        logger.warning(
-            "session %s has unknown origin %r; coercing to 'user'",
-            session_raw.get("id", "<unknown>"),
-            origin,
-        )
-        session_raw["origin"] = SessionOrigin.USER.value
 
 
 def coerce_session_purpose(session_raw: dict[str, Any]) -> None:

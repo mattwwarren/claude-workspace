@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from cw.config import save_state
 from cw.dev_queue import dev_queue_lock, load_dev_queue, save_dev_queue
-from cw.models import QueueItemStatus, SessionOrigin, SessionPurpose, TicketTask
+from cw.models import QueueItemStatus, SessionPurpose, TicketTask
 from cw.native_daemon import _is_native_surface_ref
 from cw.queue_rows import _is_backstop_exempt, _is_fix_dispatch_held
 from cw.reconcile._shared._constants import (
@@ -229,7 +229,6 @@ def _counts_as_roster_bound(
     session = resolve_session_for_task(row, state)
     return (
         session is not None
-        and session.origin is SessionOrigin.DAEMON
         and session.local_liveness is None
         and session.surface_ref is not None
         and _is_native_surface_ref(session.surface_ref)
@@ -296,7 +295,6 @@ def _backfill_claude_session_ids(
             session.claude_session_id is None
             and session.surface_ref is not None
             and session.status in _LIVE_STATUSES
-            and session.origin is SessionOrigin.DAEMON
         ):
             from_agents = surface_to_full.get(session.surface_ref)
             resolved = from_agents or _csid_from_transcript(session)

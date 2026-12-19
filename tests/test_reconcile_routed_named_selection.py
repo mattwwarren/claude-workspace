@@ -16,7 +16,6 @@ import pytest
 from cw.models import (
     CwState,
     LivenessBucket,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
 )
@@ -40,7 +39,6 @@ _CLIENT = "client-a"
 # Each rejection and the one field change that produces it on an otherwise
 # eligible routed-marker session.
 _REJECTION_MUTATIONS: list[tuple[MarkerRejection, dict[str, object]]] = [
-    (MarkerRejection.NOT_DAEMON, {"origin": SessionOrigin.USER}),
     (MarkerRejection.NOT_LIVE, {"status": SessionStatus.COMPLETED}),
     (MarkerRejection.ORCHESTRATOR, {"purpose": SessionPurpose.ORCHESTRATE}),
     (MarkerRejection.NO_ROUTED_RESULT, {"last_result": {"status": "stage_complete"}}),
@@ -75,10 +73,9 @@ def test_marker_rejection_none_for_routed_session(tmp_path: Path) -> None:
 
 
 def test_marker_rejection_follows_documented_order(tmp_path: Path) -> None:
-    """Two defects report the earlier check (origin before surface)."""
-    sess = _routed(tmp_path, origin=SessionOrigin.USER, surface_ref=None)
-
-    assert routed_marker_rejection(sess) is MarkerRejection.NOT_DAEMON
+    """A completed session is rejected before checking the surface."""
+    sess = _routed(tmp_path, surface_ref=None, status=SessionStatus.COMPLETED)
+    assert routed_marker_rejection(sess) is MarkerRejection.NOT_LIVE
 
 
 @pytest.mark.parametrize(

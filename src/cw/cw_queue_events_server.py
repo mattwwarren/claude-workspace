@@ -194,7 +194,6 @@ def _compute_session_deltas(
                         "event": "queue.session_reaped",
                         "session_id": session.id,
                         "surface_ref": session.surface_ref,
-                        "origin": str(session.origin),
                         "reason": str(reap_reason),
                         "from_status": prev
                         if prev is not None

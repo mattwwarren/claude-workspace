@@ -92,7 +92,6 @@ from cw.models import (
     QueueItemStatus,
     ReapPolicy,
     ReapReason,
-    SessionOrigin,
     SessionStatus,
     UsageLimitAct,
 )
@@ -232,8 +231,6 @@ def _detect_mid_turn_usage_limit_candidates(
     """
     candidates: list[ReapCandidate] = []
     for session in state.sessions:
-        if session.origin is not SessionOrigin.DAEMON:
-            continue
         if session.status not in _LIVE_STATUSES:
             continue
         if session.surface_ref is None or session.surface_ref not in native_live:

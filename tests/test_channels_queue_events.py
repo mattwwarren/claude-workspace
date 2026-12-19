@@ -49,7 +49,6 @@ from cw.models import (
     QueueItemStatus,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionStatus,
     TicketTask,
 )
@@ -167,7 +166,6 @@ def _make_session(
         id=session_id,
         name=name,
         client=client,
-        origin=SessionOrigin.USER,
         status=status,
         workspace_path=Path("/tmp/test"),
         surface_ref=None,
@@ -1077,7 +1075,6 @@ def _make_reaped_session(
     status: SessionStatus,
     reap_reason: ReapReason,
     surface_ref: str | None = "fake-ref",
-    origin: SessionOrigin = SessionOrigin.DAEMON,
 ) -> Session:
     from pathlib import Path
 
@@ -1086,7 +1083,6 @@ def _make_reaped_session(
         name=f"test-client/auto-dev/{session_id}",
         client="test-client",
         status=status,
-        origin=origin,
         workspace_path=Path("/tmp/test"),
         surface_ref=surface_ref,
         worktree_path=None,
@@ -1127,7 +1123,7 @@ class TestSessionReapedDeltaDetection:
         ev = next(e for e in events if e.get("event") == "queue.session_reaped")
         assert ev["session_id"] == "s-reaped-payload"
         assert ev["surface_ref"] == "abc12345"
-        assert ev["origin"] == "daemon"
+        assert "origin" not in ev
         assert ev["reason"] == "wall_clock_budget"
         assert ev["from_status"] == "active"
         assert ev["to_status"] == "timed_out"

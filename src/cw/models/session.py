@@ -19,7 +19,6 @@ from cw.models.enums import (
     LastResultSource,
     LivenessBucket,
     ReapReason,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -78,7 +77,6 @@ class Session(BaseModel):
     client: str
     purpose: SessionPurpose
     status: SessionStatus = SessionStatus.ACTIVE
-    origin: SessionOrigin = SessionOrigin.USER
     workspace_path: Path
     worktree_path: Path | None = None
     branch: str | None = None
@@ -245,7 +243,6 @@ def counts_toward_client_ceiling(session: Session, client_name: str) -> bool:
     """
     return (
         session.client == client_name
-        and session.origin == SessionOrigin.DAEMON
         and session.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
         and not session.is_orchestrator
     )

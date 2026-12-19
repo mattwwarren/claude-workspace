@@ -114,7 +114,6 @@ from cw.models import (
     PrState,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -325,7 +324,6 @@ class TestDispatchTickSpawnsSession:
         state = load_state()
         assert len(state.sessions) == 1
         sess = state.sessions[0]
-        assert sess.origin == SessionOrigin.DAEMON
         assert "GEN-100" in sess.name
 
         # Native daemon should have been called
@@ -384,7 +382,7 @@ class TestDispatchTickSpawnsSession:
         assert spawned == 2
 
         state = load_state()
-        workers = [s for s in state.sessions if s.origin == SessionOrigin.DAEMON]
+        workers = [s for s in state.sessions if s.id != parent.id]
         assert len(workers) == 2
         for w in workers:
             assert w.parent_session_id == parent.id
@@ -2365,7 +2363,6 @@ class TestDispatchTickReturnsCount:
             name="test-client/auto-dev/GEN-999",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -3066,7 +3063,6 @@ def test_dispatch_tick_reconciles_phantoms_before_counting(
                     name=f"{sample_client_config.name}/auto-dev/TKT-OLD",
                     client=sample_client_config.name,
                     purpose=SessionPurpose.IMPL,
-                    origin=SessionOrigin.DAEMON,
                     status=SessionStatus.ACTIVE,
                     workspace_path=sample_client_config.workspace_path,
                     surface_ref="dead",
@@ -3158,7 +3154,6 @@ def test_crash_revert_respawn_rejects_old_event_completes_new(
                     name=f"{sample_client_config.name}/auto-dev/TKT-RACE",
                     client=sample_client_config.name,
                     purpose=SessionPurpose.IMPL,
-                    origin=SessionOrigin.DAEMON,
                     status=SessionStatus.ACTIVE,
                     workspace_path=sample_client_config.workspace_path,
                     surface_ref="dead",
@@ -6586,7 +6581,6 @@ class TestSpawnCloseRaceRegression:
             name="test-client/auto-dev/RACE-1",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             status=SessionStatus.ACTIVE,
             surface_ref="fake-surface-ref",
@@ -6656,7 +6650,6 @@ class TestAccumulateTaskCost:
             id=session_id,
             name="test-client/auto-dev/GEN-1",
             client="test-client",
-            origin=SessionOrigin.USER,
             workspace_path=Path("/dev/null"),
             surface_ref=None,
             worktree_path=None,
@@ -7063,7 +7056,6 @@ class TestDispatchTickEvents:
             name="test-client/auto-dev/OTHER-1",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -8928,7 +8920,6 @@ class TestTier2LaneAllocation:
             name="test-client/auto-dev/IMPL-RUNNING",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -9043,7 +9034,6 @@ class TestLaneCapCountingWithBlockedOnUser:
             name="test-client/auto-dev/IMPL-BLOCKED",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -9334,7 +9324,6 @@ class TestLaneCapCountingWithAwaitingSignoff:
             name="test-client/auto-dev/SIGNOFF-2",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -9501,7 +9490,6 @@ def test_opencode_lane_max1_running_holds_slot(
         name="test-client/auto-dev/OC-RUNNING",
         client="test-client",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.ACTIVE,
         workspace_path=sample_client_config.workspace_path,
     )
@@ -9566,7 +9554,6 @@ def test_opencode_lane_max1_blocked_holds_slot(
         name="test-client/auto-dev/OC-BLOCKED",
         client="test-client",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.ACTIVE,
         workspace_path=sample_client_config.workspace_path,
     )
@@ -22739,7 +22726,6 @@ class TestClaimNextPendingStalePr:
             name="test-client/auto-dev/OTHER-1",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -23109,7 +23095,6 @@ class TestClaimNextPendingTrackerMcpGate:
             name="test-client/auto-dev/OTHER-1",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -23316,16 +23301,11 @@ class TestStaleDispatchSentinelRouting:
 def _mixed_ceiling_sessions() -> list[Session]:
     """One DAEMON/USER x every-status x two-client session apiece."""
     sessions: list[Session] = []
-    for i, (status, origin, client) in enumerate(
-        (s, o, c)
-        for s in SessionStatus
-        for o in SessionOrigin
-        for c in ("ceil-client", "other-client")
+    for i, (status, client) in enumerate(
+        (s, c) for s in SessionStatus for c in ("ceil-client", "other-client")
     ):
         sessions.append(
-            _make_daemon_session(
-                id=f"ceil{i:04d}", status=status, origin=origin, client=client
-            )
+            _make_daemon_session(id=f"ceil{i:04d}", status=status, client=client)
         )
     return sessions
 
@@ -23335,9 +23315,7 @@ def _legacy_ceiling_count(sessions: list[Session], name: str) -> int:
     return sum(
         1
         for s in sessions
-        if s.client == name
-        and s.origin == SessionOrigin.DAEMON
-        and s.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
+        if s.client == name and s.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
     )
 
 

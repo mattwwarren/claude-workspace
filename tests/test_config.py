@@ -58,7 +58,6 @@ from cw.models import (
     CW_STATE_SCHEMA_VERSION,
     CwState,
     Session,
-    SessionOrigin,
     SessionPurpose,
 )
 from tests._clients_yaml import ClientSpec, write_clients_yaml
@@ -1283,19 +1282,17 @@ class TestMigrateCwState:
         migrated = migrate_cw_state(raw)
         assert "zellij_tab" not in migrated["sessions"][0]
 
-    def test_unknown_origin_coerced_to_user(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_unknown_origin_removed(self, caplog: pytest.LogCaptureFixture) -> None:
         raw = {"sessions": [{"id": "s1", "origin": "delegate"}]}
         with caplog.at_level("WARNING", logger="cw._config_migrate"):
             migrated = migrate_cw_state(raw)
-        assert migrated["sessions"][0]["origin"] == SessionOrigin.USER.value
-        assert any("unknown origin" in rec.message for rec in caplog.records)
+        assert "origin" not in migrated["sessions"][0]
+        assert not any("unknown origin" in rec.message for rec in caplog.records)
 
-    def test_known_origin_preserved(self) -> None:
+    def test_daemon_origin_removed(self) -> None:
         raw = {"sessions": [{"id": "s1", "origin": "daemon"}]}
         migrated = migrate_cw_state(raw)
-        assert migrated["sessions"][0]["origin"] == "daemon"
+        assert "origin" not in migrated["sessions"][0]
 
     def test_retired_purposes_coerced_to_impl(
         self, caplog: pytest.LogCaptureFixture
@@ -1323,8 +1320,11 @@ class TestMigrateCwState:
             assert len(named) == 1, warnings
         assert not [m for m in warnings if "s3" in m], warnings
 
-    def test_v21_payload_is_not_rewalked_for_purpose(self) -> None:
-        raw = {"schema_version": 21, "sessions": [{"id": "s1", "purpose": "idea"}]}
+    def test_current_payload_is_not_rewalked_for_purpose(self) -> None:
+        raw = {
+            "schema_version": CW_STATE_SCHEMA_VERSION,
+            "sessions": [{"id": "s1", "purpose": "idea"}],
+        }
         migrated = migrate_cw_state(raw)
         assert migrated["sessions"][0]["purpose"] == "idea"
 
@@ -1360,8 +1360,8 @@ class TestMigrateCwState:
         with pytest.raises(pydantic.ValidationError):
             load_state()
 
-    def test_current_schema_version_is_21(self) -> None:
-        assert CW_STATE_SCHEMA_VERSION == 21
+    def test_current_schema_version_is_22(self) -> None:
+        assert CW_STATE_SCHEMA_VERSION == 22
 
     def test_load_state_survives_unknown_origin(self, tmp_config_dir: Path) -> None:
         # Simulate a sessions.json from a diverged branch that contains
@@ -1379,7 +1379,7 @@ class TestMigrateCwState:
             "}]}"
         )
         state = load_state()
-        assert state.sessions[0].origin == SessionOrigin.USER
+        assert state.sessions[0].id
 
     def test_v1_to_v2_fills_linkage_fields(self) -> None:
         raw = {
@@ -2325,7 +2325,7 @@ class TestMigrateCwState:
             "sessions": [{"id": "s1", "origin": "delegate"}],
         }
         migrated = migrate_cw_state(raw)
-        assert migrated["sessions"][0]["origin"] == SessionOrigin.USER.value
+        assert "origin" not in migrated["sessions"][0]
         assert migrated["sessions"][0]["parent_session_id"] is None
         assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION
 
@@ -2338,7 +2338,7 @@ class TestMigrateCwState:
         def spy(session_raw: dict[str, object]) -> None:
             calls.append(session_raw)
 
-        monkeypatch.setattr(cw._config_migrate, "_coerce_session_origin", spy)
+        monkeypatch.setattr(cw._config_migrate, "coerce_session_purpose", spy)
         raw = {
             "schema_version": CW_STATE_SCHEMA_VERSION,
             "sessions": [{"id": f"s{i}"} for i in range(50)],
@@ -2364,7 +2364,7 @@ class TestMigrateCwState:
         on_disk = json.loads(state_path.read_text())
         assert on_disk["schema_version"] == CW_STATE_SCHEMA_VERSION
 
-        monkeypatch.setattr(cw._config_migrate, "_coerce_session_origin", spy)
+        monkeypatch.setattr(cw._config_migrate, "coerce_session_purpose", spy)
         loaded = load_state()
         assert calls == []
         assert [s.id for s in loaded.sessions] == ["lazy0001"]
@@ -2489,7 +2489,6 @@ class TestMutateState:
             id=sid,
             name=f"client-a/{sid}",
             client="client-a",
-            origin=SessionOrigin.USER,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
             worktree_path=None,

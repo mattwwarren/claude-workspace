@@ -14,7 +14,7 @@ import json
 from typing import TYPE_CHECKING
 
 from cw.bindings_block import BINDINGS_BEGIN, bindings_block_for
-from cw.models import SessionOrigin, TicketTask
+from cw.models import TicketTask
 from cw.models.bindings import Harness
 from cw.opencode_runner import build_stage_prompt
 from cw.spawn import _write_hook_context
@@ -53,7 +53,6 @@ def test_claude_native_stamps_the_block_into_the_context(tmp_path: Path) -> None
         client="client-a",
         purpose="impl",
         ticket_id=_TICKET,
-        origin=SessionOrigin.DAEMON,
         write_stop_hook=False,
         bindings_block=block,
     )

@@ -14,7 +14,6 @@ from cw.cli import main
 from cw.models import (
     CwState,
     OrchestratorEventType,
-    SessionOrigin,
     SessionStatus,
 )
 from cw.session_resume_trigger import (
@@ -45,7 +44,6 @@ def _session(sample_client: ClientConfig, **overrides: object) -> Session:
         "id": _SESSION_ID,
         "name": "test-client/auto-dev/2212",
         "client": "test-client",
-        "origin": SessionOrigin.DAEMON,
         "status": SessionStatus.IDLE,
         "workspace_path": sample_client.workspace_path,
         "worktree_path": sample_client.workspace_path,

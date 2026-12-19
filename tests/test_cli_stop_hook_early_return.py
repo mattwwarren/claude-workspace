@@ -2,9 +2,8 @@
 
 Every silent ``return`` in ``cw signal-stop`` now leaves a record on the
 pinned logger ``cw.cli.stop_hook``, and a ``session.stop_hook_early_return``
-event when the session is DAEMON-proven (plus the anomalous
-``session_not_found``). USER-origin and unknown-origin sessions get a log line
-and no event. Recording never changes what the hook does and never raises.
+event for a known worker or the anomalous ``session_not_found``. Other unknown
+sessions only log. Recording never changes what the hook does and never raises.
 
 Most cases drive the real command through ``_invoke_hook_command``. The four
 ``rescued is None`` reasons other than ``no_sentinel_deferred`` and the routed
@@ -39,7 +38,6 @@ from cw.config import load_state, save_state
 from cw.events import read_events
 from cw.models import (
     OrchestratorEventType,
-    SessionOrigin,
     SessionStatus,
 )
 from cw.models.orchestrator_config.operator_forward import _DEFAULT_OPERATOR_EVENT_TYPES
@@ -143,7 +141,6 @@ class TestBackgroundTasksPending:
             "client": "client-a",
             "ticket_id": "940",
             "claude_session_id": "claude-uuid-2229",
-            "origin": "daemon",
             "session_status": "active",
             "background_task_count": 2,
             "cwd": str(worktree),
@@ -151,20 +148,19 @@ class TestBackgroundTasksPending:
         [record] = _records(logs, "background_tasks_pending")
         assert record.levelno == logging.INFO
 
-    def test_user_origin_session_logs_only(
+    def test_worker_records_one_pending_task(
         self, tmp_config_dir: Path, tmp_path: Path, logs: pytest.LogCaptureFixture
     ) -> None:
         worktree = _worktree(tmp_path)
         _seed_session(tmp_path)
-        _set_session(origin=SessionOrigin.USER)
 
         _invoke_hook_command(
             "signal-stop", _stop_payload(worktree, background_tasks=_bg(1))
         )
 
-        assert _events() == []
+        assert _events()[0]["background_task_count"] == 1
         [record] = _records(logs, "background_tasks_pending")
-        assert record.levelno == logging.DEBUG
+        assert record.levelno == logging.INFO
 
     def test_unknown_session_logs_only(
         self, tmp_config_dir: Path, tmp_path: Path, logs: pytest.LogCaptureFixture
@@ -246,7 +242,7 @@ class TestLockedSkips:
 
         [event] = _events()
         assert event["reason"] == "session_not_found"
-        assert event["origin"] is None
+        assert "origin" not in event
         assert event["session_name"] is None
         assert event["session_status"] is None
         assert event["background_task_count"] == 0
@@ -272,22 +268,22 @@ class TestLockedSkips:
         [event] = _events()
         assert event["reason"] == "session_settled"
         assert event["session_status"] == status.value
-        assert event["origin"] == "daemon"
+        assert "origin" not in event
         [record] = _records(logs, "session_settled")
         assert record.levelno == logging.INFO
 
-    def test_user_settled_logs_debug_only(
+    def test_idle_records_settled(
         self, tmp_config_dir: Path, tmp_path: Path, logs: pytest.LogCaptureFixture
     ) -> None:
         worktree = _worktree(tmp_path)
         _seed_session(tmp_path)
-        _set_session(origin=SessionOrigin.USER, status=SessionStatus.IDLE)
+        _set_session(status=SessionStatus.IDLE)
 
         _invoke_hook_command("signal-stop", _stop_payload(worktree))
 
-        assert _events() == []
+        assert len(_events()) == 1
         [record] = _records(logs, "session_settled")
-        assert record.levelno == logging.DEBUG
+        assert record.levelno == logging.INFO
 
     def test_stale_claude_session_records_event(
         self, tmp_config_dir: Path, tmp_path: Path, logs: pytest.LogCaptureFixture
@@ -302,19 +298,16 @@ class TestLockedSkips:
         assert event["reason"] == "stale_claude_session"
         assert load_state().sessions[0].status is SessionStatus.ACTIVE
 
-    def test_user_origin_logs_debug_and_marks_idle(
-        self, tmp_config_dir: Path, tmp_path: Path, logs: pytest.LogCaptureFixture
+    def test_worker_finishes_without_skip(
+        self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
         worktree = _worktree(tmp_path)
         _seed_session(tmp_path)
-        _set_session(origin=SessionOrigin.USER)
 
         _invoke_hook_command("signal-stop", _stop_payload(worktree))
 
         assert _events() == []
-        assert load_state().sessions[0].status is SessionStatus.IDLE
-        [record] = _records(logs, "user_origin")
-        assert record.levelno == logging.DEBUG
+        assert load_state().sessions[0].status is SessionStatus.COMPLETED
 
 
 class TestResolveStopUnderLockContract:
@@ -341,7 +334,6 @@ class TestResolveStopUnderLockContract:
         [
             ({"status": SessionStatus.COMPLETED}, StopEarlyReturn.SESSION_SETTLED),
             ({"surface_ref": "abcdef12"}, StopEarlyReturn.STALE_CLAUDE_SESSION),
-            ({"origin": SessionOrigin.USER}, StopEarlyReturn.USER_ORIGIN),
         ],
     )
     def test_skips_carry_reason_and_session(

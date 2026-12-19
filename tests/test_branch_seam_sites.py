@@ -30,7 +30,6 @@ from cw.models import (
     OrchestratorConfig,
     PendingFixDispatch,
     QueueItemStatus,
-    SessionOrigin,
     SessionStatus,
     Stage,
     TicketTask,
@@ -722,11 +721,7 @@ def test_merge_state_prepass_probes_the_row_branch(
     recorder = _merged_recorder(
         monkeypatch, "cw.reconcile._deps.pr_is_merged_for_ticket"
     )
-    pre_state = CwState(
-        sessions=[
-            _claim_session(status=SessionStatus.ACTIVE, origin=SessionOrigin.DAEMON)
-        ]
-    )
+    pre_state = CwState(sessions=[_claim_session(status=SessionStatus.ACTIVE)])
 
     merged, blocked = _capture_merge_state(
         pre_state,
