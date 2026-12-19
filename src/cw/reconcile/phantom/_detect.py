@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from cw.auto_dev_result import INTERMEDIATE_ADVANCE_STATUSES, AutoDevResult
 from cw.config import get_client
+from cw.dispatch_state_marks import load_usage_limit_clear_marks
 from cw.exceptions import CwError
 from cw.models import DEFAULT_LANE, OrchestratorConfig, QueueItemStatus
 from cw.reconcile import _shared
@@ -21,6 +22,7 @@ from cw.reconcile._shared import (
     ProposedAction,
     ReapCandidate,
     _has_terminal_sentinel,
+    _locate_session_transcript,
     _parse_any_sentinel_from_transcript,
     _transcript_age_seconds,
     stage_refusal_latched,
@@ -335,11 +337,44 @@ def _needs_dirty_check(_session: Session, outcome: _PreDirtyOutcome) -> bool:
     return outcome.candidate is None
 
 
+def _phantom_usage_limit_is_current(
+    session: Session, *, now: datetime, config: OrchestratorConfig
+) -> bool:
+    """Bound phantom backoff even when signal_only leaves the session live (#4431).
+
+    A dead transcript can end with the same limit indefinitely. Require both
+    proximity to its tail (#1345) and freshness at this tick. For legacy
+    records with no timestamp use only the session transcript's mtime, never
+    the activity of a sibling or subagent. An operator clear acknowledges
+    earlier evidence from this client, even inside the freshness window.
+    """
+    detection = _shared.detect_usage_limit(session)
+    window = _shared.USAGE_LIMIT_BACKOFF_WINDOW_SECONDS
+    if not _shared.usage_limit_is_recent(detection, window_seconds=window):
+        return False
+    if detection.matched_at is not None:
+        observed = detection.matched_at.timestamp()
+    else:
+        path = _locate_session_transcript(session)
+        if path is None:
+            return False
+        try:
+            observed = path.stat().st_mtime
+        except OSError:
+            return False
+    age = now.timestamp() - observed
+    if not 0 <= age <= window or age >= config.usage_limit_backoff_seconds:
+        return False
+    cleared = load_usage_limit_clear_marks().get(session.client)
+    return cleared is None or observed > cleared.timestamp()
+
+
 def _crash_candidate(
     session: Session,
     outcome: _PreDirtyOutcome,
     worktree_dirty_reason: str | None,
     *,
+    now: datetime,
     config: OrchestratorConfig,
 ) -> ReapCandidate:
     """The CRASH_COMPLETE candidate for a phantom past its dirty check."""
@@ -356,11 +391,8 @@ def _crash_candidate(
         # Scan for usage-limit text in the transcript so the dispatch loop can
         # engage its backoff when a phantom was killed by a rate limit, not a
         # code bug (#804).
-        usage_limit_detected=(
-            _shared.usage_limit_is_recent(
-                _shared.detect_usage_limit(session),
-                window_seconds=_shared.USAGE_LIMIT_BACKOFF_WINDOW_SECONDS,
-            )
+        usage_limit_detected=_phantom_usage_limit_is_current(
+            session, now=now, config=config
         ),
         # #1923: scan for the provider-overload (API 529) signature so the
         # operator can see the phantom was likely caused by an upstream
@@ -415,7 +447,8 @@ def _detect_phantom_candidates(
     task_by_ticket is used to stamp candidate.lane from the owning task's lane
     (GitHub #560). When None or the ticket has no task, lane defaults to DEFAULT_LANE.
 
-    now is used for the already_refused veto's diagnostic transcript staleness
+    now bounds phantom usage-limit evidence (#4431) and is used for the
+    already_refused veto's diagnostic transcript staleness
     (#1281, #2405) — see _sentinel_mismatch_veto_candidate.
 
     config bounds that veto (#1449): its ``sentinel_mismatch_veto_cap`` caps how
@@ -455,7 +488,11 @@ def _detect_phantom_candidates(
                 continue
         candidates.append(
             _crash_candidate(
-                session, outcome, worktree_dirty_reason, config=effective_config
+                session,
+                outcome,
+                worktree_dirty_reason,
+                now=now,
+                config=effective_config,
             )
         )
     return candidates

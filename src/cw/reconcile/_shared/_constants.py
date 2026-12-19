@@ -44,10 +44,9 @@ TRANSCRIPT_LIVENESS_WINDOW_SECONDS = 300
 # Recency bound for treating a detected usage-limit message as the *current*
 # reason a session stalled or was reaped (GitHub #1345). A limit message far
 # behind the transcript's own tail is stale backstory (an early rate-limit the
-# worker recovered from), not a live cutoff. The gate is anchored to the
-# transcript's last content-bearing record, NOT wall-clock now, so a long-
-# quiescent transcript isn't judged against real elapsed time. Reuses the same
-# 300s "how recent counts as now" horizon the liveness watchdog uses above.
+# worker recovered from), not a live cutoff. The shared gate compares to the
+# last content-bearing record. Phantom backoff also checks this horizon
+# against wall time because a dead session can stay live in state (#4431).
 USAGE_LIMIT_BACKOFF_WINDOW_SECONDS = TRANSCRIPT_LIVENESS_WINDOW_SECONDS
 # Tighter recency bound for the salvage low-path (#1345). Salvage stamps a
 # terminal USAGE_LIMIT_CUTOFF disposition and (per #1336) preserves the

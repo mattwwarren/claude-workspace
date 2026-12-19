@@ -7118,6 +7118,12 @@ runs this same probe first.
   `detected_at`. It is a historical marker, not expiry-checked.
 - A transcript-derived (reconcile) detection does not touch a client whose
   window is still open. It arms only the known clients with no open window.
+- For a worker missing from the roster, the limit message must be within
+  five minutes of both the transcript tail and the reconcile tick (#4431).
+  For messages without a timestamp, the worker transcript's modification
+  time supplies the age. A shorter configured back-off also limits the
+  age. Clearing the source client suppresses earlier evidence from that
+  client. A fresh limit from another client can still trigger back-off.
 - A failed persist of a window logs a warning and emits no
   `dispatch.usage_limit_armed` event. The loop still backs off in memory for
   that process. Check the log for `did not persist` when an expected armed

@@ -17,6 +17,7 @@ from types import ModuleType
 from typing import Any
 from unittest.mock import MagicMock
 
+import freezegun
 import pytest
 
 from cw._lock_guard import LockRank, is_rank_held
@@ -259,7 +260,7 @@ def test_reconcile_usage_limited_true_from_phantom_path(
 
     home = Path.home()
 
-    started_at = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+    started_at = datetime.now(UTC) - timedelta(minutes=2)
     worktree = tmp_path / "wt-phantom-ul"
     surface_ref = "dead-ul-r"  # 8-char short id that doesn't appear in live set
 
@@ -307,6 +308,7 @@ def test_reconcile_usage_limited_true_from_phantom_path(
     assert "phantom-ul-reconcile" in report.reverted_ticket_ids
 
 
+@freezegun.freeze_time("2026-01-01T00:02:00Z")
 def test_reconcile_usage_limited_false_from_incomplete_phantom_transcript(
     tmp_config_dir: Path,
     tmp_path: Path,
@@ -369,6 +371,34 @@ def test_reconcile_usage_limited_false_from_incomplete_phantom_transcript(
     assert report.usage_limited is False
 
 
+def test_stale_phantom_does_not_rearm_signal_only(
+    tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4431: the same parked phantom can be seen on every tick for hours."""
+    slug = "stale-phantom"
+    _setup_stalled_ul_session(
+        tmp_path,
+        monkeypatch,
+        records=[
+            _ul_record("Usage limit reached, so I'm stopping.", "2026-01-01T00:00:20Z")
+        ],
+        slug=slug,
+    )
+    monkeypatch.setattr(
+        "cw.reconcile.core.load_orchestrator_config", OrchestratorConfig
+    )
+    queue = load_dev_queue()
+    queue.tasks[0].status = QueueItemStatus.BLOCKED_ON_USER
+    save_dev_queue(queue)
+    for tick in ("2026-01-01T14:00:00Z", "2026-01-01T14:00:30Z"):
+        with freezegun.freeze_time(tick):
+            report = reconcile()
+        assert report.phantom_session_ids == [slug]
+        assert report.usage_limited is False
+        assert load_state().sessions[0].status == SessionStatus.ACTIVE
+        assert load_dev_queue().tasks[0].status == QueueItemStatus.BLOCKED_ON_USER
+
+
 def _setup_stalled_ul_session(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -376,8 +406,7 @@ def _setup_stalled_ul_session(
     records: list[dict[str, object]],
     slug: str,
 ) -> None:
-    """Wire up a headless daemon session whose ancient started_at trips the
-    wall-clock watchdog, with a real timestamped transcript for the recency gate."""
+    """Wire a roster-absent daemon session with a real transcript."""
     monkeypatch.setattr("cw.reconcile.core.load_orchestrator_config", _auto_config)
     # The worktree is a plain directory, which the real dirty check would park
     # as an unresolved branch (#2662); stub it clean, not the condition here.
@@ -420,7 +449,8 @@ def _setup_stalled_ul_session(
     )
 
 
-def test_watchdog_usage_limited_true_when_limit_message_at_tail(
+@freezegun.freeze_time("2026-01-01T00:05:15Z")
+def test_phantom_usage_limited_true_when_limit_message_at_tail(
     tmp_config_dir: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -445,7 +475,8 @@ def test_watchdog_usage_limited_true_when_limit_message_at_tail(
     assert "watchdog-ul-recent" in report.reverted_ticket_ids
 
 
-def test_watchdog_usage_limited_false_when_limit_message_stale_and_reap_unrelated(
+@freezegun.freeze_time("2026-01-01T00:05:15Z")
+def test_phantom_usage_limited_false_when_limit_message_stale_and_reap_unrelated(
     tmp_config_dir: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -472,13 +503,13 @@ def test_watchdog_usage_limited_false_when_limit_message_stale_and_reap_unrelate
     assert "watchdog-ul-stale" in report.reverted_ticket_ids
 
 
-def test_watchdog_usage_limited_true_when_timestamp_missing(
+@freezegun.freeze_time("2026-01-01T00:05:15Z")
+def test_phantom_usage_limited_true_when_timestamp_missing(
     tmp_config_dir: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#1345: a limit message with no parseable timestamp has no recency anchor
-    → the backoff site's fail_open=True default still arms report.usage_limited."""
+    """An undated match in a recently written transcript still arms backoff."""
     _setup_stalled_ul_session(
         tmp_path,
         monkeypatch,
