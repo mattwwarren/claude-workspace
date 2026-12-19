@@ -202,8 +202,8 @@ the agent is alive.
    primitive. **Caveat:** auto-respawn is correct for headless dispatch,
    wrong for interactive — per-origin respawn-policy config needed in Phase C
    (the `dispatch.respawnFlags` field in roster.json is the knob).
-4. **`cw bg` independence** — confirmed by code reading. `background_session`
-   has no `send-keys` / no `/session-done` injection; the docstring claim is
+4. **Independence of the former `bg` command** — confirmed by code reading. `background_session`
+   has no `send-keys` / no wrap-up command injection; the docstring claim is
    aspirational. Only multiplexer dep is the optional `--notify` path
    (`_notify_sibling`), trivially removable.
 
@@ -220,7 +220,7 @@ where it overlaps:
 | Phase | Scope | Ticket |
 |---|---|---|
 | **B** | Origin-aware Stop hook + safe `settings.local.json` write for interactive sessions | new |
-| **C** | `cw start` / `cw resume` → daemon-only via `claude --bg` + `claude attach`. Per-origin respawn-policy config. | new |
+| **C** | the former `start` and `resume` commands → daemon-only via `claude --bg` + `claude attach`. Per-origin respawn-policy config. | new |
 | **D** | Remove `MultiplexerAdapter` from `reconcile.py`, `dispatch.py`, `doctor.py`, `orchestrate.py`. Replace liveness checks with `claude agents --json` + roster reads. | new |
 | **F** | Delete `src/cw/cmux.py`, `src/cw/tmux.py`, `MultiplexerAdapter` protocol, associated tests. One-time `sessions.json` migration clearing non-hex `surface_ref` values. | #119 (narrowed) |
 

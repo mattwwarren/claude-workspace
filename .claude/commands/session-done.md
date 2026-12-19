@@ -7,26 +7,12 @@ argument-hint: [--plan <path>] [--issue <number>] [--sync] [--no-sync] [--comple
 
 End your work session with automated progress tracking, handoff generation, and sync to GitHub Issues and/or Notion.
 
-## Usage
+## Arguments
 
-```bash
-# Auto-detect plan from marker
-/session-done
-
-# GitHub Issue integration
-/session-done --issue 52                           # Post summary to GitHub Issue #52
-/session-done --issue 52 --completed "Task 1,Task 2"  # Mark specific tasks complete
-
-# Notion integration
-/session-done --sync                               # Sync to Notion
-
-# Combined
-/session-done --issue 52 --sync                    # GitHub + Notion sync
-
-# Legacy plan-based
-/session-done --plan path/to/plan.md               # Specify plan explicitly
-/session-done --no-sync                            # Skip all syncing
-```
+With no arguments, detect the active plan from the todo marker. Use
+`--plan <path>` to select a plan explicitly, `--sync` for Notion sync
+or `--no-sync` to skip all syncing. Combine `--issue <number>` with
+`--sync` to update both trackers.
 
 ## What This Command Does
 
@@ -43,10 +29,10 @@ End your work session with automated progress tracking, handoff generation, and 
 
 ## GitHub Issue Integration
 
-When working on a GitHub Issue (via `/start-issue`):
+Example arguments for a GitHub issue from `/start-issue`
 
-```bash
-/session-done --issue 52
+```text
+--issue 52
 ```
 
 **What happens:**
@@ -56,8 +42,8 @@ When working on a GitHub Issue (via `/start-issue`):
 4. Updates plan frontmatter with GitHub sync metadata
 
 **With explicit task completion:**
-```bash
-/session-done --issue 52 --completed "Task 1,Task 2,Task 3"
+```text
+--issue 52 --completed "Task 1,Task 2,Task 3"
 ```
 
 ## Plan Marker System
