@@ -27,6 +27,7 @@ import re
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from cw.backend_mcp_config import is_codex_app
 from cw.codex_review import (
     _AUDIT_ARGV_FLAGS,
     _exec_policy_argv,
@@ -91,6 +92,9 @@ def resolve_ticket_tool(
         named = tickets.tool_name(backend, op)
         if named is not None:
             return named
+        if backend == CODEX_BACKEND and is_codex_app(tickets.mcp_server(backend) or ""):
+            msg = f"Codex app binding needs an explicit tools.{op.value} name"
+            raise TrackerIoConfigError(TrackerIoReason.TRACKER_UNSUPPORTED, msg)
     return default
 
 
@@ -206,6 +210,25 @@ def narrowing_for(server: str, declared: Sequence[str]) -> ToolNarrowing:
     return ToolNarrowing.PER_TOOL if server in declared else ToolNarrowing.PER_SERVER
 
 
+def app_tool_args(server: str, tools: Sequence[str]) -> list[str]:
+    """Translate namespace_tool to namespace.tool and quote it as one TOML key."""
+    # Codex exposes namespace_tool to the model but keys permissions by namespace.tool.
+    # The unqualified MCP defaults (get_issue, create_comment) are not app tool IDs.
+    entries = ",".join(
+        json.dumps(tool.replace("_", ".", 1)) + "={enabled=true}" for tool in tools
+    )
+    return [
+        "-c",
+        "apps._default.enabled=false",
+        "-c",
+        f"apps.{server}.enabled=true",
+        "-c",
+        f"apps.{server}.default_tools_enabled=false",
+        "-c",
+        f"apps.{server}.tools={{{entries}}}",
+    ]
+
+
 def build_tracker_io_argv(
     *,
     server: str,
@@ -217,7 +240,8 @@ def build_tracker_io_argv(
 ) -> list[str]:
     """Return the tracker-IO turn's ``codex exec`` argv (prompt goes on stdin).
 
-    *tools* is the allowlist for this turn (see :func:`turn_tools`). Under
+    Built-in app IDs use per-tool app overrides for every turn.
+    For other bindings, *tools* is the allowlist (see :func:`turn_tools`). Under
     ``PER_TOOL`` it becomes ``mcp_servers.<server>.enabled_tools``. Under
     ``PER_SERVER`` or ``NONE`` (a plugin app, #3695) the server is addressed as
     ``apps.<server>.default_tools_enabled=true`` and *tools* is ignored: the
@@ -227,7 +251,12 @@ def build_tracker_io_argv(
     not a plain identifier.
     """
     validate_server_name(server)
-    if narrowing is ToolNarrowing.PER_TOOL:
+    if (
+        is_codex_app(server)
+        and narrowing_for(server, other_servers) is ToolNarrowing.PER_SERVER
+    ):
+        scoped = app_tool_args(server, tools)
+    elif narrowing is ToolNarrowing.PER_TOOL:
         allowlist = json.dumps(list(tools), separators=(",", ":"))
         scoped = [
             "-c",

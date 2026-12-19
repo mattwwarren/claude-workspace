@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING
 
 from cw.backend_mcp_config import (
     McpState,
+    is_codex_app,
     read_backend_mcp,
     scan_declared_servers,
 )
@@ -242,7 +243,7 @@ def courier_preflight(
     except TrackerIoConfigError as exc:
         return exc.reason
     narrowing = narrowing_for(server, scan_declared_servers(CODEX_BACKEND).names)
-    if narrowing is ToolNarrowing.PER_TOOL:
+    if narrowing is ToolNarrowing.PER_TOOL or is_codex_app(server):
         refusal = _check_declared(server, client)
         if refusal is not None:
             return refusal

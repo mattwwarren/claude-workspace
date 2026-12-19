@@ -206,3 +206,21 @@ class TestRefreshTurnKind:
         )
         assert "apps.linear.default_tools_enabled=true" in argv
         assert "enabled_tools" not in " ".join(argv)
+
+
+@pytest.mark.parametrize("scope", [ToolNarrowing.PER_TOOL, ToolNarrowing.PER_SERVER])
+def test_app_comment_turn_uses_only_requested_tools(scope: ToolNarrowing) -> None:
+    argv = build_tracker_io_argv(
+        server="asdk_app_example",
+        tools=("linear_save_comment", "linear_list_comments"),
+        schema_path=_SCHEMA,
+        output_path=_OUT,
+        other_servers=(),
+        narrowing=scope,
+    )
+    assert (
+        'apps.asdk_app_example.tools={"linear.save_comment"={enabled=true},"linear.list_comments"={enabled=true}}'
+        in argv
+    )
+    assert "apps.asdk_app_example.default_tools_enabled=false" in argv
+    assert not any("mcp_servers.asdk_app_example" in arg for arg in argv)

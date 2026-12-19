@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+from cw.backend_mcp_config import is_codex_app
 from cw.codex_review import (
     _AUDIT_ARGV_FLAGS,
     _exec_policy_argv,
@@ -37,6 +38,7 @@ from cw.tracker import TRACKER_LINEAR
 from cw.tracker_io import TrackerIoConfigError, TrackerIoReason
 from cw.tracker_io._argv import (
     _disable_others,
+    app_tool_args,
     resolve_ticket_tool,
     validate_server_name,
 )
@@ -89,6 +91,11 @@ def _mcp_argv(
     if mcp_server is None or read_tools is None:
         return _disable_others("", other_servers)
     validate_server_name(mcp_server)
+    if is_codex_app(mcp_server) and mcp_server not in other_servers:
+        return [
+            *app_tool_args(mcp_server, read_tools),
+            *_disable_others(mcp_server, other_servers),
+        ]
     allowlist = json.dumps(list(read_tools), separators=(",", ":"))
     return [
         "-c",

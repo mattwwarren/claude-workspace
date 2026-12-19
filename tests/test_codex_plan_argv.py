@@ -163,3 +163,42 @@ class TestResolvedReadTools:
             "linear_get_issue",
             "linear_list_comments",
         )
+
+
+def test_app_plan_only_enables_issue_reads(tmp_path: Path) -> None:
+    argv = build_plan_argv(
+        schema_path=tmp_path / "schema",
+        output_path=tmp_path / "out",
+        model=None,
+        reasoning_effort=None,
+        mcp_server="asdk_app_example",
+        read_tools=("linear_get_issue", "linear_list_comments"),
+        other_servers=("other",),
+    )
+    assert (
+        'apps.asdk_app_example.tools={"linear.get_issue"={enabled=true},"linear.list_comments"={enabled=true}}'
+        in argv
+    )
+    assert "apps.asdk_app_example.default_tools_enabled=false" in argv
+    assert "apps._default.enabled=false" in argv
+    assert "mcp_servers.other.enabled=false" in argv
+    assert not any("mcp_servers.asdk_app_example" in arg for arg in argv)
+
+
+def test_app_requires_explicit_tool_names() -> None:
+    tickets = bindings_linear_mcp(server="asdk_app_example").tickets
+    with pytest.raises(TrackerIoConfigError, match=r"tools\.get"):
+        read_tools_for(TRACKER_LINEAR, tickets)
+
+
+def test_declared_server_wins_over_app_prefix(tmp_path: Path) -> None:
+    argv = _argv(
+        tmp_path,
+        tracker=TRACKER_LINEAR,
+        mcp_server="asdk_app_example",
+        other_servers=("asdk_app_example",),
+    )
+    assert (
+        'mcp_servers.asdk_app_example.enabled_tools=["get_issue","list_comments"]'
+        in argv
+    )
