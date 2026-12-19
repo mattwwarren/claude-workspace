@@ -20,11 +20,15 @@ Anything the peek cannot decide falls back to the full-parse semantics that
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import re
 import shutil
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from cw._config_migrate import ORIGIN_REMOVAL_VERSION
+from cw.atomic import atomic_write_bytes, atomic_write_text
 from cw.models import CW_STATE_SCHEMA_VERSION
 
 if TYPE_CHECKING:
@@ -90,3 +94,39 @@ def backup_legacy_state(path: Path) -> None:
         with contextlib.suppress(FileNotFoundError):
             tmp.unlink()
         raise
+
+
+def backup_retired_sessions(path: Path) -> None:
+    """Record a v22 retirement before overwriting state, even with an old backup.
+
+    The caller holds sessions_lock. A retry of the same input reuses its
+    private snapshot and audit. An I/O failure aborts the state write.
+    """
+    version = on_disk_schema_version(path)
+    if version is None or version >= ORIGIN_REMOVAL_VERSION:
+        return
+    payload = path.read_bytes()
+    rows = json.loads(payload).get("sessions", [])
+    dropped = [
+        row.get("id")
+        for row in rows
+        if isinstance(row, dict) and row.get("origin") != "daemon"
+    ]
+    if not dropped:
+        return
+    prefix = f".{path.name}.v22-{hashlib.sha256(payload).hexdigest()}"
+    snapshot = path.with_name(prefix + ".backup")
+    audit = path.with_name(prefix + ".json")
+    if audit.exists() and snapshot.exists():
+        return
+    atomic_write_bytes(snapshot, payload)
+    record = {
+        "migration": ORIGIN_REMOVAL_VERSION,
+        "source_version": version,
+        "timestamp": datetime.now(UTC).isoformat(),
+        "reason": "Retired USER sessions",
+        "count": len(dropped),
+        "session_ids": dropped,
+        "backup": snapshot.name,
+    }
+    atomic_write_text(audit, json.dumps(record) + "\n")

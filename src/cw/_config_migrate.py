@@ -43,7 +43,7 @@ _HEX_SURFACE_REF_SCHEMA_VERSION = 5
 # version -- otherwise reconcile would misread a live process (a legacy aider
 # handle included) as dead and harvest it out from under an in-flight session.
 _EPOCH_LIVENESS_SCHEMA_VERSION = 14
-_ORIGIN_REMOVAL_VERSION = 22
+ORIGIN_REMOVAL_VERSION = 22
 
 
 def migrate_cw_state(raw: dict[str, Any]) -> dict[str, Any]:
@@ -73,7 +73,7 @@ def migrate_cw_state(raw: dict[str, Any]) -> dict[str, Any]:
     # can condition on "is this an upgrade from version X?".
     on_disk_version = int(raw.get("schema_version") or 0)
     if isinstance(sessions, list) and on_disk_version < CW_STATE_SCHEMA_VERSION:
-        if on_disk_version < _ORIGIN_REMOVAL_VERSION:
+        if on_disk_version < ORIGIN_REMOVAL_VERSION:
             # Before v22, missing origins defaulted to USER and unknown
             # strings were coerced to USER. Never promote either to workers.
             for row in sessions:
