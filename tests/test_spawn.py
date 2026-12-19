@@ -1645,54 +1645,43 @@ class TestWriteHookContext:
             ticket_id=ticket_id,
         )
 
-    def test_write_hook_context_daemon_origin_clobbers(
+    def test_write_hook_context_refreshes_worker_template(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        """DAEMON-origin: pre-existing settings.local.json gets overwritten.
-
-        The worktree was freshly created by cw, so any content there is from
-        a prior (now defunct) cw spawn — safe to clobber with the current
-        hook template.
-        """
         worktree = tmp_path / "worktree"
-        claude_dir = worktree / ".claude"
-        claude_dir.mkdir(parents=True)
-        settings_path = claude_dir / "settings.local.json"
-        prior = {"hooks": {"Stop": [{"matcher": "", "hooks": [{"x": "y"}]}]}}
-        settings_path.write_text(json.dumps(prior))
-
         self._call(worktree)
-
-        rewritten = json.loads(settings_path.read_text())
-        stop_hooks = rewritten["hooks"]["Stop"]
-        assert any(
-            entry["hooks"][0]["command"]
-            == _stop_hook_command((claude_dir / "cw-context.json").resolve())
-            for entry in stop_hooks
+        path = worktree / ".claude" / "settings.local.json"
+        original = path.read_bytes()
+        self._call(worktree)
+        assert path.read_bytes() == original
+        command = json.loads(original)["hooks"]["Stop"][0]["hooks"][0]["command"]
+        assert command == _stop_hook_command(
+            (worktree / HOOK_CONTEXT_RELATIVE_PATH).resolve()
         )
-        # The guard bakes in the absolute context path of THIS worktree (#2226):
-        # no env var, no relative path, no cwd dependence.
-        command = stop_hooks[0]["hooks"][0]["command"]
-        assert str((worktree / HOOK_CONTEXT_RELATIVE_PATH).resolve()) in command
         assert "$" not in command
-        # Prior unrelated content is gone — confirms blind overwrite.
-        assert rewritten != prior
 
-    def test_write_hook_context_replaces_prior_settings(
-        self, tmp_config_dir: Path, tmp_path: Path
+    @pytest.mark.parametrize(
+        "prior",
+        [
+            '{"permissions": {"allow": ["Bash(ls)"]}}',
+            '{"hooks": {"Stop": [{"hooks": [{"command": "custom"}]}]}}',
+            '{"env": {"TMPDIR": "/custom"}}',
+            "{",
+        ],
+    )
+    def test_write_hook_context_preserves_operator_settings(
+        self, tmp_config_dir: Path, tmp_path: Path, prior: str
     ) -> None:
-        """Replace stale settings on a worker worktree."""
+        from cw.exceptions import HookContextConflictError
 
         worktree = tmp_path / "worktree"
-        claude_dir = worktree / ".claude"
-        claude_dir.mkdir(parents=True)
-        settings_path = claude_dir / "settings.local.json"
-        prior_text = json.dumps({"permissions": {"allow": ["Bash(ls)"]}})
-        settings_path.write_text(prior_text)
-
-        self._call(worktree)
-
-        assert "Stop" in json.loads(settings_path.read_text())["hooks"]
+        path = worktree / ".claude" / "settings.local.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(prior)
+        with pytest.raises(HookContextConflictError, match="Cannot replace"):
+            self._call(worktree)
+        assert path.read_text() == prior
+        assert not (worktree / HOOK_CONTEXT_RELATIVE_PATH).exists()
 
     def test_write_hook_context_worker_writes_when_no_settings(
         self, tmp_config_dir: Path, tmp_path: Path

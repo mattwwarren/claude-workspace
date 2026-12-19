@@ -51,7 +51,7 @@ from cw.native_daemon import (
 )
 from cw.reconcile import _csid_from_transcript, ticket_id_for_session
 from cw.session_retention import find_session_by_id
-from cw.spawn_hooks import _build_hook_settings
+from cw.spawn_hooks import _build_hook_settings, check_worker_settings
 from cw.stage_verification.spawn_queue_metadata import queue_metadata_for_spawn
 from cw.worker_effort import resolve_worker_effort_args
 from cw.worker_profile_launch import worker_profile_args
@@ -525,6 +525,7 @@ def _write_hook_context(
             "env": daemon_worker_tmpdir_env(worktree.resolve()),
             **(extra_settings or {}),
         }
+        check_worker_settings(worktree, context_path, settings_path, settings)
         atomic_write_text(settings_path, json.dumps(settings, indent=2) + "\n")
     context: dict[str, object] = {
         "schema_version": CW_CONTEXT_SCHEMA_VERSION,
