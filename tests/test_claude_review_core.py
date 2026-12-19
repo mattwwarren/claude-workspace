@@ -105,7 +105,18 @@ _EXTRAS_MARKER = "REVIEW-EXTRAS-MARKER-7f3a\n"
 def wt_with_config(make_git_repo: Callable[..., Path]) -> Path:
     """Like ``wt``, but the default branch (and ``origin/main``) holds the extras."""
     repo = make_git_repo("claude-core-config")
-    _seed_default_branch_config(repo, {_EXTRAS_PATH: _EXTRAS_MARKER})
+    _seed_default_branch_config(
+        repo,
+        {
+            _EXTRAS_PATH: _EXTRAS_MARKER,
+            "CLAUDE.md": "## Quality Gates\nQUALITY-GATES-MARKER-7f3a\n",
+            "pyproject.toml": '[tool.ruff.lint]\nignore = ["RUFF-IGNORE-MARKER-ZZ9"]\n',
+            **{
+                f".claude/agents/{name}": f"AGENT-SPEC-{name}\n"
+                for name in _REVIEWER_ROLE_AGENT_FILES.values()
+            },
+        },
+    )
     git_in(repo, "checkout", "-b", "feature")
     (repo / "mod.py").write_text("def broken():\n    pass\n", encoding="utf-8")
     git_in(repo, "add", "mod.py")
@@ -400,13 +411,6 @@ class TestConfirmPromptPayload:
                 }
             ),
         )
-        _write(wt / "CLAUDE.md", "## Quality Gates\nQUALITY-GATES-MARKER-7f3a\n")
-        _write(
-            wt / "pyproject.toml",
-            '[tool.ruff.lint]\nignore = ["RUFF-IGNORE-MARKER-ZZ9"]\n',
-        )
-        for filename in _REVIEWER_ROLE_AGENT_FILES.values():
-            _write(wt / ".claude" / "agents" / filename, f"AGENT-SPEC-{filename}\n")
         served = _serve_comments(
             monkeypatch,
             [
@@ -465,7 +469,17 @@ class TestReviewConfigProvenance:
         assert config is not None
         assert config.default_branch == "main"
         assert config.ref == "origin/main"
-        assert config.present == [_EXTRAS_PATH]
+        assert config.present == sorted(
+            {
+                _EXTRAS_PATH,
+                "CLAUDE.md",
+                "pyproject.toml",
+                *(
+                    f".claude/agents/{name}"
+                    for name in _REVIEWER_ROLE_AGENT_FILES.values()
+                ),
+            }
+        )
 
     def test_a_branch_edit_to_the_extras_is_recorded_and_not_applied(
         self, wt_with_config: Path

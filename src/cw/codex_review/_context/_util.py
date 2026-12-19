@@ -8,10 +8,12 @@ make the other three depend on that one's concern.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import tomllib
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from cw.codex_review._context._default_branch_config import ReviewConfigSource
 
 
 def _load_optional_text(path: Path) -> str | None:
@@ -19,4 +21,21 @@ def _load_optional_text(path: Path) -> str | None:
     try:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _read_input(source: Path | ReviewConfigSource, relpath: str) -> str | None:
+    """Review passes supply a pinned source. Plan and doctor inspect local files."""
+    if isinstance(source, Path):
+        return _load_optional_text(source / relpath)
+    return source.read(relpath)
+
+
+def _read_pyproject(source: Path | ReviewConfigSource) -> dict[str, Any] | None:
+    raw = _read_input(source, "pyproject.toml")
+    if raw is None:
+        return None
+    try:
+        return tomllib.loads(raw)
+    except tomllib.TOMLDecodeError:
         return None

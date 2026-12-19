@@ -10,7 +10,6 @@ two are assembled here into the ``## Repo Lint Configuration`` grounding block
 from __future__ import annotations
 
 import logging
-import tomllib
 from typing import TYPE_CHECKING, NamedTuple
 
 from cw.codex_review._context._agent_spec import _REVIEWER_ROLE_AGENT_FILES
@@ -19,7 +18,10 @@ from cw.codex_review._context._prompt_text import (
     _LINT_GROUNDING_INSTRUCTION,
     _PYLINT_THRESHOLD_CODES,
 )
-from cw.codex_review._context._util import _load_optional_text
+from cw.codex_review._context._util import (
+    _read_input,
+    _read_pyproject,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -92,19 +94,18 @@ def _load_review_policy(source: ReviewConfigSource, scope_tier: str) -> dict[str
     return _parse_review_policy(text)
 
 
-def _load_ruff_lint_config(worktree: Path) -> _RuffLintConfig | None:
+def _load_ruff_lint_config(
+    worktree: Path | ReviewConfigSource,
+) -> _RuffLintConfig | None:
     """Read ``[tool.ruff.lint]`` from *worktree*'s ``pyproject.toml`` (#1744).
 
-    Fails safe to ``None`` on a missing file or malformed TOML — same
-    ``tomllib.load`` + fail-safe idiom as ``cw.doctor.versions``' source-version
-    read. A valid TOML file with no ``[tool.ruff.lint]`` section at all still
+    Missing files and malformed TOML produce ``None``. A valid TOML
+    file with no ``[tool.ruff.lint]`` section at all still
     returns a ``_RuffLintConfig`` with empty ``ignore``/``pylint_overrides``:
     absence of ruff-lint config is a fact about the repo, not a read failure.
     """
-    try:
-        with (worktree / "pyproject.toml").open("rb") as fh:
-            data = tomllib.load(fh)
-    except (FileNotFoundError, KeyError, tomllib.TOMLDecodeError, OSError):
+    data = _read_pyproject(worktree)
+    if data is None:
         return None
     lint = data.get("tool", {}).get("ruff", {}).get("lint", {})
     ignore = lint.get("ignore", [])
@@ -128,9 +129,9 @@ def _extract_markdown_section(text: str, heading: str) -> str | None:
     )
 
 
-def _load_claude_md_quality_gates(worktree: Path) -> str | None:
+def _load_claude_md_quality_gates(worktree: Path | ReviewConfigSource) -> str | None:
     """Return *worktree*'s ``CLAUDE.md`` ``## Quality Gates`` section, verbatim."""
-    text = _load_optional_text(worktree / "CLAUDE.md")
+    text = _read_input(worktree, "CLAUDE.md")
     if text is None:
         return None
     return _extract_markdown_section(text=text, heading="Quality Gates")

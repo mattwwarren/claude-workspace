@@ -3211,16 +3211,14 @@ Example: `review: {debt_autoenqueue: {lane: debt}}`, with `debt` declared under 
 
 ## Reviewer Agent-Spec Global Fallback (`agent_spec_global_fallback`, #1773)
 
-Repo-level opt-out for one specific reviewer input: whether a reviewer role
-whose repo-tracked agent specification is missing or blank may fall back to
-the operator's own `~/.claude/agents/<role>.md`. Every other reviewer input
-(diff, plan/ticket context, project rubrics, sensitive-file hits) is always
-inlined from the worktree only — the agent spec is the one documented
-exception (see `src/cw/codex_review/_context.py`'s module docstring).
+During Codex review, CW reads the reviewer specifications and this switch
+from the same pinned default-branch commit. A change to either is visible
+in the review diff and takes effect for subsequent reviews once merged to
+the default branch. The quality gates and Ruff rules supplied to reviewers
+also come from that commit. See the [dispatch runbook](../docs/dispatch-runbook.md#review-configuration-is-read-from-the-default-branch-3038).
 
 ```toml
-# pyproject.toml (repo root — this key is read from the worktree's own
-# pyproject.toml, same file as `[tool.ruff]`)
+# pyproject.toml
 [tool.cw.codex_review]
 agent_spec_global_fallback = false
 ```
@@ -3233,7 +3231,7 @@ agent_spec_global_fallback = false
   it off (`_load_agent_spec_fallback_gate`, fail-safe by design: a repo that
   cannot be parsed must not silently change reviewer behavior).
 
-**What enabling means (default):** for each reviewer role, the worktree's
+**What enabling means (default):** for each reviewer role, the pinned commit's
 `.claude/agents/<role>.md` wins whenever it exists and is non-blank. A
 missing or blank repo copy falls through to
 `~/.claude/agents/<role>.md` on the machine running the review.
@@ -3258,14 +3256,9 @@ or an `**AGENT SPEC(S) UNSPECIFIED**` / `**ALL AGENT SPECS UNSPECIFIED**`
 line naming the affected role(s), regardless of whether the gate is on or
 off.
 
-This gate is documentation-only in scope here — it does not change the
-default, the precedence order, or the resolution behavior (all settled by
-#1773 and covered by `tests/test_codex_review_context.py`'s
-`TestLoadAgentSpecFallbackGate`).
-
 **`cw doctor` visibility (#1776):** the `agent-spec-drift/<client>` check
-resolves every reviewer role for every configured client using this exact
-gate and reports the per-client, per-role result (repo-local / global
+reads the configured checkout and reports the per-client, per-role result
+(repo-local / global
 fallback / absent) so a missing or blank spec surfaces at setup time instead
 of on the next review pass.
 

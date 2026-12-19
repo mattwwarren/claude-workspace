@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Codex reviews use the default branch's reviewer specifications, fallback setting, quality gates and Ruff rules. The verdict records changes to review configuration and identifies the commit used to judge those edits (#3069).
+
 - Session state v23 removes interactive timestamps and uses the current surface binding time to guard resumed workers against stale roster snapshots (#2133).
 - Session state v22 drops legacy interactive rows and reports the count. Workers no longer carry an origin field. Drain all running tasks and stop writers before upgrading. Run `cw migrate-sessions` on the upgraded build. Review the IDs before running `cw migrate-sessions --confirm <digest>` if prompted. The private backup and JSON audit are saved beside `sessions.json`. Restart `cw dev-queue serve` afterwards (#2132).
 
