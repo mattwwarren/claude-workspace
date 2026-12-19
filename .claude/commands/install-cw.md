@@ -74,7 +74,6 @@ cw skills install
 ```
 
 From a clone (options 2 and 3), link them into the checkout instead: `./scripts/install-skills.sh`. If `cw skills install` refuses a file (exit 1), show the user the `refused` lines; `--force` overwrites after backing each copy up under `~/.claude/.cw-skills-backups/`. The skills include:
-- `/session-done` - Wrap up work session with handoff generation
 - `/handoff` - Generate session handoff for abnormal endings
 - `/orchestrate-phase` - Automated phase implementation with GitHub Issue integration
 

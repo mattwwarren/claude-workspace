@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+
+- Retired the interactive session commands `cw start`, `cw bg`, `cw resume`, `cw done`, `cw watch`, the `cw daemon` stub, the `cw.session`, `cw.prompts` and `cw.tui` modules, `cw init --purpose`, the `idea` and `debt` session purposes and the `auto_purposes` setting. Use `cw status`, `cw list` and `cw peek` for inspection (#2131).
+
 ### Fixed
 
 - Codex planning and tracker turns now use the configured tools on built-in apps. A ticket binding with an `asdk_app_…` connector ID can read issues and comments without declaring another MCP server (#3741).

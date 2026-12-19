@@ -56,8 +56,7 @@ when a later fetch succeeds). The tick's auto-fast-forward is a local
 `git merge --ff-only origin/<default>` with no timer, since the gate's fetch
 has already updated that ref. Two calls stay unbounded because they mutate a
 checkout: `git submodule update` on the claim path, and `refresh-all`'s
-`git pull --ff-only` (an operator command). Interactive `cw start` fetches are
-unbounded too.
+`git pull --ff-only` (an operator command).
 
 Known limits of the gate (tracked as follow-ups filed from the #2910 PR's
 deferred-review-findings block):
@@ -679,7 +678,7 @@ for scripting and field reads; it prints two distinct sections:
     footer.
   - For current live session count, use the top table or `cw status` (which
     shows sessions as recorded: a dead worker stays counted until the next
-    dispatch tick, `cw start` or `cw doctor --reap`).
+    dispatch tick or `cw doctor --reap`).
   - ORPHAN? never names a registered orchestrator (#3789).
   - `[ORPHAN? — N session(s) counted against the ceiling vs M RUNNING row(s)]`
     (#2142) appears when that tick counted more sessions than the top table has
@@ -1340,11 +1339,7 @@ cw spawn close <session-id>
 cw dev-queue remove <TICKET-ID> --client <client> --all
 ```
 
-`cw spawn close` **refuses a session that is already COMPLETED** — do not
-`cw done` it first. If the session is already completed (e.g. the worker
-exited cleanly), skip straight to `cw dev-queue remove`; use `cw done
-<session-name>` only for a session that never had a live daemon surface to
-close.
+`cw spawn close` **refuses a session that is already COMPLETED**. In that case, skip straight to `cw dev-queue remove`.
 
 If the task is already in a terminal queue status but wedged (e.g.,
 `RUNNING` with no live session), `cw doctor --reap` detects and repairs
@@ -1660,9 +1655,7 @@ not respawned and the message stays queued (inspect with
 ```
 
 Fix the park the usual way (`cw dev-queue requeue`, resolve the gate, etc.).
-Manual `cw resume <session>` is not gated on the disposition: use it when you
-deliberately want to attach to a mechanically parked session and fix it by
-hand. The gate only matches a row that still links to the session
+The gate only matches a row that still links to the session
 (`session_id`, or `codex_orphan_session_id`); a park that clears `session_id`
 is not seen, and an `IDLE` session with no matching row behaves as before.
 
@@ -3828,8 +3821,7 @@ is its only conflict.
 
 **Enable.** Default off. Behind `review_recipes_enabled: true`, set it per
 lane (`lanes[].review_recipes: {repair_changelog_conflict: true}`) or per
-ticket. It runs only in the dispatch loop's reconcile (never from `cw start`
-/ `cw doctor --reap`), handles one PR per tick, spawns no LLM session (usage
+ticket. It runs only in the dispatch loop's reconcile (never from `cw doctor --reap`), handles one PR per tick, spawns no LLM session (usage
 limits do not apply), and keeps an in-process latch of 3 attempts per PR (a
 daemon restart permits one more fully fail-closed attempt).
 
