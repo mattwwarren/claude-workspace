@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cw.models import DEFAULT_LANE, LastResultSource, SessionOrigin
+from cw.models import DEFAULT_LANE, LastResultSource
 from cw.reconcile._shared import (
     _LIVE_STATUSES,
     ProposedAction,
@@ -182,7 +182,7 @@ def _detect_idle_candidates(
     for session in state.sessions:
         # A sentinel quoted in an orchestrator's transcript is not its result
         # (#3967).
-        if session.origin is not SessionOrigin.DAEMON or session.is_orchestrator:
+        if session.is_orchestrator:
             continue
         if session.status not in _LIVE_STATUSES:
             continue

@@ -1236,8 +1236,7 @@ it was parked for operator inspection due to a dirty worktree. `provider_overloa
 is `true` when the session's transcript carries the provider-overload (API 529)
 signature (#1923) — diagnostics-only, it carries no routing weight and never
 overrides `reap_policy` or the ticket's `queue_status`. `correlation_id`
-is the `ticket_id`. NOT emitted for USER-origin sessions (those are reaped
-without task revert).
+is the `ticket_id`.
 
 ### `session.needs_attention`
 
@@ -2985,7 +2984,6 @@ called from `signal_stop` (`cw.cli.stop_hook.command`) (#4034)
   "client": "<str | null>",
   "ticket_id": "<str | null>",
   "claude_session_id": "<str | null>",
-  "origin": "daemon | user | null",
   "session_status": "<str | null>",
   "background_task_count": 0,
   "cwd": "<str>"
@@ -2993,7 +2991,7 @@ called from `signal_stop` (`cw.cli.stop_hook.command`) (#4034)
 ```
 - `reason`: one of the reasons below.
 - `session_id`: the cw session id from `cw-context.json`.
-- `session_name`, `origin`, `session_status`: the session as it was when the
+- `session_name`, `session_status`: the session as it was when the
   hook decided; null only for `session_not_found`.
 - `client`, `ticket_id`: from `cw-context.json`; null when absent or not a
   string.
@@ -3005,7 +3003,7 @@ called from `signal_stop` (`cw.cli.stop_hook.command`) (#4034)
 `correlation_id` is the `ticket_id`, else the `session_id`.
 
 Reasons (the log level is the pinned logger `cw.cli.stop_hook`'s; "event"
-means persisted for a DAEMON-proven session):
+means persisted for a known session):
 
 - `gate_job_running` (INFO, event): a headless session with nothing staged
   still has a live gate job (`.claude/scripts/gate_job.py`) in its worktree,
@@ -3014,14 +3012,12 @@ means persisted for a DAEMON-proven session):
   `background_task_count` is, and is not capped by the continuation counter
   (#4267).
 - `background_tasks_pending` (INFO, event): the pre-lock deferral while
-  `background_tasks` is non-empty and nothing is staged. The origin comes from
+  `background_tasks` is non-empty and nothing is staged. Session identity comes from
   a lockless `sessions.json` read.
-- `session_not_found` (WARNING, event with `origin: null`, whatever the
-  origin): `cw-context.json` names a session that is not in state.
-- `session_settled` (INFO for DAEMON, DEBUG for USER; event for DAEMON): the
+- `session_not_found` (WARNING, event) means the hook names a missing session.
+- `session_settled` (INFO, event) means the
   session is already COMPLETED, TIMED_OUT or IDLE.
 - `stale_claude_session` (INFO, event): the #285 stale-hook guard.
-- `user_origin` (DEBUG, never an event): a USER-origin session, marked IDLE.
 - `routed_background_tasks_pending` (INFO, event): a staged result routed
   while `background_tasks` was still pending (#2458).
 - `landed_terminal` (INFO, event), `parked_abandoned` (INFO, event),

@@ -631,7 +631,7 @@ class ClientConfig(BaseModel):
     # See issue #248.
     worker_model: str | None = None
     # Effort level forwarded as ``--effort <level>`` to ``claude --bg`` for
-    # DAEMON-origin spawns only (USER-origin ignores it). An explicit level is
+    # worker spawns. An explicit level is
     # always forwarded; ``inherit`` emits no flag. ``None`` means cw applies
     # ``medium`` only when the resolved worker model is a full ``claude-opus-5-5*``
     # id, and omits the flag otherwise. See :mod:`cw.worker_effort` and #2350.

@@ -39,7 +39,6 @@ from cw.models import (
     QueueItemStatus,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -172,7 +171,6 @@ def test_reconcile_reverts_daemon_session_ticket_to_pending(
     """When a DAEMON session for a ticket is phantom, revert its task."""
     monkeypatch.setattr("cw.reconcile.core.load_orchestrator_config", _auto_config)
     sess = _mk_session("sess-daemon", "dead-ref")
-    sess.origin = SessionOrigin.DAEMON
     sess.name = "client-a/auto-dev/TKT-1"
     save_state(CwState(sessions=[sess]))
 
@@ -223,7 +221,6 @@ def test_reconcile_clears_session_id_on_revert(
     revert closes the window. See GitHub issue #97.
     """
     sess = _mk_session("sess-old", "dead-ref")
-    sess.origin = SessionOrigin.DAEMON
     sess.name = "client-a/auto-dev/TKT-CLEAR"
     save_state(CwState(sessions=[sess]))
 
@@ -694,7 +691,6 @@ def test_reconcile_timed_out_session_reverts_dev_queue_task_to_pending(
         name="client-a/auto-dev/42",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.TIMED_OUT,
         workspace_path=ClientConfig(
             name="client-a", workspace_path=Path("/tmp/ws")
@@ -740,7 +736,6 @@ def test_reconcile_timed_out_task_revert_called_during_reconcile(
         name="client-a/auto-dev/43",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.TIMED_OUT,
         workspace_path=ClientConfig(
             name="client-a", workspace_path=Path("/tmp/ws")

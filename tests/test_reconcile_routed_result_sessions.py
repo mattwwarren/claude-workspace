@@ -31,7 +31,6 @@ from cw.models import (
     QueueItemStatus,
     ReapPolicy,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -403,11 +402,10 @@ class TestFindStrandedRoutedSessions:
 
         assert _find(state, tasks, now) == []
 
-    def test_user_origin_excluded(self, tmp_path: Path, home: Path) -> None:
+    def test_live_worker_included(self, tmp_path: Path, home: Path) -> None:
         state, tasks, now = _world(tmp_path, home)
-        state.sessions[0].origin = SessionOrigin.USER
 
-        assert _find(state, tasks, now) == []
+        assert _find(state, tasks, now)
 
     @pytest.mark.parametrize(
         "status",
@@ -562,7 +560,6 @@ class TestRoutedMarkerCandidates:
                 _SID,
             ),
             ({"purpose": SessionPurpose.ORCHESTRATE}, "client-a", _SID),
-            ({"origin": SessionOrigin.USER}, "client-a", _SID),
             ({"surface_ref": None}, "client-a", _SID),
         ],
     )

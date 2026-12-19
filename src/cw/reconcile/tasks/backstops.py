@@ -21,7 +21,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     ReapReason,
-    SessionOrigin,
     SessionStatus,
     TicketTask,
 )
@@ -246,11 +245,7 @@ def backstop_targets(
         else frozenset[str]()
     )
     targets = _sessions_past_completion_grace(
-        [
-            s
-            for s in state.sessions
-            if s.status == status and s.origin is SessionOrigin.DAEMON
-        ],
+        [s for s in state.sessions if s.status == status],
         now,
         pending_session_ids=pending,
     )

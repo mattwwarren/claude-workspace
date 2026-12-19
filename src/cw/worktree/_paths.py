@@ -156,7 +156,7 @@ def resolve_task_worktree(
 ) -> Path | None:
     """Resolve the on-disk worktree for *task*, or None (#2123).
 
-    ``task.worktree_path`` wins when stamped (USER-origin rows, tests). It is
+    ``task.worktree_path`` wins when stamped. It is
     ``None`` for every dispatch-driven row -- dispatch stamps ``worktree_path``
     on the Session, never the TicketTask (see ``queue_peek/locate.py``) -- so any
     consumer that reads only that field sees ``None`` on the dominant

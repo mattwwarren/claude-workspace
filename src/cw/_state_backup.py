@@ -20,11 +20,18 @@ Anything the peek cannot decide falls back to the full-parse semantics that
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
+import os
 import re
 import shutil
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from cw._config_migrate import ORIGIN_REMOVAL_VERSION
+from cw.atomic import atomic_write_bytes, atomic_write_text
+from cw.exceptions import CwError
 from cw.models import CW_STATE_SCHEMA_VERSION
 
 if TYPE_CHECKING:
@@ -90,3 +97,56 @@ def backup_legacy_state(path: Path) -> None:
         with contextlib.suppress(FileNotFoundError):
             tmp.unlink()
         raise
+
+
+@dataclass(frozen=True)
+class Retirement:
+    version: int
+    payload: bytes
+    dropped: list[str | None]
+
+    @property
+    def digest(self) -> str:
+        return hashlib.sha256(self.payload).hexdigest()
+
+
+def preview_retirement(path: Path) -> Retirement | None:
+    """Identify exactly which legacy records the v22 upgrade would retire."""
+    version = on_disk_schema_version(path)
+    if version is None or version >= ORIGIN_REMOVAL_VERSION:
+        return None
+    payload = path.read_bytes()
+    rows = json.loads(payload).get("sessions", [])
+    dropped = [
+        row.get("id")
+        for row in rows
+        if isinstance(row, dict) and row.get("origin") != "daemon"
+    ]
+    return Retirement(version, payload, dropped) if dropped else None
+
+
+def backup_retired_sessions(path: Path, *, confirmation: str | None = None) -> None:
+    """Validate operator consent under sessions_lock before any destructive write."""
+    plan = preview_retirement(path)
+    if plan is None:
+        return
+    if confirmation != plan.digest:
+        msg = "Review legacy sessions first with cw migrate-sessions."
+        raise CwError(msg)
+    prefix = f".{path.name}.v22-{plan.digest}"
+    snapshot = path.with_name(prefix + ".backup")
+    audit = path.with_name(prefix + ".json")
+    if audit.exists() and snapshot.exists():
+        return
+    atomic_write_bytes(snapshot, plan.payload)
+    record = {
+        "migration": ORIGIN_REMOVAL_VERSION,
+        "source_version": plan.version,
+        "operator_uid": os.getuid(),
+        "timestamp": datetime.now(UTC).isoformat(),
+        "reason": "Retired USER sessions",
+        "count": len(plan.dropped),
+        "session_ids": plan.dropped,
+        "backup": snapshot.name,
+    }
+    atomic_write_text(audit, json.dumps(record) + "\n")

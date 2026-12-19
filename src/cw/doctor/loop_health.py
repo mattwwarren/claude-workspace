@@ -50,7 +50,6 @@ from cw.models import (
     OrchestratorConfig,
     OrchestratorEventType,
     QueueItemStatus,
-    SessionOrigin,
     SessionStatus,
     resolve_feature_branch,
 )
@@ -219,8 +218,6 @@ def _check_timed_out_merged(
 
     for session in state.sessions:
         if session.status != SessionStatus.TIMED_OUT:
-            continue
-        if session.origin != SessionOrigin.DAEMON:
             continue
         if session.completed_at is None or session.completed_at < cutoff:
             continue

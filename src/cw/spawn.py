@@ -37,7 +37,6 @@ from cw.models import (
     TERMINAL_SESSION_STATUSES,
     OrchestratorEventType,
     Session,
-    SessionOrigin,
     SessionPurpose,
     TicketTask,
     resolve_base_branch,
@@ -52,7 +51,7 @@ from cw.native_daemon import (
 )
 from cw.reconcile import _csid_from_transcript, ticket_id_for_session
 from cw.session_retention import find_session_by_id
-from cw.spawn_hooks import _build_hook_settings
+from cw.spawn_hooks import _build_hook_settings, check_worker_settings
 from cw.stage_verification.spawn_queue_metadata import queue_metadata_for_spawn
 from cw.worker_effort import resolve_worker_effort_args
 from cw.worker_profile_launch import worker_profile_args
@@ -108,8 +107,7 @@ def worker_disallowed_tools_arg(*, orchestrator: bool) -> list[str]:
 
     cw's own ``EnterWorktree`` deny rides the same ``=``-joined token as the
     operator's ``OrchestratorConfig.disallowed_mcp_tools`` (#733 shape). Registered
-    orchestrators get only the operator's patterns. USER-origin sessions never
-    reach this helper.
+    orchestrators get only the operator's patterns.
     """
     own = [] if orchestrator else [_ENTER_WORKTREE_TOOL_NAME]
     return build_disallowed_tools_arg(
@@ -414,7 +412,6 @@ def _write_hook_context(
     client: str,
     purpose: str,
     ticket_id: str | None,
-    origin: SessionOrigin,
     headless: bool = False,
     task: TicketTask | None = None,
     wall_clock_budget_seconds: int | None = None,
@@ -448,26 +445,11 @@ def _write_hook_context(
       task. Bypasses the env-var injection limitation on ``claude --bg``
       (see GitHub issue #133).
 
-    Origin-aware ``settings.local.json`` strategy (Option A from issue #165
-    Phase B):
-
-    - ``SessionOrigin.DAEMON``: the worktree was freshly created by cw;
-      any prior ``settings.local.json`` is from a defunct cw spawn, so we
-      blind-overwrite with the current hook template.
-    - ``SessionOrigin.USER``: the worktree may carry a user-owned
-      ``settings.local.json``. If one already exists, raise
-      :class:`HookContextConflictError` rather than clobbering. If none
-      exists, write the hook template (same content as the DAEMON path).
-
-    Phase C wires the typed error into a clean failure path so interactive
-    ``claude --bg`` sessions surface the conflict instead of trampling the
-    user's settings.
-
     Both files are written atomically (temp file + rename) so a concurrent
     reader (the Stop hook reads ``cw-context.json`` every turn) never
     observes an empty or partial file (issue #427 fix 1).
 
-    For ``SessionOrigin.DAEMON``: before overwriting, check whether an
+    Before overwriting, check whether an
     existing ``cw-context.json`` references a session that is still live in
     cw state. If so, raise :class:`HookContextConflictError` rather than
     clobbering — the prior session has not finished and we must not steal
@@ -486,7 +468,7 @@ def _write_hook_context(
     reuse refresh use. If it confirms a live session or daemon worker is homed
     on *worktree*, the raised error carries ``genuinely_live=True`` and a
     message telling the operator NOT to close that session (the conflict
-    resolves itself). ``None`` (USER-origin callers, and any caller without a
+    resolves itself). ``None`` (any caller without a
     resolved daemon) keeps the pre-#2077 message and ``genuinely_live=False``.
     """
     context_path = worktree / HOOK_CONTEXT_RELATIVE_PATH
@@ -494,15 +476,7 @@ def _write_hook_context(
     claude_dir.mkdir(parents=True, exist_ok=True)
     settings_path = claude_dir / "settings.local.json"
 
-    if write_stop_hook and origin is SessionOrigin.USER and settings_path.exists():
-        msg = (
-            "Cannot inject Stop hook: "
-            f"{settings_path} already exists in a USER-origin worktree. "
-            "Refusing to overwrite user-managed settings."
-        )
-        raise HookContextConflictError(msg)
-
-    if origin is SessionOrigin.DAEMON and context_path.exists():
+    if context_path.exists():
         try:
             prior = json.loads(context_path.read_text(encoding="utf-8"))
             prior_session_id: str | None = prior.get("session_id")
@@ -551,6 +525,7 @@ def _write_hook_context(
             "env": daemon_worker_tmpdir_env(worktree.resolve()),
             **(extra_settings or {}),
         }
+        check_worker_settings(worktree, context_path, settings_path, settings)
         atomic_write_text(settings_path, json.dumps(settings, indent=2) + "\n")
     context: dict[str, object] = {
         "schema_version": CW_CONTEXT_SCHEMA_VERSION,
@@ -561,7 +536,7 @@ def _write_hook_context(
         # subprocess with only this file for context — it has no cw session or
         # dev_queue row to read the lane from. Stamping it here is what makes
         # the guard's per-lane config override (LaneConfig.busy_wait_guard_*)
-        # resolvable at all. Null for USER-origin sessions, which have no lane.
+        # resolvable at all.
         "lane": lane,
         # RFC 0020 A1 (#3781): always present, never under world_state_snapshot.
         BASE_BRANCH_KEY: context_base_branch(base_branch, default_branch),
@@ -584,7 +559,6 @@ def _write_hook_context(
         # git mutation from a dispatch worker. A PreToolUse hook or guard script
         # reads this to block git commit/push when the resolved repo root matches
         # this path, preventing the isolation breach proven in the #766 transcript.
-        # Absent (null) for USER-origin sessions that lack a client workspace.
         "workspace_path": str(workspace_path.resolve())
         if workspace_path is not None
         else None,
@@ -724,7 +698,6 @@ def spawn_create_impl(
         name=f"{client.name}/{session_label}",
         client=client.name,
         purpose=purpose,
-        origin=SessionOrigin.DAEMON,
         workspace_path=client.workspace_path,
         worktree_path=worktree,
         lane=lane,
@@ -753,7 +726,6 @@ def spawn_create_impl(
             client=client.name,
             purpose=purpose.value,
             ticket_id=ticket_id,
-            origin=SessionOrigin.DAEMON,
             headless=headless,
             task=task,
             wall_clock_budget_seconds=wall_clock_budget_seconds,

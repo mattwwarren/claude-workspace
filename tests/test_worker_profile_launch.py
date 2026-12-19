@@ -17,7 +17,7 @@ import pytest
 
 import cw.config
 import cw.worker_profile_launch as launch
-from cw.models import SessionOrigin, SessionPurpose
+from cw.models import SessionPurpose
 from cw.models.orchestrator_config.lane import LaneConfig
 from cw.models.worker_profile import WorkerProfile
 from cw.session_resume_trigger import _resume_spawn_args
@@ -674,14 +674,11 @@ def test_daemon_resume_carries_profile_args_for_session_lane(
     assert extra_args[-4:] == [_DENY, f"--mcp-config={path}", _STRICT, _STYLE_ARG]
 
 
-def test_user_and_orchestrator_resume_get_no_profile_args(
-    workspace: Path, cwd: Path
-) -> None:
+def test_only_worker_resume_gets_profile_args(workspace: Path, cwd: Path) -> None:
     client = _yaml_client(workspace)
     user = _make_daemon_session(
         client="client-a",
         lane="web",
-        origin=SessionOrigin.USER,
         worktree_path=cwd,
         workspace_path=workspace,
     )
@@ -692,7 +689,7 @@ def test_user_and_orchestrator_resume_get_no_profile_args(
         worktree_path=cwd,
         workspace_path=workspace,
     )
-    assert _resume_spawn_args(user, client)[0] == []
+    assert _STRICT in _resume_spawn_args(user, client)[0]
     extra_args, _ = _resume_spawn_args(orchestrator, client)
     assert _STRICT not in extra_args
     assert not any(arg.startswith("--mcp-config") for arg in extra_args)

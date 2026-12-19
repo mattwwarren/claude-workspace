@@ -25,7 +25,6 @@ from cw.models import (
     CwState,
     DevQueueStore,
     QueueItemStatus,
-    SessionOrigin,
     SessionStatus,
 )
 from cw.session_resume_trigger import FakeResumeTriggerAdapter
@@ -48,7 +47,6 @@ def _blocked_session(sample_client: ClientConfig) -> Session:
         id=_SESSION_ID,
         name=f"test-client/auto-dev/{_TICKET}",
         client="test-client",
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.ACTIVE,
         workspace_path=sample_client.workspace_path,
         worktree_path=sample_client.workspace_path,

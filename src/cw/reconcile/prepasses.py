@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 from cw.config import load_state
 from cw.dev_queue import load_dev_queue
 from cw.gh import resolve_merged_via_pr_state
-from cw.models import SessionOrigin, resolve_feature_branch
+from cw.models import resolve_feature_branch
 from cw.reconcile import _deps
 from cw.reconcile._shared import (
     _LIVE_STATUSES,
@@ -110,8 +110,6 @@ def _capture_merge_state(
     _gh_available = True
     for _session in pre_state.sessions:
         if _session.status not in _LIVE_STATUSES:
-            continue
-        if _session.origin is not SessionOrigin.DAEMON:
             continue
         _ticket_id = ticket_id_for_session(_session.name)
         if _ticket_id is None:

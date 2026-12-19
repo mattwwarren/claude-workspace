@@ -61,7 +61,6 @@ from cw.models import (
     OrchestratorEventType,
     ParkCommentMarker,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -698,25 +697,18 @@ class TestSignalStop:
         assert daemon.stop_calls == [short_id]
         assert daemon.list_live_session_short_ids() == set()
 
-    def test_does_not_stop_user_origin_session(
+    def test_does_not_stop_mismatched_surface(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """USER-origin sessions are not bg workers — leave them alone.
-
-        signal-stop fires for any session whose worktree carries the
-        injected hook context, but cleanup via ``claude stop`` only makes
-        sense for daemon-origin bg workers. An interactive session that
-        happened to land at the same cwd would not have a roster entry.
-        """
+        """A stale Stop hook cannot terminate another worker."""
         from cw.native_daemon import FakeNativeDaemonClient
 
         session = self._seed_session(tmp_path, sess_id="sess-user")
         state = load_state()
         target = next(s for s in state.sessions if s.id == session.id)
-        target.origin = SessionOrigin.USER
         target.surface_ref = "tmux-pane-3"
         save_state(state)
         assert session.worktree_path is not None
@@ -916,29 +908,21 @@ class TestSignalStop:
         assert any(e.payload.get("session_id") == session.id for e in events)
 
     # ------------------------------------------------------------------
-    # Origin-aware Stop hook (issue #165, Phase B of multiplexer-removal).
-    #
-    # USER-origin sessions are interactive: the Stop hook fires at every
-    # agent turn, but the human is still driving. Mark IDLE so daemon
-    # triggers / wait loops can react, but DO NOT emit SESSION_COMPLETED
-    # and DO NOT call native_daemon.stop (the session has no roster entry).
-    # DAEMON-origin behavior must stay intact — that path completes the
-    # session, emits the event, and stops the bg worker as before.
+    # Stop hook identity and lifecycle checks.
     # ------------------------------------------------------------------
 
-    def test_signal_stop_user_origin_active_transitions_to_idle(
+    def test_signal_stop_mismatched_surface_stays_active(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """USER-origin + ACTIVE → IDLE, claude_session_id persisted, no event."""
+        """A stale hook leaves active worker state untouched."""
         from cw.native_daemon import FakeNativeDaemonClient
 
         session = self._seed_session(tmp_path, sess_id="sess-user-active")
         state = load_state()
         target = next(s for s in state.sessions if s.id == session.id)
-        target.origin = SessionOrigin.USER
         target.status = SessionStatus.ACTIVE
         target.surface_ref = "tmux-pane-9"
         save_state(state)
@@ -963,8 +947,8 @@ class TestSignalStop:
         assert result.exit_code == 0, result.output
 
         updated = next(s for s in load_state().sessions if s.id == session.id)
-        assert updated.status == SessionStatus.IDLE
-        assert updated.claude_session_id == "claude-uuid-user"
+        assert updated.status == SessionStatus.ACTIVE
+        assert updated.claude_session_id is None
         assert updated.completed_at is None
         assert updated.completed_reason is None
 
@@ -976,19 +960,18 @@ class TestSignalStop:
 
         assert daemon.stop_calls == []
 
-    def test_signal_stop_user_origin_idle_is_noop(
+    def test_signal_stop_worker_idle_is_noop(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """USER-origin + IDLE: widened idempotency guard catches re-fires."""
+        """Worker + IDLE: widened idempotency guard catches re-fires."""
         from cw.native_daemon import FakeNativeDaemonClient
 
         session = self._seed_session(tmp_path, sess_id="sess-user-idle")
         state = load_state()
         target = next(s for s in state.sessions if s.id == session.id)
-        target.origin = SessionOrigin.USER
         target.status = SessionStatus.IDLE
         save_state(state)
         assert session.worktree_path is not None
@@ -1026,19 +1009,18 @@ class TestSignalStop:
 
         assert daemon.stop_calls == []
 
-    def test_signal_stop_user_origin_backgrounded_is_noop(
+    def test_signal_stop_backgrounded_worker_completes(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """USER-origin + BACKGROUNDED: silent no-op via inside-branch ACTIVE check."""
+        """A legacy backgrounded worker completes on Stop."""
         from cw.native_daemon import FakeNativeDaemonClient
 
         session = self._seed_session(tmp_path, sess_id="sess-user-bgrd")
         state = load_state()
         target = next(s for s in state.sessions if s.id == session.id)
-        target.origin = SessionOrigin.USER
         target.status = SessionStatus.BACKGROUNDED
         save_state(state)
         assert session.worktree_path is not None
@@ -1049,10 +1031,6 @@ class TestSignalStop:
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
         )
-
-        pre_state = load_state()
-        pre_target = next(s for s in pre_state.sessions if s.id == session.id)
-        pre_snapshot = pre_target.model_dump()
 
         hook_stdin = json.dumps(
             {
@@ -1066,13 +1044,13 @@ class TestSignalStop:
         assert result.exit_code == 0, result.output
 
         post_target = next(s for s in load_state().sessions if s.id == session.id)
-        assert post_target.model_dump() == pre_snapshot
+        assert post_target.status == SessionStatus.COMPLETED
 
         events = read_events(
             consumer="test-user-bgrd",
             event_types=[OrchestratorEventType.SESSION_COMPLETED],
         )
-        assert not any(e.payload.get("session_id") == session.id for e in events)
+        assert any(e.payload.get("session_id") == session.id for e in events)
 
         assert daemon.stop_calls == []
 
@@ -1088,7 +1066,6 @@ class TestSignalStop:
         session = self._seed_session(tmp_path, sess_id="sess-daemon-regress")
         state = load_state()
         target = next(s for s in state.sessions if s.id == session.id)
-        target.origin = SessionOrigin.DAEMON
         target.status = SessionStatus.ACTIVE
         save_state(state)
         assert session.worktree_path is not None
@@ -1286,7 +1263,6 @@ class TestSignalStop:
             name="test-client/auto-dev/137",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -1388,7 +1364,6 @@ class TestSignalStop:
             name="test-client/auto-dev/137",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -1481,7 +1456,6 @@ class TestSignalStop:
             name="test-client/auto-dev/214",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -1559,7 +1533,6 @@ class TestSignalStop:
             name="test-client/auto-dev/1487",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -1713,7 +1686,6 @@ class TestSignalStop:
             name="test-client/auto-dev/137",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -1779,7 +1751,6 @@ class TestSignalStop:
             name="test-client/auto-dev/137",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -2573,7 +2544,6 @@ class TestSignalStop:
             name="test-client/auto-dev/137",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -8438,10 +8408,10 @@ class TestSpawnCloseTaskCancellation:
         assert t.status == QueueItemStatus.CANCELLED
         assert t.session_id is None
 
-    def test_spawn_close_user_origin_does_not_touch_task(
+    def test_spawn_close_without_surface_cancels_task(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        """USER-origin session close → RUNNING task is NOT cancelled."""
+        """Closing a worker cancels its task even without a surface."""
         from cw.cli.spawn import _spawn_close_impl
         from cw.dev_queue import load_dev_queue, save_dev_queue
         from cw.models import DevQueueStore, QueueItemStatus, TicketTask
@@ -8454,7 +8424,6 @@ class TestSpawnCloseTaskCancellation:
             name="test-client/auto-dev/user-close-sess",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.USER,
             workspace_path=workspace,
             status=SessionStatus.ACTIVE,
             surface_ref=None,
@@ -8476,7 +8445,7 @@ class TestSpawnCloseTaskCancellation:
 
         store = load_dev_queue()
         t = next(t for t in store.tasks if t.ticket_id == "USER-CLOSE-1")
-        assert t.status == QueueItemStatus.RUNNING
+        assert t.status == QueueItemStatus.CANCELLED
 
     def test_spawn_close_no_task_for_session_is_ok(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -8698,7 +8667,6 @@ class TestPeek:
             id=sess_id,
             name=name,
             client="test-client",
-            origin=SessionOrigin.USER,
             status=status,
             workspace_path=workspace,
             worktree_path=worktree,
@@ -8902,7 +8870,6 @@ class TestAmbiguousSessionName:
                         id=sid,
                         name=self._NAME,
                         client="test-client",
-                        origin=SessionOrigin.USER,
                         status=status,
                         workspace_path=tmp_path,
                         worktree_path=None,
@@ -12267,7 +12234,6 @@ class TestDevQueueWait:
         from cw.models import (
             DevQueueStore,
             QueueItemStatus,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
             TicketTask,
@@ -12279,7 +12245,6 @@ class TestDevQueueWait:
             client="genhealth",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=pathlib.Path("/tmp/ws"),
             reap_proposed_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
@@ -15059,7 +15024,6 @@ class TestDoctorTargetedReap:
             CwState,
             DevQueueStore,
             QueueItemStatus,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
             TicketTask,
@@ -15078,7 +15042,6 @@ class TestDoctorTargetedReap:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=_Path("/tmp/ws"),
         )
         save_state(CwState(sessions=[sess]))

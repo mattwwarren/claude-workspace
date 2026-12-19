@@ -27,7 +27,6 @@ from cw.models import (
     OperatorChannelForward,
     OrchestratorEventType,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
 )
@@ -256,7 +255,6 @@ class TestPermissionWaitPage:
     @pytest.mark.parametrize(
         "session_overrides",
         [
-            {"origin": SessionOrigin.USER},
             {"is_orchestrator": True},
             {"purpose": SessionPurpose.ORCHESTRATE},
             {"status": SessionStatus.COMPLETED},

@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cw.events import record_event
-from cw.models import OrchestratorEventType, QueueItemStatus, SessionOrigin
+from cw.models import OrchestratorEventType, QueueItemStatus
 from cw.reconcile import _deps
 from cw.reconcile._shared import (
     _GH_CHECK_BLOCKED_REASON,
@@ -94,10 +94,7 @@ def _emit_phantom_terminal_events(
     # Emit SESSION_PHANTOM_REVERTED for DAEMON-origin CRASH_COMPLETE candidates.
     dirty_ticket_ids: set[str] = set()
     for candidate in crash_candidates:
-        if (
-            candidate.ticket_id
-            and session_by_id[candidate.session_id].origin is SessionOrigin.DAEMON
-        ):
+        if candidate.ticket_id:
             wt_path_str: str | None = (
                 str(candidate.worktree_path) if candidate.worktree_path else None
             )

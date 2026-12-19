@@ -68,9 +68,6 @@ _REFUSED_LOG = "routed_named_close_refused: session_id=%s reason=%s"
 # MarkerRejection (a lookup, not a branch per reason). Formatted with the
 # session's ``origin`` and ``status`` values.
 _REJECTION_REASONS: dict[MarkerRejection, str] = {
-    MarkerRejection.NOT_DAEMON: (
-        "it is a {origin}-origin session, not a daemon worker"
-    ),
     MarkerRejection.NOT_LIVE: "its status is {status}, not active or idle",
     MarkerRejection.ORCHESTRATOR: "it is the orchestrator session",
     MarkerRejection.NO_ROUTED_RESULT: (
@@ -114,9 +111,7 @@ def _refuse_unknown(session_id: str) -> None:
 def _refuse_ineligible(item: IneligibleNamed) -> None:
     """Name a session that exists but is not a routed-marker candidate."""
     session = item.session
-    reason = _REJECTION_REASONS[item.rejection].format(
-        origin=session.origin.value, status=session.status.value
-    )
+    reason = _REJECTION_REASONS[item.rejection].format(status=session.status.value)
     ticket = ticket_id_for_session(session.name) or "(no ticket)"
     click.echo(
         f"Cannot close routed-result session {session.id} for {ticket}"

@@ -36,7 +36,6 @@ from cw.models import (
     ReapReason,
     ReasoningEffort,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -1450,11 +1449,7 @@ class TestReapReasonUnownedRunningRow:
 
 def _legacy_ceiling_predicate(s: Session, name: str) -> bool:
     """The inline ceiling expression dispatch used before #2524, verbatim."""
-    return (
-        s.client == name
-        and s.origin == SessionOrigin.DAEMON
-        and s.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
-    )
+    return s.client == name and s.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
 
 
 class TestCountsTowardClientCeiling:
@@ -1462,28 +1457,26 @@ class TestCountsTowardClientCeiling:
     comprehension it replaced in dispatch/tick.py and dispatch/gating/usage_limit.py."""
 
     @pytest.mark.parametrize(
-        ("status", "origin", "client"),
-        list(itertools.product(SessionStatus, SessionOrigin, ("client-a", "client-b"))),
+        ("status", "client"),
+        list(itertools.product(SessionStatus, ("client-a", "client-b"))),
     )
-    def test_matches_legacy_oracle(
-        self, status: SessionStatus, origin: SessionOrigin, client: str
-    ) -> None:
-        session = _make_daemon_session(status=status, origin=origin, client=client)
+    def test_matches_legacy_oracle(self, status: SessionStatus, client: str) -> None:
+        session = _make_daemon_session(status=status, client=client)
 
         assert counts_toward_client_ceiling(
             session, "client-a"
         ) is _legacy_ceiling_predicate(session, "client-a")
 
     @pytest.mark.parametrize(
-        ("status", "origin", "client"),
-        list(itertools.product(SessionStatus, SessionOrigin, ("client-a", "client-b"))),
+        ("status", "client"),
+        list(itertools.product(SessionStatus, ("client-a", "client-b"))),
     )
     def test_registered_orchestrator_never_counts(
-        self, status: SessionStatus, origin: SessionOrigin, client: str
+        self, status: SessionStatus, client: str
     ) -> None:
         """#3789: a session registered by ``cw orchestrator-start`` uses no slot."""
         session = _make_daemon_session(
-            is_orchestrator=True, status=status, origin=origin, client=client
+            is_orchestrator=True, status=status, client=client
         )
 
         assert counts_toward_client_ceiling(session, "client-a") is False
@@ -3929,7 +3922,6 @@ class TestPackageExportCompleteness:
             "ReviewFeedback",
             "Session",
             "SessionInboxMessage",
-            "SessionOrigin",
             "SessionPurpose",
             "SessionStatus",
             "Stage",

@@ -56,7 +56,7 @@ from cw.codex_review._context._prompt_text import (
 )
 from cw.events import read_events
 from cw.gh import AGENT_COMMENT_MARKER
-from cw.models import HOOK_CONTEXT_RELATIVE_PATH, SessionOrigin
+from cw.models import HOOK_CONTEXT_RELATIVE_PATH
 from cw.models.enums import OrchestratorEventType
 from cw.models.operator_constraint import OperatorConstraint
 from cw.plan_files import SMALL_TIER_MAX_FILES
@@ -121,7 +121,6 @@ def _write_real_hook_context(worktree: Path, *, pending: bool) -> None:
         client="test-client",
         purpose="review",
         ticket_id="1730",
-        origin=SessionOrigin.DAEMON,
         task=_make_ticket_task(pending_operator_comment=pending),
     )
 

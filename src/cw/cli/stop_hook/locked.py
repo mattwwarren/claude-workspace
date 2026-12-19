@@ -2,12 +2,11 @@
 
 :func:`_resolve_stop_under_lock` is the only place the Stop hook takes
 ``sessions_lock``: the whole ``with sessions_lock():`` block -- session
-lookup, idempotency and stale-hook guards, the USER-origin IDLE mark
-(:func:`_handle_user_origin_stop`), and the headless resolution -- lives here
+lookup, idempotency and stale-hook guards, and the headless resolution live here
 as one unit, and this is the only submodule that imports ``sessions_lock`` or
 ``load_state``. It also hosts the lockless pre-lock step
 (:func:`_prepare_sentinel_before_lock`, #2566): a session snapshot read with
-no lock held (:func:`_peek_session_for_stop`, also the #4034 origin lookup),
+no lock held (:func:`_peek_session_for_stop`, also the #4034 session lookup),
 then the transcript parse and scope git, so the locked section never runs a
 subprocess (ADR-0019). A sibling step
 (:func:`_prepare_usage_before_lock`, #4101) reads the claude-native transcript
@@ -33,11 +32,10 @@ from cw.cli.stop_hook.sentinel import (
 from cw.cli.stop_hook.usage_prepare import _prepare_claude_usage
 from cw.config import (
     load_state,
-    save_state,
     sessions_lock,
 )
 from cw.exceptions import CwError
-from cw.models import TERMINAL_SESSION_STATUSES, SessionOrigin, SessionStatus
+from cw.models import TERMINAL_SESSION_STATUSES, SessionStatus
 from cw.reconcile import _has_terminal_sentinel, impl_branch_verdicts_for_session
 
 if TYPE_CHECKING:
@@ -45,39 +43,14 @@ if TYPE_CHECKING:
 
     from cw.cli.stop_hook.headless import _HeadlessResolution
     from cw.cli.stop_hook.sentinel import _PreparedSentinel
-    from cw.models import CwState, Session
+    from cw.models import Session
     from cw.models.usage import SessionUsage
 
 logger = logging.getLogger(_LOGGER_NAME)
 
-# A Stop on a session in any of these is an idempotent no-op. Add IDLE because
-# a USER-origin session reaches it on every Stop, but keep the canonical
-# terminal-status set as the source of truth for the other members.
+# Duplicate Stop hooks for idle and terminal workers are idempotent.
 _SETTLED_STATUSES = TERMINAL_SESSION_STATUSES | frozenset({SessionStatus.IDLE})
 _HEADLESS_CONTEXT_KEY = "headless"
-
-
-def _handle_user_origin_stop(
-    state: CwState,
-    session: Session,
-    claude_session_id: object,
-) -> bool:
-    """Handle a Stop hook for a USER-origin (interactive) session.
-
-    Issue #165 Phase B: mark an ACTIVE session IDLE (no SESSION_COMPLETED,
-    no daemon stop). A non-ACTIVE session is left untouched. Returns True
-    when the caller should stop processing (always, for USER origin).
-    """
-    if session.status != SessionStatus.ACTIVE:
-        # BACKGROUNDED (or any non-ACTIVE state) — silent no-op so a
-        # Stop hook firing on a session the user has explicitly
-        # parked doesn't flip its status.
-        return True
-    session.status = SessionStatus.IDLE
-    if isinstance(claude_session_id, str):
-        session.claude_session_id = claude_session_id
-    save_state(state)
-    return True
 
 
 class _LockedStop(NamedTuple):
@@ -109,7 +82,7 @@ def _peek_session_for_stop(cw_session_id: str) -> Session | None:
 
     ``save_state`` writes atomically, so the read is never torn (#2566). A
     failed read is logged at WARNING, never raised. Used by the pre-lock
-    sentinel step and by the #4034 origin lookup at the pre-lock
+    sentinel step and by the #4034 session lookup at the pre-lock
     ``background_tasks`` return.
     """
     try:
@@ -151,11 +124,7 @@ def _prepare_sentinel_before_lock(
     if not _headless_context(context):
         return None
     snapshot = _peek_session_for_stop(cw_session_id)
-    if (
-        snapshot is None
-        or snapshot.origin is not SessionOrigin.DAEMON
-        or snapshot.status in _SETTLED_STATUSES
-    ):
+    if snapshot is None or snapshot.status in _SETTLED_STATUSES:
         return None
     if (
         _has_terminal_sentinel(snapshot)
@@ -236,11 +205,7 @@ def _prepare_usage_before_lock(
             exc_info=True,
         )
         return None
-    if (
-        snapshot is None
-        or snapshot.origin is not SessionOrigin.DAEMON
-        or snapshot.status in _SETTLED_STATUSES
-    ):
+    if snapshot is None or snapshot.status in _SETTLED_STATUSES:
         return None
     try:
         return _prepare_claude_usage(
@@ -268,7 +233,7 @@ def _resolve_stop_under_lock(
 
     Returns a typed :class:`_StopSkipped` when ``signal_stop`` has nothing
     further to do: no such session, an already-settled one (idempotency
-    guard), a stale hook, or a USER-origin session (marked IDLE here). The
+    guard), or a stale hook. The
     caller records it after the lock releases (#4034); nothing is emitted
     under the lock. Extracted from ``signal_stop``
     (#2458) to keep it under the branch/return caps.
@@ -321,25 +286,12 @@ def _resolve_stop_under_lock(
         # apply that sentinel to the new session's task, reverting it to PENDING.
         # Fix: drop any DAEMON-origin hook whose Claude UUID doesn't match this
         # session's surface_ref (the 8-char prefix stored at spawn time).
-        # USER-origin sessions are interactive and never have cw-context.json
-        # overwritten by dispatch, so the guard does not apply to them.
         if (
-            session.origin is SessionOrigin.DAEMON
-            and isinstance(claude_session_id, str)
+            isinstance(claude_session_id, str)
             and session.surface_ref is not None
             and not claude_session_id.startswith(session.surface_ref)
         ):
             return _StopSkipped(StopEarlyReturn.STALE_CLAUDE_SESSION, session)
-
-        # Issue #165 Phase B: USER-origin sessions are interactive — the Stop
-        # hook fires at every agent turn but the human is still driving. Mark
-        # IDLE so wait loops / daemon triggers can react, but do NOT emit
-        # SESSION_COMPLETED (no dev_queue task to retire) and do NOT call
-        # native_daemon.stop (no roster entry to clean up). DAEMON-origin
-        # falls through to the existing COMPLETED transition below.
-        if session.origin is SessionOrigin.USER:
-            _handle_user_origin_stop(state, session, claude_session_id)
-            return _StopSkipped(StopEarlyReturn.USER_ORIGIN, session)
 
         # Issue #176 Layer 1: headless backstop.
         #
@@ -361,9 +313,7 @@ def _resolve_stop_under_lock(
         # when dispatch launches a /auto-dev session. Absent (or False) for legacy
         # sessions and non-headless daemon sessions — those fall through to the
         # normal COMPLETED path unchanged.
-        is_headless = session.origin is SessionOrigin.DAEMON and bool(
-            context.get(_HEADLESS_CONTEXT_KEY)
-        )
+        is_headless = bool(context.get(_HEADLESS_CONTEXT_KEY))
         now = datetime.now(UTC)
 
         # Resolves the sentinel, routes it through the #251 staged-advance

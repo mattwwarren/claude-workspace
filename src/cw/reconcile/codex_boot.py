@@ -139,7 +139,6 @@ from cw.models import (
     QueueItemStatus,
     ReapPolicy,
     ReapReason,
-    SessionOrigin,
     SessionStatus,
     Stage,
     resolve_feature_branch,
@@ -992,7 +991,6 @@ def reap_orphaned_codex_sessions_at_boot() -> int:
     for session in state.sessions:
         if (
             session.status not in _LIVE_STATUSES
-            or session.origin is not SessionOrigin.DAEMON
             or not _is_headless(session)
             # RFC 0014 A2 (#2388): a session carrying a liveness handle is a
             # detached ``cw codex run`` job that outlives serve. It is not an

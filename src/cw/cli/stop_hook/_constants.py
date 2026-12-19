@@ -86,7 +86,6 @@ class StopEarlyReturn(StrEnum):
     SESSION_NOT_FOUND = "session_not_found"
     SESSION_SETTLED = "session_settled"
     STALE_CLAUDE_SESSION = "stale_claude_session"
-    USER_ORIGIN = "user_origin"
     ROUTED_BACKGROUND_TASKS_PENDING = "routed_background_tasks_pending"
     LANDED_TERMINAL = "landed_terminal"
     PARKED_ABANDONED = "parked_abandoned"

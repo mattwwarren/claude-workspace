@@ -22,7 +22,6 @@ from cw.models import (
     LastResultSource,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -47,7 +46,6 @@ def _make_session(
     client: str = "test-client",
     purpose: SessionPurpose = SessionPurpose.IMPL,
     status: SessionStatus = SessionStatus.ACTIVE,
-    origin: SessionOrigin = SessionOrigin.USER,
     worktree_path: Path | None = None,
     branch: str | None = None,
     surface_ref: str | None = None,
@@ -65,7 +63,6 @@ def _make_session(
         "client": client,
         "purpose": purpose,
         "status": status,
-        "origin": origin,
         "workspace_path": workspace,
         "worktree_path": worktree_path,
         "branch": branch,
@@ -220,7 +217,6 @@ class TestSessionShow:
             tmp_path,
             purpose=SessionPurpose.FIX,
             status=SessionStatus.COMPLETED,
-            origin=SessionOrigin.DAEMON,
             completed_reason=CompletionReason.NORMAL,
         )
         _seed_sessions(session)
@@ -230,7 +226,7 @@ class TestSessionShow:
         data = json.loads(result.output)
         assert data["purpose"] == "fix"
         assert data["status"] == "completed"
-        assert data["origin"] == "daemon"
+        assert "origin" not in data
         assert data["completed_reason"] == "normal"
 
     def test_show_human_output_surfaces_operator_relevant_fields(

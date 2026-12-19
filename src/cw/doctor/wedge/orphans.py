@@ -30,7 +30,6 @@ from cw.models import (
     CODEX_BACKEND,
     OPENCODE_BACKEND,
     QueueItemStatus,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
 )
@@ -101,8 +100,7 @@ def _is_null_liveness_candidate(session: Session, cutoff: datetime) -> bool:
     threshold to delay a signal); a row younger than it yields no finding.
     """
     return (
-        session.origin is SessionOrigin.DAEMON
-        and session.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
+        session.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
         and session.purpose is not SessionPurpose.ORCHESTRATE
         and session.surface_ref is None
         and session.local_liveness is None

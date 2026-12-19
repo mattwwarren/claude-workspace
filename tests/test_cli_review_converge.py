@@ -39,7 +39,6 @@ from cw.models import (
     HOOK_CONTEXT_RELATIVE_PATH,
     OPENCODE_BACKEND,
     QueueItemStatus,
-    SessionOrigin,
 )
 from cw.models.client import ReviewConfig
 from cw.models.enums import OrchestratorEventType
@@ -4167,7 +4166,6 @@ class TestToleranceContextProducer:
             client=_CLIENT,
             purpose="impl",
             ticket_id=TICKET_ID,
-            origin=SessionOrigin.DAEMON,
             task=_make_ticket_task(ticket_id=TICKET_ID, client=_CLIENT),
             default_branch="trunk",
             merge_gate_ignore_paths=["docs/generated.md"],

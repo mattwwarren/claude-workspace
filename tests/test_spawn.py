@@ -38,7 +38,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -206,7 +205,6 @@ class TestSpawnCreate:
         assert sess.name == "test-client/my-task"
         assert sess.client == "test-client"
         assert sess.purpose == SessionPurpose.IMPL
-        assert sess.origin == SessionOrigin.DAEMON
         assert sess.worktree_path == worktree
         assert sess.workspace_path == client.workspace_path
         assert sess.surface_ref is not None
@@ -1624,19 +1622,12 @@ class TestHookContextInjection:
 
 
 class TestWriteHookContext:
-    """Tests for _write_hook_context's origin-aware settings.local.json behavior.
-
-    Phase B of multiplexer-removal (issue #165): the function must keep its
-    existing blind-overwrite behavior for DAEMON-origin (fresh cw-owned
-    worktree) but refuse to clobber an existing settings.local.json in a
-    USER-origin worktree (the user owns that file).
-    """
+    """Worker settings are refreshed on each write to the worktree."""
 
     def _call(
         self,
         worktree: Path,
         *,
-        origin: SessionOrigin,
         session_id: str = "sess-write-hook",
         session_name: str = "test-client/auto-dev/137",
         client: str = "test-client",
@@ -1652,69 +1643,54 @@ class TestWriteHookContext:
             client=client,
             purpose=purpose,
             ticket_id=ticket_id,
-            origin=origin,
         )
 
-    def test_write_hook_context_daemon_origin_clobbers(
+    def test_write_hook_context_refreshes_worker_template(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        """DAEMON-origin: pre-existing settings.local.json gets overwritten.
-
-        The worktree was freshly created by cw, so any content there is from
-        a prior (now defunct) cw spawn — safe to clobber with the current
-        hook template.
-        """
         worktree = tmp_path / "worktree"
-        claude_dir = worktree / ".claude"
-        claude_dir.mkdir(parents=True)
-        settings_path = claude_dir / "settings.local.json"
-        prior = {"hooks": {"Stop": [{"matcher": "", "hooks": [{"x": "y"}]}]}}
-        settings_path.write_text(json.dumps(prior))
-
-        self._call(worktree, origin=SessionOrigin.DAEMON)
-
-        rewritten = json.loads(settings_path.read_text())
-        stop_hooks = rewritten["hooks"]["Stop"]
-        assert any(
-            entry["hooks"][0]["command"]
-            == _stop_hook_command((claude_dir / "cw-context.json").resolve())
-            for entry in stop_hooks
+        self._call(worktree)
+        path = worktree / ".claude" / "settings.local.json"
+        original = path.read_bytes()
+        self._call(worktree)
+        assert path.read_bytes() == original
+        command = json.loads(original)["hooks"]["Stop"][0]["hooks"][0]["command"]
+        assert command == _stop_hook_command(
+            (worktree / HOOK_CONTEXT_RELATIVE_PATH).resolve()
         )
-        # The guard bakes in the absolute context path of THIS worktree (#2226):
-        # no env var, no relative path, no cwd dependence.
-        command = stop_hooks[0]["hooks"][0]["command"]
-        assert str((worktree / HOOK_CONTEXT_RELATIVE_PATH).resolve()) in command
         assert "$" not in command
-        # Prior unrelated content is gone — confirms blind overwrite.
-        assert rewritten != prior
 
-    def test_write_hook_context_user_origin_raises_on_existing_settings(
-        self, tmp_config_dir: Path, tmp_path: Path
+    @pytest.mark.parametrize(
+        "prior",
+        [
+            '{"permissions": {"allow": ["Bash(ls)"]}}',
+            '{"hooks": {"Stop": [{"hooks": [{"command": "custom"}]}]}}',
+            '{"env": {"TMPDIR": "/custom"}}',
+            "{",
+        ],
+    )
+    def test_write_hook_context_preserves_operator_settings(
+        self, tmp_config_dir: Path, tmp_path: Path, prior: str
     ) -> None:
-        """USER-origin: existing settings.local.json → HookContextConflictError."""
         from cw.exceptions import HookContextConflictError
 
         worktree = tmp_path / "worktree"
-        claude_dir = worktree / ".claude"
-        claude_dir.mkdir(parents=True)
-        settings_path = claude_dir / "settings.local.json"
-        prior_text = json.dumps({"permissions": {"allow": ["Bash(ls)"]}})
-        settings_path.write_text(prior_text)
+        path = worktree / ".claude" / "settings.local.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(prior)
+        with pytest.raises(HookContextConflictError, match="Cannot replace"):
+            self._call(worktree)
+        assert path.read_text() == prior
+        assert not (worktree / HOOK_CONTEXT_RELATIVE_PATH).exists()
 
-        with pytest.raises(HookContextConflictError):
-            self._call(worktree, origin=SessionOrigin.USER)
-
-        # File untouched.
-        assert settings_path.read_text() == prior_text
-
-    def test_write_hook_context_user_origin_writes_when_no_settings(
+    def test_write_hook_context_worker_writes_when_no_settings(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        """USER-origin + no existing file → writes hook template successfully."""
+        """Worker + no existing file → writes hook template successfully."""
         worktree = tmp_path / "worktree"
         worktree.mkdir(parents=True)
 
-        self._call(worktree, origin=SessionOrigin.USER)
+        self._call(worktree)
 
         settings_path = worktree / ".claude" / "settings.local.json"
         assert settings_path.exists()
@@ -1752,7 +1728,6 @@ class TestWriteHookContext:
             client="test-client",
             purpose="impl",
             ticket_id="137",
-            origin=SessionOrigin.DAEMON,
             write_stop_hook=False,
         )
 
@@ -1781,7 +1756,6 @@ class TestWriteHookContext:
             client="test-client",
             purpose="impl",
             ticket_id="137",
-            origin=SessionOrigin.DAEMON,
         )
         without_param = settings_path.read_text()
 
@@ -1792,7 +1766,6 @@ class TestWriteHookContext:
             client="test-client",
             purpose="impl",
             ticket_id="137",
-            origin=SessionOrigin.DAEMON,
             write_stop_hook=True,
         )
         with_param = settings_path.read_text()
@@ -1815,7 +1788,7 @@ class TestWriteHookContext:
         worktree = tmp_path / "worktree"
         worktree.mkdir(parents=True)
 
-        self._call(worktree, origin=SessionOrigin.DAEMON)
+        self._call(worktree)
 
         settings = json.loads(
             (worktree / ".claude" / "settings.local.json").read_text()
@@ -1835,18 +1808,18 @@ class TestWriteHookContext:
             json.dumps({"env": {"TMPDIR": sibling, "TMP": sibling, "TEMP": sibling}})
         )
 
-        self._call(worktree, origin=SessionOrigin.DAEMON)
+        self._call(worktree)
 
         settings = json.loads((claude_dir / "settings.local.json").read_text())
         assert settings["env"] == self._expected_tmpdir_env(worktree)
 
-    def test_user_origin_without_prior_settings_gets_env_block(
+    def test_worker_without_prior_settings_gets_env_block(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
         worktree = tmp_path / "worktree"
         worktree.mkdir(parents=True)
 
-        self._call(worktree, origin=SessionOrigin.USER)
+        self._call(worktree)
 
         settings = json.loads(
             (worktree / ".claude" / "settings.local.json").read_text()
@@ -1869,7 +1842,6 @@ class TestWriteHookContext:
             client="test-client",
             purpose="impl",
             ticket_id="137",
-            origin=SessionOrigin.DAEMON,
             write_stop_hook=False,
         )
 
@@ -1885,7 +1857,7 @@ class TestWriteHookContext:
         worktree = tmp_path / "worktree"
         worktree.mkdir(parents=True)
 
-        self._call(worktree, origin=SessionOrigin.DAEMON)
+        self._call(worktree)
 
         settings = json.loads(
             (worktree / ".claude" / "settings.local.json").read_text()
@@ -1937,7 +1909,6 @@ class TestWriteHookContext:
             client="test-client",
             purpose="impl",
             ticket_id="838-C",
-            origin=SessionOrigin.DAEMON,
             task=task,
             write_stop_hook=False,
         )
@@ -1962,7 +1933,6 @@ class TestWriteHookContextAtomicAndLiveSession:
         self,
         worktree: Path,
         *,
-        origin: SessionOrigin,
         session_id: str = "sess-atomic-427",
         session_name: str = "test-client/auto-dev/427",
         client: str = "test-client",
@@ -1979,7 +1949,6 @@ class TestWriteHookContextAtomicAndLiveSession:
             client=client,
             purpose=purpose,
             ticket_id=ticket_id,
-            origin=origin,
             daemon=daemon,
         )
 
@@ -2005,7 +1974,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         worktree = tmp_path / "worktree-atomic-settings"
         worktree.mkdir(parents=True)
 
-        self._call(worktree, origin=SessionOrigin.DAEMON)
+        self._call(worktree)
 
         settings_path = worktree / ".claude" / "settings.local.json"
         assert any(p == settings_path for p, _ in calls), (
@@ -2034,7 +2003,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         worktree = tmp_path / "worktree-atomic-context"
         worktree.mkdir(parents=True)
 
-        self._call(worktree, origin=SessionOrigin.DAEMON)
+        self._call(worktree)
 
         context_path = worktree / ".claude" / "cw-context.json"
         assert any(p == context_path for p, _ in calls), (
@@ -2057,7 +2026,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         context_path.write_text("{ this is not valid json")
 
         # Must not raise despite the corrupt prior context.
-        self._call(worktree, origin=SessionOrigin.DAEMON)
+        self._call(worktree)
 
         # The corrupt content was replaced with a well-formed context.
         rewritten = json.loads(context_path.read_text())
@@ -2077,7 +2046,6 @@ class TestWriteHookContextAtomicAndLiveSession:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -2090,7 +2058,6 @@ class TestWriteHookContextAtomicAndLiveSession:
             name="test-client/auto-dev/LIVE-1",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=workspace,
         )
@@ -2111,7 +2078,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         (claude_dir / "cw-context.json").write_text(json.dumps(prior_context))
 
         with pytest.raises(HookContextConflictError, match="live"):
-            self._call(worktree, origin=SessionOrigin.DAEMON)
+            self._call(worktree)
 
         # cw-context.json must NOT have been overwritten.
         remaining = json.loads((claude_dir / "cw-context.json").read_text())
@@ -2132,7 +2099,6 @@ class TestWriteHookContextAtomicAndLiveSession:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -2144,7 +2110,6 @@ class TestWriteHookContextAtomicAndLiveSession:
             name="test-client/auto-dev/LIVE-1",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=workspace,
         )
@@ -2164,7 +2129,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         (claude_dir / "cw-context.json").write_text(json.dumps(prior_context))
 
         with pytest.raises(HookContextConflictError) as excinfo:
-            self._call(worktree, origin=SessionOrigin.DAEMON)
+            self._call(worktree)
 
         assert excinfo.value.conflicting_session_id == "live1234"
 
@@ -2194,7 +2159,6 @@ class TestWriteHookContextAtomicAndLiveSession:
             name="test-client/auto-dev/LIVE-2077",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=workspace,
             worktree_path=worktree if homed_on_worktree else None,
@@ -2222,9 +2186,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         worktree = self._seed_live_prior_context(tmp_path, homed_on_worktree=True)
 
         with pytest.raises(HookContextConflictError) as excinfo:
-            self._call(
-                worktree, origin=SessionOrigin.DAEMON, daemon=FakeNativeDaemonClient()
-            )
+            self._call(worktree, daemon=FakeNativeDaemonClient())
 
         assert excinfo.value.genuinely_live is True
         assert excinfo.value.conflicting_session_id == "live2077"
@@ -2243,9 +2205,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         worktree = self._seed_live_prior_context(tmp_path, homed_on_worktree=False)
 
         with pytest.raises(HookContextConflictError) as excinfo:
-            self._call(
-                worktree, origin=SessionOrigin.DAEMON, daemon=FakeNativeDaemonClient()
-            )
+            self._call(worktree, daemon=FakeNativeDaemonClient())
 
         assert excinfo.value.genuinely_live is False
         assert excinfo.value.conflicting_session_id == "live2077"
@@ -2263,7 +2223,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         worktree = self._seed_live_prior_context(tmp_path, homed_on_worktree=True)
 
         with pytest.raises(HookContextConflictError) as excinfo:
-            self._call(worktree, origin=SessionOrigin.DAEMON)
+            self._call(worktree)
 
         assert excinfo.value.genuinely_live is False
         assert "Complete or close that session" in str(excinfo.value)
@@ -2279,7 +2239,6 @@ class TestWriteHookContextAtomicAndLiveSession:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -2291,7 +2250,6 @@ class TestWriteHookContextAtomicAndLiveSession:
             name="test-client/auto-dev/DEAD-2",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.COMPLETED,
             workspace_path=workspace,
         )
@@ -2311,7 +2269,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         (claude_dir / "cw-context.json").write_text(json.dumps(prior_context))
 
         # Should NOT raise — COMPLETED session means safe to overwrite.
-        self._call(worktree, origin=SessionOrigin.DAEMON, session_id="new-sess-id")
+        self._call(worktree, session_id="new-sess-id")
 
         # cw-context.json updated with new session id.
         updated = json.loads((claude_dir / "cw-context.json").read_text())
@@ -2325,7 +2283,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         worktree.mkdir(parents=True)
 
         # No pre-existing cw-context.json — must succeed.
-        self._call(worktree, origin=SessionOrigin.DAEMON, session_id="brand-new")
+        self._call(worktree, session_id="brand-new")
 
         context_path = worktree / ".claude" / "cw-context.json"
         assert context_path.exists()
@@ -2358,7 +2316,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         )
 
         # Must not raise — ghost-id is not in state.
-        self._call(worktree, origin=SessionOrigin.DAEMON, session_id="replacement")
+        self._call(worktree, session_id="replacement")
 
         ctx = json.loads((claude_dir / "cw-context.json").read_text())
         assert ctx["session_id"] == "replacement"
@@ -2372,7 +2330,6 @@ class TestWriteHookContextAtomicAndLiveSession:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -2384,7 +2341,6 @@ class TestWriteHookContextAtomicAndLiveSession:
             name="test-client/auto-dev/IDLE-3",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.IDLE,
             workspace_path=workspace,
         )
@@ -2407,7 +2363,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         )
 
         with pytest.raises(HookContextConflictError, match="live"):
-            self._call(worktree, origin=SessionOrigin.DAEMON)
+            self._call(worktree)
 
 
 class TestSpawnClose:
@@ -2454,10 +2410,8 @@ class TestSpawnClose:
 
         assert daemon.stop_calls == ["abc12345"]
 
-    def test_user_origin_legacy_surface_ref_skipped(
-        self, tmp_config_dir: Path, tmp_path: Path
-    ) -> None:
-        """USER-origin sessions with legacy surface_ref are logged and skipped."""
+    def test_worker_surface_stopped(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        """Closing a worker stops the recorded surface."""
         from cw.cli.spawn import _spawn_close_impl
 
         workspace = tmp_path / "workspace" / "test-client"
@@ -2467,7 +2421,6 @@ class TestSpawnClose:
             name="test-client/impl",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.USER,
             status=SessionStatus.ACTIVE,
             workspace_path=workspace,
             surface_ref="tmux-pane-7",
@@ -2477,8 +2430,7 @@ class TestSpawnClose:
 
         _spawn_close_impl(session_id="user0001", native_daemon=daemon)
 
-        # No native daemon stop (not a DAEMON session)
-        assert daemon.stop_calls == []
+        assert daemon.stop_calls == ["tmux-pane-7"]
         # Session still marked COMPLETED
         state = load_state()
         closed = state.find_by_name_or_id("user0001")
@@ -2518,7 +2470,6 @@ class TestSpawnClose:
             name="test-client/my-task",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.COMPLETED,
             workspace_path=workspace,
             surface_ref="deadbeef",
@@ -2547,7 +2498,6 @@ class TestSpawnClose:
             name="test-client/my-task",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=workspace,
             surface_ref=None,
@@ -5433,7 +5383,6 @@ class TestCwContextWorkspacePath:
         make_git_repo: Callable[[str], Path],
     ) -> None:
         """workspace_path is resolved (symlinks canonicalized) for guard comparison."""
-        from cw.models import SessionOrigin
         from cw.spawn import _write_hook_context
 
         real_ws = tmp_path / "real-workspace"
@@ -5450,7 +5399,6 @@ class TestCwContextWorkspacePath:
             client="cli",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.DAEMON,
             workspace_path=link_ws,
         )
 
@@ -5466,10 +5414,9 @@ class TestCwContextWorkspacePath:
     ) -> None:
         """workspace_path is null when not passed to _write_hook_context.
 
-        Backward-compat: USER-origin sessions that predate #766 may not carry
+        Backward-compat: Worker sessions that predate #766 may not carry
         this field.  The guard must handle null gracefully (skip the check).
         """
-        from cw.models import SessionOrigin
         from cw.spawn import _write_hook_context
 
         worktree = make_git_repo("wt-766-null-ws")
@@ -5481,7 +5428,6 @@ class TestCwContextWorkspacePath:
             client="cli",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.DAEMON,
             # workspace_path intentionally omitted
         )
 
@@ -5591,7 +5537,6 @@ class TestCwContextMergeGateEnabledStamp:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.USER,
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
@@ -5661,7 +5606,6 @@ class TestCwContextReviewStamp:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.USER,
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
@@ -5688,7 +5632,6 @@ class TestCwContextReviewStamp:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.DAEMON,
             review_config=ReviewConfig(
                 convergence="clean",
                 confirm_backend="none",
@@ -5753,7 +5696,6 @@ class TestCwContextMergeGateIgnorePaths:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.USER,
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
@@ -5773,7 +5715,6 @@ class TestCwContextMergeGateIgnorePaths:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.DAEMON,
             merge_gate_ignore_paths=["mypy-baseline.txt", "uv.lock"],
         )
 
@@ -5823,7 +5764,6 @@ class TestCwContextLaneStamp:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.DAEMON,
             lane="my-lane",
         )
 
@@ -5849,7 +5789,6 @@ class TestCwContextLaneStamp:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.USER,
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
@@ -6010,7 +5949,6 @@ class TestCwContextBaseBranch:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.USER,
             default_branch="x",
             base_branch=None,
         )
@@ -6022,20 +5960,11 @@ class TestCwContextBaseBranch:
 class TestAgentSpawnStampSeeding:
     """_write_hook_context seeds the #1646 unresolved-subagent-spawn stamp."""
 
-    @pytest.mark.parametrize("origin", [SessionOrigin.DAEMON, SessionOrigin.USER])
     def test_write_hook_context_seeds_unresolved_spawn_counter_at_zero(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
-        origin: SessionOrigin,
     ) -> None:
-        """Both origins get the stamp seeded to a resolved (zero) count.
-
-        Parametrized over origin rather than over purpose/stage: both existing
-        call sites (``spawn_create_impl``, the deleted resume re-spawn) flow
-        through this one writer and differ only in origin, so origin is the
-        axis that actually varies at the seam.
-        """
         from cw.models import (
             AGENT_SPAWN_LAST_STAMPED_AT_KEY,
             AGENT_SPAWN_STAMP_KEY,
@@ -6043,7 +5972,7 @@ class TestAgentSpawnStampSeeding:
         )
         from cw.spawn import _write_hook_context
 
-        worktree = tmp_path / f"wt-1646-{origin.value}"
+        worktree = tmp_path / "wt-1646"
         worktree.mkdir()
 
         _write_hook_context(
@@ -6053,7 +5982,6 @@ class TestAgentSpawnStampSeeding:
             client="client-a",
             purpose="impl",
             ticket_id="1646",
-            origin=origin,
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
@@ -6412,8 +6340,7 @@ class TestSpawnCreateImplMainCheckoutEnterWorktreeDeny:
             native_daemon=daemon,
         )
 
-        [session] = load_state().sessions
-        assert session.origin == SessionOrigin.DAEMON
+        assert len(load_state().sessions) == 1
         extra_args = daemon.spawn_extra_args[0]
         assert extra_args is not None
         assert "--disallowed-tools=EnterWorktree" in extra_args

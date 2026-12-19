@@ -47,7 +47,6 @@ from cw.models import (
     CompletionReason,
     OrchestratorEventType,
     QueueItemStatus,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
 )
@@ -85,8 +84,7 @@ def _candidate_row(
 ) -> TicketTask | None:
     """The RUNNING row this live FIX DAEMON worker session is the fix dispatch of."""
     if not (
-        session.origin is SessionOrigin.DAEMON
-        and session.purpose is SessionPurpose.FIX
+        session.purpose is SessionPurpose.FIX
         and session.status in _LIVE_STATUSES
         and not session.is_orchestrator
         and not session_may_postdate_roster(session, roster_captured_at)

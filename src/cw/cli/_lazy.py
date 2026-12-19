@@ -179,6 +179,11 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "list_sessions",
         "List all sessions across clients.",
     ),
+    "migrate-sessions": LazyCommand(
+        "cw.cli.sessions",
+        "migrate_sessions",
+        "Preview or confirm retirement of legacy interactive sessions.",
+    ),
     "operator-channel": LazyCommand(
         "cw.cli.channels",
         "operator_channel",

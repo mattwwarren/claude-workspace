@@ -6679,13 +6679,10 @@ def _make_session(
 ) -> Session:
     """Build a Session with minimal required fields."""
 
-    from cw.models import SessionOrigin
-
     return _make_daemon_session(
         id=session_id,
         name=f"genhealth/impl-{session_id}",
         client="genhealth",
-        origin=SessionOrigin.USER,
         workspace_path=workspace_path or default_path("ws"),
         surface_ref=None,
         worktree_path=None,

@@ -26,7 +26,6 @@ from cw.models import (
     LivenessBucket,
     OrchestratorEventType,
     QueueItemStatus,
-    SessionOrigin,
     SessionStatus,
 )
 from cw.reconcile._shared import (
@@ -177,12 +176,8 @@ def _close_confirmed_dead_session(
         if session.id != session_id:
             continue
         if session.status in _LIVE_STATUSES:
-            salvage = (
-                salvage_terminal_result(
-                    session, scope_probes=scope_probes, warned_blocks=warned_blocks
-                )
-                if session.origin is SessionOrigin.DAEMON
-                else None
+            salvage = salvage_terminal_result(
+                session, scope_probes=scope_probes, warned_blocks=warned_blocks
             )
             if salvage is not None:
                 result, claude_session_id = salvage

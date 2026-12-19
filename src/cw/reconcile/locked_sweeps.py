@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING
 
 from cw.config import save_state
 from cw.dev_queue import load_dev_queue
-from cw.models import SessionOrigin
 from cw.reconcile import _deps
 from cw.reconcile._shared import (
     _LIVE_STATUSES,
@@ -437,8 +436,6 @@ def _verify_supervisor_session_id(state: CwState) -> int:
     cleared = 0
     for session in state.sessions:
         if session.status not in _LIVE_STATUSES:
-            continue
-        if session.origin is not SessionOrigin.DAEMON:
             continue
         if session.surface_ref is None or session.claude_session_id is None:
             continue

@@ -52,7 +52,6 @@ from cw.models import (
     TERMINAL_SESSION_STATUSES,
     CwState,
     QueueItemStatus,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
 )
@@ -66,7 +65,6 @@ from cw.spawn import (
 )
 from cw.worker_effort import resolve_worker_effort_args
 from cw.worker_profile_launch import worker_profile_args
-from cw.worktree import check_not_main_checkout
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -102,7 +100,7 @@ _PARK_NOT_RESOLVABLE_REASON = (
 WORKTREE_PURPOSES: frozenset[str] = frozenset({SessionPurpose.IMPL.value})
 
 
-def _resolve_resume_cwd(session: Session, client: ClientConfig) -> Path:
+def _resolve_resume_cwd(session: Session, _client: ClientConfig) -> Path:
     """Resolve the respawn cwd for a dead resume surface, guarding #940.
 
     Implements the R2 decision table so a re-spawned worker never lands on the
@@ -110,29 +108,15 @@ def _resolve_resume_cwd(session: Session, client: ClientConfig) -> Path:
 
     - (i)  DAEMON-origin with ``worktree_path is None`` — corrupted state; raise
            rather than silently respawn into the main checkout.
-    - (ii) USER-origin with a worktree-homed purpose AND a set ``worktree_path``
-           — verify that worktree does not degenerately resolve to the main
-           checkout (the #300 shape) before respawn. A USER worktree purpose with
-           ``worktree_path is None`` (e.g. an ``impl`` session started on a
-           non-worktree client) is legitimately main-homed and needs no guard.
-    - (iii) USER-origin with a non-worktree purpose (``debt`` etc.) — legitimately
-            main-homed; no guard.
     """
-    if session.origin is SessionOrigin.DAEMON and session.worktree_path is None:
+    if session.worktree_path is None:
         msg = (
             f"Refusing to resume DAEMON session {session.name}: worktree_path is"
             " unset (corrupted state). A daemon worker must never respawn into"
             " the operator main checkout."
         )
         raise CwError(msg)
-    session_cwd: Path = session.worktree_path or session.workspace_path
-    if (
-        session.origin is SessionOrigin.USER
-        and session.worktree_path is not None
-        and session.purpose in WORKTREE_PURPOSES
-    ):
-        check_not_main_checkout(session_cwd, client)
-    return session_cwd
+    return session.worktree_path
 
 
 def _resume_spawn_args(
@@ -141,8 +125,7 @@ def _resume_spawn_args(
     """Compute (extra_args, permission_mode) for a dead-surface respawn.
 
     Mirrors the ``spawn_create_impl`` chokepoint. ``--resume <uuid>`` re-enters
-    the Claude transcript when available. For DAEMON-origin sessions only
-    (USER-origin inherits the operator's interactive defaults): forward
+    the Claude transcript when available. Forward
     ``--model`` from ``client.worker_model`` (#248), forward ``--effort``
     from ``client.worker_effort`` (#2350), forward any
     ``worker_disallowed_tools_arg`` deny (cw's ``EnterWorktree`` deny, #3957,
@@ -156,9 +139,6 @@ def _resume_spawn_args(
     extra_args: list[str] = []
     if session.claude_session_id:
         extra_args = ["--resume", session.claude_session_id]
-
-    if session.origin != SessionOrigin.DAEMON:
-        return extra_args, None
 
     if client.worker_model:
         extra_args = [*extra_args, "--model", client.worker_model]
@@ -286,7 +266,7 @@ def _gate_refusal(session: Session) -> str | None:
       :func:`_park_is_message_resolvable`; otherwise the refusal names the
       disposition.
     - No row, or a row in another status: IDLE is eligible (an ad hoc
-      USER-origin session has no row at all); anything else is live and
+      session has no row at all); anything else is live and
       deferred to #2255.
     """
     task = _owning_task(session)

@@ -101,7 +101,6 @@ from cw.cli.stop_hook.headless import (
     _resolve_and_complete_headless_session,
 )
 from cw.cli.stop_hook.locked import (
-    _handle_user_origin_stop,
     _impl_branch_verdicts_before_lock,
     _LockedStop,
     _peek_session_for_stop,
@@ -163,7 +162,6 @@ __all__ = [
     "_clear_staged_emit_result_marker",
     "_handle_headless_no_sentinel",
     "_handle_unrouted_stop",
-    "_handle_user_origin_stop",
     "_harvest_last_result_through_door",
     "_impl_branch_verdicts_before_lock",
     "_maybe_clear_staged_emit_result",

@@ -28,7 +28,6 @@ from cw.models import (
     CwState,
     OrchestratorEventType,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
 )
@@ -149,7 +148,6 @@ def _seed_session(
                     client="test",
                     purpose=SessionPurpose.IMPL,
                     status=status,
-                    origin=SessionOrigin.DAEMON,
                     workspace_path=workspace,
                     worktree_path=worktree,
                     surface_ref=surface_ref,
@@ -189,7 +187,6 @@ def _session_at(name: str, status: SessionStatus, wt: Path | None) -> Session:
         client="c",
         purpose=SessionPurpose.IMPL,
         status=status,
-        origin=SessionOrigin.DAEMON,
         workspace_path=Path("/repo"),
         worktree_path=wt,
     )
@@ -203,7 +200,6 @@ def _seed_session_with_surface_ref(
         client="c",
         purpose=SessionPurpose.IMPL,
         status=status,
-        origin=SessionOrigin.DAEMON,
         workspace_path=Path("/repo"),
         surface_ref=surface_ref,
     )

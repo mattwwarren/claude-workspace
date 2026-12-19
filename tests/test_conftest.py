@@ -40,7 +40,6 @@ from cw.config import load_state
 from cw.doctor import skills_drift, versions
 from cw.models import (
     QueueItemStatus,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
 )
@@ -122,7 +121,6 @@ class TestMakeDaemonSession:
         assert sess.name == "client-a/auto-dev/T-1"
         assert sess.client == "client-a"
         assert sess.purpose is SessionPurpose.IMPL
-        assert sess.origin is SessionOrigin.DAEMON
         assert sess.status is SessionStatus.ACTIVE
         assert sess.workspace_path == default_path("ws")
         assert sess.worktree_path == default_path("wt")

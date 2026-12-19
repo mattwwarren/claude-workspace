@@ -395,26 +395,17 @@ class WorktreeOccupiedError(WorktreeError):
 class HookContextConflictError(CwError):
     """Hook-context injection refused to overwrite a worktree's existing state.
 
-    Two functionally distinct raise reasons, both from
-    :func:`cw.spawn._write_hook_context`:
+    The existing
+    ``.claude/cw-context.json`` references a session that is still
+    non-terminal in cw state, so its hook context must not be stolen
+    (issue #427 fix 2).
 
-    1. **USER-origin settings conflict** — a user-owned
-       ``.claude/settings.local.json`` already exists in the worktree. The
-       user-managed file must not be silently clobbered with the cw Stop-hook
-       template; callers (Phase C of multiplexer-removal) route this to a
-       clean failure mode rather than overwriting.
-    2. **DAEMON-origin live-session conflict** — the worktree's existing
-       ``.claude/cw-context.json`` references a session that is still
-       non-terminal in cw state, so its hook context must not be stolen
-       (issue #427 fix 2).
-
-    Only reason 2 supplies ``conflicting_session_id`` — the id of the session
+    The exception supplies ``conflicting_session_id`` — the id of the session
     that blocks the reuse. The dispatch claim path stamps it onto the owning
     task so concierge recipe 1 can refuse to requeue a row it already proved
-    cannot spawn until that session is closed (GitHub #1674). It stays None
-    for reason 1, whose raise site has no session to name.
+    cannot spawn until that session is closed (GitHub #1674).
 
-    ``genuinely_live`` (#2077) is True only for reason 2, and only when the
+    ``genuinely_live`` (#2077) is True only when the
     raise site independently corroborated the conflicting session's liveness
     via :func:`cw.worktree.live_home_reason` (a live session or daemon worker
     is actually homed on the worktree), not merely its non-terminal status in

@@ -45,7 +45,6 @@ from cw.models import (
     LastResultSource,
     OrchestratorEventType,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -910,7 +909,6 @@ def test_spawn_fire_and_forget_happy_path_stores_backend(
         assert runner.calls == [{"argv": _FAF_ARGV, "cwd": worktree, "env": _FAF_ENV}]
         session = next(s for s in load_state().sessions if s.id == sid)
         assert session.status == SessionStatus.ACTIVE
-        assert session.origin == SessionOrigin.DAEMON
         assert session.name == f"test/{AUTO_DEV_LABEL_PREFIX}{_FAF_TICKET}"
         assert session.last_result is None
         assert session.local_liveness is not None
