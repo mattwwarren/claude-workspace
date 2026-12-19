@@ -34,6 +34,7 @@ validation logic:
 
 Do **not** use this skill for:
 
+- Interactive sessions. They do not go through dev-queue.
 - Several tickets that are one design or share a merge order — that is a
   *swing*: one parent ticket with the children inlined (`/graduate-plan` swing
   track), enqueued as one row. Fanning those out produces N workers re-deriving

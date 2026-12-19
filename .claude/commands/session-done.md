@@ -6,6 +6,8 @@ argument-hint: [--plan <path>] [--issue <number>] [--sync] [--no-sync] [--comple
 # Wrap Up Work Session
 
 End your work session with automated progress tracking, handoff generation, and sync to GitHub Issues and/or Notion.
+This standalone command updates plans and trackers. It does not manage CW
+sessions or run automatically when a worker stops.
 
 ## Arguments
 

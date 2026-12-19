@@ -30,6 +30,7 @@ sessions.
 
 Do **not** use this skill for:
 
+- Interactive sessions. They do not go through dev-queue.
 - Post-mortem on a session that already ended — tail the event bus
   (`cw event tail --type session.needs_attention --type session.timed_out`)
   for its exit/attention state, or use `cw-validate-result` for the sentinel
