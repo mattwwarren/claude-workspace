@@ -43,7 +43,6 @@ from cw.models import (
     QueueItemStatus,
     ReapPolicy,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -251,7 +250,6 @@ def _mk_session(
         id=sid,
         name=f"client-a/{sid}",
         purpose=purpose,
-        origin=SessionOrigin.USER,
         status=status,
         worktree_path=None,
         surface_ref=surface_ref,
@@ -1666,6 +1664,7 @@ def _legacy_handle_state(sess: Session) -> CwState:
     """
     raw = CwState(sessions=[sess]).model_dump(mode="json")
     raw["schema_version"] = 18
+    raw["sessions"][0]["origin"] = "daemon"
     del raw["sessions"][0]["local_liveness"]["backend"]
     migrated = migrate_cw_state(raw)
     assert migrated["sessions"][0]["local_liveness"]["backend"] == "aider"

@@ -61,7 +61,6 @@ from cw.models import (
     OrchestratorConfig,
     OrchestratorEventType,
     QueueItemStatus,
-    SessionOrigin,
     SessionStatus,
     Stage,
     TicketTask,
@@ -936,7 +935,7 @@ def test_sessions_outside_the_legacy_predicate_are_not_scanned(
     make_git_repo: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Handle-bearing (A1's), non-DAEMON, non-live and unparseable-name
+    """Handle-bearing (A1's), non-live and unparseable-name
     sessions are not B1's; none is counted."""
     _use_legacy_config(monkeypatch)
     _forbid_scan(monkeypatch)
@@ -947,7 +946,7 @@ def test_sessions_outside_the_legacy_predicate_are_not_scanned(
     by_id["T-a1"].local_liveness = LocalLivenessHandle(
         pid=1, start_time_ns=1, backend="codex"
     )
-    by_id["T-user"].origin = SessionOrigin.USER
+    by_id["T-user"].status = SessionStatus.BACKGROUNDED
     by_id["T-done"].status = SessionStatus.COMPLETED
     by_id["T-noname"].name = f"{_CLIENT}/impl"
     save_state(state)

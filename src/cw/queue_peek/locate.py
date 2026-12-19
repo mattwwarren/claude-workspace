@@ -298,7 +298,7 @@ def find_transcript_for_ticket(
     ``auto-dev-{ticket_id}`` in the name.
 
     The effective worktree path is resolved in priority order:
-    1. Explicit ``worktree_path`` parameter (USER-origin sessions that stamp it).
+    1. Explicit ``worktree_path`` parameter.
     2. ``worktree_path`` from the Session in CW_STATE (DAEMON-origin sessions;
        dispatch writes worktree_path to the Session but not to the TicketTask).
 

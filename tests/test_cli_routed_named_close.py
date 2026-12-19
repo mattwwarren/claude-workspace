@@ -48,7 +48,6 @@ from cw.models import (
     ReapPolicy,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
 )
@@ -352,11 +351,6 @@ def test_unknown_id_refused(
 
 
 _INELIGIBLE: list[tuple[MarkerRejection, dict[str, object], str]] = [
-    (
-        MarkerRejection.NOT_DAEMON,
-        {"origin": SessionOrigin.USER},
-        "it is a user-origin session, not a daemon worker",
-    ),
     (
         MarkerRejection.NOT_LIVE,
         {"status": SessionStatus.COMPLETED},

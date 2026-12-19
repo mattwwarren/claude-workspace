@@ -255,7 +255,7 @@ class TestStopHookBlock:
         )
         assert event.payload["reason"] == "gate_job_running"
         assert event.payload["session_id"] == SESSION_ID
-        assert event.payload["origin"] == "daemon"
+        assert "origin" not in event.payload
 
     def test_repeated_fires_keep_blocking(
         self,

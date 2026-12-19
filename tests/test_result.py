@@ -1678,7 +1678,7 @@ class TestHasTerminalResult:
         assert has_terminal_result(None) is False
 
     def test_has_terminal_sentinel_delegates_to_door_predicate(self) -> None:
-        from cw.models import Session, SessionOrigin, SessionPurpose, SessionStatus
+        from cw.models import Session, SessionPurpose, SessionStatus
         from cw.reconcile._shared import _has_terminal_sentinel
 
         def make_session(last_result: dict[str, Any] | None) -> Session:
@@ -1686,7 +1686,6 @@ class TestHasTerminalResult:
                 name="acme/impl",
                 client="acme",
                 purpose=SessionPurpose.IMPL,
-                origin=SessionOrigin.DAEMON,
                 status=SessionStatus.ACTIVE,
                 workspace_path=Path("/tmp/acme"),
                 last_result=last_result,

@@ -67,7 +67,6 @@ from cw.models import (
     LastResultSource,
     OrchestratorEventType,
     ReapPolicy,
-    SessionOrigin,
     SessionStatus,
     Stage,
     TicketTask,
@@ -204,8 +203,6 @@ def _detect_local_harvest_candidates(
     candidates: list[ReapCandidate] = []
     for session in state.sessions:
         if session.status is not SessionStatus.ACTIVE:
-            continue
-        if session.origin is not SessionOrigin.DAEMON:
             continue
         if session.local_liveness is None:
             continue

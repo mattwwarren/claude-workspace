@@ -4,9 +4,8 @@ Before #4034 every early return of the Stop hook was silent, or at most a
 WARNING on the hook's stderr, so a fix session whose Stop returned early left
 no trace of why it was never completed. :func:`record_stop_early_return` logs
 each return on the pinned logger at the reason's level and persists a
-``session.stop_hook_early_return`` event when the session is DAEMON-proven
-(plus the anomalous ``session_not_found``, whatever the origin). USER-origin
-and unknown-origin sessions are logged at DEBUG and never persisted.
+``session.stop_hook_early_return`` event when the session is known
+(plus the anomalous ``session_not_found``). Unknown sessions otherwise log at DEBUG.
 
 Recording is fail-open: it never raises, so the hook can never block on it
 and the caller's existing page or stop still runs. Imports ``_constants``,
@@ -21,7 +20,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from cw.cli.stop_hook._constants import _LOGGER_NAME, StopEarlyReturn
 from cw.events import record_event
-from cw.models import OrchestratorEventType, SessionOrigin
+from cw.models import OrchestratorEventType
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -31,7 +30,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(_LOGGER_NAME)
 
 # WARNING means anomalous, INFO an expected deferral, DEBUG an expected
-# non-event. A USER-origin or unknown session drops to DEBUG (except the
+# non-event. An unknown session drops to DEBUG (except the
 # anomalous session_not_found). The identity-less reasons are logged by
 # ``payload`` before an identity exists, so they are not listed here.
 _LEVELS: dict[StopEarlyReturn, int] = {
@@ -39,7 +38,6 @@ _LEVELS: dict[StopEarlyReturn, int] = {
     StopEarlyReturn.SESSION_NOT_FOUND: logging.WARNING,
     StopEarlyReturn.SESSION_SETTLED: logging.INFO,
     StopEarlyReturn.STALE_CLAUDE_SESSION: logging.INFO,
-    StopEarlyReturn.USER_ORIGIN: logging.DEBUG,
     StopEarlyReturn.ROUTED_BACKGROUND_TASKS_PENDING: logging.INFO,
     StopEarlyReturn.LANDED_TERMINAL: logging.INFO,
     StopEarlyReturn.PARKED_ABANDONED: logging.INFO,
@@ -121,7 +119,7 @@ def build_stop_identity(
 def _persisted(reason: StopEarlyReturn, session: Session | None) -> bool:
     if session is None:
         return reason is StopEarlyReturn.SESSION_NOT_FOUND
-    return session.origin is SessionOrigin.DAEMON
+    return True
 
 
 def _level(reason: StopEarlyReturn, session: Session | None) -> int:
@@ -141,7 +139,6 @@ def _payload(
         "client": identity.client,
         "ticket_id": identity.ticket_id,
         "claude_session_id": identity.claude_session_id,
-        "origin": session.origin.value if session is not None else None,
         "session_status": session.status.value if session is not None else None,
         "background_task_count": identity.background_task_count,
         "cwd": identity.cwd,
@@ -151,7 +148,7 @@ def _payload(
 def record_stop_early_return(
     reason: StopEarlyReturn, identity: StopIdentity, session: Session | None
 ) -> None:
-    """Log this early return and persist it when the session is DAEMON-proven.
+    """Log this early return and persist it when the session is known.
 
     Never raises: any failure (``record_event`` prunes the inbox and takes its
     flock) is logged at WARNING and swallowed, so the caller's existing page

@@ -32,7 +32,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionStatus,
     Stage,
     TicketTask,
@@ -939,7 +938,6 @@ class TestRosterAbsenceUnproven:
                 True,
                 id="backstop-exempt",
             ),
-            pytest.param({}, {"origin": SessionOrigin.USER}, True, id="user-origin"),
             pytest.param(
                 {},
                 {"local_liveness": LocalLivenessHandle(pid=1, start_time_ns=1)},

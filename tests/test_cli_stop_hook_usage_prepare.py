@@ -34,7 +34,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionStatus,
     Stage,
 )
@@ -347,14 +346,6 @@ def _skip_bg_with_staged(tmp_path: Path) -> tuple[Path, dict[str, object]]:
     return worktree, {"background_tasks": [{"id": "t-1", "description": "bg"}]}
 
 
-def _skip_user_origin(tmp_path: Path) -> tuple[Path, dict[str, object]]:
-    session, worktree = _seed(tmp_path)
-    state = load_state()
-    next(s for s in state.sessions if s.id == session.id).origin = SessionOrigin.USER
-    save_state(state)
-    return worktree, {}
-
-
 def _skip_status(status: SessionStatus) -> Any:
     def _build(tmp_path: Path) -> tuple[Path, dict[str, object]]:
         session, worktree = _seed(tmp_path)
@@ -383,7 +374,6 @@ def _skip_headless_defers(tmp_path: Path) -> tuple[Path, dict[str, object]]:
     "build",
     [
         pytest.param(_skip_bg_with_staged, id="background-tasks-pending"),
-        pytest.param(_skip_user_origin, id="user-origin"),
         pytest.param(_skip_status(SessionStatus.COMPLETED), id="already-completed"),
         pytest.param(_skip_status(SessionStatus.IDLE), id="already-idle"),
         pytest.param(_skip_status(SessionStatus.TIMED_OUT), id="already-timed-out"),

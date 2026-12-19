@@ -20,7 +20,6 @@ from cw.config import load_state, save_state
 from cw.models import (
     ClientConfig,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
 )
@@ -635,10 +634,9 @@ def occupy_worktree(
                 name=f"{client.name}/impl/occupant",
                 client=client.name,
                 purpose=SessionPurpose.IMPL,
-                origin=SessionOrigin.USER,
                 workspace_path=client.workspace_path,
                 worktree_path=worktree,
-                status=SessionStatus.ACTIVE,
+                status=SessionStatus.BACKGROUNDED,
             )
         )
         save_state(state)
@@ -683,7 +681,6 @@ def _vouch_for_roster_worker(client: ClientConfig, short_id: str) -> None:
             name=f"{client.name}/impl/occupant-vouch",
             client=client.name,
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=client.workspace_path,
             worktree_path=None,
             status=SessionStatus.BACKGROUNDED,

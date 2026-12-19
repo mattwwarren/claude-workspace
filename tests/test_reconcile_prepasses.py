@@ -40,7 +40,6 @@ from cw.models import (
     QueueItemStatus,
     ReapPolicy,
     Session,
-    SessionOrigin,
     SessionStatus,
     Stage,
     TicketTask,
@@ -113,7 +112,6 @@ def test_reconcile_prepass_uses_fresh_merged_pr_state_without_gh_call(
     CRASHED) WITHOUT any _deps.pr_is_merged_for_ticket call."""
     monkeypatch.setattr("cw.reconcile.core.load_orchestrator_config", _auto_config)
     sess = _mk_session("sess-daemon", "dead-ref")
-    sess.origin = SessionOrigin.DAEMON
     sess.name = "client-a/auto-dev/TKT-MERGED"
     save_state(CwState(sessions=[sess]))
 
@@ -154,7 +152,6 @@ def test_reconcile_prepass_uses_fresh_open_pr_state_without_gh_call(
     """GitHub #975: fresh OPEN pr_state -> not merged, and no gh call is made."""
     monkeypatch.setattr("cw.reconcile.core.load_orchestrator_config", _auto_config)
     sess = _mk_session("sess-daemon", "dead-ref")
-    sess.origin = SessionOrigin.DAEMON
     sess.name = "client-a/auto-dev/TKT-OPEN"
     save_state(CwState(sessions=[sess]))
 
@@ -196,7 +193,6 @@ def test_reconcile_prepass_falls_back_to_gh_when_pr_state_stale(
     unchanged (existing pre-#975 behavior)."""
     monkeypatch.setattr("cw.reconcile.core.load_orchestrator_config", _auto_config)
     sess = _mk_session("sess-daemon", "dead-ref")
-    sess.origin = SessionOrigin.DAEMON
     sess.name = "client-a/auto-dev/TKT-STALE"
     save_state(CwState(sessions=[sess]))
 
@@ -1498,14 +1494,14 @@ class TestCaptureMergeState:
         assert blocked == frozenset({"T-1", "T-2"})
         assert asked == ["T-1"]
 
-    def test_skips_non_live_non_daemon_and_ticketless_sessions(
+    def test_skips_non_live_and_ticketless_sessions(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         asked = _fake_pr_lookup(monkeypatch, {})
         state = CwState(
             sessions=[
                 _merge_session("T-1", status=SessionStatus.COMPLETED),
-                _merge_session("T-2", origin=SessionOrigin.USER),
+                _merge_session("T-2", status=SessionStatus.BACKGROUNDED),
                 _merge_session("T-3", name="client-a/adhoc-T-3"),
             ]
         )

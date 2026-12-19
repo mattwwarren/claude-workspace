@@ -79,7 +79,6 @@ from cw.models import (
     Outcome,
     PendingOutcome,
     QueueItemStatus,
-    SessionOrigin,
     SessionStatus,
     UnresolvedEntry,
 )
@@ -400,11 +399,7 @@ def _headless_scan_kind(session: Session) -> _HeadlessScanKind:
 
 def _as_candidate(session: Session) -> _Candidate | None:
     """The boot sweep's session predicates, with the headless clause widened."""
-    if (
-        session.status not in _LIVE_STATUSES
-        or session.origin is not SessionOrigin.DAEMON
-        or session.local_liveness is not None
-    ):
+    if session.status not in _LIVE_STATUSES or session.local_liveness is not None:
         return None
     ticket_id = ticket_id_for_session(session.name)
     if ticket_id is None:

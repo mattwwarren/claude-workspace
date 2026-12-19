@@ -28,7 +28,6 @@ from cw.exceptions import CwError
 from cw.models import (
     DEFAULT_STAGE,
     LivenessBucket,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
 )
@@ -159,8 +158,6 @@ def _check_wedge_active_daemon_stale_no_sentinel(
 
     findings: list[WedgeFinding] = []
     for session in state.sessions:
-        if session.origin is not SessionOrigin.DAEMON:
-            continue
         if session.status is not SessionStatus.ACTIVE:
             continue
         if session.purpose is SessionPurpose.ORCHESTRATE or session.is_orchestrator:

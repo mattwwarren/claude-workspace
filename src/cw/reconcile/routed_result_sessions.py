@@ -62,7 +62,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     ReapReason,
-    SessionOrigin,
     SessionPurpose,
     counts_toward_client_ceiling,
 )
@@ -202,7 +201,6 @@ class MarkerRejection(StrEnum):
     re-deriving the predicate. Checked in declaration order.
     """
 
-    NOT_DAEMON = "not_daemon"
     NOT_LIVE = "not_live"
     ORCHESTRATOR = "orchestrator"
     NO_ROUTED_RESULT = "no_routed_result"
@@ -220,7 +218,6 @@ def routed_marker_rejection(session: Session) -> MarkerRejection | None:
     class 9).
     """
     checks = (
-        (session.origin is not SessionOrigin.DAEMON, MarkerRejection.NOT_DAEMON),
         (session.status not in _LIVE_STATUSES, MarkerRejection.NOT_LIVE),
         (session.purpose is SessionPurpose.ORCHESTRATE, MarkerRejection.ORCHESTRATOR),
         (

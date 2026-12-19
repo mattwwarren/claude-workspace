@@ -31,7 +31,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     TicketTask,
@@ -225,10 +224,10 @@ class TestVerifySupervisorSessionId:
         assert cleared == 0
         assert called == []
 
-    def test_user_origin_session_is_skipped(
+    def test_worker_session_is_checked(
         self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Non-DAEMON (USER) sessions are not checked."""
+        """Every worker with a surface gets checked."""
         short_id = "b8c9d0e1"
         stored_csid = "b8c9d0e1-0000-0000-0000-000000000001"
         session = Session(
@@ -236,7 +235,6 @@ class TestVerifySupervisorSessionId:
             name="client-a/auto-dev/s8",
             client="client-a",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.USER,
             status=SessionStatus.ACTIVE,
             workspace_path=ClientConfig(
                 name="client-a", workspace_path=Path("/tmp/ws")
@@ -255,7 +253,7 @@ class TestVerifySupervisorSessionId:
         )
         cleared = _verify_supervisor_session_id(load_state())
         assert cleared == 0
-        assert called == []
+        assert called == [short_id]
 
 
 class TestConciergeAndEscalationWiring:
@@ -409,7 +407,6 @@ class TestUnownedRunningSweepWiring:
             task=_make_ticket_task(ticket_id="TKT-1", client="client-a", attempts=1),
         )
         sess = _mk_session("sess-daemon", "dead-ref")
-        sess.origin = SessionOrigin.DAEMON
         sess.name = "client-a/auto-dev/TKT-1"
         save_state(CwState(sessions=[sess]))
         save_dev_queue(

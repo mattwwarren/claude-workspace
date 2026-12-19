@@ -24,7 +24,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     TicketTask,
@@ -174,7 +173,6 @@ def _seed_daemon_session(
         "name": name or f"{client}/auto-dev/GEN-42",
         "client": client,
         "purpose": SessionPurpose.IMPL,
-        "origin": SessionOrigin.DAEMON,
         "status": status,
         "workspace_path": workspace,
         "surface_ref": surface_ref,
@@ -198,7 +196,6 @@ def _make_daemon_session(**overrides: object) -> Session:
         "name": "client-a/auto-dev/T-1",
         "client": "client-a",
         "purpose": SessionPurpose.IMPL,
-        "origin": SessionOrigin.DAEMON,
         "status": SessionStatus.ACTIVE,
         "workspace_path": default_path("ws"),
         "worktree_path": default_path("wt"),
@@ -231,7 +228,6 @@ def _seed_completed_session(
         name=f"{client}/auto-dev/{ticket_id}",
         client=client,
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=status,
         workspace_path=workspace,
         last_result=last_result,
@@ -280,6 +276,7 @@ def write_legacy_sessions_json(
     if sessions is None:
         sessions = [
             {
+                "origin": "daemon",
                 "id": "legacy01",
                 "name": "c/impl",
                 "client": "c",

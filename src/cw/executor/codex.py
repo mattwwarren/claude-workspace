@@ -23,7 +23,7 @@ from cw.executor.core import (
     _spawn_fire_and_forget,
     purpose_for_stage,
 )
-from cw.models import SessionOrigin, Stage, resolve_base_branch
+from cw.models import Stage, resolve_base_branch
 from cw.models.bindings import Harness
 from cw.native_daemon import get_native_daemon_client
 from cw.opencode_runner import stage_entry_marker
@@ -89,7 +89,6 @@ def _codex_preflight(
         client=client.name,
         purpose=sess.purpose.value,
         ticket_id=task.ticket_id,
-        origin=SessionOrigin.DAEMON,
         task=task,
         wall_clock_budget_seconds=wall_clock_budget_seconds,
         default_branch=client.default_branch,

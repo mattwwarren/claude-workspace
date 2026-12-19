@@ -37,7 +37,8 @@ from cw.models.session import Session
 # v20: added Session.usage (#3063, RFC 0018 C4) — per-stage and per-model token
 #      totals plus an availability state; None for sessions that recorded none.
 # v21: retired SessionPurpose idea/debt coerced to impl (#2130, RFC 0013 A2).
-CW_STATE_SCHEMA_VERSION = 21
+# v22: retire session origin and drop legacy interactive rows (#2132).
+CW_STATE_SCHEMA_VERSION = 22
 
 
 class CwState(BaseModel):

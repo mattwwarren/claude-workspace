@@ -771,13 +771,11 @@ def _mk_session(
     worker_session_ids: list[str] | None = None,
 ) -> Session:
     """Build a minimal Session for linkage testing."""
-    from cw.models import SessionOrigin
 
     return _make_daemon_session(
         id=sid,
         name=f"client/{sid}",
         client="client",
-        origin=SessionOrigin.USER,
         workspace_path=workspace_path,
         surface_ref=None,
         worktree_path=None,
@@ -905,7 +903,6 @@ def test_doctor_reap_reverts_completed_silent_dev_queue_task(
         DevQueueStore,
         QueueItemStatus,
         Session,
-        SessionOrigin,
         SessionPurpose,
         SessionStatus,
         TicketTask,
@@ -918,7 +915,6 @@ def test_doctor_reap_reverts_completed_silent_dev_queue_task(
         name="client-a/auto-dev/TKT-DR1",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.COMPLETED,
         workspace_path=ClientConfig(
             name="client-a", workspace_path=Path("/tmp/ws")
@@ -2032,13 +2028,12 @@ class TestWedgeTaskRunningCompletedSession:
     ) -> Session:
         from datetime import UTC, datetime
 
-        from cw.models import CompletionReason, SessionOrigin, SessionStatus
+        from cw.models import CompletionReason, SessionStatus
 
         return _make_daemon_session(
             id=sid,
             name="client-a/auto-dev/TST-C1",
             client="client-a",
-            origin=SessionOrigin.USER,
             status=SessionStatus.COMPLETED,
             workspace_path=tmp_path,
             surface_ref=None,
@@ -2618,13 +2613,10 @@ class TestWedgeReapRecipes:
     def _make_session(self, tmp_path: Path, sid: str = "reap-sess") -> Session:
         from datetime import UTC, datetime
 
-        from cw.models import SessionOrigin
-
         return _make_daemon_session(
             id=sid,
             name="client-a/auto-dev/TST-REAP",
             client="client-a",
-            origin=SessionOrigin.USER,
             workspace_path=tmp_path,
             surface_ref="s:0.1",
             worktree_path=None,
@@ -3887,20 +3879,19 @@ class TestCheckTimedOutMerged:
         results = _check_timed_out_merged(state, {})
         assert not any(r.warn for r in results)
 
-    def test_user_origin_skipped(
+    def test_timed_out_worker_without_client_skipped(
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
         tmp_config_dir: Path,
     ) -> None:
-        """USER-origin TIMED_OUT sessions are ignored."""
+        """Without a configured client no merge probe is possible."""
         from datetime import timedelta
 
         from cw.doctor import _check_timed_out_merged
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -3911,7 +3902,6 @@ class TestCheckTimedOutMerged:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.TIMED_OUT,
-            origin=SessionOrigin.USER,
             workspace_path=tmp_path,
             completed_at=datetime.now(UTC) - timedelta(days=1),
         )
@@ -3932,7 +3922,6 @@ class TestCheckTimedOutMerged:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -3943,7 +3932,6 @@ class TestCheckTimedOutMerged:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.TIMED_OUT,
-            origin=SessionOrigin.DAEMON,
             workspace_path=tmp_path,
             completed_at=datetime.now(UTC) - timedelta(days=30),
         )
@@ -3964,7 +3952,6 @@ class TestCheckTimedOutMerged:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -3976,7 +3963,6 @@ class TestCheckTimedOutMerged:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.TIMED_OUT,
-            origin=SessionOrigin.DAEMON,
             workspace_path=tmp_path,
             completed_at=datetime.now(UTC) - timedelta(days=1),
             branch=None,
@@ -4730,7 +4716,6 @@ class TestReapSessionBySelector:
             CwState,
             DevQueueStore,
             QueueItemStatus,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
             TicketTask,
@@ -4749,7 +4734,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
         )
@@ -4786,7 +4770,6 @@ class TestReapSessionBySelector:
             CwState,
             DevQueueStore,
             QueueItemStatus,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
             TicketTask,
@@ -4805,7 +4788,6 @@ class TestReapSessionBySelector:
             client="client-b",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
         )
         save_state(CwState(sessions=[sess]))
@@ -4846,7 +4828,6 @@ class TestReapSessionBySelector:
             DevQueueStore,
             QueueItemStatus,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
             TicketTask,
@@ -4863,7 +4844,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
         )
@@ -4924,7 +4904,6 @@ class TestReapSessionBySelector:
             CwState,
             DevQueueStore,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -4935,7 +4914,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.COMPLETED,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
         )
         save_state(CwState(sessions=[sess]))
@@ -4963,7 +4941,6 @@ class TestReapSessionBySelector:
             CwState,
             DevQueueStore,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -4981,7 +4958,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
         )
@@ -5010,7 +4986,6 @@ class TestReapSessionBySelector:
             CwState,
             DevQueueStore,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -5026,7 +5001,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.BACKGROUNDED,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
         )
@@ -5058,7 +5032,6 @@ class TestReapSessionBySelector:
             OrchestratorEventType,
             QueueItemStatus,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
             TicketTask,
@@ -5075,7 +5048,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
         )
@@ -5139,7 +5111,6 @@ class TestReapSessionBySelector:
             DevQueueStore,
             OrchestratorEventType,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -5155,7 +5126,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.COMPLETED,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
         )
@@ -5730,13 +5700,11 @@ class TestWedgeDeadSessionBlockedOnUser:
         sid: str,
         surface_ref: str | None = "s:dead.1",
     ) -> Session:
-        from cw.models import SessionOrigin
 
         return _make_daemon_session(
             id=sid,
             name=f"client-a/auto-dev/{sid}",
             client="client-a",
-            origin=SessionOrigin.USER,
             workspace_path=Path("/tmp/ws"),
             surface_ref=surface_ref,
             worktree_path=None,
@@ -7427,7 +7395,6 @@ class TestWedgeActiveNoDaemonEntry:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -7451,7 +7418,6 @@ class TestWedgeActiveNoDaemonEntry:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
             started_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -7557,7 +7523,6 @@ class TestWedgeActiveNoDaemonEntry:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -7585,7 +7550,6 @@ class TestWedgeActiveNoDaemonEntry:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref="s:noticket.1",
             started_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -7648,7 +7612,7 @@ class TestWedgeActiveNoDaemonEntry:
 
         from cw.config import save_state
         from cw.exceptions import HookContextConflictError
-        from cw.models import CwState, SessionOrigin
+        from cw.models import CwState
         from cw.native_daemon import FakeNativeDaemonClient
         from cw.spawn import _write_hook_context
 
@@ -7689,7 +7653,6 @@ class TestWedgeActiveNoDaemonEntry:
                 client="client-a",
                 purpose="impl",
                 ticket_id="new-sess",
-                origin=SessionOrigin.DAEMON,
             )
 
         # Reap the phantom
@@ -7703,7 +7666,6 @@ class TestWedgeActiveNoDaemonEntry:
             client="client-a",
             purpose="impl",
             ticket_id="new-sess-2",
-            origin=SessionOrigin.DAEMON,
         )
 
 
@@ -8734,15 +8696,12 @@ class TestWedgeActiveNullLivenessOrphan:
         assert f"cw spawn close {_CLASS9_SID}" in findings[0].recipe
         self._assert_untouched()
 
-    def test_non_daemon_origin_not_flagged(
-        self, tmp_config_dir: Path, tmp_path: Path
-    ) -> None:
-        from cw.models import SessionOrigin
+    def test_worker_flagged(self, tmp_config_dir: Path, tmp_path: Path) -> None:
 
-        sess = self._make_session(tmp_path, origin=SessionOrigin.USER)
+        sess = self._make_session(tmp_path)
         state, queue = self._seed(tmp_config_dir, tmp_path, [sess], [self._make_task()])
 
-        assert self._check(state, queue) == []
+        assert self._check(state, queue)
 
     def test_reap_wedge_findings_leaves_class9_untouched(
         self, tmp_config_dir: Path, tmp_path: Path

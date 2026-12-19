@@ -50,7 +50,6 @@ from cw.models.enums.session import (
     CompletionReason,
     LastResultSource,
     LivenessBucket,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
 )
@@ -74,7 +73,6 @@ __all__ = [
     "ReapPolicy",
     "ReapReason",
     "ReasoningEffort",
-    "SessionOrigin",
     "SessionPurpose",
     "SessionStatus",
     "Stage",

@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Session state v22 drops legacy interactive rows and reports the count. Workers no longer carry an origin field. Drain all running tasks and stop writers before upgrading. Run `cw migrate-sessions` on the upgraded build. Review the IDs before running `cw migrate-sessions --confirm <digest>` if prompted. The private backup and JSON audit are saved beside `sessions.json`. Restart `cw dev-queue serve` afterwards (#2132).
+
 ### Removed
 
 - Retired the interactive session commands `cw start`, `cw bg`, `cw resume`, `cw done`, `cw watch`, the `cw daemon` stub, the `cw.session`, `cw.prompts` and `cw.tui` modules, `cw init --purpose`, the `idea` and `debt` session purposes and the `auto_purposes` setting. Removed stale guidance for the previously retired `cw switch`. Use `cw status`, `cw list` and `cw peek` for inspection. Workers still use `cw.history` for event tracking (#2131).

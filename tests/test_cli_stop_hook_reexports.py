@@ -75,7 +75,6 @@ EXPECTED_EXPORTS = {
     "_clear_staged_emit_result_marker",
     "_handle_headless_no_sentinel",
     "_handle_unrouted_stop",
-    "_handle_user_origin_stop",
     "_impl_branch_verdicts_before_lock",
     "_harvest_last_result_through_door",
     "_maybe_clear_staged_emit_result",
@@ -150,7 +149,7 @@ class TestPackageExportCompleteness:
     """Guards that ``cw.cli.stop_hook`` keeps its full pre-split surface."""
 
     def test_expected_surface_size(self) -> None:
-        assert len(EXPECTED_EXPORTS) == 53
+        assert len(EXPECTED_EXPORTS) == 52
 
     def test_project_defined_names_match_surface(self) -> None:
         """Every def/class/command bound on the package is in the surface."""

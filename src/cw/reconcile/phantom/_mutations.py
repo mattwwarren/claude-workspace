@@ -25,7 +25,6 @@ from cw.models import (
     LastResultSource,
     QueueItemStatus,
     ReapReason,
-    SessionOrigin,
     SessionStatus,
 )
 from cw.queue_rows import _is_backstop_exempt
@@ -99,7 +98,7 @@ def _apply_phantom_salvage_mutations(
 
 
 def _apply_phantom_queue_mutations(
-    session_by_id: dict[str, Session],
+    _session_by_id: dict[str, Session],
     crash_candidates: list[ReapCandidate],
     merged_crash_candidates: list[ReapCandidate],
     gh_blocked_crash_candidates: list[ReapCandidate],
@@ -124,11 +123,7 @@ def _apply_phantom_queue_mutations(
     where "dirty" only reports that something is uncommitted.
     """
     unresolved_spawn_ids = unresolved_spawn_ticket_ids or set()
-    daemon_ticket_ids_to_revert = [
-        c.ticket_id
-        for c in crash_candidates
-        if c.ticket_id and session_by_id[c.session_id].origin is SessionOrigin.DAEMON
-    ]
+    daemon_ticket_ids_to_revert = [c.ticket_id for c in crash_candidates if c.ticket_id]
     revert_set = set(daemon_ticket_ids_to_revert)
     merged_crash_tids = {c.ticket_id for c in merged_crash_candidates if c.ticket_id}
     gh_blocked_crash_tids = {

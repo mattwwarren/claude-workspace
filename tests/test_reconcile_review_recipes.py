@@ -5771,7 +5771,7 @@ def _seed_live_session_context(client: ClientConfig, branch: str) -> Path:
     naming it.
     """
     from cw.config import save_state
-    from cw.models import CwState, Session, SessionOrigin, SessionStatus
+    from cw.models import CwState, Session, SessionStatus
     from cw.worktree import create_worktree
 
     save_state(
@@ -5782,7 +5782,6 @@ def _seed_live_session_context(client: ClientConfig, branch: str) -> Path:
                     name=f"{client.name}/auto-dev/2017",
                     client=client.name,
                     purpose=SessionPurpose.IMPL,
-                    origin=SessionOrigin.DAEMON,
                     status=SessionStatus.ACTIVE,
                     workspace_path=client.workspace_path,
                 )
@@ -5879,7 +5878,7 @@ def test_dispatch_fix_agent_pre_check_lets_a_free_worktree_through(
     each tolerance branch is pinned rather than left to the guard's own reading.
     """
     from cw.config import save_state
-    from cw.models import CwState, Session, SessionOrigin
+    from cw.models import CwState, Session
     from cw.reconcile.review_recipes.fix_agent import dispatch_fix_agent
     from cw.worktree import create_worktree
 
@@ -5895,7 +5894,6 @@ def test_dispatch_fix_agent_pre_check_lets_a_free_worktree_through(
                 name=f"{client.name}/auto-dev/2017",
                 client=client.name,
                 purpose=SessionPurpose.IMPL,
-                origin=SessionOrigin.DAEMON,
                 status=session_status,
                 workspace_path=client.workspace_path,
             )

@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cw.auto_dev_result import INTERMEDIATE_ADVANCE_STATUSES, AutoDevResult
-from cw.models import DEFAULT_LANE, LastResultSource, SessionOrigin
+from cw.models import DEFAULT_LANE, LastResultSource
 from cw.reconcile._shared import (
     _LIVE_STATUSES,
     ProposedAction,
@@ -133,11 +133,7 @@ def _detect_stalled_candidates(
     candidates: list[ReapCandidate] = []
     for session in state.sessions:
         # Only live, headless DAEMON sessions are eligible for this sweep.
-        if (
-            session.status not in _LIVE_STATUSES
-            or session.origin is not SessionOrigin.DAEMON
-            or not _is_headless(session)
-        ):
+        if session.status not in _LIVE_STATUSES or not _is_headless(session):
             continue
         ticket_id = ticket_id_for_session(session.name)
         task = task_by_ticket.get(ticket_id) if ticket_id else None

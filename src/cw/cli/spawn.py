@@ -38,7 +38,6 @@ from cw.models import (
     OrchestratorEvent,
     OrchestratorEventType,
     QueueItemStatus,
-    SessionOrigin,
     SessionStatus,
 )
 from cw.native_daemon import NativeDaemonClient, get_native_daemon_client
@@ -151,10 +150,7 @@ def _spawn_close_impl(
 ) -> None:
     """Close a daemon-spawned session.
 
-    DAEMON-origin sessions are stopped via the native daemon client.
-    USER-origin sessions with a legacy ``surface_ref`` are logged and
-    skipped — the multiplexer adapter has been removed. Separated from
-    the Click command so tests can inject the daemon client directly.
+    Stop the worker through the native daemon client. Tests can inject a client.
 
     ``surface_already_stopped`` (#2517): the caller already stopped the
     worker and confirmed it left the roster (or proved there is none), so the
@@ -200,18 +196,11 @@ def _spawn_close_impl(
             # swallows a missing/already-gone surface) instead of refusing the
             # close outright, so a second `cw spawn close` genuinely clears the
             # leak rather than erroring on the very case it exists to fix.
-            if sess.surface_ref is not None and sess.origin is SessionOrigin.DAEMON:
+            if sess.surface_ref is not None:
                 surface_to_stop = sess.surface_ref
         else:
             if sess.surface_ref is not None:
-                if sess.origin is SessionOrigin.DAEMON:
-                    surface_to_stop = sess.surface_ref
-                else:
-                    logging.getLogger(__name__).warning(
-                        "Session %s has legacy surface_ref %r; skipping surface close",
-                        sess.id,
-                        sess.surface_ref,
-                    )
+                surface_to_stop = sess.surface_ref
 
             # For DAEMON sessions, a staged `cw result emit` result is routed
             # first through the shared route_emitted_result primitive (#2458,
@@ -228,9 +217,7 @@ def _spawn_close_impl(
             # session (#317) so revert_completed_silent_tasks cannot revert it to
             # PENDING and the dispatcher cannot re-spawn the ticket in the same
             # tick.
-            if sess.origin is SessionOrigin.DAEMON and not _route_staged_emit_result(
-                sess
-            ):
+            if not _route_staged_emit_result(sess):
                 cancel_task_for_session(sess.id)
 
             closed = (sess, sess.status)
@@ -592,7 +579,7 @@ def _spawn_complete_impl(
             advance_cursor(_DISPATCH_CONSUMER, event.id)
 
     # daemon.stop outside lock — best-effort, slow (up to 10s timeout)
-    if sess.surface_ref is not None and sess.origin is SessionOrigin.DAEMON:
+    if sess.surface_ref is not None:
         (native_daemon or get_native_daemon_client()).stop(sess.surface_ref)
 
 

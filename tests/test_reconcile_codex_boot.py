@@ -38,7 +38,6 @@ from cw.models import (
     ReapPolicy,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionStatus,
     Stage,
     TicketTask,
@@ -1448,7 +1447,6 @@ def test_non_codex_backend_session_is_left_alone(
     ("field", "value"),
     [
         ("status", SessionStatus.COMPLETED),
-        ("origin", SessionOrigin.USER),
     ],
 )
 def test_ineligible_session_shape_is_skipped(
@@ -1621,7 +1619,6 @@ def test_closing_orphaned_session_clears_hook_context_conflict_guard(
         client="client-a",
         purpose="impl",
         ticket_id="T-orphan",
-        origin=SessionOrigin.DAEMON,
     )
 
     context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
@@ -1642,7 +1639,6 @@ def test_hook_context_guard_still_fires_for_a_live_session(
             client="client-a",
             purpose="impl",
             ticket_id="T-orphan",
-            origin=SessionOrigin.DAEMON,
         )
 
 

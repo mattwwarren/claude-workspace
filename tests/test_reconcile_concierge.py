@@ -24,7 +24,6 @@ from cw.models import (
     ReapPolicy,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionStatus,
     Stage,
     TicketTask,
@@ -1446,22 +1445,18 @@ class TestRecipeParkMarkerPoisonClear:
         assert closed.status == SessionStatus.COMPLETED
         assert closed.completed_reason == CompletionReason.CRASHED
 
-    def test_salvage_check_skipped_for_non_daemon_session_origin(
+    def test_worker_salvages_review_approval(
         self,
         tmp_config_dir: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The salvage gate checks session.origin is SessionOrigin.DAEMON before
-        ever calling salvage_terminal_result — a USER-origin session is still
-        crash-stamped even when the (mocked) salvage lookup would hit,
-        mirroring phantom.py's own DAEMON-only salvage gate."""
+        """Salvage a terminal approval instead of crash-stamping the worker."""
         self._stale_45m(monkeypatch)
         task = _make_task(disposition=None, attempts=1, session_id="sess-1")
         session = _make_session(
             last_result={"paused_status": "silently_idle"},
             consecutive_salvage_skips=1,
             surface_ref="surf-dead",
-            origin=SessionOrigin.USER,
         )
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[session]))
@@ -1481,13 +1476,13 @@ class TestRecipeParkMarkerPoisonClear:
         assert recovered == ["GEN-1"]
         store = load_dev_queue()
         requeued = store.tasks[0]
-        assert requeued.status == QueueItemStatus.PENDING
+        assert requeued.status == QueueItemStatus.BLOCKED_ON_USER
         state = CwState.model_validate_json(
             (tmp_config_dir / ".local" / "share" / "cw" / "sessions.json").read_text()
         )
         closed = state.find_by_name_or_id("sess-1")
         assert closed is not None
-        assert closed.completed_reason == CompletionReason.CRASHED
+        assert closed.completed_reason != CompletionReason.CRASHED
 
 
 class TestRecipeCancelledRowRestore:
