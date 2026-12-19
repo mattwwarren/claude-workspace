@@ -1,6 +1,6 @@
 ---
 name: cw-fanout
-description: Multi-ticket parallel dispatch with a monitoring handoff — takes a list of tickets, runs pre-flight per ticket, enqueues the batch, starts the cw dispatch loop, then watches the wave via the queue-peek ladder and the session.needs_attention / session.timed_out event bus, closes gate tickets inline via /cw-followup without hand-rolling, and drives the wave to terminal in one orchestrated motion. Use when the user wants to enqueue several tickets and then monitor the queue in one motion. Triggers on "fan out these tickets", "dispatch a wave", "enqueue these and watch them", "run /auto-dev on N tickets and monitor", "dispatch and babysit the queue".
+description: Multi-ticket parallel dispatch with a monitoring handoff — takes a list of tickets, runs pre-flight per ticket, enqueues the batch, starts the cw dispatch loop, then watches the wave via the queue-peek ladder and the session.needs_attention / session.timed_out event bus, closes gate tickets inline via /cw-followup without hand-rolling, and drives the wave to terminal in one orchestrated motion. Use when the user wants to enqueue several tickets and then monitor the queue in one motion. Triggers on "fan out these tickets", "dispatch a wave", "enqueue these and check them", "run /auto-dev on N tickets and monitor", "dispatch and babysit the queue".
 ---
 
 # cw-fanout
@@ -34,6 +34,7 @@ validation logic:
 
 Do **not** use this skill for:
 
+- Interactive sessions. They do not go through dev-queue.
 - Several tickets that are one design or share a merge order — that is a
   *swing*: one parent ticket with the children inlined (`/graduate-plan` swing
   track), enqueued as one row. Fanning those out produces N workers re-deriving
@@ -41,8 +42,6 @@ Do **not** use this skill for:
 - A single ticket end-to-end validation — use `/cw-smoke-test`.
 - Acting on one finished session's sentinel — use `/cw-followup`.
 - A forensic read of one session — use `/cw-validate-result`.
-- Interactive (USER-origin) sessions started via `cw start` — those don't go
-  through dev-queue.
 
 ## Inputs
 
@@ -321,7 +320,7 @@ only for a verified-dead session). Always close the session **before**
 
 Nothing changed means no output. Emit one CKPT line only when something
 changed (the wave shrinks, a ticket flips to needs-attention, a gate closes);
-otherwise stay quiet. `cw watch` shows the live board.
+otherwise stay quiet. `cw board` shows the live board.
 
 ### Fallback: Poll Ladder
 
@@ -444,7 +443,7 @@ fanout: client=claude-workspace wave=[204,205,206] → all shipped; 0 need atten
 - Generating or rebasing the per-ticket branches — `/cw-followup` owns that.
 - Mutating the sentinel schema or the dispatch internals.
 - Continuous standing-queue operation — this skill drives one wave to terminal;
-  for an always-on queue, leave `cw dev-queue run` up and watch `cw watch`.
+  for an always-on queue, leave `cw dev-queue run` up and check `cw board`.
 
 ## Related
 

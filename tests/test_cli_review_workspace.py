@@ -516,3 +516,12 @@ def test_record_failure_handback_refused_for_other_reason(worktree: Path) -> Non
 
     assert exit_code == 2, output
     assert "--handback applies only to --reason unparseable_response" in output
+
+
+def test_engine_resume_returns_the_persisted_round_id(tmp_path: Path) -> None:
+    worktree = _init_round(tmp_path / "wt", [ENGINE_ROLE])
+    result = _invoke_init(worktree, [ENGINE_ROLE], round_id="fresh")
+    assert result.exit_code == 0, result.output
+    resumed = json.loads(result.output)
+    assert resumed["action"] == "resumed"
+    assert resumed["round_id"] == "r1"
