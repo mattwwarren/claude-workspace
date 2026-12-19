@@ -727,6 +727,7 @@ def save_state(state: CwState) -> None:
         refuse_real_state_write(path)
         state_dir().mkdir(parents=True, exist_ok=True)
         _state_backup.backup_legacy_state(path)
+        _state_backup.backup_retired_sessions(path)
         atomic_write_text(path, state.model_dump_json(indent=2))
 
 

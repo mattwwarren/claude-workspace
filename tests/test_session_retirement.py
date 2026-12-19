@@ -25,13 +25,27 @@ def test_v21_retains_worker_graph_and_counts_user_rows(
     path = tmp_config_dir / ".local" / "share" / "cw" / "sessions.json"
     legacy = json.dumps({"schema_version": 21, "sessions": rows})
     path.write_text(legacy)
+    old = path.with_name(".sessions.json.0.x-backup")
+    old.write_text("old")
     with caplog.at_level(logging.WARNING):
         state = load_state()
         assert path.read_text() == legacy
+        assert not list(path.parent.glob(".sessions.json.v22-*"))
         assert state.sessions == [parent, worker]
         save_state(state)
         assert load_state() == state
     assert caplog.messages == ["State v22 dropped 3 legacy USER sessions"]
+    assert old.read_text() == "old"
+    (audit,) = path.parent.glob(".sessions.json.v22-*.json")
+    record = json.loads(audit.read_text())
+    assert record["session_ids"] == ["0", "1", "legacy-without-origin"]
+    assert record["count"] == 3
+    assert record["migration"] == 22
+    assert record["timestamp"]
+    backup = path.with_name(record["backup"])
+    assert backup.read_text() == legacy
+    for file in (audit, backup):
+        assert file.stat().st_mode & 0o077 == 0
     saved = json.loads(path.read_text())
     assert saved == {"schema_version": 23, "sessions": expected}
     assert migrate_cw_state(saved) == saved
@@ -69,3 +83,29 @@ def test_v23_migration_preserves_surface_and_links(
     assert raw["sessions"] == [expected]
     saved = CwState.model_validate(raw).model_dump_json()
     assert CwState.model_validate_json(saved).model_dump(mode="json") == raw
+
+
+def test_audit_failure_preserves_original_for_retry(
+    tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cw import _state_backup
+
+    path = tmp_config_dir / ".local" / "share" / "cw" / "sessions.json"
+    legacy = json.dumps(
+        {"schema_version": 21, "sessions": [{"id": "retired", "origin": "user"}]}
+    )
+    path.write_text(legacy)
+
+    def fail_audit(path: Path, text: str) -> None:
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_state_backup, "atomic_write_text", fail_audit)
+        with pytest.raises(PermissionError):
+            save_state(CwState())
+    assert path.read_text() == legacy
+    _state_backup.backup_retired_sessions(path)
+    (audit,) = path.parent.glob(".sessions.json.v22-*.json")
+    first = audit.read_bytes()
+    save_state(CwState())
+    assert audit.read_bytes() == first
