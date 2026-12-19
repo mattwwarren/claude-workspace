@@ -24,6 +24,7 @@ from cw.cli._lazy import (
     GUARD_HOOK_INSTALL_COMMAND,
     GUARD_HOST_KILL_COMMAND,
 )
+from cw.exceptions import HookContextConflictError
 from cw.models import (
     BASH_TOOL_NAME,
     HOOK_CONTEXT_RELATIVE_PATH,
@@ -34,6 +35,7 @@ from cw.session_retention import find_session_by_id
 from cw.worktree._paths import resolve_worker_tmpdir
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from cw.models import Session
@@ -331,6 +333,67 @@ def _cleaned_settings(
     if "env" in cleaned:
         _replace_or_drop(cleaned, "env", _strip_env(cleaned["env"], tmpdir))
     return cleaned
+
+
+def _prior_worker_profile(
+    path: Path, remaining: dict[str, object], generated: Mapping[str, object]
+) -> bool:
+    """Allow profile opt-out only for a complete worker-generated template."""
+    if set(remaining) != {
+        "disableBundledSkills",
+        "syncClaudeAiSkills",
+        "syncClaudeAiPlugins",
+        "skillOverrides",
+        "enabledPlugins",
+    }:
+        return False
+    plugins = remaining["enabledPlugins"]
+    if not isinstance(plugins, dict) or any(v is not False for v in plugins.values()):
+        return False
+    raw: object = json.loads(path.read_text(encoding="utf-8"))
+    return raw == {
+        "hooks": generated["hooks"],
+        "env": generated["env"],
+        "disableBundledSkills": True,
+        "syncClaudeAiSkills": False,
+        "syncClaudeAiPlugins": False,
+        "skillOverrides": remaining["skillOverrides"],
+        "enabledPlugins": remaining["enabledPlugins"],
+    }
+
+
+def check_worker_settings(
+    worktree: Path,
+    context_path: Path,
+    settings_path: Path,
+    generated: Mapping[str, object],
+) -> None:
+    """Refuse to replace a file containing anything outside the worker template."""
+    if not settings_path.exists() and not settings_path.is_symlink():
+        return
+    remaining = (
+        None
+        if settings_path.is_symlink()
+        else _cleaned_settings(worktree, context_path, settings_path)
+    )
+    if remaining is not None:
+        # A copied worktree can still pin all three scratch variables to
+        # its old .cw/tmp. Refresh only this exact worker-shaped block.
+        env = remaining.get("env")
+        if isinstance(env, dict):
+            pin = env.get("TMPDIR")
+            if (
+                isinstance(pin, str)
+                and pin.endswith("/.cw/tmp")
+                and env == dict.fromkeys(_TMPDIR_ENV_KEYS, pin)
+            ):
+                remaining.pop("env")
+        if _prior_worker_profile(settings_path, remaining, generated):
+            return
+        if all(k in generated and generated[k] == v for k, v in remaining.items()):
+            return
+    msg = f"Cannot replace {settings_path}. Review and move it aside first."
+    raise HookContextConflictError(msg)
 
 
 def _replace_or_drop(cleaned: dict[str, object], key: str, stripped: object) -> None:
