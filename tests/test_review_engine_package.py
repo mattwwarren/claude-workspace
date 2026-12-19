@@ -138,8 +138,14 @@ def test_constants_are_pinned() -> None:
     assert ROUND_ID_RE == r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
     assert ENGINE_PREAMBLE == (
         "This is a gate step. The worktree is read-only: do not edit, stage, "
-        "commit, push or post anything. Write only the summary file named in the "
-        "args line. Do not ask questions; report what you could not verify as "
+        "commit, push or post anything. "
+        "The summary file named in the args line is the only worktree "
+        "output. Use only one private per-round directory outside the "
+        "checkout and Git metadata for temporary evidence. Use the "
+        "supplied scratch directory or create one if none was supplied. "
+        "Clean up after the round. If unavailable, stop with "
+        "engine_scratch_unavailable. "
+        "Do not ask questions; report what you could not verify as "
         "coverage PARTIAL or FAILED."
     )
 

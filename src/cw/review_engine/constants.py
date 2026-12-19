@@ -34,8 +34,14 @@ ENGINE_ARGS_PREFIX: Final = "cw-engine:"
 #: ``auto-dev-review.md`` Step 3a.5 quotes it, and a test pins the two equal.
 ENGINE_PREAMBLE: Final = (
     "This is a gate step. The worktree is read-only: do not edit, stage, "
-    "commit, push or post anything. Write only the summary file named in the "
-    "args line. Do not ask questions; report what you could not verify as "
+    "commit, push or post anything. "
+    "The summary file named in the args line is the only worktree "
+    "output. Use only one private per-round directory outside the "
+    "checkout and Git metadata for temporary evidence. Use the "
+    "supplied scratch directory or create one if none was supplied. "
+    "Clean up after the round. If unavailable, stop with "
+    "engine_scratch_unavailable. "
+    "Do not ask questions; report what you could not verify as "
     "coverage PARTIAL or FAILED."
 )
 
