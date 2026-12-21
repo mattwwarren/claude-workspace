@@ -291,3 +291,4 @@ Pulled in, as of 2026-12-21:
 - Channels and operator delivery: #3992, #3993, #4031, #4446.
 - Worker environment and setup: #4154, #4358, #4368, #4440, #4441, #4445.
 - Changelog and release cuts: #4070, #4385.
+- CI health on main: #4461, #4462.
