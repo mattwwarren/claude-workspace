@@ -8,6 +8,7 @@ payloads (sparse, null-riddled); git is real and sandboxed.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ from unittest.mock import patch
 
 import pytest
 
+from cw._git import git_output
 from cw.merge_probe import MergeProbe, MergeTreeResult
 from cw.models import TicketTask
 from cw.models.review_feedback import ReviewFeedback
@@ -47,7 +49,7 @@ from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._tool_fakes import FakeGhCli
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from cw.native_daemon import FakeNativeDaemonClient
     from tests._shared.scope_park_builders import RecoveryPark
@@ -211,6 +213,19 @@ def _merge_probed(repo: Path) -> MergeOutcome | ImplBlock:
     commit = probe_default_branch(repo, base_branch="main").merge_commit
     assert commit is not None
     return merge_default_on_conflict(repo, base_branch="main", commit=commit)
+
+
+def _base_replaces_dir_with_symlink(repo: Path, tmp_path: Path, name: str) -> None:
+    """origin/main swaps the tracked directory *name* for a symlink; repo is fetched."""
+    # Also creates and syncs the side clone at tmp_path / "side".
+    _origin_default_moves(repo, tmp_path, "upstream.txt")
+    side = tmp_path / "side"
+    git_in(side, "rm", "-r", name)
+    (side / name).symlink_to("elsewhere")
+    git_in(side, "add", name)
+    git_in(side, "commit", "-m", f"{name} becomes a symlink")
+    git_in(side, "push", "origin", "main")
+    git_in(repo, "fetch", "origin", "main")
 
 
 class TestProbeDefaultBranch:
@@ -480,9 +495,88 @@ class TestMergeDefaultOnConflict:
         assert git_in(repo, "rev-parse", "MERGE_HEAD") == checked
         assert outcome.merge_files == frozenset({"clash.py"})
 
-    def _ignore_and_write(self, repo: Path, name: str) -> None:
-        with (repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as f:
-            f.write(f"{name}\n")
+    def _diverged_with_tracked_dir(self, repo: Path) -> None:
+        """The branch tracks ``d/f`` and has diverged from ``origin/main``."""
+        seed_shared_base(repo, _BRANCH, "d/f", "base\n")
+        commit_tracked_file(repo, "b.txt", "mine\n")
+
+    def test_a_tracked_directory_replaced_by_a_symlink_is_not_a_clobber(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """#4432: a tracked directory is not an untracked file."""
+        self._diverged_with_tracked_dir(repo)
+        _base_replaces_dir_with_symlink(repo, tmp_path, "d")
+        assert untracked_clobbers(repo, "main") == []
+
+    def test_a_merge_that_replaces_a_tracked_directory_with_a_symlink_proceeds(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        self._diverged_with_tracked_dir(repo)
+        commit_tracked_file(repo, "clash.py", "mine\n")
+        _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
+        _base_replaces_dir_with_symlink(repo, tmp_path, "d")
+        outcome = _merge_probed(repo)
+        assert not isinstance(outcome, ImplBlock)
+        assert outcome.conflicted == frozenset({"clash.py"})
+        assert (repo / ".git" / "MERGE_HEAD").is_file()
+        assert (repo / "d").is_symlink()
+        assert "d" in outcome.merge_files
+
+    @pytest.mark.parametrize(
+        ("name", "ignore"),
+        [
+            pytest.param("d/.env", True, id="ignored-file"),
+            pytest.param("d/sub/.env", True, id="ignored-nested"),
+            pytest.param("d/note.txt", False, id="untracked-file"),
+        ],
+    )
+    def test_an_untracked_or_ignored_file_inside_the_replaced_directory_still_blocks(
+        self, repo: Path, tmp_path: Path, name: str, ignore: bool
+    ) -> None:
+        """#4145: the merge would silently destroy it; name the file, not ``d``."""
+        self._diverged_with_tracked_dir(repo)
+        self._ignore_and_write(repo, name, ignore=ignore)
+        commit_tracked_file(repo, "clash.py", "mine\n")
+        _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
+        _base_replaces_dir_with_symlink(repo, tmp_path, "d")
+        outcome = _merge_probed(repo)
+        assert isinstance(outcome, ImplBlock)
+        assert outcome.reason == IMPL_FAILED
+        assert f"untracked worktree file(s): {name}." in outcome.details
+        assert (repo / name).read_bytes() == _LOCAL_BYTES
+        assert not (repo / ".git" / "MERGE_HEAD").exists()
+        assert untracked_clobbers(repo, "main") == [name]
+
+    def test_a_replaced_tracked_directory_missing_from_the_worktree_is_not_a_clobber(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        self._diverged_with_tracked_dir(repo)
+        shutil.rmtree(repo / "d")
+        _base_replaces_dir_with_symlink(repo, tmp_path, "d")
+        assert untracked_clobbers(repo, "main") == []
+
+    def test_a_failing_untracked_listing_fails_closed(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        self._diverged_with_tracked_dir(repo)
+        _base_replaces_dir_with_symlink(repo, tmp_path, "d")
+        real = git_output
+
+        def _fail_others(argv: Sequence[str], **kw: Any) -> str:
+            if "--others" in argv:
+                raise subprocess.CalledProcessError(128, ["git", *argv])
+            return real(argv, **kw)
+
+        with patch(
+            "cw.stage_verification.impl_feedback.git_output",
+            side_effect=_fail_others,
+        ):
+            assert untracked_clobbers(repo, "main") is None
+
+    def _ignore_and_write(self, repo: Path, name: str, *, ignore: bool = True) -> None:
+        if ignore:
+            with (repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as f:
+                f.write(f"{name}\n")
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_bytes(_LOCAL_BYTES)
 
