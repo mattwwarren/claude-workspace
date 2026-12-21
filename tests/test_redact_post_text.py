@@ -1329,14 +1329,13 @@ class TestJwtScanIsLinear:
     """A long URL-safe run with no dots is scanned once (#4043 review, MUST_FIX)."""
 
     def test_long_dotless_run_of_jwt_prefixes_is_scanned_in_budget(self) -> None:
-        import time
-
         run = "eyJ" * 32000  # 96 KB, no dot: each `eyJ` used to rescan the run.
-        started = time.perf_counter()
-        out = _mod.redact_post_text(run, home="/nonexistent-home", worktrees=[])
-        elapsed = time.perf_counter() - started
+        # CPU time, not wall clock (#4045, #4462).
+        out = run_within_cpu_budget(
+            lambda: _mod.redact_post_text(run, home="/nonexistent-home", worktrees=[]),
+            ceiling_s=0.5,
+        )
         assert out == run  # no JWT shape: nothing to redact
-        assert elapsed < 0.5
 
     def test_a_real_jwt_at_the_start_of_a_run_is_still_redacted(self) -> None:
         jwt = (
