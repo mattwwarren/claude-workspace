@@ -587,7 +587,6 @@ def orchestrate_start(lane: str, client_name: str | None, as_json: bool) -> None
         label=f"orchestrate/{lane}",
         purpose=SessionPurpose.ORCHESTRATE,
         lane=lane,
-        permission_mode="acceptEdits",
         native_daemon=native_daemon,
     )
 
@@ -918,7 +917,6 @@ def orchestrator_start(
             prompt=prompt,
             label=name,
             extra_args=extra_args,
-            permission_mode="acceptEdits",
             native_daemon=native_daemon,
             session_id=sid,
             orchestrator=True,

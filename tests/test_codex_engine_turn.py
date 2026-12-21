@@ -64,7 +64,7 @@ _TOO_LARGE_STDOUT = (_FIXTURES / "input_too_large_turn_failed.jsonl").read_text(
     encoding="utf-8"
 )
 _MUST_FIX = engine_finding("MUST_FIX", rule_id="security.injection")
-_BASE_ARGV = ["codex", "exec", "-c", "approval_policy=never", "--json", "--ephemeral"]
+_BASE_ARGV = ["codex", "exec", "--json", "--ephemeral"]
 _PINNED_ARGV = [*_BASE_ARGV, "-c", "model_reasoning_effort=high", "-m", "gpt-x"]
 
 

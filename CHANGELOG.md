@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Codex, Claude background sessions and OpenCode now use their own approval defaults. Check host permissions before unattended runs. OpenCode workers also receive the selected configuration paths and inline configuration.
+- Tracker plugin turns no longer enable all tools by default. Onboarding preserves malformed settings instead of replacing them.
+
 ### Fixed
 
 - The impl pre-check no longer reports a tracked directory the default branch replaces with a file or symlink as an untracked clobber, which parked `impl_failed` on every requeue. Untracked or ignored files inside that directory are still reported (#4432).

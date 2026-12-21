@@ -4,6 +4,24 @@ Multi-session workspace orchestrator for Claude Code.
 
 **For Python coding standards, see [PYTHON-PATTERNS.md](PYTHON-PATTERNS.md)**
 
+## Respect the user's operating choices
+
+When reviewing a change, ask **what new obligation, permission or restriction
+would a user take on simply by using cw, and where did they choose it?**
+
+Preserve the behavior the user already gets from the selected workflow, their
+configuration and the underlying tool. An omitted setting leaves the decision
+with its owner. Running unattended alone does not authorize cw to approve or
+deny requests, change persistent settings, or introduce a new prerequisite.
+Apply this in both directions, including changes intended to make work safer
+or more convenient.
+
+If a change needs a new commitment, identify the user decision or existing
+contract that requires it. Otherwise keep it out of the default path. Describe
+any concrete incompatibility and its scope in review. Test observable behavior,
+such as the arguments cw passes when a setting is omitted and when one is
+explicitly supplied. Reviewers decide whether the change is justified.
+
 ## Project Structure
 
 - `src/cw/` - Main package
@@ -163,9 +181,10 @@ Fix a stale local checkout with `git fetch --tags`.
 Gate 8 runs `actionlint` over `.github/workflows/` (#1626). Its version is
 pinned once, as the `rhysd/actionlint` hook in `.pre-commit-config.yaml`; CI
 runs that hook through its existing pre-commit step, so there is no dedicated
-CI step to mirror. Its shellcheck pass over `run:` blocks only fires when
-`shellcheck` is installed. It is a `language: golang` hook, so the first run
-bootstraps Go and needs network.
+CI step to mirror. shellcheck, which checks the `run:` blocks, is pinned in
+that hook's `additional_dependencies`, so host and CI run the same version
+whatever is installed on the host. It is a `language: golang` hook, so the first
+run bootstraps Go and needs network.
 
 Gate 9 also runs the `hook-pins` hook (#2961): `.claude/scripts/check_hook_pins.py`
 fails when any mirrors-mypy `additional_dependencies` entry is not an exact `==`

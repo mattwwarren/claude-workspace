@@ -14,7 +14,6 @@ from cw.codex_plan._argv import (
     read_tools_for,
     require_plan_approval_argv,
 )
-from cw.codex_review import _exec_policy_argv
 from cw.models.orchestrator_config.constants import CODEX_BACKEND
 from cw.tracker import TRACKER_LINEAR
 from cw.tracker_io import TrackerIoConfigError, TrackerIoReason
@@ -48,11 +47,10 @@ def _value_after(argv: list[str], flag: str) -> str:
     return argv[argv.index(flag) + 1]
 
 
-def test_argv_carries_the_contiguous_policy_after_codex_exec(tmp_path: Path) -> None:
+def test_argv_inherits_codex_policy(tmp_path: Path) -> None:
     argv = _argv(tmp_path)
     assert argv[:2] == ["codex", "exec"]
-    assert argv[2:4] == _exec_policy_argv()
-    assert argv.count("approval_policy=never") == 1
+    assert not any(a.startswith("approval_policy=") for a in argv)
     assert "--sandbox" not in argv
 
 
@@ -102,18 +100,19 @@ def test_require_approval_accepts_the_built_argv(tmp_path: Path) -> None:
     require_plan_approval_argv(_argv(tmp_path))
 
 
-def test_require_approval_refuses_a_missing_approval_override() -> None:
-    argv = ["codex", "exec", "--json", "--ephemeral"]
+@pytest.mark.parametrize(
+    "override",
+    [
+        ["-c", "approval_policy=never"],
+        ["--config=approvals_reviewer=auto_review"],
+        ["--ask-for-approval", "never"],
+        ["--sandbox=read-only"],
+        ["-c", "sandbox_mode = 'workspace-write'"],
+    ],
+)
+def test_reject_host_override(tmp_path: Path, override: list[str]) -> None:
     with pytest.raises(PlanArgvPolicyError):
-        require_plan_approval_argv(argv)
-
-
-def test_require_approval_refuses_a_duplicated_approval_override(
-    tmp_path: Path,
-) -> None:
-    argv = [*_argv(tmp_path), *_exec_policy_argv()]
-    with pytest.raises(PlanArgvPolicyError):
-        require_plan_approval_argv(argv)
+        require_plan_approval_argv([*_argv(tmp_path), *override])
 
 
 def test_invalid_server_name_is_refused(tmp_path: Path) -> None:

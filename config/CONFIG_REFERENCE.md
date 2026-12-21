@@ -789,16 +789,14 @@ Scope: forwarded as `--model <id>` to `claude --bg` from both
 `spawn_create_impl` (initial DAEMON spawn) and `resume_session` (worker
 resume of a dead surface).
 
-Permission mode: every daemon worker runs with `--permission-mode auto`,
-whatever `worker_model` is pinned (#3626, operator decision on 2026-11-19). cw
-no longer falls back to `bypassPermissions` for any model, so pinned clients on
-pre-5 or unlisted models (for example Haiku 4.5) now run under `auto` too. A
-pinned model that does not support `auto` upstream fails upstream; the operator
-has never used bypass permissions. To keep bypass for one call, pass an explicit
-`permission_mode` (the `DisclaimerNotAcceptedError` path still applies there, and
-a disclaimer that was never accepted surfaces as a clear error rather than a
-silent hang). There is no per-client permission override: to change a client's
-mode, change the code, not the config.
+Claude background workers and orchestrators inherit Claude's permission mode.
+An explicit `permission_mode` on a spawn call still wins. Normal launches do
+not require accepting the bypass disclaimer. The isolated read-only Claude
+reviewer retains its dedicated tool and permission restrictions.
+
+OpenCode workers inherit approval settings. cw forwards `XDG_CONFIG_HOME`,
+`OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` and `OPENCODE_CONFIG_CONTENT`.
+The version 1 runner still disables external plugins.
 
 ## Pipeline Configuration — Per-Stage Model Pinning
 
@@ -1013,23 +1011,11 @@ sandbox.
 
 #### Headless approval policy
 
-Every `codex exec` cw launches (reviewer roles, fix cycles, PLAN, IMPL,
-FINALIZE and tracker IO) carries `-c approval_policy=never`,
-and since #4253 that is the only execution-policy flag cw passes. It is not configurable and
-needs no YAML. An escalation request (a write the sandbox blocked, retried with
-a request for permission) is denied instead of answered by the host's own
-approval setup. Without it, a host whose `~/.codex/config.toml` sets
-`approvals_reviewer = "auto_review"` auto-approved an escalated write out of a
-`read-only` sandbox (observed 2026-11-09, codex-cli 0.167.0). `codex exec` has
-no `-a/--ask-for-approval` flag, so the override uses the config form.
-
-It is a per-invocation flag on cw's headless launches only. cw never reads or
-edits `~/.codex/config.toml`, so an interactive `codex` keeps its own
-`approvals_reviewer`. A fix or reviewer run that relied on an auto-approved
-escalation is now denied: a denied fix exits 0 with no changes, and the fix
-loop logs "produced no changes ... approval_policy=never denied it". See
-[`docs/dispatch-runbook.md`](../docs/dispatch-runbook.md#codex-headless-approval-override)
-for the live probe.
+All Codex turns use Codex's own approval and sandbox settings, including
+probes and tracker calls. For unattended execution, review the host's
+escalation behavior. An automatic reviewer may grant access outside the
+sandbox. A request requiring a human may block or fail.
+See the [dispatch runbook](../docs/dispatch-runbook.md#worker-approvals).
 
 Each `backend` here corresponds to a harvest-authority mechanism documented in
 [`docs/headless-contract.md` §11](../docs/headless-contract.md#11-result-publishing-harvest-authority-rfc-0012)

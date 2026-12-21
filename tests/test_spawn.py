@@ -953,7 +953,7 @@ class TestSpawnCreateImplExtraArgsPermissionMode:
         tmp_path: Path,
         make_git_repo: Callable[[str], Path],
     ) -> None:
-        """permission_mode defaults to None (spawn_bg uses _DEFAULT_PERMISSION_MODE)."""
+        """Omitting permission_mode leaves the choice to Claude."""
         from cw.spawn import spawn_create_impl
 
         client = _make_client(tmp_path)
@@ -6380,7 +6380,7 @@ class TestSpawnArgvPromptPositional:
         the exact argv shape that triggered #733 when the disallow flag was in
         two-token form.
         """
-        from cw.native_daemon import _DEFAULT_PERMISSION_MODE, _build_spawn_argv
+        from cw.native_daemon import _build_spawn_argv
         from cw.spawn import spawn_create_impl
 
         workspace = tmp_path / "workspace" / "gh-argv-create"
@@ -6406,7 +6406,7 @@ class TestSpawnArgvPromptPositional:
         _, received_prompt = daemon.spawn_calls[0]
         extra_args = daemon.spawn_extra_args[0]
         full_argv = _build_spawn_argv(
-            mode=_DEFAULT_PERMISSION_MODE,
+            mode=None,
             extra_args=extra_args,
             prompt=received_prompt,
         )
@@ -6428,7 +6428,7 @@ class TestSpawnArgvPromptPositional:
         ``EnterWorktree`` token (#3957) sits directly before the prompt, where
         a two-token form would consume it (#733).
         """
-        from cw.native_daemon import _DEFAULT_PERMISSION_MODE, _build_spawn_argv
+        from cw.native_daemon import _build_spawn_argv
         from cw.spawn import spawn_create_impl
 
         workspace = tmp_path / "workspace" / "gh-argv-own-deny"
@@ -6450,7 +6450,7 @@ class TestSpawnArgvPromptPositional:
         extra_args = daemon.spawn_extra_args[0]
         assert extra_args == ["--disallowed-tools=EnterWorktree"]
         full_argv = _build_spawn_argv(
-            mode=_DEFAULT_PERMISSION_MODE,
+            mode=None,
             extra_args=extra_args,
             prompt=received_prompt,
         )

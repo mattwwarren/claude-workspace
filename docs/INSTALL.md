@@ -28,15 +28,11 @@ peon status           # optional
 
 ## 1.0 Prerequisites — One-time Setup Steps
 
-### Accept the bypass-permissions disclaimer
+### Worker permissions
 
-Before `cw` can spawn background Claude sessions, the `claude` binary requires its bypass-permissions disclaimer to be accepted. **This is one of the only two physically-human steps** (ADR-0020): acceptance needs a TTY, so an orchestrator session cannot do it. The other is unlocking an SSH key with its passphrase (`ssh-add`). A human runs this once, interactively:
-
-```bash
-claude --dangerously-skip-permissions
-```
-
-This persists `skipDangerousModePermissionPrompt: true` in `~/.claude/settings.json`. You only need to do this once; subsequent `cw` sessions will pick it up automatically.
+Claude background workers use Claude's configured permissions. You can run
+cw without accepting the bypass-permissions disclaimer. Check that your
+settings allow the operations you want unattended workers to perform.
 
 ### Verify with `cw doctor`
 
@@ -54,8 +50,7 @@ Expected output for a healthy setup:
   [WARN] daemon-reachable — roster.json not found at ... — daemon not started?
 ```
 
-- `[OK] bypass-disclaimer — accepted` — disclaimer accepted; `cw` can spawn sessions.
-- `[WARN] bypass-disclaimer — ...` — disclaimer not yet accepted; a human must run `claude --dangerously-skip-permissions` interactively (physical-human exception: needs a TTY).
+- `bypass-disclaimer` reports the current setting. A warning indicates a settings file that cw could not read or parse.
 - `[OK] claude-version` — `claude` binary found and responsive.
 - `[WARN] daemon-reachable` — the Claude native daemon has not been started yet; this resolves automatically when `cw` first spawns a worker session.
 - `[OK/WARN] skills-commands-drift` — on a local checkout, repo-tracked `.claude/skills`/`.claude/commands`/`.claude/scripts` files compared against `~/.claude`; `[WARN]` means at least one tracked file is missing, content differs, or its `~/.claude` counterpart is a symlink pointing somewhere other than this checkout. A `differ` on `.claude/scripts/prep_pr_state.py` is the #2090 shape: a stale copy of a cw-owned script at `~/.claude/scripts/` — re-run `scripts/install-skills.sh`. On a git or registry install there is no checkout, so the check compares every file packaged in the installed cw (commands, agents, skills and scripts) byte for byte with `~/.claude/`, names links into a checkout whose version differs from the installed cw, and names files from an earlier `cw skills install` that cw no longer ships. `[WARN]` names what differs and ends `Run: cw skills install`; `[OK]` reads `<N> of <N> shipped files match installed cw <version>`.
@@ -367,7 +362,7 @@ claude agents --json   # lists running background sessions
 ```
 
 If no workers appear after a dispatch, check that the `claude` binary is on
-your `PATH` and the bypass-permissions disclaimer has been accepted.
+your `PATH` and check the permission settings for the launching account.
 
 ### Permission errors on `~/.config/cw/`
 

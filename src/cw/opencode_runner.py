@@ -93,6 +93,10 @@ _FIXED_NEXT_ACTIONS: list[str] = ["user_resolve_opencode_executor_failure"]
 _ENV_ALLOWLIST: frozenset[str] = frozenset(
     {
         "HOME",
+        "XDG_CONFIG_HOME",
+        "OPENCODE_CONFIG",
+        "OPENCODE_CONFIG_DIR",
+        "OPENCODE_CONFIG_CONTENT",
         "PATH",
         "TERM",
         "LANG",
@@ -197,13 +201,8 @@ def build_argv(
 ) -> list[str]:
     """Return the opencode argv for the given model, worktree, and prompt.
 
-    Pins ``--format json`` (event stream for harvest) and ``--auto`` (auto-
-    approve permissions not explicitly denied — essential for headless fire-
-    and-forget operation where no TTY is available to answer prompts). The
-    worktree is the process cwd (see ``_launch_logged_subprocess``). On
-    opencode 1.x, ``--pure`` (no external plugins, #1669 R4) and ``--dir`` are
-    also passed; opencode 2.x rejects both (#2654), so they are only emitted
-    when ``v1_flags`` is true (default: probed via ``opencode run --help``).
+    Request the event stream for harvest and leave permissions to OpenCode.
+    On 1.x, retain plugin isolation (--pure) and the explicit worktree (--dir).
     The prompt is the trailing positional, redacted in diagnostics by
     ``redact_argv``.
     """
@@ -211,10 +210,7 @@ def build_argv(
         v1_flags = _supports_v1_flags()
     argv: list[str] = ["opencode", "run", "--format", "json"]
     if v1_flags:
-        argv.append("--pure")
-    argv.append("--auto")
-    if v1_flags:
-        argv.extend(["--dir", str(worktree)])
+        argv.extend(["--pure", "--dir", str(worktree)])
     if model is not None:
         argv.extend(["--model", model])
     argv.append(prompt)

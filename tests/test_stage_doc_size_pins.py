@@ -38,7 +38,7 @@ APPENDIX_PINS: Final[dict[str, int]] = {
     "auto-dev-plan-appendix.md": 48903,
     "auto-dev-impl-appendix.md": 49729,
     "auto-dev-review-appendix.md": 36121,
-    "auto-dev-finalize-appendix.md": 54912,
+    "auto-dev-finalize-appendix.md": 54397,
 }
 
 

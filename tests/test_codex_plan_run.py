@@ -351,9 +351,9 @@ def test_the_turn_is_read_only_with_no_timeout(
     (call,) = h.plan_calls
     argv = call["argv"]
     assert isinstance(argv, list)
-    assert argv[2:4] == ["-c", "approval_policy=never"]
+    assert not any(a.startswith("approval_policy=") for a in argv)
     assert "--sandbox" not in argv
-    assert argv.count("approval_policy=never") == 1
+    assert not any(a.startswith("approval_policy=") for a in argv)
     assert call["timeout"] is None
     assert call["cwd"] == h.worktree
     scratch = state_dir() / "codex-review" / fixed.hex

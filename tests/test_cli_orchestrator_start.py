@@ -120,7 +120,7 @@ def test_launch_argv_loads_cw_operator_via_per_session_mcp_config(
     assert "server:cw-pr-events" not in extra
     # #3957: a registered orchestrator is exempt from the worker deny.
     assert not any("EnterWorktree" in arg for arg in extra)
-    assert daemon.spawn_permission_modes[0] == "acceptEdits"
+    assert daemon.spawn_permission_modes[0] is None
 
 
 def test_plugin_monitor_scopes_watch_without_channel_or_second_monitor(

@@ -77,17 +77,16 @@ def _check_bypass_disclaimer() -> CheckResult:
             detail = f"settings.json not found at {_CLAUDE_SETTINGS_PATH}"
         else:
             detail = f"could not read/parse {_CLAUDE_SETTINGS_PATH} ({data.reason})"
-        return CheckResult("bypass-disclaimer", ok=True, warn=True, detail=detail)
+        return CheckResult(
+            "bypass-disclaimer", ok=True, warn=not data.missing, detail=detail
+        )
     if data.get("skipDangerousModePermissionPrompt"):
         return CheckResult("bypass-disclaimer", ok=True, warn=False, detail="accepted")
     return CheckResult(
         "bypass-disclaimer",
         ok=True,
-        warn=True,
-        detail=(
-            "skipDangerousModePermissionPrompt not set"
-            " — run `claude --dangerously-skip-permissions` once interactively"
-        ),
+        warn=False,
+        detail="Not accepted. Normal launches do not require bypass permissions.",
     )
 
 

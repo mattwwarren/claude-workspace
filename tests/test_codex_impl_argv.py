@@ -11,7 +11,6 @@ from cw.codex_impl._argv import (
     build_impl_argv,
     require_impl_approval_argv,
 )
-from cw.codex_review import _exec_policy_argv
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -38,7 +37,6 @@ def test_default_impl_argv_literal(tmp_path: Path) -> None:
     assert argv == [
         "codex",
         "exec",
-        *_exec_policy_argv(),
         "--json",
         "--ephemeral",
         "-c",
@@ -62,20 +60,23 @@ def test_model_is_omitted_when_none_and_effort_when_none(tmp_path: Path) -> None
 
 def test_built_argv_passes_the_approval_check(tmp_path: Path) -> None:
     argv = _argv(tmp_path)
-    assert argv[2:4] == _exec_policy_argv()
-    assert argv.count("approval_policy=never") == 1
+    assert not any(a.startswith("approval_policy=") for a in argv)
     require_impl_approval_argv(argv)
 
 
-def test_require_impl_approval_argv_refuses_a_missing_or_duplicated_policy(
-    tmp_path: Path,
-) -> None:
-    doubled = [*_argv(tmp_path), *_exec_policy_argv()]
+@pytest.mark.parametrize(
+    "override",
+    [
+        ["-c", "approval_policy=never"],
+        ["--config=approvals_reviewer=auto_review"],
+        ["--ask-for-approval", "never"],
+        ["--sandbox=read-only"],
+        ["-c", "sandbox_mode = 'workspace-write'"],
+    ],
+)
+def test_reject_host_override(tmp_path: Path, override: list[str]) -> None:
     with pytest.raises(ImplArgvPolicyError):
-        require_impl_approval_argv(doubled)
-    missing = ["codex", "exec", "--json"]
-    with pytest.raises(ImplArgvPolicyError):
-        require_impl_approval_argv(missing)
+        require_impl_approval_argv([*_argv(tmp_path), *override])
 
 
 def test_other_mcp_servers_are_disabled(tmp_path: Path) -> None:

@@ -74,12 +74,12 @@ jobs:
           set -euo pipefail
 
           # Both greps MUST stay inside `if` conditions. Under `set -e` a bare
-          # `grep` pipeline that matches nothing exits non-zero and would fail
+          # `grep` that matches nothing exits non-zero and would fail
           # the job — which is exactly the empty-diff / docs-only case this
           # check is supposed to stay quiet on. Do not "simplify" these into an
           # unguarded chain.
-          if printf '%s\n' "$CHANGED_FILES" | grep -q '^src/cw/'; then
-            if printf '%s\n' "$CHANGED_FILES" | grep -qFx 'CHANGELOG.md'; then
+          if grep -q '^src/cw/' <<<"$CHANGED_FILES"; then
+            if grep -qFx 'CHANGELOG.md' <<<"$CHANGED_FILES"; then
               echo "changelog-advisory: src/cw/** changed and CHANGELOG.md was updated."
             else
               echo "::warning::src/cw/** changed in this PR but CHANGELOG.md was not updated — consider adding an entry."

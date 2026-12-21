@@ -769,15 +769,14 @@ class TestFixInvocation:
         assert out.status == "stage_complete"
         assert out.review.fix_cycles_used == 1
 
-    def test_noop_fix_warning_names_the_approval_denial(
+    def test_noop_fix_warning_suggests_checking_host_policy(
         self,
         make_git_repo: Callable[..., Path],
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        # #1767: a denied escalation exits 0 with an empty tree, so the no-op
-        # warning (one shared text at both sites) ties it to its cause.
+        # An empty diff alone cannot establish whether an escalation failed.
         assert "produced no changes" in commit._NO_CHANGES_WARNING
-        assert "approval_policy=never" in commit._NO_CHANGES_WARNING
+        assert "host approval policy" in commit._NO_CHANGES_WARNING
         worktree = _worktree(make_git_repo, "wt-fix-noop-hint")
         runner = _FixLoopRunner([_MF_DOC, _CLEAN_DOC])
         with caplog.at_level(logging.WARNING, logger="cw.codex_fix_loop.commit"):
@@ -785,8 +784,7 @@ class TestFixInvocation:
 
         messages = [r.getMessage() for r in caplog.records]
         assert any(
-            "produced no changes" in m and "approval_policy=never denied it" in m
-            for m in messages
+            "produced no changes" in m and "host approval policy" in m for m in messages
         )
 
     def test_commit_exception_treated_as_fix_failure(
@@ -2586,16 +2584,14 @@ class TestFixPromptAndArgv:
         assert "--output-schema" not in argv
         assert "-o" not in argv
         assert argv[-2:] == ["-m", "gpt-x"]
-        # An unpinned effort emits no model_reasoning_effort pair (codex's
-        # built-in default applies when no effort is pinned;
-        # the approval override (#1767) always rides.
+        # Codex selects both unpinned effort and approval behavior.
         assert not any(a.startswith("model_reasoning_effort=") for a in argv)
-        assert argv[2:4] == ["-c", "approval_policy=never"]
-        assert argv[4] == "--json"
+        assert not any(a.startswith("approval_policy=") for a in argv)
+        assert argv[2] == "--json"
 
     def test_argv_pins_reasoning_effort(self) -> None:
         argv = _build_fix_codex_argv(model="gpt-x", reasoning_effort="max")
-        assert argv[:4] == ["codex", "exec", "-c", "approval_policy=never"]
+        assert argv[:2] == ["codex", "exec"]
         idx = argv.index("model_reasoning_effort=max")
         assert argv[idx - 1] == "-c"
         assert argv[-2:] == ["-m", "gpt-x"]
@@ -2609,7 +2605,7 @@ class TestFixPromptAndArgv:
 
 
 # ---------------------------------------------------------------------------
-# Every codex call of the loop carries the approval policy (#1767, #4253)
+# Every codex call of the loop inherits the host policy
 # ---------------------------------------------------------------------------
 
 
@@ -2619,10 +2615,9 @@ def _argv_of(call: dict[str, object]) -> list[str]:
     return [str(arg) for arg in argv]
 
 
-def _carries_exec_policy(argv: list[str]) -> bool:
+def _inherits_exec_policy(argv: list[str]) -> bool:
     return (
-        argv[2:4] == ["-c", "approval_policy=never"]
-        and argv.count("approval_policy=never") == 1
+        not any(a.startswith("approval_policy=") for a in argv)
         and "--sandbox" not in argv
     )
 
@@ -2641,9 +2636,9 @@ class TestFixLoopExecPolicy:
         bundle = diagnostics_bundle_dir("s-fix-policy-park")
         (path,) = bundle.glob("fix-cycle-1-nonzero_exit-*.json")
         argv = json.loads(path.read_text())["argv_sanitized"]
-        assert _carries_exec_policy(argv)
+        assert _inherits_exec_policy(argv)
 
-    def test_every_codex_call_of_a_composed_loop_carries_the_policy(
+    def test_every_codex_call_of_a_composed_loop_inherits_policy(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
         worktree = _worktree(make_git_repo, "wt-composed-policy")
@@ -2653,7 +2648,7 @@ class TestFixLoopExecPolicy:
         assert out.status == "stage_complete"
         argvs = [_argv_of(c) for c in runner.calls]
         assert argvs
-        assert all(_carries_exec_policy(a) for a in argvs)
+        assert all(_inherits_exec_policy(a) for a in argvs)
         kinds = ["fix" if _is_fix_argv(a) else "review" for a in argvs]
         assert kinds.count("fix") == 1
         fix_at = kinds.index("fix")

@@ -61,9 +61,8 @@ log "precheck: firing (pending=$PENDING_COUNT, updated=$UPDATED_COUNT since $LAS
 
 # --- Invoke claude ---
 
-claude --dangerously-skip-permissions \
+claude \
   -p "Run /review-monitor. Execute the full poll cycle. Leave any code changes uncommitted (auto-fix agents push their own branches)." \
-  --allowedTools Bash,Read,Write,Edit,Glob,Grep,Task,ToolSearch \
   --model sonnet \
   --max-budget-usd 15 \
   >> "$LOG" 2>&1
