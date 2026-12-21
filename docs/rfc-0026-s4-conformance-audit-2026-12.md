@@ -1,6 +1,6 @@
 # RFC 0026 S4: conformance audit
 
-Audited commit: `cff72ebe078c5d59f86a65ec1a9087aeccb65827` (2026-12-21), cw version 1.132.1.
+Audited commit: `7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4` (2026-12-21), cw version 1.132.1.
 
 This report checks the code paths RFC 0026 touches against every accepted ADR and every principle and anti-pattern in `ARCHITECTURE.md` §7 and §8. It describes that one commit. The PR that adds it changes no production code.
 
@@ -36,6 +36,7 @@ How the tests were checked:
 - All 71 distinct tests cited in the twin were run and passed. What each one catches was checked by a deliberate violation or by reading its assertions.
 - For most `conforms` rows, the rule was then broken on purpose in `src`, one change at a time, and the cited tests failed. Each change was reverted. The twin records each one.
 - ADR-0014.1 has no such mutation. Its verdict rests on the passing tests and their assertions.
+- The audited commit moved once, to take in #4444 and #4465. All cited tests were run again there, and the ADR-0000 and ADR-0023 mutations were repeated. Other mutations and the probes were not: neither change touched the source they exercise.
 
 Applicability came from the shortest static import path between an audited module and the enforcing module. Where a process boundary hides the link, the twin says so.
 
@@ -164,7 +165,7 @@ The condition holds. Each of the seven scenarios asserts the outcome of a queue 
 
 **#4459: two modules mix unrelated concerns** (§7.6, §8.6). `src/cw/config.py` and `src/cw/orchestrate.py`. #1987 already covers `config.py`. The assessments follow.
 
-**#4460: ADR text that no longer matches the code** (ADR-0001 invariants 2 and 4, plus seven smaller corrections elsewhere). ADR-0001 is keyed to two statuses that no longer exist, and today's parked status does not satisfy both invariants on every row. That item is a gap because which parks must carry a session and a result is still undecided. The other corrections are text drift and not gaps; their rows are ADR-0003, ADR-0005, ADR-0009, §7.8, §7.9, §8.8 and §8.9.
+**#4460: ADR text that no longer matches the code** (ADR-0001 invariants 2 and 4, plus eight smaller corrections elsewhere). ADR-0001 is keyed to two statuses that no longer exist, and today's parked status does not satisfy both invariants on every row. That item is a gap because which parks must carry a session and a result is still undecided. The other corrections are text drift and not gaps; their rows are ADR-0003, ADR-0005, ADR-0009, §7.8, §7.9, §8.8 and §8.9.
 
 ## Module cohesion assessments
 
@@ -196,7 +197,7 @@ No other A or B acceptance line relies on a gap in this report. #4421 (B4) has n
 - **ADR-0011, §7.10, §8.10** (one seam for ticket status): pinned in this PR by `tests/test_architecture_conformance_pins.py`. The pin failed on both deliberate violations. It cannot see `setattr` or `model_copy(update=...)`.
 - **ADR-0005, §7.8, §8.8** (single state lock): #4454. A runtime probe over 8494 unit tests found no command, hook or `reconcile()` entry point that saved without the lock. Six helpers that need the caller to hold it do not say so.
 - **ADR-0009, §7.9, §8.9** (a missing branch never completes a task): #4455.
-- **§7.17, §8.17** (trust the harness): #4456. A reviewer enforces this today.
+- **§7.17, §8.17** (trust the harness): #4456. A reviewer enforces this today. Some exact-list and argv tests catch some additions, but none tests the rule.
 
 ## Not counted as law
 
@@ -214,13 +215,14 @@ Things the audit had to rely on that no document states, or that documents state
 - The set of sites allowed to emit session.completed besides the Stop hook is not written down in one place.
 - ADR-0012's title covers all of cw, but its invariants cover src only. .claude/scripts/post_review.py accepts an APPROVE event for interactive use.
 - docs/adr/README.md lists ADR-0007 as Proposed; the ADR itself says Deferred.
+- ADR-0023 still says cw enables a plugin app with `apps.<id>.default_tools_enabled=true` and that codex PLAN ignores project config layers. Neither holds after #4444.
 
 ## Reproduce
 
 Check the citations from a checkout that holds this PR's files, against a separate tree of the audited commit. The audited tree holds neither the twin nor the validator module, so the command cannot run inside it. Extract the tree, then run the check. It must print an empty list:
 
 ```bash
-git archive --prefix=.cw/tmp/rfc-0026-audited/ cff72ebe078c5d59f86a65ec1a9087aeccb65827 | tar -x
+git archive --prefix=.cw/tmp/rfc-0026-audited/ 7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4 | tar -x
 uv run python -c "import json, pathlib, tests.test_rfc_0026_conformance_audit_docs as m; t = json.loads(pathlib.Path('docs/rfc-0026-s4-conformance-audit-2026-12.json').read_text()); print(m.live_problems(t, pathlib.Path('.cw/tmp/rfc-0026-audited')))"
 ```
 
@@ -232,7 +234,7 @@ Before merge, confirm that nothing cited has moved on main. Fetch first, every t
 
 ```bash
 git fetch origin main
-git diff --name-only cff72ebe078c5d59f86a65ec1a9087aeccb65827..origin/main -- $(python3 -c "import json; t = json.load(open('docs/rfc-0026-s4-conformance-audit-2026-12.json')); print(*sorted({c['path'] for r in t['rows'] for c in r['enforcement']} | {n['node'].split('::')[0] for r in t['rows'] for n in r['tests']} | {m['path'] for r in t['rows'] for m in r.get('module_assessments', [])}))") docs/adr ARCHITECTURE.md
+git diff --name-only 7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4..origin/main -- $(python3 -c "import json; t = json.load(open('docs/rfc-0026-s4-conformance-audit-2026-12.json')); print(*sorted({c['path'] for r in t['rows'] for c in r['enforcement']} | {n['node'].split('::')[0] for r in t['rows'] for n in r['tests']} | {m['path'] for r in t['rows'] for m in r.get('module_assessments', [])}))") docs/adr ARCHITECTURE.md
 ```
 
 The second command must print nothing. If it names a file, re-verify the rows that cite it, advance the audited commit and run the citation check again.

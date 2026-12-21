@@ -73,7 +73,7 @@
       17
     ]
   },
-  "audited_commit": "cff72ebe078c5d59f86a65ec1a9087aeccb65827",
+  "audited_commit": "7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4",
   "audited_commit_date": "2026-12-21T14:36:55-05:00",
   "counts": {
     "conforms": 36,
@@ -106,7 +106,7 @@
   ],
   "method": [
     "git fetch origin main",
-    "git rev-parse HEAD (at the start of the audit, equal to origin/main: cff72ebe078c5d59f86a65ec1a9087aeccb65827)",
+    "git rev-parse HEAD (at the start of the audit, equal to origin/main: 7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4)",
     "Tool versions: git 2.56.1, gh 2.108.0, Python 3.13.18, uv 0.14.0",
     "grep -m1 'Status:' docs/adr/[0-9]*.md",
     "grep -n 'superseded by' ARCHITECTURE.md",
@@ -119,9 +119,9 @@
     "grep -rn 'SESSION_COMPLETED' src --include='*.py'",
     "grep -rnE 'by hand|yourself' src --include='*.py'",
     "gh issue list --state all --search '<ADR number, symbol or path>' (before each ticket was filed or linked)",
-    "From a checkout that holds this PR's files: git archive --prefix=.cw/tmp/rfc-0026-audited/ cff72ebe078c5d59f86a65ec1a9087aeccb65827 | tar -x",
+    "From a checkout that holds this PR's files: git archive --prefix=.cw/tmp/rfc-0026-audited/ 7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4 | tar -x",
     "uv run python -c \"import json, pathlib, tests.test_rfc_0026_conformance_audit_docs as m; t = json.loads(pathlib.Path('docs/rfc-0026-s4-conformance-audit-2026-12.json').read_text()); print(m.live_problems(t, pathlib.Path('.cw/tmp/rfc-0026-audited')))\" (must print an empty list; the pinning-test nodes this PR adds are not in the audited tree and are not resolved there; at the release candidate pass that tree and at_audited_commit=False)",
-    "git fetch origin main, then immediately: git diff --name-only cff72ebe078c5d59f86a65ec1a9087aeccb65827..origin/main -- <every cited path> docs/adr ARCHITECTURE.md (must print nothing; otherwise re-verify the affected rows)"
+    "git fetch origin main, then immediately: git diff --name-only 7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4..origin/main -- <every cited path> docs/adr ARCHITECTURE.md (must print nothing; otherwise re-verify the affected rows)"
   ],
   "not_law": [
     {
@@ -147,7 +147,7 @@
       "reason": "The status line says Accepted, but the ARCHITECTURE.md reference table marks it superseded by `cw board`.",
       "status_line": "Accepted",
       "supersession_marker": {
-        "line": 586,
+        "line": 585,
         "path": "ARCHITECTURE.md",
         "symbol": "superseded by"
       }
@@ -196,7 +196,7 @@
       "applies_basis": "claim_screening: import path cw.dispatch.claim.screening -> cw.native_daemon. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.native_daemon. reconcile_reap: import path cw.reconcile.core -> cw.config -> cw._config_migrate -> cw.native_daemon.",
       "enforcement": [
         {
-          "line": 489,
+          "line": 471,
           "path": "src/cw/native_daemon.py",
           "symbol": "spawn_bg"
         }
@@ -211,7 +211,7 @@
           "kind": "grep"
         },
         {
-          "detail": "Reverted mutation: in src/cw/native_daemon.py replaced `cmd = [\"claude\", \"--bg\",` with `cmd = [\"claude\", \"--print\",`. test_parses_short_id_from_stdout: 1 passed before, 1 failed with it.",
+          "detail": "Reverted mutation: in src/cw/native_daemon.py replaced `cmd = [\"claude\", \"--bg\"]` with `cmd = [\"claude\", \"--print\"]`. test_parses_short_id_from_stdout: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -1391,12 +1391,16 @@
         {
           "detail": "Reverted mutation: in src/cw/tracker_io/_drain.py replaced `if delta is not None:` with `if False:`. test_delta_mismatch_is_unverified_readback: 1 passed before, 1 failed with it.",
           "kind": "test_run"
+        },
+        {
+          "detail": "src/cw/tracker_io/_argv.py adds no app override for a PER_SERVER plugin app that is not a built-in connector, and src/cw/codex_plan/_run.py passes the worktree to declared_server_names.",
+          "kind": "read"
         }
       ],
       "gap": null,
       "id": "ADR-0023",
       "item": "ADR-0023",
-      "note": "The tick launches `cw outbox drain` as a detached command, so the courier modules are reached by process, not by import.",
+      "note": "The tick launches `cw outbox drain` as a detached command, so the courier modules are reached by process, not by import. #4444 left ADR text behind: R23 and the refresh-turn section say cw passes `apps.<id>.default_tools_enabled=true`, which it no longer does, and codex PLAN now reads project config layers. The five invariants are unaffected; see the text-drift ticket.",
       "paths": [
         "dispatch_loop_lock_shutdown"
       ],
@@ -1759,7 +1763,7 @@
       ],
       "evidence": [
         {
-          "detail": "Every record_event call for OrchestratorEventType.SESSION_COMPLETED outside the Stop hook (paths under src/cw): cli/spawn.py:560 (cw spawn complete), codex_background.py:756, codex_legacy_recovery.py:542, codex_plan/_run.py:679, codex_impl/_run.py:504, codex_finalize/_run.py:616, executor/core.py:533, orchestrate.py:322, reconcile/codex_boot.py:786, reconcile/dispositions.py:91, reconcile/fix_session_finished.py:137, reconcile/local.py:452 and :837, reconcile/usage_limit_mid_turn.py:483, reconcile/phantom/_events.py:66 and :143, reconcile/phantom/core.py:381, reconcile/stalled/_events.py:52, reconcile/tasks/merged_completion.py:314. The history-log EventType.SESSION_COMPLETED writes in cli/routed_orphan_close.py and reconcile/session_close.py are a different store and are not counted.",
+          "detail": "Every record_event call for OrchestratorEventType.SESSION_COMPLETED outside the Stop hook (paths under src/cw): cli/spawn.py:560 (cw spawn complete), codex_background.py:756, codex_legacy_recovery.py:542, codex_plan/_run.py:693, codex_impl/_run.py:504, codex_finalize/_run.py:616, executor/core.py:533, orchestrate.py:322, reconcile/codex_boot.py:786, reconcile/dispositions.py:91, reconcile/fix_session_finished.py:137, reconcile/local.py:452 and :837, reconcile/usage_limit_mid_turn.py:483, reconcile/phantom/_events.py:66 and :143, reconcile/phantom/core.py:381, reconcile/stalled/_events.py:52, reconcile/tasks/merged_completion.py:314. The history-log EventType.SESSION_COMPLETED writes in cli/routed_orphan_close.py and reconcile/session_close.py are a different store and are not counted.",
           "kind": "grep"
         },
         {
@@ -2440,8 +2444,12 @@
           "kind": "read"
         },
         {
-          "detail": "tests/test_harness_review_rubric_docs.py pins the wording of the reviewer rubric, not the code. No test fails when a new cw-side restriction is added.",
+          "detail": "tests/test_harness_review_rubric_docs.py pins the wording of the reviewer rubric, not the code. Exact-list and argv tests in tests/test_spawn.py, tests/test_native_daemon.py and tests/test_codex_sandbox_argv_defaults.py fail on some additions, a new PreToolUse command or a launch override among them. They pin current shapes and ask for no recorded reason, and widening what an existing guard refuses does not change them. So they are not cited as tests of this rule.",
           "kind": "grep"
+        },
+        {
+          "detail": "Reverted mutation: added a `cw guard-zz` PreToolUse command in src/cw/spawn_hooks.py. Two tests in tests/test_spawn.py::TestHookSettingsTemplate failed.",
+          "kind": "test_run"
         }
       ],
       "gap": null,
@@ -2691,7 +2699,7 @@
       ],
       "evidence": [
         {
-          "detail": "Every record_event call for OrchestratorEventType.SESSION_COMPLETED outside the Stop hook (paths under src/cw): cli/spawn.py:560 (cw spawn complete), codex_background.py:756, codex_legacy_recovery.py:542, codex_plan/_run.py:679, codex_impl/_run.py:504, codex_finalize/_run.py:616, executor/core.py:533, orchestrate.py:322, reconcile/codex_boot.py:786, reconcile/dispositions.py:91, reconcile/fix_session_finished.py:137, reconcile/local.py:452 and :837, reconcile/usage_limit_mid_turn.py:483, reconcile/phantom/_events.py:66 and :143, reconcile/phantom/core.py:381, reconcile/stalled/_events.py:52, reconcile/tasks/merged_completion.py:314. The history-log EventType.SESSION_COMPLETED writes in cli/routed_orphan_close.py and reconcile/session_close.py are a different store and are not counted.",
+          "detail": "Every record_event call for OrchestratorEventType.SESSION_COMPLETED outside the Stop hook (paths under src/cw): cli/spawn.py:560 (cw spawn complete), codex_background.py:756, codex_legacy_recovery.py:542, codex_plan/_run.py:693, codex_impl/_run.py:504, codex_finalize/_run.py:616, executor/core.py:533, orchestrate.py:322, reconcile/codex_boot.py:786, reconcile/dispositions.py:91, reconcile/fix_session_finished.py:137, reconcile/local.py:452 and :837, reconcile/usage_limit_mid_turn.py:483, reconcile/phantom/_events.py:66 and :143, reconcile/phantom/core.py:381, reconcile/stalled/_events.py:52, reconcile/tasks/merged_completion.py:314. The history-log EventType.SESSION_COMPLETED writes in cli/routed_orphan_close.py and reconcile/session_close.py are a different store and are not counted.",
           "kind": "grep"
         },
         {
@@ -3331,8 +3339,12 @@
           "kind": "read"
         },
         {
-          "detail": "tests/test_harness_review_rubric_docs.py pins the wording of the reviewer rubric, not the code. No test fails when a new cw-side restriction is added.",
+          "detail": "tests/test_harness_review_rubric_docs.py pins the wording of the reviewer rubric, not the code. Exact-list and argv tests in tests/test_spawn.py, tests/test_native_daemon.py and tests/test_codex_sandbox_argv_defaults.py fail on some additions, a new PreToolUse command or a launch override among them. They pin current shapes and ask for no recorded reason, and widening what an existing guard refuses does not change them. So they are not cited as tests of this rule.",
           "kind": "grep"
+        },
+        {
+          "detail": "Reverted mutation: added a `cw guard-zz` PreToolUse command in src/cw/spawn_hooks.py. Two tests in tests/test_spawn.py::TestHookSettingsTemplate failed.",
+          "kind": "test_run"
         }
       ],
       "gap": null,
@@ -3473,6 +3485,7 @@
         "ADR-0003",
         "ADR-0005",
         "ADR-0009",
+        "ADR-0023",
         "S7.8",
         "S7.9",
         "S8.8",
@@ -3487,7 +3500,8 @@
     "ADR-0001's invariants name two retired statuses. No document says which of them apply to BLOCKED_ON_USER.",
     "The set of sites allowed to emit session.completed besides the Stop hook is not written down in one place.",
     "ADR-0012's title covers all of cw, but its invariants cover src only. .claude/scripts/post_review.py accepts an APPROVE event for interactive use.",
-    "docs/adr/README.md lists ADR-0007 as Proposed; the ADR itself says Deferred."
+    "docs/adr/README.md lists ADR-0007 as Proposed; the ADR itself says Deferred.",
+    "ADR-0023 still says cw enables a plugin app with apps.<id>.default_tools_enabled=true and that codex PLAN ignores project config layers. Neither holds after #4444."
   ],
   "verdicts": [
     "conforms",
