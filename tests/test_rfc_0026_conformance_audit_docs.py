@@ -272,7 +272,7 @@ def _ticket_problems(twin: dict[str, Any]) -> Iterator[str]:
 
 
 def _count_problems(twin: dict[str, Any]) -> Iterator[str]:
-    tally = Counter(row["verdict"] for row in twin["rows"] if row["applies"])
+    tally = Counter(row["verdict"] for row in twin["rows"])
     expected = {verdict: tally[verdict] for verdict in _VERDICTS}
     expected["not_applicable"] = sum(not row["applies"] for row in twin["rows"])
     if twin["counts"] != expected:
@@ -423,7 +423,7 @@ _FAKE_ADRS = {
     "0003-d.md": "Accepted",
 }
 _ASSESSMENT = {"path": "src/seam.py", "mixes_unrelated_concerns": False, "basis": "one"}
-_FAKE_TEST = "class TestSeam:\n    def test_seam(self) -> None: ...\n"
+_FAKE_TEST = "0\nclass TestSeam:\n    def test_seam(self) -> None: ...\n"
 
 
 def _row(row_id: str, verdict: str | None = "conforms") -> dict[str, Any]:
@@ -477,8 +477,8 @@ def _valid_twin() -> dict[str, Any]:
         "rows": [
             _row("ADR-0000"),
             _row("ADR-0001.1"),
-            _row("ADR-0001.2", "gap") | {"gap": _gap(11, 21)},
-            _row("S7.1", "gap") | {"gap": _gap(_DECISION_TICKET)},
+            _row("ADR-0001.2", "gap") | {"gap": _gap(11, _DECISION_CHECKED_TICKET)},
+            _row("S7.1", "gap") | {"gap": _gap(_DECISION_TICKET) | {"affects": [23]}},
             _row("S7.2", None),
             _row("S8.1", "untested")
             | {"untested_handling": {"pinning_test": "tests/test_new.py::test_pin"}},
@@ -496,7 +496,7 @@ def _valid_twin() -> dict[str, Any]:
             },
         ],
         "tickets": [_ticket(11, _BLOCKS), _ticket(12, None), decision],
-        "dependency_lines": [{"affected_ticket": 21, "gap_ticket": 11}],
+        "dependency_lines": [{"affected_ticket": 4423, "gap_ticket": 11}],
         "counts": {"conforms": 2, "gap": 2, "untested": 3, "not_applicable": 1},
     }
 
@@ -584,11 +584,11 @@ _STRUCTURAL_CASES: dict[str, tuple[_Mutation, str]] = {
     ),
     "dependency line missing": (
         lambda t: t["dependency_lines"].clear(),
-        "#21 on #11: 0 dependency lines, expected 1",
+        "#4423 on #11: 0 dependency lines, expected 1",
     ),
     "dependency line repeated": (
         lambda t: t["dependency_lines"].append(dict(t["dependency_lines"][0])),
-        "#21 on #11: 2 dependency lines, expected 1",
+        "#4423 on #11: 2 dependency lines, expected 1",
     ),
     "dependency line stray": (
         lambda t: t["dependency_lines"].append(
