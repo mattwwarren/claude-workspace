@@ -189,8 +189,16 @@ _VERDICT_CHECKS: dict[
 }
 
 
+def _stale_field_problems(row: dict[str, Any]) -> Iterator[str]:
+    """``gap`` and ``untested_handling`` belong to their own verdicts only."""
+    for field, verdict in (("gap", "gap"), ("untested_handling", "untested")):
+        if row[field] and row["verdict"] != verdict:
+            yield f"{row['id']}: {field} on a row whose verdict is not {verdict}"
+
+
 def _verdict_problems(twin: dict[str, Any]) -> Iterator[str]:
     for row in twin["rows"]:
+        yield from _stale_field_problems(row)
         if not row["applies"]:
             if not row["applies_basis"]:
                 yield f"{row['id']}: applies is false with no reason"
@@ -655,6 +663,14 @@ _STRUCTURAL_CASES: dict[str, tuple[_Mutation, str]] = {
         _set("S7.2", verdict="conforms"),
         "S7.2: a verdict on a row that does not apply",
     ),
+    "stale gap": (
+        _set("ADR-0000", gap=_gap(11, _DECISION_CHECKED_TICKET)),
+        "ADR-0000: gap on a row whose verdict is not gap",
+    ),
+    "stale untested handling": (
+        _set("ADR-0000", untested_handling={"ticket": 12}),
+        "ADR-0000: untested_handling on a row whose verdict is not untested",
+    ),
     "area uncovered": (
         lambda t: [
             r.update(paths=[p for p in r["paths"] if p != "gate_recipes"])
@@ -928,7 +944,11 @@ class TestCommittedTwin:
         assert not any(entry["counted_as_law"] for entry in twin["not_law"])
 
     def test_the_two_known_violations_are_gaps(self, twin: dict[str, Any]) -> None:
-        gaps = {row["gap"]["ticket"]: row["gap"] for row in twin["rows"] if row["gap"]}
+        gaps = {
+            row["gap"]["ticket"]: row["gap"]
+            for row in twin["rows"]
+            if row["verdict"] == "gap"
+        }
 
         assert {4230, _DECISION_TICKET} <= set(gaps)
         assert gaps[4230]["class"] == _BLOCKS
