@@ -730,6 +730,20 @@ def test_a_git_failure_is_reported_and_the_repo_removed(
     assert list(live.iterdir()) == []
 
 
+def test_git_runs_isolated_and_raises_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeRun(lambda _argv: _completed("out\n"))
+    monkeypatch.setattr(subprocess, "run", fake)
+    assert probe._git(tmp_path, "status") == "out"
+    ((argv, kwargs),) = fake.calls
+    assert argv[-1] == "status"
+    assert kwargs["env"]["GIT_CONFIG_GLOBAL"] == os.devnull
+    monkeypatch.setattr(subprocess, "run", FakeRun(lambda _argv: _completed("", 128)))
+    with pytest.raises(subprocess.CalledProcessError):
+        probe._git(tmp_path, "status")
+
+
 # ---- codex debug prompt-input ------------------------------------------------------
 
 
