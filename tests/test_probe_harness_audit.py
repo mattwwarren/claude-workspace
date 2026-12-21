@@ -28,6 +28,7 @@ from cw.codex_review._context._default_branch_config import (
 )
 from tests._shared.git_repos import git_in
 from tests._shared.guard_fences import run_guard_script_cli
+from tests._tool_fakes import RecordingShim, prepend_to_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -917,11 +918,17 @@ def test_non_reader_commands_run_without_cw(
 
 
 @pytest.mark.parametrize("command", ["claude-native", "codex-native"])
-def test_real_script_opt_out(monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+def test_real_script_opt_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    stubs = [RecordingShim(tmp_path, name) for name in ("claude", "codex")]
+    # Stubs lead the PATH; git and the stubs' own tools stay reachable.
+    prepend_to_path(monkeypatch, stubs[0].bin_dir)
     monkeypatch.delenv(probe.OPT_IN_ENV, raising=False)
     proc = run_guard_script_cli(_SCRIPT, [command, "--live"])
     assert (proc.returncode, proc.stderr) == (0, "")
     assert json.loads(proc.stdout).items() >= _OPT_OUT.items()
+    assert [stub.calls for stub in stubs] == [[], []]
 
 
 def test_internal_error_hook_prints_only_the_fixed_object(
