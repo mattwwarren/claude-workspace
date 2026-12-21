@@ -303,7 +303,7 @@
       "gap": {
         "affects": [],
         "class": "follow-up",
-        "summary": "Invariants 2 and 4 are keyed to PAUSED_NEEDS_HUMAN and REQUEUED_DEFERRED, which no longer exist. Applied to today's parked status they are not true of every row, and no document says which parks must carry a resumable session and a result.",
+        "summary": "Invariants 2 and 4 are keyed to PAUSED_NEEDS_HUMAN and REQUEUED_DEFERRED, which no longer exist. Applied to today's parked status they are not true of every row. Which parks must carry a resumable session and a result is an open decision: no document says.",
         "ticket": 4460
       },
       "id": "ADR-0001.2",
@@ -3468,7 +3468,14 @@
       "number": 4460,
       "origin": "filed",
       "rows": [
-        "ADR-0001.2"
+        "ADR-0001.2",
+        "ADR-0003",
+        "ADR-0005",
+        "ADR-0009",
+        "S7.8",
+        "S7.9",
+        "S8.8",
+        "S8.9"
       ],
       "title": "docs(adr): ADR text that no longer matches the code (0001, 0003, 0005, 0007 index, 0009, 0012, 0019)"
     }

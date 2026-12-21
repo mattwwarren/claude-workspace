@@ -4,7 +4,7 @@ Audited commit: `cff72ebe078c5d59f86a65ec1a9087aeccb65827` (2026-12-21), cw vers
 
 This report checks the code paths RFC 0026 touches against every accepted ADR and every principle and anti-pattern in `ARCHITECTURE.md` §7 and §8. It describes that one commit. The PR that adds it changes no production code.
 
-The result: one violation has to be fixed before B1 and B2 build on these paths. The stage-advance gates run git while `sessions_lock` is held (#4230). The other gaps are follow-ups, mostly text that no longer matches the code.
+The result: one violation has to be fixed before B1 and B2 build on these paths. The stage-advance gates run git while `sessions_lock` is held (#4230). The other gaps are follow-ups.
 
 The machine-readable twin is `docs/rfc-0026-s4-conformance-audit-2026-12.json`. It holds the evidence, every enforcement point and every test. `tests/test_rfc_0026_conformance_audit_docs.py` checks the twin and this report against each other.
 
@@ -17,7 +17,7 @@ The report holds repo-relative paths, public issue numbers, versions and reprodu
 Every verdict describes the audited commit. Nothing this PR adds changes one.
 
 - **conforms**: an enforcement point exists, and at least one test already in the tree fails if the rule is broken.
-- **gap**: the code or its governing text breaks the rule, or a decision the rule needs is still open. Every gap has a ticket.
+- **gap**: the code at the audited commit violates the invariant, or a documented decision is open. Every gap has a ticket. Text that no longer matches code which meets the rule's purpose is recorded in the row note and the drift ticket (#4460), and is not a gap.
 - **untested**: the code conforms, but no test in the tree would fail on a violation. A row pinned by a test this PR adds is still untested at the audited commit.
 - **n/a**: the rule does not reach the audited paths. The twin gives the reason.
 
@@ -164,7 +164,7 @@ The condition holds. Each of the seven scenarios asserts the outcome of a queue 
 
 **#4459: two modules mix unrelated concerns** (§7.6, §8.6). `src/cw/config.py` and `src/cw/orchestrate.py`. #1987 already covers `config.py`. The assessments follow.
 
-**#4460: ADR text that no longer matches the code** (ADR-0001 invariants 2 and 4, plus seven smaller corrections elsewhere). ADR-0001 is keyed to two statuses that no longer exist, and today's parked status does not satisfy both invariants on every row.
+**#4460: ADR text that no longer matches the code** (ADR-0001 invariants 2 and 4, plus seven smaller corrections elsewhere). ADR-0001 is keyed to two statuses that no longer exist, and today's parked status does not satisfy both invariants on every row. That item is a gap because which parks must carry a session and a result is still undecided. The other corrections are text drift and not gaps; their rows are ADR-0003, ADR-0005, ADR-0009, §7.8, §7.9, §8.8 and §8.9.
 
 ## Module cohesion assessments
 
