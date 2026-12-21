@@ -4256,7 +4256,7 @@ def test_verify_reads_a_drop_through_the_real_review_monitor_status(
         encoding="utf-8",
     )
     monkeypatch.setenv("GLOBAL_CLAUDE_REVIEW_MONITOR_DIR", str(state_dir))
-    real_run = _mod.run
+    real_run: Callable[..., subprocess.CompletedProcess[str]] = _mod.run
 
     def _run(
         cmd: list[str], check: bool = False, capture: bool = True

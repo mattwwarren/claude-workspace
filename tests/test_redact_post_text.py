@@ -425,7 +425,8 @@ def test_secret_patterns_are_a_superset_of_cw_text() -> None:
     Order between the two groups is behaviour, not pinned here: the tail-leak
     tests below fail if a narrow cw._text shape runs before a wider extra one.
     """
-    assert _mod._CW_TEXT_SECRET_PATTERNS is _text._SECRET_PATTERNS
+    # vars(): the alias is an import, not an export, and only identity is checked.
+    assert vars(_mod)["_CW_TEXT_SECRET_PATTERNS"] is _text._SECRET_PATTERNS
     upstream = [p.pattern for p in _text._SECRET_PATTERNS]
     extras = [p.pattern for p in _mod._EXTRA_SECRET_PATTERNS]
     local = [p.pattern for p in _mod._SECRET_PATTERNS]
