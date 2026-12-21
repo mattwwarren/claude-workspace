@@ -16,8 +16,9 @@ The main results:
 - No tested lane reads `REVIEW.md`.
 - Claude Code loads `CLAUDE.md`, including a nested copy once a nested file is
   read. It reported nothing from `AGENTS.md`.
-- `claude --worktree` started from `origin/main`, not from the checked-out
-  branch.
+- `claude --worktree` started from the base commit (both `main` and
+  `origin/main` in the fixture), not from the checked-out branch. This rests on
+  the revision the model reported.
 - OpenCode is untested here.
 
 ## Scope and versions
@@ -107,8 +108,8 @@ evidence, because the model may have left it out.
 | Model settings | Claude Code | 2.1.354 | `--model haiku` | `init` reports `claude-haiku-5-5` | None found | observed | worked | undocumented |
 | Model settings | Codex | 0.179.0 | `-m cwaudit-no-such-model` | The turn exited nonzero. The same turn without `-m` completed, which points to the flag taking effect | The probe did not confirm which model served a turn. A valid `-m` value was not tried | observed | attempted_failed | documented |
 | Model settings | OpenCode | untested | Install it, then `opencode run --format json --model <provider/model>` | untested | cw-declared: usage is unavailable, so cost per model is unknown | untested | untested | documented |
-| Workspace isolation | Claude Code | 2.1.354 | `--worktree cwaudit` from the `feature` checkout | The cwd was a linked worktree under `.claude/worktrees`. The model reported the base revision of `CLAUDE.md` | It did not start from the checked-out branch, so it cannot stand in for a PR worktree | observed | worked | undocumented |
-| Workspace isolation | Codex | 0.179.0 | `-C sub` | The turn reported the nested `AGENTS.md` rules | `-C` picks a directory and isolates nothing. `--worktree` is in the help text and was not tested | model-reported | worked | documented |
+| Workspace isolation | Claude Code | 2.1.354 | `--worktree cwaudit` from the `feature` checkout | The cwd was a linked worktree under `.claude/worktrees`. The model reported the base revision of `CLAUDE.md` | It did not start from the checked-out branch, so it cannot stand in for a PR worktree | model-reported | worked | undocumented |
+| Workspace isolation | Codex | untested | `codex exec --worktree` in the fixture, from the `feature` checkout | untested | `--worktree` is in the help text. No isolation has been shown | untested | untested | documented |
 | Workspace isolation | OpenCode | untested | Install it, then `opencode run --format json` with the fixture as cwd | untested | cw-declared: `--dir` is rejected by 2.x, so cw relies on the process cwd | untested | untested | documented |
 | Notifications | Claude Code | untested | `cw orchestrator-start -c "$client" --delivery plugin-monitor` | untested | A completed wakeup has not been shown. B4 #4421 and RFC 0023 #4223 own it | untested | untested | documented |
 | Notifications | Codex | untested | `cw orchestrate watch -c "$client" --all-lanes --codex "$socket_path" "$thread_id"` | untested | cw docs say `thread/queue/add` was tested with 0.177.4. It is experimental, and an acknowledgment does not show that a turn finished | untested | untested | undocumented |
@@ -128,6 +129,11 @@ Notes:
   reviewer passes `--setting-sources ""` and disables slash commands. Neither
   launch was run here.
 - The live Codex turns used the host's own Codex configuration, as cw does.
+- In the Claude isolation case, the linked-worktree cwd was read from the `init`
+  event. The base revision is what the model reported, so the row carries the
+  weaker evidence kind.
+- A Codex turn with `-C sub` reported the nested `AGENTS.md` rules. `-C` picks a
+  directory and isolates nothing, so it is not evidence for isolation.
 
 ## Rule discovery
 
@@ -170,7 +176,7 @@ contents are the cw-supplied rows of the Codex table.
 | CLAUDE.md Quality Gates | conflicting | yes, both sides after a nested read | branch | yes, until a nested file is read | no | model-reported |
 | Ruff settings | root | no | none | yes | no | model-reported |
 | Ruff settings | nested | no | none | yes | no | model-reported |
-| Ruff settings | PR-edited | no | none | yes | no | model-reported |
+| Ruff settings | PR-edited | untested | untested | untested | untested | untested |
 | Ruff settings | conflicting | no | none | yes | no | model-reported |
 
 - Nested `CLAUDE.md` rules arrived in two cases: when the turn started in `sub/`
@@ -182,6 +188,9 @@ contents are the cw-supplied rows of the Codex table.
   default branch. That instruction is `cw-declared` and was not run here.
 - The fallback switch is a cw setting with no text a model could report.
   Discovery of `.claude/agents` was not recorded. Both are untested.
+- The PR-edited Ruff canaries are the codes `F401` and `F821`, and the echo
+  prompt asks only for `CWAUDIT` tokens. The live turns could not report them,
+  so that row is untested.
 
 ### Codex rule discovery
 
@@ -296,11 +305,15 @@ last column names the test that guards the current behavior.
 
 | Overlap | cw mechanism | Verdict | Regression test |
 | --- | --- | --- | --- |
+| Stage invocation | Claude workers get `/auto-dev-<stage>`; Codex stages get a prompt cw builds | Remaining CW requirement: cw picks the stage and names it. Claude Code runs a project command natively and cw already uses that. Codex followed a command file it was told to read, and OpenCode is untested | `tests/test_executor_core.py`, `tests/test_codex_stage_dispatch.py` |
+| Reviewer agent specs | cw inlines the role's `.claude/agents` file into the reviewer prompt | Remaining CW requirement: the Codex lane received the spec from cw's prompt. Native agent discovery was not tested on any harness | `tests/test_codex_review_context.py` |
+| CLAUDE.md Quality Gates | cw inlines the `## Quality Gates` section into the reviewer prompt | Remaining CW requirement: Claude Code loads `CLAUDE.md` itself, but the Codex lane received the section only from cw. OpenCode is untested | `tests/test_codex_review_context.py` |
+| Ruff inputs | cw inlines the Ruff ignore list and thresholds from `pyproject.toml` | Remaining CW requirement: no tested harness was shown to load them by itself. The Codex lane received them from cw's prompt | `tests/test_codex_review_context.py` |
 | Review extras | `ReviewConfigSource` reads the pinned default-branch commit | Remaining CW requirement: neither tested harness read review rules from the default branch in a PR checkout. The roadmap says hosted Claude Code Review does so for `REVIEW.md`, but that is a separate product | `tests/test_codex_review_default_branch_config.py` |
 | Repository instructions | cw inlines extras and specs, never `AGENTS.md` | Native replacement: Codex loads `AGENTS.md` itself, from the reviewed branch, so it cannot carry rules the branch must not weaken. Claude Code needs `CLAUDE.md` | `tests/test_codex_review_roles.py` |
 | Review engine skill | The skill is copied from the default branch | Remaining CW requirement: native discovery reads the checkout, and the two harnesses look in different directories | `tests/test_codex_engine_round.py` |
-| Worktree creation | `create_worktree` puts the session on the ticket's branch | Remaining CW requirement: `claude --worktree` started from `origin/main`, and `codex exec --worktree` is untested | `tests/test_worktree_lifecycle.py` |
-| Permission deny list | `worker_disallowed_tools_arg` builds one flag | Native replacement: `--disallowed-tools` removed the tools from the session. cw already uses it and only chooses the list | `tests/test_spawn.py` |
+| Worktree creation | `create_worktree` puts the session on the ticket's branch | Remaining CW requirement: `claude --worktree` started from the base commit (both `main` and `origin/main`), not the checked-out branch, and `codex exec --worktree` is untested | `tests/test_worktree_lifecycle.py` |
+| Permission deny list | `worker_disallowed_tools_arg` builds one flag | Native replacement: on Claude Code only, `--disallowed-tools` removed the tools from the session, and cw already uses it and only chooses the list. Codex: no per-tool deny flag was tested. OpenCode: untested, and cw declares no tool narrowing | `tests/test_spawn.py` |
 | Model pinning | `worker_model` and the reviewer model setting | Native replacement: `--model` on Claude Code and `-m` on Codex. cw already uses both and only chooses the value | `tests/test_spawn.py`, `tests/test_codex_review_roles.py` |
 | Notification watchers | `cw orchestrate watch` and the plugin monitor | Remaining CW requirement: no harness has shown a completed wakeup. B4 #4421 decides this | `tests/test_operator_codex.py`, `tests/test_operator_opencode.py` |
 
