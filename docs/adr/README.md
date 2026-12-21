@@ -68,6 +68,9 @@ When an ADR is superseded, edit the old one's status line — don't delete it.
 | [0023](0023-courier-turns.md) | The outbox drain posts MCP tracker writes through courier turns | Accepted |
 | [0024](0024-merge-target-and-trust-root-are-different-things.md) | The merge target (`TicketTask.base_branch`) is not the trust root (`client.default_branch`) | Accepted |
 | [0025](0025-supervised-dispatch-reexec.md) | A supervised dispatch loop re-execs onto new code at an idle point on SIGHUP | Accepted |
+| [0026](0026-new-pr-workflows-leave-merging-to-a-human.md) | New PR workflows leave merging to a human | Accepted |
+| [0027](0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md) | Training approvals apply once, and the dispatcher enforces stage stops | Accepted |
+| [0028](0028-one-dispatcher-per-state-directory.md) | One dispatcher per state directory | Accepted |
 
 ADR-0000 is the foundational record — the trajectory it captures is
 assumed as ground truth by every subsequent ADR.

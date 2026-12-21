@@ -1,6 +1,6 @@
 # The operator is the orchestrator session; a human is escalated to only for product or scope forks
 
-**Status:** Accepted
+**Status:** Accepted — Amended by [ADR-0026](0026-new-pr-workflows-leave-merging-to-a-human.md), Amended by [ADR-0027](0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md)
 **Amends:** [ADR-0006](0006-reaping-is-gated-by-an-authority.md),
 [ADR-0014](0014-timers-never-destroy-work.md),
 [ADR-0016](0016-ledger-claim-matching-is-gated-and-measured.md) invariant 8,

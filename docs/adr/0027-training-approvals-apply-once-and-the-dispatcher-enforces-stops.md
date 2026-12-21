@@ -1,0 +1,118 @@
+# Training approvals apply once, and the dispatcher enforces stage stops
+
+**Status:** Accepted
+**Driven by:** #4447 (RFC 0026 decision D-3)
+**Amends:** [ADR-0020](0020-the-operator-is-the-orchestrator-session.md)
+
+## Decision
+
+While an owner is training a repository, each approval releases one stop and
+changes no setting. cw offers to change future settings only after a complete
+guided run. A stop at a queue stage boundary is enforced by the dispatcher; a
+skill can guide the choices inside a phase but cannot be what holds the queue.
+
+## Invariant
+
+1. One approval releases one stop, for one ticket and one stage. It changes no
+   lane or client setting.
+2. Changing future settings is offered only after a complete guided run, never
+   after a partial, failed or abandoned one.
+3. The settings diff is previewed before it is saved. Declining or dismissing
+   the offer leaves settings unchanged.
+4. A stop at a queue stage boundary is enforced by the dispatcher. A skill or
+   prompt is never the only enforcement of a queue stop.
+5. No automatic recipe releases a human hold.
+
+## What this means for callers
+
+- `src/cw/dispatch/routing/__init__.py` and `stage_walk.py`: every route that
+  advances a stage checks the stops, including a result that spans several
+  stages.
+- `src/cw/dispatch/review_gates.py` and `src/cw/queue_rows.py`: where stop
+  policy is resolved for a row.
+- `src/cw/dev_queue/approval.py`: an approval advances the one row it names.
+- `src/cw/reconcile/gate_recipes.py`: recipes release worker-reported parks,
+  never a hold the owner set.
+- `src/cw/models/orchestrator_config/lane.py`: where a lane's stops are
+  declared.
+- The `.claude/commands/auto-dev*.md` commands: they may pause and explain
+  within a phase, and must not claim to enforce a queue stop.
+- The offer that B3 (#4424) adds, and the setup surfaces that write the same
+  settings.
+
+## Current state and enforcement
+
+Part of this holds today:
+
+- The configured stops (`finalize_gate`, `signoff`) act only at the REVIEW to
+  FINALIZE boundary. The routes that advance a stage from a worker's result
+  check them there. A ticket marked `scope_hint: large` is held there too.
+- Ordinary plan and review approval parks come from worker reports. The two
+  recipes that release them (`auto_adopt_clean_plan` and
+  `auto_approve_clean_review`) are on by default. Turning a recipe off does not
+  make a successful stage pause.
+- An automatic approve does not release a finalize hold, and it routes a row
+  that needs signoff to `AWAITING_OPERATOR_SIGNOFF` instead of advancing it.
+
+Configurable stops before implementation and before review, and the offer after
+a guided run, do not exist yet.
+
+Enforcement:
+
+- `TestApproveTicketLockedForceHold` in `tests/test_dev_queue.py` pins that an
+  automatic approve leaves a finalize hold in place.
+- B1 (#4420) owns the new stops and bounding a worker to its next stop.
+  B2 (#4423) owns one-time approvals across retries, restarts and recovery.
+  B3 (#4424) owns the offer, the preview and dismissal.
+
+## Relation to other ADRs
+
+- **ADR-0020** is amended: this extends ADR-0020 decision item 2, the gates the
+  human explicitly opted into. Item 2 lists no stop before implementation or
+  review. Training stops the owner selects are gates of that kind, so the
+  orchestrator notifies the human and does not approve or release them. Routine
+  in-scope gates stay with the orchestrator.
+- **[ADR-0005](0005-single-state-lock.md) and
+  [ADR-0019](0019-lock-hierarchy-and-no-subprocess-under-sessions-lock.md)**
+  apply unchanged. Stop state is durable queue state under the existing lock
+  order, and evaluating a stop runs no subprocess under `sessions_lock`.
+- **[ADR-0011](0011-ticket-status-transitions-through-one-seam.md)** applies
+  unchanged. Parks and releases go through `transition_task_status`.
+- **[ADR-0014](0014-timers-never-destroy-work.md)** applies unchanged. No stop
+  or offer expires or resolves on a timer.
+- **[ADR-0012](0012-cw-never-grants-github-review-approvals.md)** is not
+  touched. These approvals are cw queue gates, never GitHub review approvals.
+- **[ADR-0006](0006-reaping-is-gated-by-an-authority.md)** is not touched.
+  Automatic recovery of a dead session does not carry a row past a stop.
+- **[ADR-0026](0026-new-pr-workflows-leave-merging-to-a-human.md)** covers the
+  merge. Nothing offered or approved here changes merge settings.
+
+Evidence recorded for a reviewed head (`review_approved_sha`) may be read again
+for that same head. That is the same approval, not a second one.
+
+## Consequences
+
+- An owner approves the same kind of stop again on every training ticket until
+  they finish a guided run and choose otherwise. That repetition is intended.
+- Every new route that advances a stage has to check the stops, and needs a
+  test that it does.
+- A held row waits indefinitely. It stays visible, and nothing clears it
+  automatically.
+
+## Alternatives considered
+
+- **Stops enforced only by a skill or prompt.** Rejected: the skill may not be
+  running when a worker finishes, and the dispatcher would advance the row.
+- **"Approve once, remember for next time".** Rejected: it turns a decision
+  about one ticket into a setting nobody previewed.
+- **Offering automation in the middle of a run.** Rejected: the owner has not
+  yet seen the stages they would be automating.
+- **Saving settings on dismissal or timeout.** Rejected: silence is not
+  consent.
+- **A second dispatcher or a new policy service for training.** Rejected: the
+  queue already holds durable per-row state, and
+  [ADR-0028](0028-one-dispatcher-per-state-directory.md) keeps one dispatcher.
+
+## Referenced by
+
+- #4447, #4420, #4423, #4424, #4449, RFC 0026 (D-3), ADR-0020, ADR-0026
