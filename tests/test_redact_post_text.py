@@ -426,7 +426,8 @@ def test_secret_patterns_are_a_superset_of_cw_text() -> None:
     tests below fail if a narrow cw._text shape runs before a wider extra one.
     """
     # vars(): the alias is an import, not an export, and only identity is checked.
-    assert vars(_mod)["_CW_TEXT_SECRET_PATTERNS"] is _text._SECRET_PATTERNS
+    alias: object = vars(_mod)["_CW_TEXT_SECRET_PATTERNS"]
+    assert alias is _text._SECRET_PATTERNS
     upstream = [p.pattern for p in _text._SECRET_PATTERNS]
     extras = [p.pattern for p in _mod._EXTRA_SECRET_PATTERNS]
     local = [p.pattern for p in _mod._SECRET_PATTERNS]
