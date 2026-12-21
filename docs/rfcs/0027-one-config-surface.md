@@ -16,7 +16,7 @@ Onboarding is thin and validation is late. `cw init` writes the client and onboa
 
 ## Design
 
-The resolver is the existing `load_effective_config` / `load_effective_clients` seam (`src/cw/config.py:781`, `:812`), extended so it owns every merge rule, including the ceiling-to-lane-cap rule that is duplicated today. Dispatch, `cw lane ls`, `cw dev-queue status` and the spawn-time context stamp (`src/cw/spawn.py:436`) call it. Writers keep a raw declared view, so editing a value never flattens an inherited one.
+The resolver is the existing `load_effective_config` / `load_effective_clients` seam (`src/cw/config.py:781`, `:812`), extended so it owns every merge rule, including the ceiling-to-lane-cap rule that is duplicated today. Dispatch, `cw lane ls`, `cw dev-queue status` and the spawn-time context stamp (`src/cw/spawn.py:407`) call it. Writers keep a raw declared view, so editing a value never flattens an inherited one.
 
 Layers, lowest to highest: built-in defaults, host defaults (`orchestrator.yaml`), preset, client, lane, runtime override (`concurrency_overrides.json`). Environment variables that already override a key are reported by the effective view as `env:NAME`. Per-key merge semantics that exist today are unchanged: the four-level model precedence, and wholesale replacement for `pipeline.stages` and `worker_profile`.
 
@@ -81,7 +81,7 @@ Each phase ships alone.
   - The resolved view records, for every key, the layer it came from (built-in, host, client, lane or override) so A2 renders provenance without a second pass.
   - A contract test builds a client with no lanes and a client with declared lanes, each with and without a runtime ceiling override, and asserts that dispatch, `cw lane ls` and `cw dev-queue status` report the same cap per lane; it fails if the rule is reintroduced in one reader only.
   - `cw lane set|add|rm`, `cw config concurrency` and `cw init` still read the raw declared view, and a client with no lanes gains no `lanes:` entry in `clients.yaml` after any of them.
-  - The spawn-time `cw-context.json` stamp (`src/cw/spawn.py:436`) reads the client fields it records through the resolver, and the stamped values are unchanged for every existing example configuration.
+  - The spawn-time `cw-context.json` stamp (`src/cw/spawn.py:407`) reads the client fields it records through the resolver, and the stamped values are unchanged for every existing example configuration.
   - Dispatch behavior is unchanged for every client; the only visible change is the corrected `cw lane ls` figure.
   - All repo quality gates pass with coverage floors unchanged.
 
@@ -163,7 +163,7 @@ Each phase ships alone.
   - The resolved view reports `preset:<name>` as the source of every inherited key, so A2 shows it.
   - Every call site of `load_clients()` is classified as declared-view (writers) or resolved-view (readers) and moved to a loader that says which; the PR description records the grep counts of `load_clients(` and `load_effective_clients(` and the classification.
   - `cw doctor` reports a client whose `preset:` names no preset and a preset that no client references.
-  - The PR description records which client keys the spawn-time stamp (`src/cw/spawn.py:436`) captures and which a running worker reads live, since a preset edit reaches only the latter.
+  - The PR description records which client keys the spawn-time stamp (`src/cw/spawn.py:407`) captures and which a running worker reads live, since a preset edit reaches only the latter.
   - A `clients.yaml` with no `presets:` and no `preset:` field resolves identically to before, checked against every example under `config/`.
   - All repo quality gates pass with coverage floors unchanged.
 
@@ -227,11 +227,11 @@ Each phase ships alone.
 - `src/cw/dispatch/tick.py:274` — client ceiling lookup; `:395` the lane-less override that caps the synthetic default lane at the ceiling.
 - `src/cw/board.py:565` and `src/cw/dispatch/gating/usage_limit.py:60` — two more ceiling lookups.
 - `src/cw/cli/dev_queue/status.py:124` — `_lane_caps_for_client`, the copied rule.
-- `src/cw/cli/config_cmds.py:125` — `cw config show`; `:495` `cw lane ls`; `:565` `lane add`; `:646` `lane rm`; `:322` the concurrency writers.
+- `src/cw/cli/config_cmds.py:125` — `cw config show`; `:495` `cw lane ls`; `:565` `lane add`; `:646` `lane rm`; `:340` `cw config concurrency set`, which writes the runtime override.
 - `src/cw/cli/lane_set.py:52` — settable lane keys; `:55` the human-only gate keys; `:69` the refusal message; `:210` `cw lane set`.
 - `src/cw/cli/maintenance.py:548` — `cw init`.
 - `src/cw/doctor/config_checks.py:147` — the project-config tracker check; `src/cw/doctor/core.py:384` its only caller.
-- `src/cw/spawn.py:436` — the `cw-context.json` stamp written at spawn.
+- `src/cw/spawn.py:407` — `_write_hook_context`, which writes the `cw-context.json` stamp at spawn.
 - `docs/adr/0020-the-operator-is-the-orchestrator-session.md` — human-held gates that no CLI writer may set.
 - `config/CONFIG_REFERENCE.md:29` — client file location; `:1027` four-level model precedence; `:2205` orchestrator file.
 - `docs/rfcs/0025-one-review-engine-skill.md` — house style for this RFC.
