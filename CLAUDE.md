@@ -163,10 +163,10 @@ Fix a stale local checkout with `git fetch --tags`.
 Gate 8 runs `actionlint` over `.github/workflows/` (#1626). Its version is
 pinned once, as the `rhysd/actionlint` hook in `.pre-commit-config.yaml`; CI
 runs that hook through its existing pre-commit step, so there is no dedicated
-CI step to mirror. shellcheck, which checks the `run:` blocks, is pinned in that hook's
-`additional_dependencies`, so host and CI run the same version whatever is
-installed on the host. It is a `language: golang` hook, so the first run
-bootstraps Go and needs network.
+CI step to mirror. shellcheck, which checks the `run:` blocks, is pinned in
+that hook's `additional_dependencies`, so host and CI run the same version
+whatever is installed on the host. It is a `language: golang` hook, so the first
+run bootstraps Go and needs network.
 
 Gate 9 also runs the `hook-pins` hook (#2961): `.claude/scripts/check_hook_pins.py`
 fails when any mirrors-mypy `additional_dependencies` entry is not an exact `==`
