@@ -482,19 +482,19 @@ def _run_onboarding_steps(workspace: Path, name: str) -> None:
     allow_changed = install_cw_allowlist()
     hook_changed = install_sessionstart_hook(workspace)
     md_changed = install_claude_md_snippet(workspace)
-    mcp_status = "registered" if mcp_changed else "already configured"
+    mcp_status = "registered" if mcp_changed else "unchanged"
     click.echo(f"  .mcp.json              — MCP servers {mcp_status}")
     click.echo(
         f"  ~/.claude/settings.json — {CW_ALLOWLIST_ENTRY} allow entry "
-        f"{'added' if allow_changed else 'already configured'}"
+        f"{'added' if allow_changed else 'unchanged'}"
     )
     click.echo(
         f"  .claude/settings.json  — SessionStart hook "
-        f"{'added' if hook_changed else 'already configured'}"
+        f"{'added' if hook_changed else 'unchanged'}"
     )
     click.echo(
         f"  .claude/CLAUDE.md      — cw snippet "
-        f"{'written' if md_changed else 'already configured'}"
+        f"{'written' if md_changed else 'unchanged'}"
     )
 
 

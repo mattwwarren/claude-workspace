@@ -35,7 +35,6 @@ from cw.codex_review._const import (
     CODEX_INPUT_TOO_LARGE,
     CODEX_MODEL_CAPACITY,
     CODEX_USAGE_LIMIT,
-    _exec_policy_argv,
     _is_spawn_error,
     format_input_sizes,
 )
@@ -171,8 +170,7 @@ def _build_generic_codex_argv(
     cw passes no ``--sandbox`` (#4253): the turn runs in the sandbox the
     developer's codex configuration selects. Every reviewer input is inlined
     into the prompt over stdin, and the read-only guard verifies the checkout
-    after the turn. The headless ``-c approval_policy=never`` override comes
-    from the shared seam :func:`~cw.codex_review._const._exec_policy_argv`.
+    after the turn. Codex selects the approval policy.
 
     ``--json`` + ``--ephemeral`` (#1710): the former makes codex print its
     run as a JSONL event stream on stdout (parsed by ``_audit_events`` into
@@ -185,11 +183,9 @@ def _build_generic_codex_argv(
     pre-schema slot for the same reason. Codex loads the developer's project
     instructions, MCP servers, and feature settings.
     """
-    # Approval override: one seam, see _const._exec_policy_argv.
     argv = [
         "codex",
         "exec",
-        *_exec_policy_argv(),
         *_AUDIT_ARGV_FLAGS,
         *_reasoning_effort_argv(reasoning_effort),
     ]

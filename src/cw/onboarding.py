@@ -14,6 +14,7 @@ from typing import Any
 import click
 
 from cw.atomic import atomic_write_text
+from cw.claude_settings import SettingsReadFailure, read_settings
 
 # Path to Claude Code user settings — enables test monkeypatching without
 # module-local patching. Mirrors the pattern in doctor.py:93.
@@ -31,6 +32,27 @@ _PR_EVENTS_BASE_URL = "http://127.0.0.1:8788"
 _CLAUDE_MD_MARKER = "<!-- cw-onboarding -->"
 
 
+def _load_for_merge(path: Path, field: str) -> dict[str, Any] | None:
+    """Only initialize missing files. Preserve unreadable or malformed settings."""
+    data = read_settings(path)
+    if isinstance(data, SettingsReadFailure):
+        if data.missing:
+            return {}
+    elif isinstance(data.get(field.split(".", maxsplit=1)[0], {}), dict):
+        return data
+    click.echo(f"cw init: cannot add to {field} in {path}, cw left it unchanged")
+    return None
+
+
+def _valid_hooks(items: object) -> bool:
+    return isinstance(items, list) and all(
+        isinstance(item, dict)
+        and isinstance(item.get("hooks", []), list)
+        and all(isinstance(hook, dict) for hook in item.get("hooks", []))
+        for item in items
+    )
+
+
 def register_mcp_servers(workspace_path: Path, client_name: str) -> bool:
     """Merge cw-queue-events and cw-pr-events into ``<workspace>/.mcp.json``.
 
@@ -42,21 +64,10 @@ def register_mcp_servers(workspace_path: Path, client_name: str) -> bool:
     """
     mcp_path = workspace_path / ".mcp.json"
 
-    existing: dict[str, Any] = {}
-    if mcp_path.exists():
-        try:
-            existing = json.loads(mcp_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            click.echo(
-                f"cw init: could not parse {mcp_path} — "
-                'cw left it unchanged; add "cw-queue-events" and "cw-pr-events" '
-                "to mcpServers."
-            )
-            return False
-        except OSError:
-            existing = {}
-
-    servers: dict[str, Any] = existing.setdefault("mcpServers", {})
+    existing = _load_for_merge(mcp_path, "mcpServers")
+    if existing is None:
+        return False
+    servers = existing.setdefault("mcpServers", {})
 
     changed = False
     if "cw-queue-events" not in servers:
@@ -92,27 +103,14 @@ def install_cw_allowlist() -> bool:
 
     Returns True if anything was written, False if already configured.
     """
-    raw = ""
-    if _CLAUDE_SETTINGS_PATH.exists():
-        try:
-            raw = _CLAUDE_SETTINGS_PATH.read_text(encoding="utf-8")
-        except OSError:
-            raw = ""
-
-    data: dict[str, Any] = {}
-    if raw.strip():
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            click.echo(
-                "cw init: could not parse ~/.claude/settings.json — "
-                f'cw left it unchanged; add "{CW_ALLOWLIST_ENTRY}" to '
-                "permissions.allow."
-            )
-            return False
-
-    permissions: dict[str, Any] = data.setdefault("permissions", {})
-    allow: list[Any] = permissions.setdefault("allow", [])
+    data = _load_for_merge(_CLAUDE_SETTINGS_PATH, "permissions.allow")
+    if data is None:
+        return False
+    permissions = data.setdefault("permissions", {})
+    allow = permissions.setdefault("allow", [])
+    if not isinstance(allow, list):
+        click.echo("cw init: invalid permissions.allow, user settings unchanged")
+        return False
 
     if CW_ALLOWLIST_ENTRY in allow:
         return False
@@ -140,17 +138,12 @@ def install_sessionstart_hook(workspace_path: Path) -> bool:
 
     claude_dir.mkdir(parents=True, exist_ok=True)
 
-    data: dict[str, Any] = {}
-    if settings_path.exists():
-        try:
-            raw = settings_path.read_text(encoding="utf-8")
-            data = json.loads(raw)
-        except (json.JSONDecodeError, OSError):
-            click.echo(
-                f"cw init: could not parse {settings_path} — "
-                "resetting to empty settings to add SessionStart hook."
-            )
-            data = {}
+    data = _load_for_merge(settings_path, "hooks.SessionStart")
+    if data is None:
+        return False
+    if not _valid_hooks(data.get("hooks", {}).get("SessionStart", [])):
+        click.echo(f"cw init: invalid SessionStart hooks in {settings_path}, unchanged")
+        return False
 
     # Duplicate detection: traverse hooks.SessionStart[*].hooks[*].command
     hooks: dict[str, Any] = data.setdefault("hooks", {})
@@ -199,8 +192,9 @@ def install_claude_md_snippet(workspace_path: Path) -> bool:
     if claude_md.exists():
         try:
             existing_text = claude_md.read_text(encoding="utf-8")
-        except OSError:
-            existing_text = ""
+        except (OSError, UnicodeError):
+            click.echo(f"cw init: cannot read {claude_md}, unchanged")
+            return False
 
     if _CLAUDE_MD_MARKER in existing_text:
         return False  # already onboarded

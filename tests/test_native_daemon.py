@@ -349,11 +349,9 @@ class TestRealNativeDaemonClientSpawn:
         assert short_id == "a1b2c3d4"
         args = captured["args"]
         assert isinstance(args, list)
-        assert args[:5] == [
+        assert args == [
             "claude",
             "--bg",
-            "--permission-mode",
-            "auto",
             "do it",
         ]
         assert captured["cwd"] == worktree
@@ -680,7 +678,7 @@ class TestRealNativeDaemonClientSpawn:
     def test_spawn_bg_permission_mode_override(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """permission_mode override replaces _DEFAULT_PERMISSION_MODE in cmd."""
+        """An explicit permission mode is forwarded."""
         captured: dict[str, object] = {}
 
         def fake_run(args: Sequence[str], **kwargs: object) -> _FakeCompleted:
@@ -1727,7 +1725,7 @@ class TestWaitForRosterPresence:
 
 
 class TestResolvePermissionModeDefault:
-    """Every worker_model defaults to auto; no per-model bypass fallback (#3626)."""
+    """No model selection changes Claude permissions."""
 
     @pytest.mark.parametrize(
         "model",

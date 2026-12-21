@@ -171,22 +171,32 @@ jobs:
       - name: Build wheel
         run: uv build --wheel --out-dir dist
 
+      # Capture, then grep a here-string: `grep -q` on a pipe trips SC2337, and
+      # the assignment keeps a producer failure fatal under `bash -e`.
       # The codex PLAN executor (#3060) reads the plan command doc as package
       # data; pin that the hatch force-include put it in the wheel.
       - name: Smoke test - plan command doc packaged
-        run: unzip -l dist/*.whl | grep -q 'cw/data/commands/auto-dev-plan.md'
+        run: |
+          listing="$(unzip -l dist/*.whl)"
+          grep -q 'cw/data/commands/auto-dev-plan.md' <<<"$listing"
 
       # The codex IMPL executor (#3061) reads the impl command doc the same way.
       - name: Smoke test - impl command doc packaged
-        run: unzip -l dist/*.whl | grep -q 'cw/data/commands/auto-dev-impl.md'
+        run: |
+          listing="$(unzip -l dist/*.whl)"
+          grep -q 'cw/data/commands/auto-dev-impl.md' <<<"$listing"
 
       # The codex FINALIZE executor (#3062) reads the finalize command doc and
       # the prep-pr command doc it delegates to the same way.
       - name: Smoke test - finalize command doc packaged
-        run: unzip -l dist/*.whl | grep -q 'cw/data/commands/auto-dev-finalize.md'
+        run: |
+          listing="$(unzip -l dist/*.whl)"
+          grep -q 'cw/data/commands/auto-dev-finalize.md' <<<"$listing"
 
       - name: Smoke test - prep-pr command doc packaged
-        run: unzip -l dist/*.whl | grep -q 'cw/data/commands/prep-pr.md'
+        run: |
+          listing="$(unzip -l dist/*.whl)"
+          grep -q 'cw/data/commands/prep-pr.md' <<<"$listing"
 
       - name: Install wheel into clean env
         run: uv tool install --no-cache dist/*.whl
@@ -195,7 +205,9 @@ jobs:
         run: cw --version
 
       - name: Smoke test - guide data file
-        run: cw guide | grep -q "orchestrating a sprint"
+        run: |
+          guide="$(cw guide)"
+          grep -q "orchestrating a sprint" <<<"$guide"
 
       # Empty cwd and throwaway HOME: the installed wheel is the only source.
       - name: Smoke test - cw skills install and doctor skills check

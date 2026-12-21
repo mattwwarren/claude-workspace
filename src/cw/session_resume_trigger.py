@@ -132,9 +132,8 @@ def _resume_spawn_args(
     plus the operator's ``OrchestratorConfig.disallowed_mcp_tools``; registered
     orchestrators get only the operator's patterns), forward the worker
     profile's MCP narrowing for the session's lane (RFC 0022 P3, #4106; none
-    for an orchestrator or an ``ORCHESTRATE`` purpose), and fall back to
-    ``bypassPermissions`` when the pinned model lacks ``--permission-mode
-    auto`` (#1111).
+    for an orchestrator or an ``ORCHESTRATE`` purpose). Claude selects the
+    permission mode.
     """
     extra_args: list[str] = []
     if session.claude_session_id:
