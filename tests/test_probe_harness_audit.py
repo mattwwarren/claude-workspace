@@ -419,6 +419,8 @@ class FakeRun:
 @pytest.fixture
 def live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Opt in, build the fixture through sandboxed git, keep temp under tmp_path."""
+    # The basetemp may sit inside this checkout, which the script refuses.
+    monkeypatch.setattr(probe, "_CHECKOUT_ROOT", tmp_path / "checkout")
     parent = tmp_path / "parent"
     monkeypatch.setenv(probe.OPT_IN_ENV, "1")
     monkeypatch.setenv(probe.TMP_PARENT_ENV, str(parent))
@@ -848,8 +850,20 @@ def test_readers_with_codex_observes_root_nested_and_reviewer_prompt(
 # ---- real processes ----------------------------------------------------------
 
 
+@pytest.fixture
+def script_copy(tmp_path: Path) -> Path:
+    """The script outside the checkout, so its temp parent may sit beside it."""
+    copy = tmp_path / "isolated" / "scripts" / _SCRIPT.name
+    copy.parent.mkdir(parents=True)
+    shutil.copyfile(_SCRIPT, copy)
+    return copy
+
+
 def test_real_script_builds_its_own_repo_with_git_only_on_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit_repo: Path
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    audit_repo: Path,
+    script_copy: Path,
 ) -> None:
     git = shutil.which("git")
     assert git is not None
@@ -859,7 +873,7 @@ def test_real_script_builds_its_own_repo_with_git_only_on_path(
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "decoy"))
     monkeypatch.setenv(probe.TMP_PARENT_ENV, str(tmp_path / "parent"))
-    proc = run_guard_script_cli(_SCRIPT, ["readers"])
+    proc = run_guard_script_cli(script_copy, ["readers"])
     assert (proc.returncode, proc.stderr) == (0, "")
     out = json.loads(proc.stdout)
     monkeypatch.delenv("GIT_DIR")
