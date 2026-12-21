@@ -28,6 +28,9 @@ skill can guide the choices inside a phase but cannot be what holds the queue.
 - `src/cw/dispatch/routing/__init__.py` and `stage_walk.py`: every route that
   advances a stage checks the stops, including a result that spans several
   stages.
+- `src/cw/dispatch/claim/spawn.py`: the claim-time approved-plan bypass
+  advances a PLAN row to IMPL before any worker runs, so no result is routed.
+  It must check the stop before implementation before advancing.
 - `src/cw/dispatch/review_gates.py` and `src/cw/queue_rows.py`: where stop
   policy is resolved for a row.
 - `src/cw/dev_queue/approval.py`: an approval advances the one row it names.
