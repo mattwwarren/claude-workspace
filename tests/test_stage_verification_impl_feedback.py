@@ -564,7 +564,7 @@ class TestMergeDefaultOnConflict:
 
         def _fail_others(argv: Sequence[str], **kw: Any) -> str:
             if "--others" in argv:
-                raise subprocess.CalledProcessError(128, ["git", *argv])
+                raise subprocess.CalledProcessError(128, "ls-files")
             return real(argv, **kw)
 
         with patch(
