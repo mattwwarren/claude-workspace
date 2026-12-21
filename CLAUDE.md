@@ -4,6 +4,24 @@ Multi-session workspace orchestrator for Claude Code.
 
 **For Python coding standards, see [PYTHON-PATTERNS.md](PYTHON-PATTERNS.md)**
 
+## Respect the user's operating choices
+
+When reviewing a change, ask **what new obligation, permission or restriction
+would a user take on simply by using cw, and where did they choose it?**
+
+Preserve the behavior the user already gets from the selected workflow, their
+configuration and the underlying tool. An omitted setting leaves the decision
+with its owner. Running unattended alone does not authorize cw to approve or
+deny requests, change persistent settings, or introduce a new prerequisite.
+Apply this in both directions, including changes intended to make work safer
+or more convenient.
+
+If a change needs a new commitment, identify the user decision or existing
+contract that requires it. Otherwise keep it out of the default path. Describe
+any concrete incompatibility and its scope in review. Test observable behavior,
+such as the arguments cw passes when a setting is omitted and when one is
+explicitly supplied. Reviewers decide whether the change is justified.
+
 ## Project Structure
 
 - `src/cw/` - Main package

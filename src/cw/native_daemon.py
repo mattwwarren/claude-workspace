@@ -60,31 +60,12 @@ def _is_native_surface_ref(ref: str) -> bool:
     return len(ref) == SHORT_SESSION_ID_LEN and all(c in _HEX_CHARS for c in ref)
 
 
-# Default permission mode for dispatched workers — non-interactive, so a
-# permission prompt would deadlock the session. ``auto`` matches the
-# behavior the issue documents.
-_DEFAULT_PERMISSION_MODE = "auto"
-
-# Every worker model defaults to ``auto`` (#3626, operator decision on dev-queue
-# row:2, 2026-11-19). There is no per-model allowlist and no bypass fallback:
-# ``auto`` is the default for all ``worker_model`` values, including unpinned
-# and unseen ids. A pinned model that does not support ``auto`` upstream fails
-# upstream; the per-call way to keep bypass is an explicit ``permission_mode``.
-# The operator has never used bypass permissions. See #1111 for the old
-# fallback this supersedes, and CONFIG_REFERENCE.md for the reversal.
-
-
 def resolve_permission_mode(
     worker_model: str | None, *, explicit: str | None = None
 ) -> str | None:
     """Derive the effective ``--permission-mode`` for a DAEMON-origin spawn.
 
-    Used by the DAEMON-origin spawn chokepoint (``spawn_create_impl``) so the
-    derivation lives in one place. *explicit*
-    — a caller-supplied ``permission_mode`` — always wins. Otherwise returns
-    ``None`` for every *worker_model*, letting ``spawn_bg`` apply
-    ``_DEFAULT_PERMISSION_MODE`` (``auto``). *worker_model* is accepted so the
-    call sites keep one signature; the decision no longer depends on it (#3626).
+    Only a caller-supplied mode overrides Claude settings.
     """
     del worker_model  # decision is model-independent (#3626)
     return explicit
@@ -355,8 +336,7 @@ class NativeDaemonClient(Protocol):
         session starts idle (tempo=blocked), ready for the user's first
         message.
 
-        *permission_mode* overrides ``_DEFAULT_PERMISSION_MODE`` for the
-        spawned session. Pass ``None`` to use the default (``"auto"``).
+        With no explicit mode, Claude selects its permission policy.
 
         Returns the 8-char short session id. Raises :class:`CwError` on
         spawn failure or unparseable stdout; a missing ``claude`` binary
@@ -457,7 +437,7 @@ def _read_roster_workers(path: Path) -> dict[str, object] | None:
 
 def _build_spawn_argv(
     *,
-    mode: str,
+    mode: str | None,
     extra_args: list[str] | None,
     prompt: str,
 ) -> list[str]:
@@ -467,7 +447,9 @@ def _build_spawn_argv(
     value-taking or variadic flag can consume it as a value.
     See GitHub issue #733 (``--disallowed-tools`` variadic regression).
     """
-    cmd = ["claude", "--bg", "--permission-mode", mode]
+    cmd = ["claude", "--bg"]
+    if mode is not None:
+        cmd.extend(["--permission-mode", mode])
     if extra_args:
         cmd.extend(extra_args)
     if prompt:
@@ -500,16 +482,16 @@ class RealNativeDaemonClient:
         before *prompt*. An empty *prompt* is omitted so the session starts
         idle (tempo=blocked), ready for the user's first message.
 
-        *permission_mode* overrides the default (``"auto"``). Pass ``None``
-        to use the default.
+        With no explicit mode, Claude selects its permission policy.
 
         Raises :class:`ClaudeBinaryNotFoundError` when the ``claude``
         executable is missing, a plain :class:`CwError` when *cwd* is missing
         (a per-ticket fault), on a non-zero exit, or on unparseable stdout
         (#2722).
         """
-        mode = _DEFAULT_PERMISSION_MODE if permission_mode is None else permission_mode
-        cmd = _build_spawn_argv(mode=mode, extra_args=extra_args, prompt=prompt)
+        cmd = _build_spawn_argv(
+            mode=permission_mode, extra_args=extra_args, prompt=prompt
+        )
         try:
             proc = subprocess.run(
                 cmd,

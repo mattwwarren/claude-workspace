@@ -21,16 +21,12 @@ _VERSION = "codex-cli 0.156.1"
 _MODEL = "gpt-test"
 _CREATE_ARGV_TAIL = [
     "--json",
-    "-c",
-    "approval_policy=never",
     "--model",
     _MODEL,
     probe.CREATE_PROMPT,
 ]
 _RESUME_ARGV_TAIL = [
     "--json",
-    "-c",
-    "approval_policy=never",
     "--model",
     _MODEL,
     probe.RESUME_PROMPT,

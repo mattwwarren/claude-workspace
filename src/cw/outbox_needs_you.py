@@ -90,8 +90,7 @@ def build_gate_payload(
             f"codex reported the {sys_name or 'tracker'} MCP tools unavailable "
             f"({marker}). Re-authenticate the {sys_name or 'tracker'} MCP access "
             f"for codex (run /mcp), then drain. If authentication is current, "
-            "the plugin-app key apps.<id>.default_tools_enabled=true may not be "
-            "accepted by this codex (unverified premise, ADR-0023)."
+            "check that Codex permits the required tracker tools."
         )
         why = "Entries for this binding stay pending until the tools are reachable."
     elif cause is UnreachableCause.CONFIG_UNREADABLE:

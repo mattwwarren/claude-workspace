@@ -1038,10 +1038,10 @@ class TestRunDoctor10Checks:
         assert "daemon-reachable" in names
         assert "ssh-key-loaded" in names
 
-    def test_bypass_disclaimer_warns_when_not_accepted(
+    def test_bypass_disclaimer_optional_when_not_accepted(
         self, monkeypatch: pytest.MonkeyPatch, tmp_config_dir: Path
     ) -> None:
-        """settings.json with {} → bypass-disclaimer is ok=True warn=True."""
+        """settings.json with {} → bypass-disclaimer is ok=True warn=False."""
         self._monkeypatch_paths(
             monkeypatch,
             tmp_config_dir,
@@ -1051,7 +1051,8 @@ class TestRunDoctor10Checks:
         report = run_doctor()
         check = next(c for c in report.checks if c.name == "bypass-disclaimer")
         assert check.ok is True
-        assert check.warn is True
+        assert check.warn is False
+        assert "--dangerously" not in check.detail
 
     def test_bypass_disclaimer_ok_when_accepted(
         self, monkeypatch: pytest.MonkeyPatch, tmp_config_dir: Path

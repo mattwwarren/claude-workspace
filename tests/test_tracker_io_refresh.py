@@ -240,7 +240,7 @@ class TestArgv:
         assert "--output-schema" in argv
         assert "-o" in argv
         assert "--sandbox" not in argv
-        assert argv.count("approval_policy=never") == 1
+        assert not any(a.startswith("approval_policy=") for a in argv)
         assert not any(a.startswith("apps.") for a in argv)
         stdin = runner.calls[0]["stdin"]
         assert isinstance(stdin, str)
@@ -255,7 +255,7 @@ class TestArgv:
         courier_snapshot(runner, seeded_row(), _client(tmp_path))
 
         argv = _argv(runner)
-        assert "apps.linear.default_tools_enabled=true" in argv
+        assert "apps.linear.default_tools_enabled=true" not in argv
         assert "enabled_tools" not in " ".join(argv)
         assert "through the `linear` app" in str(runner.calls[0]["stdin"])
 
