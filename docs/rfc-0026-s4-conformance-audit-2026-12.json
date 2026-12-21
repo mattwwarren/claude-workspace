@@ -702,7 +702,7 @@
       "gap": null,
       "id": "ADR-0012",
       "item": "ADR-0012",
-      "note": "The invariant is a prohibition, so the scan itself is the enforcement point. _act_auto_approve_review approves a cw queue row, not a GitHub review.",
+      "note": "The invariant is a prohibition, so the scan itself is the enforcement point. _act_auto_approve_review approves a cw queue row, not a GitHub review. Text drift, not a gap: the title covers all of cw, but the invariants cover src only; see the text-drift ticket.",
       "paths": [
         "finalize_helper_auto_merge",
         "gate_recipes",
@@ -1142,7 +1142,7 @@
       },
       "id": "ADR-0019.3",
       "item": "ADR-0019",
-      "note": "B1 and B2 add stage-advance stops on this path, so they would inherit the violation.",
+      "note": "B1 and B2 add stage-advance stops on this path, so they would inherit the violation. Text drift, apart from the gap: the ADR's exceptions table still lists six closed tickets; see the text-drift ticket.",
       "paths": [
         "reconcile_reap",
         "signoff_finalize_gate",
@@ -3485,6 +3485,8 @@
         "ADR-0003",
         "ADR-0005",
         "ADR-0009",
+        "ADR-0012",
+        "ADR-0019.3",
         "ADR-0023",
         "S7.8",
         "S7.9",

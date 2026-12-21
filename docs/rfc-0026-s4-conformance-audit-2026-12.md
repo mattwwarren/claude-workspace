@@ -165,7 +165,7 @@ The condition holds. Each of the seven scenarios asserts the outcome of a queue 
 
 **#4459: two modules mix unrelated concerns** (§7.6, §8.6). `src/cw/config.py` and `src/cw/orchestrate.py`. #1987 already covers `config.py`. The assessments follow.
 
-**#4460: ADR text that no longer matches the code** (ADR-0001 invariants 2 and 4, plus eight smaller corrections elsewhere). ADR-0001 is keyed to two statuses that no longer exist, and today's parked status does not satisfy both invariants on every row. That item is a gap because which parks must carry a session and a result is still undecided. The other corrections are text drift and not gaps; their rows are ADR-0003, ADR-0005, ADR-0009, §7.8, §7.9, §8.8 and §8.9.
+**#4460: ADR text that no longer matches the code** (ADR-0001 invariants 2 and 4, plus eight smaller corrections elsewhere). ADR-0001 is keyed to two statuses that no longer exist, and today's parked status does not satisfy both invariants on every row. That item is a gap because which parks must carry a session and a result is still undecided. The other corrections are text drift and not gaps; their rows are ADR-0003, ADR-0005, ADR-0009, ADR-0012, ADR-0019 invariant 3, ADR-0023, §7.8, §7.9, §8.8 and §8.9. Two corrections have no row: the ADR-0007 line in the ADR index and the docstring in `src/cw/dispatch/review_gates.py`. The ADR-0023 correction was found after the ticket was filed and is recorded in a comment on it.
 
 ## Module cohesion assessments
 
