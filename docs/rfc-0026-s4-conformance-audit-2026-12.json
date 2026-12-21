@@ -1758,7 +1758,7 @@
       ],
       "evidence": [
         {
-          "detail": "Emit sites outside the Stop hook: codex_background.py:756, codex_plan/_run.py:679, codex_impl/_run.py:504, codex_finalize/_run.py:616, executor/core.py:533, orchestrate.py:322, reconcile/codex_boot.py:786, reconcile/fix_session_finished.py:137, reconcile/local.py:452, reconcile/usage_limit_mid_turn.py:483, reconcile/phantom/_events.py:66 and :143, reconcile/tasks/merged_completion.py:314.",
+          "detail": "Every record_event call for OrchestratorEventType.SESSION_COMPLETED outside the Stop hook (paths under src/cw): cli/spawn.py:560 (cw spawn complete), codex_background.py:756, codex_legacy_recovery.py:542, codex_plan/_run.py:679, codex_impl/_run.py:504, codex_finalize/_run.py:616, executor/core.py:533, orchestrate.py:322, reconcile/codex_boot.py:786, reconcile/dispositions.py:91, reconcile/fix_session_finished.py:137, reconcile/local.py:452 and :837, reconcile/usage_limit_mid_turn.py:483, reconcile/phantom/_events.py:66 and :143, reconcile/phantom/core.py:381, reconcile/stalled/_events.py:52, reconcile/tasks/merged_completion.py:314. The history-log EventType.SESSION_COMPLETED writes in cli/routed_orphan_close.py and reconcile/session_close.py are a different store and are not counted.",
           "kind": "grep"
         },
         {
@@ -1769,7 +1769,7 @@
       "gap": {
         "affects": [],
         "class": "follow-up",
-        "summary": "The text calls the Stop hook the sole completion-event source, but codex drivers, executor, orchestrate and reconcile sites emit SESSION_COMPLETED themselves. ADR-0018 invariant 3 and ADR-0003 sanction some of them; §7.5 and §8.5 do not record the exceptions, and no test pins the set.",
+        "summary": "The text calls the Stop hook the sole completion-event source, but the cw spawn complete CLI command, codex legacy recovery, codex drivers, executor, orchestrate and reconcile sites emit SESSION_COMPLETED themselves. ADR-0018 invariant 3 and ADR-0003 sanction some of them; §7.5 and §8.5 do not record the exceptions, and no test pins the set.",
         "ticket": 4457
       },
       "id": "S7.5",
@@ -2690,7 +2690,7 @@
       ],
       "evidence": [
         {
-          "detail": "Emit sites outside the Stop hook: codex_background.py:756, codex_plan/_run.py:679, codex_impl/_run.py:504, codex_finalize/_run.py:616, executor/core.py:533, orchestrate.py:322, reconcile/codex_boot.py:786, reconcile/fix_session_finished.py:137, reconcile/local.py:452, reconcile/usage_limit_mid_turn.py:483, reconcile/phantom/_events.py:66 and :143, reconcile/tasks/merged_completion.py:314.",
+          "detail": "Every record_event call for OrchestratorEventType.SESSION_COMPLETED outside the Stop hook (paths under src/cw): cli/spawn.py:560 (cw spawn complete), codex_background.py:756, codex_legacy_recovery.py:542, codex_plan/_run.py:679, codex_impl/_run.py:504, codex_finalize/_run.py:616, executor/core.py:533, orchestrate.py:322, reconcile/codex_boot.py:786, reconcile/dispositions.py:91, reconcile/fix_session_finished.py:137, reconcile/local.py:452 and :837, reconcile/usage_limit_mid_turn.py:483, reconcile/phantom/_events.py:66 and :143, reconcile/phantom/core.py:381, reconcile/stalled/_events.py:52, reconcile/tasks/merged_completion.py:314. The history-log EventType.SESSION_COMPLETED writes in cli/routed_orphan_close.py and reconcile/session_close.py are a different store and are not counted.",
           "kind": "grep"
         },
         {
@@ -2701,7 +2701,7 @@
       "gap": {
         "affects": [],
         "class": "follow-up",
-        "summary": "The text calls the Stop hook the sole completion-event source, but codex drivers, executor, orchestrate and reconcile sites emit SESSION_COMPLETED themselves. ADR-0018 invariant 3 and ADR-0003 sanction some of them; §7.5 and §8.5 do not record the exceptions, and no test pins the set.",
+        "summary": "The text calls the Stop hook the sole completion-event source, but the cw spawn complete CLI command, codex legacy recovery, codex drivers, executor, orchestrate and reconcile sites emit SESSION_COMPLETED themselves. ADR-0018 invariant 3 and ADR-0003 sanction some of them; §7.5 and §8.5 do not record the exceptions, and no test pins the set.",
         "ticket": 4457
       },
       "id": "S8.5",

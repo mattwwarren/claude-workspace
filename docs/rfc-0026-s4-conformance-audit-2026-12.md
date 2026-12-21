@@ -158,7 +158,7 @@ This is an open decision, not a shown violation. It stays a follow-up on one con
 
 The condition holds. Each of the seven scenarios asserts the outcome of a queue row or an approval. #2525 concerns only an ACTIVE session whose result was already routed and whose row is no longer RUNNING for it. No scenario names that state, and a Stop hook that fires normally completes the session under all three options in #2525. The shipped-row (#2715) and finished-fix-session (#4034) subsets are already decided. Limit: a B2 test must let its worker session complete normally, because claim screening defers a release onto a worktree that such a stranded session still occupies.
 
-**#4457: who may emit a completion event** (§7.5, §8.5). The text names the Stop hook as the only source. Codex drivers, the executor, the orchestrator and reconcile also emit `SESSION_COMPLETED`. ADR-0018 and ADR-0003 allow some of these, but §7 and §8 do not list them and no test pins the set.
+**#4457: who may emit a completion event** (§7.5, §8.5). The text names the Stop hook as the only source. The `cw spawn complete` CLI command, codex legacy recovery, codex drivers, the executor, the orchestrator and reconcile also emit `SESSION_COMPLETED`. ADR-0018 and ADR-0003 allow some of these, but §7 and §8 do not list them and no test pins the set.
 
 **#4458: recovery text addressed to a person** (ADR-0020 invariant 5). At least nine modules still print "by hand" or "yourself" for a step an AI session can run.
 
