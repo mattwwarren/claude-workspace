@@ -28,6 +28,10 @@ WRITE_ROLE: Final = "write_role"
 
 # (file, enclosing function) -> (classification, note)
 _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
+    ("codex_review/_const.py", "_inherits_exec_policy"): (
+        WRITE_ROLE,
+        'The "exec" literal checks an existing command prefix. No process runs here.',
+    ),
     ("cli/guard_host_kill.py", "<module>"): (
         WRITE_ROLE,
         'not a launch: "exec" is the shell builtin in the wrapper table',
