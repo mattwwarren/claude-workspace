@@ -217,13 +217,16 @@ Things the audit had to rely on that no document states, or that documents state
 
 ## Reproduce
 
-Check the citations against a checkout of the audited commit. This must print an empty list:
+Check the citations from a checkout that holds this PR's files, against a separate tree of the audited commit. The audited tree holds neither the twin nor the validator module, so the command cannot run inside it. Extract the tree, then run the check. It must print an empty list:
 
 ```bash
-uv run python -c "import json, pathlib, tests.test_rfc_0026_conformance_audit_docs as m; t = json.loads(pathlib.Path('docs/rfc-0026-s4-conformance-audit-2026-12.json').read_text()); print(m.live_problems(t, pathlib.Path.cwd()))"
+git archive --prefix=.cw/tmp/rfc-0026-audited/ cff72ebe078c5d59f86a65ec1a9087aeccb65827 | tar -x
+uv run python -c "import json, pathlib, tests.test_rfc_0026_conformance_audit_docs as m; t = json.loads(pathlib.Path('docs/rfc-0026-s4-conformance-audit-2026-12.json').read_text()); print(m.live_problems(t, pathlib.Path('.cw/tmp/rfc-0026-audited')))"
 ```
 
-At the release candidate, pass `at_audited_commit=False` to `live_problems`. ADRs and items added after this audit are then ignored. Row ids are stable, so A5 can report each row as unchanged, fixed or regressed.
+Delete `.cw/tmp/rfc-0026-audited` afterwards. The pinning-test nodes this PR adds do not exist in the audited tree, so this run does not resolve them.
+
+At the release candidate, pass the release candidate tree and `at_audited_commit=False` to `live_problems`. ADRs and items added after this audit are then ignored, and every pinning test must exist. Row ids are stable, so A5 can report each row as unchanged, fixed or regressed.
 
 Before merge, confirm that nothing cited has moved on main. Fetch first, every time:
 

@@ -119,7 +119,8 @@
     "grep -rn 'SESSION_COMPLETED' src --include='*.py'",
     "grep -rnE 'by hand|yourself' src --include='*.py'",
     "gh issue list --state all --search '<ADR number, symbol or path>' (before each ticket was filed or linked)",
-    "uv run python -c \"import json, pathlib, tests.test_rfc_0026_conformance_audit_docs as m; t = json.loads(pathlib.Path('docs/rfc-0026-s4-conformance-audit-2026-12.json').read_text()); print(m.live_problems(t, pathlib.Path.cwd()))\" (must print an empty list; at the release candidate pass at_audited_commit=False)",
+    "From a checkout that holds this PR's files: git archive --prefix=.cw/tmp/rfc-0026-audited/ cff72ebe078c5d59f86a65ec1a9087aeccb65827 | tar -x",
+    "uv run python -c \"import json, pathlib, tests.test_rfc_0026_conformance_audit_docs as m; t = json.loads(pathlib.Path('docs/rfc-0026-s4-conformance-audit-2026-12.json').read_text()); print(m.live_problems(t, pathlib.Path('.cw/tmp/rfc-0026-audited')))\" (must print an empty list; the pinning-test nodes this PR adds are not in the audited tree and are not resolved there; at the release candidate pass that tree and at_audited_commit=False)",
     "git fetch origin main, then immediately: git diff --name-only cff72ebe078c5d59f86a65ec1a9087aeccb65827..origin/main -- <every cited path> docs/adr ARCHITECTURE.md (must print nothing; otherwise re-verify the affected rows)"
   ],
   "not_law": [
