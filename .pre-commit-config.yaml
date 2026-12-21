@@ -39,12 +39,14 @@ repos:
   # step-id references, and `run:` scripts (#1626). CI runs it through its
   # existing all-hooks "Validate pre-commit hook config" step, not a dedicated
   # step. `language: golang`, so the first run bootstraps Go (needs network).
-  # The shellcheck pass over `run:` blocks only fires when `shellcheck` is on
-  # PATH.
+  # shellcheck, which checks the `run:` blocks, is pinned below and built into
+  # the hook environment; a host `shellcheck` is not used (#4461).
   - repo: https://github.com/rhysd/actionlint
     rev: v1.7.12
     hooks:
       - id: actionlint
+        additional_dependencies:
+          - github.com/wasilibs/go-shellcheck/cmd/shellcheck@v0.12.0
 
   - repo: local
     hooks:

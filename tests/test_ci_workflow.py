@@ -41,6 +41,7 @@ import yaml
 from cw.codex_review._context import _load_claude_md_quality_gates
 from tests._shared.git_repos import _clean_git_env
 from tests._shared.workflow_text import _bash_fences, _load_workflow
+from tests._tool_fakes import shim_env, write_bin_stub
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -60,6 +61,10 @@ REQUIRE_TAGS = "--require-tags"
 ACTIONLINT_HOOK_ID = "actionlint"
 ACTIONLINT_REPO = "https://github.com/rhysd/actionlint"
 PINNED_REV = re.compile(r"v\d+\.\d+\.\d+")
+# Shape only, so a later shellcheck bump needs no test edit.
+PINNED_SHELLCHECK = re.compile(
+    r"github\.com/wasilibs/go-shellcheck/cmd/shellcheck@v\d+\.\d+\.\d+"
+)
 PRE_COMMIT_STEP_NAME = "Validate pre-commit hook config"
 DIFF_COVER_HOOK_ID = "diff-cover"
 # Stage names under which a hook fires on `git commit`.
@@ -216,6 +221,14 @@ def test_pre_commit_declares_actionlint_from_pinned_upstream() -> None:
     assert repo["repo"] == ACTIONLINT_REPO
     assert PINNED_REV.fullmatch(repo["rev"]), repo["rev"]
     assert [hook["id"] for hook in repo["hooks"]] == [ACTIONLINT_HOOK_ID]
+
+
+def test_actionlint_hook_pins_shellcheck() -> None:
+    """A host shellcheck of another version must not decide what the hook
+    reports: the pinned one is built into the hook environment (#4461)."""
+    dependencies = _hook(ACTIONLINT_HOOK_ID).get("additional_dependencies", [])
+    assert len(dependencies) == 1, dependencies
+    assert PINNED_SHELLCHECK.fullmatch(dependencies[0]), dependencies
 
 
 def test_ci_pre_commit_step_runs_actionlint() -> None:
@@ -734,3 +747,86 @@ def test_macos_job_has_no_merge_freeze_step() -> None:
     names = [s.get("name") for s in _job(MACOS_JOB_ID)["steps"]]
 
     assert MERGE_FREEZE_STEP_NAME not in names
+
+
+# ---------------------------------------------------------------------------
+# #4461: package-smoke steps capture their producer, then grep a here-string
+# ---------------------------------------------------------------------------
+
+PACKAGE_SMOKE_JOB_ID = "package-smoke"
+SMOKE_TIMEOUT_SECONDS = 30
+# Stands in for `unzip` or `cw`: prints the test's text, exits with its status.
+PRODUCER_STUB = """#!/bin/sh
+printf '%s\\n' "$STUB_OUTPUT"
+exit "$STUB_EXIT"
+"""
+COMMANDS_IN_WHEEL = "cw/data/commands"
+# (step name, producer the step runs, text the step greps for)
+SMOKE_STEPS = [
+    *(
+        (
+            f"Smoke test - {label} command doc packaged",
+            "unzip",
+            f"{COMMANDS_IN_WHEEL}/{doc}.md",
+        )
+        for label, doc in (
+            ("plan", "auto-dev-plan"),
+            ("impl", "auto-dev-impl"),
+            ("finalize", "auto-dev-finalize"),
+            ("prep-pr", "prep-pr"),
+        )
+    ),
+    ("Smoke test - guide data file", "cw", "orchestrating a sprint"),
+]
+
+
+def _run_smoke_step(
+    tmp_path: Path, name: str, tool: str, *, output: str, producer_exit: int
+) -> subprocess.CompletedProcess[str]:
+    """Run the literal `run` script of a package-smoke step, *tool* stubbed."""
+    scripts = [
+        step["run"]
+        for step in _job(PACKAGE_SMOKE_JOB_ID)["steps"]
+        if step.get("name") == name
+    ]
+    assert len(scripts) == 1, f"expected one {name!r} step, got {scripts}"
+    fake_bin = write_bin_stub(tmp_path, tool, PRODUCER_STUB)
+    return subprocess.run(
+        # `-e` without pipefail: the shell GitHub Actions gives these steps.
+        ["/bin/bash", "--noprofile", "--norc", "-e", "-c", scripts[0]],
+        cwd=tmp_path,
+        env=shim_env(fake_bin, STUB_OUTPUT=output, STUB_EXIT=str(producer_exit)),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=SMOKE_TIMEOUT_SECONDS,
+    )
+
+
+@pytest.mark.parametrize(("name", "tool", "pattern"), SMOKE_STEPS)
+def test_smoke_step_passes_when_the_pattern_is_present(
+    tmp_path: Path, name: str, tool: str, pattern: str
+) -> None:
+    result = _run_smoke_step(
+        tmp_path, name, tool, output=f"before {pattern} after", producer_exit=0
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(("name", "tool", "pattern"), SMOKE_STEPS)
+def test_smoke_step_fails_when_the_pattern_is_absent(
+    tmp_path: Path, name: str, tool: str, pattern: str
+) -> None:
+    result = _run_smoke_step(
+        tmp_path, name, tool, output="unrelated listing", producer_exit=0
+    )
+    assert result.returncode != 0, f"{pattern!r} was absent: {result.stderr}"
+
+
+@pytest.mark.parametrize(("name", "tool", "pattern"), SMOKE_STEPS)
+def test_smoke_step_fails_when_the_producer_fails(
+    tmp_path: Path, name: str, tool: str, pattern: str
+) -> None:
+    """A pipe into grep would mask this status; the capture keeps it."""
+    result = _run_smoke_step(tmp_path, name, tool, output=pattern, producer_exit=1)
+    assert result.returncode != 0, result.stderr
