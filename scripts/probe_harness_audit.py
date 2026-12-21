@@ -32,6 +32,7 @@ direct child only. The temporary repository is removed unconditionally.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
@@ -42,26 +43,8 @@ import tempfile
 from collections import Counter
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, NamedTuple, TypedDict
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypedDict
 from unittest.mock import patch
-
-from cw.codex_review._context import _agent_spec
-from cw.codex_review._context._agent_spec import (
-    _load_agent_spec_fallback_gate,
-    _resolve_agent_spec,
-)
-from cw.codex_review._context._default_branch_config import (
-    REVIEW_CONFIG_PATHS,
-    REVIEW_EXTRAS_PATH,
-    resolve_review_config_source,
-)
-from cw.codex_review._context._prompt_render import _build_reviewer_prompt
-from cw.codex_review._context._repo_config import (
-    _load_claude_md_quality_gates,
-    _load_ruff_lint_config,
-    _render_lint_grounding_block,
-)
-from cw.review_findings import CapturedDiff
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -391,30 +374,47 @@ def _switch_text(*, enabled: bool) -> str:
     return "" if enabled else "\n".join(_root_tokens("agent_spec_fallback_switch")[1])
 
 
+def _cw_reader(module: str, name: str) -> Callable[..., Any]:
+    """A cw reader by module and name, imported on first use."""
+    reader: Callable[..., Any] = getattr(importlib.import_module(module), name)
+    return reader
+
+
 def _read_cw_inputs(worktree: Path) -> tuple[str, str]:
     """``(everything the cw readers returned, a rendered reviewer prompt)``."""
-    config = resolve_review_config_source(worktree, "main")
-    pinned = [config.read(path) or "" for path in REVIEW_CONFIG_PATHS]
-    fallback = _load_agent_spec_fallback_gate(worktree)
+    # Imported here, not at the top: only this path needs cw (the live, opencode
+    # and opt-out commands run on the standard library alone).
+    context = "cw.codex_review._context"
+    agent_spec = importlib.import_module(f"{context}._agent_spec")
+    branch_config = importlib.import_module(f"{context}._default_branch_config")
+    captured_diff = importlib.import_module("cw.review_findings").CapturedDiff
+    repo_config = f"{context}._repo_config"
+
+    config = branch_config.resolve_review_config_source(worktree, "main")
+    pinned = [config.read(path) or "" for path in branch_config.REVIEW_CONFIG_PATHS]
+    fallback = _cw_reader(agent_spec.__name__, "_load_agent_spec_fallback_gate")(
+        worktree
+    )
     # Never the operator's own ~/.claude/agents.
     fallback_dir = worktree / FALLBACK_AGENTS_DIR
-    with patch.object(_agent_spec, "_GLOBAL_AGENTS_DIR", fallback_dir):
-        spec = _resolve_agent_spec(
+    with patch.object(agent_spec, "_GLOBAL_AGENTS_DIR", fallback_dir):
+        spec = _cw_reader(agent_spec.__name__, "_resolve_agent_spec")(
             worktree, _REVIEWER_ROLE, global_fallback_enabled=fallback
         ).text
-    grounding = _render_lint_grounding_block(
-        _load_ruff_lint_config(worktree),
-        _load_claude_md_quality_gates(worktree),
+    grounding = _cw_reader(repo_config, "_render_lint_grounding_block")(
+        _cw_reader(repo_config, "_load_ruff_lint_config")(worktree),
+        _cw_reader(repo_config, "_load_claude_md_quality_gates")(worktree),
     )
+    build_prompt = _cw_reader(f"{context}._prompt_render", "_build_reviewer_prompt")
     # A neutral diff: the counts then measure instructions, not the PR's own hunks.
-    prompt = _build_reviewer_prompt(
+    prompt = build_prompt(
         _REVIEWER_ROLE,
         agent_spec_text=spec,
-        diff=CapturedDiff(text=f"+++ b/{NESTED_DIR}/app.py\n+VALUE = 1\n"),
+        diff=captured_diff(text=f"+++ b/{NESTED_DIR}/app.py\n+VALUE = 1\n"),
         changed_files=[f"{NESTED_DIR}/app.py"],
         plan_text=None,
         ticket_text=None,
-        project_rubrics=config.read(REVIEW_EXTRAS_PATH),
+        project_rubrics=config.read(branch_config.REVIEW_EXTRAS_PATH),
         repo_policy_section=None,
         sensitive_hits=[],
         lint_grounding=grounding,

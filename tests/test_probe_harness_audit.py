@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -225,7 +226,7 @@ def test_probe_readers_restores_the_global_agents_dir(
         seen.append(_agent_spec._GLOBAL_AGENTS_DIR)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(probe, "_resolve_agent_spec", _spy)
+    monkeypatch.setattr(_agent_spec, "_resolve_agent_spec", _spy)
     probe.probe_readers(audit_repo)
     assert seen == [audit_repo / probe.FALLBACK_AGENTS_DIR]
     assert before == _agent_spec._GLOBAL_AGENTS_DIR
@@ -880,6 +881,39 @@ def test_real_script_builds_its_own_repo_with_git_only_on_path(
     assert out["readers"] == probe.probe_readers(audit_repo)["readers"]
     assert out["native_observations"]["codex_prompt_input"]["outcome"] == "untested"
     assert not (tmp_path / "decoy").exists()
+
+
+@pytest.mark.parametrize(
+    ("args", "status"),
+    [
+        (("opencode",), "untested"),
+        (("claude-native", "--live"), "skipped"),
+        (("codex-native", "--live"), "untested"),
+    ],
+)
+def test_non_reader_commands_run_without_cw(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    script_copy: Path,
+    args: tuple[str, ...],
+    status: str,
+) -> None:
+    """``-I -S`` drops site-packages, so ``cw`` cannot be imported in the child."""
+    if args[0] == "codex-native":
+        monkeypatch.setenv(probe.OPT_IN_ENV, "1")
+    else:
+        monkeypatch.delenv(probe.OPT_IN_ENV, raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "no-binaries"))
+    bare = [sys.executable, "-I", "-S"]
+    missing = subprocess.run(
+        [*bare, "-c", "import cw"], capture_output=True, text=True, check=False
+    )
+    assert "ModuleNotFoundError" in missing.stderr
+    proc = subprocess.run(
+        [*bare, str(script_copy), *args], capture_output=True, text=True, check=False
+    )
+    assert (proc.returncode, proc.stderr) == (0, "")
+    assert json.loads(proc.stdout)["status"] == status
 
 
 @pytest.mark.parametrize("command", ["claude-native", "codex-native"])
