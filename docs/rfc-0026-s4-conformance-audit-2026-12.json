@@ -1,0 +1,3479 @@
+{
+  "adr_max": 25,
+  "adr_numbers": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25
+  ],
+  "architecture": {
+    "s7_items": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17
+    ],
+    "s7_without_inverse": [
+      12
+    ],
+    "s8_absent": [
+      12
+    ],
+    "s8_items": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      15,
+      16,
+      17
+    ]
+  },
+  "audited_commit": "cff72ebe078c5d59f86a65ec1a9087aeccb65827",
+  "audited_commit_date": "2026-12-21T14:36:55-05:00",
+  "counts": {
+    "conforms": 36,
+    "gap": 12,
+    "not_applicable": 3,
+    "untested": 11
+  },
+  "cw_version": "1.132.1",
+  "dependency_lines": [
+    {
+      "acceptance_line": "Demonstrate that a worker cannot be assigned work beyond its next required stop. Refuse incompatible execution paths before launch and explain the limitation.",
+      "affected_ticket": 4420,
+      "comment_posted": true,
+      "gap_ticket": 4230,
+      "line": "#4420 depends on #4230 (ADR-0019): the stops B1 adds are decided at stage advance, where the existing gates run git while sessions_lock is held."
+    },
+    {
+      "acceptance_line": "Reuse durable queue state. Test restart, repeated ticks, automatic recovery, direct stage entry, stale approval, concurrent release and a result spanning multiple stages.",
+      "affected_ticket": 4423,
+      "comment_posted": true,
+      "gap_ticket": 4230,
+      "line": "#4423 depends on #4230 (ADR-0019): B2's restart, recovery and multi-stage scenarios run the stage-advance gates that launch git while sessions_lock is held."
+    }
+  ],
+  "evidence_kinds": [
+    "test_run",
+    "grep",
+    "read",
+    "attempted"
+  ],
+  "method": [
+    "git fetch origin main",
+    "git rev-parse HEAD (at the start of the audit, equal to origin/main: cff72ebe078c5d59f86a65ec1a9087aeccb65827)",
+    "Tool versions: git 2.56.1, gh 2.108.0, Python 3.13.18, uv 0.14.0",
+    "grep -m1 'Status:' docs/adr/[0-9]*.md",
+    "grep -n 'superseded by' ARCHITECTURE.md",
+    "grep -nE '^[0-9]+[.] ' ARCHITECTURE.md (items between the §7, §8 and Reference Table headings)",
+    "grep -rn '<enforcement symbol>' src .claude/scripts tests (once per row)",
+    "A static import walk over src from each path_areas module to each enforcement module; the shortest path is in applies_basis",
+    "python -m pytest <every node in rows[].tests> -n logical -q",
+    "One reverted mutation at a time in src, running the tests that must fail; git diff -- src was empty after the last one",
+    "find src/cw -name '*.py' -exec wc -l {} + (modules over 1000 lines selected for the cohesion assessment)",
+    "grep -rn 'SESSION_COMPLETED' src --include='*.py'",
+    "grep -rnE 'by hand|yourself' src --include='*.py'",
+    "gh issue list --state all --search '<ADR number, symbol or path>' (before each ticket was filed or linked)",
+    "uv run python -c \"import json, pathlib, tests.test_rfc_0026_conformance_audit_docs as m; t = json.loads(pathlib.Path('docs/rfc-0026-s4-conformance-audit-2026-12.json').read_text()); print(m.live_problems(t, pathlib.Path.cwd()))\" (must print an empty list; at the release candidate pass at_audited_commit=False)",
+    "git fetch origin main, then immediately: git diff --name-only cff72ebe078c5d59f86a65ec1a9087aeccb65827..origin/main -- <every cited path> docs/adr ARCHITECTURE.md (must print nothing; otherwise re-verify the affected rows)"
+  ],
+  "not_law": [
+    {
+      "adr": 7,
+      "basis": "status_line",
+      "counted_as_law": false,
+      "reason": "Deferred. The index in docs/adr/README.md still says Proposed.",
+      "status_line": "Deferred",
+      "supersession_marker": null
+    },
+    {
+      "adr": 8,
+      "basis": "status_line",
+      "counted_as_law": false,
+      "reason": "Proposed, never accepted.",
+      "status_line": "Proposed",
+      "supersession_marker": null
+    },
+    {
+      "adr": 10,
+      "basis": "superseded_in_effect",
+      "counted_as_law": false,
+      "reason": "The status line says Accepted, but the ARCHITECTURE.md reference table marks it superseded by `cw board`.",
+      "status_line": "Accepted",
+      "supersession_marker": {
+        "line": 586,
+        "path": "ARCHITECTURE.md",
+        "symbol": "superseded by"
+      }
+    }
+  ],
+  "path_areas": {
+    "claim_screening": [
+      "src/cw/dispatch/claim/screening.py"
+    ],
+    "dispatch_loop_lock_shutdown": [
+      "src/cw/dispatch/loop.py",
+      "src/cw/dispatch_serve.py",
+      "src/cw/dispatch_supervisor.py"
+    ],
+    "finalize_helper_auto_merge": [
+      ".claude/scripts/prep_pr_finalize.py",
+      "src/cw/stage_verification/finalize_arm.py"
+    ],
+    "gate_recipes": [
+      "src/cw/reconcile/gate_recipes.py"
+    ],
+    "onboarding_setup_writes": [
+      "src/cw/cli/maintenance.py",
+      "src/cw/cli/skills.py"
+    ],
+    "operator_channel_delivery": [
+      "src/cw/cw_operator_events_channel.py",
+      "src/cw/_events_channel_base.py"
+    ],
+    "reconcile_reap": [
+      "src/cw/reconcile/core.py"
+    ],
+    "signoff_finalize_gate": [
+      "src/cw/models/orchestrator_config/lane.py",
+      "src/cw/dispatch/review_gates.py",
+      "src/cw/cli/dev_queue/approve.py"
+    ],
+    "stage_walk_advance": [
+      "src/cw/dispatch/routing/stage_walk.py",
+      "src/cw/dispatch/routing/__init__.py"
+    ]
+  },
+  "rows": [
+    {
+      "applies": true,
+      "applies_basis": "claim_screening: import path cw.dispatch.claim.screening -> cw.native_daemon. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.native_daemon. reconcile_reap: import path cw.reconcile.core -> cw.config -> cw._config_migrate -> cw.native_daemon.",
+      "enforcement": [
+        {
+          "line": 489,
+          "path": "src/cw/native_daemon.py",
+          "symbol": "spawn_bg"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "No wrapper, cmux or tmux module exists under src.",
+          "kind": "grep"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/native_daemon.py replaced `cmd = [\"claude\", \"--bg\",` with `cmd = [\"claude\", \"--print\",`. test_parses_short_id_from_stdout: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0000",
+      "item": "ADR-0000",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown",
+        "reconcile_reap"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_native_daemon.py::TestRealNativeDaemonClientSpawn::test_parses_short_id_from_stdout"
+        },
+        {
+          "node": "tests/test_native_daemon.py::TestRealNativeDaemonClientSpawn::test_spawn_bg_permission_mode_override"
+        }
+      ],
+      "title": "Session lifecycle runs on `claude --bg` and its supervisor",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.session_auto_prune -> cw.session_retention. reconcile_reap: import path cw.reconcile.core -> cw.reconcile.fix_dispatch -> cw.reconcile.review_recipes.fix_agent -> cw.session_retention.",
+      "enforcement": [
+        {
+          "line": 176,
+          "path": "src/cw/session_retention.py",
+          "symbol": "_partition_sessions"
+        },
+        {
+          "line": 211,
+          "path": "src/cw/session_retention.py",
+          "symbol": "prune_sessions"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/session_retention.py replaced `exempt = (session.client, ticket) in live_keys or session.id in bound_ids` with `exempt = False`. test_prune_sessions_exempts_terminal_session_with_live_dev_queue_row: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0001.1",
+      "item": "ADR-0001",
+      "note": "",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "reconcile_reap"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_session_retention.py::TestPruneSessions::test_prune_sessions_exempts_terminal_session_with_live_dev_queue_row"
+        },
+        {
+          "node": "tests/test_reconcile_worktree_removal_guard.py::test_reconcile_has_no_worktree_removal_call_sites"
+        }
+      ],
+      "title": "Parked tasks pin their Session: the session and worktree survive",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "Every parked row these areas create or screen uses BLOCKED_ON_USER. reconcile_reap: import path cw.reconcile.core -> cw.models -> cw.models.enums -> cw.models.enums.queue_status. claim_screening: import path cw.dispatch.claim.screening -> cw.dev_queue.dispositions -> cw.models.enums -> cw.models.enums.queue_status.",
+      "enforcement": [
+        {
+          "line": 9,
+          "path": "src/cw/models/enums/queue_status.py",
+          "symbol": "QueueItemStatus"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "QueueItemStatus has neither status.",
+          "kind": "grep"
+        },
+        {
+          "detail": "BLOCKED_ON_USER is also used for parks with no result and no resumable session, such as a claim-time refusal.",
+          "kind": "read"
+        }
+      ],
+      "gap": {
+        "affects": [],
+        "class": "follow-up",
+        "summary": "Invariants 2 and 4 are keyed to PAUSED_NEEDS_HUMAN and REQUEUED_DEFERRED, which no longer exist. Applied to today's parked status they are not true of every row, and no document says which parks must carry a resumable session and a result.",
+        "ticket": 4460
+      },
+      "id": "ADR-0001.2",
+      "item": "ADR-0001",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "reconcile_reap"
+      ],
+      "tests": [],
+      "title": "Parked tasks pin their Session: invariants 2 and 4 on retired statuses",
+      "untested_handling": null,
+      "verdict": "gap"
+    },
+    {
+      "applies": true,
+      "applies_basis": "stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.auto_dev_result -> cw.auto_dev_result.schema -> cw.auto_dev_result.schema._models. claim_screening: import path cw.dispatch.claim.screening -> cw.dev_queue.dispositions -> cw.auto_dev_result -> cw.auto_dev_result.schema -> cw.auto_dev_result.schema._models.",
+      "enforcement": [
+        {
+          "line": 384,
+          "path": "src/cw/auto_dev_result/schema/_models.py",
+          "symbol": "_check_retry_invariants"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/auto_dev_result/schema/_models.py replaced `if self.retry_delay_seconds is not None and self.retry_eligible is False:` with `if False:`. test_retry_eligible_false_with_delay_still_rejects: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/auto_dev_result/schema/_models.py replaced `if self.retry_delay_seconds is not None and self.retry_delay_seconds < 0:` with `if False:`. test_retry_delay_negative_rejected: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0002",
+      "item": "ADR-0002",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "stage_walk_advance"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_auto_dev_result.py::TestBlockerPhaseBE::test_retry_delay_without_eligible_rejected"
+        },
+        {
+          "node": "tests/test_auto_dev_result.py::TestBlockerPhaseBE::test_retry_delay_negative_rejected"
+        },
+        {
+          "node": "tests/test_auto_dev_result.py::TestCase5BlockerRetryEligibleNoneWithDelay::test_retry_eligible_false_with_delay_still_rejects"
+        }
+      ],
+      "title": "Blocker carries an explicit retry policy",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "The hook is a process entry point, so no area imports it. Its headless route calls _apply_sentinel_to_task, which advances the stage. stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.executor -> cw.executor.codex -> cw.spawn. signoff_finalize_gate: import path cw.cli.dev_queue.approve -> cw.cli.routed_orphan_close -> cw.cli.spawn -> cw.spawn.",
+      "enforcement": [
+        {
+          "line": 65,
+          "path": "src/cw/cli/stop_hook/command.py",
+          "symbol": "signal_stop"
+        },
+        {
+          "line": 407,
+          "path": "src/cw/spawn.py",
+          "symbol": "_write_hook_context"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "test_signal_stop_defers_when_background_tasks_pending stays green when the background-task deferral is removed, because the no-sentinel deferral covers its case. It is not cited as a failing test.",
+          "kind": "attempted"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/cli/stop_hook/command.py replaced `bg_tasks = hook_payload.get(\"background_tasks\")` with `bg_tasks = None`. test_signal_stop_deferral_touches_no_session_state_and_refreshes_stamp: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0003",
+      "item": "ADR-0003",
+      "note": "The over-budget clause of invariant 4 and the user-origin clause of invariant 5 describe removed behavior; see the text-drift ticket and #4452.",
+      "paths": [
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_cli_stop_hook.py::test_signal_stop_deferral_touches_no_session_state_and_refreshes_stamp"
+        },
+        {
+          "node": "tests/test_cli.py::TestSignalStop::test_signal_stop_worker_idle_is_noop"
+        },
+        {
+          "node": "tests/test_cli.py::TestSignalStop::test_signal_stop_no_sentinel_defers_even_long_past_former_budget"
+        },
+        {
+          "node": "tests/test_spawn.py::TestWriteHookContext::test_write_hook_context_worker_writes_when_no_settings"
+        }
+      ],
+      "title": "Stop hook is the canonical worker-completion signal",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "stage_walk_advance: import path cw.dispatch.routing -> cw.events -> cw.events_stage. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.orchestrate.",
+      "enforcement": [
+        {
+          "line": 25,
+          "path": "src/cw/events_stage.py",
+          "symbol": "_validate_stage_payload"
+        },
+        {
+          "line": 602,
+          "path": "src/cw/orchestrate.py",
+          "symbol": "_derive_last_stage_by_session"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/events_stage.py replaced `if stage not in STAGE_IDENTIFIERS:` with `if False:`. test_cli_event_record_stage_entered_rejects_unknown_stage: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0004",
+      "item": "ADR-0004",
+      "note": "",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "stage_walk_advance"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_events.py::test_cli_event_record_stage_entered_rejects_unknown_stage"
+        },
+        {
+          "node": "tests/test_orchestrate.py::TestRunningSessionLastStage::test_running_session_last_stage_ignores_stage_outside_enum"
+        }
+      ],
+      "title": "Stage-transition events on the orchestrator bus",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "onboarding_setup_writes: import path cw.cli.maintenance -> cw.config. stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.dev_queue.plan_signing -> cw.config. gate_recipes: import path cw.reconcile.gate_recipes -> cw.config. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config. reconcile_reap: import path cw.reconcile.core -> cw.config.",
+      "enforcement": [
+        {
+          "line": 433,
+          "path": "src/cw/config.py",
+          "symbol": "mutate_state"
+        },
+        {
+          "line": 387,
+          "path": "src/cw/config.py",
+          "symbol": "sessions_lock"
+        },
+        {
+          "line": 718,
+          "path": "src/cw/config.py",
+          "symbol": "save_state"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "33 save_state call sites: 12 lexically inside `with sessions_lock(...)` (one of them mutate_state itself), 21 in helpers that rely on a caller holding it. Six of those helpers do not say so in their docstring, although the mutate_state docstring says they must: cli/stop_hook/staged_emit.py:86 and :123, reconcile/_shared/_roster.py:304, reconcile/fix_session_finished.py:209, reconcile/liveness.py:749, reconcile/locked_sweeps.py:458.",
+          "kind": "read"
+        },
+        {
+          "detail": "Runtime probe: a temporary pytest plugin recorded every save_state call made from src/cw together with whether the sessions_lock rank was held, over 8494 passing unit tests. No command, hook or reconcile() entry point saved without the lock. The unlocked calls that remained were reconcile helpers a test calls directly and saves made by test stubs.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Each helper seen unlocked is called in src only from reconcile/locked_sweeps.py, which runs inside reconcile/core.py _reconcile_locked, entered at core.py:248 inside `with sessions_lock(bounded=True)`.",
+          "kind": "grep"
+        },
+        {
+          "detail": "Nothing in tests fails when a new save_state caller takes no lock.",
+          "kind": "read"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0005",
+      "item": "ADR-0005",
+      "note": "Judged against the invariant's purpose, an exclusive lock over load, mutate and save. The literal text, which allows only mutate_state, is stricter than the code; the relaxed rule is written only in the mutate_state docstring. That mismatch is in the text-drift ticket.",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "gate_recipes",
+        "onboarding_setup_writes",
+        "reconcile_reap",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [],
+      "title": "All sessions.json mutations go through a single state lock",
+      "untested_handling": {
+        "ticket": 4454
+      },
+      "verdict": "untested"
+    },
+    {
+      "applies": true,
+      "applies_basis": "reconcile_reap: import path cw.reconcile.core -> cw.reconcile._shared -> cw.reconcile._shared._reap. claim_screening: import path cw.dispatch.claim.screening -> cw.reconcile -> cw.reconcile._shared -> cw.reconcile._shared._reap. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.orchestrate -> cw.reconcile._shared -> cw.reconcile._shared._reap.",
+      "enforcement": [
+        {
+          "line": 39,
+          "path": "src/cw/reconcile/_shared/_reap.py",
+          "symbol": "resolve_reap_policy"
+        },
+        {
+          "line": 814,
+          "path": "src/cw/models/orchestrator_config/orchestrator.py",
+          "symbol": "_coerce_reap_policy"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/models/orchestrator_config/orchestrator.py replaced `data[\"reap_policy\"] = ReapPolicy.SIGNAL_ONLY` with `data[\"reap_policy\"] = ReapPolicy.AUTO`. test_default_is_signal_only, test_unknown_string_coerces_to_signal_only: 2 passed before, 2 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/reconcile/_shared/_reap.py replaced `return global_cfg.reap_policy` with `return ReapPolicy.AUTO`. test_signal_only_routes_clean_crash_to_blocked: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0006",
+      "item": "ADR-0006",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown",
+        "reconcile_reap"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_config.py::TestOrchestratorConfigReapPolicy::test_default_is_signal_only"
+        },
+        {
+          "node": "tests/test_config.py::TestOrchestratorConfigReapPolicy::test_unknown_string_coerces_to_signal_only"
+        },
+        {
+          "node": "tests/test_reconcile_phantom.py::TestActOnPhantomCandidatesSignalOnly::test_signal_only_routes_clean_crash_to_blocked"
+        },
+        {
+          "node": "tests/test_reconcile_stop_call_sites_guard.py::test_reconcile_stop_call_sites_match_allowlist"
+        },
+        {
+          "node": "tests/test_reconcile_worktree_removal_guard.py::test_reconcile_has_no_worktree_removal_call_sites"
+        }
+      ],
+      "title": "Reaping is gated by an authority",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "reconcile_reap: import path cw.reconcile.core -> cw.reconcile.tasks -> cw.reconcile.tasks.merged_completion. claim_screening: import path cw.dispatch.claim.screening -> cw.reconcile -> cw.reconcile.tasks -> cw.reconcile.tasks.merged_completion. gate_recipes: import path cw.reconcile.gate_recipes -> cw.reconcile.gate_recipe_comments -> cw.reconcile.tasks -> cw.reconcile.tasks.merged_completion.",
+      "enforcement": [
+        {
+          "line": 218,
+          "path": "src/cw/reconcile/tasks/merged_completion.py",
+          "symbol": "complete_timed_out_merged_tasks"
+        },
+        {
+          "line": 165,
+          "path": "src/cw/reconcile/tasks/merged_completion.py",
+          "symbol": "_filter_merged_candidates"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "branch_exists_on_origin (src/cw/gh/branches.py) has no production caller; it is only re-exported in reconcile/_deps.py. No code path infers completion from a missing branch.",
+          "kind": "grep"
+        },
+        {
+          "detail": "Completion of a timed-out row requires merged-PR evidence in merged_completion.py. The tests there cover merged and unmerged PRs; none would fail if a branch-absence completion were added.",
+          "kind": "read"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0009",
+      "item": "ADR-0009",
+      "note": "The branch_state annotation and the revert_stalled_headless_sessions function the ADR names no longer exist; recorded in the text-drift ticket.",
+      "paths": [
+        "claim_screening",
+        "gate_recipes",
+        "reconcile_reap"
+      ],
+      "tests": [],
+      "title": "Branch-absence is a diagnostic signal, never completion",
+      "untested_handling": {
+        "ticket": 4455
+      },
+      "verdict": "untested"
+    },
+    {
+      "applies": true,
+      "applies_basis": "stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.dev_queue -> cw.dev_queue.lifecycle. gate_recipes: import path cw.reconcile.gate_recipes -> cw.dev_queue -> cw.dev_queue.lifecycle. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.dev_queue -> cw.dev_queue.lifecycle. claim_screening: import path cw.dispatch.claim.screening -> cw.dev_queue -> cw.dev_queue.lifecycle. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dev_queue -> cw.dev_queue.lifecycle. reconcile_reap: import path cw.reconcile.core -> cw.dev_queue -> cw.dev_queue.lifecycle.",
+      "enforcement": [
+        {
+          "line": 152,
+          "path": "src/cw/dev_queue/lifecycle.py",
+          "symbol": "transition_task_status"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "The only direct TicketTask status assignment in src is inside transition_task_status. The other status assignments whose value is not a SessionStatus member are operator_client.py (HTTP error), pr_hydrate/watched.py (watched PR) and reconcile/shipped_release.py _close_unpinned (restores a Session's prior status).",
+          "kind": "grep"
+        },
+        {
+          "detail": "No test at the audited commit fails on a new direct assignment. The pin added with this report does; it cannot see setattr or model_copy(update=...).",
+          "kind": "read"
+        },
+        {
+          "detail": "Reverted mutation: appended `zz_item.status = QueueItemStatus.FAILED` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: appended `zz_item.status = new_status` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0011",
+      "item": "ADR-0011",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown",
+        "gate_recipes",
+        "reconcile_reap",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [],
+      "title": "TicketTask status transitions go through a single seam",
+      "untested_handling": {
+        "pinning_test": "tests/test_architecture_conformance_pins.py::test_task_status_is_assigned_only_in_the_transition_seam"
+      },
+      "verdict": "untested"
+    },
+    {
+      "applies": true,
+      "applies_basis": "finalize_helper_auto_merge: grep of prep_pr_finalize.py found no approving review call. Arming auto-merge is not an approval (invariant 4). gate_recipes: src/cw/reconcile/gate_recipes.py is one of the area's modules. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.reconcile.gate_recipes.",
+      "enforcement": [
+        {
+          "line": 655,
+          "path": "src/cw/reconcile/gate_recipes.py",
+          "symbol": "_act_auto_approve_review"
+        },
+        {
+          "line": 125,
+          "path": "tests/test_review_approval_guard.py",
+          "symbol": "TestNoReviewApprovalCallPath"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "The three invariants and the guard cover src only. Outside src, .claude/scripts/post_review.py:262 accepts an APPROVE event, which the interactive post-review and review-sweep commands use. It is not on an audited path and does not violate the invariant as written, but the ADR title is broader than its invariants.",
+          "kind": "grep"
+        },
+        {
+          "detail": "Reverted mutation: appended `return [\"gh\", \"pr\", \"review\", \"--approve\"]` to src/cw/gh/branches.py. test_no_gh_pr_review_approve: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0012",
+      "item": "ADR-0012",
+      "note": "The invariant is a prohibition, so the scan itself is the enforcement point. _act_auto_approve_review approves a cw queue row, not a GitHub review.",
+      "paths": [
+        "finalize_helper_auto_merge",
+        "gate_recipes",
+        "signoff_finalize_gate"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_review_approval_guard.py::TestNoReviewApprovalCallPath::test_no_gh_pr_review_approve"
+        },
+        {
+          "node": "tests/test_review_approval_guard.py::TestNoReviewApprovalCallPath::test_no_graphql_approve_review"
+        },
+        {
+          "node": "tests/test_review_approval_guard.py::TestNoReviewApprovalCallPath::test_no_rest_approve_review"
+        }
+      ],
+      "title": "cw never grants a GitHub review approval",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "gate_recipes: import path cw.reconcile.gate_recipes -> cw.gh. reconcile_reap: import path cw.reconcile.core -> cw.reconcile.prepasses -> cw.gh. claim_screening: import path cw.dispatch.claim.screening -> cw.dev_queue.adoption -> cw.gh.",
+      "enforcement": [
+        {
+          "line": 1,
+          "path": "src/cw/gh/__init__.py",
+          "symbol": "gh"
+        },
+        {
+          "line": 199,
+          "path": "tests/test_ticket_boundary_guard.py",
+          "symbol": "TestNoDirectGhCallOutsideAllowlist"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: appended `import subprocess; return subprocess.run([\"gh\", \"issue\", \"view\"])` to src/cw/launch_marker.py. test_no_direct_gh_call_outside_allowlist: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0013",
+      "item": "ADR-0013",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "gate_recipes",
+        "reconcile_reap"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_ticket_boundary_guard.py::TestNoDirectGhCallOutsideAllowlist::test_no_direct_gh_call_outside_allowlist"
+        },
+        {
+          "node": "tests/test_ticket_boundary_guard.py::TestNoLinearOrTrackerSdkImports::test_no_linear_or_tracker_sdk_imports"
+        },
+        {
+          "node": "tests/test_ticket_boundary_guard.py::TestNoHttpClientDependency::test_no_http_client_dependency"
+        }
+      ],
+      "title": "Ticket work is agent work; one GitHub-only programmatic client",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "reconcile_reap: import path cw.reconcile.core -> cw.reconcile.locked_sweeps -> cw.reconcile.stalled -> cw.reconcile.stalled._detect. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.reconcile -> cw.reconcile.stalled -> cw.reconcile.stalled._detect.",
+      "enforcement": [
+        {
+          "line": 116,
+          "path": "src/cw/reconcile/stalled/_detect.py",
+          "symbol": "_detect_stalled_candidates"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "The first test's session started hours earlier with no result and must yield no candidate. The leaked-worker age gate and the fix-session settle delay are the recorded exceptions.",
+          "kind": "read"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0014.1",
+      "item": "ADR-0014",
+      "note": "",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "reconcile_reap"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_reconcile_stalled.py::test_quiet_session_is_never_dispositioned_on_elapsed_time"
+        },
+        {
+          "node": "tests/test_reconcile_shipped_release.py::TestThroughReconcile::test_never_clock_triggered"
+        }
+      ],
+      "title": "Timers never destroy work: no elapsed-time disposition",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "reconcile_reap: import path cw.reconcile.core -> cw.reconcile.locked_sweeps -> cw.reconcile.routed_result_sessions. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dispatch.lanes -> cw.dispatch.stale_breadcrumbs -> cw.reconcile.routed_result_sessions.",
+      "enforcement": [
+        {
+          "line": 613,
+          "path": "src/cw/reconcile/routed_result_sessions.py",
+          "symbol": "sweep_routed_result_sessions"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "The sweep only proposes for such a session; an operating session completes it with `cw doctor --reap`. #2525 lists three options and none is chosen. The shipped-row (#2715) and finished-fix-session (#4034) subsets are already decided by amendments.",
+          "kind": "read"
+        }
+      ],
+      "gap": {
+        "affects": [],
+        "class": "follow-up",
+        "summary": "Whether cw may automatically complete an ACTIVE session whose result was already routed is undecided, so invariant 3 has no settled reading for that state.",
+        "ticket": 2525
+      },
+      "id": "ADR-0014.3",
+      "item": "ADR-0014",
+      "note": "Open decision, not a shown violation. The condition on B2 is recorded on the ticket entry and holds.",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "reconcile_reap"
+      ],
+      "tests": [],
+      "title": "Timers never destroy work: completing a session after its result was routed",
+      "untested_handling": null,
+      "verdict": "gap"
+    },
+    {
+      "applies": true,
+      "applies_basis": "signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.review_convergence -> cw.review_convergence._identity -> cw.review_adjudication._voided. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.review_debt_filing -> cw.review_adjudication -> cw.review_adjudication._voided.",
+      "enforcement": [
+        {
+          "line": 78,
+          "path": "src/cw/review_adjudication/_voided.py",
+          "symbol": "_voided_fingerprint"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/review_adjudication/_voided.py replaced `_normalize_finding_text(evidence),` with `\"\",`. test_unmatched_anchor_uses_content_fingerprint_semantics: 7 passed before, 2 failed, 5 passed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0015",
+      "item": "ADR-0015",
+      "note": "",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "signoff_finalize_gate"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_review_adjudication.py::TestApplyVoidedSuppression::test_sole_must_fix_voided_clears_blocking"
+        },
+        {
+          "node": "tests/test_cli_review_voided.py::TestCheckVoidedUnmatchedNewEntries::test_unmatched_anchor_uses_content_fingerprint_semantics"
+        }
+      ],
+      "title": "Voided-finding suppression is content-anchored",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "stage_walk_advance: import path cw.dispatch.routing -> cw.dev_queue.review_attestation -> cw.review_finding_dispositions -> cw.review_finding_dispositions.suppress. signoff_finalize_gate: import path cw.models.orchestrator_config.lane -> cw.models.tasks -> cw.models.tasks.ticket_task -> cw.review_finding_dispositions -> cw.review_finding_dispositions.suppress.",
+      "enforcement": [
+        {
+          "line": 124,
+          "path": "src/cw/review_finding_dispositions/suppress.py",
+          "symbol": "suppress_adjudicated_findings"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/review_finding_dispositions/suppress.py replaced `if match.kind != _MATCH_EXACT and not claim_tier_enabled:` with `if False:`. test_gate_off_claim_match_is_not_suppressed: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0016",
+      "item": "ADR-0016",
+      "note": "",
+      "paths": [
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_review_finding_dispositions_suppress.py::TestClaimTierGate::test_gate_off_claim_match_is_not_suppressed"
+        },
+        {
+          "node": "tests/test_review_finding_dispositions_suppress.py::TestClaimTierGate::test_exact_tier_is_byte_identical_whichever_way_the_gate_is_set"
+        },
+        {
+          "node": "tests/test_review_finding_dispositions_match.py::TestContest::test_contested_exact_match_is_not_suppressed"
+        }
+      ],
+      "title": "Ledger claim matching ships gated and measured",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": false,
+      "applies_basis": "Not applicable: a static import search found no path from any audited area to session_inbox or session_resume_trigger. The only consumer is the `cw session send` command, which RFC 0026 does not touch.",
+      "enforcement": [],
+      "evidence": [],
+      "gap": null,
+      "id": "ADR-0017",
+      "item": "ADR-0017",
+      "note": "",
+      "paths": [],
+      "tests": [],
+      "title": "A session's inbound channel is a durable mailbox plus a paused-only resume trigger",
+      "untested_handling": null,
+      "verdict": null
+    },
+    {
+      "applies": true,
+      "applies_basis": "claim_screening: import path cw.dispatch.claim.screening -> cw.reconcile -> cw.reconcile.local. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.reconcile -> cw.reconcile.local. reconcile_reap: import path cw.reconcile.core -> cw.reconcile.locked_sweeps -> cw.reconcile.local.",
+      "enforcement": [
+        {
+          "line": 19,
+          "path": "src/cw/executor_launch.py",
+          "symbol": "_launch_logged_subprocess"
+        },
+        {
+          "line": 100,
+          "path": "src/cw/codex_runner.py",
+          "symbol": "RealCodexJobRunner"
+        },
+        {
+          "line": 399,
+          "path": "src/cw/reconcile/local.py",
+          "symbol": "act_on_codex_harvest_candidate"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/executor_launch.py replaced `start_new_session=True,` with `start_new_session=False,`. test_real_codex_job_runner_passes_start_new_session: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0018",
+      "item": "ADR-0018",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown",
+        "reconcile_reap"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_codex_runner.py::test_real_codex_job_runner_passes_start_new_session"
+        },
+        {
+          "node": "tests/test_reconcile_codex_harvest.py::test_reap_policy_not_auto_parks"
+        },
+        {
+          "node": "tests/test_reconcile_codex_harvest.py::test_failed_audit_write_blocks_the_transition"
+        },
+        {
+          "node": "tests/test_reconcile_codex_harvest.py::test_codex_candidate_never_reaches_result_synthesis_or_opencode_parse"
+        }
+      ],
+      "title": "Codex runs as a detached, local-liveness-tracked job",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "onboarding_setup_writes: import path cw.cli.maintenance -> cw.config -> cw._lock_guard. stage_walk_advance: import path cw.dispatch.routing -> cw.events -> cw._lock_guard. gate_recipes: import path cw.reconcile.gate_recipes -> cw.config -> cw._lock_guard. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config -> cw._lock_guard. claim_screening: import path cw.dispatch.claim.screening -> cw.dev_queue -> cw.dev_queue.storage -> cw._lock_guard. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config -> cw._lock_guard. reconcile_reap: import path cw.reconcile.core -> cw.config -> cw._lock_guard.",
+      "enforcement": [
+        {
+          "line": 54,
+          "path": "src/cw/_lock_guard.py",
+          "symbol": "LockRank"
+        },
+        {
+          "line": 171,
+          "path": "src/cw/_lock_guard.py",
+          "symbol": "_check_reentry"
+        },
+        {
+          "line": 220,
+          "path": "src/cw/_lock_guard.py",
+          "symbol": "_check_order"
+        },
+        {
+          "line": 238,
+          "path": "src/cw/_lock_guard.py",
+          "symbol": "lock_guard"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/_lock_guard.py replaced `raise CwLockReentrancyError(msg` with `raise RuntimeError(msg) raise CwLockReentrancyError(msg`. test_every_guarded_lock_refuses_same_thread_reentry: 12 passed before, 12 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/_lock_guard.py replaced `if enforced: raise CwLockOrderError(` with `if False: raise CwLockOrderError(`. test_descending_order_raises_under_debug, test_nothing_acquired_under_a_leaf: 5 passed before, 5 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/_lock_guard.py replaced `_emit(\"reentry\", lock, held)` with `nothing`. test_swallowed_reentry_is_recorded_and_fails: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0019.1",
+      "item": "ADR-0019",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown",
+        "gate_recipes",
+        "onboarding_setup_writes",
+        "reconcile_reap",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_lock_guard.py::test_every_guarded_lock_refuses_same_thread_reentry"
+        },
+        {
+          "node": "tests/test_lock_guard.py::test_descending_order_raises_under_debug"
+        },
+        {
+          "node": "tests/test_lock_guard.py::test_nothing_acquired_under_a_leaf"
+        },
+        {
+          "node": "tests/test_lock_guard.py::test_every_flock_context_manager_is_guarded_or_exempt"
+        },
+        {
+          "node": "tests/test_lock_invariants.py::test_swallowed_reentry_is_recorded_and_fails"
+        }
+      ],
+      "title": "Locks form a ranked hierarchy and re-entry is an error",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "stage_walk_advance: src/cw/dispatch/routing/__init__.py is one of the area's modules. signoff_finalize_gate: src/cw/dispatch/review_gates.py is one of the area's modules. reconcile_reap: import path cw.reconcile.core -> cw.reconcile._shared -> cw.reconcile._shared._routing.",
+      "enforcement": [
+        {
+          "line": 76,
+          "path": "src/cw/dispatch/impl_gates.py",
+          "symbol": "_should_gate_for_unconcluded_finalize_regress_merge"
+        },
+        {
+          "line": 245,
+          "path": "src/cw/dispatch/review_gates.py",
+          "symbol": "_should_gate_for_review_staleness"
+        },
+        {
+          "line": 697,
+          "path": "src/cw/dispatch/routing/__init__.py",
+          "symbol": "_route_staged_decision"
+        },
+        {
+          "line": 198,
+          "path": "src/cw/dispatch/session_completions.py",
+          "symbol": "apply_staged_decision"
+        },
+        {
+          "line": 556,
+          "path": "src/cw/reconcile/_shared/_routing.py",
+          "symbol": "apply_staged_decision"
+        },
+        {
+          "line": 563,
+          "path": "src/cw/reconcile/_shared/_routing.py",
+          "symbol": "_route_staged_decision"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Temporary probe under sessions_lock with the empty allowlist, through _apply_sentinel_to_task. IMPL with a recorded finalize-regress head: 1 git launch, for a RUNNING row and for a parked-row rescue. REVIEW with a recorded reviewed tip: 2 git launches in both cases. Locks held each time: sessions and dev_queue. A plain IMPL row launched none.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Same probe through `cw spawn complete` and dispatch/session_completions.py: 1 launch for IMPL, 2 for REVIEW, same locks held.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "All three routes into _route_staged_decision were traced: session_completions.py:198, reconcile/_shared/_routing.py:556 (RUNNING row) and the direct call at :563 (parked-row rescue). Only the dispatch-loop consumer holds the dev-queue lock alone.",
+          "kind": "read"
+        },
+        {
+          "detail": "The docstring near review_gates.py:328 says the gate runs only under the dev-queue lock and so ADR-0019 is not engaged. The probe contradicts it.",
+          "kind": "read"
+        }
+      ],
+      "gap": {
+        "affects": [
+          4420,
+          4423
+        ],
+        "class": "blocks-2.0",
+        "summary": "The IMPL and REVIEW stage-advance gates run git while sessions_lock is held, and the exception allowlist is empty.",
+        "ticket": 4230
+      },
+      "id": "ADR-0019.3",
+      "item": "ADR-0019",
+      "note": "B1 and B2 add stage-advance stops on this path, so they would inherit the violation.",
+      "paths": [
+        "reconcile_reap",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [],
+      "title": "Nothing runs a subprocess under sessions_lock",
+      "untested_handling": null,
+      "verdict": "gap"
+    },
+    {
+      "applies": true,
+      "applies_basis": "signoff_finalize_gate: import path cw.cli.dev_queue.approve -> cw.cli._worker_guard.",
+      "enforcement": [
+        {
+          "line": 29,
+          "path": "src/cw/cli/_worker_guard.py",
+          "symbol": "refuse_inside_dispatch_worker"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/cli/_worker_guard.py replaced `if in_dispatch_worker():` with `if False:`. test_headless_context_refuses_every_mode: 8 passed before, 8 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0020.4",
+      "item": "ADR-0020",
+      "note": "Invariants 1 to 3 define who the operator is and what evidence a recovery command needs. They bind the operating session, not a code path.",
+      "paths": [
+        "signoff_finalize_gate"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_cli_dev_queue_approve_worker_guard.py::TestApproveWorkerRefusal::test_headless_context_refuses_every_mode"
+        },
+        {
+          "node": "tests/test_cli_dev_queue_approve_worker_guard.py::TestApproveWorkerRefusal::test_worker_tmpdir_refuses"
+        }
+      ],
+      "title": "Self-adjudication is refused only at the worker boundary",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "finalize_helper_auto_merge: the finalize verification modules print these messages when an arm or a merge fails. dispatch_loop_lock_shutdown: dispatch_supervisor.py prints one at shutdown. dispatch_loop_lock_shutdown: src/cw/dispatch_supervisor.py is one of the area's modules. reconcile_reap: import path cw.reconcile.core -> cw.reconcile.shipped_release -> cw.result -> cw.stage_verification.impl_merge_conflict.",
+      "enforcement": [
+        {
+          "line": 112,
+          "path": "src/cw/dispatch_supervisor.py",
+          "symbol": "yourself"
+        },
+        {
+          "line": 464,
+          "path": "src/cw/changelog_sync.py",
+          "symbol": "by hand"
+        },
+        {
+          "line": 89,
+          "path": "src/cw/dev_queue/park_guidance.py",
+          "symbol": "by hand"
+        },
+        {
+          "line": 261,
+          "path": "src/cw/cli/review/_settle_store.py",
+          "symbol": "by hand"
+        },
+        {
+          "line": 203,
+          "path": "src/cw/stage_verification/finalize_conflict_resolve.py",
+          "symbol": "by hand"
+        },
+        {
+          "line": 198,
+          "path": "src/cw/stage_verification/finalize_pr.py",
+          "symbol": "by hand"
+        },
+        {
+          "line": 59,
+          "path": "src/cw/stage_verification/impl_merge_conflict.py",
+          "symbol": "by hand"
+        },
+        {
+          "line": 71,
+          "path": "src/cw/stage_verification/impl_feedback.py",
+          "symbol": "by hand"
+        },
+        {
+          "line": 49,
+          "path": "src/cw/doctor/spared_workers.py",
+          "symbol": "by hand"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "grep for the two phrases in operator-facing strings under src.",
+          "kind": "grep"
+        },
+        {
+          "detail": "Each cited message describes a command an operating session can run, such as `git merge --abort` or `cw dev-queue requeue`.",
+          "kind": "read"
+        }
+      ],
+      "gap": {
+        "affects": [],
+        "class": "follow-up",
+        "summary": "Invariant 5 bans \"by hand\" and \"yourself\" for work an AI session can run. At least nine modules still say it, and no test pins the wording.",
+        "ticket": 4458
+      },
+      "id": "ADR-0020.5",
+      "item": "ADR-0020",
+      "note": "",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "finalize_helper_auto_merge",
+        "reconcile_reap"
+      ],
+      "tests": [],
+      "title": "Recovery text names a command for the operating session",
+      "untested_handling": null,
+      "verdict": "gap"
+    },
+    {
+      "applies": true,
+      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dispatch.loop_lifecycle -> cw.codex_background -> cw.claude_review -> cw.claude_review._runner.",
+      "enforcement": [
+        {
+          "line": 53,
+          "path": "src/cw/claude_review/_runner.py",
+          "symbol": "build_claude_review_argv"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/claude_review/_runner.py replaced `\"-p\",` with `\"-p\", \"--max-budget-usd\",`. test_no_spend_cap_exists_in_code: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0021",
+      "item": "ADR-0021",
+      "note": "Reached only through the codex background module the loop imports; RFC 0026 does not change the confirm round.",
+      "paths": [
+        "dispatch_loop_lock_shutdown"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_confirm_spend_decision_docs.py::test_no_spend_cap_exists_in_code"
+        }
+      ],
+      "title": "The Claude confirm round's spend is uncapped by decision",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.dispatch.branch_freshness -> cw.merge_probe. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.dispatch.branch_freshness -> cw.merge_probe. claim_screening: import path cw.dispatch.claim.screening -> cw.dispatch.review_approval_gate -> cw.merge_probe.",
+      "enforcement": [
+        {
+          "line": 201,
+          "path": "src/cw/merge_probe.py",
+          "symbol": "probe_default_merge"
+        },
+        {
+          "line": 542,
+          "path": "src/cw/review_convergence/_merge_tolerance.py",
+          "symbol": "tolerates_review_move"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: appended `return [\"git\", \"merge-tree\", \"HEAD\"]` to src/cw/launch_marker.py. test_the_one_spawner_claim_names_every_other_merge_tree_caller: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0022",
+      "item": "ADR-0022",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_default_branch_merge_policy_docs.py::TestAdr::test_the_one_spawner_claim_names_every_other_merge_tree_caller"
+        },
+        {
+          "node": "tests/test_merge_probe.py::TestProbeStates::test_up_to_date_when_main_is_already_merged"
+        }
+      ],
+      "title": "A clean default-branch merge never causes a review",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dispatch.tick -> cw.dispatch.outbox_drain.",
+      "enforcement": [
+        {
+          "line": 136,
+          "path": "src/cw/dispatch/outbox_drain.py",
+          "symbol": "launch_outbox_drains"
+        },
+        {
+          "line": 450,
+          "path": "src/cw/tracker_io/_drain.py",
+          "symbol": "courier_drain"
+        },
+        {
+          "line": 473,
+          "path": "src/cw/outbox_drain.py",
+          "symbol": "_file_gate_once"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/tracker_io/_drain.py replaced `if delta is not None:` with `if False:`. test_delta_mismatch_is_unverified_readback: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0023",
+      "item": "ADR-0023",
+      "note": "The tick launches `cw outbox drain` as a detached command, so the courier modules are reached by process, not by import.",
+      "paths": [
+        "dispatch_loop_lock_shutdown"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_tracker_io_courier.py::TestPluginAppPerServer::test_delta_mismatch_is_unverified_readback"
+        },
+        {
+          "node": "tests/test_tracker_io_courier.py::TestDeclaredServerPerTool::test_operator_authored_entry_carries_no_agent_marker"
+        },
+        {
+          "node": "tests/test_tracker_io_courier.py::TestRefusals::test_unreadable_user_layer_refuses_before_any_turn"
+        },
+        {
+          "node": "tests/test_outbox_drain_mcp.py::TestUnreachableRelease::test_tool_unavailable_releases_files_one_gate_and_counts_the_turn"
+        }
+      ],
+      "title": "The outbox drain posts MCP tracker writes through courier turns",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "finalize_helper_auto_merge: prep_pr_finalize.py refuses to arm when the PR base is not the expected one (_base_refusal). stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.models -> cw.models.branch. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.models -> cw.models.branch. claim_screening: import path cw.dispatch.claim.screening -> cw.models -> cw.models.branch.",
+      "enforcement": [
+        {
+          "line": 55,
+          "path": "src/cw/models/branch.py",
+          "symbol": "resolve_base_branch"
+        },
+        {
+          "line": 44,
+          "path": "src/cw/models/tasks/base_branch.py",
+          "symbol": "set_base_branch"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/models/tasks/base_branch.py replaced `if task.ever_spawned:` with `if False:`. test_spawned_change_to_other_value_is_refused: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: appended `return session.default_branch` to src/cw/launch_marker.py. test_every_read_is_seam_annotated_or_allowlisted: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0024",
+      "item": "ADR-0024",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "finalize_helper_auto_merge",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_default_branch_seam_guard.py::test_every_read_is_seam_annotated_or_allowlisted"
+        },
+        {
+          "node": "tests/test_base_branch_seam_guard.py::test_base_branch_is_assigned_only_by_the_helper"
+        },
+        {
+          "node": "tests/test_models_base_branch.py::TestSetBaseBranch::test_spawned_change_to_other_value_is_refused"
+        }
+      ],
+      "title": "The merge target is not the trust root",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "dispatch_loop_lock_shutdown: src/cw/dispatch_supervisor.py is one of the area's modules.",
+      "enforcement": [
+        {
+          "line": 37,
+          "path": "src/cw/dispatch_reexec.py",
+          "symbol": "ReexecControl"
+        },
+        {
+          "line": 104,
+          "path": "src/cw/dispatch_reexec.py",
+          "symbol": "sighup_reexec"
+        },
+        {
+          "line": 457,
+          "path": "src/cw/dispatch_supervisor.py",
+          "symbol": "run_supervised_serve"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/dispatch_reexec.py replaced `self.requested = True` with `self.requested = True raise SystemExit(75)`. test_handler_only_sets_flag, test_sighup_mid_tick_never_interrupts_tick_and_claim_is_committed: 2 passed before, 2 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "ADR-0025",
+      "item": "ADR-0025",
+      "note": "",
+      "paths": [
+        "dispatch_loop_lock_shutdown"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_dispatch_loop_reexec.py::test_sighup_mid_tick_never_interrupts_tick_and_claim_is_committed"
+        },
+        {
+          "node": "tests/test_dispatch_reexec.py::test_handler_only_sets_flag"
+        },
+        {
+          "node": "tests/test_dispatch_supervisor.py::test_stalled_child_is_never_signalled_again_or_killed"
+        },
+        {
+          "node": "tests/test_dispatch_supervisor.py::test_supervisor_never_holds_dispatch_loop_lock"
+        }
+      ],
+      "title": "A supervised dispatch loop re-execs at an idle point on SIGHUP",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "reconcile_reap: import path cw.reconcile.core -> cw.reconcile._shared -> cw.reconcile._shared._reap. claim_screening: import path cw.dispatch.claim.screening -> cw.reconcile -> cw.reconcile._shared -> cw.reconcile._shared._reap. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.orchestrate -> cw.reconcile._shared -> cw.reconcile._shared._reap.",
+      "enforcement": [
+        {
+          "line": 39,
+          "path": "src/cw/reconcile/_shared/_reap.py",
+          "symbol": "resolve_reap_policy"
+        },
+        {
+          "line": 814,
+          "path": "src/cw/models/orchestrator_config/orchestrator.py",
+          "symbol": "_coerce_reap_policy"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/models/orchestrator_config/orchestrator.py replaced `data[\"reap_policy\"] = ReapPolicy.SIGNAL_ONLY` with `data[\"reap_policy\"] = ReapPolicy.AUTO`. test_default_is_signal_only, test_unknown_string_coerces_to_signal_only: 2 passed before, 2 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/reconcile/_shared/_reap.py replaced `return global_cfg.reap_policy` with `return ReapPolicy.AUTO`. test_signal_only_routes_clean_crash_to_blocked: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S7.1",
+      "item": "§7.1",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown",
+        "reconcile_reap"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_config.py::TestOrchestratorConfigReapPolicy::test_default_is_signal_only"
+        },
+        {
+          "node": "tests/test_config.py::TestOrchestratorConfigReapPolicy::test_unknown_string_coerces_to_signal_only"
+        },
+        {
+          "node": "tests/test_reconcile_phantom.py::TestActOnPhantomCandidatesSignalOnly::test_signal_only_routes_clean_crash_to_blocked"
+        },
+        {
+          "node": "tests/test_reconcile_stop_call_sites_guard.py::test_reconcile_stop_call_sites_match_allowlist"
+        },
+        {
+          "node": "tests/test_reconcile_worktree_removal_guard.py::test_reconcile_has_no_worktree_removal_call_sites"
+        }
+      ],
+      "title": "Reap-policy authority",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.executor -> cw.executor.core -> cw.result. reconcile_reap: import path cw.reconcile.core -> cw.reconcile.shipped_release -> cw.result.",
+      "enforcement": [
+        {
+          "line": 318,
+          "path": "src/cw/result.py",
+          "symbol": "emit_result_on"
+        },
+        {
+          "line": 465,
+          "path": "src/cw/result.py",
+          "symbol": "emit_result_locked"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: appended `session.last_result = {}` to src/cw/launch_marker.py. test_no_bypass_of_result_door: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S7.2",
+      "item": "§7.2",
+      "note": "",
+      "paths": [
+        "reconcile_reap",
+        "stage_walk_advance"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_result_door_guard.py::TestNoLastResultAssignmentOutsideDoor::test_no_bypass_of_result_door"
+        },
+        {
+          "node": "tests/test_result_door_guard.py::TestDoorModuleIsExempt::test_door_module_exemption_is_load_bearing"
+        }
+      ],
+      "title": "One-door result publishing",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dispatch.lanes.",
+      "enforcement": [
+        {
+          "line": 49,
+          "path": "src/cw/dispatch/host_capacity.py",
+          "symbol": "resolve_host_capacity"
+        },
+        {
+          "line": 332,
+          "path": "src/cw/dispatch/lanes.py",
+          "symbol": "_apply_host_capacity_budget"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/dispatch/lanes.py replaced `return min(available_client_slots, host_slots_remaining)` with `return available_client_slots`. test_host_budget_gates_second_client_declaration_order: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S7.3",
+      "item": "§7.3",
+      "note": "",
+      "paths": [
+        "dispatch_loop_lock_shutdown"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_dispatch_host_capacity.py::TestDispatchTickHostCapacity::test_host_budget_gates_second_client_declaration_order"
+        }
+      ],
+      "title": "Dispatch admission: host budget",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.models -> cw.models.tasks -> cw.models.tasks.store. claim_screening: import path cw.dispatch.claim.screening -> cw.models -> cw.models.tasks -> cw.models.tasks.store.",
+      "enforcement": [
+        {
+          "line": 58,
+          "path": "src/cw/models/tasks/store.py",
+          "symbol": "occupies_lane_slot"
+        },
+        {
+          "line": 21,
+          "path": "src/cw/dispatch/claim/lane_stats.py",
+          "symbol": "_lane_occupants_for_client"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/models/tasks/store.py replaced `if session_statuses is None: return False` with `return True`. test_live_worker_park_keeps_the_lane_full, test_launched_fix_worker_is_an_unsettled_claim: 2 passed before, 2 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: appended `return occupies_lane_slot(zz_item)` to src/cw/launch_marker.py. test_every_call_passes_session_statuses: 1 passed before, 1 failed, 1 warning with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S7.4",
+      "item": "§7.4",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_dispatch_lane_slot_release.py::TestCallSitePin::test_every_call_passes_session_statuses"
+        },
+        {
+          "node": "tests/test_dispatch_lane_slot_release.py::TestSettledParkFreesTheSlot::test_live_worker_park_keeps_the_lane_full"
+        },
+        {
+          "node": "tests/test_dispatch_lane_slot_release.py::TestSettledParkFreesTheSlot::test_launched_fix_worker_is_an_unsettled_claim"
+        },
+        {
+          "node": "tests/test_dispatch_lane_slot_release.py::TestSettledParkFreesTheSlot::test_completed_worker_park_lets_pending_row_spawn"
+        }
+      ],
+      "title": "Dispatch admission: lane occupancy",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "The other emitters are inside the audited areas: reconcile/tasks/merged_completion.py and reconcile/local.py run from reconcile, and dispatch/session_completions.py consumes the event to advance a stage. stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.executor -> cw.executor.core. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dispatch.loop_lifecycle -> cw.codex_background. reconcile_reap: import path cw.reconcile.core -> cw.reconcile.tasks -> cw.reconcile.tasks.merged_completion.",
+      "enforcement": [
+        {
+          "line": 65,
+          "path": "src/cw/cli/stop_hook/command.py",
+          "symbol": "signal_stop"
+        },
+        {
+          "line": 756,
+          "path": "src/cw/codex_background.py",
+          "symbol": "SESSION_COMPLETED"
+        },
+        {
+          "line": 533,
+          "path": "src/cw/executor/core.py",
+          "symbol": "SESSION_COMPLETED"
+        },
+        {
+          "line": 314,
+          "path": "src/cw/reconcile/tasks/merged_completion.py",
+          "symbol": "SESSION_COMPLETED"
+        },
+        {
+          "line": 483,
+          "path": "src/cw/reconcile/usage_limit_mid_turn.py",
+          "symbol": "SESSION_COMPLETED"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Emit sites outside the Stop hook: codex_background.py:756, codex_plan/_run.py:679, codex_impl/_run.py:504, codex_finalize/_run.py:616, executor/core.py:533, orchestrate.py:322, reconcile/codex_boot.py:786, reconcile/fix_session_finished.py:137, reconcile/local.py:452, reconcile/usage_limit_mid_turn.py:483, reconcile/phantom/_events.py:66 and :143, reconcile/tasks/merged_completion.py:314.",
+          "kind": "grep"
+        },
+        {
+          "detail": "The result door itself emits only the audit event, as documented, so that half of the principle holds.",
+          "kind": "read"
+        }
+      ],
+      "gap": {
+        "affects": [],
+        "class": "follow-up",
+        "summary": "The text calls the Stop hook the sole completion-event source, but codex drivers, executor, orchestrate and reconcile sites emit SESSION_COMPLETED themselves. ADR-0018 invariant 3 and ADR-0003 sanction some of them; §7.5 and §8.5 do not record the exceptions, and no test pins the set.",
+        "ticket": 4457
+      },
+      "id": "S7.5",
+      "item": "§7.5",
+      "note": "No A or B acceptance line relies on the Stop hook being the only emitter, so this is a follow-up.",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "reconcile_reap",
+        "stage_walk_advance"
+      ],
+      "tests": [],
+      "title": "Stop hook is the sole completion-event source",
+      "untested_handling": null,
+      "verdict": "gap"
+    },
+    {
+      "applies": true,
+      "applies_basis": "onboarding_setup_writes: import path cw.cli.maintenance -> cw.config. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config.",
+      "enforcement": [
+        {
+          "line": 1,
+          "path": "src/cw/config.py",
+          "symbol": "config"
+        },
+        {
+          "line": 1,
+          "path": "src/cw/orchestrate.py",
+          "symbol": "orchestrate"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Seven src modules are over 1000 lines at the audited commit (wc -l). The count only selected what to assess; cohesion decided the verdict.",
+          "kind": "grep"
+        }
+      ],
+      "gap": {
+        "affects": [],
+        "class": "follow-up",
+        "summary": "src/cw/config.py and src/cw/orchestrate.py each mix unrelated concerns. The other five modules over 1000 lines are cohesive.",
+        "ticket": 4459
+      },
+      "id": "S7.6",
+      "item": "§7.6",
+      "module_assessments": [
+        {
+          "basis": "One concern: deciding what happens to codex sessions orphaned by a restart. The clean-tree and live-writer probes other codex code imports are the evidence that decision needs.",
+          "lines": 1089,
+          "mixes_unrelated_concerns": false,
+          "path": "src/cw/reconcile/codex_boot.py"
+        },
+        {
+          "basis": "One command's recovery flow. Marker persistence and report formatting serve only that command.",
+          "lines": 1076,
+          "mixes_unrelated_concerns": false,
+          "path": "src/cw/codex_legacy_recovery.py"
+        },
+        {
+          "basis": "Exempt as cohesive by design: the package's exception hierarchy. It also holds lock-name constants and the usage-limit reset parser, both used by exceptions defined there.",
+          "lines": 1046,
+          "mixes_unrelated_concerns": false,
+          "path": "src/cw/exceptions.py"
+        },
+        {
+          "basis": "Mixes a mutating pass (merged-PR retirement, which runs review_monitor.py and writes session state) with a read-only status snapshot and with worker and parent lookups. The three share no state and have different callers.",
+          "lines": 1046,
+          "mixes_unrelated_concerns": true,
+          "path": "src/cw/orchestrate.py"
+        },
+        {
+          "basis": "Mixes path accessors, clients.yaml loading, orchestrator configuration, session-state persistence, lock context managers and client initialisation. #1987 already describes this.",
+          "lines": 1015,
+          "mixes_unrelated_concerns": true,
+          "path": "src/cw/config.py"
+        },
+        {
+          "basis": "One concern: the asynchronous handoff that launches and settles a fix worker.",
+          "lines": 1006,
+          "mixes_unrelated_concerns": false,
+          "path": "src/cw/reconcile/fix_dispatch.py"
+        },
+        {
+          "basis": "Exempt: CLAUDE.md names it as the example of a cohesive single-concern module.",
+          "lines": 1001,
+          "mixes_unrelated_concerns": false,
+          "path": "src/cw/events.py"
+        }
+      ],
+      "note": "The two over-size files under .claude/scripts are outside the assessed set, because CLAUDE.md says the ceiling targets src modules. No line-count ratchet is proposed; one would need a recorded cohesion exemption list.",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "onboarding_setup_writes"
+      ],
+      "tests": [],
+      "title": "Module size and package split",
+      "untested_handling": null,
+      "verdict": "gap"
+    },
+    {
+      "applies": true,
+      "applies_basis": "finalize_helper_auto_merge: grep of prep_pr_finalize.py found no approving review call. Arming auto-merge is not an approval (invariant 4). gate_recipes: src/cw/reconcile/gate_recipes.py is one of the area's modules. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.reconcile.gate_recipes.",
+      "enforcement": [
+        {
+          "line": 655,
+          "path": "src/cw/reconcile/gate_recipes.py",
+          "symbol": "_act_auto_approve_review"
+        },
+        {
+          "line": 125,
+          "path": "tests/test_review_approval_guard.py",
+          "symbol": "TestNoReviewApprovalCallPath"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "The three invariants and the guard cover src only. Outside src, .claude/scripts/post_review.py:262 accepts an APPROVE event, which the interactive post-review and review-sweep commands use. It is not on an audited path and does not violate the invariant as written, but the ADR title is broader than its invariants.",
+          "kind": "grep"
+        },
+        {
+          "detail": "Reverted mutation: appended `return [\"gh\", \"pr\", \"review\", \"--approve\"]` to src/cw/gh/branches.py. test_no_gh_pr_review_approve: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S7.7",
+      "item": "§7.7",
+      "note": "The invariant is a prohibition, so the scan itself is the enforcement point. _act_auto_approve_review approves a cw queue row, not a GitHub review.",
+      "paths": [
+        "finalize_helper_auto_merge",
+        "gate_recipes",
+        "signoff_finalize_gate"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_review_approval_guard.py::TestNoReviewApprovalCallPath::test_no_gh_pr_review_approve"
+        },
+        {
+          "node": "tests/test_review_approval_guard.py::TestNoReviewApprovalCallPath::test_no_graphql_approve_review"
+        },
+        {
+          "node": "tests/test_review_approval_guard.py::TestNoReviewApprovalCallPath::test_no_rest_approve_review"
+        }
+      ],
+      "title": "cw never grants a GitHub review approval",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "onboarding_setup_writes: import path cw.cli.maintenance -> cw.config. stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.dev_queue.plan_signing -> cw.config. gate_recipes: import path cw.reconcile.gate_recipes -> cw.config. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config. reconcile_reap: import path cw.reconcile.core -> cw.config.",
+      "enforcement": [
+        {
+          "line": 433,
+          "path": "src/cw/config.py",
+          "symbol": "mutate_state"
+        },
+        {
+          "line": 387,
+          "path": "src/cw/config.py",
+          "symbol": "sessions_lock"
+        },
+        {
+          "line": 718,
+          "path": "src/cw/config.py",
+          "symbol": "save_state"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "33 save_state call sites: 12 lexically inside `with sessions_lock(...)` (one of them mutate_state itself), 21 in helpers that rely on a caller holding it. Six of those helpers do not say so in their docstring, although the mutate_state docstring says they must: cli/stop_hook/staged_emit.py:86 and :123, reconcile/_shared/_roster.py:304, reconcile/fix_session_finished.py:209, reconcile/liveness.py:749, reconcile/locked_sweeps.py:458.",
+          "kind": "read"
+        },
+        {
+          "detail": "Runtime probe: a temporary pytest plugin recorded every save_state call made from src/cw together with whether the sessions_lock rank was held, over 8494 passing unit tests. No command, hook or reconcile() entry point saved without the lock. The unlocked calls that remained were reconcile helpers a test calls directly and saves made by test stubs.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Each helper seen unlocked is called in src only from reconcile/locked_sweeps.py, which runs inside reconcile/core.py _reconcile_locked, entered at core.py:248 inside `with sessions_lock(bounded=True)`.",
+          "kind": "grep"
+        },
+        {
+          "detail": "Nothing in tests fails when a new save_state caller takes no lock.",
+          "kind": "read"
+        }
+      ],
+      "gap": null,
+      "id": "S7.8",
+      "item": "§7.8",
+      "note": "Judged against the invariant's purpose, an exclusive lock over load, mutate and save. The literal text, which allows only mutate_state, is stricter than the code; the relaxed rule is written only in the mutate_state docstring. That mismatch is in the text-drift ticket.",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "gate_recipes",
+        "onboarding_setup_writes",
+        "reconcile_reap",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [],
+      "title": "Single state lock",
+      "untested_handling": {
+        "ticket": 4454
+      },
+      "verdict": "untested"
+    },
+    {
+      "applies": true,
+      "applies_basis": "reconcile_reap: import path cw.reconcile.core -> cw.reconcile.tasks -> cw.reconcile.tasks.merged_completion. claim_screening: import path cw.dispatch.claim.screening -> cw.reconcile -> cw.reconcile.tasks -> cw.reconcile.tasks.merged_completion. gate_recipes: import path cw.reconcile.gate_recipes -> cw.reconcile.gate_recipe_comments -> cw.reconcile.tasks -> cw.reconcile.tasks.merged_completion.",
+      "enforcement": [
+        {
+          "line": 218,
+          "path": "src/cw/reconcile/tasks/merged_completion.py",
+          "symbol": "complete_timed_out_merged_tasks"
+        },
+        {
+          "line": 165,
+          "path": "src/cw/reconcile/tasks/merged_completion.py",
+          "symbol": "_filter_merged_candidates"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "branch_exists_on_origin (src/cw/gh/branches.py) has no production caller; it is only re-exported in reconcile/_deps.py. No code path infers completion from a missing branch.",
+          "kind": "grep"
+        },
+        {
+          "detail": "Completion of a timed-out row requires merged-PR evidence in merged_completion.py. The tests there cover merged and unmerged PRs; none would fail if a branch-absence completion were added.",
+          "kind": "read"
+        }
+      ],
+      "gap": null,
+      "id": "S7.9",
+      "item": "§7.9",
+      "note": "The branch_state annotation and the revert_stalled_headless_sessions function the ADR names no longer exist; recorded in the text-drift ticket.",
+      "paths": [
+        "claim_screening",
+        "gate_recipes",
+        "reconcile_reap"
+      ],
+      "tests": [],
+      "title": "Branch-absence is diagnostic, not completion",
+      "untested_handling": {
+        "ticket": 4455
+      },
+      "verdict": "untested"
+    },
+    {
+      "applies": true,
+      "applies_basis": "stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.dev_queue -> cw.dev_queue.lifecycle. gate_recipes: import path cw.reconcile.gate_recipes -> cw.dev_queue -> cw.dev_queue.lifecycle. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.dev_queue -> cw.dev_queue.lifecycle. claim_screening: import path cw.dispatch.claim.screening -> cw.dev_queue -> cw.dev_queue.lifecycle. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dev_queue -> cw.dev_queue.lifecycle. reconcile_reap: import path cw.reconcile.core -> cw.dev_queue -> cw.dev_queue.lifecycle.",
+      "enforcement": [
+        {
+          "line": 152,
+          "path": "src/cw/dev_queue/lifecycle.py",
+          "symbol": "transition_task_status"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "The only direct TicketTask status assignment in src is inside transition_task_status. The other status assignments whose value is not a SessionStatus member are operator_client.py (HTTP error), pr_hydrate/watched.py (watched PR) and reconcile/shipped_release.py _close_unpinned (restores a Session's prior status).",
+          "kind": "grep"
+        },
+        {
+          "detail": "No test at the audited commit fails on a new direct assignment. The pin added with this report does; it cannot see setattr or model_copy(update=...).",
+          "kind": "read"
+        },
+        {
+          "detail": "Reverted mutation: appended `zz_item.status = QueueItemStatus.FAILED` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: appended `zz_item.status = new_status` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S7.10",
+      "item": "§7.10",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown",
+        "gate_recipes",
+        "reconcile_reap",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [],
+      "title": "Ticket status transitions through one seam",
+      "untested_handling": {
+        "pinning_test": "tests/test_architecture_conformance_pins.py::test_task_status_is_assigned_only_in_the_transition_seam"
+      },
+      "verdict": "untested"
+    },
+    {
+      "applies": false,
+      "applies_basis": "Not applicable: this governs how plans and tickets list call sites, not runtime code on the audited paths. The audit followed it: call sites were found by grep.",
+      "enforcement": [],
+      "evidence": [],
+      "gap": null,
+      "id": "S7.11",
+      "item": "§7.11",
+      "note": "",
+      "paths": [],
+      "tests": [],
+      "title": "Complete call-site enumeration",
+      "untested_handling": null,
+      "verdict": null
+    },
+    {
+      "applies": true,
+      "applies_basis": "operator_channel_delivery: src/cw/_events_channel_base.py is one of the area's modules.",
+      "enforcement": [
+        {
+          "line": 266,
+          "path": "src/cw/_events_channel_base.py",
+          "symbol": "relay_upstream"
+        },
+        {
+          "line": 318,
+          "path": "src/cw/_events_channel_base.py",
+          "symbol": "_resolve_effective_repo"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/_events_channel_base.py replaced `if block_all: if not await` with `if False: if not await`. test_relay_upstream_block_all_drops_everything_for_pr_channel: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S7.12",
+      "item": "§7.12",
+      "note": "§8 has no item 12.",
+      "paths": [
+        "operator_channel_delivery"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_cw_pr_events_channel.py::TestRelayUpstreamRepoFilter::test_relay_upstream_block_all_drops_everything_for_pr_channel"
+        }
+      ],
+      "title": "Cross-tenant isolation filters fail closed",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "reconcile_reap: import path cw.reconcile.core -> cw.reconcile.locked_sweeps -> cw.reconcile.routed_result_sessions. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dispatch.lanes -> cw.dispatch.stale_breadcrumbs -> cw.reconcile.routed_result_sessions.",
+      "enforcement": [
+        {
+          "line": 613,
+          "path": "src/cw/reconcile/routed_result_sessions.py",
+          "symbol": "sweep_routed_result_sessions"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "The sweep only proposes for such a session; an operating session completes it with `cw doctor --reap`. #2525 lists three options and none is chosen. The shipped-row (#2715) and finished-fix-session (#4034) subsets are already decided by amendments.",
+          "kind": "read"
+        }
+      ],
+      "gap": {
+        "affects": [],
+        "class": "follow-up",
+        "summary": "Whether cw may automatically complete an ACTIVE session whose result was already routed is undecided, so invariant 3 has no settled reading for that state.",
+        "ticket": 2525
+      },
+      "id": "S7.13",
+      "item": "§7.13",
+      "note": "Open decision, not a shown violation. The condition on B2 is recorded on the ticket entry and holds.",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "reconcile_reap"
+      ],
+      "tests": [],
+      "title": "Timers never destroy work",
+      "untested_handling": null,
+      "verdict": "gap"
+    },
+    {
+      "applies": true,
+      "applies_basis": "onboarding_setup_writes: import path cw.cli.maintenance -> cw.config -> cw._lock_guard. stage_walk_advance: import path cw.dispatch.routing -> cw.events -> cw._lock_guard. gate_recipes: import path cw.reconcile.gate_recipes -> cw.config -> cw._lock_guard. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config -> cw._lock_guard. claim_screening: import path cw.dispatch.claim.screening -> cw.dev_queue -> cw.dev_queue.storage -> cw._lock_guard. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config -> cw._lock_guard. reconcile_reap: import path cw.reconcile.core -> cw.config -> cw._lock_guard.",
+      "enforcement": [
+        {
+          "line": 54,
+          "path": "src/cw/_lock_guard.py",
+          "symbol": "LockRank"
+        },
+        {
+          "line": 171,
+          "path": "src/cw/_lock_guard.py",
+          "symbol": "_check_reentry"
+        },
+        {
+          "line": 220,
+          "path": "src/cw/_lock_guard.py",
+          "symbol": "_check_order"
+        },
+        {
+          "line": 238,
+          "path": "src/cw/_lock_guard.py",
+          "symbol": "lock_guard"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/_lock_guard.py replaced `raise CwLockReentrancyError(msg` with `raise RuntimeError(msg) raise CwLockReentrancyError(msg`. test_every_guarded_lock_refuses_same_thread_reentry: 12 passed before, 12 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/_lock_guard.py replaced `if enforced: raise CwLockOrderError(` with `if False: raise CwLockOrderError(`. test_descending_order_raises_under_debug, test_nothing_acquired_under_a_leaf: 5 passed before, 5 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/_lock_guard.py replaced `_emit(\"reentry\", lock, held)` with `nothing`. test_swallowed_reentry_is_recorded_and_fails: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S7.14.1",
+      "item": "§7.14",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown",
+        "gate_recipes",
+        "onboarding_setup_writes",
+        "reconcile_reap",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_lock_guard.py::test_every_guarded_lock_refuses_same_thread_reentry"
+        },
+        {
+          "node": "tests/test_lock_guard.py::test_descending_order_raises_under_debug"
+        },
+        {
+          "node": "tests/test_lock_guard.py::test_nothing_acquired_under_a_leaf"
+        },
+        {
+          "node": "tests/test_lock_guard.py::test_every_flock_context_manager_is_guarded_or_exempt"
+        },
+        {
+          "node": "tests/test_lock_invariants.py::test_swallowed_reentry_is_recorded_and_fails"
+        }
+      ],
+      "title": "Lock discipline: rank and re-entry",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "stage_walk_advance: src/cw/dispatch/routing/__init__.py is one of the area's modules. signoff_finalize_gate: src/cw/dispatch/review_gates.py is one of the area's modules. reconcile_reap: import path cw.reconcile.core -> cw.reconcile._shared -> cw.reconcile._shared._routing.",
+      "enforcement": [
+        {
+          "line": 76,
+          "path": "src/cw/dispatch/impl_gates.py",
+          "symbol": "_should_gate_for_unconcluded_finalize_regress_merge"
+        },
+        {
+          "line": 245,
+          "path": "src/cw/dispatch/review_gates.py",
+          "symbol": "_should_gate_for_review_staleness"
+        },
+        {
+          "line": 697,
+          "path": "src/cw/dispatch/routing/__init__.py",
+          "symbol": "_route_staged_decision"
+        },
+        {
+          "line": 198,
+          "path": "src/cw/dispatch/session_completions.py",
+          "symbol": "apply_staged_decision"
+        },
+        {
+          "line": 556,
+          "path": "src/cw/reconcile/_shared/_routing.py",
+          "symbol": "apply_staged_decision"
+        },
+        {
+          "line": 563,
+          "path": "src/cw/reconcile/_shared/_routing.py",
+          "symbol": "_route_staged_decision"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Temporary probe under sessions_lock with the empty allowlist, through _apply_sentinel_to_task. IMPL with a recorded finalize-regress head: 1 git launch, for a RUNNING row and for a parked-row rescue. REVIEW with a recorded reviewed tip: 2 git launches in both cases. Locks held each time: sessions and dev_queue. A plain IMPL row launched none.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Same probe through `cw spawn complete` and dispatch/session_completions.py: 1 launch for IMPL, 2 for REVIEW, same locks held.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "All three routes into _route_staged_decision were traced: session_completions.py:198, reconcile/_shared/_routing.py:556 (RUNNING row) and the direct call at :563 (parked-row rescue). Only the dispatch-loop consumer holds the dev-queue lock alone.",
+          "kind": "read"
+        },
+        {
+          "detail": "The docstring near review_gates.py:328 says the gate runs only under the dev-queue lock and so ADR-0019 is not engaged. The probe contradicts it.",
+          "kind": "read"
+        }
+      ],
+      "gap": {
+        "affects": [
+          4420,
+          4423
+        ],
+        "class": "blocks-2.0",
+        "summary": "The IMPL and REVIEW stage-advance gates run git while sessions_lock is held, and the exception allowlist is empty.",
+        "ticket": 4230
+      },
+      "id": "S7.14.2",
+      "item": "§7.14",
+      "note": "B1 and B2 add stage-advance stops on this path, so they would inherit the violation.",
+      "paths": [
+        "reconcile_reap",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [],
+      "title": "Lock discipline: no subprocess under sessions_lock",
+      "untested_handling": null,
+      "verdict": "gap"
+    },
+    {
+      "applies": true,
+      "applies_basis": "reconcile_reap: import path cw.reconcile.core -> cw.reconcile.deferred. gate_recipes: import path cw.reconcile.gate_recipes -> cw.reconcile.deferred.",
+      "enforcement": [
+        {
+          "line": 254,
+          "path": "src/cw/reconcile/deferred.py",
+          "symbol": "run_post_lock_jobs"
+        },
+        {
+          "line": 202,
+          "path": "src/cw/reconcile/deferred.py",
+          "symbol": "_plan_drain"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/reconcile/deferred.py replaced `elif stops_admitted < max_stops:` with `elif True:`. test_cap_boundary_n_plus_one_drops_the_surplus_and_logs_count, test_non_stop_jobs_always_run_when_stop_cap_exhausted: 2 passed before, 2 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S7.15",
+      "item": "§7.15",
+      "note": "",
+      "paths": [
+        "gate_recipes",
+        "reconcile_reap"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_reconcile_deferred.py::TestStopCap::test_cap_boundary_n_plus_one_drops_the_surplus_and_logs_count"
+        },
+        {
+          "node": "tests/test_reconcile_deferred.py::TestStopCap::test_non_stop_jobs_always_run_when_stop_cap_exhausted"
+        }
+      ],
+      "title": "No unbounded serial external-call drain on the tick path",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "gate_recipes: import path cw.reconcile.gate_recipes -> cw.reconcile.gate_plan_probes. reconcile_reap: import path cw.reconcile.core -> cw.reconcile.gate_plan_probes.",
+      "enforcement": [
+        {
+          "line": 104,
+          "path": "src/cw/reconcile/gate_plan_probes.py",
+          "symbol": "PlanProbes"
+        },
+        {
+          "line": 40,
+          "path": "src/cw/reconcile/probe_store.py",
+          "symbol": "BoundedProbeStore"
+        },
+        {
+          "line": 204,
+          "path": "src/cw/reconcile/dirty_checks.py",
+          "symbol": "DirtyChecks"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/reconcile/probe_store.py replaced `if self.max_captures is not None and self._captures >= self.max_captures:` with `if False:`. test_cap_limits_live_fetches: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/reconcile/prepasses.py replaced `max_captures=PLAN_PREFETCH_MAX_PER_TICK,` with `max_captures=None,`. test_plan_pre_pass_is_bounded_by_the_explicit_cap_and_budget: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S7.16",
+      "item": "§7.16",
+      "note": "",
+      "paths": [
+        "gate_recipes",
+        "reconcile_reap"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_reconcile_gate_plan_probes.py::TestCaptureMirrorsDetect::test_capture_then_lookup_yields_same_candidates_as_live_detect"
+        },
+        {
+          "node": "tests/test_reconcile_gate_plan_probes.py::TestPerTickCap::test_cap_limits_live_fetches"
+        },
+        {
+          "node": "tests/test_reconcile_gate_plan_probes.py::TestPerTickCap::test_budget_spent_stops_further_fetches"
+        },
+        {
+          "node": "tests/test_reconcile_prepasses.py::TestPlanPrefetchPrePass::test_plan_pre_pass_is_bounded_by_the_explicit_cap_and_budget"
+        }
+      ],
+      "title": "A lockless prefetch mirrors its predicate and is bounded",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "claim_screening: import path cw.dispatch.claim.screening -> cw.dispatch.claim.preflight_reach -> cw.executor -> cw.executor.codex -> cw.spawn. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dispatch.lanes -> cw.dispatch.claim -> cw.dispatch.claim.spawn -> cw.spawn.",
+      "enforcement": [
+        {
+          "line": 171,
+          "path": "src/cw/spawn_hooks.py",
+          "symbol": "guard-cwd"
+        },
+        {
+          "line": 172,
+          "path": "src/cw/spawn_hooks.py",
+          "symbol": "guard-busy-wait"
+        },
+        {
+          "line": 407,
+          "path": "src/cw/spawn.py",
+          "symbol": "_write_hook_context"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "The cw-side guards a worker gets are installed by _write_hook_context from spawn_hooks.py. They predate the principle (#4328).",
+          "kind": "read"
+        },
+        {
+          "detail": "tests/test_harness_review_rubric_docs.py pins the wording of the reviewer rubric, not the code. No test fails when a new cw-side restriction is added.",
+          "kind": "grep"
+        }
+      ],
+      "gap": null,
+      "id": "S7.17",
+      "item": "§7.17",
+      "note": "Enforced today by a reviewer's judgement.",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown"
+      ],
+      "tests": [],
+      "title": "Trust the harness",
+      "untested_handling": {
+        "ticket": 4456
+      },
+      "verdict": "untested"
+    },
+    {
+      "applies": true,
+      "applies_basis": "reconcile_reap: import path cw.reconcile.core -> cw.reconcile._shared -> cw.reconcile._shared._reap. claim_screening: import path cw.dispatch.claim.screening -> cw.reconcile -> cw.reconcile._shared -> cw.reconcile._shared._reap. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.orchestrate -> cw.reconcile._shared -> cw.reconcile._shared._reap.",
+      "enforcement": [
+        {
+          "line": 39,
+          "path": "src/cw/reconcile/_shared/_reap.py",
+          "symbol": "resolve_reap_policy"
+        },
+        {
+          "line": 814,
+          "path": "src/cw/models/orchestrator_config/orchestrator.py",
+          "symbol": "_coerce_reap_policy"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/models/orchestrator_config/orchestrator.py replaced `data[\"reap_policy\"] = ReapPolicy.SIGNAL_ONLY` with `data[\"reap_policy\"] = ReapPolicy.AUTO`. test_default_is_signal_only, test_unknown_string_coerces_to_signal_only: 2 passed before, 2 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/reconcile/_shared/_reap.py replaced `return global_cfg.reap_policy` with `return ReapPolicy.AUTO`. test_signal_only_routes_clean_crash_to_blocked: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S8.1",
+      "item": "§8.1",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown",
+        "reconcile_reap"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_config.py::TestOrchestratorConfigReapPolicy::test_default_is_signal_only"
+        },
+        {
+          "node": "tests/test_config.py::TestOrchestratorConfigReapPolicy::test_unknown_string_coerces_to_signal_only"
+        },
+        {
+          "node": "tests/test_reconcile_phantom.py::TestActOnPhantomCandidatesSignalOnly::test_signal_only_routes_clean_crash_to_blocked"
+        },
+        {
+          "node": "tests/test_reconcile_stop_call_sites_guard.py::test_reconcile_stop_call_sites_match_allowlist"
+        },
+        {
+          "node": "tests/test_reconcile_worktree_removal_guard.py::test_reconcile_has_no_worktree_removal_call_sites"
+        }
+      ],
+      "title": "Destructive reap with no authority sign-off",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.executor -> cw.executor.core -> cw.result. reconcile_reap: import path cw.reconcile.core -> cw.reconcile.shipped_release -> cw.result.",
+      "enforcement": [
+        {
+          "line": 318,
+          "path": "src/cw/result.py",
+          "symbol": "emit_result_on"
+        },
+        {
+          "line": 465,
+          "path": "src/cw/result.py",
+          "symbol": "emit_result_locked"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: appended `session.last_result = {}` to src/cw/launch_marker.py. test_no_bypass_of_result_door: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S8.2",
+      "item": "§8.2",
+      "note": "",
+      "paths": [
+        "reconcile_reap",
+        "stage_walk_advance"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_result_door_guard.py::TestNoLastResultAssignmentOutsideDoor::test_no_bypass_of_result_door"
+        },
+        {
+          "node": "tests/test_result_door_guard.py::TestDoorModuleIsExempt::test_door_module_exemption_is_load_bearing"
+        }
+      ],
+      "title": "A second last_result write path outside the door",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dispatch.lanes.",
+      "enforcement": [
+        {
+          "line": 49,
+          "path": "src/cw/dispatch/host_capacity.py",
+          "symbol": "resolve_host_capacity"
+        },
+        {
+          "line": 332,
+          "path": "src/cw/dispatch/lanes.py",
+          "symbol": "_apply_host_capacity_budget"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/dispatch/lanes.py replaced `return min(available_client_slots, host_slots_remaining)` with `return available_client_slots`. test_host_budget_gates_second_client_declaration_order: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S8.3",
+      "item": "§8.3",
+      "note": "",
+      "paths": [
+        "dispatch_loop_lock_shutdown"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_dispatch_host_capacity.py::TestDispatchTickHostCapacity::test_host_budget_gates_second_client_declaration_order"
+        }
+      ],
+      "title": "An admission check that ignores the host-wide ceiling",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.models -> cw.models.tasks -> cw.models.tasks.store. claim_screening: import path cw.dispatch.claim.screening -> cw.models -> cw.models.tasks -> cw.models.tasks.store.",
+      "enforcement": [
+        {
+          "line": 58,
+          "path": "src/cw/models/tasks/store.py",
+          "symbol": "occupies_lane_slot"
+        },
+        {
+          "line": 21,
+          "path": "src/cw/dispatch/claim/lane_stats.py",
+          "symbol": "_lane_occupants_for_client"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/models/tasks/store.py replaced `if session_statuses is None: return False` with `return True`. test_live_worker_park_keeps_the_lane_full, test_launched_fix_worker_is_an_unsettled_claim: 2 passed before, 2 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: appended `return occupies_lane_slot(zz_item)` to src/cw/launch_marker.py. test_every_call_passes_session_statuses: 1 passed before, 1 failed, 1 warning with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S8.4",
+      "item": "§8.4",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_dispatch_lane_slot_release.py::TestCallSitePin::test_every_call_passes_session_statuses"
+        },
+        {
+          "node": "tests/test_dispatch_lane_slot_release.py::TestSettledParkFreesTheSlot::test_live_worker_park_keeps_the_lane_full"
+        },
+        {
+          "node": "tests/test_dispatch_lane_slot_release.py::TestSettledParkFreesTheSlot::test_launched_fix_worker_is_an_unsettled_claim"
+        },
+        {
+          "node": "tests/test_dispatch_lane_slot_release.py::TestSettledParkFreesTheSlot::test_completed_worker_park_lets_pending_row_spawn"
+        }
+      ],
+      "title": "An admission check that frees a parked row's slot by another rule",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "The other emitters are inside the audited areas: reconcile/tasks/merged_completion.py and reconcile/local.py run from reconcile, and dispatch/session_completions.py consumes the event to advance a stage. stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.executor -> cw.executor.core. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dispatch.loop_lifecycle -> cw.codex_background. reconcile_reap: import path cw.reconcile.core -> cw.reconcile.tasks -> cw.reconcile.tasks.merged_completion.",
+      "enforcement": [
+        {
+          "line": 65,
+          "path": "src/cw/cli/stop_hook/command.py",
+          "symbol": "signal_stop"
+        },
+        {
+          "line": 756,
+          "path": "src/cw/codex_background.py",
+          "symbol": "SESSION_COMPLETED"
+        },
+        {
+          "line": 533,
+          "path": "src/cw/executor/core.py",
+          "symbol": "SESSION_COMPLETED"
+        },
+        {
+          "line": 314,
+          "path": "src/cw/reconcile/tasks/merged_completion.py",
+          "symbol": "SESSION_COMPLETED"
+        },
+        {
+          "line": 483,
+          "path": "src/cw/reconcile/usage_limit_mid_turn.py",
+          "symbol": "SESSION_COMPLETED"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Emit sites outside the Stop hook: codex_background.py:756, codex_plan/_run.py:679, codex_impl/_run.py:504, codex_finalize/_run.py:616, executor/core.py:533, orchestrate.py:322, reconcile/codex_boot.py:786, reconcile/fix_session_finished.py:137, reconcile/local.py:452, reconcile/usage_limit_mid_turn.py:483, reconcile/phantom/_events.py:66 and :143, reconcile/tasks/merged_completion.py:314.",
+          "kind": "grep"
+        },
+        {
+          "detail": "The result door itself emits only the audit event, as documented, so that half of the principle holds.",
+          "kind": "read"
+        }
+      ],
+      "gap": {
+        "affects": [],
+        "class": "follow-up",
+        "summary": "The text calls the Stop hook the sole completion-event source, but codex drivers, executor, orchestrate and reconcile sites emit SESSION_COMPLETED themselves. ADR-0018 invariant 3 and ADR-0003 sanction some of them; §7.5 and §8.5 do not record the exceptions, and no test pins the set.",
+        "ticket": 4457
+      },
+      "id": "S8.5",
+      "item": "§8.5",
+      "note": "No A or B acceptance line relies on the Stop hook being the only emitter, so this is a follow-up.",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "reconcile_reap",
+        "stage_walk_advance"
+      ],
+      "tests": [],
+      "title": "A completion-event source competing with the Stop hook",
+      "untested_handling": null,
+      "verdict": "gap"
+    },
+    {
+      "applies": true,
+      "applies_basis": "onboarding_setup_writes: import path cw.cli.maintenance -> cw.config. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config.",
+      "enforcement": [
+        {
+          "line": 1,
+          "path": "src/cw/config.py",
+          "symbol": "config"
+        },
+        {
+          "line": 1,
+          "path": "src/cw/orchestrate.py",
+          "symbol": "orchestrate"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Seven src modules are over 1000 lines at the audited commit (wc -l). The count only selected what to assess; cohesion decided the verdict.",
+          "kind": "grep"
+        }
+      ],
+      "gap": {
+        "affects": [],
+        "class": "follow-up",
+        "summary": "src/cw/config.py and src/cw/orchestrate.py each mix unrelated concerns. The other five modules over 1000 lines are cohesive.",
+        "ticket": 4459
+      },
+      "id": "S8.6",
+      "item": "§8.6",
+      "module_assessments": [
+        {
+          "basis": "One concern: deciding what happens to codex sessions orphaned by a restart. The clean-tree and live-writer probes other codex code imports are the evidence that decision needs.",
+          "lines": 1089,
+          "mixes_unrelated_concerns": false,
+          "path": "src/cw/reconcile/codex_boot.py"
+        },
+        {
+          "basis": "One command's recovery flow. Marker persistence and report formatting serve only that command.",
+          "lines": 1076,
+          "mixes_unrelated_concerns": false,
+          "path": "src/cw/codex_legacy_recovery.py"
+        },
+        {
+          "basis": "Exempt as cohesive by design: the package's exception hierarchy. It also holds lock-name constants and the usage-limit reset parser, both used by exceptions defined there.",
+          "lines": 1046,
+          "mixes_unrelated_concerns": false,
+          "path": "src/cw/exceptions.py"
+        },
+        {
+          "basis": "Mixes a mutating pass (merged-PR retirement, which runs review_monitor.py and writes session state) with a read-only status snapshot and with worker and parent lookups. The three share no state and have different callers.",
+          "lines": 1046,
+          "mixes_unrelated_concerns": true,
+          "path": "src/cw/orchestrate.py"
+        },
+        {
+          "basis": "Mixes path accessors, clients.yaml loading, orchestrator configuration, session-state persistence, lock context managers and client initialisation. #1987 already describes this.",
+          "lines": 1015,
+          "mixes_unrelated_concerns": true,
+          "path": "src/cw/config.py"
+        },
+        {
+          "basis": "One concern: the asynchronous handoff that launches and settles a fix worker.",
+          "lines": 1006,
+          "mixes_unrelated_concerns": false,
+          "path": "src/cw/reconcile/fix_dispatch.py"
+        },
+        {
+          "basis": "Exempt: CLAUDE.md names it as the example of a cohesive single-concern module.",
+          "lines": 1001,
+          "mixes_unrelated_concerns": false,
+          "path": "src/cw/events.py"
+        }
+      ],
+      "note": "The two over-size files under .claude/scripts are outside the assessed set, because CLAUDE.md says the ceiling targets src modules. No line-count ratchet is proposed; one would need a recorded cohesion exemption list.",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "onboarding_setup_writes"
+      ],
+      "tests": [],
+      "title": "A module growing past the ceiling while mixing concerns",
+      "untested_handling": null,
+      "verdict": "gap"
+    },
+    {
+      "applies": true,
+      "applies_basis": "finalize_helper_auto_merge: grep of prep_pr_finalize.py found no approving review call. Arming auto-merge is not an approval (invariant 4). gate_recipes: src/cw/reconcile/gate_recipes.py is one of the area's modules. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.reconcile.gate_recipes.",
+      "enforcement": [
+        {
+          "line": 655,
+          "path": "src/cw/reconcile/gate_recipes.py",
+          "symbol": "_act_auto_approve_review"
+        },
+        {
+          "line": 125,
+          "path": "tests/test_review_approval_guard.py",
+          "symbol": "TestNoReviewApprovalCallPath"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "The three invariants and the guard cover src only. Outside src, .claude/scripts/post_review.py:262 accepts an APPROVE event, which the interactive post-review and review-sweep commands use. It is not on an audited path and does not violate the invariant as written, but the ADR title is broader than its invariants.",
+          "kind": "grep"
+        },
+        {
+          "detail": "Reverted mutation: appended `return [\"gh\", \"pr\", \"review\", \"--approve\"]` to src/cw/gh/branches.py. test_no_gh_pr_review_approve: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S8.7",
+      "item": "§8.7",
+      "note": "The invariant is a prohibition, so the scan itself is the enforcement point. _act_auto_approve_review approves a cw queue row, not a GitHub review.",
+      "paths": [
+        "finalize_helper_auto_merge",
+        "gate_recipes",
+        "signoff_finalize_gate"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_review_approval_guard.py::TestNoReviewApprovalCallPath::test_no_gh_pr_review_approve"
+        },
+        {
+          "node": "tests/test_review_approval_guard.py::TestNoReviewApprovalCallPath::test_no_graphql_approve_review"
+        },
+        {
+          "node": "tests/test_review_approval_guard.py::TestNoReviewApprovalCallPath::test_no_rest_approve_review"
+        }
+      ],
+      "title": "An approval-granting call anywhere in src",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "onboarding_setup_writes: import path cw.cli.maintenance -> cw.config. stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.dev_queue.plan_signing -> cw.config. gate_recipes: import path cw.reconcile.gate_recipes -> cw.config. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config. reconcile_reap: import path cw.reconcile.core -> cw.config.",
+      "enforcement": [
+        {
+          "line": 433,
+          "path": "src/cw/config.py",
+          "symbol": "mutate_state"
+        },
+        {
+          "line": 387,
+          "path": "src/cw/config.py",
+          "symbol": "sessions_lock"
+        },
+        {
+          "line": 718,
+          "path": "src/cw/config.py",
+          "symbol": "save_state"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "33 save_state call sites: 12 lexically inside `with sessions_lock(...)` (one of them mutate_state itself), 21 in helpers that rely on a caller holding it. Six of those helpers do not say so in their docstring, although the mutate_state docstring says they must: cli/stop_hook/staged_emit.py:86 and :123, reconcile/_shared/_roster.py:304, reconcile/fix_session_finished.py:209, reconcile/liveness.py:749, reconcile/locked_sweeps.py:458.",
+          "kind": "read"
+        },
+        {
+          "detail": "Runtime probe: a temporary pytest plugin recorded every save_state call made from src/cw together with whether the sessions_lock rank was held, over 8494 passing unit tests. No command, hook or reconcile() entry point saved without the lock. The unlocked calls that remained were reconcile helpers a test calls directly and saves made by test stubs.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Each helper seen unlocked is called in src only from reconcile/locked_sweeps.py, which runs inside reconcile/core.py _reconcile_locked, entered at core.py:248 inside `with sessions_lock(bounded=True)`.",
+          "kind": "grep"
+        },
+        {
+          "detail": "Nothing in tests fails when a new save_state caller takes no lock.",
+          "kind": "read"
+        }
+      ],
+      "gap": null,
+      "id": "S8.8",
+      "item": "§8.8",
+      "note": "Judged against the invariant's purpose, an exclusive lock over load, mutate and save. The literal text, which allows only mutate_state, is stricter than the code; the relaxed rule is written only in the mutate_state docstring. That mismatch is in the text-drift ticket.",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "gate_recipes",
+        "onboarding_setup_writes",
+        "reconcile_reap",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [],
+      "title": "Bare load, mutate, save outside the lock",
+      "untested_handling": {
+        "ticket": 4454
+      },
+      "verdict": "untested"
+    },
+    {
+      "applies": true,
+      "applies_basis": "reconcile_reap: import path cw.reconcile.core -> cw.reconcile.tasks -> cw.reconcile.tasks.merged_completion. claim_screening: import path cw.dispatch.claim.screening -> cw.reconcile -> cw.reconcile.tasks -> cw.reconcile.tasks.merged_completion. gate_recipes: import path cw.reconcile.gate_recipes -> cw.reconcile.gate_recipe_comments -> cw.reconcile.tasks -> cw.reconcile.tasks.merged_completion.",
+      "enforcement": [
+        {
+          "line": 218,
+          "path": "src/cw/reconcile/tasks/merged_completion.py",
+          "symbol": "complete_timed_out_merged_tasks"
+        },
+        {
+          "line": 165,
+          "path": "src/cw/reconcile/tasks/merged_completion.py",
+          "symbol": "_filter_merged_candidates"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "branch_exists_on_origin (src/cw/gh/branches.py) has no production caller; it is only re-exported in reconcile/_deps.py. No code path infers completion from a missing branch.",
+          "kind": "grep"
+        },
+        {
+          "detail": "Completion of a timed-out row requires merged-PR evidence in merged_completion.py. The tests there cover merged and unmerged PRs; none would fail if a branch-absence completion were added.",
+          "kind": "read"
+        }
+      ],
+      "gap": null,
+      "id": "S8.9",
+      "item": "§8.9",
+      "note": "The branch_state annotation and the revert_stalled_headless_sessions function the ADR names no longer exist; recorded in the text-drift ticket.",
+      "paths": [
+        "claim_screening",
+        "gate_recipes",
+        "reconcile_reap"
+      ],
+      "tests": [],
+      "title": "Routing a task to COMPLETED on branch absence",
+      "untested_handling": {
+        "ticket": 4455
+      },
+      "verdict": "untested"
+    },
+    {
+      "applies": true,
+      "applies_basis": "stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.dev_queue -> cw.dev_queue.lifecycle. gate_recipes: import path cw.reconcile.gate_recipes -> cw.dev_queue -> cw.dev_queue.lifecycle. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.dev_queue -> cw.dev_queue.lifecycle. claim_screening: import path cw.dispatch.claim.screening -> cw.dev_queue -> cw.dev_queue.lifecycle. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dev_queue -> cw.dev_queue.lifecycle. reconcile_reap: import path cw.reconcile.core -> cw.dev_queue -> cw.dev_queue.lifecycle.",
+      "enforcement": [
+        {
+          "line": 152,
+          "path": "src/cw/dev_queue/lifecycle.py",
+          "symbol": "transition_task_status"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "The only direct TicketTask status assignment in src is inside transition_task_status. The other status assignments whose value is not a SessionStatus member are operator_client.py (HTTP error), pr_hydrate/watched.py (watched PR) and reconcile/shipped_release.py _close_unpinned (restores a Session's prior status).",
+          "kind": "grep"
+        },
+        {
+          "detail": "No test at the audited commit fails on a new direct assignment. The pin added with this report does; it cannot see setattr or model_copy(update=...).",
+          "kind": "read"
+        },
+        {
+          "detail": "Reverted mutation: appended `zz_item.status = QueueItemStatus.FAILED` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: appended `zz_item.status = new_status` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S8.10",
+      "item": "§8.10",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown",
+        "gate_recipes",
+        "reconcile_reap",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [],
+      "title": "Direct task.status assignment outside the seam",
+      "untested_handling": {
+        "pinning_test": "tests/test_architecture_conformance_pins.py::test_task_status_is_assigned_only_in_the_transition_seam"
+      },
+      "verdict": "untested"
+    },
+    {
+      "applies": false,
+      "applies_basis": "Not applicable: the inverse of §7.11, which governs plans and tickets rather than runtime code.",
+      "enforcement": [],
+      "evidence": [],
+      "gap": null,
+      "id": "S8.11",
+      "item": "§8.11",
+      "note": "",
+      "paths": [],
+      "tests": [],
+      "title": "A touch-point list enumerated by reading",
+      "untested_handling": null,
+      "verdict": null
+    },
+    {
+      "applies": true,
+      "applies_basis": "reconcile_reap: import path cw.reconcile.core -> cw.reconcile.locked_sweeps -> cw.reconcile.routed_result_sessions. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dispatch.lanes -> cw.dispatch.stale_breadcrumbs -> cw.reconcile.routed_result_sessions.",
+      "enforcement": [
+        {
+          "line": 613,
+          "path": "src/cw/reconcile/routed_result_sessions.py",
+          "symbol": "sweep_routed_result_sessions"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "The sweep only proposes for such a session; an operating session completes it with `cw doctor --reap`. #2525 lists three options and none is chosen. The shipped-row (#2715) and finished-fix-session (#4034) subsets are already decided by amendments.",
+          "kind": "read"
+        }
+      ],
+      "gap": {
+        "affects": [],
+        "class": "follow-up",
+        "summary": "Whether cw may automatically complete an ACTIVE session whose result was already routed is undecided, so invariant 3 has no settled reading for that state.",
+        "ticket": 2525
+      },
+      "id": "S8.13",
+      "item": "§8.13",
+      "note": "Open decision, not a shown violation. The condition on B2 is recorded on the ticket entry and holds.",
+      "paths": [
+        "dispatch_loop_lock_shutdown",
+        "reconcile_reap"
+      ],
+      "tests": [],
+      "title": "A quiet-for-N-minutes disposition",
+      "untested_handling": null,
+      "verdict": "gap"
+    },
+    {
+      "applies": true,
+      "applies_basis": "onboarding_setup_writes: import path cw.cli.maintenance -> cw.config -> cw._lock_guard. stage_walk_advance: import path cw.dispatch.routing -> cw.events -> cw._lock_guard. gate_recipes: import path cw.reconcile.gate_recipes -> cw.config -> cw._lock_guard. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config -> cw._lock_guard. claim_screening: import path cw.dispatch.claim.screening -> cw.dev_queue -> cw.dev_queue.storage -> cw._lock_guard. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config -> cw._lock_guard. reconcile_reap: import path cw.reconcile.core -> cw.config -> cw._lock_guard.",
+      "enforcement": [
+        {
+          "line": 54,
+          "path": "src/cw/_lock_guard.py",
+          "symbol": "LockRank"
+        },
+        {
+          "line": 171,
+          "path": "src/cw/_lock_guard.py",
+          "symbol": "_check_reentry"
+        },
+        {
+          "line": 220,
+          "path": "src/cw/_lock_guard.py",
+          "symbol": "_check_order"
+        },
+        {
+          "line": 238,
+          "path": "src/cw/_lock_guard.py",
+          "symbol": "lock_guard"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/_lock_guard.py replaced `raise CwLockReentrancyError(msg` with `raise RuntimeError(msg) raise CwLockReentrancyError(msg`. test_every_guarded_lock_refuses_same_thread_reentry: 12 passed before, 12 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/_lock_guard.py replaced `if enforced: raise CwLockOrderError(` with `if False: raise CwLockOrderError(`. test_descending_order_raises_under_debug, test_nothing_acquired_under_a_leaf: 5 passed before, 5 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/_lock_guard.py replaced `_emit(\"reentry\", lock, held)` with `nothing`. test_swallowed_reentry_is_recorded_and_fails: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S8.14.1",
+      "item": "§8.14",
+      "note": "",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown",
+        "gate_recipes",
+        "onboarding_setup_writes",
+        "reconcile_reap",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_lock_guard.py::test_every_guarded_lock_refuses_same_thread_reentry"
+        },
+        {
+          "node": "tests/test_lock_guard.py::test_descending_order_raises_under_debug"
+        },
+        {
+          "node": "tests/test_lock_guard.py::test_nothing_acquired_under_a_leaf"
+        },
+        {
+          "node": "tests/test_lock_guard.py::test_every_flock_context_manager_is_guarded_or_exempt"
+        },
+        {
+          "node": "tests/test_lock_invariants.py::test_swallowed_reentry_is_recorded_and_fails"
+        }
+      ],
+      "title": "Acquiring a lock against the hierarchy or re-entering it",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "stage_walk_advance: src/cw/dispatch/routing/__init__.py is one of the area's modules. signoff_finalize_gate: src/cw/dispatch/review_gates.py is one of the area's modules. reconcile_reap: import path cw.reconcile.core -> cw.reconcile._shared -> cw.reconcile._shared._routing.",
+      "enforcement": [
+        {
+          "line": 76,
+          "path": "src/cw/dispatch/impl_gates.py",
+          "symbol": "_should_gate_for_unconcluded_finalize_regress_merge"
+        },
+        {
+          "line": 245,
+          "path": "src/cw/dispatch/review_gates.py",
+          "symbol": "_should_gate_for_review_staleness"
+        },
+        {
+          "line": 697,
+          "path": "src/cw/dispatch/routing/__init__.py",
+          "symbol": "_route_staged_decision"
+        },
+        {
+          "line": 198,
+          "path": "src/cw/dispatch/session_completions.py",
+          "symbol": "apply_staged_decision"
+        },
+        {
+          "line": 556,
+          "path": "src/cw/reconcile/_shared/_routing.py",
+          "symbol": "apply_staged_decision"
+        },
+        {
+          "line": 563,
+          "path": "src/cw/reconcile/_shared/_routing.py",
+          "symbol": "_route_staged_decision"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Temporary probe under sessions_lock with the empty allowlist, through _apply_sentinel_to_task. IMPL with a recorded finalize-regress head: 1 git launch, for a RUNNING row and for a parked-row rescue. REVIEW with a recorded reviewed tip: 2 git launches in both cases. Locks held each time: sessions and dev_queue. A plain IMPL row launched none.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Same probe through `cw spawn complete` and dispatch/session_completions.py: 1 launch for IMPL, 2 for REVIEW, same locks held.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "All three routes into _route_staged_decision were traced: session_completions.py:198, reconcile/_shared/_routing.py:556 (RUNNING row) and the direct call at :563 (parked-row rescue). Only the dispatch-loop consumer holds the dev-queue lock alone.",
+          "kind": "read"
+        },
+        {
+          "detail": "The docstring near review_gates.py:328 says the gate runs only under the dev-queue lock and so ADR-0019 is not engaged. The probe contradicts it.",
+          "kind": "read"
+        }
+      ],
+      "gap": {
+        "affects": [
+          4420,
+          4423
+        ],
+        "class": "blocks-2.0",
+        "summary": "The IMPL and REVIEW stage-advance gates run git while sessions_lock is held, and the exception allowlist is empty.",
+        "ticket": 4230
+      },
+      "id": "S8.14.2",
+      "item": "§8.14",
+      "note": "B1 and B2 add stage-advance stops on this path, so they would inherit the violation.",
+      "paths": [
+        "reconcile_reap",
+        "signoff_finalize_gate",
+        "stage_walk_advance"
+      ],
+      "tests": [],
+      "title": "A subprocess added under sessions_lock",
+      "untested_handling": null,
+      "verdict": "gap"
+    },
+    {
+      "applies": true,
+      "applies_basis": "reconcile_reap: import path cw.reconcile.core -> cw.reconcile.deferred. gate_recipes: import path cw.reconcile.gate_recipes -> cw.reconcile.deferred.",
+      "enforcement": [
+        {
+          "line": 254,
+          "path": "src/cw/reconcile/deferred.py",
+          "symbol": "run_post_lock_jobs"
+        },
+        {
+          "line": 202,
+          "path": "src/cw/reconcile/deferred.py",
+          "symbol": "_plan_drain"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/reconcile/deferred.py replaced `elif stops_admitted < max_stops:` with `elif True:`. test_cap_boundary_n_plus_one_drops_the_surplus_and_logs_count, test_non_stop_jobs_always_run_when_stop_cap_exhausted: 2 passed before, 2 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S8.15",
+      "item": "§8.15",
+      "note": "",
+      "paths": [
+        "gate_recipes",
+        "reconcile_reap"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_reconcile_deferred.py::TestStopCap::test_cap_boundary_n_plus_one_drops_the_surplus_and_logs_count"
+        },
+        {
+          "node": "tests/test_reconcile_deferred.py::TestStopCap::test_non_stop_jobs_always_run_when_stop_cap_exhausted"
+        }
+      ],
+      "title": "An unbounded serial external-call drain on the tick path",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "gate_recipes: import path cw.reconcile.gate_recipes -> cw.reconcile.gate_plan_probes. reconcile_reap: import path cw.reconcile.core -> cw.reconcile.gate_plan_probes.",
+      "enforcement": [
+        {
+          "line": 104,
+          "path": "src/cw/reconcile/gate_plan_probes.py",
+          "symbol": "PlanProbes"
+        },
+        {
+          "line": 40,
+          "path": "src/cw/reconcile/probe_store.py",
+          "symbol": "BoundedProbeStore"
+        },
+        {
+          "line": 204,
+          "path": "src/cw/reconcile/dirty_checks.py",
+          "symbol": "DirtyChecks"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "Every test this row names passed at the audited commit. What each one catches was checked by a reverted mutation or by reading its assertions.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/reconcile/probe_store.py replaced `if self.max_captures is not None and self._captures >= self.max_captures:` with `if False:`. test_cap_limits_live_fetches: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/reconcile/prepasses.py replaced `max_captures=PLAN_PREFETCH_MAX_PER_TICK,` with `max_captures=None,`. test_plan_pre_pass_is_bounded_by_the_explicit_cap_and_budget: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        }
+      ],
+      "gap": null,
+      "id": "S8.16",
+      "item": "§8.16",
+      "note": "",
+      "paths": [
+        "gate_recipes",
+        "reconcile_reap"
+      ],
+      "tests": [
+        {
+          "node": "tests/test_reconcile_gate_plan_probes.py::TestCaptureMirrorsDetect::test_capture_then_lookup_yields_same_candidates_as_live_detect"
+        },
+        {
+          "node": "tests/test_reconcile_gate_plan_probes.py::TestPerTickCap::test_cap_limits_live_fetches"
+        },
+        {
+          "node": "tests/test_reconcile_gate_plan_probes.py::TestPerTickCap::test_budget_spent_stops_further_fetches"
+        },
+        {
+          "node": "tests/test_reconcile_prepasses.py::TestPlanPrefetchPrePass::test_plan_pre_pass_is_bounded_by_the_explicit_cap_and_budget"
+        }
+      ],
+      "title": "A lockless prefetch that drifts from its in-lock step",
+      "untested_handling": null,
+      "verdict": "conforms"
+    },
+    {
+      "applies": true,
+      "applies_basis": "claim_screening: import path cw.dispatch.claim.screening -> cw.dispatch.claim.preflight_reach -> cw.executor -> cw.executor.codex -> cw.spawn. dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.dispatch.lanes -> cw.dispatch.claim -> cw.dispatch.claim.spawn -> cw.spawn.",
+      "enforcement": [
+        {
+          "line": 171,
+          "path": "src/cw/spawn_hooks.py",
+          "symbol": "guard-cwd"
+        },
+        {
+          "line": 172,
+          "path": "src/cw/spawn_hooks.py",
+          "symbol": "guard-busy-wait"
+        },
+        {
+          "line": 407,
+          "path": "src/cw/spawn.py",
+          "symbol": "_write_hook_context"
+        }
+      ],
+      "evidence": [
+        {
+          "detail": "The cw-side guards a worker gets are installed by _write_hook_context from spawn_hooks.py. They predate the principle (#4328).",
+          "kind": "read"
+        },
+        {
+          "detail": "tests/test_harness_review_rubric_docs.py pins the wording of the reviewer rubric, not the code. No test fails when a new cw-side restriction is added.",
+          "kind": "grep"
+        }
+      ],
+      "gap": null,
+      "id": "S8.17",
+      "item": "§8.17",
+      "note": "Enforced today by a reviewer's judgement.",
+      "paths": [
+        "claim_screening",
+        "dispatch_loop_lock_shutdown"
+      ],
+      "tests": [],
+      "title": "Restricting the harness from inside cw",
+      "untested_handling": {
+        "ticket": 4456
+      },
+      "verdict": "untested"
+    }
+  ],
+  "schema_version": 1,
+  "tests_added": [
+    "tests/test_architecture_conformance_pins.py",
+    "tests/test_rfc_0026_conformance_audit_docs.py"
+  ],
+  "tickets": [
+    {
+      "class": "blocks-2.0",
+      "condition": null,
+      "kind": "gap",
+      "number": 4230,
+      "origin": "linked",
+      "rows": [
+        "ADR-0019.3",
+        "S7.14.2",
+        "S8.14.2"
+      ],
+      "title": "debt(dispatch): stage-advance gates run git while sessions_lock is held (ADR-0019)"
+    },
+    {
+      "class": "follow-up",
+      "condition": {
+        "acceptance_line": "Reuse durable queue state. Test restart, repeated ticks, automatic recovery, direct stage entry, stale approval, concurrent release and a result spanning multiple stages.",
+        "checked_ticket": 4423,
+        "holds": true,
+        "reasoning": "Each of the seven scenarios asserts the outcome of a queue row or an approval. #2525 concerns only an ACTIVE session whose result was already routed and whose row is no longer RUNNING for it. No scenario names that state, and a Stop hook that fires normally completes the session under all three options in #2525. The shipped-row (#2715) and finished-fix-session (#4034) subsets are already decided. Limit: a B2 test must let its worker session complete normally, because claim screening defers a release onto a worktree that such a stranded session still occupies.",
+        "text": "B2's restart and automatic-recovery test must not depend on the open behavior"
+      },
+      "kind": "gap",
+      "number": 2525,
+      "origin": "linked",
+      "rows": [
+        "ADR-0014.3",
+        "S7.13",
+        "S8.13"
+      ],
+      "title": "design(reconcile): ADR decision on automatically completing an ACTIVE session whose result was already routed (ADR-0014 invariant 3)"
+    },
+    {
+      "class": null,
+      "condition": null,
+      "kind": "untested",
+      "number": 4454,
+      "origin": "filed",
+      "rows": [
+        "ADR-0005",
+        "S7.8",
+        "S8.8"
+      ],
+      "title": "test(state): fail when a save_state caller does not hold sessions_lock (ADR-0005)"
+    },
+    {
+      "class": null,
+      "condition": null,
+      "kind": "untested",
+      "number": 4455,
+      "origin": "filed",
+      "rows": [
+        "ADR-0009",
+        "S7.9",
+        "S8.9"
+      ],
+      "title": "test(reconcile): fail when a missing branch completes a task (ADR-0009)"
+    },
+    {
+      "class": null,
+      "condition": null,
+      "kind": "untested",
+      "number": 4456,
+      "origin": "filed",
+      "rows": [
+        "S7.17",
+        "S8.17"
+      ],
+      "title": "test(spawn): fail when cw adds a new harness restriction without a recorded reason (ARCHITECTURE §7.17)"
+    },
+    {
+      "class": "follow-up",
+      "condition": null,
+      "kind": "gap",
+      "number": 4457,
+      "origin": "filed",
+      "rows": [
+        "S7.5",
+        "S8.5"
+      ],
+      "title": "docs(arch): §7.5 and §8.5 call the Stop hook the sole completion-event source, but other sites emit session.completed"
+    },
+    {
+      "class": "follow-up",
+      "condition": null,
+      "kind": "gap",
+      "number": 4458,
+      "origin": "filed",
+      "rows": [
+        "ADR-0020.5"
+      ],
+      "title": "debt(messages): recovery text still says \"by hand\" and \"yourself\" (ADR-0020 invariant 5)"
+    },
+    {
+      "class": "follow-up",
+      "condition": null,
+      "kind": "gap",
+      "number": 4459,
+      "origin": "filed",
+      "rows": [
+        "S7.6",
+        "S8.6"
+      ],
+      "title": "debt(modules): config.py and orchestrate.py mix unrelated concerns (ARCHITECTURE §7.6)"
+    },
+    {
+      "class": "follow-up",
+      "condition": null,
+      "kind": "doc_drift",
+      "number": 4460,
+      "origin": "filed",
+      "rows": [
+        "ADR-0001.2"
+      ],
+      "title": "docs(adr): ADR text that no longer matches the code (0001, 0003, 0005, 0007 index, 0009, 0012, 0019)"
+    }
+  ],
+  "undocumented_dependencies": [
+    "The rule that a helper may call save_state when its caller holds sessions_lock is written only in the mutate_state docstring. ADR-0005 and §7.8 allow only mutate_state.",
+    "ADR-0019's exceptions table lists #2545, #2557 and #2563 to #2566 as open. All six are closed and SUBPROCESS_UNDER_SESSIONS_ALLOWLIST is empty, while #4230 is a live violation the table does not list.",
+    "ADR-0001's invariants name two retired statuses. No document says which of them apply to BLOCKED_ON_USER.",
+    "The set of sites allowed to emit session.completed besides the Stop hook is not written down in one place.",
+    "ADR-0012's title covers all of cw, but its invariants cover src only. .claude/scripts/post_review.py accepts an APPROVE event for interactive use.",
+    "docs/adr/README.md lists ADR-0007 as Proposed; the ADR itself says Deferred."
+  ],
+  "verdicts": [
+    "conforms",
+    "gap",
+    "untested"
+  ]
+}
