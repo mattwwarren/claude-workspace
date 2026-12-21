@@ -330,6 +330,22 @@ def _test_node_exists(node: str, repo: Path) -> bool:
     return True
 
 
+def _pinning_problems(
+    twin: dict[str, Any], repo: Path, *, at_audited_commit: bool
+) -> Iterator[str]:
+    """Resolve pinning tests, except ones this PR adds on the audited tree."""
+    for row in twin["rows"]:
+        node = (row["untested_handling"] or {}).get("pinning_test")
+        if not node:
+            continue
+        file_name = node.split("::", 1)[0]
+        added_later = file_name in twin["tests_added"]
+        if at_audited_commit and added_later and not (repo / file_name).is_file():
+            continue
+        if not _test_node_exists(node, repo):
+            yield f"{row['id']}: pinning test {node} does not exist"
+
+
 def _law_problems(twin: dict[str, Any], repo: Path, numbers: set[int]) -> Iterator[str]:
     architecture = (repo / "ARCHITECTURE.md").read_text(encoding="utf-8")
     superseded = _superseded_in_effect(architecture)
@@ -373,6 +389,7 @@ def live_problems(
     problems = [
         *_numbering_problems(twin, numbers, s7, s8),
         *_law_problems(twin, repo, numbers),
+        *_pinning_problems(twin, repo, at_audited_commit=at_audited_commit),
     ]
     for entry in twin["not_law"]:
         if entry["supersession_marker"]:
@@ -731,6 +748,13 @@ _LIVE_CASES: dict[str, tuple[_Mutation, str]] = {
         lambda t: t["not_law"][1]["supersession_marker"].update(symbol="gone"),
         "ADR-0003: gone is not in ARCHITECTURE.md",
     ),
+    "pinning test": (
+        _set(
+            "S8.1",
+            untested_handling={"pinning_test": "tests/test_new.py::test_gone"},
+        ),
+        "S8.1: pinning test tests/test_new.py::test_gone does not exist",
+    ),
     "assessed module": (
         lambda t: _by_id(t, "S7.6")["module_assessments"][0].update(path="src/no.py"),
         "S7.6: assessed module src/no.py does not exist",
@@ -754,6 +778,7 @@ class TestValidatorRejects:
             "ARCHITECTURE.md": _FAKE_ARCHITECTURE,
             "src/seam.py": "def seam() -> None:\n    ...\n",
             "tests/test_seam.py": _FAKE_TEST,
+            "tests/test_new.py": "def test_pin() -> None: ...\n",
             "docs/adr/README.md": "index",
         }
         for name, status in _FAKE_ADRS.items():
@@ -840,6 +865,16 @@ class TestValidatorRejects:
         assert live_problems(twin, repo) == [
             "adr_numbers differ from the tree",
             "architecture numbering differs from the tree",
+        ]
+
+    def test_an_added_pinning_file_may_be_absent_only_at_the_audited_commit(
+        self, repo: Path
+    ) -> None:
+        (repo / "tests/test_new.py").unlink()
+
+        assert live_problems(_valid_twin(), repo) == []
+        assert live_problems(_valid_twin(), repo, at_audited_commit=False) == [
+            "S8.1: pinning test tests/test_new.py::test_pin does not exist"
         ]
 
     def test_a_removed_adr_is_reported_after_the_audited_commit(
