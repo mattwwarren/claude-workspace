@@ -71,7 +71,7 @@ The enforcement column shows the first enforcement point. The test column shows 
 
 | id | item | applies | enforcement | test | verdict | ticket | class |
 |---|---|---|---|---|---|---|---|
-| ADR-0000 | Session lifecycle runs on `claude --bg` and its supervisor | yes | `src/cw/native_daemon.py:489` | `tests/test_native_daemon.py` (2) | conforms | - | - |
+| ADR-0000 | Session lifecycle runs on `claude --bg` and its supervisor | yes | `src/cw/native_daemon.py:471` | `tests/test_native_daemon.py` (2) | conforms | - | - |
 | ADR-0001.1 | Parked tasks pin their Session: the session and worktree survive | yes | `src/cw/session_retention.py:176` | `tests/test_session_retention.py` (2) | conforms | - | - |
 | ADR-0001.2 | Parked tasks pin their Session: invariants 2 and 4 on retired statuses | yes | `src/cw/models/enums/queue_status.py:9` | - | gap | #4460 | follow-up |
 | ADR-0002 | Blocker carries an explicit retry policy | yes | `src/cw/auto_dev_result/schema/_models.py:384` | `tests/test_auto_dev_result.py` (3) | conforms | - | - |

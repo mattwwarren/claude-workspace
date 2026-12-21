@@ -74,7 +74,7 @@
     ]
   },
   "audited_commit": "7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4",
-  "audited_commit_date": "2026-12-21T14:36:55-05:00",
+  "audited_commit_date": "2026-12-21T17:28:56-05:00",
   "counts": {
     "conforms": 36,
     "gap": 12,
@@ -106,7 +106,7 @@
   ],
   "method": [
     "git fetch origin main",
-    "git rev-parse HEAD (at the start of the audit, equal to origin/main: 7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4)",
+    "git rev-parse HEAD (cff72ebe078c5d59f86a65ec1a9087aeccb65827 at the start of the audit; re-verified after moving to 7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4)",
     "Tool versions: git 2.56.1, gh 2.108.0, Python 3.13.18, uv 0.14.0",
     "grep -m1 'Status:' docs/adr/[0-9]*.md",
     "grep -n 'superseded by' ARCHITECTURE.md",
