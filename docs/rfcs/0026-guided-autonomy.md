@@ -65,18 +65,18 @@ Make the running dispatcher honor each client's selected stops while other clien
 
 | Wave | Sprint 1 | Exit evidence |
 | --- | --- | --- |
-| 0 | S1, S2 | Harness results and command inventory |
+| 0 | S1, S2, S3, S4 | Harness results, command inventory, decision records and a conformance baseline |
 | 1 | A1, B1, B4 | Scoped setup, enforceable boundaries and session tests |
 | 2 | A2, B2 | Guided handoff and durable stops |
 | 3 | B3 | Explicit opt-in for future issues |
 | 4 | A3 | Tested documentation paths |
-| 5 | A4 | Release decision with evidence |
+| 5 | A4, A5 | Conformance verdict on the candidate, then a release decision with evidence |
 
 ## Resolved decisions
 
-- **D-1 — Recipes per client.** Start with one issue and no dispatch tick. Allow gh and harness workers. Intermediate operators own ticks or a session loop. Advanced operators run services. Keep the existing singleton lock.
-- **D-2 — Human merge.** New PR workflows leave an open PR with auto-merge off. Verify repository permissions separately. Preserve existing explicit choices on upgrade. Never silently enable auto-merge when relaxing stage approvals.
-- **D-3 — Training.** Each approval applies once. Offer to change future settings only after a complete guided run. Preview the diff and preserve settings on dismissal. The dispatcher enforces queue boundaries while skills guide choices within a phase.
+- **D-1 — Recipes per client.** Start with one issue and no dispatch tick. Allow gh and harness workers. Intermediate operators own ticks or a session loop. Advanced operators run services. Keep the existing singleton lock. Recorded in [ADR-0028](../adr/0028-one-dispatcher-per-state-directory.md).
+- **D-2 — Human merge.** New PR workflows leave an open PR with auto-merge off. Verify repository permissions separately. Preserve existing explicit choices on upgrade. Never silently enable auto-merge when relaxing stage approvals. Recorded in [ADR-0026](../adr/0026-new-pr-workflows-leave-merging-to-a-human.md), which applies to new setups only.
+- **D-3 — Training.** Each approval applies once. Offer to change future settings only after a complete guided run. Preview the diff and preserve settings on dismissal. The dispatcher enforces queue boundaries while skills guide choices within a phase. Recorded in [ADR-0027](../adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md).
 - **D-4 — Native capabilities first.** Test Claude Code, Codex and OpenCode individually. Isolate demonstrated limitations by capability, including OpenCode notification gaps. Carry forward tested native mechanisms and avoid a new policy service.
 - **D-5 — Evidence before cleanup.** Distinguish attempted calls, working paths and undocumented dependencies. Record versions and reproducible steps without private transcripts, tokens or client details.
 
@@ -108,12 +108,43 @@ Make the running dispatcher honor each client's selected stops while other clien
   - Report aggregate usage by source, time window and coverage. Check skill, hook, CI, service and recovery callers before recommending retirement.
   - Classify each candidate as correct the docs, retain, investigate or remove with migration. Cross-reference existing work including #2126 and #2131.
 
+### S3 — Record the 2.0 architecture decisions as ADRs
+
+- **Epic:** none
+- **Wave:** 0
+- **Sprint:** 1
+- **Depends on:** none
+- **Context:** D-1 to D-5 live only in this RFC. The finalize helper, stage walk, gate recipes, onboarding and operator surfaces must agree on D-2 and D-3, so implementers and reviewers need a record to cite.
+- **Scope:** D-1, D-2, D-3
+- **Acceptance:**
+  - One ADR per decision that qualifies (expected: D-2 and D-3), written from `docs/adr/template.md`. Use the next free number at write time, since other branches may add ADRs. Each names the invariant, the modules that must honor it, the alternatives it closes off, and the test or ticket that enforces it (A1, B1, B2, B3).
+  - Each ADR states its relation to ADR-0005, ADR-0011, ADR-0012, ADR-0014, ADR-0019 and ADR-0020 where it touches them, and supersedes nothing silently.
+  - `docs/adr/README.md` index updated. `ARCHITECTURE.md` gains a §7 principle (one quotable sentence with its source) and a §8 anti-pattern for each new invariant, for example silently enabling auto-merge while relaxing a stage stop, and enforcing a dispatcher stop only in a skill.
+  - A1, B1, B2 and B3 each cite the ADR they must conform to, by comment on the issue.
+  - Amend `docs/rfcs/0026-guided-autonomy.md` and `docs/roadmap-2.0.md` so they match the milestone: add S3 (#4447), S4 (#4448) and A5 (#4449) to Phasing, Tickets and the Issues footer, list the issues pulled into milestone 31 since the plan, and cite the new ADRs next to D-2 and D-3.
+  - Documentation only. No behavior change.
+
+### S4 — Audit current code against ARCHITECTURE.md and accepted ADRs on the 2.0 paths
+
+- **Epic:** none
+- **Wave:** 0
+- **Sprint:** 1
+- **Depends on:** none
+- **Context:** This RFC changes enforcement paths that existing ADRs and `ARCHITECTURE.md` already govern, and nobody has checked how well the code conforms there. Two violations are known and open: #4230 (ADR-0019) and #2525 (ADR-0014).
+- **Scope:** D-5
+- **Acceptance:**
+  - A report in `docs/` (with a machine-readable twin, following the `rfc-0024-m0-baseline-2026-12` pattern) that lists each Accepted ADR (0000 onward) and each `ARCHITECTURE.md` §7 principle and §8 anti-pattern that applies on those paths. For each, give the enforcement point (`file:line`), the test that fails on a violation, and a verdict: conforms, gap, or untested.
+  - Proposed ADRs and ADRs marked Superseded are listed separately and not counted as law.
+  - Every gap is filed as a ticket or linked to an existing one (#4230 and #2525 at minimum). Each is classified blocks-2.0 or follow-up. Blocks-2.0 gaps join milestone 31 and are recorded as dependencies of the B or A ticket they affect.
+  - Every `untested` verdict gets a test ticket, or a pinning test in this PR when it is trivial. No production behavior changes.
+  - The report names the commit audited. A5 re-runs the same checklist at the release candidate.
+
 ### A1 — Preview setup and protect the first PR
 
 - **Epic:** I
 - **Wave:** 1
 - **Sprint:** 1
-- **Depends on:** S1
+- **Depends on:** S1, S3
 - **Context:** Default onboarding combines repo changes with a global permission. Missing project config allows auto-merge.
 - **Scope:** D-1, D-2, D-4
 - **Acceptance:**
@@ -126,7 +157,7 @@ Make the running dispatcher honor each client's selected stops while other clien
 - **Epic:** II
 - **Wave:** 1
 - **Sprint:** 1
-- **Depends on:** S1
+- **Depends on:** S1, S3, S4
 - **Context:** A worker can report several stages at once. A stop applied only after completion can arrive too late.
 - **Scope:** D-1, D-3, D-4
 - **Acceptance:**
@@ -139,7 +170,7 @@ Make the running dispatcher honor each client's selected stops while other clien
 - **Epic:** II
 - **Wave:** 1
 - **Sprint:** 1
-- **Depends on:** S1
+- **Depends on:** S1, S4
 - **Context:** A foreground loop and a queued alert do not prove session ownership or that an operator acted.
 - **Scope:** D-1, D-4
 - **Acceptance:**
@@ -165,7 +196,7 @@ Make the running dispatcher honor each client's selected stops while other clien
 - **Epic:** II
 - **Wave:** 2
 - **Sprint:** 1
-- **Depends on:** B1
+- **Depends on:** B1, S3, S4
 - **Context:** Existing recipes only control automatic release of existing parks. Successful stages can advance directly.
 - **Scope:** D-1, D-3
 - **Acceptance:**
@@ -178,7 +209,7 @@ Make the running dispatcher honor each client's selected stops while other clien
 - **Epic:** II
 - **Wave:** 3
 - **Sprint:** 1
-- **Depends on:** A2, B2
+- **Depends on:** A2, B2, S3
 - **Context:** Completing a training issue is the right time to choose which checkpoints to keep for future issues.
 - **Scope:** D-2, D-3
 - **Acceptance:**
@@ -204,13 +235,29 @@ Make the running dispatcher honor each client's selected stops while other clien
 - **Epic:** I
 - **Wave:** 5
 - **Sprint:** 1
-- **Depends on:** A3
+- **Depends on:** A3, A5
 - **Context:** A candidate is ready when someone can follow the published paths and verify who controls the next step and the merge.
 - **Scope:** D-1, D-2, D-3, D-4
 - **Acceptance:**
   - Run the documented paths on isolated clients from a clean release candidate. Record observed results, supported combinations and unresolved blockers.
   - Upgrade a 1.x fixture containing custom permissions, hooks, pending work and explicit merge settings. Verify preservation and rollback.
   - Demonstrate mixed clients and a return to guided work. Publish a go or no-go recommendation without cutting a release.
+
+### A5 — Re-audit conformance on the release candidate
+
+- **Epic:** none
+- **Wave:** 5
+- **Sprint:** 1
+- **Depends on:** S3, S4, B1, B2, B3, B4, A2
+- **Context:** The release test holds only if the new stops, approvals and defaults obey the decisions made for them. A4 needs a conformance result as input to its recommendation.
+- **Scope:** D-2, D-3, D-5
+- **Acceptance:**
+  - Re-run the S4 checklist against the release candidate commit. Report each verdict as unchanged, fixed or regressed against the S4 baseline.
+  - Each ADR from S3 has at least one test that fails when the invariant is broken. Link the tests.
+  - Check every §8 anti-pattern against the milestone's merged diff. Record the method.
+  - Trace D-1 through D-5 to the test or rehearsal evidence that proves each one.
+  - Every blocks-2.0 gap from S4 is closed or explicitly accepted by the operator, with the reason on its ticket.
+  - Publish a conformance verdict (pass, pass with accepted gaps, fail) as an input to A4. Do not cut a release.
 
 ## References
 
@@ -232,8 +279,15 @@ Make the running dispatcher honor each client's selected stops while other clien
 
 ## Issues
 
-Issues: Epic I #4415 · Epic II #4416 · S1 #4417 · S2 #4418 · A1 #4419 · B1 #4420 · B4 #4421 · A2 #4422 · B2 #4423 · B3 #4424 · A3 #4425 · A4 #4426
+Issues: Epic I #4415 · Epic II #4416 · S1 #4417 · S2 #4418 · S3 #4447 · S4 #4448 · A1 #4419 · B1 #4420 · B4 #4421 · A2 #4422 · B2 #4423 · B3 #4424 · A3 #4425 · A4 #4426 · A5 #4449
 
 Milestone: [v2.0.0 — From guided issues to autonomous dispatch](https://github.com/mattwwarren/claude-workspace/milestone/31)
 
-Pulled in: #4023 (stage diagram) and #2924 (preserve manual merge holds during repair).
+Pulled in, as of 2026-12-21:
+
+- #4023 (stage diagram) and #2924 (preserve manual merge holds during repair).
+- Dispatch, stage gates and recovery: #4230, #4304, #4354, #4442, #4443.
+- Review rounds: #4153, #4389.
+- Channels and operator delivery: #3992, #3993, #4031, #4446.
+- Worker environment and setup: #4154, #4358, #4368, #4440, #4441, #4445.
+- Changelog and release cuts: #4070, #4385.
