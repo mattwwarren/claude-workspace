@@ -65,6 +65,10 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
         UNREACHABLE,
         "claude -p lane; tokens land on ReviewerRunMetrics, not Session.usage",
     ),
+    ("codex_review/_const.py", "_inherits_exec_policy"): (
+        UNREACHABLE,
+        'The "exec" literal checks an existing command prefix. No process runs here.',
+    ),
     # Not a launch (#4062): the module-level "exec" key of the guard's wrapper
     # table names the shell builtin a Bash command may use. The guard classifies
     # a command string and never runs one.

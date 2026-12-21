@@ -244,7 +244,7 @@ def test_opencode_executor_spawn_impl_stage(
         assert len(fake_runner.calls) == 1
         call = fake_runner.calls[0]
         assert call["argv"][0] == "opencode"
-        assert "--auto" in call["argv"]
+        assert "--auto" not in call["argv"]
         prompt = call["argv"][-1]
         assert "auto-dev-impl.md" not in prompt
         assert "T-1" in prompt

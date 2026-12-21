@@ -580,7 +580,7 @@ def test_the_turn_is_read_only_and_has_no_timeout(
     argv = call["argv"]
     assert isinstance(argv, list)
     assert "--sandbox" not in argv
-    assert argv.count("approval_policy=never") == 1
+    assert not any(a.startswith("approval_policy=") for a in argv)
     assert "--output-schema" in argv
     assert call["timeout"] is None
     assert call["cwd"] == h.worktree

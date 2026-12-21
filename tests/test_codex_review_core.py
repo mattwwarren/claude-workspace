@@ -117,7 +117,7 @@ def test_run_review_owns_every_role_guard_as_the_task(
 
 
 # ---------------------------------------------------------------------------
-# Every role carries only the approval policy (#1767, #4253)
+# Every role inherits the host policy
 # ---------------------------------------------------------------------------
 
 
@@ -133,13 +133,12 @@ def _argvs(runner: _SequencedRunner) -> list[list[str]]:
 def _assert_all_carry_the_policy(argvs: list[list[str]]) -> None:
     assert argvs
     for argv in argvs:
-        assert argv[2:4] == ["-c", "approval_policy=never"]
-        assert argv.count("approval_policy=never") == 1
+        assert not any(a.startswith("approval_policy=") for a in argv)
         assert "--sandbox" not in argv
 
 
 class TestRunReviewExecPolicy:
-    def test_unsharded_run_review_carries_the_policy_to_roles(
+    def test_unsharded_run_review_inherits_policy_for_roles(
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         repo = make_git_repo("wt-run-review-policy")
@@ -163,7 +162,7 @@ class TestRunReviewExecPolicy:
         assert all("--output-schema" in argv for argv in argvs)
         _assert_all_carry_the_policy(argvs)
 
-    def test_sharded_run_review_carries_the_policy_to_every_shard(
+    def test_sharded_run_review_inherits_policy_for_every_shard(
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-shard-policy")

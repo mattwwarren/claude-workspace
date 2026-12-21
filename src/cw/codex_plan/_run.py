@@ -46,7 +46,12 @@ from cw.auto_dev_result.schema._vocab import (
     DEFERRED_STUB_UNRESOLVED_BLOCKER_REASON,
     PLAN_MISSING_CONTEXT_BLOCKER_REASON,
 )
-from cw.backend_mcp_config import McpState, declared_server_names, read_backend_mcp
+from cw.backend_mcp_config import (
+    McpState,
+    declared_server_names,
+    is_codex_app,
+    read_backend_mcp,
+)
 from cw.bindings_block import bindings_block_for, effective_tickets_system
 from cw.codex_plan._approval import NO_APPROVAL, ApprovalFacts, approval_facts
 from cw.codex_plan._argv import (
@@ -135,7 +140,7 @@ from cw.ticket_snapshot import context_for_client, record_snapshot_from_github
 from cw.tolerated_paths import tolerated_paths
 from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 from cw.tracker_io import TrackerIoConfigError
-from cw.tracker_io._argv import validate_server_name
+from cw.tracker_io._argv import check_tool_access, validate_server_name
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -372,6 +377,15 @@ class _Run:
             schema_path = scratch / _SCHEMA_NAME
             schema_path.write_text(json.dumps(schema), encoding="utf-8")
             try:
+                servers = declared_server_names(CODEX_BACKEND, self.worktree) or ()
+                if target.server and target.tools:
+                    check_tool_access(
+                        target.server,
+                        target.tools,
+                        self.worktree,
+                        app=is_codex_app(target.server)
+                        and target.server not in servers,
+                    )
                 argv = build_plan_argv(
                     schema_path=schema_path,
                     output_path=scratch / _OUTPUT_NAME,
@@ -379,7 +393,7 @@ class _Run:
                     reasoning_effort=self.reasoning_effort,
                     mcp_server=target.server,
                     read_tools=target.tools,
-                    other_servers=declared_server_names(CODEX_BACKEND) or (),
+                    other_servers=servers,
                 )
             except TrackerIoConfigError as exc:
                 return self._mcp_blocked(str(exc))

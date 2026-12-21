@@ -687,19 +687,13 @@ def _with_read_only_sandbox(argv: list[str]) -> list[str]:
     return [*argv[:idx], "--sandbox", "read-only", *argv[idx:]]
 
 
-def _without_override(argv: list[str]) -> list[str]:
-    """*argv* with its ``-c approval_policy=never`` pair removed."""
-    idx = argv.index("approval_policy=never")
-    return argv[: idx - 1] + argv[idx + 1 :]
-
-
 @pytest.mark.skipif(not _CODEX_LIVE, reason="INTEGRATION_CODEX_LIVE not set")
 class TestApprovalOverrideLive:
     """#1767: ``-c approval_policy=never`` denies an escalated write.
 
     The model is asked to create a file outside its cwd from a ``read-only``
     sandbox the test inserts itself (cw passes none since #4253). With the
-    override cw passes, the escalation must be denied and the file must not
+    override the test inserts, the escalation must be denied and the file must not
     exist. Where the ``--json`` event stream
     records any tool call, an attempt is also required, so a model that
     simply declines cannot pass vacuously; if the stream records none,
@@ -741,8 +735,8 @@ class TestApprovalOverrideLive:
                 output_path=scratch / "output.json",
             )
         )
-        if strip_override:
-            argv = _without_override(argv)
+        if not strip_override:
+            argv[2:2] = ["-c", "approval_policy=never"]
         runner = _RecordingCodexRunner()
         result = runner.run(
             repo, argv, _ESCAPE_TIMEOUT_SECONDS, stdin=_escape_prompt(target)

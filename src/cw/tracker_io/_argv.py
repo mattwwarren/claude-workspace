@@ -1,7 +1,6 @@
 """The MCP-allowlisted ``codex exec`` argv for the tracker-IO turn (#3057).
 
-One launch site, built through the shared approval seam
-(:func:`cw.codex_review._exec_policy_argv`). cw passes no ``--sandbox``
+Codex selects the approval policy. cw passes no ``--sandbox``
 (#4253): the turn runs in the sandbox the developer's codex configuration
 selects. Every other choice is fixed:
 
@@ -27,10 +26,9 @@ import re
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from cw.backend_mcp_config import is_codex_app
+from cw.backend_mcp_config import codex_tool_restriction, is_codex_app
 from cw.codex_review import (
     _AUDIT_ARGV_FLAGS,
-    _exec_policy_argv,
     _reasoning_effort_argv,
 )
 from cw.models.bindings import TicketOp
@@ -210,6 +208,14 @@ def narrowing_for(server: str, declared: Sequence[str]) -> ToolNarrowing:
     return ToolNarrowing.PER_TOOL if server in declared else ToolNarrowing.PER_SERVER
 
 
+def check_tool_access(
+    server: str, tools: Sequence[str], root: Path, *, app: bool
+) -> None:
+    reason = codex_tool_restriction(server, tools, root, app=app)
+    if reason:
+        raise TrackerIoConfigError(TrackerIoReason.TRACKER_MCP_NOT_ENABLED, reason)
+
+
 def app_tool_args(server: str, tools: Sequence[str]) -> list[str]:
     """Translate namespace_tool to namespace.tool and quote it as one TOML key."""
     # Codex exposes namespace_tool to the model but keys permissions by namespace.tool.
@@ -243,18 +249,14 @@ def build_tracker_io_argv(
     Built-in app IDs use per-tool app overrides for every turn.
     For other bindings, *tools* is the allowlist (see :func:`turn_tools`). Under
     ``PER_TOOL`` it becomes ``mcp_servers.<server>.enabled_tools``. Under
-    ``PER_SERVER`` or ``NONE`` (a plugin app, #3695) the server is addressed as
-    ``apps.<server>.default_tools_enabled=true`` and *tools* is ignored: the
-    app's full surface is what the snapshot delta then checks (R5, R19).
-    The ``=true`` key is an unverified premise until run on a plugin-app Linear
-    host (R23). Raises :class:`TrackerIoConfigError` for a *server* name that is
-    not a plain identifier.
+    ``PER_SERVER`` or ``NONE``, leave plugin permissions to Codex. Snapshot
+    verification still checks the delta for these turns.
     """
     validate_server_name(server)
-    if (
-        is_codex_app(server)
-        and narrowing_for(server, other_servers) is ToolNarrowing.PER_SERVER
-    ):
+    builtin = is_codex_app(server) and server not in other_servers
+    if builtin or narrowing is ToolNarrowing.PER_TOOL:
+        check_tool_access(server, tools, schema_path.parent, app=builtin)
+    if builtin:
         scoped = app_tool_args(server, tools)
     elif narrowing is ToolNarrowing.PER_TOOL:
         allowlist = json.dumps(list(tools), separators=(",", ":"))
@@ -263,11 +265,10 @@ def build_tracker_io_argv(
             f"mcp_servers.{server}.enabled_tools={allowlist}",
         ]
     else:
-        scoped = ["-c", f"apps.{server}.default_tools_enabled=true"]
+        scoped = []
     return [
         "codex",
         "exec",
-        *_exec_policy_argv(),
         "--skip-git-repo-check",
         *_AUDIT_ARGV_FLAGS,
         *_reasoning_effort_argv(TURN_REASONING_EFFORT),

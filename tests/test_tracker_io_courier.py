@@ -250,7 +250,7 @@ class TestPluginAppPerServer:
         assert result.turns == 3
         for index in range(3):
             joined = " ".join(_argv(runner, index))
-            assert "apps.linear.default_tools_enabled=true" in joined
+            assert "apps.linear.default_tools_enabled=true" not in joined
             assert "mcp_servers.linear" not in joined
 
     def test_delta_mismatch_is_unverified_readback(

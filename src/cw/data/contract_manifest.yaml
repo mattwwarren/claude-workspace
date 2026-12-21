@@ -1687,7 +1687,7 @@ elements:
   finalize.permission-mode:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "the codex FINALIZE turn runs headless under approval_policy=never, not a Claude permission mode"}
+      codex: {disposition: not-applicable, reason: "the codex FINALIZE turn runs headless under Codex approval settings, not a Claude permission mode"}
       opencode: {disposition: not-applicable, reason: "names Claude Code-only machinery (Agent tool, Skill tool, hooks); opencode prompts are self-contained (see the shared-fragment note in src/cw/opencode_runner.py)"}
   prep-pr.headless-mode:
     cells:

@@ -421,7 +421,7 @@ pushes stop after about an hour. cw adds no keep-alive and no scheduled wakeup
 **Tool surface.** Removing the orchestrator agent's `tools:` line gives the
 unattended orchestrator your full tool surface: every MCP server and connector,
 Skill, Monitor, and unrestricted Bash, subject to your permission settings.
-`acceptEdits` is unchanged and `disallowed_mcp_tools` still applies. The
+Claude selects the permission mode and `disallowed_mcp_tools` still applies. The
 session has this while it consumes `cw-operator` events whose content can
 originate outside the machine. `disallowed_mcp_tools` covers MCP tools only and
 is not per client; ADR-0003's #3967 amendment records the acceptance.

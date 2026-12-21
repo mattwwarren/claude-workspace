@@ -134,7 +134,7 @@ class TestArgvAndEnvelope:
         argv = call["argv"]
         assert isinstance(argv, list)
         assert argv[:2] == ["codex", "exec"]
-        assert argv[2:4] == ["-c", "approval_policy=never"]
+        assert not any(a.startswith("approval_policy=") for a in argv)
         assert "--sandbox" not in argv
         assert "--output-schema" in argv
         assert "-o" in argv
