@@ -99,6 +99,9 @@ def test_adr_states_its_relation_to_each_named_adr(name: str, related: str) -> N
                 "only after a complete guided run",
                 "is enforced by the dispatcher",
                 "extends ADR-0020 decision item 2",
+                "the orchestrator notifies the human and does not approve or release "
+                "them",
+                "No automatic recipe releases a human hold.",
             ),
         ),
         (
