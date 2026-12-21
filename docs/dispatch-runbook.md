@@ -536,9 +536,9 @@ Restart behaviour:
   restarts the loop. Backoff resets to 5s after a healthy run (≥ 60s).
 - **Crash window cap**: ≥ 5 crashes within 300s → `sys.exit(1)` with a
   CRITICAL log. Use `cw doctor` to investigate the underlying cause.
-- `serve` does **not** accept `--once`; use `run --once` for single-tick
-  dry-runs. Note that `run --once` **also contends for the single-instance
-  lock** below — a dry-run tick is refused while any loop is running.
+- `run --once` performs **one live dispatch tick** and can start workers.
+  Use `cw dev-queue tasks` to inspect the queue without dispatching.
+  The same single-instance lock applies to a single tick. Only `run` accepts `--once`.
 - **Single-instance lock** (#1362): both `run` and `serve` acquire one
   **global** advisory `fcntl.flock` (`~/.local/share/cw/.dispatch_loop.lock`)
   for their full lifetime — there is no `--client` keying, so exactly one
