@@ -1,7 +1,7 @@
 """The ``codex exec`` argv for the codex PLAN turn (#3060, RFC 0018 C1).
 
 The one ``codex exec`` launch site in :mod:`cw.codex_plan`. Its approval
-policy comes from the shared seam (:func:`cw.codex_review._exec_policy_argv`).
+policy comes from Codex.
 cw passes no ``--sandbox`` (#4253): the turn runs in the sandbox the
 developer's codex configuration selects. The PLAN turn is told to write
 nothing (cw writes the plan artifacts itself), and cw verifies the checkout
@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 from cw.backend_mcp_config import is_codex_app
 from cw.codex_review import (
     _AUDIT_ARGV_FLAGS,
-    _exec_policy_argv,
+    _inherits_exec_policy,
     _reasoning_effort_argv,
 )
 from cw.models.bindings import TicketOp
@@ -57,7 +57,7 @@ PLAN_TRACKER_READ_TOOLS: Mapping[str, tuple[str, str]] = {
 
 
 class PlanArgvPolicyError(ValueError):
-    """A PLAN argv does not carry exactly one headless approval override."""
+    """A PLAN argv is invalid or overrides host policy."""
 
 
 def read_tools_for(
@@ -124,7 +124,6 @@ def build_plan_argv(
     argv = [
         "codex",
         "exec",
-        *_exec_policy_argv(),
         *_AUDIT_ARGV_FLAGS,
         *_reasoning_effort_argv(reasoning_effort),
         *_mcp_argv(mcp_server, read_tools, other_servers),
@@ -139,14 +138,7 @@ def build_plan_argv(
 
 
 def require_plan_approval_argv(argv: Sequence[str]) -> None:
-    """Refuse any PLAN argv that does not carry the seam's approval override.
-
-    The seam's ``-c approval_policy=never`` pair must follow ``codex exec``
-    contiguously and ``approval_policy=never`` must appear once, so a missing
-    or duplicated approval override cannot reach the launch. cw chooses no
-    sandbox (#4253), so no sandbox flag is checked here.
-    """
-    policy = tuple(_exec_policy_argv())
-    if tuple(argv[2 : 2 + len(policy)]) != policy or list(argv).count(policy[-1]) != 1:
-        msg = "codex PLAN argv does not carry exactly one approval_policy=never"
+    """Reject a stage command that overrides host policy."""
+    if not _inherits_exec_policy(argv):
+        msg = "invalid codex PLAN command or host policy override"
         raise PlanArgvPolicyError(msg)

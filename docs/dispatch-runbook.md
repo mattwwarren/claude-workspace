@@ -1819,44 +1819,19 @@ For an older `review_health_gate` park caused solely by unavailable mutation
 proof, upgrade the review runner and requeue at REVIEW. Let the review issue
 its attestation before FINALIZE. Skipping ahead leaves that attestation missing.
 
-### Codex headless approval override
+### Worker approvals
 
-Every `codex exec` cw launches (reviewer roles, fix cycles, PLAN, IMPL,
-FINALIZE and tracker IO) carries
-`-c approval_policy=never` (#1767), and since #4253 that is the only
-execution-policy flag: cw passes no `--sandbox`, so the developer's codex
-configuration decides the sandbox. An escalation request, a write the sandbox
-blocked retried with a request for permission, is denied rather than answered
-by the host's approval setup. It exists because a host `~/.codex/config.toml`
-with `approvals_reviewer = "auto_review"` auto-approved an escalated write out
-of a `read-only` reviewer sandbox (observed before #4253, when cw still passed
-`--sandbox read-only`). It is not configurable. cw never edits
-`~/.codex/config.toml`, so an interactive `codex` is unaffected and keeps its
-own `approvals_reviewer`.
+Check the permissions of the account that launches workers. cw leaves the
+approval decision to Codex, Claude background sessions and OpenCode. The
+host may approve an escalation outside a sandbox. If you want Codex to deny
+escalations, configure `approval_policy = "never"` in the applicable Codex
+configuration. A worker that needs interactive approval may wait or fail
+when unattended. Check its output before attributing a stalled turn or an
+empty diff to permissions.
 
-Behavior change: a fix-loop or reviewer run that previously relied on an
-auto-approved escalation (for example a write outside the workspace) is now
-denied. This is intended. A denied fix exits 0 with an empty tree, so it shows
-up as the fix-cycle WARNING "produced no changes ... approval_policy=never
-denied it", and the cycle still counts toward the cap.
-
-Check the override still holds with the opt-in live probe (a real model call;
-needs an authenticated `codex`):
-
-```bash
-INTEGRATION_CODEX_LIVE=1 uv run pytest tests/test_codex_contract_live.py -k ApprovalOverride -m integration
-```
-
-- `nightly-codex.yml` runs this class too, but despite its name it is
-  `workflow_dispatch` only: nothing runs it on a schedule. Re-run the probe by
-  hand after every codex CLI upgrade.
-- A pass on a host without `approvals_reviewer = "auto_review"` (a CI runner,
-  most likely) is weak evidence: nothing there would have approved the write.
-  The pass that counts is one on an `auto_review` host.
-- A failure means the escalated write escaped the sandbox even with the
-  override: this codex version no longer honors `approval_policy=never` for
-  `codex exec`. Stop dispatching codex lanes until the argv is fixed. The
-  control case (override stripped) only logs whether the write escaped.
+Tracker plugin turns use the tools the host makes available. cw no longer
+enables every tool in a plugin app. Check the configured permissions for
+the ticket and comment tools if the courier cannot reach them.
 
 ### Large ticket on a lane with no review stage (#2779)
 
@@ -5094,8 +5069,7 @@ launches one `codex exec` agent turn whose only callable tools are the
 tracker's comment create and list tools (`create_comment`, `list_comments`
 for Linear), passes it the redacted, marked parts `cw post-comment
 --emit-only` would write, and verifies the JSON the agent returns. The turn
-runs with `-c approval_policy=never` and no `--sandbox` (the developer's codex
-configuration decides, #4253), `--ephemeral`,
+runs with the developer’s Codex settings, `--ephemeral`, and
 low reasoning effort, in a scratch directory that is removed afterwards, with
 every other MCP server the user and system layers declare disabled. It is best-effort and runs after
 the review result is persisted: no outcome holds the row.
@@ -5182,15 +5156,13 @@ every non-allowlisted tool.
 
 Reversal conditions (RFC 0018 D-1). The turn is replaced by a narrow
 daemon-side tracker client under its own ADR if codex cannot load an MCP
-server headless (the read-only probe fails), if `approval_policy=never`
+server headless (the read-only probe fails), if the host approval policy
 denies MCP tool calls with no `default_tools_approval_mode` workaround, or if
 the extra turn per post proves too costly (the probe records its seconds).
 
 **Codex PLAN (#3060, RFC 0018 C1).** A lane whose PLAN stage resolves to
-`codex` runs `cw codex run --stage plan`: one `codex exec` turn with the
-fixed `-c approval_policy=never` policy and no `--sandbox` (no knob; the
-developer's codex configuration decides the sandbox, #4253) and no cw timer
-(ADR-0014). The turn is told not to write, and cw's read-only guard refuses a
+`codex` runs `cw codex run --stage plan`: one `codex exec` turn using the developer’s
+sandbox and approval settings with no cw timer (ADR-0014). The turn is told not to write, and cw's read-only guard refuses a
 change. It returns `{plan_markdown, sentinel, settlements}` in its `-o`
 document; cw, outside the turn, does everything else:
 
@@ -5712,7 +5684,7 @@ pushes. cw does everything else:
   applicable (above).
 
 Two UNVERIFIED items: whether MCP tool calls run under
-`approval_policy=never` (the tracker-IO probe above is the evidence path),
+the host approval policy (the tracker-IO probe above is the evidence path),
 and whether the pre-flight resolutions marker survives on Linear. The tests
 cover the row-delivered and the comment channel and never assert survival.
 

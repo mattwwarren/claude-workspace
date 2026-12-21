@@ -103,7 +103,7 @@ def test_build_argv_with_model(tmp_path: Path) -> None:
     assert argv[1] == "run"
     assert "--format" in argv
     assert "json" in argv
-    assert "--auto" in argv
+    assert "--auto" not in argv
     assert "--pure" not in argv
     assert "--dir" not in argv
     assert str(tmp_path) not in argv
@@ -123,6 +123,7 @@ def test_build_argv_v1_flags(tmp_path: Path) -> None:
     """opencode 1.x keeps --pure and --dir <worktree>."""
     argv = build_argv(None, tmp_path, "p", v1_flags=True)
     assert "--pure" in argv
+    assert "--auto" not in argv
     assert argv[argv.index("--dir") + 1] == str(tmp_path)
 
 
@@ -192,6 +193,8 @@ def test_build_env_filters_secrets(tmp_path: Path) -> None:
     slack_secret_key = "SLACK_MCP_" + "CLIENT_SECRET"
     env_patch = {
         "AWS_SECRET_KEY": "leaked",
+        "XDG_CONFIG_HOME": "/tmp/config",
+        "OPENCODE_CONFIG": "/tmp/custom.json",
         "HOME": "/tmp",
         slack_id_key: "test-id",
         slack_secret_key: "test-secret-value",
@@ -200,6 +203,8 @@ def test_build_env_filters_secrets(tmp_path: Path) -> None:
         env = build_env(tmp_path)
     assert "AWS_SECRET_KEY" not in env
     assert env["HOME"] == "/tmp"
+    assert env["OPENCODE_CONFIG"] == "/tmp/custom.json"
+    assert env["XDG_CONFIG_HOME"] == "/tmp/config"
     assert env[slack_id_key] == "test-id"
     assert env[slack_secret_key] == "test-secret-value"
 

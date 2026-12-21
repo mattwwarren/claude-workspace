@@ -1,18 +1,4 @@
-"""Argv pins, launch-site inventory and static guards for the codex exec policy.
-
-#1767 introduced the seam; #4253 (RFC 0024 S2) removed ``--sandbox`` from it.
-A deliberate cross-module static guard: it departs from the one-test-file-per-
-source-module mapping because the property it pins (every cw-launched
-``codex exec`` carries ``-c approval_policy=never`` from ONE seam,
-:func:`cw.codex_review._const._exec_policy_argv`, and no ``--sandbox`` or
-``--ignore-user-config``) spans every builder in several packages.
-
-- The default argv of each role is hard-coded as a literal.
-- Every launch site, driven through its production code path against a
-  recording fake runner, carries the override and no sandbox flag.
-- An AST inventory pins which modules hold a ``codex exec`` argv literal, and
-  that each of them calls the seam.
-"""
+"""Pin host policy inheritance across every Codex launch site."""
 
 from __future__ import annotations
 
@@ -42,8 +28,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 _SRC = Path(cw.__file__).parent
-_SEAM = "_exec_policy_argv"
-_SEAM_MODULE = "codex_review/_const.py"
 _LAUNCH_SITES = frozenset(
     {
         "codex_review/_roles.py",
@@ -54,8 +38,6 @@ _LAUNCH_SITES = frozenset(
         "codex_finalize/_argv.py",
     }
 )
-_OVERRIDE = ["-c", "approval_policy=never"]
-#: Flags cw no longer passes (#4253); no src constant may equal either.
 _REMOVED_FLAGS = ("--sandbox", "--ignore-user-config")
 
 _S = Path("/scratch/schema.json")
@@ -75,8 +57,6 @@ def _fix_argv() -> list[str]:
 _REVIEWER_LITERAL = [
     "codex",
     "exec",
-    "-c",
-    "approval_policy=never",
     "--json",
     "--ephemeral",
     "-c",
@@ -91,8 +71,6 @@ _REVIEWER_LITERAL = [
 _REVIEWER_UNPINNED_LITERAL = [
     "codex",
     "exec",
-    "-c",
-    "approval_policy=never",
     "--json",
     "--ephemeral",
     "--output-schema",
@@ -103,8 +81,6 @@ _REVIEWER_UNPINNED_LITERAL = [
 _FIX_LITERAL = [
     "codex",
     "exec",
-    "-c",
-    "approval_policy=never",
     "--json",
     "-c",
     "model_reasoning_effort=high",
@@ -114,8 +90,6 @@ _FIX_LITERAL = [
 _PLAN_LITERAL = [
     "codex",
     "exec",
-    "-c",
-    "approval_policy=never",
     "--json",
     "--ephemeral",
     "-c",
@@ -130,8 +104,6 @@ _PLAN_LITERAL = [
 _IMPL_LITERAL = [
     "codex",
     "exec",
-    "-c",
-    "approval_policy=never",
     "--json",
     "--ephemeral",
     "-c",
@@ -158,8 +130,7 @@ def _impl_argv() -> list[str]:
 
 
 def _assert_exec_policy(argv: list[str]) -> None:
-    assert argv[2:4] == _OVERRIDE, argv
-    assert argv.count("approval_policy=never") == 1, argv
+    assert not any(a.startswith("approval_policy=") for a in argv), argv
     assert "--sandbox" not in argv, argv
     assert "--ignore-user-config" not in argv, argv
 
@@ -236,7 +207,7 @@ class TestFixDiscriminatorPin:
 
 
 # ---------------------------------------------------------------------------
-# Every launch site carries the override (Decision regression test)
+# Every launch site inherits host policy
 # ---------------------------------------------------------------------------
 
 
@@ -313,7 +284,17 @@ class TestEveryLaunchSiteCarriesTheOverride:
 def _modules() -> Iterator[tuple[str, ast.Module]]:
     for path in sorted(_SRC.rglob("*.py")):
         rel = path.relative_to(_SRC).as_posix()
-        yield rel, ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        # Only the validator compares argv against forbidden flags.
+        if rel == "codex_review/_const.py":
+            tree.body = [
+                n
+                for n in tree.body
+                if not (
+                    isinstance(n, ast.FunctionDef) and n.name == "_inherits_exec_policy"
+                )
+            ]
+        yield rel, tree
 
 
 def _docstring_ids(tree: ast.Module) -> set[int]:
@@ -362,31 +343,7 @@ def _codex_exec_literals(tree: ast.Module) -> list[int]:
     return lines
 
 
-def _calls_seam(tree: ast.Module) -> bool:
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if (isinstance(func, ast.Name) and func.id == _SEAM) or (
-            isinstance(func, ast.Attribute) and func.attr == _SEAM
-        ):
-            return True
-    return False
-
-
 class TestLaunchSiteInventory:
-    """Every ``codex exec`` argv literal in src/cw is a known, seam-calling site.
-
-    Documented limitation: the rule is syntactic. A builder that constructs
-    its argv via ``shlex.split("codex exec ...")``, ``" ".join``,
-    ``["codex"] + ["exec", ...]``, ``["codex", *rest]`` or list
-    ``.append``/``.extend`` is NOT detected. The backstops are
-    :class:`TestNoSandboxLiteralOutsideTheSeam` (which catches any builder
-    that spells ``approval_policy=never`` itself, or either removed flag) and the
-    argv-builder grep pasted in the PR body. This inventory is a tripwire for
-    the common case, not a proof.
-    """
-
     def test_codex_exec_literals_live_only_in_known_launch_sites(self) -> None:
         found: dict[str, list[int]] = {}
         for rel, tree in _modules():
@@ -395,8 +352,7 @@ class TestLaunchSiteInventory:
                 found[rel] = lines
         strays = [
             f"codex exec argv literal at {rel}:{line} is not a known launch site; "
-            "build its `-c approval_policy=never` pair with "
-            "cw.codex_review._const._exec_policy_argv and add the module to "
+            "add the module to "
             "this inventory"
             for rel, lines in sorted(found.items())
             if rel not in _LAUNCH_SITES
@@ -405,27 +361,18 @@ class TestLaunchSiteInventory:
         assert not strays, "\n".join(strays)
         assert set(found) == _LAUNCH_SITES
 
-    def test_every_launch_site_calls_the_seam(self) -> None:
-        trees = dict(_modules())
-        missing = [
-            f"codex exec argv literal in {rel} does not call {_SEAM}; build its "
-            "`-c approval_policy=never` pair with "
-            "cw.codex_review._const._exec_policy_argv"
-            for rel in sorted(_LAUNCH_SITES)
-            if not _calls_seam(trees[rel])
-        ]
-        assert not missing, "\n".join(missing)
 
-
-class TestNoSandboxLiteralOutsideTheSeam:
-    def test_approval_literal_lives_only_in_the_seam_module(self) -> None:
+class TestHostPolicy:
+    def test_no_policy_override(self) -> None:
         holders = {
             rel
             for rel, tree in _modules()
             for node in _str_constants(tree)
-            if node.value == "approval_policy=never"
+            if node.value.startswith(
+                ("approval_policy=", "approvals_reviewer=", "sandbox_mode=")
+            )
         }
-        assert holders == {_SEAM_MODULE}
+        assert not holders
 
     @pytest.mark.parametrize("flag", _REMOVED_FLAGS)
     def test_no_src_constant_equals_a_removed_flag(self, flag: str) -> None:

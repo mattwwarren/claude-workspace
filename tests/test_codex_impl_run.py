@@ -30,7 +30,7 @@ from cw.codex_fix_loop.cycle_restore import REF_ROOT
 from cw.codex_impl import _pre_turn as impl_pre_turn
 from cw.codex_impl._argv import ImplArgvPolicyError
 from cw.codex_plan._argv import build_plan_argv
-from cw.codex_review import _CODEX_IMPL_BLOCKED_NEXT_ACTIONS, _exec_policy_argv
+from cw.codex_review import _CODEX_IMPL_BLOCKED_NEXT_ACTIONS
 from cw.codex_review._roles import _build_generic_codex_argv
 from cw.codex_runner import CodexRunResult
 from cw.config import get_client, load_state, state_dir
@@ -427,7 +427,7 @@ def test_the_turn_never_commits_if_the_model_commits_it_parks_staged_set_mismatc
 # --- exec policy and timeout --------------------------------------------------------
 
 
-def test_every_stage_turn_carries_only_the_approval_policy(
+def test_every_stage_turn_inherits_policy(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
     h = harness()
@@ -436,8 +436,7 @@ def test_every_stage_turn_carries_only_the_approval_policy(
     (call,) = h.impl_calls
     argv = call["argv"]
     assert isinstance(argv, list)
-    # #4253: IMPL, PLAN, reviewer and tracker IO carry only the approval pair.
-    assert argv[2:4] == ["-c", "approval_policy=never"]
+    assert not any(a.startswith("approval_policy=") for a in argv)
     assert "--sandbox" not in argv
     plan_argv = build_plan_argv(
         schema_path=tmp_path / "s",
@@ -448,14 +447,14 @@ def test_every_stage_turn_carries_only_the_approval_policy(
         read_tools=None,
         other_servers=(),
     )
-    assert plan_argv[2:4] == _exec_policy_argv()
+    assert not any(a.startswith("approval_policy=") for a in plan_argv)
     reviewer = _build_generic_codex_argv(
         model=None,
         reasoning_effort=None,
         schema_path=tmp_path / "s",
         output_path=tmp_path / "o",
     )
-    assert reviewer[2:4] == _exec_policy_argv()
+    assert not any(a.startswith("approval_policy=") for a in reviewer)
     tracker_io = build_tracker_io_argv(
         server="linear",
         tools=comment_tools_for(TRACKER_LINEAR),
@@ -463,10 +462,10 @@ def test_every_stage_turn_carries_only_the_approval_policy(
         output_path=tmp_path / "o",
         other_servers=(),
     )
-    assert tracker_io[2:4] == _exec_policy_argv()
+    assert not any(a.startswith("approval_policy=") for a in tracker_io)
     for turn in (argv, plan_argv, reviewer, tracker_io):
         assert "--sandbox" not in turn
-        assert turn.count("approval_policy=never") == 1
+        assert turn.count("approval_policy=never") == 0
 
 
 def test_operator_directions_reach_the_impl_turn_prompt(

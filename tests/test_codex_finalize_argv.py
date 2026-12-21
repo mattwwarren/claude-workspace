@@ -11,7 +11,6 @@ from cw.codex_finalize._argv import (
     build_finalize_argv,
     require_finalize_approval_argv,
 )
-from cw.codex_review import _exec_policy_argv
 from cw.tracker_io import TrackerIoConfigError
 
 if TYPE_CHECKING:
@@ -38,8 +37,6 @@ def test_default_finalize_argv_literal(tmp_path: Path) -> None:
     assert _argv(tmp_path, other_servers=("linear",)) == [
         "codex",
         "exec",
-        "-c",
-        "approval_policy=never",
         "--json",
         "--ephemeral",
         "-c",
@@ -71,8 +68,7 @@ def test_model_and_effort_are_omitted_when_none(tmp_path: Path) -> None:
 def test_the_turn_carries_no_sandbox_flag(tmp_path: Path) -> None:
     argv = _argv(tmp_path)
     assert "--sandbox" not in argv
-    assert argv[2:4] == _exec_policy_argv()
-    assert argv.count("approval_policy=never") == 1
+    assert not any(a.startswith("approval_policy=") for a in argv)
 
 
 def test_every_declared_mcp_server_is_disabled(tmp_path: Path) -> None:
@@ -91,23 +87,19 @@ def test_the_built_argv_satisfies_the_policy_check(tmp_path: Path) -> None:
     require_finalize_approval_argv(_argv(tmp_path, other_servers=("linear",)))
 
 
-def test_a_missing_approval_override_is_refused(tmp_path: Path) -> None:
-    argv = _argv(tmp_path)
-    missing = [*argv[:2], *argv[4:]]
+@pytest.mark.parametrize(
+    "override",
+    [
+        ["-c", "approval_policy=never"],
+        ["--config=approvals_reviewer=auto_review"],
+        ["--ask-for-approval", "never"],
+        ["--sandbox=read-only"],
+        ["-c", "sandbox_mode = 'workspace-write'"],
+    ],
+)
+def test_reject_host_override(tmp_path: Path, override: list[str]) -> None:
     with pytest.raises(FinalizeArgvPolicyError):
-        require_finalize_approval_argv(missing)
-
-
-def test_a_duplicated_approval_override_is_refused(tmp_path: Path) -> None:
-    doubled = [*_argv(tmp_path), *_exec_policy_argv()]
-    with pytest.raises(FinalizeArgvPolicyError):
-        require_finalize_approval_argv(doubled)
-
-
-def test_a_policy_that_does_not_follow_codex_exec_is_refused(tmp_path: Path) -> None:
-    shifted = ["codex", "exec", "--json", *_argv(tmp_path)[2:]]
-    with pytest.raises(FinalizeArgvPolicyError):
-        require_finalize_approval_argv(shifted)
+        require_finalize_approval_argv([*_argv(tmp_path), *override])
 
 
 def test_an_empty_argv_is_refused() -> None:

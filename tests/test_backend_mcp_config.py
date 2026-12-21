@@ -587,3 +587,26 @@ def test_app_is_discovered_at_runtime_unless_disabled(
         read_backend_mcp(CODEX_BACKEND, "asdk_app_example", _root(tmp_path)).state
         is expected
     )
+
+
+def test_opencode_xdg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert user_layer_path(OPENCODE_BACKEND) == tmp_path / "opencode/opencode.json"
+
+
+@pytest.mark.parametrize(
+    ("config", "app"),
+    [
+        ('[mcp_servers.linear]\nenabled_tools=["list"]', False),
+        ('[mcp_servers.linear]\ndisabled_tools=["linear_post"]', False),
+        ("[apps.linear]\ndefault_tools_enabled=false", True),
+        ('[apps.linear.tools."linear.post"]\nenabled=false', True),
+    ],
+)
+def test_tracker_restriction(tmp_path: Path, config: str, app: bool) -> None:
+    root = _root(tmp_path)
+    path = root / ".codex/config.toml"
+    path.parent.mkdir()
+    path.write_text(config)
+    assert bmc.codex_tool_restriction("linear", ["linear_post"], root, app=app)
+    assert not bmc.codex_tool_restriction("other", ["linear_post"], root, app=app)
