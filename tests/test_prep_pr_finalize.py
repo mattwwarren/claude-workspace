@@ -28,6 +28,7 @@ from tests._changelog_cut_helpers import (
     cut_straddle_repo,
 )
 from tests._shared.cli_preflight import _write_project_config_yaml
+from tests._shared.cpu_bounds import run_within_cpu_budget
 from tests._shared.git_repos import git_in
 from tests._shared.secret_cut_cases import NEXT_LINE_SECRET_CASES, NEXT_LINE_VALUE
 from tests._tool_fakes import (
@@ -4543,12 +4544,9 @@ def test_script_withholding_matches_cw_text_scanner(text: str) -> None:
 
 
 def test_script_withholding_scan_is_linear_on_adversarial_input() -> None:
-    import time
-
     line = "my_secret_token_" * 3000 + " no operator"
-    started = time.perf_counter()
-    _mod._withhold_secret_lines(line)
-    assert time.perf_counter() - started < 0.5
+    # CPU time, not wall clock (#4045, #4462).
+    run_within_cpu_budget(lambda: _mod._withhold_secret_lines(line), ceiling_s=0.5)
 
 
 def test_cap_gh_stderr_withholds_escaped_json_before_cut() -> None:
