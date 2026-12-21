@@ -294,17 +294,43 @@ def _z_paths(worktree: Path, args: list[str]) -> list[str]:
     return [p for p in out.split("\0") if p]
 
 
-def _clobbered(worktree: Path, path: str, tracked: frozenset[str]) -> str | None:
-    """The untracked entry writing *path* would destroy: itself or a parent."""
+def _tracked_dirs(tracked: frozenset[str]) -> frozenset[str]:
+    """Every directory that holds a tracked file, at any depth."""
+    return frozenset(
+        str(parent) for path in tracked for parent in PurePosixPath(path).parents[:-1]
+    )
+
+
+def _untracked_under(worktree: Path, directory: str) -> str | None:
+    """The first untracked or ignored entry under tracked *directory*, or ``None``.
+
+    No ``--exclude-standard``: an ignored file is listed too, because a merge
+    that replaces the directory silently destroys it (#4145).
+    """
+    others = _z_paths(
+        worktree, ["ls-files", "-z", "--others", "--", f":(literal){directory}"]
+    )
+    return others[0] if others else None
+
+
+def _clobbered(
+    worktree: Path, path: str, tracked: frozenset[str], tracked_dirs: frozenset[str]
+) -> str | None:
+    """The untracked entry writing *path* would destroy.
+
+    Itself, a parent, or an entry under a tracked directory it replaces (#4432).
+    """
     for parent in reversed(PurePosixPath(path).parents[:-1]):
         name = str(parent)
         entry = worktree / name
         blocks = entry.is_symlink() or not entry.is_dir()
         if name not in tracked and os.path.lexists(entry) and blocks:
             return name
-    if path not in tracked and os.path.lexists(worktree / path):
-        return path
-    return None
+    if path in tracked or not os.path.lexists(worktree / path):
+        return None
+    if path in tracked_dirs:
+        return _untracked_under(worktree, path)
+    return path
 
 
 def _merge_writes(worktree: Path, theirs: str) -> list[str] | None:
@@ -333,16 +359,19 @@ def untracked_clobbers(
     ``merge --abort`` or a later revert would delete it. ``None`` when git could
     not answer (fail closed). A caller that goes on to merge a resolved *commit*
     passes it, so the check reads that commit and not wherever the ref is now.
+    A tracked directory is judged by the untracked or ignored entries beneath
+    it, never by its own name.
     """
     theirs = commit if commit is not None else f"origin/{base_branch}"
     try:
         writes = _merge_writes(worktree, theirs)
+        if writes is None:
+            return None
         tracked = frozenset(_z_paths(worktree, ["ls-files", "-z"]))
+        tracked_dirs = _tracked_dirs(tracked)
+        found = [_clobbered(worktree, path, tracked, tracked_dirs) for path in writes]
     except (subprocess.CalledProcessError, OSError):
         return None
-    if writes is None:
-        return None
-    found = (_clobbered(worktree, path, tracked) for path in writes)
     return list(dict.fromkeys(name for name in found if name is not None))
 
 

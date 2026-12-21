@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The impl pre-check no longer reports a tracked directory the default branch replaces with a file or symlink as an untracked clobber, which parked `impl_failed` on every requeue. Untracked or ignored files inside that directory are still reported (#4432).
+
 ## [1.132.1] - 2026-12-19
 
 ### Fixed
