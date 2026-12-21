@@ -231,6 +231,15 @@ def test_probe_readers_restores_the_global_agents_dir(
     assert before == _agent_spec._GLOBAL_AGENTS_DIR
 
 
+def test_a_true_fallback_switch_proves_no_read(audit_repo: Path) -> None:
+    """True is also the default and the nested value, so it names no file."""
+    base = probe.FIXTURE_FILES["pyproject.toml"].base
+    (audit_repo / "pyproject.toml").write_text(base, encoding="utf-8")
+    result = probe.probe_readers(audit_repo)
+    assert _record(result, "agent_spec_fallback_switch", "root")["reached"] is False
+    assert _record(result, "ruff_settings", "pr_edited")["revision"] == "base"
+
+
 def test_duplicate_canary_counts_in_a_real_reviewer_prompt(audit_repo: Path) -> None:
     prompt = probe.render_reviewer_prompt(audit_repo)
     assert prompt.startswith("# Reviewer Role: Test Reviewer")
@@ -283,6 +292,7 @@ def test_classify_reached_separates_revisions_and_counts() -> None:
 def test_scan_private_rejects(text: str, label: str) -> None:
     assert probe.scan_private({"k": [text]}) == [label]
     assert probe.scan_private({text: 1}) == [label]
+    assert probe.scan_private(text) == [label]
 
 
 def test_scan_private_accepts_ordinary_output() -> None:
@@ -521,6 +531,10 @@ def _codex_answer(argv: list[str]) -> subprocess.CompletedProcess[str]:
             },
             {
                 "type": "item.completed",
+                "item": {"type": "reasoning", "text": "CWAUDIT-review_md-root"},
+            },
+            {
+                "type": "item.completed",
                 "item": {
                     "type": "agent_message",
                     "text": f"CWAUDIT-agents_md-root {_SECRETISH}",
@@ -603,7 +617,8 @@ def test_a_timed_out_case_is_untested(
     "args", [("claude-native", "--live"), ("codex-native", "--live"), ("opencode",)]
 )
 @pytest.mark.parametrize(
-    "failure", [FileNotFoundError("gone"), _completed("garbled\n"), _completed("", 1)]
+    "failure",
+    [FileNotFoundError("gone"), _completed("garbled\n"), _completed("1.2.3\n", 1)],
 )
 def test_an_unusable_binary_is_untested_never_failed(
     live: Path,
