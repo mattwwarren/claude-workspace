@@ -466,6 +466,23 @@ cites one of these.
     reviewer, review extras, repository config), not in cw. Extending a guard
     that this repository's tests already require to a new launch site is not a
     new layer. It does not change the operator gates. — Source: GitHub #4328
+18. A new PR workflow leaves its PR open with auto-merge off for a human to
+    merge unless the owner opts that repository into unattended merge, and
+    relaxing a stage stop never opts it in; this applies to new setups only
+    (existing setups keep current behavior), and enforcement lands with #4419
+    and #4424. — Source:
+    `docs/adr/0026-new-pr-workflows-leave-merging-to-a-human.md`
+19. A queue stage stop is enforced by the dispatcher, never by a skill alone;
+    enforcement of the new stops before implementation and review lands with
+    #4420 and #4423. — Source:
+    `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
+20. A training approval applies once and changes no setting; cw offers to
+    change future settings only after a complete guided run, and enforcement
+    lands with #4423 and #4424. — Source:
+    `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
+21. One dispatch loop serves a state directory, and clients differ by settings
+    rather than by dispatcher. — Source:
+    `docs/adr/0028-one-dispatcher-per-state-directory.md`
 
 ## §8 Anti-patterns
 
@@ -567,6 +584,22 @@ principle, grounded in the same source document.
     have solved it. Extending a guard that this repository's tests already
     require to a new launch site is not a new layer. The operator gates are not
     an instance of this. — Source: GitHub #4328
+18. Silently enabling auto-merge while relaxing a stage stop, making unattended
+    merge a default for new setups, or having the orchestrator or pipeline
+    merge a PR that a new setup left for a human. An existing setup that keeps
+    its current merge behavior is not an instance of this. — Source:
+    `docs/adr/0026-new-pr-workflows-leave-merging-to-a-human.md`
+19. Enforcing a dispatcher stop only in a skill — a queue stage boundary that
+    holds only while a skill, prompt or session is there to pause it, so the
+    dispatcher would advance the row without it. — Source:
+    `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
+20. Persisting a training approval as a setting, offering to automate stages
+    after a partial, failed or abandoned run, or saving settings when the offer
+    is declined or dismissed. — Source:
+    `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
+21. A dispatcher per client, or `--force` as a routine way to run a second loop
+    against the same state directory. — Source:
+    `docs/adr/0028-one-dispatcher-per-state-directory.md`
 
 ## Reference Table
 
