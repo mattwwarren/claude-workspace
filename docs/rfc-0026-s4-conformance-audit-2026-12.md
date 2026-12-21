@@ -33,7 +33,7 @@ An ADR counts as law when its status line starts with `Accepted` and the `ARCHIT
 
 How the tests were checked:
 
-- All 69 distinct tests cited in the twin were run and passed. What each one catches was checked by a deliberate violation or by reading its assertions.
+- All 71 distinct tests cited in the twin were run and passed. What each one catches was checked by a deliberate violation or by reading its assertions.
 - For most `conforms` rows, the rule was then broken on purpose in `src`, one change at a time, and the cited tests failed. Each change was reverted. The twin records each one.
 - ADR-0014.1 has no such mutation. Its verdict rests on the passing tests and their assertions.
 
@@ -93,7 +93,7 @@ The enforcement column shows the first enforcement point. The test column shows 
 | ADR-0020.4 | Self-adjudication is refused only at the worker boundary | yes | `src/cw/cli/_worker_guard.py:29` | `tests/test_cli_dev_queue_approve_worker_guard.py` (2) | conforms | - | - |
 | ADR-0020.5 | Recovery text names a command for the operating session | yes | `src/cw/dispatch_supervisor.py:112` | - | gap | #4458 | follow-up |
 | ADR-0021 | The Claude confirm round's spend is uncapped by decision | yes | `src/cw/claude_review/_runner.py:53` | `tests/test_confirm_spend_decision_docs.py` (1) | conforms | - | - |
-| ADR-0022 | A clean default-branch merge never causes a review | yes | `src/cw/merge_probe.py:201` | `tests/test_default_branch_merge_policy_docs.py` (2) | conforms | - | - |
+| ADR-0022 | A clean default-branch merge never causes a review | yes | `src/cw/merge_probe.py:201` | `tests/test_dispatch_review_gates.py` (4) | conforms | - | - |
 | ADR-0023 | The outbox drain posts MCP tracker writes through courier turns | yes | `src/cw/dispatch/outbox_drain.py:136` | `tests/test_tracker_io_courier.py` (4) | conforms | - | - |
 | ADR-0024 | The merge target is not the trust root | yes | `src/cw/models/branch.py:55` | `tests/test_default_branch_seam_guard.py` (3) | conforms | - | - |
 | ADR-0025 | A supervised dispatch loop re-execs at an idle point on SIGHUP | yes | `src/cw/dispatch_reexec.py:37` | `tests/test_dispatch_loop_reexec.py` (4) | conforms | - | - |

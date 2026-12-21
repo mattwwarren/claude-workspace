@@ -1329,6 +1329,10 @@
         {
           "detail": "Reverted mutation: appended `return [\"git\", \"merge-tree\", \"HEAD\"]` to src/cw/launch_marker.py. test_the_one_spawner_claim_names_every_other_merge_tree_caller: 1 passed before, 1 failed with it.",
           "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: made tolerates_review_move in src/cw/review_convergence/_merge_tolerance.py return False at once. test_a_tolerated_merge_after_the_clean_round_does_not_gate and test_an_overlapping_clean_merge_does_not_gate (both parameters): 3 failed with it; the file was then restored with git checkout.",
+          "kind": "test_run"
         }
       ],
       "gap": null,
@@ -1341,6 +1345,12 @@
         "stage_walk_advance"
       ],
       "tests": [
+        {
+          "node": "tests/test_dispatch_review_gates.py::TestReviewStalenessToleratedMerge::test_a_tolerated_merge_after_the_clean_round_does_not_gate"
+        },
+        {
+          "node": "tests/test_dispatch_review_gates.py::TestReviewStalenessRealRepo::test_an_overlapping_clean_merge_does_not_gate"
+        },
         {
           "node": "tests/test_default_branch_merge_policy_docs.py::TestAdr::test_the_one_spawner_claim_names_every_other_merge_tree_caller"
         },
