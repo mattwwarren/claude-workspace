@@ -72,6 +72,16 @@ def test_unrun_block_keeps_ok_status_for_environment_only_gap() -> None:
     assert "begin `detail` with `read-only: <what was not run> (<cause>);`" in block
 
 
+def test_unrun_block_treats_environment_only_failed_run_as_unrun() -> None:
+    block = _unrun_block()
+    sentence = "A command that ran and failed only because of your environment"
+    assert sentence in block
+    assert "is one you could not run" in block
+    assert "do not file them as findings" in block
+    # Part of the `ok` rule, not of the list of `degraded` causes.
+    assert block.index(sentence) < block.index("It covers nothing else.")
+
+
 def test_unrun_block_states_gates_are_optional_not_mandated() -> None:
     block = _unrun_block()
     assert (
