@@ -40,9 +40,7 @@ from cw.config import get_client
 from cw.dev_queue.lifecycle import _tracker_allows_github_fetch
 from cw.exceptions import CwError
 from cw.gh import (
-    FETCH_COMMENTS_TIMEOUT,
     fetch_branch_prs,
-    fetch_issue_comments,
     fetch_pr_head,
     is_agent_authored,
 )
@@ -51,6 +49,7 @@ from cw.redact_post_text import git_toplevel, redaction_anchors, resolve_home
 from cw.stage_verification.impl_resume import IMPL_COMPLETE_STAGE
 from cw.tracker_post import (
     PostStatus,
+    fetch_thread,
     plan_parts,
     post_parts,
     readback_matches,
@@ -589,7 +588,7 @@ def guided_comment(
     ticket_id = _ticket_id(ticket)
     _require_github_issue(ticket_id, cfg)
     repo = _git_dir(cfg)
-    comments = fetch_issue_comments(ticket_id, FETCH_COMMENTS_TIMEOUT, cwd=repo)
+    comments = fetch_thread(ticket_id, cwd=repo)
     if comments is None:
         msg = f"could not read the comments of {ticket_id}; nothing was posted"
         raise CwError(msg)

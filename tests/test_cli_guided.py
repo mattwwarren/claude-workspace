@@ -332,7 +332,8 @@ class TestStatusFailures:
         self, run: GuidedRun, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def _hang(*_args: object, **_kwargs: object) -> object:
-            raise subprocess.TimeoutExpired(["git"], 1)
+            cmd = "git"
+            raise subprocess.TimeoutExpired(cmd, 1)
 
         monkeypatch.setattr(guided_mod, "run_git", _hang)
         _refused(run.invoke("status"), "git worktree could not run")
