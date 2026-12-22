@@ -664,7 +664,8 @@ def _finalize_prompt(
         f"Read and follow the instructions in {command_file} "
         f"(arguments: {ticket_id} --headless). "
         "The finalize flow runs: merge-gate check, PR creation, "
-        "auto-merge enablement, read-back verification. "
+        "auto-merge enablement only where check-automerge-allowed permits it "
+        "(otherwise leave the PR open), read-back verification. "
         "When complete, set stage_reached to stage4a_merge_gate, "
         "stage4b_pr_create, or stage5_post_create as appropriate.\n"
         + _sentinel_rules(session_id)

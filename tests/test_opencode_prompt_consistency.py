@@ -196,3 +196,9 @@ def test_no_stale_backend_neutral_claim() -> None:
     for text in normalised:
         for needle in needles:
             assert needle not in text
+
+
+def test_finalize_prompt_makes_arming_conditional() -> None:
+    prompt = _prompt("finalize")
+    assert "auto-merge enablement only where check-automerge-allowed permits" in prompt
+    assert "(otherwise leave the PR open)" in prompt

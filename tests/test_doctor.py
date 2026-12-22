@@ -5262,6 +5262,25 @@ class TestCheckProjectConfigs:
         # #2701: the absent-file WARN is unchanged; it carries no settle note.
         assert "cw store" not in detail
 
+    @pytest.mark.parametrize(
+        ("content", "warns"),
+        [
+            pytest.param("pr:\n  auto_merge: false\n", True, id="what-init-writes"),
+            pytest.param("pr:\n  tool: gh\nbase: x\n", False, id="other-keys-too"),
+            pytest.param("{}\n", False, id="empty-mapping"),
+        ],
+    )
+    def test_only_a_pr_only_config_without_tracking_warns(
+        self, tmp_path: Path, content: str, warns: bool
+    ) -> None:
+        from cw.doctor import _check_project_configs
+
+        cfg_dir = tmp_path / ".claude"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "project-config.yaml").write_text(content, encoding="utf-8")
+        results = _check_project_configs({"client-a": self._client(tmp_path)})
+        assert (results[0].ok, results[0].warn) == (warns, warns)
+
     def test_malformed_yaml_fails(self, tmp_path: Path) -> None:
         from cw.doctor import _check_project_configs
 
