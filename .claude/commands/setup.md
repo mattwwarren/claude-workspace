@@ -88,10 +88,24 @@ The record is what lets Step 10 undo the edit. Do not record `clients.yaml`; `cw
 
 ### Step 6: Global grant, only if the owner opted in
 
-Do not edit permission settings yourself. Read the user settings file, run `--record-before` on it, and ask the owner to add `"Bash(cw:*)"` to `permissions.allow` there, changing only that line. Then read the file again and compare it with what you read before. Do not copy the file anywhere; it can hold secrets.
+Do not edit permission settings yourself. The user settings file can hold secrets, so never Read, `cat` or otherwise print it. Do not copy the file anywhere. Compare a hash of the file with the grant removed, so that only the hash reaches you:
 
-- **Only the `Bash(cw:*)` entry differs:** run `--record-after` on it.
-- **Anything else differs:** skip `--record-after`, whoever made the change. `cw init <name> --remove` then keeps the file and reports it, so that change is not erased. Tell the owner to remove the line by hand to undo the grant.
+```bash
+set -o pipefail
+jq -S 'del(.permissions.allow[]? | select(. == "Bash(cw:*)")) | if .permissions.allow == [] then del(.permissions.allow) else . end | if .permissions == {} then del(.permissions) else . end' <settings> | sha256sum
+```
+
+Run it, then run `--record-before` on the file, then ask the owner to add `"Bash(cw:*)"` to `permissions.allow` there, changing only that line. Then run the same command again.
+
+If the file does not exist before the owner's edit, take the first hash from an empty JSON object, never a guess:
+
+```bash
+set -o pipefail
+echo '{}' | jq -S 'del(.permissions.allow[]? | select(. == "Bash(cw:*)")) | if .permissions.allow == [] then del(.permissions.allow) else . end | if .permissions == {} then del(.permissions) else . end' | sha256sum
+```
+
+- **Both commands succeed and the hashes are equal:** only the `Bash(cw:*)` entry changed. Run `--record-after` on the file.
+- **Anything else** (the hashes differ, or a command fails: no `jq`, or unreadable or invalid JSON): skip `--record-after`, whoever made the change. `cw init <name> --remove` then keeps the file and reports it, so that change is not erased. Tell the owner to remove the line by hand to undo the grant.
 
 With no client registered, skip both record commands; the owner removes that line by hand to undo it.
 
