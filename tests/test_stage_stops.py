@@ -8,6 +8,7 @@ route that moves a ticket forward has to be classified by a person.
 from __future__ import annotations
 
 import ast
+from typing import Any
 
 import pytest
 
@@ -55,7 +56,7 @@ class TestInheritance:
         lane = LaneConfig.model_validate(
             {"name": "fast", **({key: "manual"} if lane_set else {})}
         )
-        fields = {key: "manual"} if client_set else {}
+        fields: dict[str, Any] = {key: "manual"} if client_set else {}
         client = stop_client(lanes=[lane], **fields)
 
         assert resolve_stage_gate(client, "fast", stage) == expected
@@ -63,7 +64,8 @@ class TestInheritance:
 
     def test_an_unknown_lane_falls_to_the_client(self, stage: Stage, key: str) -> None:
         lane = LaneConfig(name="fast")
-        client = stop_client(lanes=[lane], **{key: "manual"})
+        fields: dict[str, Any] = {key: "manual"}
+        client = stop_client(lanes=[lane], **fields)
         assert resolve_stage_gate(client, "ghost", stage) == ("manual", "client")
 
     def test_a_lane_stop_does_not_reach_a_sibling(self, stage: Stage, key: str) -> None:

@@ -25,7 +25,8 @@ from cw.dev_queue import (
     requeue_ticket,
     save_dev_queue,
 )
-from cw.dev_queue.gates import DRAIN_DISPOSITIONS, HOLD_DISPOSITIONS
+from cw.dev_queue.dispositions import HOLD_DISPOSITIONS
+from cw.dev_queue.gates import DRAIN_DISPOSITIONS
 from cw.dev_queue.requeue.plan_guard import _ImplBypassPlanCheck
 from cw.dispatch import (
     apply_staged_decision,
@@ -402,7 +403,8 @@ class TestUnenforceableStop:
     def test_it_parks_uncharged_before_any_claim(
         self, key: str, stages: list[Stage], stop_stage: str, problem: str, where: str
     ) -> None:
-        client = stop_client(pipeline=_pipeline(*stages), **{key: "manual"})
+        fields: dict[str, Any] = {key: "manual"}
+        client = stop_client(pipeline=_pipeline(*stages), **fields)
         row = _pending(stages[0], attempts=2, unproductive_attempts=1, pr_url=_PR_URL)
         save_dev_queue(DevQueueStore(tasks=[row]))
 

@@ -155,7 +155,7 @@ def _assert_requeue_refused(stage: str, *, operator: bool, match: str) -> None:
 
 _IMPL = {"impl": True}
 _REVIEW = {"review": True}
-_HOLD = {"lanes": [LaneConfig(name="default", finalize_gate="manual")]}
+_HOLD: dict[str, Any] = {"lanes": [LaneConfig(name="default", finalize_gate="manual")]}
 _SIGNOFF = {"lanes": [LaneConfig(name="default", signoff="operator")]}
 _FINAL = Stage.FINALIZE
 
