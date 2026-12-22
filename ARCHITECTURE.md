@@ -474,8 +474,10 @@ cites one of these.
 19. A queue stage stop must be enforced by the dispatcher, never by a skill
     alone (the one exception, the orchestrator not releasing a stop by explicit
     CLI command, is an ADR-0020 conduct rule). Today `requeue --stage`,
-    `add --stage` and `add --adopt-pr` run no stop check (#4423), and the new
-    stops before implementation and review do not exist yet (#4420). — Source:
+    `add --stage` and `add --adopt-pr` run no stop check (#4423). The stops
+    before implementation and review (#4420) are checked in the stage-advance
+    functions (`require_stage_entry`, `src/cw/stage_stops.py`), so a new route
+    fails closed. — Source:
     `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
 20. A training approval must apply once and change no setting; cw must offer
     to change future settings only after a complete guided run. Enforcement

@@ -1345,6 +1345,19 @@ open enum; consumers MUST tolerate unknown values. Known values:
   command's output. No extra keys. The row is BLOCKED_ON_USER with no
   `blocked_reason`; `cw doctor --reap` never reverts it. Release: fix the
   command or environment, then `cw dev-queue requeue`.
+- `"stage_stop_held"` — an operator stop (`impl_gate` / `review_gate`, #4420)
+  held a row that finished PLAN or IMPL. Only the canonical nine fields:
+  `session_id` is the session that finished the stage, and `breadcrumbs` names
+  the key, its source, the lane and the release. It pages at once and is never
+  buffered into the digest. The row is BLOCKED_ON_USER at the stage it finished.
+  Released only by a per-ticket approval, `cw dev-queue approve <T> -c <C>`,
+  which is the human's (ADR-0020); `cw dev-queue drain --held` never releases it.
+- `"stage_stop_unenforceable"` — dispatch refused to claim a PENDING row because
+  a stop on its lane names a stage the pipeline lacks or starts with (#4420). No
+  session ran. `breadcrumbs` is the row's `blocked_reason`: the key, the problem
+  and the release. Extra keys beside the canonical nine: `stop_key`,
+  `stop_stage` and `problem` (`"absent"` or `"first"`). Release: fix the config,
+  then `cw dev-queue requeue`.
 - `"review_approval_gate"` — dispatch refused to claim a PENDING FINALIZE row
   whose tier is `large` on the row because its review approval is missing,
   stale or unreadable for the branch head (#2773; the predicate finalize
@@ -3051,7 +3064,7 @@ Non-paging audit record. Deliberately not an operator-forward default
 
 **Emitter:** `_route_scope_gated_approval`, `_route_stage_success`,
 `_walk_stage_pointer_forward` (`cw.dispatch.routing`); `_approve_ticket_locked`
-(`cw.dev_queue.approval`)
+(`cw.dev_queue.approval_audit`)
 **Payload:**
 ```json
 {
@@ -3716,7 +3729,8 @@ latch clears itself once the condition resolves.
 
 ### `gate.auto_approve_held`
 
-**Emitter:** `_act_auto_approve_review` (`cw.reconcile.gate_recipes`, dispatched by `run_gate_recipes`)
+**Emitter:** `_emit_approve_held` (`cw.reconcile.gate_recipes`), called by
+`_act_auto_approve_review` and, for a stage stop (#4420), `_act_auto_adopt_plan`
 **Payload:**
 ```json
 {
@@ -3724,7 +3738,7 @@ latch clears itself once the condition resolves.
   "client": "<str>",
   "lane": "<str>",
   "session_id": "<str>",
-  "recipe": "auto_approve_clean_review"
+  "recipe": "auto_approve_clean_review | auto_adopt_clean_plan"
 }
 ```
 **Semantics:** RFC 0011 A3 (#1160). Second companion correction to
@@ -3740,6 +3754,10 @@ approved, and gets no audit comment. Forwarded to the operator-attention
 channel by default, for the same reason as `gate.auto_approve_failed`: the
 row needs the operator who armed the hold (a gate the human opted into,
 ADR-0020).
+
+The plan recipe emits it when a stop before implementation (`impl_gate`) was
+added between detect and act. The row stays parked as it was. A stop that is
+already set is skipped at detect, so it emits nothing.
 
 Note: a *persistently* armed hold (as opposed to one armed inside the
 detect→act race window) re-emits this pair on every reconcile tick — there is

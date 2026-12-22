@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - `worktree_setup` in `clients.yaml` lists commands that dispatch runs in a ticket's worktree before its first worker spawns, for example `["npm", "ci"]`. It is off by default. The commands run on the host with no timeout, and the dispatch loop waits for them. A failure parks the row `worktree_setup_failed` without starting a worker; fix it and `cw dev-queue requeue` (#4445).
+- `impl_gate: manual` and `review_gate: manual`, on a client or a lane, stop a ticket before implementation or before review until a person runs `cw dev-queue approve` on it. Each approve releases one stop. Both are off by default, and an older cw rejects a `clients.yaml` that contains them. A stop the lane's pipeline cannot apply parks the ticket `stage_stop_unenforceable` before a worker starts (#4420).
+- `cw config stops [-c CLIENT] [--json]` shows each lane's effective stops, their source, and any that cannot apply. `cw dev-queue move` warns when the new lane has fewer stops (#4420).
+- `cw spawn` refuses an `/auto-dev` prompt for a client with `impl_gate` or `review_gate` set, because one session runs every stage. The refusal is new and only reachable through these two keys; `finalize_gate`, `signoff` and their global defaults do not trigger it (#4420).
 
 ### Changed
 
