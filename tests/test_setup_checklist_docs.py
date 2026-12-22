@@ -166,7 +166,11 @@ def test_setup_defaults_to_a_human_merge() -> None:
 def test_setup_asks_who_merges_before_it_registers() -> None:
     assert "Who merges the PRs?" in _step(3)
     assert "Never overwrite an explicit value, including under `--reset`" in _step(3)
-    assert "cw init <name> --path . --no-onboarding" in _step(4)
+    step = _step(4)
+    assert "cw init <name> --path . --branch <default> --no-onboarding" in step
+    assert "`git symbolic-ref refs/remotes/origin/HEAD`" in step
+    assert "do not guess" in step
+    assert "Headless with no determinable branch: do not register." in step
 
 
 def test_setup_stops_when_registration_is_refused() -> None:

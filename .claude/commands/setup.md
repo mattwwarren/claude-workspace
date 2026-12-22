@@ -47,7 +47,9 @@ Always ask this, before `cw init`, and show the current value at the main checko
 
 Run `cw config show` to list the clients. If one already names this repository, skip `cw init` and use that name.
 
-Otherwise run `cw init <name> --path . --no-onboarding`, adding `--auto-merge` or `--no-auto-merge` to carry the answer from Step 3 (headless: neither flag). It starts no service and adds no global grant. It writes the merge setting first and then registers the client.
+Otherwise find the repository's default branch first, because `cw init` records `main` unless told otherwise. `git symbolic-ref refs/remotes/origin/HEAD` names it when set. When it is not set, ask the owner to confirm the branch; do not guess. Headless with no determinable branch: do not register. Stop, and report that the default branch is unknown.
+
+Then run `cw init <name> --path . --branch <default> --no-onboarding`, adding `--auto-merge` or `--no-auto-merge` to carry the answer from Step 3 (headless: neither flag). It starts no service and adds no global grant. It writes the merge setting first and then registers the client.
 
 - **`cw init` refuses registration:** stop. Setup is not complete: do not enqueue or dispatch anything. Show the cause and fix it named, then resume from this step after the fix. For a repository with no main checkout (bare, submodule or separate git dir) the fix is to commit these lines to the default branch first, with `false` unless the owner chose otherwise:
 
