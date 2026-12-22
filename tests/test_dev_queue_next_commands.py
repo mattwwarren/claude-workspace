@@ -371,6 +371,7 @@ _SHIP_CAVEAT = (
     " scope_hint: large, this step is the human's."
 )
 _GUIDED = {
+    "worktree_setup_failed": ("A worktree_setup command failed, so no worker started."),
     "review_capability_unmet": (
         "The REVIEW lane's runner does not declare every runtime capability the"
         " client's review.engine requires, so the row was refused before any"

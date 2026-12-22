@@ -1338,6 +1338,13 @@ open enum; consumers MUST tolerate unknown values. Known values:
   config fix, and the release `cw dev-queue requeue`; to re-lane it names pausing the
   incompatible lane, `requeue`, `move --to`, then resuming the lane (`move` needs
   PENDING, and a tick may re-park an unpaused lane's row).
+- `"worktree_setup_failed"` — a client `worktree_setup` command failed or could
+  not run before the worker spawned (#4445). No session ran. Unlike the other
+  pre-dispatch parks, `breadcrumbs` is set: the command's index and first
+  argument, its exit code (or the OS error) and the log path, never the
+  command's output. No extra keys. The row is BLOCKED_ON_USER with no
+  `blocked_reason`; `cw doctor --reap` never reverts it. Release: fix the
+  command or environment, then `cw dev-queue requeue`.
 - `"review_approval_gate"` — dispatch refused to claim a PENDING FINALIZE row
   whose tier is `large` on the row because its review approval is missing,
   stale or unreadable for the branch head (#2773; the predicate finalize

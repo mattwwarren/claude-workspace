@@ -402,6 +402,14 @@ REVIEW_CAPABILITY_RELANE_GENERIC: Final = REVIEW_CAPABILITY_RELANE_STEPS.format(
     resume="cw lane resume <lane> -c <C>",
 )
 
+# Disposition stamped when a client's ``worktree_setup`` command fails before the
+# worker spawns (#4445). No agent ran, so there is no sentinel and no
+# ``blocked_reason``; the breadcrumbs name the command and its log. Uncharged.
+# Released by ``cw dev-queue requeue``, which runs the setup again. Like
+# REVIEW_CAPABILITY_UNMET_DISPOSITION, not a HOLD_DISPOSITIONS member and not
+# exported from ``cw.dev_queue``.
+WORKTREE_SETUP_FAILED_DISPOSITION: Final = "worktree_setup_failed"
+
 # Textually identical to cw.reconcile._shared._NEEDS_SALVAGE_REASON
 # ("needs_salvage") but a SEPARATE constant, not an import of it: _shared
 # imports FROM cw.dev_queue (dev_queue -> reconcile is the only cycle-safe
