@@ -1,0 +1,315 @@
+"""Text pins for the ``/guided-issue`` skill and the phase docs it relies on.
+
+These pin the instructions: phase order, a stop before each side effect, one
+answer per stop and the overrides. They do not show that a model obeys them.
+The detection fences of the phase docs are run in bash against a sandbox.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+import yaml
+
+from tests._shared.git_repos import _clean_git_env, git_in
+from tests._shared.guard_fences import substitute_fence_placeholders
+from tests._shared.workflow_text import _bash_fences, _cmd, _skill
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+_STOP = re.compile(r"^\*\*STOP `([a-z-]+)`\.\*\*", re.MULTILINE)
+_FENCE = re.compile(r"^```bash\n(.*?)^```$", re.MULTILINE | re.DOTALL)
+_HEADING = re.compile(r"^#+ ", re.MULTILINE)
+
+# Every command the skill's fences may contain, by whether it needs a stop.
+_SIDE_EFFECTS = (
+    "git fetch origin",
+    "git worktree add ",
+    "printf ",
+    "cw init ",
+    "cw worktree setup ",
+    "cw ticket snapshot ",
+    "cw guided push ",
+    "cw guided comment ",
+    "<finalize-script> no-arm set ",
+)
+_NO_STOP = (
+    "cw guided status ",
+    "cw guided record ",
+    "cw guided --help",
+    "cw review decided ",
+    "cw review converge config",
+    "cw post-comment ",
+    "git check-ignore ",
+    "git rev-parse HEAD",
+    "git diff ",
+    "gh repo view ",
+    "gh pr view ",
+    "grep -L ",
+    "<finalize-script> check-automerge-allowed ",
+    "<finalize-script> no-arm status ",
+)
+
+# Stop names in document order, by phase.
+_STOPS = {
+    "1. Intake": [
+        "intake-start",
+        "worktree",
+        "exclude",
+        "client",
+        "worktree-setup",
+        "snapshot",
+        "no-arm",
+    ],
+    "2. Plan": ["plan-start", "plan-comment"],
+    "3. Implement": ["implement-start", "implement-push"],
+    "4. Review": ["review-start", "review-fix", "review-push", "review-comment"],
+    "5. Finalize": [
+        "finalize-start",
+        "finalize-no-arm",
+        "finalize-push",
+        "pr-create",
+        "pr-body",
+        "monitor",
+        "pr-link",
+        "ci-push",
+    ],
+}
+
+
+def _doc() -> str:
+    return _skill("guided-issue/SKILL.md")
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _sections() -> dict[str, str]:
+    parts = _doc().split("\n## ")[1:]
+    return {part.partition("\n")[0]: part.partition("\n")[2] for part in parts}
+
+
+def _needs_stop(command: str) -> bool:
+    """Whether one fence line has a side effect; an unlisted command fails."""
+    if "--comments-json" in command:
+        return False
+    if command.startswith(_SIDE_EFFECTS):
+        return True
+    assert command.startswith(_NO_STOP), f"classify this command: {command}"
+    return False
+
+
+class TestShape:
+    def test_frontmatter(self) -> None:
+        _, frontmatter, _ = _doc().split("---", 2)
+        meta = yaml.safe_load(frontmatter)
+        assert meta["name"] == "guided-issue"
+        assert meta["argument-hint"] == "<ticket-id>"
+        assert "stopping for your go before each side effect" in meta["description"]
+
+    def test_phase_order_and_docs(self) -> None:
+        numbered = [title for title in _sections() if title[0].isdigit()]
+        assert numbered == list(_STOPS)
+        for title, name in zip(
+            numbered, ("intake", "plan", "impl", "review", "finalize"), strict=True
+        ):
+            assert (
+                _sections()[title]
+                .lstrip()
+                .startswith(f"Doc: `.claude/commands/auto-dev-{name}.md`")
+            )
+
+    def test_stops_are_unique_and_in_order(self) -> None:
+        for title, names in _STOPS.items():
+            assert _STOP.findall(_sections()[title]) == names
+        found = _STOP.findall(_doc())
+        assert len(found) == len(set(found)) == sum(map(len, _STOPS.values()))
+
+    def test_every_side_effect_fence_has_its_own_stop_just_before_it(self) -> None:
+        doc = _doc()
+        used: list[str] = []
+        previous_end = 0
+        for match in _FENCE.finditer(doc):
+            lead = doc[previous_end : match.start()]
+            previous_end = match.end()
+            headings = list(_HEADING.finditer(lead))
+            if headings:
+                lead = lead[headings[-1].start() :]
+            commands = match.group(1).strip().splitlines()
+            if any(_needs_stop(line) for line in commands):
+                assert len(commands) == 1, commands
+                stops = _STOP.findall(lead)
+                assert stops, commands
+                used.append(stops[-1])
+        assert len(used) == len(set(used))
+
+    def test_every_phase_records_after_its_last_required_stop(self) -> None:
+        for title, phase in (
+            ("1. Intake", "intake"),
+            ("2. Plan", "plan"),
+            ("3. Implement", "implement"),
+            ("4. Review", "review"),
+        ):
+            body = _sections()[title]
+            last_stop = list(_STOP.finditer(body))[-1].start()
+            assert body.index(f"--phase {phase}") > last_stop
+
+    @pytest.mark.parametrize(
+        "banned",
+        ["cw dev-queue", "serve", "gh pr merge", "arm-automerge", "no-arm release"],
+    )
+    def test_no_fence_dispatches_or_merges(self, banned: str) -> None:
+        assert not [f for f in _bash_fences(_doc()) if banned in f]
+
+
+class TestRules:
+    def test_one_answer_releases_one_stop(self) -> None:
+        rules = _flat(_sections()["Rules"])
+        assert "**One answer releases exactly one stop.**" in rules
+        assert "Anything other than a clear go means stop." in rules
+        assert "**A stop precedes every side effect.**" in rules
+        assert "**Each remote write has its own stop:**" in rules
+
+    def test_agents_never_write_remotely(self) -> None:
+        assert (
+            '"Commit if the phase needs it. Never push, never post a comment, and'
+            ' never create or edit a PR."' in _flat(_sections()["Rules"])
+        )
+
+    def test_no_settings_no_automation_no_queue(self) -> None:
+        rules = _flat(_sections()["Rules"])
+        assert "Never write a merge, gate or lane setting" in rules
+        assert "never offer to automate a stage" in rules
+        assert "Never add this ticket to the dev queue" in rules
+
+    def test_every_next_value_has_a_destination(self) -> None:
+        from cw.cli.guided import NEXT_VALUES
+
+        start = _sections()["Start here, every time"]
+        assert not [value for value in NEXT_VALUES if f"`{value}`" not in start]
+        flat = _flat(start)
+        assert "When `impl_trailer` is true the implementation agent" in flat
+        assert "Never spawn it again." in flat
+
+
+class TestOverrides:
+    def test_plan_and_review_need_no_row(self) -> None:
+        plan = _flat(_sections()["2. Plan"])
+        assert "Skip `record-plan-decisions`." in plan
+        review = _flat(_sections()["4. Review"])
+        assert "--no-row-plan .cw/plan.md" in review
+        assert "Call `cw review adjudicate` without `-c` or `--ticket`" in review
+        assert "no handoff is recorded" in review
+
+    def test_implement_agent_does_not_push(self) -> None:
+        assert "The agent does not push." in _sections()["3. Implement"]
+
+    def test_finalize_files_no_debt_and_runs_in_this_session(self) -> None:
+        finalize = _flat(_sections()["5. Finalize"])
+        assert "Do not spawn the Step 4c agent." in finalize
+        assert "Skip Steps 2a and 2b of Step 4d" in finalize
+        assert "already has a `## Review adjudication` section" in finalize
+
+    def test_no_arm_is_checked_before_any_push_or_pr(self) -> None:
+        finalize = _sections()["5. Finalize"]
+        check = finalize.index("no-arm status")
+        assert check < finalize.index("no-arm set")
+        assert finalize.index("no-arm set") < finalize.index("cw guided push")
+        assert "Do not run it." in finalize
+
+    def test_result_check_requires_an_unarmed_open_pr(self) -> None:
+        finalize = _flat(_sections()["5. Finalize"])
+        assert "the state is `OPEN`, the base is `<base>`" in finalize
+        assert "`autoMergeRequest` is null" in finalize
+
+    def test_open_pr_is_reused(self) -> None:
+        resume = _flat(_sections()["Resume with an open PR"])
+        assert "never create a second PR" in resume
+        assert "skip Step 4c, then run Step 4c.6, Step 4d and Stage 5" in resume
+        assert "`unreviewed_commits`" in resume
+
+    def test_local_result_creates_no_pr(self) -> None:
+        local = _flat(_sections()["Local result"])
+        assert "Do not create a PR." in local
+        assert "The person runs the merge." in local
+
+    def test_preflight_covers_old_scripts_and_direct_arming(self) -> None:
+        intake = _flat(_sections()["1. Intake"])
+        assert 'grep -L "no-arm"' in intake
+        assert "arm auto-merge only through `arm-automerge`" in intake
+        assert "PR Hygiene Sweep as written" in intake
+
+
+def _detection_fence(name: str) -> str:
+    fences = [f for f in _bash_fences(_cmd(name)) if "IN_DISPATCH_WORKTREE=false" in f]
+    assert len(fences) == 1
+    return fences[0]
+
+
+@pytest.mark.parametrize("name", ["auto-dev-impl.md", "auto-dev-finalize.md"])
+class TestDispatchDetection:
+    """The checkout on the ticket's branch is used as is, with no second worktree."""
+
+    def _detect(self, name: str, cwd: Path) -> str:
+        fence = substitute_fence_placeholders(
+            _detection_fence(name), {"branch-name": "dev/1"}
+        )
+        result = subprocess.run(
+            ["/bin/bash", "-c", f'{fence}\nprintf %s "$IN_DISPATCH_WORKTREE"'],
+            cwd=cwd,
+            env=_clean_git_env(),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout
+
+    def test_cases(
+        self, name: str, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        repo = make_git_repo("repo")
+        assert self._detect(name, repo) == "false"
+        linked = tmp_path / "linked"
+        git_in(repo, "worktree", "add", "-b", "dev/1", str(linked))
+        assert self._detect(name, linked) == "true"
+        assert self._detect(name, repo) == "false"
+        git_in(repo, "worktree", "remove", str(linked))
+        git_in(repo, "checkout", "dev/1")
+        assert self._detect(name, repo) == "true"
+        git_in(repo, "checkout", "--detach")
+        assert self._detect(name, repo) == "false"
+        context = repo / ".claude" / "cw-context.json"
+        context.parent.mkdir()
+        context.write_text("{}")
+        assert self._detect(name, repo) == "true"
+
+
+class TestPhaseDocs:
+    def test_capture_now_uses_the_extended_test(self) -> None:
+        finalize = _cmd("auto-dev-finalize.md")
+        capture = finalize[finalize.index("- **Capture now**") :].partition("\n")[0]
+        assert (
+            "(`.claude/cw-context.json` present, or the checkout is on"
+            " `<branch-name>`)" in capture
+        )
+
+    def test_review_reads_the_plan_when_there_is_no_context(self) -> None:
+        review = _flat(_cmd("auto-dev-review.md"))
+        assert "add `--no-row-plan .cw/plan.md`" in review
+
+    def test_review_fixes_in_session_when_there_is_no_context(self) -> None:
+        raw = _cmd("auto-dev-review.md", raw=True)
+        tag = "<!-- el: review.fix-in-session-without-context -->"
+        paragraph = _flat(raw[raw.index(tag) :].split("\n\n")[0])
+        assert "no `.claude/cw-context.json`" in paragraph
+        assert "record no handoff" in paragraph
+        assert '`subagent_type: "general-purpose"`' in paragraph
+        assert '`model: "sonnet"`' in paragraph
+        assert "omit `isolation`" in paragraph
+        assert "five" in paragraph

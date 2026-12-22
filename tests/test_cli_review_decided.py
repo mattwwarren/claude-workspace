@@ -148,3 +148,60 @@ class TestReadOnly:
         assert result.exit_code == 0, result.output
         assert "not X" in result.stdout
         assert dev_queue_file().read_bytes() == queue_bytes
+
+
+class TestNoRowPlan:
+    """``--no-row-plan``: a run with no dev-queue row reads the plan file."""
+
+    _PLAN = (
+        "## Adopted Assumptions\n\n- assume A\n\n"
+        "## Non-Goals\n\n- not X\n\n"
+        "## Decisions\n\n- use Y\n"
+    )
+
+    def _run(self, plan: Path) -> Result:
+        return CliRunner().invoke(
+            main,
+            ["review", "decided", ACME_TICKET, "-c", ACME, "--no-row-plan", str(plan)],
+        )
+
+    def test_prints_the_three_sections_with_no_row(self, tmp_path: Path) -> None:
+        seed_queue([])
+        _write_plan(tmp_path, self._PLAN)
+        result = self._run(tmp_path / ".cw" / "plan.md")
+        assert result.exit_code == 0, result.output
+        out = result.stdout
+        assert out.startswith("## Decided Constraints\n\n")
+        assert DECIDED_SCOPE_INSTRUCTIONS in out
+        positions = [
+            out.index(f"### Decided {label} {n} (from the approved plan, not recorded")
+            for n, label in enumerate(
+                ("adopted assumption", "non-goal", "plan decision"), start=1
+            )
+        ]
+        assert positions == sorted(positions)
+        assert all(text in out for text in ("assume A", "not X", "use Y"))
+        assert out.count("None recorded.") == 1
+        assert _NOT_RECORDED not in out
+
+    def test_missing_plan_prints_none_recorded(self, tmp_path: Path) -> None:
+        seed_queue([])
+        result = self._run(tmp_path / "absent.md")
+        assert result.exit_code == 0, result.output
+        assert result.stdout.count("None recorded.") == 2
+
+    def test_unreadable_plan_fails(self, tmp_path: Path) -> None:
+        seed_queue([])
+        plan = tmp_path / "plan.md"
+        plan.write_bytes(b"## Non-Goals\n\n- \xff\n")
+        result = self._run(plan)
+        assert result.exit_code == 1
+        assert "could not read the plan" in result.stderr
+
+    def test_the_row_wins(self, tmp_path: Path) -> None:
+        _write_plan(tmp_path, self._PLAN)
+        _seed(_make_constraint("row constraint"))
+        out = self._run(tmp_path / ".cw" / "plan.md").stdout
+        assert "row constraint" in out
+        assert "assume A" not in out
+        assert _NOT_RECORDED in out
