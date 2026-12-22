@@ -217,6 +217,13 @@ class TestOverrides:
         assert "Call `cw review adjudicate` without `-c` or `--ticket`" in review
         assert "no handoff is recorded" in review
 
+    def test_review_fix_agent_gets_no_push_instruction(self) -> None:
+        review = _flat(_sections()["4. Review"])
+        assert "drop every push instruction of Step 3b" in review
+        assert "It commits only, and the push happens at the `review-push` stop." in (
+            review
+        )
+
     def test_implement_agent_does_not_push(self) -> None:
         assert "The agent does not push." in _sections()["3. Implement"]
 

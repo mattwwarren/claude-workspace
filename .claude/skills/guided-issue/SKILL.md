@@ -283,7 +283,10 @@ cw review decided <ticket-id> -c <client> --no-row-plan .cw/plan.md
 - Call `cw review adjudicate` without `-c` or `--ticket`, so it files no
   review-debt issue.
 - In Step 3b, take the branch for a run with no context file: the fix agent runs in
-  this session, and no handoff is recorded.
+  this session, and no handoff is recorded. Its two asks are the `review-fix` and
+  `review-push` stops below.
+- In the fix agent prompt, drop every push instruction of Step 3b. It commits only,
+  and the push happens at the `review-push` stop.
 
 Show the rules that were loaded, the findings and what you decided on each.
 
