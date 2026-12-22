@@ -172,8 +172,10 @@ GH_ARG_SEPARATOR = "\x1f"
 # ``None`` leaves the read-back unchanged).
 ArmStep = tuple[int, str, str | None]
 
-ARM_VIEW_OPEN = '{"state":"OPEN","autoMergeRequest":null}'
-ARM_VIEW_ARMED = '{"state":"OPEN","autoMergeRequest":{"mergeMethod":"SQUASH"}}'
+ARM_VIEW_OPEN = '{"state":"OPEN","autoMergeRequest":null,"baseRefName":"main"}'
+ARM_VIEW_ARMED = (
+    '{"state":"OPEN","autoMergeRequest":{"mergeMethod":"SQUASH"},"baseRefName":"main"}'
+)
 
 # The ``.author.login`` the workflow-issue stubs keep (the Actions bot).
 GITHUB_ACTIONS_AUTHOR = "app/github-actions"

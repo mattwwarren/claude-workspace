@@ -1010,7 +1010,7 @@ def test_cmd_check_automerge_allowed_without_pyyaml_reads_canonical_false(
 
     assert exit_code == 1
     assert captured.out == "false\n"
-    assert captured.err == ""
+    assert captured.err == "pr.auto_merge: false declared in worktree config\n"
 
 
 @pytest.mark.parametrize(
@@ -1511,7 +1511,8 @@ def test_check_automerge_allowed_without_pyyaml_subprocess(
     if check_exit == 0:
         assert (result.stdout, result.stderr) == ("true\n", "")
     elif check_exit == 1:
-        assert (result.stdout, result.stderr) == ("false\n", "")
+        assert result.stdout == "false\n"
+        assert result.stderr == "pr.auto_merge: false declared in worktree config\n"
     else:
         assert result.stdout == "false\n"
         assert result.stderr == _undeterminable_stderr(_NO_YAML_REASON)
@@ -2025,7 +2026,7 @@ def test_arm_automerge_exit_zero_null_readback_detail_in_process(
 
 def test_cmd_arm_automerge_reports_failure_and_success_in_process(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    arm_repo: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr(_mod.shutil, "which", lambda _name: "/usr/bin/gh")
@@ -2034,7 +2035,7 @@ def test_cmd_arm_automerge_reports_failure_and_success_in_process(
         "arm-automerge",
         _ARM_PR,
         "--repo-path",
-        str(tmp_path),
+        str(arm_repo),
         "--head-sha",
         _SHA,
         "--attempts",
@@ -2043,7 +2044,7 @@ def test_cmd_arm_automerge_reports_failure_and_success_in_process(
 
     _patch_run(
         monkeypatch,
-        _with_toplevel(tmp_path, _always_failing_gh(_cp(returncode=1, stderr="nope"))),
+        _with_toplevel(arm_repo, _always_failing_gh(_cp(returncode=1, stderr="nope"))),
     )
     assert _mod.cmd_arm_automerge(_mod.build_parser().parse_args(argv)) == 1
     captured = capsys.readouterr()
@@ -2051,18 +2052,17 @@ def test_cmd_arm_automerge_reports_failure_and_success_in_process(
     assert json.loads(captured.out)["status"] == "failed"
 
     _patch_run(
-        monkeypatch, _with_toplevel(tmp_path, lambda _cmd: _cp(stdout=ARM_VIEW_ARMED))
+        monkeypatch, _with_toplevel(arm_repo, lambda _cmd: _cp(stdout=ARM_VIEW_ARMED))
     )
     assert _mod.cmd_arm_automerge(_mod.build_parser().parse_args(argv)) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "armed"
 
 
 def test_cmd_arm_automerge_binds_gh_calls_to_repo_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, arm_repo: Path
 ) -> None:
     """gh acts on the repo whose seam was read, not on the process cwd."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
+    repo = arm_repo
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
@@ -2091,10 +2091,10 @@ def test_cmd_arm_automerge_binds_gh_calls_to_repo_path(
 
 
 def test_arm_automerge_subdirectory_repo_path_binds_gh_to_toplevel(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, arm_repo: Path
 ) -> None:
     """A subdirectory --repo-path is normalized: gh runs at the toplevel."""
-    root = tmp_path / "root"
+    root = arm_repo
     sub = root / "a" / "b"
     sub.mkdir(parents=True)
     monkeypatch.setattr(_mod.shutil, "which", lambda _name: "/usr/bin/gh")
@@ -2615,7 +2615,10 @@ def test_cmd_arm_automerge_already_armed_never_runs_the_freeze_guard(
         raise AssertionError(msg)
 
     monkeypatch.setattr(_mod, "check_merge_freeze", _must_not_run)
-    _patch_run(monkeypatch, lambda _cmd: _cp(stdout=ARM_VIEW_ARMED))
+    _patch_run(
+        monkeypatch,
+        _with_toplevel(arm_repo, lambda _cmd: _cp(stdout=ARM_VIEW_ARMED)),
+    )
 
     code = _mod.cmd_arm_automerge(_arm_args(arm_repo))
 
@@ -2629,7 +2632,10 @@ def test_cmd_arm_automerge_refusal_never_arms(
     refusal = _mod.MergeFreezeCheck("refused", "changelog_merge_freeze: v1.1.0", "main")
     monkeypatch.setattr(_mod.shutil, "which", lambda _name: "/usr/bin/gh")
     monkeypatch.setattr(_mod, "check_merge_freeze", lambda *_a, **_k: refusal)
-    calls = _patch_run(monkeypatch, lambda _cmd: _cp(stdout=ARM_VIEW_OPEN))
+    calls = _patch_run(
+        monkeypatch,
+        _with_toplevel(arm_repo, lambda _cmd: _cp(stdout=ARM_VIEW_OPEN)),
+    )
 
     code = _mod.cmd_arm_automerge(_arm_args(arm_repo))
     captured = capsys.readouterr()
@@ -2652,7 +2658,7 @@ def test_cmd_arm_automerge_skip_with_a_reason_warns_and_arms(
     skip = _mod.MergeFreezeCheck("skipped", "git fetch origin main exited 128", "main")
     monkeypatch.setattr(_mod.shutil, "which", lambda _name: "/usr/bin/gh")
     monkeypatch.setattr(_mod, "check_merge_freeze", lambda *_a, **_k: skip)
-    calls = _patch_run(monkeypatch, _armed_after_merge_gh())
+    calls = _patch_run(monkeypatch, _with_toplevel(arm_repo, _armed_after_merge_gh()))
 
     code = _mod.cmd_arm_automerge(_arm_args(arm_repo))
     err = capsys.readouterr().err
@@ -2716,25 +2722,21 @@ def test_arm_automerge_refuses_a_merge_into_a_released_section(
     assert "cw worktree changelog-sync --base main" in out["gh_stderr"]
     assert out["detail"].startswith("changelog_merge_freeze:")
     assert "ERROR:" in result.stderr
-    assert_gh_calls(fake_bin, [_VIEW, _BASE_VIEW])
+    assert_gh_calls(fake_bin, [_BASE_VIEW, _VIEW, _BASE_VIEW])
 
 
 def test_arm_automerge_already_armed_pr_is_not_refused_by_a_release_cut(
     tmp_path: Path, cut_clone: ReleaseMovedRepo
 ) -> None:
-    armed_with_base = (
-        '{"state":"OPEN","autoMergeRequest":{"mergeMethod":"SQUASH"},'
-        '"baseRefName":"main"}'
-    )
     fake_bin = stub_gh_arm(
-        tmp_path, [(0, "", ARM_VIEW_ARMED)], initial_view=armed_with_base
+        tmp_path, [(0, "", ARM_VIEW_ARMED)], initial_view=ARM_VIEW_ARMED
     )
 
     result = _run_arm(cut_clone.clone, fake_bin, head_sha=cut_clone.branch_sha)
 
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["status"] == "armed"
-    assert_gh_calls(fake_bin, [_VIEW])
+    assert_gh_calls(fake_bin, [_BASE_VIEW, _VIEW])
     assert _merge_count(fake_bin) == 0
 
 
@@ -2771,7 +2773,7 @@ def test_arm_automerge_arms_once_the_changelog_is_synced(
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["status"] == "armed"
     merge = [*_MERGE[:-1], synced.head_sha]
-    assert_gh_calls(fake_bin, [_VIEW, _BASE_VIEW, merge, _VIEW])
+    assert_gh_calls(fake_bin, [_BASE_VIEW, _VIEW, _BASE_VIEW, merge, _VIEW])
     assert "WARNING" not in result.stderr
 
 
@@ -2804,7 +2806,7 @@ def test_arm_automerge_arms_a_pr_that_restores_a_released_section_to_its_tag(
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["status"] == "armed"
     merge = [*_MERGE[:-1], head]
-    assert_gh_calls(fake_bin, [_VIEW, _BASE_VIEW, merge, _VIEW])
+    assert_gh_calls(fake_bin, [_BASE_VIEW, _VIEW, _BASE_VIEW, merge, _VIEW])
     assert "WARNING" not in result.stderr
 
 
