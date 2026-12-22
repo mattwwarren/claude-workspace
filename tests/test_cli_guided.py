@@ -396,6 +396,20 @@ class TestPush:
         reflog = git_in(run.worktree, "reflog", "show", f"origin/{BRANCH}")
         assert len(reflog.splitlines()) == 1
 
+    def test_push_default_upstream_never_moves_the_base_branch(
+        self, run: GuidedRun
+    ) -> None:
+        """A branch cut from ``origin/main`` tracks it until told otherwise."""
+        git_in(run.repo, "config", "push.default", "upstream")
+        git_in(run.worktree, "branch", "--set-upstream-to=origin/main")
+        base = git_in(run.repo, "ls-remote", "origin", "refs/heads/main")
+        sha = run.commit()
+
+        assert run.ok("push")["pushed"] is True
+
+        assert git_in(run.repo, "ls-remote", "origin", "refs/heads/main") == base
+        assert run.origin_tip() == sha
+
     def test_a_skipped_push_runs_no_git_push(
         self, run: GuidedRun, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -87,11 +87,11 @@ there. If this session is already in it, skip to the preflight. Reuse an existin
 worktree or branch. If the main checkout itself is on `<branch-name>`, ask the
 person to switch it to another branch first.
 
-**STOP `worktree`.** Preview: the path and the branch. Leave out `-b` and
-`origin/<base>` when the branch already exists.
+**STOP `worktree`.** Preview: the path and the branch. Leave out `--no-track`, `-b`
+and `origin/<base>` when the branch already exists.
 
 ```bash
-git worktree add -b <branch-name> <worktree-path> origin/<base>
+git worktree add --no-track -b <branch-name> <worktree-path> origin/<base>
 ```
 
 Check that `.cw/` is ignored, from the worktree:

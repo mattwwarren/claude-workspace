@@ -431,8 +431,11 @@ def guided_push(ticket: str, client: str) -> None:
     head = _git(worktree, "rev-parse", "HEAD")
     skipped = _refresh_origin_tip(worktree, target.branch) == head
     if not skipped:
+        # The destination is explicit: with push.default=upstream a bare branch
+        # name follows the upstream, which may be the default branch.
+        refspec = f"HEAD:refs/heads/{target.branch}"
         # Unbounded: the push runs the repository's own pre-push hooks.
-        done = run_git_unbounded(["push", "-u", "origin", target.branch], cwd=worktree)
+        done = run_git_unbounded(["push", "-u", "origin", refspec], cwd=worktree)
         if done.returncode != 0:
             msg = f"git push failed (exit {done.returncode}): {done.stderr.strip()}"
             raise CwError(msg)
