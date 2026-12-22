@@ -10,6 +10,7 @@ import click
 from pydantic import ValidationError
 
 from cw.cli._base import handle_errors
+from cw.cli._worker_guard import in_dispatch_worker
 from cw.cli.config_stops import fewer_stops_warning
 from cw.cli.routed_orphan_close import close_routed_result_sessions_for_ticket
 from cw.config import get_client, load_orchestrator_config, load_state
@@ -153,7 +154,8 @@ def _report_partial_progress(
         "Stage to enqueue this ticket at (default: plan). Shares the same"
         " stage vocabulary as `cw dev-queue requeue --stage` — see"
         " docs/dispatch-runbook.md for the recovery scenario this covers"
-        " (GitHub #1682)."
+        " (GitHub #1682). A stop before the named stage refuses the command; in a"
+        " dispatch worker a stop at the named stage refuses it too (ADR-0027)."
     ),
 )
 @click.option(
@@ -163,7 +165,9 @@ def _report_partial_progress(
         "Adopt open PR N as the one TICKET, pinned to its head (RFC 0016). A green"
         " PR enters at review; a PR with a merge conflict or failing CI enters at"
         " impl with synthesized repair feedback. To supply the feedback yourself,"
-        " add --stage impl and --review-feedback-file."
+        " add --stage impl and --review-feedback-file. A stop before the entry"
+        " stage refuses the adoption; in a dispatch worker a stop at the entry"
+        " stage refuses it too (ADR-0027)."
     ),
 )
 @click.option(
@@ -272,7 +276,9 @@ def dev_queue_add(
         try:
             # bounded=True (#2501): operator command; only read-only client
             # resolution and model validation precede the dev-queue lock.
-            inserted = add_ticket(task, bounded=True)
+            inserted = add_ticket(
+                task, bounded=True, operator_release=not in_dispatch_worker()
+            )
         except LockTimeoutError:
             _report_partial_progress(
                 list(tickets[:index]),
@@ -394,7 +400,9 @@ def dev_queue_move(
         " (inferred, and announced on stdout). A PENDING row changes stage in"
         " place, either direction, keeping its constraints, resolutions,"
         " priority, attempts and unproductive attempts; a forward move zeroes"
-        " regress attempts, a backward one adds to them."
+        " regress attempts, a backward one adds to them. A forward move cannot"
+        " jump an earlier stop, and a dispatch worker cannot cross any stop"
+        " (ADR-0027)."
     ),
 )
 @click.option(
@@ -509,6 +517,11 @@ def dev_queue_requeue(
     a COMPLETED ticket (forward/same-stage only). Use --reset-attempts to
     clear an attempt_cap_blocked park.
 
+    A forward --stage releases only the stop before the named stage. An
+    earlier unreleased stop refuses the command and names the stage to requeue
+    at. In a dispatch worker every entered stop refuses, the named stage's
+    included (ADR-0027).
+
     A ticket that is already PENDING (with no --stage, or its own stage) is
     an idempotent no-op: it exits 0, stops nothing and records no event, and
     names any daemon-live session for the ticket on stderr. A PENDING ticket
@@ -557,6 +570,7 @@ def dev_queue_requeue(
         )
         return
     recheck = adopt_requeue_recheck(row, repin_adopted_head=repin_adopted_head)
+    operator_release = not in_dispatch_worker()
 
     def _precheck(will_close: frozenset[str]) -> None:
         precheck_requeue(
@@ -573,6 +587,7 @@ def dev_queue_requeue(
             infer_regress=True,
             repin_adopted_head=repin_adopted_head,
             adopt_recheck=recheck,
+            operator_release=operator_release,
         )
 
     try:
@@ -608,6 +623,7 @@ def dev_queue_requeue(
             repin_adopted_head=repin_adopted_head,
             adopt_recheck=recheck,
             review_feedback=review_feedback,
+            operator_release=operator_release,
         )
     except RequeueLiveSessionError as exc:
         _reason_tag, message = classify_requeue_live_session_error(exc)

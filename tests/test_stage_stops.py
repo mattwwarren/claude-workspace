@@ -237,9 +237,9 @@ _STAGE_WRITERS: dict[tuple[str, str, str], str] = {
     ("cw/dev_queue/stage_entry.py", "enter_stage", ".stage ="): "seam",
     (_LIFECYCLE, "_stage_regress", "enter_stage"): "backward",
     (_LIFECYCLE, "_stamp_salvage_stage", "enter_stage"): "terminal salvage",
-    # `add --stage` and `add --adopt-pr` do not check stops yet (B2, #4423).
-    ("cw/dev_queue/crud.py", "build_queued_task", "enter_stage"): "gap #4423",
-    ("cw/adopt_pr.py", "build_adopted_task", "enter_stage"): "gap #4423",
+    # An unsaved row: `_check_lane_and_stage` refuses it before the insert.
+    ("cw/dev_queue/crud.py", "build_queued_task", "enter_stage"): "checked at insert",
+    ("cw/adopt_pr.py", "build_adopted_task", "enter_stage"): "checked at insert",
 }
 
 
@@ -293,3 +293,92 @@ def test_only_a_person_releases_a_stop() -> None:
         if kind == "operator_release"
     }
     assert found == releases
+
+
+# The direct-entry functions (#4423) that take ``operator_release`` from a caller.
+_DIRECT_ENTRY = frozenset(
+    {
+        "requeue_ticket",
+        "precheck_requeue",
+        "add_ticket",
+        "_check_lane_and_stage",
+        "refuse_unreleased_add",
+        "_apply_requeue_stage",
+        "_classify_requeue_move",
+        "_refuse_unreleased_stop",
+        "unreleased_stop",
+    }
+)
+_NOT_A_WORKER = "not in_dispatch_worker()"
+_FORWARDED = "operator_release"
+_CLI_CRUD = "cw/cli/dev_queue/crud.py"
+_CRUD = "cw/dev_queue/crud.py"
+_ENTRY = "cw/dev_queue/direct_entry.py"
+_GATE = "cw/dev_queue/requeue/stage_gate.py"
+_CORE = "cw/dev_queue/requeue/core.py"
+
+# (module, enclosing function, callee, the value it passes). Only a CLI command
+# decides that a person asked; everything below it forwards that answer.
+_RELEASE_SOURCES = {
+    (_CLI_CRUD, "dev_queue_add", "add_ticket", _NOT_A_WORKER),
+    ("cw/cli/dev_queue/_adopt.py", "run_adopt", "add_ticket", _NOT_A_WORKER),
+    (_CLI_CRUD, "dev_queue_requeue", "requeue_ticket", _FORWARDED),
+    (_CLI_CRUD, "dev_queue_requeue", "precheck_requeue", _FORWARDED),
+    (_CLI_CRUD, "_precheck", "precheck_requeue", _FORWARDED),
+    (_CRUD, "add_ticket", "_check_lane_and_stage", _FORWARDED),
+    (_CRUD, "_check_lane_and_stage", "refuse_unreleased_add", _FORWARDED),
+    (_ENTRY, "refuse_unreleased_add", "unreleased_stop", _FORWARDED),
+    (_CORE, "precheck_requeue", "_classify_requeue_move", _FORWARDED),
+    (_CORE, "requeue_ticket", "_apply_requeue_stage", _FORWARDED),
+    (_GATE, "_apply_requeue_stage", "_classify_requeue_move", _FORWARDED),
+    (_GATE, "_apply_requeue_stage", "_advance_stage", _FORWARDED),
+    (_GATE, "_classify_requeue_move", "_refuse_unreleased_stop", _FORWARDED),
+    (_GATE, "_refuse_unreleased_stop", "unreleased_stop", _FORWARDED),
+}
+
+
+def _release_sources(tree: ast.AST, module: str) -> set[tuple[str, str, str, str]]:
+    """Each call that passes ``operator_release`` into direct entry, or out of it."""
+    return {
+        (module, node.name, name, ast.unparse(kw.value))
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call)
+        and (name := _called_name(call)) is not None
+        and (name in _DIRECT_ENTRY or node.name in _DIRECT_ENTRY)
+        for kw in call.keywords
+        if kw.arg == "operator_release"
+    }
+
+
+def test_only_a_cli_command_says_a_person_asked() -> None:
+    """No automatic caller may pass ``operator_release`` to a direct entry."""
+    trees = {
+        path.relative_to(_SRC_ROOT).as_posix(): ast.parse(
+            path.read_text(encoding="utf-8")
+        )
+        for path in _iter_src_files()
+    }
+    found: set[tuple[str, str, str, str]] = set()
+    for module, tree in trees.items():
+        found |= _release_sources(tree, module)
+    assert found == _RELEASE_SOURCES
+
+    # `requeue` computes the answer once, for its pre-check and the real call.
+    assigned = [
+        ast.unparse(node.value)
+        for node in ast.walk(trees[_CLI_CRUD])
+        if isinstance(node, ast.Assign)
+        and [ast.unparse(target) for target in node.targets] == [_FORWARDED]
+    ]
+    assert assigned == [_NOT_A_WORKER]
+
+
+def test_the_release_guard_sees_an_automatic_caller() -> None:
+    tree = ast.parse(
+        "def heal(task):\n    lib.requeue_ticket(task, 'c', operator_release=True)\n"
+    )
+    assert _release_sources(tree, "cw/x.py") == {
+        ("cw/x.py", "heal", "requeue_ticket", "True")
+    }

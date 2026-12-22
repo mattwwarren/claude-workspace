@@ -11350,7 +11350,9 @@ class TestStageStopRelease:
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
         self._seed(tmp_config_dir, tmp_path, stage=Stage.IMPL)
-        requeue_ticket("GEN-500", "genhealth", stage_override="review")
+        requeue_ticket(
+            "GEN-500", "genhealth", stage_override="review", operator_release=True
+        )
         assert _only_row().stage is Stage.REVIEW
 
     def test_the_refusal_names_the_disposition(

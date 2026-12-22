@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Literal
 
 from cw.config import get_client
 from cw.dev_queue.adoption import refuse_if_adoption_conflicts
+from cw.dev_queue.direct_entry import refuse_unreleased_add
 from cw.dev_queue.lifecycle import _raise_stage_high_water, transition_task_status
 from cw.dev_queue.refusal import refusal_hint
 from cw.dev_queue.stage_entry import enter_stage
@@ -122,9 +123,12 @@ def _validate_stage_in_pipeline(
         raise RequeueStageError(msg)
 
 
-def _check_lane_and_stage(task: TicketTask, client_cfg: ClientConfig) -> None:
-    """Raise unless ``task``'s lane is declared and its stage is in the pipeline.
+def _check_lane_and_stage(
+    task: TicketTask, client_cfg: ClientConfig, *, operator_release: bool = False
+) -> None:
+    """Raise unless ``task``'s lane is declared and its stage may be entered.
 
+    The stage must be in the pipeline and past no unreleased stop (#4423).
     Shared by ``add_ticket`` and ``add_ticket_if_absent`` (#3045 R8) so the two
     enqueue paths can never disagree on what a valid row is. The caller decides
     what an unknown client means: ``add_ticket`` defers it to dispatch, the strict
@@ -142,11 +146,14 @@ def _check_lane_and_stage(task: TicketTask, client_cfg: ClientConfig) -> None:
 
     stages = resolve_pipeline_stages(task, client_cfg)
     _validate_stage_in_pipeline(task.stage, stages, client=task.client, lane=task.lane)
+    refuse_unreleased_add(task, client_cfg, stages, operator_release=operator_release)
     if task.stage != DEFAULT_STAGE:
         _raise_stage_high_water(task, stages, task.stage)
 
 
-def add_ticket(task: TicketTask, *, bounded: bool = False) -> bool:
+def add_ticket(
+    task: TicketTask, *, bounded: bool = False, operator_release: bool = False
+) -> bool:
     """Enqueue a TicketTask, acquiring the file lock atomically.
 
     Returns True if the task was inserted, False if a task with the same
@@ -166,7 +173,8 @@ def add_ticket(task: TicketTask, *, bounded: bool = False) -> bool:
     Raises:
         LaneNotFoundError: if task.lane is not declared for the client.
         RequeueStageError: if task.stage is not in the client's configured
-            pipeline (GitHub #1682).
+            pipeline (GitHub #1682), or is past a stop that *operator_release*
+            (a person ran this command) does not release (#4423).
         AdoptionRefusedError: if an adopted task's PR or branch is already
             carried by a live row, or its ``(client, ticket_id)`` has a row.
     """
@@ -183,7 +191,7 @@ def add_ticket(task: TicketTask, *, bounded: bool = False) -> bool:
         except CwError:
             pass  # Unknown client — lane/stage validation deferred to dispatch
         else:
-            _check_lane_and_stage(task, client_cfg)
+            _check_lane_and_stage(task, client_cfg, operator_release=operator_release)
         store = load_dev_queue()
         if task.adopted_pr_url is not None:
             refuse_if_adoption_conflicts(store, task, client_cfg)
