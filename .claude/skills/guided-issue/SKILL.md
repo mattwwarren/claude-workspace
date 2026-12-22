@@ -377,15 +377,23 @@ to file them as issues or to continue without tickets. This answer files nothing
   issue per deferral. The skill files nothing by itself. On a tracker other than GitHub,
   use the tracker's own tool behind the same `debt-file` stop, and skip the commands below.
 
-Look for duplicates and for the label first. Both commands only read:
+Look for duplicates first. For each deferral, search every open issue, labelled or not,
+for its file or summary terms, without single quotes. Read a likely match. Both commands
+only read:
 
 ```bash
-gh issue list --state open --label review-debt --limit 200 --json number,title,url,body
-gh label list --search review-debt --json name
+gh issue list --state open --search '<search-terms>' --json number,title,url
+gh issue view <number> --json title,body
 ```
 
 If an open issue already covers a deferral, do not file it. Record that issue's URL as
 described below.
+
+Then check for the label. This only reads:
+
+```bash
+gh label list --search review-debt --json name
+```
 
 **STOP `debt-label`.** Only when an issue will be filed and no label is named exactly
 `review-debt`. Preview: the new label.

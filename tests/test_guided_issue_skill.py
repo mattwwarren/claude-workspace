@@ -67,6 +67,7 @@ _NO_STOP = (
     "gh repo view ",
     "gh pr view ",
     "gh issue list ",
+    "gh issue view ",
     "gh label list ",
     "grep -L ",
     "<finalize-script> check-automerge-allowed ",
@@ -401,6 +402,19 @@ class TestReviewDebt:
         debt = _flat(self._debt())
         assert "add `ticket: <issue-url>` as the last line of that entry" in debt
         assert "If an open issue already covers a deferral, do not file it" in debt
+
+    def test_the_duplicate_search_covers_unlabelled_issues(self) -> None:
+        fences = _bash_fences(self._debt())
+        searches = [
+            line
+            for fence in fences
+            for line in fence.splitlines()
+            if line.startswith("gh issue list ")
+        ]
+        assert len(searches) == 1
+        assert "--search '<search-terms>'" in searches[0]
+        assert "--label" not in searches[0]
+        assert "For each deferral, search every open issue" in _flat(self._debt())
 
     def test_the_stop_comes_before_the_pr_creation_phase(self) -> None:
         doc = _doc()
