@@ -40,6 +40,7 @@ from tests._adopt_pr_helpers import (
     make_adopted_repair_task,
     make_repair_feedback,
 )
+from tests._shared.stage_stop_builders import no_stop_client
 from tests._shipped_red_helpers import make_red_row
 from tests._ticket_view_helpers import (
     ACME,
@@ -192,7 +193,7 @@ class TestRegress:
         recover_red_pr_ticket(ACME_TICKET, ACME, _bundle(), native_daemon=daemon)
         store = load_dev_queue()
         row = store.tasks[0]
-        lc._advance_task_pointer(row, list(STAGES))
+        lc._advance_task_pointer(row, list(STAGES), client=no_stop_client())
 
         assert row.stage is Stage.REVIEW
         verdict = evaluate_tip(ledger, head_sha=SHA, origin_tip_sha=SHA)
@@ -201,9 +202,9 @@ class TestRegress:
 
     def test_pipeline_is_impl_review_finalize(self) -> None:
         row = make_red_row(stage=Stage.IMPL)
-        lc._advance_task_pointer(row, list(STAGES))
+        lc._advance_task_pointer(row, list(STAGES), client=no_stop_client())
         assert row.stage is Stage.REVIEW
-        lc._advance_task_pointer(row, list(STAGES))
+        lc._advance_task_pointer(row, list(STAGES), client=no_stop_client())
         assert row.stage is Stage.FINALIZE
 
     def test_pr_gate_releases_the_regressed_row_only_with_feedback(
@@ -372,8 +373,8 @@ class TestImplExitClear:
     def test_row_that_walks_to_finalize_then_self_heals_has_no_feedback(
         self, impl_row: TicketTask
     ) -> None:
-        lc._advance_task_pointer(impl_row, list(STAGES))
-        lc._advance_task_pointer(impl_row, list(STAGES))
+        lc._advance_task_pointer(impl_row, list(STAGES), client=no_stop_client())
+        lc._advance_task_pointer(impl_row, list(STAGES), client=no_stop_client())
         assert impl_row.stage is Stage.FINALIZE
         lc._stage_regress(impl_row, Stage.IMPL)
         assert impl_row.review_feedback is None
@@ -411,20 +412,22 @@ class TestEveryImplExitRoute:
         assert row.red_pr_recovery_sha is None
 
     def test_advance_task_pointer(self, impl_row: TicketTask) -> None:
-        lc._advance_task_pointer(impl_row, list(STAGES))
+        lc._advance_task_pointer(impl_row, list(STAGES), client=no_stop_client())
         self._assert_cleared(impl_row)
 
     def test_advance_stage_to_review(self, impl_row: TicketTask) -> None:
-        lc._advance_stage(impl_row, list(STAGES), Stage.REVIEW)
+        lc._advance_stage(impl_row, list(STAGES), Stage.REVIEW, client=no_stop_client())
         self._assert_cleared(impl_row)
 
     def test_advance_stage_to_finalize(self, impl_row: TicketTask) -> None:
-        lc._advance_stage(impl_row, list(STAGES), Stage.FINALIZE)
+        lc._advance_stage(
+            impl_row, list(STAGES), Stage.FINALIZE, client=no_stop_client()
+        )
         self._assert_cleared(impl_row)
 
     def test_advance_stage_same_stage_keeps(self, impl_row: TicketTask) -> None:
         marker = impl_row.red_pr_recovery_sha
-        lc._advance_stage(impl_row, list(STAGES), Stage.IMPL)
+        lc._advance_stage(impl_row, list(STAGES), Stage.IMPL, client=no_stop_client())
         assert impl_row.review_feedback is not None
         assert impl_row.red_pr_recovery_sha == marker
 

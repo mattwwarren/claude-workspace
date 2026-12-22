@@ -13187,7 +13187,9 @@ class TestDevQueueApproveCli:
             message = "event inbox unavailable"
             raise OSError(message)
 
-        monkeypatch.setattr("cw.dev_queue.approval.record_event", _fail_scope_event)
+        monkeypatch.setattr(
+            "cw.dev_queue.approval_audit.record_event", _fail_scope_event
+        )
         result = CliRunner().invoke(
             main, ["dev-queue", "approve", "ACME-1", "--client", "acme"]
         )

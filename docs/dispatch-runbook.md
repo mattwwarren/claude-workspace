@@ -310,8 +310,8 @@ instead of advancing unattended. Resolution precedence: per-ticket
   to `AWAITING_OPERATOR_SIGNOFF` instead of advancing — run `approve` a
   second time to clear it.
 - `cw dev-queue wait` exits **4** for a signoff-parked ticket, and for every
-  other human-kept gate (a finalize hold, a `scope_hint: large` approval
-  gate) (§4).
+  other human-kept gate (a finalize hold, a stage stop, a `scope_hint: large`
+  approval gate) (§4).
 - A signoff-parked row is escalation-eligible (§11.2) but is NOT eligible
   for re-dispatch until approved.
 
@@ -351,6 +351,35 @@ Operating notes:
   RFC 0011 A1 `awaiting_operator` availability parks (RFC 0011 A4 R11).
 - To reject rather than release, `cw dev-queue requeue --stage <earlier>
   --regress` moves the row backward as usual.
+
+### Stops before implementation and review (#4420)
+
+`impl_gate: manual` and `review_gate: manual`, on a client or a lane, stop a
+ticket before that stage. The ticket stays at the stage it finished,
+`BLOCKED_ON_USER` with disposition `stage_stop_held`. See
+[Stage Stops](../config/CONFIG_REFERENCE.md#stage-stops-4420) for the keys.
+
+- See what applies with `cw config stops -c <client>`.
+- Release one stop, for one ticket, with `cw dev-queue approve <T> -c <client>`.
+  A stop is released only by a per-ticket approval; ADR-0027 counts an
+  operator's `requeue --stage` on that ticket as one. `cw dev-queue drain --held`
+  never releases it. It is a gate the human opted into (ADR-0020), so an agent
+  notifies the human and does not approve it.
+- It pages at once. It is not buffered into the attention digest.
+- Stops are read from the row's current lane each time the ticket would advance.
+  Moving a ticket to another lane, or editing the configuration, changes which
+  stops apply to it. `cw dev-queue move` warns when the new lane has fewer.
+- A plan that is also waiting for an ordinary plan approval parks once, as
+  `approval_gate`. That one approve also releases a stop on the stage after
+  plan (`impl_gate`, or `review_gate` on a pipeline without impl), so check
+  `cw config stops` before approving a plan `approval_gate` park.
+- `stage_stop_unenforceable` means the lane's pipeline has no boundary for the
+  stop. Fix the configuration, then `cw dev-queue requeue <T> -c <client>`.
+- Interactive `/auto-dev` runs outside cw's control; these stops do not apply to
+  it. `cw spawn` refuses an `/auto-dev` prompt while either key is set.
+- Known gap (#4423): `cw dev-queue requeue --stage`, `add --stage` and
+  `add --adopt-pr` run no stop check. A worker can use them to pass a stop, and
+  an operator's `requeue --stage` can jump two stops at once.
 
 ### After you enqueue — monitor with the skills, not raw status
 
@@ -1053,7 +1082,8 @@ Exit codes:
   session)
 - `4` — human gate: the row is held for an action only a human can give —
   `AWAITING_OPERATOR_SIGNOFF` (§2), a finalize hold (`hold_finalize` /
-  `finalize_gate: manual`), or a `scope_hint: large` approval gate (cleared
+  `finalize_gate: manual`), a stage stop (`stage_stop_held`), or a
+  `scope_hint: large` approval gate (cleared
   by the operator's `cw dev-queue approve`)
 - `5` — stuck: a `PENDING` ticket whose blocker will not clear on its own (a
   tripped lane breaker with no auto-resume, a paused lane, the ssh-key or
@@ -1235,7 +1265,8 @@ every refusal names the right one for the row (`Run: ...`), and
   instead.
 - Human-kept gates — `AWAITING_OPERATOR_SIGNOFF` (`signoff: operator`), a
   finalize hold (`finalize_gate_held`: `hold_finalize` /
-  `finalize_gate: manual`), a `scope_hint: large` approval gate: the
+  `finalize_gate: manual`), a stage stop (`stage_stop_held`: `impl_gate` /
+  `review_gate`), a `scope_hint: large` approval gate: the
   operator runs `approve`; an agent notifies the human. `show` and every
   refusal label the row's command `operator-only human gate; not for an
   agent to run`, `show --json` flags it `operator_only: true`, and `tasks`
@@ -1404,7 +1435,8 @@ and the per-ticket requeue — every outcome is still echoed individually
 before the batch-level failure is raised).
 
 **`drain --held` does NOT release A3 force-holds** (`disposition
-=finalize_gate_held`, #1160's proactive stop-before-finalize) — those
+=finalize_gate_held`, #1160's proactive stop-before-finalize) or stage
+stops (`stage_stop_held`, #4420) — those
 gate on caller provenance and only release via `cw dev-queue approve
 <ticket> -c <client>`. The morning routine is therefore two commands: this
 one for availability parks, `approve` per deliberate force-hold (see §5's
@@ -1517,7 +1549,8 @@ common wedge conditions:
   that holds a lane slot (`occupies_lane_slot`: since #3774, only while its
   worker is live or its claim unsettled; a settled park holds none and is not
   reported, but stays in `cw dev-queue status`) while parked on a deliberate
-  operator gate: disposition `finalize_gate_held`, `stale_dispatch_gate`,
+  operator gate: disposition `finalize_gate_held`, `stage_stop_held`,
+  `stage_stop_unenforceable`, `stale_dispatch_gate`,
   `attempt_cap_blocked`, the RFC 0016 adoption parks, `review_approval_gate`,
   `review_capability_unmet` (#3790),
   `worktree_setup_failed` (#4445: see **`worktree_setup`** below),
@@ -5433,6 +5466,38 @@ document; cw, outside the turn, does everything else:
     over. A partial answer re-parks the remainder, renumbered from 1; the
     first answer to an item stands, and a changed answer reaches the stage
     as the reviewer reopening the decision.
+  - **Answering a claude-lane decision park.** On the claude-native plan
+    lane, `plan-ledger record` ties a `cw dev-queue resolve` entry to the
+    decision park the row was parked on, whether or not the worker writes its
+    settlement line. Start each answer's line with the item id the park
+    lists.
+    - A one-item park is answered by any non-empty resolution recorded on it.
+    - A larger park is answered only for the items the text names. A line
+      names an item when, after heading, list and emphasis markers, it begins
+      with the exact id: `A1: (b)`, `- A1) (b)`, or `## A1: which store?`
+      with the answer below it. From the second park on the id is `R<k>.A<n>`
+      (`R2.A1: (b)`). The answer runs to the next line naming another item.
+    - `## 1. Config key name`, an id in the middle of a line and a quoted line
+      (`> A1: ...`) name nothing on a larger park. Neither does an empty
+      answer. An item no resolution names needs the worker's settlement line
+      and `--park-comment`, or it re-parks.
+    - One resolution that names an item, then another item, then the first
+      again with different text answers that item with neither text, and the
+      settlement line does not count either. It re-parks; answer the new park.
+      Otherwise the newest resolution naming the item decides.
+    - A decision from an advisory run is in no decision park. Only a line
+      starting with its ledger id (`PF-<lineage>-<n>: <answer>`), in a
+      resolution recorded after the finding, answers it. A decision carried
+      into a new lineage or reopened is not answered this way; it parks.
+    - cw does not read the prose. It does not notice `A1: (a)` followed
+      directly by `A1: (b)`, a named answer that says "not decided yet", or
+      the second id in `A1 and A2: (b)`. The Plan Reviewer still decides
+      `open` or `resolved` for every item.
+    - Binding rests on the session the row was parked under. It does not prove
+      the operator saw the question: a resolution recorded on a one-item park
+      whose comment never posted still binds.
+    - The same text sent for two successive parks is not appended the second
+      time, so it never binds to the second park. Word the answer differently.
   - **Unanswered requeue.** A re-dispatch with no resolution newer than the
     park, no unapplied resolutions source and no tracker delta re-emits the
     same park with no model turn, and posts it only when the ticket does not
@@ -7967,8 +8032,8 @@ An orchestrator started in a fresh Claude Code worktree needs no setup step:
   `max_parallel` (a positive integer) and `attempt_ceiling` (a positive
   integer, `false`, or `null`); `KEY=null` removes the key so the lane
   inherits. Several assignments apply together or not at all. Everything else
-  is refused with the supported-key list: the gate keys `signoff` and
-  `finalize_gate` (human opt-in gates, ADR-0020: agents never touch gate
+  is refused with the supported-key list: the gate keys `signoff`,
+  `finalize_gate`, `impl_gate` and `review_gate` (human opt-in gates, ADR-0020: agents never touch gate
   keys), `reap_policy`, the guard toggles, the codex fix-loop toggle,
   `priority`, `description` and `paused` (use `cw lane pause` /
   `cw lane resume`). Edit `clients.yaml` by hand for those.

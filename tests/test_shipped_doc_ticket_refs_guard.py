@@ -43,7 +43,7 @@ _PINS: Final[dict[str, int]] = {
     ".claude/commands/auto-dev-impl.md": 54,
     ".claude/commands/auto-dev-intake-appendix.md": 10,
     ".claude/commands/auto-dev-intake.md": 16,
-    ".claude/commands/auto-dev-plan-appendix.md": 21,
+    ".claude/commands/auto-dev-plan-appendix.md": 17,
     ".claude/commands/auto-dev-plan.md": 127,
     ".claude/commands/auto-dev-review-appendix.md": 32,
     ".claude/commands/auto-dev-review.md": 127,

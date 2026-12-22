@@ -52,9 +52,11 @@ from cw.dispatch.review_gates import (
     _should_gate_for_scope_hint,
     _should_gate_for_signoff,
 )
+from cw.dispatch.stage_stop_gate import park_stage_stop
 from cw.executor import resolve_pipeline_stages
 from cw.models import Stage
 from cw.models.scope_recovery import awaits_plan_signature
+from cw.stage_stops import StageStopHeldError
 
 if TYPE_CHECKING:
     from cw.models import (
@@ -253,6 +255,9 @@ def _walk_stage_pointer_forward(
          at REVIEW and parks the task ``AWAITING_OPERATOR_SIGNOFF`` (signoff is
          the ship checkpoint, REVIEW->FINALIZE; RFC 0007 Phase 3, #990).
 
+    At any rung, an operator stop before the next stage (#4420) refuses the hop
+    and parks the task where it stands, ``BLOCKED_ON_USER``/``stage_stop_held``.
+
     Every REVIEW-rung evaluation -- gated or not -- emits the #1617
     scope-routing audit event (``_record_scope_routing_decision``) so a
     bypass is diagnosable after the fact.
@@ -280,6 +285,7 @@ def _walk_stage_pointer_forward(
     # that carried it there. No real dispatch claim happens mid-walk, so this
     # pre-walk snapshot is the correct "current head" proxy throughout.
     original_stage_base_ref = task.stage_base_ref
+    outcome: Literal["proceed", "parked"] = "proceed"
     while stages.index(task.stage) < target_idx:
         # Computed once per iteration, before any REVIEW-rung gate check
         # below, and consumed (cleared) here regardless of which gate -- if
@@ -337,9 +343,15 @@ def _walk_stage_pointer_forward(
         if task.stage == Stage.REVIEW:
             _record_scope_routing_decision(task, last_result, _RULE_STAGE_WALK)
             _maybe_emit_finalize_regress_repeat_signal(task, is_repeat)
-        _advance_task_pointer(task, stages)
+        try:
+            _advance_task_pointer(task, stages, client=clients[task.client])
+        except StageStopHeldError as stop:
+            park_stage_stop(task, stop)
+            _record_scope_routing_decision(task, last_result, _RULE_STAGE_WALK)
+            outcome = "parked"
+            break
         task.session_id = original_session_id
-    return "proceed"
+    return outcome
 
 
 def _walk_to_sentinel_stage(

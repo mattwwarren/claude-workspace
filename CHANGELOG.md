@@ -10,6 +10,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `cw init NAME --remove` undoes a client's setup and keeps files edited since. `--dry-run` previews it (#4419).
 - `worktree_setup` in `clients.yaml` lists commands that dispatch runs in a ticket's worktree before its first worker spawns, for example `["npm", "ci"]`. It is off by default. The commands run on the host with no timeout, and the dispatch loop waits for them. A failure parks the row `worktree_setup_failed` without starting a worker; fix it and `cw dev-queue requeue` (#4445).
+- `impl_gate: manual` and `review_gate: manual`, on a client or a lane, stop a ticket before implementation or before review until a person runs `cw dev-queue approve` on it. Each approve releases one stop. Both are off by default, and an older cw rejects a `clients.yaml` that contains them. A stop the lane's pipeline cannot apply parks the ticket `stage_stop_unenforceable` before a worker starts (#4420).
+- `cw config stops [-c CLIENT] [--json]` shows each lane's effective stops, their source, and any that cannot apply. `cw dev-queue move` warns when the new lane has fewer stops (#4420).
+- `cw spawn` refuses an `/auto-dev` prompt for a client with `impl_gate` or `review_gate` set, because one session runs every stage. The refusal is new and only reachable through these two keys; `finalize_gate`, `signoff` and their global defaults do not trigger it (#4420).
 - Isolation reviewers now run a client's `worktree_setup` commands in their own worktree with `cw worktree setup`, so they can run the project's tests. The same setting covers both sites, following the decision on #4389 to have one provisioning design. A failed setup leaves a read-only coverage note, and `cw doctor` warns after two in a row (#4389).
 
 ### Changed
@@ -26,6 +29,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `## Files Modified` parsing keeps a filename's leading underscore (`_tasks.py`, `__init__.py`), so these no longer park `plan_scope_drift` (#4443).
 - CI retries the macOS job once when no hosted runner ever acquired it, so a stalled runner no longer leaves a PR's required check red until someone re-runs it (#4496).
 - `cw dev-queue approve --scope-drift` now works when IMPL parked before the first push: if origin has no branch and the local branch is still at the recorded stage base, the grant binds to that base. Otherwise the refusal says why and, where there is a local branch, gives the push command (#4442).
+- An operator answer to a claude-lane decision park no longer needs a second confirmation when the worker omits its settlement line or `--park-comment`. `cw dev-queue resolve` entries are tied to the park they were recorded on. On a park with several items, start each answer's line with the item id (`A2: (b)`). A decision raised by an advisory review is answered by a line starting with its `PF-` id. Upgrade every cw that dispatches or serves the queue together: an older one reads any plan ledger written by this version with a finding or decision park as `invalid`. Restart `cw dev-queue serve` too, or the old loop drops the new field. Parks and answers recorded before the upgrade are not backfilled (#4506).
 - `cw orchestrator-start` with channel delivery now says, in its output, `--help` and launch prompt, that push delivery is unconfirmed for its `claude --bg` launch, prints an interactive command that delivers, and says how to check. The launch itself is unchanged (refs #4031).
 
 ## [1.132.1] - 2026-12-19

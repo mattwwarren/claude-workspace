@@ -331,6 +331,8 @@ from cw.models.enums import Stage
 #      PR takes v68 first.
 # #4331 (no version bump): removed TicketTask.review_engine_allows; a row
 #      carrying it loads and the key is dropped at the next save.
+# #4506 (no version bump): OperatorResolution.parked_session_id; an older cw
+#      drops it on save and the decision re-parks as before.
 DEV_QUEUE_SCHEMA_VERSION = 68
 # Provenance of a v48 review approval: the human `approve` or the gate recipe.
 ReviewApproverKind = Literal["operator", "recipe"]

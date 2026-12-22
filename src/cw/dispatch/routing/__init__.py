@@ -140,6 +140,7 @@ from cw.dispatch.routing.stage_walk import (
     _walk_stage_pointer_forward,
 )
 from cw.dispatch.scope_retry import end_streak_on_worker_result
+from cw.dispatch.stage_stop_gate import park_stage_stop
 from cw.events import record_event
 from cw.executor import resolve_pipeline_stages
 from cw.models import (
@@ -152,6 +153,7 @@ from cw.queue_rows import (
     _AUTOMERGE_NOT_ARMED_REASON,
     _PRIOR_PIPELINE_PR_OPEN_REASON,
 )
+from cw.stage_stops import StageStopHeldError
 
 if TYPE_CHECKING:
     from cw.models import (
@@ -297,6 +299,9 @@ def _stage_advance_unchecked(
     A REVIEW advance attests the clean exit first (#3040): every REVIEW gate
     has already passed by here, and the git-free builder re-checks its own
     clean conditions on *last_result*.
+
+    An operator stop before the next stage (#4420) parks the row at its current
+    stage instead; both callers record their routing decision afterwards.
     """
     client_cfg = clients.get(task.client)
     if client_cfg is None:
@@ -364,7 +369,10 @@ def _stage_advance_unchecked(
             unproductive=False,
         )
     else:
-        _advance_task_pointer(task, stages)
+        try:
+            _advance_task_pointer(task, stages, client=client_cfg)
+        except StageStopHeldError as stop:
+            park_stage_stop(task, stop)
 
 
 def apply_staged_decision(

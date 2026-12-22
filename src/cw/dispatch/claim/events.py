@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from cw._text import redact
 from cw.dev_queue import (
     REVIEW_APPROVAL_GATE_DISPOSITION,
+    STAGE_STOP_UNENFORCEABLE_DISPOSITION,
     STALE_DISPATCH_GATE_DISPOSITION,
 )
 from cw.dev_queue.dispositions import (
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
     from cw.dispatch.claim.preflight_reach import BindingHit
     from cw.dispatch.claim.review_capability import CapabilityGap
     from cw.models import TicketTask
+    from cw.stage_stops import UnenforceableStop
 
 # Hard cap on the spawn-failure text carried on a dispatch.tick (#1679). Same
 # 500-char convention as spawn.py's _PRIOR_ATTEMPT_DETAILS_MAX_LEN.
@@ -389,6 +391,32 @@ def _emit_review_approval_gate_attention_event(
                 f" `{release}` to obtain a fresh review approval. A plain finalize"
                 " requeue re-parks."
             ),
+        },
+    )
+
+
+def _emit_stage_stop_unenforceable_event(
+    task: TicketTask,
+    client_name: str,
+    lane: str,
+    gap: UnenforceableStop,
+    reason: str,
+) -> None:
+    """Emit SESSION_NEEDS_ATTENTION for a stop the claim cannot apply (#4420).
+
+    *reason* is the row's ``blocked_reason``: it names the key, the problem and
+    the release, so the event and ``show`` say the same thing.
+    """
+    _record_pre_dispatch_attention_event(
+        task,
+        client_name,
+        lane,
+        paused_status=STAGE_STOP_UNENFORCEABLE_DISPOSITION,
+        breadcrumbs=reason,
+        extra={
+            "stop_key": gap.key,
+            "stop_stage": gap.stage.value,
+            "problem": gap.problem,
         },
     )
 

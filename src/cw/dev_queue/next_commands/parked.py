@@ -18,6 +18,7 @@ from cw.auto_dev_result.schema._vocab import CODEX_MUST_FIX_FINDINGS
 from cw.dev_queue.dispositions import (
     FINALIZE_GATE_HELD_DISPOSITION,
     REVIEW_APPROVAL_GATE_DISPOSITION,
+    STAGE_STOP_HELD_DISPOSITION,
 )
 from cw.dev_queue.finalize_park import (
     FINALIZE_APPROVAL_PARK_PURPOSE,
@@ -205,6 +206,11 @@ def _human_gate_purpose(task: TicketTask) -> str:
         body = "clear the operator-signoff gate so the ticket ships"
     elif task.disposition == FINALIZE_GATE_HELD_DISPOSITION:
         body = "release the operator-set finalize hold so the ticket finalizes"
+    elif task.disposition == STAGE_STOP_HELD_DISPOSITION:
+        body = (
+            "release the operator-set stop so the ticket advances past"
+            f" {task.stage.value}"
+        )
     else:
         body = (
             f"release the {task.stage.value} approval gate the operator set with"

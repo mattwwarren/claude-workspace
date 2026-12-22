@@ -71,6 +71,7 @@ RETIRED_HOLD = "do not approve, finalize, merge, or manually requeue"
 OPERATOR_ONLY_KEYS = (
     "awaiting_operator_signoff",
     "finalize_gate_held",
+    "stage_stop_held",
     "scope_hint: large",
 )
 CATCH_ALL_STATES = (

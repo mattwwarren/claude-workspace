@@ -110,6 +110,11 @@ class LaneConfig(BaseModel):
     # TicketTask.hold_finalize -- see resolve_hold_finalize
     # (dispatch/review_gates.py, moved from dispatch/routing.py by #1823).
     finalize_gate: Literal["manual"] | None = None
+    # Lane-level operator stops before implementation and before review (#4420,
+    # ADR-0027). None defers to the ClientConfig key of the same name; there is
+    # no lane opt-out from a client-level stop. Resolved by cw.stage_stops.
+    impl_gate: Literal["manual"] | None = None
+    review_gate: Literal["manual"] | None = None
     # Lane-level override for the codex backend's autonomous MUST_FIX fix loop
     # (#1553, superseding the removed ClientConfig.codex_fix_loop_enabled from
     # #1465). None defers to OrchestratorConfig.default_codex_fix_loop_enabled.

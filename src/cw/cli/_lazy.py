@@ -109,7 +109,7 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "cw.cli.config_cmds",
         "config_group",
         "Show or manage configuration.",
-        also_import=("cw.cli.lane_set",),
+        also_import=("cw.cli.lane_set", "cw.cli.config_stops"),
     ),
     "dev-queue": LazyCommand(
         "cw.cli.dev_queue._group",

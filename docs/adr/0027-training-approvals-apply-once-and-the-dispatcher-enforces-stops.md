@@ -85,7 +85,10 @@ under "Current state and enforcement".
 
 Part of this holds today:
 
-- The configured stops (`finalize_gate`, `signoff`) act only at the REVIEW to
+- The stops before implementation and review (`impl_gate`, `review_gate`, #4420)
+  are checked where a row's stage advances. The dispatcher parks the row, an
+  automatic approve leaves it parked, and one human approve releases one stop.
+- The older stops (`finalize_gate`, `signoff`) act only at the REVIEW to
   FINALIZE boundary. The routes that advance a stage from a worker's result
   check them there. A ticket marked `scope_hint: large` is held there too.
 - Ordinary plan and review approval parks come from worker reports. The two
@@ -103,8 +106,8 @@ These gaps are open:
 - None of the three refuses a headless worker context, so a worker can run
   `cw dev-queue requeue <ticket> --stage finalize` past a finalize hold. B2
   (#4423) owns this too.
-- Configurable stops before implementation and before review do not exist. B1
-  (#4420) owns them, and bounding a worker to its next stop.
+- Bounding a worker to its next stop holds for dispatcher assignment only: a
+  worker can still use the commands above to pass a stop. B2 (#4423) owns this.
 - The offer after a guided run does not exist. B3 (#4424) owns the offer, the
   preview and dismissal.
 
@@ -112,6 +115,8 @@ Enforcement:
 
 - `TestApproveTicketLockedForceHold` in `tests/test_dev_queue.py` pins that an
   automatic approve leaves a finalize hold in place.
+- `tests/test_stage_stops.py` and `tests/test_dispatch_stage_stops.py` pin the
+  stops before implementation and review.
 - B2 (#4423) owns one-time approvals across retries, restarts and recovery.
 
 ## Relation to other ADRs
