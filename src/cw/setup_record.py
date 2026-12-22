@@ -186,7 +186,14 @@ def record_install(
     *install* receives the callback the helper calls with the bytes it wrote; no
     call means nothing was written. Takes ``clients_lock``, unbounded because a
     seal follows a write, and only for the journal updates.
+
+    A *path* that cannot be read has no pre-image to record. The helper reads it
+    too, so it runs unrecorded, says so and leaves the file alone.
     """
+    try:
+        _read(path)
+    except OSError:
+        return bool(install(lambda _data: None))
     with clients_lock():
         _capture(name, [path])
     sealed: list[bytes] = []

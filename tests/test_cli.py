@@ -8135,6 +8135,20 @@ class TestInitSetup:
         assert f"Then edit {repo / MERGE_CONFIG} by hand." in result.output
         assert "--remove" not in result.output
 
+    @pytest.mark.parametrize("relpath", [".mcp.json", ".claude/settings.json"])
+    def test_init_unreadable_onboarding_file_warns_and_continues(
+        self, repo: Path, relpath: str
+    ) -> None:
+        (repo / relpath).mkdir(parents=True)
+
+        for args in (("--path", repo), ("--onboard-only",)):
+            result = _init("proj", *args)
+
+            assert result.exit_code == 0, result.output
+            assert f"in {repo / relpath}, cw left it unchanged" in result.output
+            assert (repo / relpath).is_dir()
+        assert (repo / ".claude" / "CLAUDE.md").is_file()
+
     def test_init_true_write_failure_stays_false_and_exits_nonzero(
         self, repo: Path, gh: FakeGhCli, monkeypatch: pytest.MonkeyPatch
     ) -> None:
