@@ -88,7 +88,12 @@ The record is what lets Step 10 undo the edit. Do not record `clients.yaml`; `cw
 
 ### Step 6: Global grant, only if the owner opted in
 
-Do not edit permission settings yourself. Run `--record-before` on the user settings file, ask the owner to add `"Bash(cw:*)"` to `permissions.allow` there, then run `--record-after` on it. With no client registered, skip both record commands; the owner removes that line by hand to undo it.
+Do not edit permission settings yourself. Read the user settings file, run `--record-before` on it, and ask the owner to add `"Bash(cw:*)"` to `permissions.allow` there, changing only that line. Then read the file again and compare it with what you read before. Do not copy the file anywhere; it can hold secrets.
+
+- **Only the `Bash(cw:*)` entry differs:** run `--record-after` on it.
+- **Anything else differs:** skip `--record-after`, whoever made the change. `cw init <name> --remove` then keeps the file and reports it, so that change is not erased. Tell the owner to remove the line by hand to undo the grant.
+
+With no client registered, skip both record commands; the owner removes that line by hand to undo it.
 
 Without the grant a headless worker may be denied `cw` calls. This checklist demonstrates setup, not dispatch.
 

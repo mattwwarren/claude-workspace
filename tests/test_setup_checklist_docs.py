@@ -192,7 +192,12 @@ def test_setup_records_each_edit() -> None:
 
 
 def test_setup_leaves_permission_settings_to_the_owner() -> None:
-    assert "Do not edit permission settings yourself" in _step(6)
+    step = _step(6)
+    assert "Do not edit permission settings yourself" in step
+    assert "changing only that line" in step
+    assert "compare it with what you read before" in step
+    assert "Do not copy the file anywhere" in step
+    assert "**Anything else differs:** skip `--record-after`" in step
 
 
 def test_setup_treats_an_unset_origin_head_as_information() -> None:
