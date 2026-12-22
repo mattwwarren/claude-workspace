@@ -30,6 +30,7 @@ import argparse
 import ast
 import json
 import re
+import shlex
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -68,7 +69,10 @@ _MILLISECONDS: Final = 1000
 
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=.*", re.DOTALL)
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
-_HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_]\w*)\2")
+# The delimiter is any shell word; ``shlex`` removes its quoting.
+_HEREDOC = re.compile(
+    r"<<(-?)[ \t]*((?:\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;&|()<>'\"\\])+)"
+)
 # Outside double quotes: an escape, a whole single-quoted string or comment, or
 # an operator. Inside them only an escape, ``$(``, ``$((`` and ``"`` matter.
 _CODE_PIECE = re.compile(
@@ -167,9 +171,8 @@ def _strip_heredocs(command: str) -> str:
         opener = piece == "<<" and stack[-1:] != ["a"]
         if opener and (heredoc := _HEREDOC.match(command, start)):
             line = command[command.rfind("\n", 0, start) + 1 : start]
-            waiting.append(
-                (heredoc[3], bool(heredoc[1]), bool(_SHELL_WORD.search(line)))
-            )
+            word = "".join(shlex.split(heredoc[2]))
+            waiting.append((word, bool(heredoc[1]), bool(_SHELL_WORD.search(line))))
             piece, index = " ", heredoc.end()
         kept.append(piece)
         _nest(stack, piece)

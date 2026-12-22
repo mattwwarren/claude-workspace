@@ -188,6 +188,13 @@ class TestInvocationExtraction:
             ('git commit -m "handle <<EOF"; echo\ncw status', ["status"]),
             ('echo "\\" <<EOF"\ncw status', ["status"]),
             ("echo ${#x} a#b; cat <<EOF\ncw start\nEOF\ncw status", ["status"]),
+            ("cat > f <<\\EOF\ncw start\nEOF\ncw status", ["status"]),
+            ("cat > f <<'END-X'\ncw start\nEND-X\ncw status", ["status"]),
+            ('cat > f <<"EOF"\ncw start\nEOF\ncw status', ["status"]),
+            ("cat > f <<-EOF\n\tcw start\n\tEOF\ncw status", ["status"]),
+            ("cat > f <<'EOF'\ncw start\nEOF\ncw status", ["status"]),
+            ("cat > f <<E\\OF\ncw start\nEOF\ncw status", ["status"]),
+            ("cat > f << 'a b'\ncw start\na b\ncw status", ["status"]),
         ],
     )
     def test_chains(self, root: click.Group, command: str, expected: list[str]) -> None:
