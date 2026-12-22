@@ -569,6 +569,7 @@ _STRING_TAG = re.compile(r"<string>([^<]*)</string>")
 _EXEC_START = re.compile(r"ExecStart=\S*?\bcw ")
 _RECIPE_BUILDER: Final = "dev_queue_command"
 _RECIPE_GROUP: Final = "dev-queue"
+_CLI_RUNNER: Final = "run_cw_cli"  # (worktree, args after ``cw``)
 _DYNAMIC: Final = "\0"  # an argv element whose value is not in the source
 
 
@@ -656,6 +657,11 @@ class _SourceVisitor(ast.NodeVisitor):
         if isinstance(node.func, ast.Name) and node.func.id == _RECIPE_BUILDER:
             verb = self._word(node.args[0]) if node.args else _DYNAMIC
             self.sites.recipes.append((node.lineno, [_RECIPE_GROUP, verb]))
+        match node:
+            case ast.Call(
+                func=ast.Name(id=name), args=[_, ast.List(elts=elements)]
+            ) if name == _CLI_RUNNER:
+                self._argv(node.lineno, ["cw", *map(self._word, elements)])
         self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:

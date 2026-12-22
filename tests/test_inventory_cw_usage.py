@@ -765,6 +765,10 @@ class TestCallersScan:
                 "watchdog tick",
             ),
             ('X = f"cw start {name}"', "start (missing)"),
+            (
+                'X = run_cw_cli(tree, ["dev-queue", "tasks", "-c", c])',
+                "dev-queue tasks",
+            ),
         ],
     )
     def test_python_forms(
