@@ -1070,11 +1070,8 @@ def _shell_history_report(home: Path, root: click.Command) -> dict[str, object]:
     files = [p for n in (".bash_history", ".zsh_history") if (p := home / n).is_file()]
     if not files:
         return {"status": NOT_FOUND}
-    lines = [
-        re.sub(r"^: \d+:\d+;", "", line)
-        for path in files
-        for line in _read(path).split("\n")
-    ]
+    # zsh's ": <time>:0;" prefix is a no-op command, so it needs no stripping.
+    lines = [line for path in files for line in _read(path).split("\n")]
     shell = [_ShellCall(str(n), s, home, "main") for n, s in enumerate(lines)]
     counts = _count_calls(root, shell, {})
     return {
