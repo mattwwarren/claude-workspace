@@ -294,6 +294,19 @@ class TestOverrides:
         assert "turn auto-merge off themselves on the PR page" in resume
         assert "Push nothing until it is null." in resume
 
+    def test_every_push_with_a_pr_checks_for_arming(self) -> None:
+        sections = _sections()
+        rules = _flat(sections["Rules"])
+        assert "Before every push while a PR exists" in rules
+        assert "`gh pr view <branch-name> --json autoMergeRequest`" in rules
+        assert "after the go" in rules
+        assert "turn auto-merge off themselves on the PR page" in rules
+        assert "Push nothing until it is null." in rules
+        finalize = _flat(sections["5. Finalize"])
+        ci_push = finalize[finalize.index("**STOP `ci-push`.**") :]
+        check = ci_push.index("`gh pr view <branch-name> --json autoMergeRequest`")
+        assert check < ci_push.index("cw guided push")
+
     def test_local_result_creates_no_pr(self) -> None:
         local = _flat(_sections()["Local result"])
         assert "Do not create a PR." in local

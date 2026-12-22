@@ -30,6 +30,11 @@ exercised live.
   file edits, local commits and local test runs.
 - If a phase doc reaches a remote write that has no stop below, stop for it anyway
   and name it.
+- **No push to an armed PR.** Before every push while a PR exists, at any push
+  stop, read `gh pr view <branch-name> --json autoMergeRequest`. Read it after the
+  go, just before the push, because a person or a GitHub workflow can arm the PR at
+  any time. If it is not null, stop, tell the person, and ask them to turn
+  auto-merge off themselves on the PR page. Push nothing until it is null.
 - **A subagent cannot stop for the person.** Put this line in every agent prompt:
   "Commit if the phase needs it. Never push, never post a comment, and never
   create or edit a PR." The main session does those, each after its stop.
@@ -390,6 +395,8 @@ cw guided comment <ticket-id> -c <client> --kind pr-link --url <pr-url> --body-f
 Follow Stage 5 for CI and first review feedback.
 
 **STOP `ci-push`.** Before every push of a CI or review fix. Preview: the commits.
+After the go, read `gh pr view <branch-name> --json autoMergeRequest` as the armed-PR
+rule says, and push only when it is null.
 
 ```bash
 cw guided push <ticket-id> -c <client>
