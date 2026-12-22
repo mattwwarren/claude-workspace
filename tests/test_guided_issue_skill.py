@@ -303,10 +303,28 @@ class TestPhaseDocs:
         review = _flat(_cmd("auto-dev-review.md"))
         assert "add `--no-row-plan .cw/plan.md`" in review
 
-    def test_review_fixes_in_session_when_there_is_no_context(self) -> None:
+    def _no_context_fix(self) -> str:
         raw = _cmd("auto-dev-review.md", raw=True)
         tag = "<!-- el: review.fix-in-session-without-context -->"
-        paragraph = _flat(raw[raw.index(tag) :].split("\n\n")[0])
+        return _flat(raw[raw.index(tag) :].split("\n\n")[0])
+
+    def test_a_headless_run_with_no_context_still_stops(self) -> None:
+        paragraph = self._no_context_fix()
+        assert "**Headless:** stop and escalate BLOCK" in paragraph
+
+    def test_an_in_session_fix_asks_before_the_agent_and_before_the_push(
+        self,
+    ) -> None:
+        paragraph = self._no_context_fix()
+        ask_agent = paragraph.index("ask the person before you spawn the fix agent")
+        agent_commits = paragraph.index("The fix agent commits only and never pushes")
+        ask_push = paragraph.index("ask the person before you push")
+        push = paragraph.index("git push origin HEAD:refs/heads/<branch-name>")
+        checks = paragraph.index("Only after that push")
+        assert ask_agent < agent_commits < ask_push < push < checks
+
+    def test_review_fixes_in_session_when_there_is_no_context(self) -> None:
+        paragraph = self._no_context_fix()
         assert "no `.claude/cw-context.json`" in paragraph
         assert "record no handoff" in paragraph
         assert '`subagent_type: "general-purpose"`' in paragraph
