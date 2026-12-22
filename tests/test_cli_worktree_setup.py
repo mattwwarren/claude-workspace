@@ -286,6 +286,17 @@ def test_refuses_the_main_checkout_whatever_the_configured_path(
     _assert_refused(_setup(), repo.root, "main checkout")
 
 
+def test_refuses_a_linked_worktree_configured_as_the_checkout(
+    repo: _Repo, tree: Path
+) -> None:
+    """The git dir says linked worktree; the configured path says hands off."""
+    write_clients_yaml(
+        ClientSpec("a", tree, extra={"worktree_setup": [_append("one:")]})
+    )
+
+    _assert_refused(_setup(), tree, "main checkout")
+
+
 def test_refuses_when_the_git_dir_cannot_be_read(
     repo: _Repo, tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
