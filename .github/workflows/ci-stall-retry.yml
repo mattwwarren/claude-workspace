@@ -1,0 +1,67 @@
+name: CI Stall Retry
+
+# Re-runs the macOS job once when no hosted runner ever acquired it (#4496).
+# That job ends `cancelled` with no runner and no steps, and the run concludes
+# `failure`. A job inside ci.yml cannot do this: the re-run endpoints refuse
+# while the run is in progress. The per-job endpoint leaves a real ubuntu
+# failure in the same run alone.
+#
+# `workflow_run` runs from the default branch with `actions: write`. It never
+# checks out or executes PR code, and it retries only the first attempt.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry-macos-stall:
+    # A superseded (concurrency-cancelled) run concludes `cancelled`, not
+    # `failure`, so it is excluded here.
+    if: >
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - id: retry
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          JOB_NAME: test (macos-latest, 3.13)
+        run: |
+          set -euo pipefail
+
+          id=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name == env.JOB_NAME and .conclusion == "cancelled" and (.runner_name // "") == "" and (.steps | length) == 0) | .id')
+          if [ -z "$id" ]; then
+            echo "No runner stall on $JOB_NAME in run $RUN_ID; nothing to retry."
+            exit 0
+          fi
+
+          # Re-running an older run would cancel a newer one for the same PR
+          # (ci.yml concurrency). `-f` keeps the branch name out of the URL.
+          newer=$(gh api -X GET "repos/$REPO/actions/workflows/ci.yml/runs" \
+            -f branch="$HEAD_BRANCH" -f event=pull_request -f per_page=100 \
+            --jq '[.workflow_runs[] | select(.head_repository.full_name == env.HEAD_REPO and .run_number > (env.RUN_NUMBER | tonumber))] | length')
+          if [ "$newer" != "0" ]; then
+            echo "Run $RUN_ID is superseded by a newer run; not retrying."
+            exit 0
+          fi
+
+          if ! gh api -X POST "repos/$REPO/actions/jobs/$id/rerun"; then
+            echo "::error::Could not re-run job $id; run: gh run rerun --job $id"
+            exit 1
+          fi
+          echo "Re-ran stalled job $id of run $RUN_ID." \
+            | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

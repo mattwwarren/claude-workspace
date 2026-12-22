@@ -303,6 +303,15 @@ events such as PR updates, MCP ticket tools and subscription handoff are outside
 this path. Check existing work with `cw dev-queue tasks -c "$client"` at startup.
 On first use the watcher starts at the end of the log.
 
+The [delivery matrix](rfc-0026-b4-operator-delivery-2026-12.md#delivery-matrix)
+lists every path with its limits and its live-test status. Fallbacks on these
+paths:
+
+- **PR updates** are never pushed. Read them with `gh pr view`. cw itself learns
+  of a PR change only from a dispatch tick or the `pr-channel` webhook.
+- **Reconnects** are not automatic for a `--codex` or `--opencode` target. Restart
+  the watch with the same scope, and expect a possible repeat.
+
 ### Claude Code plugin monitor
 
 If your organization permits local plugins and the workspace is trusted, run
@@ -407,6 +416,20 @@ session it spawns, and into no other session:
   match refuses with a "pass -c <name>" message; there is no first-client
   fallback. A nested match uses the more specific client and warns.
 
+**Delivery is unconfirmed.** This launch uses `claude --bg`, and #4031 reports
+that a background session drops the development-channel flag. That has not been
+tested with a real `cw orchestrator-start`, so do not rely on its pushes alone:
+read `cw dev-queue tasks -c <client>`, or arm `cw orchestrate watch`. The
+command says so on every channel launch and prints an interactive command; an
+interactive session is known to receive pushes
+([Attaching one session by hand](#attaching-one-session-by-hand)). To check a
+session, see [Protocol era](#protocol-era-3968): a
+`Channel notifications skipped` line in `mcp-logs-cw-operator/` means pushes
+are being dropped. The
+[delivery matrix](rfc-0026-b4-operator-delivery-2026-12.md#delivery-matrix)
+records the result once it is tested. After a reconnect, read state again,
+because pushes from the gap are not replayed.
+
 **Idle stop.** The Claude daemon stops a finished or waiting session that is
 left unattached for about an hour, and its `cw-operator` pushes stop with it.
 Stay attached, or pin the session with Ctrl+T in `claude agents`; otherwise
@@ -452,7 +475,8 @@ this route. The file loads the server in every session in the workspace. Start
 those sessions with `--dangerously-load-development-channels=server:cw-operator`
 too; whether pushes arrive without the flag is unverified. The skills and
 runbook now adopt the channel through `cw orchestrator-start` (the per-session
-route above), which supersedes the deferral once tracked in #1003.
+route above; push delivery on that route is unconfirmed (#4031)), which
+supersedes the deferral once tracked in #1003.
 
 There is no `operator-channel serve` subcommand — the channel rides the
 existing `cw queue-channel serve` process (`cw_queue_events_server.make_app()`

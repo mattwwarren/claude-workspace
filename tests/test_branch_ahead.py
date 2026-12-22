@@ -174,7 +174,7 @@ class TestCurrentHeadSha:
         assert current_head_sha(tmp_path / "nope") is None
 
     def test_non_git_directory_is_unmeasurable(self, tmp_path: Path) -> None:
-        """A real directory that is not a git repo → non-zero exit → None."""
+        """A real directory that is not a git repo has no HEAD → None."""
         from cw.branch_ahead import current_head_sha
 
         plain = tmp_path / "not-a-repo"
@@ -182,46 +182,35 @@ class TestCurrentHeadSha:
 
         assert current_head_sha(plain) is None
 
-    def test_git_failure_is_unmeasurable(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    def test_unreadable_head_is_unmeasurable(
+        self, make_git_repo: Callable[..., Path]
     ) -> None:
-        """A missing git binary (OSError) is swallowed into None, never raised."""
-        from cw import branch_ahead as ba_mod
+        """An unreadable HEAD is swallowed into None, never raised."""
+        from cw.branch_ahead import current_head_sha
 
-        repo = _seed_repo(make_git_repo, "chs-oserror")
+        repo = _seed_repo(make_git_repo, "chs-unreadable")
+        (repo / ".git" / "HEAD").unlink()
+        (repo / ".git" / "HEAD").mkdir()
 
-        def boom(*args: str, cwd: object, check: bool = True) -> None:
-            msg = "git not found"
-            raise OSError(msg)
+        assert current_head_sha(repo) is None
 
-        monkeypatch.setattr(ba_mod, "_run_git", boom)
-
-        assert ba_mod.current_head_sha(repo) is None
-
-    def test_empty_stdout_is_unmeasurable(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("head", ["", "garbage\n"])
+    def test_garbage_head_is_unmeasurable(
+        self, head: str, make_git_repo: Callable[..., Path]
     ) -> None:
-        """A zero-exit git that printed nothing yields None, never ``""``.
+        """A HEAD that is no commit id yields None, never its raw text.
 
-        An empty string would compare unequal to every real sentinel sha and
-        read as a *mismatch* at the gate rather than as "unmeasurable" — the
-        two park for the same reason today, but conflating them would hide
-        which one actually happened.
+        The raw text would compare unequal to every real sentinel sha and read
+        as a *mismatch* at the gate rather than as "unmeasurable" — the two
+        park for the same reason today, but conflating them would hide which
+        one actually happened.
         """
-        import subprocess as sp
+        from cw.branch_ahead import current_head_sha
 
-        from cw import branch_ahead as ba_mod
+        repo = _seed_repo(make_git_repo, "chs-garbage")
+        (repo / ".git" / "HEAD").write_text(head, encoding="utf-8")
 
-        repo = _seed_repo(make_git_repo, "chs-empty")
-
-        def blank(
-            *args: str, cwd: object, check: bool = True
-        ) -> sp.CompletedProcess[str]:
-            return sp.CompletedProcess(args=list(args), returncode=0, stdout="\n")
-
-        monkeypatch.setattr(ba_mod, "_run_git", blank)
-
-        assert ba_mod.current_head_sha(repo) is None
+        assert current_head_sha(repo) is None
 
 
 def _seed_conflicting_merge(make_git_repo: Callable[..., Path], name: str) -> Path:

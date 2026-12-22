@@ -237,7 +237,7 @@ number and this table's minimum in the same commit.
 | Script | Minimum `cw-script-version` | Call site |
 |---|---|---|
 | `check_not_main_checkout.py` | 1 | `auto-dev-impl.md` Pre-mutation guard |
-| `check_plan_scope_conformance.py` | 3 | `auto-dev-impl.md` Step 2.5 gate 2 |
+| `check_plan_scope_conformance.py` | 4 | `auto-dev-impl.md` Step 2.5 gate 2 |
 | `check_impl_guard_staleness.py` | 2 | `auto-dev-impl-appendix.md` Pre-Stage Detector Guard |
 | `classify_merge_conflict.py` | 3 | `auto-dev-finalize.md` Step 4c.5 |
 | `check_merge_gate_overlap.py` | 1 | `auto-dev-finalize.md` Step 4a |

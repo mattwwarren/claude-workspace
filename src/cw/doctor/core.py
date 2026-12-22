@@ -103,6 +103,7 @@ from cw.doctor.wedge import (
 )
 from cw.doctor.worker_tmp_fallback import _check_worker_tmp_fallback
 from cw.doctor.worker_tmpdir import _check_worker_tmpdir_scope
+from cw.doctor.worktree_setup import _check_worktree_setup_failures
 from cw.exceptions import CwError
 from cw.reconcile import ticket_id_for_session
 
@@ -393,6 +394,7 @@ def _client_config_checks(clients: dict[str, ClientConfig]) -> list[CheckResult]
         *_check_commit_hook(clients),
         *_check_repo_bare(clients),
         *_check_hook_install_python(clients),
+        *_check_worktree_setup_failures(clients),
     ]
 
 

@@ -64,7 +64,11 @@ VIOLATION_KINDS = frozenset({"reentry", "order", "subprocess"})
 # entry needs a ticket in its value AND its trailing comment (hygiene test).
 # Seeded from the #1233 record-mode probe; the full exceptions table is in
 # docs/adr/0019-lock-hierarchy-and-no-subprocess-under-sessions-lock.md.
-SUBPROCESS_UNDER_SESSIONS_ALLOWLIST: dict[str, str] = {}
+SUBPROCESS_UNDER_SESSIONS_ALLOWLIST: dict[str, str] = {
+    "cw.review_convergence._merge_tolerance": "#4491",  # tip-tolerance git: #4491
+    "cw.git_head": "#4491",  # reftable fallback only: #4491
+    "cw.branch_ahead": "#4492",  # empty-diff gate, stamped rows only: #4492
+}
 
 
 @dataclass(frozen=True, slots=True)

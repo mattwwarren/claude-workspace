@@ -15,10 +15,12 @@ from click.testing import CliRunner, Result
 
 from cw.attention_watch import ScopeSource, WatchScope
 from cw.cli import main
+from cw.dev_queue import load_dev_queue
 from cw.events import record_event
 from cw.focus import set_focus
-from cw.models import DEFAULT_LANE, OrchestratorEventType
-from tests._ticket_view_helpers import ACME, install_acme_client
+from cw.models import DEFAULT_LANE, OrchestratorEventType, QueueItemStatus
+from tests._shared.session_seeding import _make_ticket_task
+from tests._ticket_view_helpers import ACME, install_acme_client, seed_queue
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -26,6 +28,10 @@ if TYPE_CHECKING:
 _FAST = "fast"
 _SESSION = "sess-1"
 _EXIT_LINE = "WATCH | exited: RuntimeError: stop"
+_TARGETS = pytest.mark.parametrize(
+    ("flag", "adapter"),
+    [("--codex", "CodexDelivery"), ("--opencode", "OpenCodeDelivery")],
+)
 
 
 @pytest.fixture(autouse=True)
@@ -206,10 +212,7 @@ def test_conflicting_targets() -> None:
     assert "Choose only one" in result.output
 
 
-@pytest.mark.parametrize(
-    ("flag", "adapter"),
-    [("--codex", "CodexDelivery"), ("--opencode", "OpenCodeDelivery")],
-)
+@_TARGETS
 def test_target_batches_only_actionable_events(
     monkeypatch: pytest.MonkeyPatch, flag: str, adapter: str
 ) -> None:
@@ -250,6 +253,113 @@ def test_target_batches_only_actionable_events(
     first, second = batch["alerts"]
     assert "#1" in first
     assert "#2" in second
+
+
+class _FakeTarget:
+    """A delivery adapter that records sends and closes, or refuses to send."""
+
+    def __init__(self) -> None:
+        self.refuse = False
+        self.sent: list[str] = []
+        self.closes = 0
+
+    def send(self, message: str) -> None:
+        if self.refuse:
+            msg = "delivery refused"
+            raise RuntimeError(msg)
+        self.sent.append(message)
+
+    def close(self) -> None:
+        self.closes += 1
+
+
+def _watch_target_once(
+    monkeypatch: pytest.MonkeyPatch,
+    target: _FakeTarget,
+    flag: str,
+    adapter: str,
+    *events: tuple[OrchestratorEventType, dict[str, object]],
+) -> Result:
+    """Watch *target*; record *events* after the first poll, stop at the second."""
+    polls = iter([True, False])
+
+    def tick(_interval: float) -> None:
+        if not next(polls):
+            raise KeyboardInterrupt
+        for event_type, payload in events:
+            record_event(event_type, {"client": ACME, "ticket_id": "1", **payload})
+
+    monkeypatch.setattr(f"cw.cli.watch_delivery.{adapter}", lambda *_args: target)
+    monkeypatch.setattr("cw.cli.orchestrate.time.sleep", tick)
+    return _watch("-c", ACME, flag, "local", "target")
+
+
+_ATTENTION: tuple[OrchestratorEventType, dict[str, object]] = (
+    OrchestratorEventType.SESSION_NEEDS_ATTENTION,
+    {"paused_status": "blocked"},
+)
+
+
+@_TARGETS
+def test_failed_send_exits_and_a_restart_sends_the_alert_once(
+    monkeypatch: pytest.MonkeyPatch, flag: str, adapter: str
+) -> None:
+    target = _FakeTarget()
+    target.refuse = True
+    failed = _watch_target_once(monkeypatch, target, flag, adapter, _ATTENTION)
+    assert failed.exit_code == 1, failed.output
+    assert "delivery refused" in failed.output
+    assert target.closes == 1
+
+    target.refuse = False
+    restarted = _watch_target_once(monkeypatch, target, flag, adapter)
+    assert restarted.exit_code == 130, restarted.output
+    assert len(target.sent) == 1
+    assert "#1" in target.sent[0]
+
+    again = _watch_target_once(monkeypatch, target, flag, adapter)
+    assert again.exit_code == 130, again.output
+    assert len(target.sent) == 1
+
+
+@_TARGETS
+def test_acknowledged_send_leaves_the_row_unchanged(
+    monkeypatch: pytest.MonkeyPatch, flag: str, adapter: str
+) -> None:
+    """A delivery acknowledgment is not an operator action (#4421)."""
+    seed_queue(
+        [
+            _make_ticket_task(
+                ticket_id="1", client=ACME, status=QueueItemStatus.BLOCKED_ON_USER
+            )
+        ]
+    )
+    before = load_dev_queue()
+    target = _FakeTarget()
+    result = _watch_target_once(monkeypatch, target, flag, adapter, _ATTENTION)
+    assert result.exit_code == 130, result.output
+    assert len(target.sent) == 1
+    assert load_dev_queue() == before
+
+
+@_TARGETS
+def test_pr_events_are_never_sent_to_a_target(
+    monkeypatch: pytest.MonkeyPatch, flag: str, adapter: str
+) -> None:
+    """Watch targets carry no PR updates; the attention alert proves the poll ran."""
+    pr_events: list[tuple[OrchestratorEventType, dict[str, object]]] = [
+        (event_type, {"pr_number": 7})
+        for event_type in OrchestratorEventType
+        if event_type.value.startswith("pr.")
+    ]
+    assert pr_events
+    target = _FakeTarget()
+    result = _watch_target_once(
+        monkeypatch, target, flag, adapter, *pr_events, _ATTENTION
+    )
+    assert result.exit_code == 130, result.output
+    (message,) = target.sent
+    assert len(json.loads(message.splitlines()[-1])["alerts"]) == 1
 
 
 def test_invalid_target(monkeypatch: pytest.MonkeyPatch) -> None:

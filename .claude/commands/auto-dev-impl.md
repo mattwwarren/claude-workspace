@@ -572,7 +572,7 @@ number and this table's minimum in the same commit.
 | Script | Minimum `cw-script-version` | Call site |
 |---|---|---|
 | `check_not_main_checkout.py` | 1 | `auto-dev-impl.md` Pre-mutation guard |
-| `check_plan_scope_conformance.py` | 3 | `auto-dev-impl.md` Step 2.5 gate 2 |
+| `check_plan_scope_conformance.py` | 4 | `auto-dev-impl.md` Step 2.5 gate 2 |
 | `check_impl_guard_staleness.py` | 2 | `auto-dev-impl-appendix.md` Pre-Stage Detector Guard |
 | `classify_merge_conflict.py` | 3 | `auto-dev-finalize.md` Step 4c.5 |
 | `check_merge_gate_overlap.py` | 1 | `auto-dev-finalize.md` Step 4a |
@@ -837,7 +837,7 @@ Substitute the printed path literally in both gate-job launch calls. If `GATE_JO
    fi
    FORK_POINT=$(git -C "$SESSION_WT" merge-base origin/<base> origin/<branch-name>) || {
      echo "IMPL_FAILED: Step 2.5 gate 2: merge-base failed"; exit 3; }
-   MIN_VERSION=3  # per the script version table in auto-dev-impl.md
+   MIN_VERSION=4  # per the script version table in auto-dev-impl.md
    TOUCHED=$(git -C "$SESSION_WT" diff --name-only "$FORK_POINT" origin/<branch-name>) || {
      echo "IMPL_FAILED: Step 2.5 gate 2: git diff --name-only failed"; exit 3; }
    printf '%s\n' "$TOUCHED" | sort > "$SESSION_WT/.cw/touched-files.txt"
@@ -915,7 +915,7 @@ CW_STEP25_GATE2
 
    **Script absent from both locations** (no repo-local copy, no global install): the job prints `SCOPE_CONFORMANCE_SKIPPED: script absent, skipped`; log `"check_plan_scope_conformance: script absent, skipped"` in `friction_highlights` and continue to gate 3 — non-blocking. This is the honest label for a condition that previously fell through to the appendix's generic exit-2 "parse error" branch by accident (a missing file also exits 2). It is NOT the tooling-failure disposition (`impl_scope_conformance_unparsed` / `impl_failed`), which stays unchanged and applies only to a script that actually ran.
 
-   **Candidate found but its marker is missing or below minimum:** do NOT run it, and do NOT take the skip-and-continue path above — EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate 2: HEADLESS BLOCK — check_plan_scope_conformance.py at <resolved-path> — missing/stale cw-script-version marker (need >= 3)"`, and STOP.
+   **Candidate found but its marker is missing or below minimum:** do NOT run it, and do NOT take the skip-and-continue path above — EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate 2: HEADLESS BLOCK — check_plan_scope_conformance.py at <resolved-path> — missing/stale cw-script-version marker (need >= 4)"`, and STOP.
 
    **Session worktree not locatable** (or, once a current script has resolved, `$SESSION_WT/.cw/plan.md` is missing, unless `queue_metadata.review_feedback` and `queue_metadata.branch` are both non-null, the repair entry below): EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate 2: HEADLESS BLOCK — cannot locate cw session worktree for <branch-name>"`, and STOP.
 

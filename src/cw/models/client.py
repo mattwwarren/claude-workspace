@@ -725,6 +725,12 @@ class ClientConfig(BaseModel):
     # (the default) means the recipe never fires for this client; the entry
     # also carries the globs and commands. See MechanicalConflictRepairConfig.
     mechanical_conflict_repair: MechanicalConflictRepairConfig | None = None
+    # #4445, #4389: argv commands (no shell) that prepare a worktree. Dispatch runs
+    # them in a ticket's worktree before its first worker spawns; an isolation
+    # reviewer runs them in its own through `cw worktree setup`. Operator-only:
+    # read from clients.yaml, never from the repo. Empty (the default) runs
+    # nothing. See cw.worktree_setup.
+    worktree_setup: list[list[str]] = Field(default_factory=list)
     # #2787 converge-to-clean review mode; the default block is blocking mode,
     # byte-identical to pre-#2787 behavior. Delivered to headless workers via
     # `.claude/cw-context.json` (schema v15), never read from clients.yaml
@@ -742,6 +748,11 @@ class ClientConfig(BaseModel):
     large_tier_release: LargeTierRelease | None = None
     # RFC 0005 A1 — dormant pipeline config; no dispatch wiring yet (#612).
     pipeline: StagePipelineConfig = Field(default_factory=StagePipelineConfig)
+
+    @field_validator("worktree_setup")
+    @classmethod
+    def _check_worktree_setup(cls, value: list[list[str]]) -> list[list[str]]:
+        return [_validate_argv(argv) for argv in value]
 
     @property
     def effective_lanes(self) -> list[LaneConfig]:

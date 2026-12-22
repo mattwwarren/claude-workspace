@@ -50,6 +50,7 @@ import importlib
 import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Collection, Mapping
@@ -128,6 +129,7 @@ __all__ = [
     "stdin_contains",
     "stub_cw_cli",
     "stub_gh",
+    "stub_gh_api_routes",
     "stub_gh_arm",
     "stub_gh_issue_create",
     "stub_gh_issue_list",
@@ -1977,5 +1979,46 @@ def stub_gh_api(tmp_path: Path, *, response: str, exit_code: int = 0) -> Path:
         '  /usr/bin/jq -r "$jq_filter" < "$(dirname "$0")/../gh-api-response.json"\n'
         "else\n"
         '  cat "$(dirname "$0")/../gh-api-response.json"\n'
+        "fi\n",
+    )
+
+
+def stub_gh_api_routes(tmp_path: Path, routes: Mapping[str, tuple[int, str]]) -> Path:
+    """:func:`stub_gh_api` for a script that calls several endpoints (#4496).
+
+    *routes* maps a URL fragment to ``(exit_code, response)``; the first
+    fragment found in the argv answers. A zero exit prints the response through
+    the caller's ``--jq`` filter (``/usr/bin/jq -r``), a non-zero exit prints
+    nothing. A call matching no fragment, or any subcommand but ``api``, exits
+    2. The argv is recorded to ``gh.calls``.
+    """
+    arms: list[str] = []
+    for index, (fragment, (exit_code, response)) in enumerate(routes.items()):
+        name = f"gh-route-{index}.json"
+        (tmp_path / name).write_text(response, encoding="utf-8")
+        arms.append(
+            f"  *{shlex.quote(fragment)}*) code={exit_code} body={name} ;;\n",
+        )
+    return write_bin_stub(
+        tmp_path,
+        "gh",
+        "#!/bin/sh\n"
+        f"{_recording_prelude()}"
+        'if [ "$1" != "api" ]; then\n'
+        '  echo "unexpected gh invocation: $*" >&2\n'
+        "  exit 2\n"
+        "fi\n"
+        f"{_capture_option('--jq', 'jq_filter')}"
+        'case "$*" in\n'
+        f"{''.join(arms)}"
+        '  *) echo "unrouted gh api call: $*" >&2; exit 2 ;;\n'
+        "esac\n"
+        'if [ "$code" -ne 0 ]; then\n'
+        '  exit "$code"\n'
+        "fi\n"
+        'if [ -n "$jq_filter" ]; then\n'
+        '  /usr/bin/jq -r "$jq_filter" < "$DIR/../$body"\n'
+        "else\n"
+        '  cat "$DIR/../$body"\n'
         "fi\n",
     )

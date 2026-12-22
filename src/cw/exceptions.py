@@ -392,6 +392,27 @@ class WorktreeOccupiedError(WorktreeError):
         self.reason = reason
 
 
+class WorktreeSetupError(CwError):
+    """A client's ``worktree_setup`` command failed or could not run (#4445).
+
+    Deliberately not a :class:`WorktreeError`: the lane circuit breaker counts
+    those, and this failure parks its one row instead. The message is stamped
+    as the park's breadcrumbs, so it never carries command output.
+    """
+
+    __slots__ = ()
+
+
+class WorktreeSetupClaimLostError(CwError):
+    """The row was cancelled or claimed again while ``worktree_setup`` ran (#4445).
+
+    Another process owns the row's state now, so the dispatch claim path spawns
+    nothing and leaves the row as it is.
+    """
+
+    __slots__ = ()
+
+
 class HookContextConflictError(CwError):
     """Hook-context injection refused to overwrite a worktree's existing state.
 

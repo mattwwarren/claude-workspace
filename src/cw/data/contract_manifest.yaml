@@ -979,6 +979,11 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: deferred, ref: {kind: ticket, number: 2464}, note: "codex review has no built-in adjudication or reviewer roster"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
+  review.isolation-worktree-setup:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: deferred, ref: {kind: ticket, number: 2464}, note: "codex reviewers have no per-reviewer isolation worktree to prepare; dispatch worktree_setup prepares the task worktree they run in"}
+      opencode: {disposition: not-applicable, reason: "no per-reviewer isolation worktree; dispatch worktree_setup prepares the task worktree"}
   review.unrun-tests-and-gates-are:
     cells:
       claude-native: {disposition: implemented}

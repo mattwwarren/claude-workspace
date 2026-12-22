@@ -21,31 +21,25 @@ import pytest
 
 from cw.auto_dev_result.schema._result import AutoDevResult
 from cw.config import get_client, sessions_lock
-from cw.dev_queue import load_dev_queue, save_dev_queue
-from cw.models import DevQueueStore, QueueItemStatus, Stage, TicketTask
-from cw.models.branch import resolve_feature_branch
+from cw.models import QueueItemStatus, Stage
 from cw.reconcile._shared._routing import _apply_sentinel_to_task
 from cw.result import reconstruct_staged_sentinel
-from cw.worktree import _run_git, resolve_task_worktree, worktree_path_for
-from tests._clients_yaml import ClientSpec, write_clients_yaml
-from tests._lock_invariants import (
-    SUBPROCESS_UNDER_SESSIONS_ALLOWLIST,
-    LockTrace,
-    install,
+from cw.worktree import _run_git, resolve_task_worktree
+from tests._lock_invariants import LockTrace, install
+from tests._lock_routing_helpers import (
+    CLIENT,
+    TICKET,
+    assert_no_subprocess,
+    queued_row,
+    setup_routing,
 )
 from tests._reconcile_helpers import _make_terminal_payload
 from tests._shared.git_repos import git_in
-from tests._shared.session_seeding import _seed_daemon_session
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from cw.models import Session
-
-_CLIENT = "acme"
-_TICKET = "GEN-1"
-_SID = "stage5a01"
 _SIDE = "side"
 
 
@@ -55,15 +49,9 @@ def trace(monkeypatch: pytest.MonkeyPatch) -> LockTrace:
     return install(monkeypatch, allowlist={})
 
 
-def _assert_no_subprocess(trace: LockTrace) -> None:
-    assert SUBPROCESS_UNDER_SESSIONS_ALLOWLIST == {}
-    assert trace.subprocess_calls() == ()
-    trace.assert_clean()
-
-
 def _blocked_finalize_sentinel() -> AutoDevResult:
     """A FINALIZE ``agent_block`` at stage4a_merge_gate, the Rule 5a shape."""
-    base = _make_terminal_payload("blocked", _TICKET)
+    base = _make_terminal_payload("blocked", TICKET)
     payload = {
         **base,
         "stage_reached": "stage4a_merge_gate",
@@ -75,56 +63,6 @@ def _blocked_finalize_sentinel() -> AutoDevResult:
     # Rule 5a, so a bad payload must fail loudly here, not pass vacuously.
     assert isinstance(sentinel, AutoDevResult)
     return sentinel
-
-
-def _setup(
-    make_git_repo: Callable[..., Path],
-    tmp_path: Path,
-    tmp_config_dir: Path,
-) -> tuple[Path, Path, Session]:
-    """Real client, real linked worktree at the derived path, FINALIZE row.
-
-    Returns ``(repo, wt, session)``: the main checkout, the linked worktree
-    where the merge runs, and the daemon session the Stop hook would hold.
-    """
-    repo = make_git_repo("acme-ws")
-    write_clients_yaml(
-        ClientSpec(
-            _CLIENT,
-            workspace_path=repo,
-            worktree_base=tmp_path / "wts",
-            default_branch="main",
-        )
-    )
-    client = get_client(_CLIENT)
-    branch = resolve_feature_branch(_TICKET, client)
-    wt = worktree_path_for(client, branch)
-    wt.parent.mkdir(parents=True, exist_ok=True)
-    git_in(repo, "worktree", "add", "-b", branch, str(wt))
-
-    save_dev_queue(
-        DevQueueStore(
-            tasks=[
-                TicketTask(
-                    ticket_id=_TICKET,
-                    client=_CLIENT,
-                    status=QueueItemStatus.RUNNING,
-                    session_id=_SID,
-                    stage=Stage.FINALIZE,
-                    attempts=1,
-                )
-            ]
-        )
-    )
-    sess = _seed_daemon_session(
-        tmp_path,
-        tmp_config_dir,
-        session_id=_SID,
-        client=_CLIENT,
-        name=f"{_CLIENT}/auto-dev/{_TICKET}",
-        surface_ref="abc12345",
-    )
-    return repo, wt, sess
 
 
 def _start_merge(repo: Path, wt: Path) -> None:
@@ -141,10 +79,6 @@ def _start_merge(repo: Path, wt: Path) -> None:
     git_in(wt, "merge", "--no-commit", "--no-ff", _SIDE)
 
 
-def _row() -> TicketTask:
-    return next(t for t in load_dev_queue().tasks if t.ticket_id == _TICKET)
-
-
 @pytest.mark.parametrize("merge_head", ["present", "absent", "unmeasurable"])
 def test_finalize_regress_under_sessions_lock_is_subprocess_free(
     merge_head: str,
@@ -153,7 +87,9 @@ def test_finalize_regress_under_sessions_lock_is_subprocess_free(
     tmp_config_dir: Path,
     trace: LockTrace,
 ) -> None:
-    repo, wt, sess = _setup(make_git_repo, tmp_path, tmp_config_dir)
+    repo, wt, sess = setup_routing(
+        make_git_repo, tmp_path, tmp_config_dir, stage=Stage.FINALIZE
+    )
     if merge_head in {"present", "unmeasurable"}:
         _start_merge(repo, wt)
     if merge_head == "unmeasurable":
@@ -164,15 +100,15 @@ def test_finalize_regress_under_sessions_lock_is_subprocess_free(
     sentinel = _blocked_finalize_sentinel()
 
     with sessions_lock():
-        outcome = _apply_sentinel_to_task(_TICKET, sess, sentinel)
+        outcome = _apply_sentinel_to_task(TICKET, sess, sentinel)
 
     assert outcome.routed
-    row = _row()
+    row = queued_row()
     assert row.stage == Stage.IMPL
     assert row.status == QueueItemStatus.PENDING
     assert row.regress_attempts == 1
     assert row.finalize_regress_merge_conflict_detected is (merge_head == "present")
-    _assert_no_subprocess(trace)
+    assert_no_subprocess(trace)
 
 
 @pytest.mark.lock_violations_expected("subprocess")
@@ -185,10 +121,12 @@ def test_control_git_backed_probes_are_caught_by_this_trace(
     """Control: the old behaviour (verified resolve plus the rev-parse probe)
     is caught by this exact trace, so the subprocess-free assertions above
     would fail on a regression rather than pass vacuously."""
-    _repo, wt, _sess = _setup(make_git_repo, tmp_path, tmp_config_dir)
+    _repo, wt, _sess = setup_routing(
+        make_git_repo, tmp_path, tmp_config_dir, stage=Stage.FINALIZE
+    )
     with sessions_lock():
-        task = _row()
-        resolve_task_worktree(task, get_client(_CLIENT))
+        task = queued_row()
+        resolve_task_worktree(task, get_client(CLIENT))
         _run_git("rev-parse", "--verify", "-q", "MERGE_HEAD", cwd=wt, check=False)
 
     assert trace.subprocess_calls()

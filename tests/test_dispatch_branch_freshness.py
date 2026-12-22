@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from cw import merge_probe as probe_mod
+from cw._git import run_git
 from cw.dispatch import branch_freshness
 from cw.dispatch.branch_freshness import (
     _MAX_PROBES_PER_TICK,
@@ -216,7 +217,7 @@ class TestDispatchDrivenRows:
             msg = "checkout probed for a row the filters exclude"
             raise AssertionError(msg)
 
-        monkeypatch.setattr("cw.worktree._paths._checked_out_branch", _must_not_run)
+        monkeypatch.setattr("cw.worktree._paths.read_branch", _must_not_run)
 
         found = _sweep(
             tmp_path,
@@ -286,7 +287,7 @@ class TestFailOpen:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         repo = conflicting_default_repo(make_git_repo)
-        real = probe_mod.run_git
+        real = run_git
 
         def _rc2(
             argv: list[str],

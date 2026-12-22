@@ -77,7 +77,7 @@ if TYPE_CHECKING:
 SCOPE_SCRIPT_NAME: Final = "check_plan_scope_conformance.py"
 #: ``# cw-script-version: N`` minimum for the scope-conformance script (the
 #: version table in ``auto-dev-impl.md``).
-MIN_SCOPE_SCRIPT_VERSION: Final = 3
+MIN_SCOPE_SCRIPT_VERSION: Final = 4
 
 SCRIPT_ABSENT_FRICTION: Final = "check_plan_scope_conformance: script absent, skipped"
 REPAIR_SKIP_FRICTION: Final = "impl_scope_conformance_skipped_repair_entry"

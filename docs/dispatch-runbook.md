@@ -400,7 +400,9 @@ registered orchestrator leaves the ceiling count and the ORPHAN? annotation,
 and still counts against `host_session_budget`. It writes a client-scoped `cw-operator` MCP config under the state
 dir, launches with `--mcp-config <file>` and
 `--dangerously-load-development-channels=server:cw-operator`, and leaves
-the repo's `.mcp.json` alone (`cw spawn close` removes the file). It writes no
+the repo's `.mcp.json` alone (`cw spawn close` removes the file). That launch
+is `claude --bg`, and push delivery in it is unconfirmed (#4031): do not rely
+on its pushes alone; read `cw dev-queue tasks -c <client>`. It writes no
 hook or context files (#3967), and removes cw's own stale ones left by a closed
 session. On a terminal it also opens in your terminal by default; `--detach` is
 the opt-out (#3667). It warns on
@@ -650,6 +652,61 @@ Not covered:
   `--supervised` command by hand.
 - A child whose supervisor was killed keeps its SIGHUP handler: SIGHUP then
   makes it exit 75 and nothing restarts it. Start `serve --supervised` again.
+
+### When the operating session exits
+
+What happens to queued work depends on how the loop was started:
+
+- **Agent-issued ticks** (`run --once`): nothing claims work between ticks. This
+  is the recommended recipe for a session that dispatches.
+- **`run` or `serve` as a child of the session**: it claims work until its process
+  dies. The [support matrix](rfc-0026-b4-operator-delivery-2026-12.md#operator-exit-matrix)
+  shows which harnesses have been tested. Use ticks until both exits have passed.
+- **`serve --supervised` under tmux or `nohup`**: it outlives the session and keeps
+  claiming work. Stop it yourself if you want no new work.
+- **`serve --supervised` in a plain terminal**: closing the window can start one
+  more child before the supervisor stops, and that child may claim a pending
+  ticket. This is inferred from the restart rules above and has not been tested.
+
+To recover a result after the exit, read it first:
+
+```bash
+cw dev-queue wait <T> -c <C> --timeout 30
+```
+
+Keep the short `--timeout`: the default is 6 hours. `wait` does not route the
+row, which may still say RUNNING. It prints a recorded result only when that
+result is an exit result. For `stage_complete` it prints no result, only a
+timeout (exit 124), or an `ATTENTION` line (exit 3) when the transcript is stale
+and the worker is not in the daemon roster. Either way, go on to the routing
+steps below.
+
+To route the row without claiming pending tickets:
+
+The tick can still start a push-capable review fix worker. Every full tick
+dispatches a recorded fix-loop handoff (`pending_fix_dispatch` on a RUNNING row).
+Pausing lanes does not stop it, `-c` does not narrow it (it covers every client),
+it needs no enabled review recipe, and it skips lane and host-capacity limits.
+
+1. Stop any `serve` or `run` loop. The tick below is refused while one runs.
+2. `cw dev-queue tasks --json`, for all clients: record the rows. A RUNNING row
+   with a `pending_fix_dispatch` can get a fix worker in step 4. If you do not
+   want that worker, stop here.
+3. `cw lane ls <C>`, and pause **every** lane that is not already paused with
+   `cw lane pause <C> <lane>`, with or without pending rows. Routing can return
+   the row to PENDING in its own lane, where the same tick would claim it. Leave
+   already-paused lanes alone.
+4. `cw dev-queue run --once -c <C>`.
+5. `cw dev-queue tasks --json` again: confirm that no row gained a new
+   `session_id` or a new `fix_dispatch_session_id`. A fix worker shows only in
+   the second field.
+6. Resume the lanes you paused when you want new work.
+
+`cw lane pause` refuses a lane the client does not declare. A row in such a lane
+is not claimed while the lane stays undeclared, so do not add lanes between the
+pause and the tick. This is a full tick, for example it can also reconcile rows
+and fast-forward main: see
+[what the recovery tick also does](rfc-0026-b4-operator-delivery-2026-12.md#what-the-recovery-tick-also-does).
 
 ### Lane serialization — cli.py and other shared files
 
@@ -1253,7 +1310,11 @@ every refusal names the right one for the row (`Run: ...`), and
   The delays are not configurable. To turn the gate off for a client, see
   `merge_gate_enabled` (#2851) in `config/CONFIG_REFERENCE.md`.
 - `plan_scope_drift` (IMPL): `approve --scope-drift <paths>`, or `requeue`
-  to re-run impl without them. An adopted PR also has two zero-grant exits,
+  to re-run impl without them. When IMPL parked before the first push (origin
+  has no such branch), the grant binds to the row's recorded stage base, as
+  long as the local branch is still exactly there (#4442). Otherwise the
+  refusal says why and, where there is a local branch, gives the
+  `git push origin <branch>` to run before retrying. An adopted PR also has two zero-grant exits,
   `recover-plan-scope-drift --action replan|retry-original-plan` (see "Plan
   scope drift recovery (#4042)"). The grant drops stored review feedback whose
   `reviewed_sha` is no longer the branch head (#3637); the CLI names the dropped
@@ -1459,6 +1520,7 @@ common wedge conditions:
   operator gate: disposition `finalize_gate_held`, `stale_dispatch_gate`,
   `attempt_cap_blocked`, the RFC 0016 adoption parks, `review_approval_gate`,
   `review_capability_unmet` (#3790),
+  `worktree_setup_failed` (#4445: see **`worktree_setup`** below),
   `binding_unreachable`, `binding_unbound` or
   `binding_tool_missing` (RFC 0019 H2b #3744; the legacy `tracker_mcp_gate`
   reads as `binding_unreachable`; #3055: fix the branch settings file or the
@@ -1554,6 +1616,57 @@ run `cw lane pause <lane> -c <C>` on the incompatible lane first, then
 then `cw lane resume <lane> -c <C>`. `move` needs the row PENDING, and a requeued
 row is PENDING in the incompatible lane, so without the pause a dispatch tick may
 re-park it before `move` runs. `cw doctor --reap` never reverts this park.
+
+### `worktree_setup` (#4445)
+
+A client's `worktree_setup` commands run in a ticket's worktree before its first
+worker spawns. Setting them up:
+[`config/CONFIG_REFERENCE.md`](../config/CONFIG_REFERENCE.md#worktree-setup).
+
+- **Park: `worktree_setup_failed`.** A command failed or could not run, so no
+  worker started. The `session.needs_attention` breadcrumbs name the command,
+  its exit code and the log. Read `.cw/worktree-setup.log` in the ticket's
+  worktree, fix the command or environment, then
+  `cw dev-queue requeue <T> -c <C>`, which runs the setup again.
+  `cw doctor --reap` never reverts this park.
+- **Stall scope.** The commands have no timeout. While one runs, the dispatch
+  loop stops for every client it serves: completion consumption, PR state and
+  merge steps, `dispatch_tick` and its reconcile, and the stale-client watchdog.
+- **Finding a hung setup.** The start log line gives the pgid and the log path.
+  It is INFO, so it shows under `cw -v`; without `-v`, list the dispatcher's
+  child processes with `ps`.
+- **Stopping it.** `kill -TERM -- -<pgid>`. The command then exits non-zero and
+  the row parks `worktree_setup_failed`.
+- **After a dispatcher died during setup.** An unsupervised SIGTERM, a SIGKILL or
+  a crash leaves the setup's process group running, and no worker or roster
+  entry shows it. Before you requeue the row or restart the loop, look for the
+  orphan (the pgid from the start log line, or `ps -eo pid,pgid,ppid,lstart,args`
+  for the setup command) and stop it with `kill -TERM -- -<pgid>`. Otherwise the
+  next claim runs a second setup in the same worktree, and both write the same
+  log.
+- **Known false page.** A reconcile run by another process (for example
+  `cw doctor`) reports a row that is still RUNNING and unbound after
+  `SPAWN_GRACE_SECONDS` (30s) as sessionless, although setup is in flight. Check
+  the setup process before releasing the row. The page latches `advisory_note`.
+  The success stamp does not clear it; the next reconcile's session-id mismatch
+  advisory pass clears it on the bound row, as does any later status transition.
+- **Row cancelled or claimed again during setup.** Dispatch spawns nothing and
+  leaves the row as it is; the dispatcher log has one warning.
+- **Isolation reviewers (#4389).** A claude-native reviewer spawned in its own
+  worktree runs the same commands there with `cw worktree setup -c <client>`.
+  A failure parks nothing: that reviewer runs no tests, and the round's
+  `friction_highlights` carry `reviewer_setup_failed: <role> (exit <status>)`.
+  - **Log.** `.cw/worktree-setup.log` in the agent worktree, which Claude Code
+    may remove afterwards. The `worktree.setup` events outlive it.
+  - **Exit 3 is a refusal; no command ran.** The directory is not a git
+    worktree, belongs to another repository, is the client's main checkout, holds
+    `.claude/cw-context.json`, or would share a venv (an absolute
+    `UV_PROJECT_ENVIRONMENT` or a symlinked `.venv`).
+  - **`cw doctor`** warns `worktree-setup/<client>` when the client's last two
+    completed setups both failed. One later success clears it.
+  - **`--status`** runs nothing and prints this worktree's latest recorded
+    outcome: `started` (still running or interrupted), `ready`, `failed` or
+    `none`.
 
 ### Bulk cleanup of stale terminal rows (`cw dev-queue prune`)
 
@@ -5517,7 +5630,7 @@ pushes. cw does everything else:
   (`codex_fix_loop_growth_guard_enabled`, 40 net lines) parks
   `codex_fix_growth_budget_exceeded`; gate 2 runs
   `check_plan_scope_conformance.py` and parks `plan_scope_drift` (a stale or
-  unmarked script, below `cw-script-version` 3, parks `impl_failed`); then the
+  unmarked script, below `cw-script-version` 4, parks `impl_failed`); then the
   repo's quality gates park `impl_failed` with the gate output, except that a
   red gate that only rewrote its own touched files is re-run once and accepted
   (`codex_fix_gate_autofixed` friction on success; a rejection parks

@@ -1338,6 +1338,13 @@ open enum; consumers MUST tolerate unknown values. Known values:
   config fix, and the release `cw dev-queue requeue`; to re-lane it names pausing the
   incompatible lane, `requeue`, `move --to`, then resuming the lane (`move` needs
   PENDING, and a tick may re-park an unpaused lane's row).
+- `"worktree_setup_failed"` — a client `worktree_setup` command failed or could
+  not run before the worker spawned (#4445). No session ran. Unlike the other
+  pre-dispatch parks, `breadcrumbs` is set: the command's index and first
+  argument, its exit code (or the OS error) and the log path, never the
+  command's output. No extra keys. The row is BLOCKED_ON_USER with no
+  `blocked_reason`; `cw doctor --reap` never reverts it. Release: fix the
+  command or environment, then `cw dev-queue requeue`.
 - `"review_approval_gate"` — dispatch refused to claim a PENDING FINALIZE row
   whose tier is `large` on the row because its review approval is missing,
   stale or unreadable for the branch head (#2773; the predicate finalize
@@ -3036,6 +3043,29 @@ auto-prune retention (`event_inbox_retention_bytes` /
 `event_inbox_retention_count`) bounds growth. Recording is fail-open: a
 failed write is logged at WARNING and never blocks the hook or skips its page
 or stop. See `docs/session-disposition.md` §6h.
+
+Non-paging audit record. Deliberately not an operator-forward default
+(`_DEFAULT_OPERATOR_EVENT_TYPES`).
+
+### `worktree.setup`
+
+**Emitter:** `record_setup` (`cw.worktree_setup`), called from
+`cw worktree setup` (#4389). Dispatch's own setup records none.
+**Payload** (every key is always present):
+- `client`: the client name.
+- `worktree`: the worktree's resolved root, or the current directory when it is
+  not in a git worktree.
+- `outcome`: `started` before the commands run, then `ready` or `failed`. A
+  refusal writes only `failed`. A `started` with nothing after it was
+  interrupted or is still running; it is not a failure.
+- `exit_status`: the command's exit status (0 `ready`, 1 `failed`, 3 refused),
+  null for `started`.
+- `detail`: the failure or refusal message, else null. Never command output.
+
+There is no `correlation_id`. Recording is best effort: a failed write is logged
+at WARNING, the command prints `"recorded": false`, and its exit status is
+unchanged. `cw worktree setup --status` and `cw doctor` read these events; one
+that auto-prune has archived is no longer seen.
 
 Non-paging audit record. Deliberately not an operator-forward default
 (`_DEFAULT_OPERATOR_EVENT_TYPES`).

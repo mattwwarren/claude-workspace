@@ -34,6 +34,8 @@ from elsewhere must target the submodule that looks it up at call time
   check and the open retry's recheck. Not re-exported here.
 - ``spawn`` — worktree provisioning, the stale/occupied-worktree guards, the
   approved-plan bypass, and the executor spawn for one claimed task.
+- ``worktree_setup`` — the opt-in per-client setup commands run in a ticket's
+  worktree before its first spawn (#4445). Not re-exported here.
 """
 
 from __future__ import annotations

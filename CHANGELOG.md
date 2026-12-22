@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `worktree_setup` in `clients.yaml` lists commands that dispatch runs in a ticket's worktree before its first worker spawns, for example `["npm", "ci"]`. It is off by default. The commands run on the host with no timeout, and the dispatch loop waits for them. A failure parks the row `worktree_setup_failed` without starting a worker; fix it and `cw dev-queue requeue` (#4445).
+- Isolation reviewers now run a client's `worktree_setup` commands in their own worktree with `cw worktree setup`, so they can run the project's tests. The same setting covers both sites, following the decision on #4389 to have one provisioning design. A failed setup leaves a read-only coverage note, and `cw doctor` warns after two in a row (#4389).
+
 ### Changed
 
 - Codex, Claude background sessions and OpenCode now use their own approval defaults. Check host permissions before unattended runs. OpenCode workers also receive the selected configuration paths and inline configuration.
@@ -20,6 +25,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The impl pre-check no longer reports a tracked directory the default branch replaces with a file or symlink as an untracked clobber, which parked `impl_failed` on every requeue. Untracked or ignored files inside that directory are still reported (#4432).
 - The claude-native Plan Reviewer prompt now states the exact `reviewer_role` that `cw dev-queue plan-ledger record` accepts, so a clean review is less likely to park `plan_unreviewable` for naming itself `plan-reviewer` (#4464).
+- The stage-advance gates read a worktree's branch and HEAD from files instead of running git, so routing a finished worker's result no longer holds up other `cw` processes on those two git calls. Reftable repositories still use git (#4230).
+- `## Files Modified` parsing keeps a filename's leading underscore (`_tasks.py`, `__init__.py`), so these no longer park `plan_scope_drift` (#4443).
+- CI retries the macOS job once when no hosted runner ever acquired it, so a stalled runner no longer leaves a PR's required check red until someone re-runs it (#4496).
+- `cw dev-queue approve --scope-drift` now works when IMPL parked before the first push: if origin has no branch and the local branch is still at the recorded stage base, the grant binds to that base. Otherwise the refusal says why and, where there is a local branch, gives the push command (#4442).
+- `cw orchestrator-start` with channel delivery now says, in its output, `--help` and launch prompt, that push delivery is unconfirmed for its `claude --bg` launch, prints an interactive command that delivers, and says how to check. The launch itself is unchanged (refs #4031).
 
 ## [1.132.1] - 2026-12-19
 

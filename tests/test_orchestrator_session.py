@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shlex
 import socket
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from cw.orchestrator_session import (
     orchestrator_mcp_config_path,
     remove_orchestrator_mcp_config,
     stdio_is_tty,
+    unconfirmed_delivery_notice,
     unreachable_warning,
     write_orchestrator_mcp_config,
 )
@@ -148,6 +150,33 @@ def test_unreachable_warning_unparseable_url_names_bare_serve() -> None:
     warning = unreachable_warning("not a url")
 
     assert "start it with: cw queue-channel serve." in warning
+
+
+def test_unconfirmed_delivery_notice_says_how_to_read_state_and_check() -> None:
+    notice = unconfirmed_delivery_notice("c1")
+
+    for needle in (
+        "#4031",
+        "cw dev-queue tasks -c c1",
+        "Channel notifications skipped",
+        "mcp-logs-cw-operator/",
+    ):
+        assert needle in notice, needle
+
+
+def test_unconfirmed_delivery_notice_prints_a_runnable_interactive_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base_url = "http://127.0.0.1:7777"
+    monkeypatch.setenv("CW_OPERATOR_EVENTS_BASE_URL", base_url)
+
+    _, _, command = unconfirmed_delivery_notice("c1").partition("To start one: ")
+
+    # The whole argv is pinned, so neither --bg nor -p can slip in.
+    program, config_flag, config, *rest = shlex.split(command)
+    assert [program, config_flag] == ["claude", "--mcp-config"]
+    assert json.loads(config) == build_orchestrator_mcp_config("c1", base_url)
+    assert rest == [f"--dangerously-load-development-channels={ORCHESTRATOR_CHANNEL}"]
 
 
 def test_operator_channel_reachable_https_default_port(

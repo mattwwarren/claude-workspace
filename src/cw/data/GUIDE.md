@@ -85,7 +85,10 @@ a sentinel carries one — and they never share values, so always say which.
   as is the legacy `adopt_pr_not_green` cw no longer stamps: a non-green PR
   now enters at impl with synthesized repair feedback), or
   `review_approval_gate` (a large-tier row with no valid review approval;
-  released only by `requeue --stage review`). Cleared on requeue.
+  released only by `requeue --stage review`), or `worktree_setup_failed` (a
+  client `worktree_setup` command failed before the worker started; read
+  `.cw/worktree-setup.log` in the worktree, fix it, `requeue`). Cleared on
+  requeue.
 - **Blocked reason** (`blocked_reason`, REASON column) — the sentinel's
   `blocker.reason` (`ci_check_failed`, `dirty_worktree`,
   `codex_must_fix_findings`, …), copied onto the row when a `blocked`-shaped
@@ -476,7 +479,9 @@ running.
 subscribed Claude sessions; wire `cw queue-channel proxy`, `cw pr-channel proxy`, and
 `cw operator-channel proxy` into `.mcp.json` (examples in `config/*.mcp.json.example`).
 `cw orchestrator-start` wires `cw-operator` per session and writes no hook or context
-files; to attach one session by hand, pass the proxy inline with
+files. That launch is `claude --bg`, and push delivery in it is unconfirmed (#4031): do not
+rely on its pushes alone; read `cw dev-queue tasks -c <client>`. To attach one session by
+hand, pass the proxy inline with
 `--dangerously-load-development-channels=server:cw-operator` (`docs/operator-channel.md`).
 The `cw-operator` channel is the low-volume "operator should look at this" stream — see
 `docs/operator-channel.md`. The server filters it per session: the proxy subscribes to

@@ -195,6 +195,14 @@ uncharged (no attempt or unproductive attempt is spent; the stage stays
 REVIEW), and no session ran, so there is no sentinel and no bound session.
 Its `blocked_reason` is `review_capability_unmet_pre_dispatch`.
 
+`worktree_setup_failed` (#4445) is not a sentinel status either: a command in
+the client's `worktree_setup` failed or could not run after dispatch provisioned
+the worktree, so no worker started. There is no sentinel, no bound session and no
+`blocked_reason`, and no unproductive attempt is charged. The
+`session.needs_attention` breadcrumbs name the command, its exit code and the
+log, `.cw/worktree-setup.log` in the ticket's worktree. Fix the command or the
+environment, then `cw dev-queue requeue <T> -c <C>`.
+
 `review_approval_gate` is not a sentinel status either: dispatch refused to
 claim a PENDING FINALIZE row whose tier is `large` on the row because the
 review approval recorded on it is missing, stale or unreadable for the branch
