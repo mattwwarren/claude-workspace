@@ -169,8 +169,14 @@ def test_setup_asks_who_merges_before_it_registers() -> None:
     step = _step(4)
     assert "cw init <name> --path . --branch <default> --no-onboarding" in step
     assert "`git symbolic-ref refs/remotes/origin/HEAD`" in step
-    assert "do not guess" in step
+    assert "do not guess `main` or `master`" in step
     assert "Headless with no determinable branch: do not register." in step
+    assert (
+        "For a repository with no `origin` remote, use the branch checked out in the "
+        "main checkout (`git -C <main checkout> symbolic-ref --short HEAD`) and show "
+        "it in the preview."
+    ) in step
+    assert "an `origin` remote and its default branch is unknown" in step
 
 
 def test_setup_stops_when_registration_is_refused() -> None:
