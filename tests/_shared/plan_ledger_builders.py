@@ -4,30 +4,48 @@ Plain functions and constants, no fixtures. ``make_ledger`` and
 ``make_ledger_finding`` build stored-shape models directly; ``record_plan_round``
 drives the real codex PLAN writer (``record_station_review``); ``seed_ledger``
 writes a ledger to the store and returns the digest a queue row carries.
+
+The underscore helpers drive the Claude-native lane
+(``cw.plan_review._service``) for the ``acme``/``ACM-1`` row: reviewer messages
+as ``PlanReviewerDocument`` JSON, one ``record`` call, and reads of the stored
+ledger and verdict.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
-from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.plan_fingerprint import (
+    LeadingBlock,
+    compute_plan_draft_fingerprint,
+    render_leading_block,
+)
 from cw.plan_ledger import (
     PLAN_LEDGER_SCHEMA_VERSION,
+    FindingKind,
+    FindingStatus,
     LedgerFinding,
     PlanLedger,
     ReviewedFinding,
     canonical_ledger_json,
     ledger_path,
+    read_ledger,
     record_station_review,
     write_ledger,
 )
+from cw.plan_review import (
+    PLAN_DECISION_UNATTRIBUTED_PREFIX,
+    decision_park_heading,
+)
+from cw.plan_review import _service as service
 from tests._shared.review_builders import _make_finding
-from tests._ticket_view_helpers import ACME, ACME_TICKET
+from tests._ticket_view_helpers import ACME, ACME_TICKET, queue_row
 
 if TYPE_CHECKING:
     from cw.models import ClientConfig
+    from cw.plan_review import LedgerVerdict
 
 LINEAGE: Final = "a" * 32
 OTHER_LINEAGE: Final = "b" * 32
@@ -35,6 +53,7 @@ FINGERPRINT: Final = "f" * 64
 SECTION: Final = "c" * 64
 
 STATION: Final = "Plan Reviewer"
+_ROLE: Final = STATION
 PLAN_A: Final = (
     "## Summary\n\nAdd the widget.\n\n## Files Modified\n\n- src/cw/widget.py\n"
 )
@@ -152,3 +171,88 @@ def untrusted_digest(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(raw)
     return digest
+
+
+def _finding(summary: str = "gap one", **fields: object) -> dict[str, object]:
+    data: dict[str, object] = {
+        "severity": "MUST_FIX",
+        "file": ".cw/plan.md",
+        "line_start": None,
+        "line_end": None,
+        "summary": summary,
+        "consequence": "the plan would mislead the implementer",
+        "suggested_fix": "revise the plan section",
+        "evidence": "the plan text",
+        "confidence": "HIGH",
+    }
+    data.update(fields)
+    return data
+
+
+def _decision(summary: str = "Which store holds the widget?") -> dict[str, object]:
+    return _finding(summary, kind="decision")
+
+
+def _message(
+    *findings: dict[str, object],
+    statuses: dict[str, str] | None = None,
+    **fields: object,
+) -> str:
+    doc: dict[str, object] = {
+        "reviewer_role": _ROLE,
+        "status": "ok",
+        "detail": "checked the plan against the ticket",
+        "findings": list(findings),
+        "statuses": [
+            {"id": finding_id, "status": status, "cause": None}
+            for finding_id, status in (statuses or {}).items()
+        ],
+    }
+    doc.update(fields)
+    return json.dumps(doc)
+
+
+def _record(
+    client: ClientConfig, message: str, plan: str = PLAN_A, **kwargs: Any
+) -> LedgerVerdict:
+    return service.record_review(
+        client,
+        ACME_TICKET,
+        plan_text=plan,
+        message=message,
+        source=service.SOURCE_FILE,
+        **kwargs,
+    )
+
+
+def _stored() -> PlanLedger:
+    stored = read_ledger(queue_row())
+    assert stored is not None
+    return stored
+
+
+def _open_ids(kind: FindingKind | None = None) -> dict[str, str]:
+    return {
+        record.id: "open"
+        for record in _stored().findings
+        if record.status is not FindingStatus.RESOLVED
+        and (kind is None or record.kind is kind)
+    }
+
+
+def _resolved() -> dict[str, str]:
+    return dict.fromkeys(_open_ids(), "resolved")
+
+
+def _draft(*entries: str, plan: str = PLAN_A) -> str:
+    """*plan* under a leading block carrying *entries* as settled lines."""
+    return render_leading_block(LeadingBlock(scan_round=1, settled=entries)) + plan
+
+
+def _park_comment(ordinal: int) -> str:
+    return f"## Decisions\n\n{decision_park_heading(ordinal)}\n"
+
+
+def _unattributed(verdict: LedgerVerdict) -> list[str]:
+    prefix = PLAN_DECISION_UNATTRIBUTED_PREFIX
+    return [token for token in verdict.friction if token.startswith(prefix)]
