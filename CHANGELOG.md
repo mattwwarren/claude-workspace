@@ -16,6 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `cw dev-queue requeue --stage`, `add --stage` and `add --adopt-pr` now check operator stops: `impl_gate`, `review_gate`, `finalize_gate`, `signoff` and `scope_hint: large`. Your command releases only the stop before the stage it names, and refuses if it would also jump an earlier one. For example, `add --stage finalize` refuses on a lane with `review_gate: manual`. Inside a dispatch worker, any stop in the way refuses the command, so a worker can no longer requeue a `scope_hint: large` ticket to `finalize`. Nothing changes for a ticket with none of these stops (#4423).
 - Codex, Claude background sessions and OpenCode now use their own approval defaults. Check host permissions before unattended runs. OpenCode workers also receive the selected configuration paths and inline configuration.
 - Tracker plugin turns no longer enable all tools by default. Onboarding preserves malformed settings instead of replacing them.
 

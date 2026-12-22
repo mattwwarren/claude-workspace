@@ -473,15 +473,17 @@ cites one of these.
     `docs/adr/0026-new-pr-workflows-leave-merging-to-a-human.md`
 19. A queue stage stop must be enforced by the dispatcher, never by a skill
     alone (the one exception, the orchestrator not releasing a stop by explicit
-    CLI command, is an ADR-0020 conduct rule). Today `requeue --stage`,
-    `add --stage` and `add --adopt-pr` run no stop check (#4423). The stops
+    CLI command, is an ADR-0020 conduct rule). `requeue --stage`, `add --stage`
+    and `add --adopt-pr` release only the stop before the stage they name, and
+    none in a dispatch worker (`unreleased_stop`,
+    `src/cw/dev_queue/direct_entry.py`). The stops
     before implementation and review (#4420) are checked in the stage-advance
     functions (`require_stage_entry`, `src/cw/stage_stops.py`), so a new route
     fails closed. — Source:
     `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
 20. A training approval must apply once and change no setting; cw must offer
-    to change future settings only after a complete guided run. Enforcement
-    lands with #4423 and #4424. — Source:
+    to change future settings only after a complete guided run. One approval per
+    stop is enforced (#4423); the offer lands with #4424. — Source:
     `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
 21. One dispatch loop serves a state directory, and clients differ by settings
     rather than by dispatcher. — Source:

@@ -2883,6 +2883,13 @@ clients:
   already on disk does not skip the plan stage, and the `auto_adopt_clean_plan`
   recipe leaves the ticket parked. The recipe does the same for `review_gate`
   on a pipeline where review follows plan.
+- **Direct stage entry checks stops too (#4423).** An operator's
+  `cw dev-queue requeue --stage`, `add --stage` or `add --adopt-pr` releases the
+  stop before the stage it names, for that ticket only. It refuses if it would
+  also cross an earlier unreleased stop. A new row has crossed none, so every
+  stop before its named stage counts. Inside a dispatch worker these commands
+  release nothing: any stop they would cross refuses them. `finalize_gate`,
+  `signoff` and `scope_hint: large` follow the same rule.
 - **A stop that cannot apply is refused.** If the lane's pipeline lacks the
   stage, or starts with it, dispatch parks the lane's tickets as
   `stage_stop_unenforceable` before starting a worker. Remove the key or change
