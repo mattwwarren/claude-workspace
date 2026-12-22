@@ -233,6 +233,12 @@ class TestOverrides:
         assert "Skip Steps 2a and 2b of Step 4d" in finalize
         assert "already has a `## Review adjudication` section" in finalize
 
+    def test_finalize_posts_no_second_pr_link(self) -> None:
+        finalize = _flat(_sections()["5. Finalize"])
+        assert "Do not run item 4 of Step 4d" in finalize
+        assert "including on a resume with an open PR" in finalize
+        assert "The `pr-link` stop below replaces it" in finalize
+
     def test_no_arm_is_checked_before_any_push_or_pr(self) -> None:
         finalize = _sections()["5. Finalize"]
         check = finalize.index("no-arm status")

@@ -350,6 +350,8 @@ Overrides:
 - Skip Steps 2a and 2b of Step 4d, which file review debt. List the deferrals that
   have no ticket. They stay in `.cw/deferred-findings.md` and in the PR body, and
   the next hygiene sweep can file them.
+- Do not run item 4 of Step 4d, which posts its own PR-link comment, including on a
+  resume with an open PR. The `pr-link` stop below replaces it.
 - Before you append the review adjudication to the PR body, read the body. Skip the
   append when it already has a `## Review adjudication` section.
 - A message that auto-merge is disabled here means the marker, not the setting.
