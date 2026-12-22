@@ -98,6 +98,14 @@ def test_stale_dispatch_state_entry_points_at_the_rule() -> None:
     assert "merge rule under Do NOT" in entry
 
 
+def test_merge_gate_blocked_state_entry_points_at_the_rule() -> None:
+    entry = _site(
+        ".claude/skills/cw-orchestration/SKILL.md", "**`merge_gate_blocked`**"
+    )
+    assert "merge rule under Do NOT" in entry
+    assert "gh pr merge" not in entry
+
+
 @pytest.mark.parametrize("relpath", _ARM_DOCS)
 def test_no_document_recommends_a_direct_auto_merge(relpath: str) -> None:
     text = " ".join(_read(relpath).split())
