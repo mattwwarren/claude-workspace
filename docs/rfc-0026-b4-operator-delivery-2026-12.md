@@ -212,17 +212,28 @@ It happens when the completion event has not been consumed.
 
 ### Route it without claiming
 
+No pending ticket is claimed, but the tick can still start a push-capable review
+fix worker. A full tick reaches `reconcile()`, which dispatches every recorded
+fix-loop handoff (`pending_fix_dispatch` on a RUNNING row). This ignores lane
+pauses and `review_recipes_enabled`, ignores `-c` and so covers every client, and
+skips lane and host-capacity admission. At most three start per tick
+(`src/cw/reconcile/fix_dispatch.py::run_fix_dispatch`,
+`tests/test_operator_exit.py::test_recovery_tick_starts_a_recorded_fix_worker_despite_the_pause`).
+
 `tests/test_operator_exit.py` pins steps 3 and 4.
 
 1. Stop any loop on the state directory. The tick is refused while one runs.
 2. List the lanes and their pause state with `cw lane ls "$client"`, and record
-   the rows with `cw dev-queue tasks -c "$client" --json`.
+   the rows of **all** clients with `cw dev-queue tasks --json`. A RUNNING row
+   with a `pending_fix_dispatch` can get a fix worker in step 4. If you do not
+   want that worker, stop here.
 3. Run `cw lane pause "$client" <lane>` for **every** lane that is not already
    paused, whether or not it has pending rows. A client with no declared lanes
    has one lane, `default`. Leave already-paused lanes as they are.
 4. Run `cw dev-queue run --once -c "$client"`.
-5. Run `cw dev-queue tasks -c "$client" --json` again and confirm that no row
-   gained a new session.
+5. Run `cw dev-queue tasks --json` again and confirm that no row gained a new
+   `session_id` or a new `fix_dispatch_session_id`. A fix worker shows only in
+   the second field.
 6. When new work is wanted, resume only the lanes paused in step 3.
 
 Why every lane: routing can return the row itself to PENDING before the same tick
@@ -256,8 +267,10 @@ It is a full tick, not a read-only step:
   for red CI, closes review-debt issues when that sweep is enabled, releases
   stale gates and enqueues review debt. The last two can release or add rows.
 - Drains the outbox. Reconciles, which can reap or revert rows and run enabled
-  review recipes, and those can start workers or push. Fast-forwards local main
-  when it is safely behind. `--no-auto-ff` turns that off.
+  review recipes, and those can start workers or push. Reconcile also starts fix
+  workers for recorded fix-loop handoffs, for all clients, whether or not any
+  recipe is enabled. Fast-forwards local main when it is safely behind.
+  `--no-auto-ff` turns that off.
 - Housekeeping: the stale-client watchdog, session pruning, temporary-file
   retention and the event-archive sweep.
 
@@ -308,7 +321,7 @@ For an operating session, never a dispatched worker.
   `CW_OPERATOR_EVENTS_BASE_URL` to the first and `CW_PR_EVENTS_BASE_URL` to the
   second. `cw orchestrator-start` reads `CW_OPERATOR_EVENTS_BASE_URL` at launch.
 - [ ] Prepare a disposable repository and PR, cap 1, one active and one pending
-  ticket, and no enabled review recipes.
+  ticket, no enabled review recipes, and no row with a `pending_fix_dispatch`.
 - [ ] `cw up` (#4358) has not landed, so start each server separately.
 
 ### Cells

@@ -8,12 +8,14 @@ ones) are in ``tests/test_dispatch_loop_lock.py``.
 
 These tests characterize existing behavior. ``cw dev-queue wait`` reports the
 recorded result and routes nothing. Pausing every lane and running one tick
-routes the row and claims nothing.
+routes the row and claims nothing. The pause does not stop a recorded fix-loop
+handoff: the same tick starts its fix worker, for any client.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -32,6 +34,7 @@ from cw.models import (
     DevQueueStore,
     LaneConfig,
     OrchestratorEventType,
+    PendingFixDispatch,
     QueueItemStatus,
     SessionStatus,
     Stage,
@@ -48,6 +51,9 @@ if TYPE_CHECKING:
 
 _CLIENT = "test-client"
 _PENDING_TICKET = "T-pending"
+_OTHER_CLIENT = "other-client"
+_FIX_TICKET = "T-fix"
+_FIX_SESSION = "fix-session"
 _SIDE_LANE = "side"
 _EXIT_TIMEOUT = 124
 _WAIT_SECONDS = "0.05"
@@ -281,6 +287,62 @@ def test_a_lane_with_no_pending_row_needs_the_pause_too(
         assert left.active.status == QueueItemStatus.RUNNING
         assert left.active.session_id not in {None, left.session_id}
         assert len(mock_native_daemon.spawn_calls) == 1
+
+
+def test_recovery_tick_starts_a_recorded_fix_worker_despite_the_pause(
+    sample_client_config: ClientConfig,
+    tmp_path: Path,
+    mock_native_daemon: FakeNativeDaemonClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fix handoff ignores the pause and ``-c``; only its own field shows it."""
+    left = _seed(
+        sample_client_config,
+        tmp_path,
+        mock_native_daemon,
+        payload=_no_op_salvage_payload(),
+        stage=Stage.PLAN,
+    )
+    other = sample_client_config.model_copy(update={"name": _OTHER_CLIENT})
+    write_clients_yaml(sample_client_config, other)
+    handoff = PendingFixDispatch(
+        prompt="fix the findings",
+        label="fix",
+        cycle=1,
+        requested_by_session_id="review-session",
+        requested_at=datetime.now(UTC),
+    )
+    queue = load_dev_queue()
+    queue.tasks.append(
+        _make_ticket_task(
+            ticket_id=_FIX_TICKET,
+            client=_OTHER_CLIENT,
+            status=QueueItemStatus.RUNNING,
+            stage=Stage.REVIEW,
+            pending_fix_dispatch=handoff,
+        )
+    )
+    save_dev_queue(queue)
+    started: list[str] = []
+
+    def _start_fix_agent(**kwargs: object) -> str:
+        started.append(str(kwargs["ticket_id"]))
+        return _FIX_SESSION
+
+    monkeypatch.setattr(
+        "cw.reconcile.fix_dispatch.dispatch_fix_agent", _start_fix_agent
+    )
+
+    _pause(DEFAULT_LANE)
+    result = CliRunner().invoke(main, ["lane", "pause", _OTHER_CLIENT, DEFAULT_LANE])
+    assert result.exit_code == 0, result.output
+    left.tick()
+
+    assert started == [_FIX_TICKET]
+    row = left.row(_FIX_TICKET)
+    assert row.fix_dispatch_session_id == _FIX_SESSION
+    assert row.session_id is None
+    assert row.pending_fix_dispatch is None
 
 
 def test_recovery_tick_is_refused_while_a_loop_holds_the_state_dir(

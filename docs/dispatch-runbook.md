@@ -677,16 +677,26 @@ which may still say RUNNING. For a `stage_complete` result it keeps polling: it
 exits 124 at `--timeout`, or 3 when the transcript is stale and the worker is not
 in the daemon roster.
 
-To route the row without claiming new work:
+To route the row without claiming pending tickets:
+
+The tick can still start a push-capable review fix worker. Every full tick
+dispatches a recorded fix-loop handoff (`pending_fix_dispatch` on a RUNNING row).
+Pausing lanes does not stop it, `-c` does not narrow it (it covers every client),
+it needs no enabled review recipe, and it skips lane and host-capacity limits.
 
 1. Stop any `serve` or `run` loop. The tick below is refused while one runs.
-2. `cw lane ls <C>`, and pause **every** lane that is not already paused with
+2. `cw dev-queue tasks --json`, for all clients: record the rows. A RUNNING row
+   with a `pending_fix_dispatch` can get a fix worker in step 4. If you do not
+   want that worker, stop here.
+3. `cw lane ls <C>`, and pause **every** lane that is not already paused with
    `cw lane pause <C> <lane>`, with or without pending rows. Routing can return
    the row to PENDING in its own lane, where the same tick would claim it. Leave
    already-paused lanes alone.
-3. `cw dev-queue run --once -c <C>`.
-4. `cw dev-queue tasks -c <C>`: confirm that no row gained a new session.
-5. Resume the lanes you paused when you want new work.
+4. `cw dev-queue run --once -c <C>`.
+5. `cw dev-queue tasks --json` again: confirm that no row gained a new
+   `session_id` or a new `fix_dispatch_session_id`. A fix worker shows only in
+   the second field.
+6. Resume the lanes you paused when you want new work.
 
 `cw lane pause` refuses a lane the client does not declare. A row in such a lane
 is not claimed while the lane stays undeclared, so do not add lanes between the
