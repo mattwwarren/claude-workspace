@@ -234,7 +234,8 @@ trend.
 from the file, first match wins, and the exact patterns are printed under
 `kind_rules`:
 
-- skill: everything under `.claude`, including its scripts.
+- skill: everything under `.claude`, including its scripts, except the nested
+  checkouts in `.claude/worktrees/`.
 - hook: `src/cw/spawn_hooks.py` and `.pre-commit-config.yaml`.
 - ci: `.github`.
 - service: the watchdog, the dispatch supervisor, onboarding, the orchestrator
@@ -245,18 +246,26 @@ from the file, first match wins, and the exact patterns are printed under
 - docs: other top-level markdown.
 - source: all other code in `src/cw` and `scripts`.
 
-`tests/`, `CHANGELOG.md` and the historical docs are left out. The scan reads
-argv lists, including those whose first element is a variable that holds the cw
-path, MCP server entries, and systemd and launchd templates. A mention in a
+`tests/`, `CHANGELOG.md`, the historical docs, and Python comments and
+docstrings are left out. The scan reads argv lists, including those whose first
+element is a variable that holds the cw path, the argument lists given to
+`run_cw_cli`, MCP server entries, and systemd and launchd templates. A mention in a
 message counts as a caller, so read this as "something points here".
 
 Checked by hand:
 
 - Three argv lists take the command from a parameter. The follow-up skill's
-  reader runs `session show` and `session list`. The finalize gates run
-  `review check-approval`, `review converge config` and
-  `review converge verify-tip`. The third is `dev_queue_command` itself, whose
-  callers the script resolves.
+  reader runs `session show` and `session list`. One is `dev_queue_command`
+  itself, whose callers the script resolves. One is the body of `run_cw_cli`,
+  whose literal call sites the script reads: `review check-approval`,
+  `review converge config` and `review converge verify-tip` in
+  `finalize_gates.py`, `dev-queue adopted-prs` in `finalize_merge_gate.py`, and
+  `review debt file`, `review signoff render` and `review debt link-pr` in
+  `finalize_review_artifacts.py`.
+- The script does not see one indirect caller.
+  `src/cw/stage_verification/finalize_delta_confirm.py` is handed `run_cw_cli`
+  and runs `review converge confirm-job delta` and `review converge verify-tip`
+  with it.
 - `guard-git-stash`, `guard-hook-install` and `guard-host-kill` are worker hooks
   (`src/cw/spawn_hooks.py:179-185`). The script lists them as source because the
   hook file refers to them by constant.
@@ -265,11 +274,18 @@ Commands that a service, hook or CI job starts, and that session counts
 therefore cannot measure:
 
 - service: `watchdog tick`, `dev-queue serve`, `orchestrate watch`,
-  `operator-channel proxy`, `pr-channel proxy`, `queue-channel proxy`,
-  `schema list`.
-- hook: `signal-stop`, `agent-spawn-pre`, `background-tool-guard-pre` and the
-  five `guard-*` commands.
+  `operator-channel proxy`, `pr-channel proxy`, `queue-channel proxy`, and
+  `schema list`, which `cw init` runs.
+- hook: `signal-stop`, `agent-spawn-pre`, `background-tool-guard-pre`, the five
+  `guard-*` commands, and `orchestrate status`, a SessionStart hook that
+  `cw init` installs in the workspace settings (`src/cw/onboarding.py:124`).
 - ci: `doctor`, `guide`, `skills install`.
+
+The `callers` output also files some text under these kinds that starts
+nothing: `queue-channel serve` under service is advice printed for a person to
+run (`src/cw/orchestrator_session.py:196-198`), `init` under service is its own
+messages, and `init` under ci is release-note text
+(`.github/workflows/release.yml:33`).
 
 Three leaf commands have no reference at all: `focus show`,
 `orchestrate parent` and `review workspace recover`. Twelve are named only in
