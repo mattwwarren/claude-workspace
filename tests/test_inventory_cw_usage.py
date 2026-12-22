@@ -17,6 +17,7 @@ import click
 import pytest
 from scripts import inventory_cw_usage as inv
 
+import cw
 from cw.cli._shell_scan import MAX_NESTING
 
 if TYPE_CHECKING:
@@ -365,6 +366,19 @@ class TestClaudeReader:
         assert claude["skipped_lines"] == 2
         assert claude["commands"]["status"]["calls"] == 1
 
+    def test_records_of_an_unexpected_shape_are_tolerated(
+        self, tmp_path: Path, root: click.Group
+    ) -> None:
+        no_input = _use("t1", "x")
+        no_input["message"] = {
+            "content": ["text", {"type": "tool_use", "id": "t1", "name": "Bash"}]
+        }
+        bad_time = {**_use("t2", "cw status"), "timestamp": "soon"}
+        _claude(tmp_path, "a.jsonl", [no_input, bad_time, _use("t3", "cw doctor")])
+        claude = _usage(tmp_path, root)["sources"]["claude"]
+        assert list(claude["commands"]) == ["doctor"]
+        assert claude["undated_calls"] == 1
+
     def test_skill_and_typed_slash_counts_name_packaged_only(
         self, tmp_path: Path, root: click.Group
     ) -> None:
@@ -386,6 +400,11 @@ class TestClaudeReader:
                 _use("t2", "acmecorp", name="Skill"),
                 typed,
                 typed,
+                {
+                    **typed,
+                    "uuid": "u2",
+                    "message": {"content": "<command-name>/acmecorp</command-name>"},
+                },
             ],
         )
         claude = _usage(tmp_path, root)["sources"]["claude"]
@@ -444,11 +463,21 @@ class TestCodexReader:
             call("c1", {"command": ["bash", "-lc", "cw status"]}),
             call("c2", {"cmd": "cw doctor"}),
             call("c3", {"session_id": 3}),
+            call("c4", ["cw status"]),
+            {"timestamp": _T1, "payload": {"type": "message", "arguments": "{"}},
         ]
         _jsonl(tmp_path / ".codex/archived_sessions/a.jsonl", records)
         codex = _usage(tmp_path, root)["sources"]["codex"]
         assert set(codex["commands"]) == {"status", "doctor"}
         assert codex["unextracted"] == 0
+
+    def test_unreadable_function_arguments_are_counted(
+        self, tmp_path: Path, root: click.Group
+    ) -> None:
+        payload = {"type": "function_call", "call_id": "c1", "arguments": "{"}
+        record = {"timestamp": _T1, "payload": payload}
+        _jsonl(tmp_path / ".codex/sessions/a.jsonl", [record])
+        assert _usage(tmp_path, root)["sources"]["codex"]["unextracted"] == 1
 
     def test_unextractable_and_unrelated_calls(
         self, tmp_path: Path, root: click.Group
@@ -501,11 +530,15 @@ class TestCoverage:
                 {"display": "/acmecorp", "timestamp": ms},
                 {"display": "/review late", "timestamp": late},
                 {"display": "hello", "timestamp": ms},
+                {"display": "/review undated"},
             ],
         )
         _jsonl(
             tmp_path / ".codex/history.jsonl",
-            [{"session_id": "s", "ts": ms // 1000, "text": "$cw-fanout go"}],
+            [
+                {"session_id": "s", "ts": ms // 1000, "text": "$cw-fanout go"},
+                {"session_id": "s", "ts": ms // 1000, "text": "$acmecorp go"},
+            ],
         )
         sources = _usage(tmp_path, root, until=_T2)["sources"]
         assert sources["claude history"]["typed_slash"] == {"review": 1}
@@ -516,8 +549,9 @@ class TestCoverage:
         self, tmp_path: Path, root: click.Group
     ) -> None:
         _write(tmp_path / ".bash_history", "cw status\nls\ncw 'x\n")
+        _write(tmp_path / ".zsh_history", ": 1766000000:0;cw doctor\n")
         shell = _usage(tmp_path, root, until=_T1)["sources"]["shell history"]
-        assert shell["commands"] == {"status": 1}
+        assert shell["commands"] == {"doctor": 1, "status": 1}
         assert shell["unparsed"] == 1
         assert shell["windowed"] is False
 
@@ -574,6 +608,22 @@ class TestDocsScan:
             ("cw doctor --nope", 5),
             ("cw status --bogus", 6),
         ]
+
+    @pytest.mark.parametrize(
+        "span", ['cw status "a; b" --bogus', "cw status <a|b> --bogus"]
+    )
+    def test_an_option_after_an_operand_is_checked(
+        self, tmp_path: Path, root: click.Group, span: str
+    ) -> None:
+        report = _docs(tmp_path, root, f"`{span}`\n")
+        assert _refs(report["unknown_options"]) == [("cw status --bogus", 1)]
+
+    def test_the_inventory_does_not_scan_its_own_report(
+        self, tmp_path: Path, root: click.Group
+    ) -> None:
+        _write(tmp_path / "docs/rfc-0026-s2-x.md", "`cw start`\n")
+        assert _docs(tmp_path, root, "x\n")["unknown_commands"] == []
+        assert _callers(tmp_path, root)["commands"] == {}
 
     def test_a_quoted_command_inside_a_span_is_checked(
         self, tmp_path: Path, root: click.Group
@@ -757,6 +807,8 @@ class TestCallersScan:
         _write(tmp_path / "scripts/x.sh", "# cw doctor\n")
         _write(tmp_path / "tests/test_x.py", 'X = "cw status"\n')
         _write(tmp_path / "docs/rfcs/0001.md", "`cw status`\n")
+        _write(tmp_path / "CHANGELOG.md", "`cw status`\n")
+        _write(tmp_path / "README.md", "`cw dev-queue` is a group\n")
         assert _callers(tmp_path, root)["commands"] == {}
 
     def test_dynamic_argv_is_listed_for_a_hand_check(
@@ -875,6 +927,25 @@ class TestCli:
         out = capsys.readouterr().out
         assert json.loads(out)["cw_version"]
         assert str(tmp_path) not in out
+
+    @pytest.mark.parametrize(
+        ("location", "expected"),
+        [
+            ("/venv/lib/python3.13/site-packages/cw/__init__.py", "installed"),
+            ("/repo/src/cw/__init__.py", "source tree"),
+        ],
+    )
+    def test_says_which_command_tree_was_used(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+        location: str,
+        expected: str,
+    ) -> None:
+        monkeypatch.setattr(cw, "__file__", location)
+        assert inv.main(["usage", "--home", str(tmp_path)]) == 0
+        assert json.loads(capsys.readouterr().out)["command_tree"] == expected
 
     def test_a_time_without_a_zone_is_utc(self) -> None:
         assert inv.parse_time("2026-12-21T10:00:00") == inv.parse_time(_T1)

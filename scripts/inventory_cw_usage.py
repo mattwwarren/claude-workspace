@@ -642,10 +642,7 @@ def _file_sites(rel: str, text: str, constants: dict[str, str]) -> _Sites:
     if rel.endswith(".md"):
         return _Sites(texts=list(code_spans(text)))
     if rel.endswith(".example"):
-        try:
-            servers = list(_json_servers(json.loads(text)))
-        except json.JSONDecodeError:
-            servers = []
+        servers = _json_servers(json.loads(text))
         return _Sites(argv=[(1, s[1:]) for s in servers if basename(s[0]) == "cw"])
     lines = enumerate(text.split("\n"), start=1)
     return _Sites(texts=[(n, s) for n, s in lines if not s.lstrip().startswith("#")])
