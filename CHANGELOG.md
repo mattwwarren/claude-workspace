@@ -14,6 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - The impl pre-check no longer reports a tracked directory the default branch replaces with a file or symlink as an untracked clobber, which parked `impl_failed` on every requeue. Untracked or ignored files inside that directory are still reported (#4432).
+- The claude-native Plan Reviewer prompt now states the exact `reviewer_role` that `cw dev-queue plan-ledger record` accepts, so a clean review is less likely to park `plan_unreviewable` for naming itself `plan-reviewer` (#4464).
 
 ## [1.132.1] - 2026-12-19
 
