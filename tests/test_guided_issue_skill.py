@@ -323,6 +323,17 @@ class TestPhaseDocs:
         checks = paragraph.index("Only after that push")
         assert ask_agent < agent_commits < ask_push < push < checks
 
+    def test_an_in_session_fix_off_the_branch_uses_an_isolated_checkout(
+        self,
+    ) -> None:
+        paragraph = self._no_context_fix()
+        assert "When the checkout is not on `<branch-name>`" in paragraph
+        assert '`isolation: "worktree"`' in paragraph
+        fetch = paragraph.index("`git fetch origin <branch-name>`")
+        detach = paragraph.index("`git checkout --detach origin/<branch-name>`")
+        assert fetch < detach < paragraph.index("before any edit")
+        assert "from that tree" in paragraph
+
     def test_review_fixes_in_session_when_there_is_no_context(self) -> None:
         paragraph = self._no_context_fix()
         assert "no `.claude/cw-context.json`" in paragraph
