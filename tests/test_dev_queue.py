@@ -8225,7 +8225,7 @@ class TestApproveTicket:
             msg = "queue file unwritable"
             raise OSError(msg)
 
-        monkeypatch.setattr("cw.dev_queue.approval.save_dev_queue", _raise_save)
+        monkeypatch.setattr("cw.dev_queue.approval_audit.save_dev_queue", _raise_save)
 
         with pytest.raises(OSError, match="queue file unwritable"):
             approve_ticket("GEN-500", "genhealth")
@@ -10928,7 +10928,7 @@ class TestApproveTicketLockedForceHold:
         from cw.models import OrchestratorEventType
 
         events = capture_events(
-            "cw.dev_queue.approval", OrchestratorEventType.SCOPE_ROUTING_DECISION
+            "cw.dev_queue.approval_audit", OrchestratorEventType.SCOPE_ROUTING_DECISION
         )
         self._arm_force_held_review_row(
             tmp_config_dir, tmp_path, "sess-fh-scope-2", scope_hint="large"
@@ -10971,7 +10971,7 @@ class TestApproveTicketLockedForceHold:
         from cw.models import OrchestratorEventType
 
         events = capture_events(
-            "cw.dev_queue.approval", OrchestratorEventType.SCOPE_ROUTING_DECISION
+            "cw.dev_queue.approval_audit", OrchestratorEventType.SCOPE_ROUTING_DECISION
         )
         self._arm_force_held_review_row(tmp_config_dir, tmp_path, "sess-fh-ev-1")
 
@@ -11219,9 +11219,9 @@ class TestReviewApprovalRecord:
             if event_type == OrchestratorEventType.SCOPE_ROUTING_DECISION:
                 raise OSError(message)
 
-        monkeypatch.setattr("cw.dev_queue.approval.record_event", _raise_event)
+        monkeypatch.setattr("cw.dev_queue.approval_audit.record_event", _raise_event)
 
-        with caplog.at_level(logging.WARNING, logger="cw.dev_queue.approval"):
+        with caplog.at_level(logging.WARNING, logger="cw.dev_queue.approval_audit"):
             result = approve_ticket("GEN-500", "genhealth")
 
         assert result["audit_event_recorded"] is False
@@ -11273,7 +11273,7 @@ class TestReviewApprovalRecord:
         from cw.dev_queue import _approve_ticket_locked, dev_queue_lock
 
         events = capture_events(
-            "cw.dev_queue.approval", OrchestratorEventType.SCOPE_ROUTING_DECISION
+            "cw.dev_queue.approval_audit", OrchestratorEventType.SCOPE_ROUTING_DECISION
         )
         _seed_gate_row(tmp_config_dir, tmp_path)
 
@@ -11299,7 +11299,7 @@ class TestReviewApprovalRecord:
         from cw.dev_queue import approve_ticket
 
         events = capture_events(
-            "cw.dev_queue.approval", OrchestratorEventType.SCOPE_ROUTING_DECISION
+            "cw.dev_queue.approval_audit", OrchestratorEventType.SCOPE_ROUTING_DECISION
         )
         _seed_gate_row(tmp_config_dir, tmp_path, signoff=True)
 
@@ -11341,7 +11341,7 @@ class TestReviewApprovalRecord:
         from cw.dev_queue import approve_ticket
 
         events = capture_events(
-            "cw.dev_queue.approval", OrchestratorEventType.SCOPE_ROUTING_DECISION
+            "cw.dev_queue.approval_audit", OrchestratorEventType.SCOPE_ROUTING_DECISION
         )
         target = "cw.dev_queue.lifecycle.fetch_approved_plan_comment"
         plan_result: dict[str, object] = {"status": "plan_pending_approval"}
@@ -11403,6 +11403,7 @@ class TestReviewApprovalRecord:
         from cw.exceptions import ApproveGateError
 
         events = capture_events("cw.dev_queue.approval")
+        audit_events = capture_events("cw.dev_queue.approval_audit")
         _seed_gate_row(
             tmp_config_dir,
             tmp_path,
@@ -11422,6 +11423,7 @@ class TestReviewApprovalRecord:
         assert t.stage == Stage.FINALIZE
         _assert_no_review_record(t)
         assert events == []
+        assert audit_events == []
 
 
 # ---------------------------------------------------------------------------

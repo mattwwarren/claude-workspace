@@ -18,6 +18,8 @@ module is now a package of focused submodules:
 * ``crud`` — operator-facing queue mutations (add/remove/cancel/move/clear/
   prune) and the ticket-resolution helpers (resolve/list/find).
 * ``approval`` — the plan/review approval + operator-signoff-clearing gates.
+* ``approval_audit`` — saves an approved row and records its gate-release
+  audit event, split out of ``approval`` (#4420). Not re-exported.
 * ``scope_drift`` — the operator's grant of a ``plan_scope_drift`` park
   (``approve_scope_drift_ticket``), split out of ``approval`` (#2719).
 * ``must_fix_override`` — the operator's override of a codex MUST_FIX park.

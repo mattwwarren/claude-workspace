@@ -30,6 +30,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from cw.config import get_client
+from cw.dev_queue.approval_audit import _save_approval_and_audit
 from cw.dev_queue.crud import _APPROVABLE_STATUSES, _find_ticket
 from cw.dev_queue.gates import _not_at_approval_gate
 from cw.dev_queue.lifecycle import (
@@ -37,7 +38,6 @@ from cw.dev_queue.lifecycle import (
     _clear_signoff_gate,
     _plan_is_reviewed,
     _reset_for_same_stage_requeue,
-    _review_approval_snapshot,
     _stamp_review_approval,
     _tracker_allows_github_fetch,
 )
@@ -56,7 +56,7 @@ from cw.dev_queue.review_less_release import (
 )
 from cw.dev_queue.storage import _lock, load_dev_queue, save_dev_queue
 from cw.events import record_event
-from cw.exceptions import ApproveGateError, CwError
+from cw.exceptions import ApproveGateError
 from cw.gh import FETCH_COMMENTS_TIMEOUT, fetch_issue_body
 from cw.models import (
     PLAN_APPROVED_FINGERPRINT_KEY,
@@ -317,122 +317,17 @@ def _resolve_approval_target(
     raise ApproveGateError(msg)
 
 
-def _record_approve_scope_routing_decision(
-    ticket_id: str,
-    client_name: str,
-    task: TicketTask,
-    session: Session,
-    *,
-    finalize_held: bool,
-    awaiting_signoff: bool,
-    plan_requeued: bool,
-    review_stamp: tuple[str, str | None, dict[str, str | None]] | None,
-) -> None:
-    """Emit the #1617 scope-routing audit event for the gate-release site (D4).
-
-    ``review_stamp`` (#2767) is the ``(approver_kind, reviewed_sha, before)``
-    tuple :func:`_stamp_review_approval` recorded in this call, or None. It
-    lands in the payload as the approval's before/after values, with the
-    compact ``approver_kind`` / ``reviewed_sha`` fields retained for consumers.
-    ``_stage_regress`` clears the row's record, so this event is the durable
-    trace of who approved which reviewed head.
-
-    Extracted from ``_approve_ticket_locked`` to keep that function under the
-    PLR0912/PLR0915 branch/statement ceilings. This site has no ``last_result``
-    parameter and no ``_resolve_scope_tier`` call of its own (unlike the three
-    ``routing.py`` park-decision sites), so both the sentinel's ``scope.tier``
-    and the resolved tier are sourced from the owning session's
-    ``last_result`` here. ``disposition`` is a literal describing which of the
-    caller's four branches actually fired -- NOT ``task.disposition``, since
-    the ``finalize_held`` branch performs no mutation at all (the row stays
-    parked exactly as it is), so ``task.disposition`` would not reflect it.
-
-    The ``"finalize_hold_branch"``/``"signoff_branch"`` literals below are
-    deliberately spelled distinct from
-    ``dispositions.FINALIZE_GATE_HELD_DISPOSITION``
-    (``"finalize_gate_held"``)/``dispositions.SIGNOFF_GATE_DISPOSITION``
-    (``"signoff_gate"``) -- this function's four branches describe *which
-    code path fired inside* ``_approve_ticket_locked``, a different semantic
-    axis from ``task.disposition`` at the ``routing.py`` sites, and reusing
-    those constants directly would collapse that distinction. See Checkpoint
-    3a review, #1617.
-    """
+def _gate_release_scope_routing(
+    task: TicketTask, session: Session
+) -> dict[str, str | None]:
+    """The dispatch-resolved fields of the gate-release audit event (#1617, D4)."""
     from cw.dispatch import _RULE_GATE_RELEASE, _extract_scope_tier, _resolve_scope_tier
 
-    if finalize_held:
-        disposition = "finalize_hold_branch"
-    elif awaiting_signoff:
-        disposition = "signoff_branch"
-    elif plan_requeued:
-        disposition = "plan_requeued"
-    else:
-        disposition = "advanced"
-    record_event(
-        OrchestratorEventType.SCOPE_ROUTING_DECISION,
-        {
-            "ticket_id": ticket_id,
-            "client": client_name,
-            "scope_hint": task.scope_hint,
-            "sentinel_tier": _extract_scope_tier(session.last_result),
-            "resolved_tier": _resolve_scope_tier(session.last_result, task),
-            "rule": _RULE_GATE_RELEASE,
-            "disposition": disposition,
-            "approver_kind": review_stamp[0] if review_stamp else None,
-            "reviewed_sha": review_stamp[1] if review_stamp else None,
-            "review_approval_before": (
-                review_stamp[2] if review_stamp else _review_approval_snapshot(task)
-            ),
-            "review_approval_after": _review_approval_snapshot(task),
-        },
-        correlation_id=ticket_id,
-    )
-
-
-def _save_approval_and_audit(
-    store: DevQueueStore,
-    ticket_id: str,
-    client_name: str,
-    task: TicketTask,
-    session: Session,
-    *,
-    finalize_held: bool,
-    awaiting_signoff: bool,
-    plan_requeued: bool,
-    review_stamp: tuple[str, str | None, dict[str, str | None]] | None,
-) -> bool:
-    """Persist an approval, then emit its gate-release audit event best-effort.
-
-    The queue row's recorded approval is the authority finalize reads; the
-    audit event is secondary and follows the state change, like
-    ``lane.config_changed``. A failed emission is logged and reported through
-    the return value (False) -- a persisted approval is never undone because
-    its event could not be written.
-
-    Returns:
-        True when the audit event was recorded, False when it was not.
-    """
-    save_dev_queue(store)
-    try:
-        _record_approve_scope_routing_decision(
-            ticket_id,
-            client_name,
-            task,
-            session,
-            finalize_held=finalize_held,
-            awaiting_signoff=awaiting_signoff,
-            plan_requeued=plan_requeued,
-            review_stamp=review_stamp,
-        )
-    except (OSError, ValueError, CwError):
-        _log.warning(
-            "approve: approval recorded but the gate-release audit event failed"
-            " for %s/%s",
-            client_name,
-            ticket_id,
-            exc_info=True,
-        )
-        return False
-    return True
+    return {
+        "sentinel_tier": _extract_scope_tier(session.last_result),
+        "resolved_tier": _resolve_scope_tier(session.last_result, task),
+        "rule": _RULE_GATE_RELEASE,
+    }
 
 
 def _promote_plan_draft_on_direct_advance(
@@ -959,7 +854,7 @@ def _approve_ticket_locked(
         ticket_id,
         client_name,
         task,
-        session,
+        _gate_release_scope_routing(task, session),
         finalize_held=finalize_held,
         awaiting_signoff=awaiting_signoff,
         plan_requeued=plan_requeued,
