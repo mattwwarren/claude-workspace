@@ -954,12 +954,19 @@ def init_client(
     *,
     default_branch: str = "main",
     bounded: bool = False,
+    before_write: Callable[[], Callable[[], None]] | None = None,
+    after_write: Callable[[bytes], None] | None = None,
 ) -> None:
     """Add a new client to clients.yaml.
 
     Validates inputs, creates config dir/file if needed, and uses
     ruamel.yaml round-trip parsing to preserve existing comments. *bounded*
     is forwarded to :func:`clients_lock` (``cw init`` passes ``True``).
+
+    Both callbacks run under the lock. *before_write* runs after the
+    duplicate-name check and returns an undo, called if the client is then not
+    written; raising from it refuses the registration. *after_write* receives
+    the exact bytes written to clients.yaml.
     """
     _validate_init_inputs(name, workspace_path, default_branch)
 
@@ -1001,8 +1008,7 @@ def init_client(
 
         clients_map[name] = entry
 
-        buf = StringIO()
-        rt.dump(doc, buf)
+        undo = before_write() if before_write is not None else None
         # Why: guarded here (immediately before the content write) rather than
         # before config_dir().mkdir()/clients_lock() above, unlike the other
         # refuse_real_state_write call sites. A pre-guard escape only costs an
@@ -1011,5 +1017,14 @@ def init_client(
         # exists to prevent — so closing the lock-acquisition window wasn't
         # judged worth the larger, differently-shaped change of guarding
         # every *_lock() context manager. See GitHub #1017 plan decision.
-        refuse_real_state_write(clients_path)
-        atomic_write_text(clients_path, buf.getvalue())
+        try:
+            buf = StringIO()
+            rt.dump(doc, buf)
+            refuse_real_state_write(clients_path)
+            atomic_write_text(clients_path, buf.getvalue())
+        except BaseException:
+            if undo is not None:
+                undo()
+            raise
+        if after_write is not None:
+            after_write(buf.getvalue().encode("utf-8"))

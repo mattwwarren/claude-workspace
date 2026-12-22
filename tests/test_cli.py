@@ -14,8 +14,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
-from unittest.mock import MagicMock, patch
+from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import ANY, MagicMock, patch
 
 import click
 import pytest
@@ -42,6 +42,7 @@ from cw.cli.sessions import _display_sessions, _display_status
 from cw.cli.sprint import _resolve_version
 from cw.config import (
     clients_file,
+    init_client,
     load_clients,
     load_state,
     orchestrator_config_file,
@@ -67,6 +68,7 @@ from cw.models import (
     TicketTask,
 )
 from cw.models.pr_ref import PrRef
+from cw.setup_record import MergeDefaultSetup, record_path
 from cw.sprint import AppliedBuildout, BuildoutPlan
 from tests._adopt_pr_helpers import make_repair_feedback
 from tests._cli_review_helpers import _enter_operator_machine
@@ -82,6 +84,7 @@ from tests._reconcile_helpers import (
 )
 from tests._shared.cli_preflight import _write_project_config_yaml
 from tests._shared.default_paths import default_path
+from tests._shared.git_repos import git_in
 from tests._shared.scope_park_builders import RECOVERY_ONLY_FIELDS
 from tests._shared.session_seeding import (
     _audit_failure_logged,
@@ -91,6 +94,8 @@ from tests._shared.session_seeding import (
     _seed_daemon_session,
 )
 from tests._shared.stop_hook_context import _write_stop_hook_transcript
+from tests._tool_fakes import FakeGhCli
+from tests.test_onboarding import NO_MAIN_CHECKOUT, build_layout
 from tests.test_result import _valid_payload
 from tests.test_sprint import CONFIG_YAML, MINIMAL_RFC, _plan
 
@@ -7537,14 +7542,14 @@ class TestInitCli:
         assert result.exit_code == 0, result.output
         assert "Added client 'my-repo'" in result.output
         assert "cw init my-repo --onboard-only" in result.output
-        assert "will not be runnable" in result.output
+        assert "Onboarding skipped (optional)" in result.output
 
     def test_init_no_onboarding_warns(
         self,
         tmp_config_dir: Path,
         make_git_repo: Callable[[str], Path],
     ) -> None:
-        """--no-onboarding warns the client is not runnable and points to onboard."""
+        """--no-onboarding names what was left out and that it is optional."""
         repo = make_git_repo("my-repo")
 
         runner = CliRunner()
@@ -7553,9 +7558,11 @@ class TestInitCli:
             ["init", "my-repo", "--path", str(repo), "--no-onboarding"],
         )
         assert result.exit_code == 0, result.output
-        assert "will not be runnable" in result.output
+        assert "Onboarding skipped (optional)" in result.output
         assert "cw init my-repo --onboard-only" in result.output
-        assert "cw start my-repo" not in result.output
+        for added in (".mcp.json", "Bash(cw:*)", "SessionStart hook", "CLAUDE.md"):
+            assert added in result.output
+        assert "cw start my-repo" in result.output
 
     def test_init_with_branch(
         self,
@@ -7618,7 +7625,7 @@ class TestInitCli:
         result = runner.invoke(
             main,
             ["init", "--no-onboarding"],
-            input=f"my-repo\n{repo}\nmain\n",
+            input=f"my-repo\n{repo}\nmain\n\n",
         )
         assert result.exit_code == 0, result.output
         assert "Added client 'my-repo'" in result.output
@@ -7803,12 +7810,531 @@ class TestInitCli:
         )
 
         assert result.exit_code == 0, result.output
-        mock_mcp.assert_called_once_with(repo, "my-repo")
+        mock_mcp.assert_called_once_with(repo, "my-repo", on_write=ANY)
         mock_allow.assert_called_once()
-        mock_hook.assert_called_once_with(repo)
-        mock_md.assert_called_once_with(repo)
+        mock_hook.assert_called_once_with(repo, on_write=ANY)
+        mock_md.assert_called_once_with(repo, on_write=ANY)
         assert "cw start my-repo" in result.output
-        assert "will not be runnable" not in result.output
+        assert "Onboarding skipped" not in result.output
+
+
+MERGE_CONFIG = ".claude/project-config.yaml"
+MERGE_FALSE = "pr:\n  auto_merge: false\n"
+MERGE_TRUE = "pr:\n  auto_merge: true\n"
+_REPO_VIEW = ("repo", "view")
+_COLLABORATORS = ("api", "--paginate")
+_PR_LIST = ("pr", "list")
+
+
+def _init(*args: object, answers: str | None = None) -> Result:
+    return CliRunner().invoke(main, ["init", *map(str, args)], input=answers)
+
+
+def _script_handoff(gh: FakeGhCli) -> None:
+    """The three handoff reads, in the shapes the real gh printed (2026-12-22)."""
+    gh.reply(
+        *_REPO_VIEW,
+        stdout='{"nameWithOwner":"acme/widgets","viewerPermission":"ADMIN"}\n',
+    )
+    gh.reply(*_COLLABORATORS, stdout="alice\nbob\n")
+    gh.reply(*_PR_LIST, stdout='[{"autoMergeRequest":null,"number":7}]\n')
+
+
+@pytest.mark.usefixtures("tmp_config_dir")
+class TestInitSetup:
+    """``cw init``'s merge default, setup record and ``--remove`` (#4419)."""
+
+    @pytest.fixture(autouse=True)
+    def user_settings(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        path = tmp_path / "user" / "settings.json"
+        path.parent.mkdir()
+        monkeypatch.setattr("cw.onboarding._CLAUDE_SETTINGS_PATH", path)
+        return path
+
+    @pytest.fixture
+    def repo(self, make_git_repo: Callable[[str], Path]) -> Path:
+        return make_git_repo("proj")
+
+    @staticmethod
+    def _registry() -> bytes | None:
+        path = clients_file()
+        return path.read_bytes() if path.exists() else None
+
+    # --- the merge default -------------------------------------------------
+
+    def test_init_no_onboarding_writes_default_and_no_global_grant(
+        self, repo: Path, user_settings: Path
+    ) -> None:
+        result = _init("proj", "--path", repo, "--no-onboarding")
+        assert result.exit_code == 0, result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_FALSE
+        assert f"wrote {repo.resolve() / MERGE_CONFIG}: pr.auto_merge: false" in (
+            result.output
+        )
+        assert "a human merges" in result.output
+        assert not user_settings.exists()
+        assert not (repo / ".mcp.json").exists()
+        assert not (repo / ".claude" / "settings.json").exists()
+
+    @pytest.mark.parametrize("cause", ["dangling-symlink", "oserror"])
+    def test_init_merge_default_write_failure_refuses_registration(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch, cause: str
+    ) -> None:
+        before = self._registry()
+        if cause == "dangling-symlink":
+            (repo / ".claude").mkdir()
+            (repo / MERGE_CONFIG).symlink_to("nowhere")
+            expected = ("dangling symlink", "Repair or remove it")
+        else:
+
+            def _full(*_args: object, **_kwargs: object) -> None:
+                raise OSError(28, "No space left on device")
+
+            monkeypatch.setattr("cw.onboarding.atomic_write_bytes", _full)
+            expected = ("No space left on device", "writable, then run cw init again")
+        result = _init("proj", "--path", repo, "--no-onboarding")
+        assert result.exit_code == 1
+        assert "client 'proj' was not registered" in result.output
+        for text in expected:
+            assert text in result.output
+        assert self._registry() == before
+        assert not record_path("proj").exists()
+        if cause == "oserror":
+            assert not (repo / ".claude").exists()
+
+    @pytest.mark.parametrize("want_true", [False, True])
+    def test_init_registration_failure_rolls_back_merge_default(
+        self,
+        repo: Path,
+        gh: FakeGhCli,
+        monkeypatch: pytest.MonkeyPatch,
+        want_true: bool,
+    ) -> None:
+        _script_handoff(gh)
+        before = self._registry()
+        seen: list[str] = []
+
+        def _full(*_args: object) -> None:
+            seen.append((repo / MERGE_CONFIG).read_text())
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr("cw.config.atomic_write_text", _full)
+        flags = ["--auto-merge"] if want_true else []
+        result = _init("proj", "--path", repo, "--no-onboarding", *flags)
+        assert result.exit_code != 0
+        assert seen == [MERGE_FALSE]
+        assert not (repo / ".claude").exists()
+        assert not record_path("proj").exists()
+        assert self._registry() == before
+
+    def test_init_non_git_path_still_refused(self, tmp_path: Path) -> None:
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        before = self._registry()
+        result = _init("proj", "--path", plain)
+        assert result.exit_code == 1
+        assert "Path is not a git repository" in result.output
+        assert self._registry() == before
+        assert list(plain.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("content", "report"),
+        [
+            ("pr:\n  tool: gh\n", "unset: current behavior allows arming"),
+            (MERGE_TRUE, "unchanged: pr.auto_merge: true"),
+            ("pr: [x\n", "unreadable: cw refuses to arm auto-merge until it is fixed"),
+        ],
+    )
+    def test_init_existing_config_is_reported_and_kept(
+        self, repo: Path, content: str, report: str
+    ) -> None:
+        _write_project_config_yaml(repo, content)
+        result = _init("proj", "--path", repo, "--no-onboarding", "--no-auto-merge")
+        assert result.exit_code == 0, result.output
+        assert report in result.output
+        assert "was not applied" in result.output
+        assert (repo / MERGE_CONFIG).read_text() == content
+
+    @pytest.mark.parametrize("layout", NO_MAIN_CHECKOUT)
+    @pytest.mark.parametrize("flags", [(), ("--no-onboarding",)])
+    def test_init_commit_first_layouts_refuse_registration(
+        self, repo: Path, tmp_path: Path, layout: str, flags: tuple[str, ...]
+    ) -> None:
+        path = build_layout(layout, repo, tmp_path)
+        before = self._registry()
+        result = _init("proj", "--path", path, *flags)
+        assert result.exit_code == 1, result.output
+        assert "was not registered" in result.output
+        assert "Commit .claude/project-config.yaml" in result.output
+        assert self._registry() == before
+        assert not list(tmp_path.rglob("project-config.yaml"))
+
+    def test_init_refusal_names_an_uncommitted_file_the_gate_ignores(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        path = build_layout("separate-git-dir", repo, tmp_path)
+        _write_project_config_yaml(path, MERGE_FALSE)
+        result = _init("proj", "--path", path, "--no-onboarding")
+        assert result.exit_code == 1
+        assert "is not read for the merge check" in result.output
+
+    @pytest.mark.parametrize("layout", NO_MAIN_CHECKOUT)
+    @pytest.mark.parametrize(
+        ("content", "report"),
+        [("pr:\n  tool: gh\n", "unset:"), (MERGE_FALSE, "pr.auto_merge: false")],
+    )
+    def test_init_committed_config_without_main_checkout_registers(
+        self, repo: Path, tmp_path: Path, layout: str, content: str, report: str
+    ) -> None:
+        _write_project_config_yaml(repo, content)
+        git_in(repo, "add", MERGE_CONFIG)
+        git_in(repo, "commit", "-m", "merge setting")
+        path = build_layout(layout, repo, tmp_path)
+        result = _init("proj", "--path", path, "--no-onboarding")
+        assert result.exit_code == 0, result.output
+        assert report in result.output
+        assert "proj" in load_clients()
+
+    # --- opting in to auto-merge -------------------------------------------
+
+    def test_init_auto_merge_verified_writes_true(
+        self, repo: Path, gh: FakeGhCli
+    ) -> None:
+        _script_handoff(gh)
+        gh.reply(
+            *_PR_LIST,
+            stdout='[{"autoMergeRequest":{"mergeMethod":"SQUASH"},"number":9}]',
+        )
+        result = _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert result.exit_code == 0, result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_TRUE
+        assert "pr.auto_merge: true (cw may arm auto-merge)" in result.output
+        assert "can push and merge: alice, bob" in result.output
+        assert "PR #9 already has auto-merge armed" in result.output
+        assert gh.argvs() == [
+            ["gh", "repo", "view", "--json", "nameWithOwner,viewerPermission"],
+            [
+                "gh",
+                "api",
+                "--paginate",
+                "repos/acme/widgets/collaborators?per_page=100",
+                "--jq",
+                ".[] | select(.permissions.push) | .login",
+            ],
+            ["gh", "pr", "list", "--json", "number,autoMergeRequest"],
+        ]
+        assert gh.lock_snapshots == [()] * 3
+        assert {record.timeout for record in gh.records} == {30}
+        assert {record.cwd for record in gh.records} == {repo.resolve()}
+
+        undone = _init("proj", "--remove")
+        assert undone.exit_code == 0, undone.output
+        assert not (repo / MERGE_CONFIG).exists()
+
+    @pytest.mark.parametrize(
+        ("prefix", "reply", "fact"),
+        [
+            pytest.param(
+                _REPO_VIEW,
+                {"stdout": '{"nameWithOwner":"acme/widgets","viewerPermission":null}'},
+                "viewer permission",
+                id="permission-unreadable",
+            ),
+            pytest.param(
+                _REPO_VIEW,
+                {"returncode": 4, "stderr": "please run: gh auth login"},
+                "please run: gh auth login",
+                id="unauthenticated",
+            ),
+            pytest.param(
+                _COLLABORATORS,
+                {"returncode": 1, "stderr": "gh: Must have push access (HTTP 403)"},
+                "collaborators with push (gh: Must have push access",
+                id="collaborators-refused",
+            ),
+            pytest.param(
+                _COLLABORATORS,
+                {"stdout": ""},
+                "no collaborator with push access",
+                id="no-collaborators",
+            ),
+            pytest.param(
+                _PR_LIST,
+                {"returncode": 1},
+                "auto-merge is off for the PR (gh exited 1)",
+                id="pr-list-fails",
+            ),
+            pytest.param(
+                _PR_LIST,
+                {"stdout": '[{"number":7}]'},
+                "unexpected pull request list",
+                id="auto-merge-key-missing",
+            ),
+            pytest.param(
+                _PR_LIST,
+                {"stdout": "not json"},
+                "unexpected pull request list",
+                id="pr-list-garbled",
+            ),
+            pytest.param(
+                (), {"raises": FileNotFoundError("gh")}, "not installed", id="gh-absent"
+            ),
+            pytest.param(
+                _PR_LIST,
+                {"raises": subprocess.TimeoutExpired(["gh"], 30)},
+                "gh did not finish",
+                id="timeout",
+            ),
+        ],
+    )
+    def test_init_auto_merge_unverified_keeps_false_and_exits_nonzero(
+        self,
+        repo: Path,
+        gh: FakeGhCli,
+        prefix: tuple[str, ...],
+        reply: dict[str, Any],
+        fact: str,
+    ) -> None:
+        if prefix:
+            _script_handoff(gh)
+        gh.reply(*prefix, **reply)
+        result = _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert result.exit_code == 1
+        assert fact in result.output
+        assert "gh auth login with an account that has push access" in result.output
+        assert "cw init proj --remove" in result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_FALSE
+        assert "proj" in load_clients()
+
+    def test_init_true_write_failure_stays_false_and_exits_nonzero(
+        self, repo: Path, gh: FakeGhCli, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _script_handoff(gh)
+
+        def _full(*_args: object, **_kwargs: object) -> bytes:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr("cw.setup_record.replace_merge_default", _full)
+        result = _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert result.exit_code == 1
+        assert "pr.auto_merge stays false" in result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_FALSE
+        assert _init("proj", "--remove").exit_code == 0
+        assert not (repo / MERGE_CONFIG).exists()
+
+    @pytest.mark.parametrize("passing", [True, False])
+    def test_init_auto_merge_leaves_existing_value(
+        self, repo: Path, gh: FakeGhCli, passing: bool
+    ) -> None:
+        if passing:
+            _script_handoff(gh)
+        _write_project_config_yaml(repo, MERGE_FALSE)
+        result = _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert result.exit_code == (0 if passing else 1)
+        assert "was not applied" in result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_FALSE
+
+    @pytest.mark.parametrize("flags", [(), ("--no-auto-merge",)])
+    def test_init_without_auto_merge_makes_no_gh_call(
+        self, repo: Path, gh: FakeGhCli, flags: tuple[str, ...]
+    ) -> None:
+        assert _init("proj", "--path", repo, *flags).exit_code == 0
+        assert gh.calls == []
+
+    @pytest.mark.parametrize("answer", ["", "y"])
+    def test_init_interactive_asks_and_defaults_to_human(
+        self, repo: Path, gh: FakeGhCli, answer: str
+    ) -> None:
+        _script_handoff(gh)
+        result = _init("--no-onboarding", answers=f"proj\n{repo}\nmain\n{answer}\n")
+        assert result.exit_code == 0, result.output
+        assert "Let cw arm auto-merge (unattended merge)? [y/N]" in result.output
+        want = MERGE_TRUE if answer else MERGE_FALSE
+        assert (repo / MERGE_CONFIG).read_text() == want
+        assert len(gh.calls) == (3 if answer else 0)
+
+    def test_init_asks_only_when_the_answer_would_be_used(self, repo: Path) -> None:
+        by_name = _init("one", "--path", repo, "--no-onboarding")
+        shared = _init("--no-onboarding", answers=f"two\n{repo}\nmain\n")
+        assert (by_name.exit_code, shared.exit_code) == (0, 0)
+        assert "unattended merge" not in by_name.output + shared.output
+
+    # --- recording and --remove --------------------------------------------
+
+    def test_init_onboard_only_never_writes_merge_default(self, repo: Path) -> None:
+        init_client("proj", repo)
+        result = _init("proj", "--onboard-only")
+        assert result.exit_code == 0, result.output
+        assert (repo / ".mcp.json").exists()
+        assert not (repo / MERGE_CONFIG).exists()
+
+    def test_init_second_run_has_no_diff(self, repo: Path) -> None:
+        assert _init("proj", "--path", repo).exit_code == 0
+        files = [p for p in repo.rglob("*") if p.is_file() and ".git" not in p.parts]
+        before = {p: p.read_bytes() for p in [*files, record_path("proj")]}
+        assert _init("proj", "--onboard-only").exit_code == 0
+        assert {p: p.read_bytes() for p in before} == before
+
+    def test_init_second_onboard_only_then_remove_restores_first_baseline(
+        self, repo: Path, user_settings: Path
+    ) -> None:
+        user_settings.write_text('{"permissions": {"allow": ["Bash(ls:*)"]}}')
+        (repo / ".mcp.json").write_text('{"mcpServers": {}}')
+        before = self._registry()
+        assert _init("proj", "--path", repo).exit_code == 0
+        assert _init("proj", "--onboard-only").exit_code == 0
+        result = _init("proj", "--remove")
+        assert result.exit_code == 0, result.output
+        assert user_settings.read_text() == '{"permissions": {"allow": ["Bash(ls:*)"]}}'
+        assert (repo / ".mcp.json").read_text() == '{"mcpServers": {}}'
+        left = [p.name for p in (repo / ".claude").iterdir()]
+        assert left == []
+        assert (self._registry() or b"") == (before or b"")
+        assert not record_path("proj").exists()
+
+    def test_init_remove_restores_clients_yaml_bytes(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        text = (
+            "clients:\n"
+            f"    one:\n        workspace_path: {tmp_path}\n"
+            "        auto_purposes:\n            - impl\n"
+            "    # about two\n"
+            f"    two:\n        workspace_path: {tmp_path}  # here\n"
+        )
+        clients_file().parent.mkdir(parents=True, exist_ok=True)
+        clients_file().write_text(text)
+        assert _init("proj", "--path", repo, "--no-onboarding").exit_code == 0
+        assert clients_file().read_text() != text
+        assert _init("proj", "--remove").exit_code == 0
+        assert clients_file().read_text() == text
+
+    def test_init_remove_keeps_client_written_between_write_and_seal(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = MergeDefaultSetup.after_write
+
+        def _racing(setup: MergeDefaultSetup, data: bytes) -> None:
+            with clients_file().open("a") as handle:
+                handle.write(f"  late:\n    workspace_path: {tmp_path}\n")
+            real(setup, data)
+
+        monkeypatch.setattr(MergeDefaultSetup, "after_write", _racing)
+        assert _init("proj", "--path", repo, "--no-onboarding").exit_code == 0
+        assert set(load_clients()) >= {"proj", "late"}
+        result = _init("proj", "--remove")
+        assert result.exit_code == 0, result.output
+        assert "formatting may be normalized" in result.output
+        assert "late" in load_clients()
+        assert "proj" not in load_clients()
+
+    def test_init_remove_leaves_other_client_untouched(
+        self, repo: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        other = make_git_repo("other")
+        assert _init("proj", "--path", repo).exit_code == 0
+        assert _init("other", "--path", other).exit_code == 0
+        files = [other / MERGE_CONFIG, other / ".mcp.json", record_path("other")]
+        before = [path.read_bytes() for path in files]
+        assert _init("proj", "--remove").exit_code == 0
+        assert [path.read_bytes() for path in files] == before
+        assert "other" in load_clients()
+        assert "proj" not in load_clients()
+
+    def test_init_remove_refuses_queue_rows(self, repo: Path) -> None:
+        from cw.dev_queue import save_dev_queue
+        from cw.models import DevQueueStore
+
+        assert _init("proj", "--path", repo).exit_code == 0
+        save_dev_queue(
+            DevQueueStore(tasks=[TicketTask(ticket_id="T-9", client="proj")])
+        )
+        for flags in ((), ("--dry-run",)):
+            result = _init("proj", "--remove", *flags)
+            assert result.exit_code == 1
+            assert "still has dev-queue rows: T-9" in result.output
+        assert (repo / MERGE_CONFIG).exists()
+
+    @pytest.mark.parametrize("ended", [False, True])
+    def test_init_remove_refuses_live_session(
+        self, repo: Path, tmp_path: Path, tmp_config_dir: Path, ended: bool
+    ) -> None:
+        assert _init("proj", "--path", repo).exit_code == 0
+        status = SessionStatus.COMPLETED if ended else SessionStatus.ACTIVE
+        _seed_daemon_session(tmp_path, tmp_config_dir, client="proj", status=status)
+        result = _init("proj", "--remove")
+        assert result.exit_code == (0 if ended else 1)
+        assert ("sessions that have not ended" in result.output) is not ended
+        assert (repo / MERGE_CONFIG).exists() is not ended
+
+    def test_init_remove_dry_run_changes_nothing(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        assert _init("proj", "--path", repo).exit_code == 0
+
+        def _tree() -> dict[Path, bytes]:
+            return {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+        before = _tree()
+        preview = _init("proj", "--remove", "--dry-run")
+        assert preview.exit_code == 0, preview.output
+        assert _tree() == before
+        done = _init("proj", "--remove")
+        assert f"delete: {repo.resolve() / MERGE_CONFIG}" in preview.output
+        assert preview.output.splitlines()[1:] == done.output.splitlines()[1:]
+
+    def test_init_remove_unknown_client_fails(self) -> None:
+        result = _init("nobody", "--remove")
+        assert result.exit_code == 1
+        assert "'nobody' not found, and there is no setup record" in result.output
+
+    def test_init_remove_emits_no_event(self, repo: Path) -> None:
+        assert _init("proj", "--path", repo).exit_code == 0
+        before = read_events()
+        assert _init("proj", "--remove").exit_code == 0
+        assert read_events() == before
+
+    @pytest.mark.parametrize(
+        ("flags", "message"),
+        [
+            (("--remove", "--onboard-only"), "mutually exclusive"),
+            (("--remove", "--no-onboarding"), "mutually exclusive"),
+            (("--remove", "--record-before", "a"), "mutually exclusive"),
+            (("--record-before", "a", "--record-after", "a"), "mutually exclusive"),
+            (("--dry-run",), "--dry-run needs --remove"),
+            (("--remove", "--auto-merge"), "cannot be used with --remove"),
+            (("--onboard-only", "--no-auto-merge"), "cannot be used with --onboard"),
+        ],
+    )
+    def test_init_remove_rejects_conflicting_flags(
+        self, repo: Path, flags: tuple[str, ...], message: str
+    ) -> None:
+        init_client("proj", repo)
+        result = _init("proj", *flags)
+        assert result.exit_code == 1
+        assert message in result.output
+        assert "proj" in load_clients()
+
+    @pytest.mark.parametrize(
+        "flags", [("--remove",), ("--record-before", "a"), ("--record-after", "a")]
+    )
+    def test_init_mode_flags_need_a_name(self, flags: tuple[str, ...]) -> None:
+        result = _init(*flags)
+        assert result.exit_code == 1
+        assert f"Name is required with {flags[0]}" in result.output
+
+    def test_init_record_flags_round_trip(self, repo: Path) -> None:
+        init_client("proj", repo)
+        paths = [repo / "a.md", repo / "b.md"]
+        before = _init("proj", "--record-before", paths[0], "--record-before", paths[1])
+        assert f"captured: {paths[1]}" in before.output
+        paths[0].write_text("setup")
+        after = _init("proj", "--record-after", paths[0], "--record-after", paths[1])
+        assert f"recorded: {paths[0]}" in after.output
+        assert f"unchanged: {paths[1]}" in after.output
+        assert _init("proj", "--remove").exit_code == 0
+        assert not paths[0].exists()
+        assert "proj" in load_clients()
 
 
 # ---------------------------------------------------------------------------

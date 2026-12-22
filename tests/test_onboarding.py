@@ -4,22 +4,37 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
+import pytest
+
+from cw import onboarding
 from cw.onboarding import (
     _CLAUDE_MD_MARKER,
     _SESSIONSTART_COMMAND,
     CW_ALLOWLIST_ENTRY,
+    MergeDefault,
+    MergeOutcome,
+    git_common_dir,
+    inspect_merge_setting,
     install_claude_md_snippet,
     install_cw_allowlist,
     install_sessionstart_hook,
+    main_checkout_root,
+    merge_value,
     register_mcp_servers,
+    write_merge_default,
 )
+from tests import _git_sandbox
+from tests._shared.cli_preflight import _write_project_config_yaml
+from tests._shared.git_repos import add_bare_origin, git_in
+from tests.test_prep_pr_finalize import _mod, _python
 
 if TYPE_CHECKING:
-    import pytest
+    from collections.abc import Callable
 
 
 # ---------------------------------------------------------------------------
@@ -504,3 +519,338 @@ def test_onboarding_preserves_invalid_settings(
         assert not install_cw_allowlist()
         assert not install_sessionstart_hook(tmp_path)
         assert path.read_bytes() == payload
+
+
+# ---------------------------------------------------------------------------
+# on_write: the exact bytes, and silence when nothing changed
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("relpath", "helper"),
+    [
+        (".mcp.json", "register_mcp_servers"),
+        ("home/settings.json", "install_cw_allowlist"),
+        (".claude/settings.json", "install_sessionstart_hook"),
+        (".claude/CLAUDE.md", "install_claude_md_snippet"),
+    ],
+)
+def test_install_helpers_report_the_bytes_they_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relpath: str, helper: str
+) -> None:
+    monkeypatch.setattr(
+        onboarding, "_CLAUDE_SETTINGS_PATH", tmp_path / "home" / "settings.json"
+    )
+    args = {
+        "register_mcp_servers": (tmp_path, "my-client"),
+        "install_cw_allowlist": (),
+    }.get(helper, (tmp_path,))
+    install = getattr(onboarding, helper)
+    written: list[bytes] = []
+
+    assert install(*args, on_write=written.append) is True
+    assert written == [(tmp_path / relpath).read_bytes()]
+    assert install(*args, on_write=written.append) is False
+    assert len(written) == 1
+
+
+# ---------------------------------------------------------------------------
+# Merge default (ADR-0026)
+# ---------------------------------------------------------------------------
+
+CONFIG = ".claude/project-config.yaml"
+FALSE = "pr:\n  auto_merge: false\n"
+KEYLESS = "pr:\n  tool: gh\n"
+#: Layouts whose common git dir is not ``<checkout>/.git``.
+NO_MAIN_CHECKOUT = ["submodule", "separate-git-dir", "bare"]
+
+
+def build_layout(layout: str, source: Path, tmp_path: Path) -> Path:
+    """A path in a *layout* clone of *source* (which gets a bare origin)."""
+    origin = add_bare_origin(source)
+    if layout == "bare":
+        path = tmp_path / "bare.git"
+        _git_sandbox.run("clone", "--bare", str(origin), str(path), cwd=tmp_path)
+        return path
+    path = tmp_path / "work"
+    if layout == "separate-git-dir":
+        store = tmp_path / "store"
+        store.mkdir()
+        _git_sandbox.run(
+            "clone",
+            "--separate-git-dir",
+            str(store / "repo.git"),
+            str(origin),
+            str(path),
+            cwd=tmp_path,
+        )
+        return path
+    assert layout == "submodule"
+    parent = tmp_path / "super"
+    parent.mkdir()
+    git_in(parent, "init", "-b", "main")
+    git_in(
+        parent, "-c", "protocol.file.allow=always", "submodule", "add", str(origin), "s"
+    )
+    return parent / "s"
+
+
+def _commit_config(repo: Path, content: str) -> None:
+    _write_project_config_yaml(repo, content)
+    git_in(repo, "add", CONFIG)
+    git_in(repo, "commit", "-m", "merge setting")
+
+
+def _inspect(path: Path, *, shared: bool = False, branch: str = "main") -> MergeDefault:
+    return inspect_merge_setting(path, default_branch=branch, shared=shared)
+
+
+class TestInspectMergeSetting:
+    def test_fresh_repo_would_be_written(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        repo = make_git_repo("repo")
+        found = _inspect(repo)
+        assert found.outcome is MergeOutcome.WRITTEN
+        assert found.path == repo.resolve() / CONFIG
+        assert not (repo / ".claude").exists()
+
+    def test_shared_repo_is_existing(self, make_git_repo: Callable[..., Path]) -> None:
+        found = _inspect(make_git_repo("repo"), shared=True)
+        assert (found.outcome, found.value) == (MergeOutcome.EXISTING, "unset")
+
+    @pytest.mark.parametrize("where", ["root", "linked-worktree"])
+    def test_onboarding_marker_is_existing(
+        self, make_git_repo: Callable[..., Path], where: str
+    ) -> None:
+        repo = make_git_repo("repo")
+        path = repo
+        if where == "linked-worktree":
+            path = repo.parent / "wt"
+            git_in(repo, "worktree", "add", "-b", "x", str(path))
+        (path / ".claude").mkdir()
+        (path / ".claude" / "CLAUDE.md").write_text(_CLAUDE_MD_MARKER)
+        assert _inspect(path).outcome is MergeOutcome.EXISTING
+
+    @pytest.mark.parametrize(
+        ("content", "value"),
+        [
+            (FALSE, "false"),
+            ("pr:\n  auto_merge: true\n", "true"),
+            (KEYLESS, "unset"),
+            ("", "unset"),
+            ("pr: [x\n", "unreadable"),
+            ("- a\n", "unreadable"),
+            ("pr: text\n", "unreadable"),
+            ("pr:\n  auto_merge: maybe\n", "unreadable"),
+        ],
+    )
+    def test_config_file_is_existing_whatever_it_holds(
+        self, make_git_repo: Callable[..., Path], content: str, value: str
+    ) -> None:
+        repo = make_git_repo("repo")
+        _write_project_config_yaml(repo, content)
+        found = _inspect(repo)
+        assert (found.outcome, found.value) == (MergeOutcome.EXISTING, value)
+
+    def test_undecodable_config_file_is_existing_and_unreadable(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        repo = make_git_repo("repo")
+        _write_project_config_yaml(repo, b"\xff\xfe")
+        assert _inspect(repo).value == "unreadable"
+
+    @pytest.mark.parametrize("via", ["origin-head", "named-branch", "no-origin"])
+    def test_committed_config_is_existing(
+        self, make_git_repo: Callable[..., Path], via: str
+    ) -> None:
+        repo = make_git_repo("repo")
+        git_in(repo, "checkout", "-b", "develop")
+        _commit_config(repo, FALSE)
+        branch = "develop"
+        if via != "no-origin":
+            add_bare_origin(repo)
+            # Only the tracking ref carries it from here on.
+            git_in(repo, "reset", "--hard", "HEAD~1")
+        if via == "origin-head":
+            git_in(repo, "remote", "set-head", "origin", "develop")
+            branch = "main"
+        git_in(repo, "checkout", "main")
+        found = _inspect(repo, branch=branch)
+        assert (found.outcome, found.value) == (MergeOutcome.EXISTING, "false")
+
+    @pytest.mark.parametrize("dangling", [False, True])
+    def test_unset_or_dangling_origin_head_is_not_an_error(
+        self, make_git_repo: Callable[..., Path], dangling: bool
+    ) -> None:
+        repo = make_git_repo("repo")
+        add_bare_origin(repo)
+        ref = "refs/remotes/origin/HEAD"
+        git_in(repo, "symbolic-ref", ref, "refs/remotes/origin/gone")
+        if not dangling:
+            git_in(repo, "symbolic-ref", "--delete", ref)
+        assert _inspect(repo).outcome is MergeOutcome.WRITTEN
+
+    def test_unborn_branch_is_written(self, tmp_path: Path) -> None:
+        repo = tmp_path / "unborn"
+        repo.mkdir()
+        git_in(repo, "init", "-b", "main")
+        assert _inspect(repo).outcome is MergeOutcome.WRITTEN
+
+    def test_dangling_symlink_fails(self, make_git_repo: Callable[..., Path]) -> None:
+        repo = make_git_repo("repo")
+        (repo / ".claude").mkdir()
+        (repo / CONFIG).symlink_to("nowhere.yaml")
+        found = _inspect(repo)
+        assert found.outcome is MergeOutcome.FAILED
+        assert "dangling symlink" in found.cause
+        assert "Repair or remove" in found.fix
+
+    def test_unreadable_marker_file_fails(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        repo = make_git_repo("repo")
+        (repo / ".claude" / "CLAUDE.md").mkdir(parents=True)
+        found = _inspect(repo)
+        assert found.outcome is MergeOutcome.FAILED
+        assert "CLAUDE.md cannot be read" in found.cause
+
+    def test_git_error_fails_with_gits_message(self, tmp_path: Path) -> None:
+        found = _inspect(tmp_path)
+        assert found.outcome is MergeOutcome.FAILED
+        assert "not a git repository" in found.cause
+        assert found.fix == "Repair the repository"
+        assert main_checkout_root(tmp_path) is None
+        assert git_common_dir(tmp_path) is None
+
+    def test_git_that_does_not_run_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _absent(*_args: object, **_kwargs: object) -> object:
+            raise FileNotFoundError
+
+        monkeypatch.setattr(onboarding, "run_git", _absent)
+        assert "did not run: FileNotFoundError" in _inspect(tmp_path).cause
+
+    @pytest.mark.parametrize("layout", NO_MAIN_CHECKOUT)
+    def test_layout_without_main_checkout_is_commit_first(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path, layout: str
+    ) -> None:
+        source = make_git_repo("source")
+        path = build_layout(layout, source, tmp_path)
+        found = _inspect(path)
+        assert found.outcome is MergeOutcome.COMMIT_FIRST
+        assert "pr.auto_merge: false" in found.fix
+        assert not list(tmp_path.rglob("project-config.yaml"))
+
+        _commit_config(source, FALSE)
+        git_in(source, "push", "origin", "main")
+        refspec = "main:main" if layout == "bare" else "main"
+        git_in(path, "fetch", "origin", refspec)
+        assert _inspect(path).outcome is MergeOutcome.EXISTING
+
+    def test_uncommitted_config_without_main_checkout_is_commit_first(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        path = build_layout("separate-git-dir", make_git_repo("source"), tmp_path)
+        _write_project_config_yaml(path, FALSE)
+        found = _inspect(path)
+        assert found.outcome is MergeOutcome.COMMIT_FIRST
+        assert str(path / CONFIG) in found.note
+        assert "not read for the merge check" in found.note
+
+
+@pytest.mark.parametrize("where", ["subdirectory", "linked-worktree"])
+def test_write_root_is_main_checkout(
+    make_git_repo: Callable[..., Path], where: str
+) -> None:
+    repo = make_git_repo("repo")
+    path = repo / "src"
+    if where == "subdirectory":
+        path.mkdir()
+    else:
+        path = repo.parent / "wt"
+        git_in(repo, "worktree", "add", "-b", "x", str(path))
+    found = _inspect(path)
+    assert found.path is not None
+    write_merge_default(found.path, auto_merge=False)
+    assert (repo / CONFIG).read_text() == FALSE
+
+    fresh = repo.parent / "fresh"
+    git_in(repo, "worktree", "add", "-b", "y", str(fresh))
+    check = subprocess.run(
+        [
+            *_python(False),
+            str(_mod.__file__),
+            "check-merge-allowed",
+            "--no-pr",
+            "--repo-path",
+            str(fresh),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (check.returncode, check.stdout) == (1, "false\n")
+
+
+@pytest.mark.parametrize(
+    "layout", ["plain", "subdirectory", "linked-worktree", *NO_MAIN_CHECKOUT]
+)
+def test_write_root_matches_merge_policy(
+    make_git_repo: Callable[..., Path], tmp_path: Path, layout: str
+) -> None:
+    """cw writes where the gate reads; neither module can import the other."""
+    repo = make_git_repo("repo")
+    path = repo
+    if layout == "subdirectory":
+        path = repo / "src"
+        path.mkdir()
+    elif layout == "linked-worktree":
+        path = repo.parent / "wt"
+        git_in(repo, "worktree", "add", "-b", "x", str(path))
+    elif layout != "plain":
+        path = build_layout(layout, repo, tmp_path)
+    merge_policy = sys.modules[_mod.merge_policy.__name__]
+    source = merge_policy.main_checkout_config(path, _mod._bounded)
+
+    root = main_checkout_root(path)
+
+    if root is None:
+        assert layout in NO_MAIN_CHECKOUT
+        assert source.state == merge_policy.NOT_APPLICABLE
+    else:
+        assert source.state == merge_policy.ABSENT
+        assert source.label == str(root / CONFIG)
+
+
+def test_dot_git_repo_marked_bare_has_no_write_root(
+    make_git_repo: Callable[..., Path],
+) -> None:
+    repo = make_git_repo("repo")
+    git_in(repo, "config", "core.bare", "true")
+    assert main_checkout_root(repo) is None
+
+
+def test_work_tree_away_from_its_git_dir_has_no_write_root(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> None:
+    repo = make_git_repo("repo")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    git_in(repo, "config", "core.worktree", str(elsewhere))
+    (elsewhere / ".git").write_text(f"gitdir: {repo / '.git'}\n")
+    assert main_checkout_root(elsewhere) is None
+
+
+class TestWriteMergeDefault:
+    @pytest.mark.parametrize("value", [True, False])
+    def test_content_and_second_call(self, tmp_path: Path, value: bool) -> None:
+        path = tmp_path / CONFIG
+        first = write_merge_default(path, auto_merge=value)
+        data = path.read_bytes()
+        assert first.outcome is MergeOutcome.WRITTEN
+        assert merge_value(data.decode()) == first.value == str(value).lower()
+        second = write_merge_default(path, auto_merge=not value)
+        assert (second.outcome, second.value) == (MergeOutcome.EXISTING, first.value)
+        assert path.read_bytes() == data

@@ -15,7 +15,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
+from cw.cli import main
 from tests import _git_sandbox
 from tests._shared.cli_preflight import _write_project_config_yaml
 from tests._shared.git_repos import add_bare_origin, git_in
@@ -186,6 +188,23 @@ def test_branch_false_skip_detail_unchanged(main_repo: Path, gh_bin: Path) -> No
 
 
 # --- check-merge-allowed --------------------------------------------------------
+
+
+@pytest.mark.usefixtures("tmp_config_dir")
+def test_new_setup_first_pr_is_left_unarmed(main_repo: Path, gh_bin: Path) -> None:
+    """The ADR-0026 invariant, end to end: what `cw init` writes, uncommitted, holds."""
+    _publish(main_repo)
+    init = CliRunner().invoke(
+        main, ["init", "proj", "--path", str(main_repo), "--no-onboarding"]
+    )
+    assert init.exit_code == 0, init.output
+    wt = _worktree(main_repo)
+    assert not (wt / CONFIG).exists()
+
+    result = _run_arm(wt, gh_bin)
+
+    assert result.returncode == 3, result.stderr
+    assert _merges(gh_bin) == []
 
 
 def test_merge_check_from_linked_worktree_sees_main_checkout_false(

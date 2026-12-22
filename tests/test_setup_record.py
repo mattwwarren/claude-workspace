@@ -1,0 +1,455 @@
+"""Tests for ``cw.setup_record``: recording what setup wrote, and undoing it (#4419)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from cw import setup_record
+from cw._lock_guard import held_locks
+from cw.config import clients_file, clients_lock, init_client, load_clients
+from cw.exceptions import CLIENTS_LOCK_NAME, CwError
+from cw.setup_record import (
+    MergeDefaultSetup,
+    record_after,
+    record_before,
+    record_install,
+    record_path,
+    remove_client_setup,
+)
+from tests._shared.git_repos import git_in
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+CONFIG = ".claude/project-config.yaml"
+
+
+@pytest.fixture
+def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The user settings file, redirected into the test's own directory."""
+    path = tmp_path / "home" / "settings.json"
+    path.parent.mkdir()
+    monkeypatch.setattr("cw.onboarding._CLAUDE_SETTINGS_PATH", path)
+    return path
+
+
+@pytest.fixture
+def client(
+    tmp_config_dir: Path, settings: Path, make_git_repo: Callable[..., Path]
+) -> Path:
+    """Client ``one`` registered before any record existed; its repo."""
+    del tmp_config_dir, settings
+    repo = make_git_repo("one")
+    init_client("one", repo)
+    return repo
+
+
+def _edit(name: str, path: Path, content: str) -> None:
+    """One ``/setup`` edit: capture, write, seal."""
+    record_before(name, [path])
+    path.write_text(content)
+    assert record_after(name, [path]) == [(path, "recorded")]
+
+
+def _steps(name: str, *, dry_run: bool = False) -> dict[str, str]:
+    """``{file name or target: "action (detail)"}`` of a removal."""
+    return {
+        Path(step.target).name: f"{step.action} {step.detail}".strip()
+        for step in remove_client_setup(name, dry_run=dry_run)
+    }
+
+
+def _entries(name: str) -> dict[str, dict[str, object]]:
+    if not record_path(name).exists():
+        return {}
+    data = json.loads(record_path(name).read_text())
+    entries: dict[str, dict[str, object]] = data["entries"]
+    return entries
+
+
+def test_restore_and_delete_when_unchanged(client: Path) -> None:
+    existing = client / "ship.md"
+    existing.write_text("before\n")
+    existing.chmod(0o755)
+    _edit("one", existing, "after\n")
+    created = client / "new.md"
+    _edit("one", created, "new\n")
+
+    steps = _steps("one")
+
+    assert steps["ship.md"] == "restore"
+    assert steps["new.md"] == "delete"
+    assert existing.read_text() == "before\n"
+    assert existing.stat().st_mode & 0o777 == 0o755
+    assert not created.exists()
+    assert not record_path("one").exists()
+
+
+def test_record_file_is_private(client: Path) -> None:
+    _edit("one", client / "a", "x")
+    assert record_path("one").stat().st_mode & 0o777 == 0o600
+
+
+def test_other_client_edits_mcp_json_between_setup_and_undo(client: Path) -> None:
+    mcp = client / ".mcp.json"
+    _edit("one", mcp, "{}\n")
+    mcp.write_text('{"other": 1}\n')
+
+    assert _steps("one")[".mcp.json"] == "keep edited since setup"
+    assert mcp.read_text() == '{"other": 1}\n'
+
+
+def test_file_deleted_since_setup_is_kept_and_already_restored_is_said(
+    client: Path,
+) -> None:
+    gone = client / "gone.md"
+    gone.write_text("before")
+    _edit("one", gone, "after")
+    gone.unlink()
+    back = client / "back.md"
+    _edit("one", back, "new")
+    back.unlink()
+
+    steps = _steps("one")
+
+    assert steps["gone.md"] == "keep edited since setup"
+    assert steps["back.md"] == "already restored"
+    assert not gone.exists()
+
+
+def test_second_capture_keeps_first_baseline(client: Path) -> None:
+    path = client / "a.md"
+    path.write_text("zero")
+    _edit("one", path, "first")
+    _edit("one", path, "second")
+    assert _steps("one")["a.md"] == "restore"
+    assert path.read_text() == "zero"
+
+
+def test_capture_on_an_open_capture_changes_nothing(client: Path) -> None:
+    path = client / "a.md"
+    path.write_text("zero")
+    record_before("one", [path])
+    path.write_text("half")
+    before = _entries("one")
+    record_before("one", [path])
+    assert _entries("one") == before
+
+
+def test_external_edit_marks_diverged(client: Path) -> None:
+    path = client / "a.md"
+    _edit("one", path, "first")
+    path.write_text("owner's edit")
+    _edit("one", path, "second")
+
+    assert _entries("one")[str(path)]["diverged"] is True
+    assert _steps("one")["a.md"] == "keep edited since setup"
+    assert path.read_text() == "second"
+
+
+def test_seal_ignores_paths_not_captured_this_run(client: Path) -> None:
+    path = client / "a.md"
+    _edit("one", path, "setup")
+    path.write_text("owner's edit")
+    assert record_after("one", [path, client / "never.md"]) == [
+        (path, "not captured"),
+        (client / "never.md", "not captured"),
+    ]
+    assert _steps("one")["a.md"] == "keep edited since setup"
+
+
+def test_seal_hashes_supplied_bytes_not_current_file(client: Path) -> None:
+    path = client / "a.md"
+
+    def _install(seal: Callable[[bytes], None]) -> bool:
+        path.write_text("ours")
+        seal(b"ours")
+        path.write_text("someone else's")
+        return True
+
+    assert record_install("one", path, _install) is True
+    assert _steps("one")["a.md"] == "keep edited since setup"
+    assert path.read_text() == "someone else's"
+
+
+def test_install_that_raises_before_writing_leaves_no_entry(client: Path) -> None:
+    def _boom(_seal: Callable[[bytes], None]) -> bool:
+        msg = "helper failed"
+        raise ValueError(msg)
+
+    with pytest.raises(ValueError, match="helper failed"):
+        record_install("one", client / "a.md", _boom)
+    assert _entries("one") == {}
+
+
+def test_unsealed_entry_is_kept(client: Path) -> None:
+    path = client / "a.md"
+    record_before("one", [path])
+    path.write_text("half done")
+    assert _steps("one")["a.md"] == "keep setup did not finish recording it"
+    assert path.exists()
+
+
+def test_record_after_a_deleted_file_stays_unsealed(client: Path) -> None:
+    path = client / "a.md"
+    path.write_text("x")
+    record_before("one", [path])
+    path.unlink()
+    assert record_after("one", [path]) == [(path, "missing, not recorded")]
+
+
+def test_remove_record_without_registry_entry_keeps_client(client: Path) -> None:
+    path = client / "a.md"
+    _edit("one", path, "setup")
+    registry = clients_file().read_bytes()
+
+    steps = _steps("one")
+
+    assert steps["client one"] == (
+        "keep it was registered before this setup; not removed"
+    )
+    assert clients_file().read_bytes() == registry
+    assert not path.exists()
+
+
+def test_no_record_removes_only_the_registry_entry(client: Path) -> None:
+    assert _steps("one") == {
+        "one": "unregister no setup record: only the registry entry"
+    }
+    assert load_clients() == {}
+    assert client.exists()
+
+
+def test_shared_repo_and_shared_grant_are_kept(
+    client: Path, settings: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    mine = client / "a.md"
+    _edit("one", mine, "setup")
+    _edit("one", settings, '{"permissions": {"allow": ["Bash(cw:*)"]}}')
+    init_client("elsewhere", make_git_repo("elsewhere"))
+
+    grant = _steps("one", dry_run=True)
+    assert grant["a.md"] == "delete"
+    assert grant["settings.json"] == (
+        "keep another client uses this grant; to undo by hand, remove Bash(cw:*)"
+    )
+
+    wt = client.parent / "wt"
+    git_in(client, "worktree", "add", "-b", "x", str(wt))
+    init_client("two", wt)
+    assert _steps("one")["a.md"] == "keep another client uses this repository"
+    assert mine.exists()
+    assert settings.exists()
+
+
+def test_shared_repo_is_seen_when_the_client_is_already_gone(client: Path) -> None:
+    path = client / "a.md"
+    _edit("one", path, "setup")
+    clients_file().write_text(f"clients:\n  two:\n    workspace_path: {client}\n")
+    assert _steps("one")["a.md"] == "keep another client uses this repository"
+
+
+def test_edited_grant_names_the_entry_to_remove(client: Path, settings: Path) -> None:
+    del client
+    _edit("one", settings, "{}")
+    settings.write_text('{"theirs": 1}')
+    assert _steps("one")["settings.json"] == (
+        "keep edited since setup; to undo by hand, remove Bash(cw:*)"
+    )
+
+
+def test_capture_rejects_outside_repo_symlinks_and_clients_yaml(
+    client: Path, tmp_path: Path
+) -> None:
+    (client / "real.md").write_text("x")
+    (client / "link.md").symlink_to("real.md")
+    (client / "sub").mkdir()
+    (client / "linked").symlink_to("sub")
+    cases = {
+        tmp_path / "outside.md": "not a file inside",
+        client / ".." / "outside.md": "not a file inside",
+        client / "sub": "not a file inside",
+        client / "link.md": "symlink",
+        client / "linked" / "new.md": "symlink",
+        clients_file(): "cw init records it itself",
+    }
+    for path, message in cases.items():
+        with pytest.raises(CwError, match=message):
+            record_before("one", [path])
+    with pytest.raises(CwError, match="'nobody' not found"):
+        record_before("nobody", [client / "a.md"])
+    assert not record_path("one").exists()
+
+
+def test_capture_accepts_the_main_checkout_of_a_worktree_client(
+    client: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wt = client.parent / "wt"
+    git_in(client, "worktree", "add", "-b", "x", str(wt))
+    init_client("two", wt)
+    monkeypatch.chdir(client)
+    assert record_before("two", [Path("a.md"), wt / "b.md"]) == [
+        client.resolve() / "a.md",
+        wt.resolve() / "b.md",
+    ]
+
+
+def test_unchanged_record_pair_keeps_sealed_entry_and_remove_restores(
+    client: Path,
+) -> None:
+    path = client / "a.md"
+    path.write_text("zero")
+    _edit("one", path, "setup")
+    record_before("one", [path])
+    assert record_after("one", [path]) == [(path, "unchanged")]
+    assert _steps("one")["a.md"] == "restore"
+    assert path.read_text() == "zero"
+
+
+def test_no_write_capture_drops_only_the_entry_it_created(client: Path) -> None:
+    sealed, untouched = client / "a.md", client / "b.md"
+    _edit("one", sealed, "setup")
+    for path in (sealed, untouched):
+        assert record_install("one", path, lambda _seal: False) is False
+    assert list(_entries("one")) == [str(sealed)]
+
+
+def test_remove_aborts_when_clients_change_before_lock(
+    client: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = client / "a.md"
+    _edit("one", path, "setup")
+    real = setup_record._uses_shared_repo
+
+    def _race(name: str, clients: object) -> bool:
+        shared = real(name, load_clients())
+        del clients
+        init_client("two", client)
+        return shared
+
+    monkeypatch.setattr(setup_record, "_uses_shared_repo", _race)
+
+    with pytest.raises(CwError, match=r"clients\.yaml changed while this ran"):
+        remove_client_setup("one")
+
+    assert path.read_text() == "setup"
+    assert set(load_clients()) == {"one", "two"}
+    assert record_path("one").exists()
+
+
+def test_remove_reports_a_write_failure_and_can_run_again(
+    client: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = client / "a.md"
+    path.write_text("zero")
+    _edit("one", path, "setup")
+
+    def _full(*_args: object, **_kwargs: object) -> None:
+        raise OSError(28, "No space left on device", str(path))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(setup_record, "atomic_write_bytes", _full)
+        with pytest.raises(CwError, match="No space left on device; run again"):
+            remove_client_setup("one")
+    assert record_path("one").exists()
+    assert _steps("one")["a.md"] == "restore"
+
+
+def test_unreadable_record_is_reported(client: Path) -> None:
+    del client
+    record_path("one").parent.mkdir(parents=True)
+    record_path("one").write_text("{")
+    with pytest.raises(CwError, match="not a readable setup record"):
+        remove_client_setup("one")
+
+
+def test_journal_updates_hold_clients_lock(
+    client: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held: list[bool] = []
+    real = setup_record._save
+
+    def _save(name: str, record: setup_record.SetupRecord) -> None:
+        held.append(CLIENTS_LOCK_NAME in [lock.name for lock in held_locks()])
+        real(name, record)
+
+    monkeypatch.setattr(setup_record, "_save", _save)
+    _edit("one", client / "a.md", "x")
+    in_install: list[tuple[object, ...]] = []
+
+    def _install(seal: Callable[[bytes], None]) -> bool:
+        in_install.append(held_locks())
+        seal(b"x")
+        return True
+
+    record_install("one", client / "b.md", _install)
+    record_install("one", client / "c.md", lambda _seal: False)
+
+    assert held == [True] * 6
+    assert in_install == [()]
+
+
+def test_remove_runs_no_subprocess_under_sessions_lock(
+    client: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _edit("one", client / "a.md", "x")
+    real: Callable[..., object] = subprocess.run
+    held: list[tuple[object, ...]] = []
+
+    def _run(*args: object, **kwargs: object) -> object:
+        held.append(held_locks())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", _run)
+    remove_client_setup("one")
+    assert held
+    assert set(held) == {()}
+
+
+# --- MergeDefaultSetup --------------------------------------------------------------
+
+
+def test_after_write_failure_warns_and_leaves_the_client(
+    client: Path,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    del client
+    setup = MergeDefaultSetup("two", make_git_repo("two"), "main")
+
+    def _broken(*_args: object) -> None:
+        raise OSError
+
+    monkeypatch.setattr(setup_record, "_seal", _broken)
+    init_client(
+        "two",
+        setup.workspace,
+        before_write=setup.before_write,
+        after_write=setup.after_write,
+    )
+
+    assert "setup record for 'two' is incomplete" in capsys.readouterr().err
+    assert "two" in load_clients()
+    # The registry entry was never sealed, so only its key goes.
+    assert _steps("two")["two"].startswith("unregister")
+    assert set(load_clients()) == {"one"}
+
+
+def test_undo_keeps_a_config_someone_else_rewrote(
+    client: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    del client
+    repo = make_git_repo("two")
+    setup = MergeDefaultSetup("two", repo, "main")
+    with clients_lock():
+        undo = setup.before_write()
+        (repo / CONFIG).write_text("pr:\n  auto_merge: true\n")
+        undo()
+    assert (repo / CONFIG).exists()
+    assert not record_path("two").exists()

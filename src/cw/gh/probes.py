@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 import re
 import subprocess as _sp
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from cw._text import redact
+from cw.gh.runner import _run_gh_text
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -137,3 +141,118 @@ def fetch_repo_name_with_owner(*, timeout: int, cwd: Path | None) -> str | None:
     if not isinstance(value, str) or not _REPO_SLUG.fullmatch(value):
         return None
     return value
+
+
+_HANDOFF_TIMEOUT_SECONDS = 30
+_PUSHERS_JQ = ".[] | select(.permissions.push) | .login"
+
+
+@dataclass(frozen=True)
+class MergeHandoff:
+    """Who can merge, and whether auto-merge is off for the open PRs.
+
+    *missing* names each fact that could not be read, with gh's message. An open
+    PR in *armed* already has auto-merge on; that is reported, not a failure.
+    """
+
+    permission: str = ""
+    pushers: tuple[str, ...] = ()
+    armed: tuple[int, ...] = ()
+    missing: tuple[str, ...] = ()
+
+    @property
+    def verified(self) -> bool:
+        return not self.missing
+
+
+def _gh_stdout(args: list[str], cwd: Path) -> tuple[str | None, str]:
+    """``(stdout, "")`` of a successful gh call, else ``(None, cause)``."""
+    proc, available = _run_gh_text(args, _HANDOFF_TIMEOUT_SECONDS, cwd)
+    if not available:
+        return None, "gh is not installed"
+    if proc is None:
+        return None, "gh did not finish"
+    if proc.returncode != 0:
+        lines = proc.stderr.strip().splitlines()
+        return None, redact(lines[0]) if lines else f"gh exited {proc.returncode}"
+    return proc.stdout, ""
+
+
+def _parse_json(text: str | None) -> object:
+    try:
+        return json.loads(text or "")
+    except ValueError:
+        return None
+
+
+def _viewer(cwd: Path) -> tuple[str, str, str]:
+    """``(slug, permission, cause)``; *cause* is empty when both were read."""
+    out, cause = _gh_stdout(
+        ["repo", "view", "--json", "nameWithOwner,viewerPermission"], cwd
+    )
+    if out is None:
+        return "", "", cause
+    data = _parse_json(out)
+    slug = data.get("nameWithOwner") if isinstance(data, dict) else None
+    permission = data.get("viewerPermission") if isinstance(data, dict) else None
+    slug = slug if isinstance(slug, str) and _REPO_SLUG.fullmatch(slug) else ""
+    permission = permission if isinstance(permission, str) else ""
+    if not slug or not permission:
+        return slug, permission, "gh returned no usable repository or permission"
+    return slug, permission, ""
+
+
+def _pushers(slug: str, cwd: Path) -> tuple[tuple[str, ...], str]:
+    if not slug:
+        return (), "the repository name could not be read"
+    out, cause = _gh_stdout(
+        [
+            "api",
+            "--paginate",
+            f"repos/{slug}/collaborators?per_page=100",
+            "--jq",
+            _PUSHERS_JQ,
+        ],
+        cwd,
+    )
+    if out is None:
+        return (), cause
+    logins = tuple(line.strip() for line in out.splitlines() if line.strip())
+    return logins, "" if logins else "gh listed no collaborator with push access"
+
+
+def _armed_prs(cwd: Path) -> tuple[tuple[int, ...], str]:
+    out, cause = _gh_stdout(["pr", "list", "--json", "number,autoMergeRequest"], cwd)
+    if out is None:
+        return (), cause
+    rows = _parse_json(out)
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict)
+        and isinstance(row.get("number"), int)
+        and "autoMergeRequest" in row
+        for row in rows
+    ):
+        return (), "gh returned an unexpected pull request list"
+    return tuple(row["number"] for row in rows if row["autoMergeRequest"]), ""
+
+
+def check_merge_handoff(cwd: Path) -> MergeHandoff:
+    """Read who can merge and whether auto-merge is off, for ``auto_merge: true``.
+
+    Three read-only gh calls in *cwd*. Setup writes ``true`` only when both facts
+    were read (ADR-0026: opting in is a separate, verified decision).
+    """
+    slug, permission, viewer_cause = _viewer(cwd)
+    pushers, pushers_cause = _pushers(slug, cwd)
+    armed, armed_cause = _armed_prs(cwd)
+    facts = (
+        ("who can merge: viewer permission", viewer_cause),
+        ("who can merge: collaborators with push", pushers_cause),
+        ("whether auto-merge is off for the PR", armed_cause),
+    )
+    return MergeHandoff(
+        permission=permission,
+        pushers=pushers,
+        armed=armed,
+        missing=tuple(f"{fact} ({cause})" for fact, cause in facts if cause),
+    )
