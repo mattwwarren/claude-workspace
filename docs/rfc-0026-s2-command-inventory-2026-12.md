@@ -20,8 +20,9 @@ Results in brief:
 
 ## Scope and versions
 
-- cw 1.132.1, installed as a wheel from commit `2481885b`. Its tree has 199
-  command paths below the root, 166 of them leaves.
+- cw 1.132.1, installed as a wheel. Its tree has 199 command paths below the
+  root, 166 of them leaves. The install commit, `2481885b`, was recorded while
+  planning this ticket and was not checked again.
 - Documents and source: the repository at `c0023188`. They are newer than the
   installed wheel, so a reference to a command added in between would show up as
   missing.
