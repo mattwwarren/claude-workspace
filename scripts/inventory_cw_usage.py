@@ -560,6 +560,8 @@ KIND_RULES: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     ("source", ("src/cw/**/*.py", "scripts/*.py", "scripts/*.sh")),
 )
 _NOT_SCANNED: Final = ("CHANGELOG.md",)
+# Claude Code's own worktrees: whole copies of the repo, under ``.claude``.
+_NESTED_CHECKOUTS: Final = ".claude/worktrees/"
 _CW_NAME = re.compile(r"_?cw(?:_(?:path|bin|exe|executable|cmd))?")
 _CONSTANT_NAME = re.compile(r"_?[A-Z][A-Z0-9_]+")
 _LAUNCHD_ARGV = re.compile(r"<string>cw</string>((?:\s*<string>[^<]*</string>)*)")
@@ -705,7 +707,8 @@ def _caller_files(repo: Path) -> dict[str, str]:
         for pattern in patterns:
             for path in sorted(repo.glob(pattern)):
                 rel = _relative(path, repo)
-                if path.is_file() and rel not in _NOT_SCANNED and not _is_own(rel):
+                skipped = rel in _NOT_SCANNED or rel.startswith(_NESTED_CHECKOUTS)
+                if path.is_file() and not skipped and not _is_own(rel):
                     kinds.setdefault(rel, kind)
     return kinds
 

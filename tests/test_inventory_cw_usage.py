@@ -822,6 +822,14 @@ class TestCallersScan:
         _write(tmp_path / "README.md", "`cw dev-queue` is a group\n")
         assert _callers(tmp_path, root)["commands"] == {}
 
+    def test_nested_checkouts_are_not_callers(
+        self, tmp_path: Path, root: click.Group
+    ) -> None:
+        nested = tmp_path / ".claude/worktrees/x"
+        _write(nested / "src/cw/a.py", 'X = "cw status"\n')
+        _write(nested / "README.md", "`cw status`\n")
+        assert _callers(tmp_path, root)["commands"] == {}
+
     def test_dynamic_argv_is_listed_for_a_hand_check(
         self, tmp_path: Path, root: click.Group
     ) -> None:
