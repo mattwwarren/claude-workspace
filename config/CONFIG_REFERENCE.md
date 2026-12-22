@@ -2881,7 +2881,8 @@ clients:
 - **The stop before finalize** is still `finalize_gate` or `signoff`, unchanged.
 - **Automatic releases do not cross it.** With `impl_gate` set, an approved plan
   already on disk does not skip the plan stage, and the `auto_adopt_clean_plan`
-  recipe leaves the ticket parked.
+  recipe leaves the ticket parked. The recipe does the same for `review_gate`
+  on a pipeline where review follows plan.
 - **A stop that cannot apply is refused.** If the lane's pipeline lacks the
   stage, or starts with it, dispatch parks the lane's tickets as
   `stage_stop_unenforceable` before starting a worker. Remove the key or change

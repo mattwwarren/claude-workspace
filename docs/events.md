@@ -3778,8 +3778,8 @@ channel by default, for the same reason as `gate.auto_approve_failed`: the
 row needs the operator who armed the hold (a gate the human opted into,
 ADR-0020).
 
-The plan recipe emits it when a stop before implementation (`impl_gate`) was
-added between detect and act. The row stays parked as it was. A stop that is
+The plan recipe emits it when a stop before the stage after plan (`impl_gate`,
+or `review_gate` on a pipeline without impl) was added between detect and act. The row stays parked as it was. A stop that is
 already set is skipped at detect, so it emits nothing.
 
 Note: a *persistently* armed hold (as opposed to one armed inside the

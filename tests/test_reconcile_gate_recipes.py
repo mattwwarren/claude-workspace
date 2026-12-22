@@ -30,6 +30,7 @@ from cw.models import (
     QueueItemStatus,
     Session,
     Stage,
+    StagePipelineConfig,
     TicketTask,
 )
 from cw.outbox_producer import SKIP_ENQUEUE_FAILED, EnqueueOutcome
@@ -3271,7 +3272,7 @@ def _pending_ledger_digest() -> str:
 
 
 def _ledger_clients(*, backend: str) -> dict[str, ClientConfig]:
-    from cw.models import StageExecutorConfig, StagePipelineConfig
+    from cw.models import StageExecutorConfig
 
     executors = (
         {}
@@ -3475,6 +3476,44 @@ class TestImplStop:
             config=_config(),
         )
         assert candidates == []
+
+    @staticmethod
+    def _without_impl(*stages: Stage) -> dict[str, ClientConfig]:
+        client = _SEAM1_CLIENTS["acme"].model_copy(
+            update={
+                "review_gate": "manual",
+                "pipeline": StagePipelineConfig(stages=list(stages)),
+            }
+        )
+        return {"acme": client}
+
+    def test_a_review_stop_on_a_pipeline_without_impl_holds_the_plan_park(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "cw.reconcile.gate_recipes.fetch_approved_plan_comment",
+            forbidden_plan_fetch(),
+        )
+        clients = self._without_impl(Stage.PLAN, Stage.REVIEW, Stage.FINALIZE)
+        task = _make_task(stage=Stage.PLAN)
+        state = CwState(sessions=[_make_session(last_result=_plan_result())])
+
+        assert not gate_recipe_will_release(task, _plan_result(), clients, _config())
+        assert (
+            detect_adopt_plan_prefetched(
+                state, [task], clients=clients, config=_config()
+            )
+            == []
+        )
+
+    @pytest.mark.parametrize("stages", [(Stage.PLAN,), (Stage.REVIEW, Stage.FINALIZE)])
+    def test_a_row_with_no_next_stage_does_not_raise(
+        self, stages: tuple[Stage, ...]
+    ) -> None:
+        task = _make_task(stage=Stage.PLAN)
+        clients = self._without_impl(*stages)
+
+        assert gate_recipe_will_release(task, _plan_result(), clients, _config())
 
     def test_a_stop_added_after_detect_emits_the_held_correction(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

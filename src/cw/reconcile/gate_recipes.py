@@ -85,7 +85,7 @@ from cw.dev_queue import (
     load_dev_queue,
     save_dev_queue,
 )
-from cw.dev_queue.approval import STAGE_STOP_HELD_KEY
+from cw.dev_queue.approval import STAGE_STOP_HELD_KEY, next_stage_stopped
 from cw.dev_queue.plan_ledger_gate import (
     plan_lane_clears_ledger,
     plan_ledger_holds,
@@ -117,7 +117,6 @@ from cw.reconcile.gate_recipe_comments import (
     post_auto_adopt_comment,
     post_auto_approve_comment,
 )
-from cw.stage_stops import is_stage_stopped
 from cw.worktree import _git_dir
 
 if TYPE_CHECKING:
@@ -279,16 +278,6 @@ def _ledger_strands(task: TicketTask, clients: dict[str, ClientConfig]) -> bool:
     return client is None or not plan_lane_clears_ledger(task, client)
 
 
-def _impl_stopped(task: TicketTask, clients: dict[str, ClientConfig]) -> bool:
-    """True iff an operator stop before implementation holds *task* (#4420).
-
-    An automatic approve always declines such a row, so detect skips it and
-    routing must page for it.
-    """
-    client = clients.get(task.client)
-    return client is not None and is_stage_stopped(client, task.lane, Stage.IMPL)
-
-
 def gate_recipe_will_release(
     task: TicketTask,
     last_result: dict[str, object] | None,
@@ -327,7 +316,7 @@ def gate_recipe_will_release(
             and _plan_predicate_holds(plan_snapshot, task)
             and _recipe_gate_open(config, task, clients, RECIPE_AUTO_ADOPT_PLAN)
             and not _ledger_strands(task, clients)
-            and not _impl_stopped(task, clients)
+            and not next_stage_stopped(task, clients.get(task.client))
         )
     return False
 
@@ -508,7 +497,9 @@ def _detect_auto_adopt_plan(
             continue
         if task.gate_recipe_failed_at is not None:
             continue
-        if not _row_eligible(task, Stage.PLAN) or _impl_stopped(task, clients):
+        if not _row_eligible(task, Stage.PLAN) or next_stage_stopped(
+            task, clients.get(task.client)
+        ):
             continue
         if task.session_id is None:
             continue

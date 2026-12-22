@@ -666,6 +666,29 @@ def _clear_signoff_and_report(
     )
 
 
+def next_stage_stopped(
+    task: TicketTask,
+    client_cfg: ClientConfig | None,
+    stages: list[Stage] | None = None,
+) -> bool:
+    """True iff an operator stop guards the stage after *task*'s (#4420).
+
+    The one test behind the automatic-approve no-op and the gate recipe that
+    skips such a row. False for an unknown client, or when *task*'s stage is
+    last in, or absent from, its pipeline. *stages* is resolved when omitted.
+    """
+    if client_cfg is None:
+        return False
+    if stages is None:
+        from cw.executor import resolve_pipeline_stages
+
+        stages = resolve_pipeline_stages(task, client_cfg)
+    if task.stage not in stages[:-1]:
+        return False
+    next_stage = stages[stages.index(task.stage) + 1]
+    return is_stage_stopped(client_cfg, task.lane, next_stage)
+
+
 def _automatic_stop_result(
     task: TicketTask,
     stages: list[Stage],
@@ -679,8 +702,7 @@ def _automatic_stop_result(
     stop guards the next stage. Nothing was stamped, saved or audited, so the
     result carries no audit key. *task* is never at the terminal stage here.
     """
-    next_stage = stages[stages.index(task.stage) + 1]
-    if operator_initiated or not is_stage_stopped(client_cfg, task.lane, next_stage):
+    if operator_initiated or not next_stage_stopped(task, client_cfg, stages):
         return None
     stage = task.stage.value
     return {
