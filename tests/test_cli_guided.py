@@ -395,6 +395,18 @@ class TestPush:
         reflog = git_in(run.worktree, "reflog", "show", f"origin/{BRANCH}")
         assert len(reflog.splitlines()) == 1
 
+    def test_a_skipped_push_runs_no_git_push(
+        self, run: GuidedRun, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        run.commit()
+        run.ok("push")
+
+        def _refuse(*_args: object, **_kwargs: object) -> object:
+            pytest.fail("a skipped push must not run git push or its hooks")
+
+        monkeypatch.setattr(guided_mod, "run_git_unbounded", _refuse)
+        assert run.ok("push")["skipped"] is True
+
     def test_push_that_landed_without_a_tracking_ref_is_skipped(
         self, run: GuidedRun
     ) -> None:
@@ -453,7 +465,7 @@ class TestComment:
     def test_body_is_redacted_before_it_is_posted(self, run: GuidedRun) -> None:
         path = _body(run, f"see {run.worktree}/src/x.py")
         run.ok("comment", "--kind", "body", "--body-file", path)
-        assert str(run.worktree) not in str(run.gh.thread[0]["body"])
+        assert "see <worktree>/src/x.py" in str(run.gh.thread[0]["body"])
         assert run.ok("comment", "--kind", "body", "--body-file", path)["present"]
 
     def test_long_body_posts_only_the_missing_part(self, run: GuidedRun) -> None:
