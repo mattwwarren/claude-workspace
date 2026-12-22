@@ -1210,7 +1210,8 @@
       "session.result_emitted",
       "daemon.leaked_worker_stopped",
       "session.stop_continued",
-      "session.stop_hook_early_return"
+      "session.stop_hook_early_return",
+      "worktree.setup"
      ],
      "title": "OrchestratorEventType",
      "type": "string"
@@ -1414,7 +1415,8 @@
       "session.result_emitted",
       "daemon.leaked_worker_stopped",
       "session.stop_continued",
-      "session.stop_hook_early_return"
+      "session.stop_hook_early_return",
+      "worktree.setup"
      ],
      "title": "OrchestratorEventType",
      "type": "string"
@@ -3435,7 +3437,8 @@
       "session.result_emitted",
       "daemon.leaked_worker_stopped",
       "session.stop_continued",
-      "session.stop_hook_early_return"
+      "session.stop_hook_early_return",
+      "worktree.setup"
      ],
      "title": "OrchestratorEventType",
      "type": "string"

@@ -1678,6 +1678,21 @@ worker spawns. Setting them up:
   advisory pass clears it on the bound row, as does any later status transition.
 - **Row cancelled or claimed again during setup.** Dispatch spawns nothing and
   leaves the row as it is; the dispatcher log has one warning.
+- **Isolation reviewers (#4389).** A claude-native reviewer spawned in its own
+  worktree runs the same commands there with `cw worktree setup -c <client>`.
+  A failure parks nothing: that reviewer runs no tests, and the round's
+  `friction_highlights` carry `reviewer_setup_failed: <role> (exit <status>)`.
+  - **Log.** `.cw/worktree-setup.log` in the agent worktree, which Claude Code
+    may remove afterwards. The `worktree.setup` events outlive it.
+  - **Exit 3 is a refusal; no command ran.** The directory is not a git
+    worktree, belongs to another repository, is the client's main checkout, holds
+    `.claude/cw-context.json`, or would share a venv (an absolute
+    `UV_PROJECT_ENVIRONMENT` or a symlinked `.venv`).
+  - **`cw doctor`** warns `worktree-setup/<client>` when the client's last two
+    completed setups both failed. One later success clears it.
+  - **`--status`** runs nothing and prints this worktree's latest recorded
+    outcome: `started` (still running or interrupted), `ready`, `failed` or
+    `none`.
 
 ### Bulk cleanup of stale terminal rows (`cw dev-queue prune`)
 

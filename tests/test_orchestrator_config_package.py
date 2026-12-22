@@ -43,6 +43,7 @@ this file pins the things that suite cannot see:
    #2130 re-captured the ``ClientConfig`` validation entry (``auto_purposes``
    left, and the ``SessionPurpose`` definition with it, since no field
    references it any more).
+   #4389 re-captured the three event-type lists (``worktree.setup``).
    #4420 re-captured four entries (the ``LaneConfig`` validation and
    serialization schemas, the ``LaneConfig`` default dump, and the
    ``ClientConfig`` validation schema) for ``impl_gate`` and ``review_gate``.
@@ -172,6 +173,7 @@ class TestSchemaGolden:
     def test_client_config_has_no_retired_auto_purposes(self) -> None:
         """#2130: the golden pins ``auto_purposes`` out of ``ClientConfig``."""
         client = _golden()["validation"]["ClientConfig"]
+        assert isinstance(client, dict)
         assert "auto_purposes" not in client["properties"]
         assert "SessionPurpose" not in client.get("$defs", {})
 

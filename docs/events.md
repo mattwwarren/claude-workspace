@@ -3060,6 +3060,29 @@ or stop. See `docs/session-disposition.md` §6h.
 Non-paging audit record. Deliberately not an operator-forward default
 (`_DEFAULT_OPERATOR_EVENT_TYPES`).
 
+### `worktree.setup`
+
+**Emitter:** `record_setup` (`cw.worktree_setup`), called from
+`cw worktree setup` (#4389). Dispatch's own setup records none.
+**Payload** (every key is always present):
+- `client`: the client name.
+- `worktree`: the worktree's resolved root, or the current directory when it is
+  not in a git worktree.
+- `outcome`: `started` before the commands run, then `ready` or `failed`. A
+  refusal writes only `failed`. A `started` with nothing after it was
+  interrupted or is still running; it is not a failure.
+- `exit_status`: the command's exit status (0 `ready`, 1 `failed`, 3 refused),
+  null for `started`.
+- `detail`: the failure or refusal message, else null. Never command output.
+
+There is no `correlation_id`. Recording is best effort: a failed write is logged
+at WARNING, the command prints `"recorded": false`, and its exit status is
+unchanged. `cw worktree setup --status` and `cw doctor` read these events; one
+that auto-prune has archived is no longer seen.
+
+Non-paging audit record. Deliberately not an operator-forward default
+(`_DEFAULT_OPERATOR_EVENT_TYPES`).
+
 ### `dispatch.scope_routing_decision`
 
 **Emitter:** `_route_scope_gated_approval`, `_route_stage_success`,
