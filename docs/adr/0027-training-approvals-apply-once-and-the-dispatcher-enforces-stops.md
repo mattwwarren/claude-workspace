@@ -20,10 +20,30 @@ skill can guide the choices inside a phase but cannot be what holds the queue.
 3. The settings diff is previewed before it is saved. Declining or dismissing
    the offer leaves settings unchanged.
 4. A stop at a queue stage boundary is enforced by the dispatcher. A skill or
-   prompt is never the only enforcement of a queue stop.
+   prompt is never the only enforcement of a queue stop, with one exception: the
+   orchestrator not releasing a stop through an explicit CLI command (see "Who
+   may cross a stop") is an ADR-0020 conduct rule that cw does not enforce.
 5. No automatic recipe releases a human hold.
 
 ## What this means for callers
+
+### Who may cross a stop
+
+- **Callers cw can identify** (worker results, recipes, timers and any command
+  run in a headless worker context) check the stops and do not cross them. This
+  is enforced in code.
+- **An explicit operator CLI `cw dev-queue requeue --stage`, `add --stage` or
+  `add --adopt-pr`** is a release of the one stop before the stage it names, for
+  that ticket only.
+- **If that command would also cross an earlier unreleased stop**, it refuses,
+  for every caller: one approval releases one stop. For `requeue` the earlier
+  stops are those between the row's current stage and the named one; a row that
+  `add` creates has crossed none, so every stop before the named stage counts.
+- **The orchestrator does not run these commands across an owner's stop.** That
+  is an ADR-0020 conduct rule. cw does not enforce it on the CLI: it treats a
+  command run outside a headless worker context as the operator's.
+
+### Modules
 
 - `src/cw/dispatch/routing/__init__.py` and `stage_walk.py`: every route that
   advances a stage checks the stops, including a result that spans several
@@ -35,24 +55,16 @@ skill can guide the choices inside a phase but cannot be what holds the queue.
   policy is resolved for a row.
 - `src/cw/dev_queue/approval.py`: an approval advances the one row it names.
 - `src/cw/dev_queue/requeue/stage_gate.py`: a forward
-  `cw dev-queue requeue --stage` moves a row with no worker result to route.
-  Run by the orchestrator, a worker or a recipe, it must check the stops it
-  would cross, or refuse. A human's explicit `requeue --stage` is that human's
-  release of the stop before the stage it names, for that ticket only. That
-  includes the documented step after `approve --override-must-fix`: the
-  override is stamp-only, and `requeue --stage finalize` is a human step on a
-  ticket with a finalize hold, operator signoff or `scope_hint: large`. The
-  command does not tell cw whether a human or the orchestrator ran it, so B1
-  and B2 must not infer that. They must keep a way for the human's command to
-  cross the stop; refusing it for every caller would strand the overridden
-  branch. The orchestrator stays bound not to release the stop (ADR-0020). The
-  approved plan the command requires for IMPL is not a stop check.
+  `cw dev-queue requeue --stage` moves a row with no worker result to route, so
+  it applies the rules above itself. They keep working the documented step after
+  `approve --override-must-fix`: the override is stamp-only, and
+  `requeue --stage finalize` is a human step on a ticket with a finalize hold,
+  operator signoff or `scope_hint: large`. That command releases the stop before
+  finalize. The approved plan the command requires for IMPL is not a stop check.
 - `src/cw/dev_queue/crud.py`: `cw dev-queue add --stage` can create a row at a
-  later stage. It must check the stops before that stage, or refuse, under the
-  same rule for who is asking as `requeue --stage`.
-- `src/cw/adopt_pr.py`: an adopted row enters directly at IMPL or REVIEW. It
-  must check the stops before its entry stage, or refuse, under the same rule:
-  a human's explicit `add --adopt-pr` releases the stop before the entry stage.
+  later stage, under the same rules.
+- `src/cw/adopt_pr.py`: an adopted row enters directly at IMPL or REVIEW, under
+  the same rules, with its entry stage as the named stage.
 - `src/cw/reconcile/gate_recipes.py`: recipes release worker-reported parks,
   never a hold the owner set.
 - `src/cw/models/orchestrator_config/lane.py`: where a lane's stops are

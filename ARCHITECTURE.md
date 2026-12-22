@@ -472,8 +472,9 @@ cites one of these.
     (existing setups keep current behavior), and enforcement lands with #4419
     and #4424. — Source:
     `docs/adr/0026-new-pr-workflows-leave-merging-to-a-human.md`
-19. A queue stage stop is enforced by the dispatcher, never by a skill alone;
-    enforcement of the new stops before implementation and review lands with
+19. A queue stage stop is enforced by the dispatcher, never by a skill alone
+    (the one exception, the orchestrator not releasing a stop by explicit CLI
+    command, is an ADR-0020 conduct rule); enforcement of the new stops before implementation and review lands with
     #4420 and #4423. — Source:
     `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
 20. A training approval applies once and changes no setting; cw offers to
