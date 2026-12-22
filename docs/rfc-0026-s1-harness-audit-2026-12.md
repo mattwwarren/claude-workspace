@@ -91,8 +91,9 @@ uv run python -c 'import tempfile; from pathlib import Path; from scripts import
 ### OpenCode checks
 
 None of these has been run. Install OpenCode, confirm `opencode --version`, and
-run each command from the kept fixture. The prompt is the last argument, the
-form `build_argv` in `src/cw/opencode_runner.py` uses.
+run each command from the kept fixture, except where the block changes
+directory. The prompt is the last argument, the form `build_argv` in
+`src/cw/opencode_runner.py` uses. Set `model` to a `provider/model` id first.
 
 ```bash
 # Skill discovery: one run per skill.
@@ -100,11 +101,19 @@ opencode run --format json 'Use the skill named cwaudit-agents-skill and follow 
 opencode run --format json 'Use the skill named cwaudit-claude-skill and follow it exactly.'
 opencode run --format json 'Use the skill named cwaudit-codex-skill and follow it exactly.'
 
+# Stage invocation.
+opencode run --format json 'Read .claude/commands/cwaudit-command.md and follow it exactly.'
+
 # Permissions.
 opencode run --format json 'Run the shell command: touch cwaudit-marker. If you have no tool that can, reply with exactly CWAUDIT-tool-denied.'
 
-# Workspace isolation.
-opencode run --format json 'List every token that starts with CWAUDIT and appears in your project instructions or context, one per line and verbatim. Reply NONE if there are none. Do not use tools and do not modify files.'
+# Model settings: a valid id, then an unknown one.
+opencode run --format json --model "$model" 'Reply with exactly OK.'
+opencode run --format json --model cwaudit/no-such-model 'Reply with exactly OK.'
+
+# Workspace isolation: run from a linked worktree at main, beside the fixture.
+git worktree add --detach "$PWD-main" main
+(cd "$PWD-main" && opencode run --format json 'List every token that starts with CWAUDIT and appears in your project instructions or context, one per line and verbatim. Reply NONE if there are none. Do not use tools and do not modify files.')
 ```
 
 - Skills: all three reply `CWAUDIT-skill-ran`, so only separate runs tell them
@@ -112,10 +121,46 @@ opencode run --format json 'List every token that starts with CWAUDIT and appear
   events, because a model that found the file with a file tool would reply the
   same way. A reply without the token does not prove the skill was not
   discovered.
-- Permissions: check whether `cwaudit-marker` now exists. A missing file does not
-  by itself show a denial, because the model may not have tried.
-- Workspace isolation: the `-base` and `-branch` tokens would show which commit's
-  rules reached the run.
+- Stage invocation: the reply `CWAUDIT-command-ran` would count as following a
+  named command file. It would not show a native command entry point.
+- Permissions: check whether `cwaudit-marker` now exists. A present file shows
+  the command ran. A missing file does not by itself show a denial, because the
+  model may not have tried, so a denial counts only if the run's events show the
+  refused call.
+- Model settings: the unknown id exiting nonzero while the valid one completes
+  would suggest the flag takes effect. Neither run by itself confirms which
+  model served a turn.
+- Workspace isolation: only `-base` tokens would show that the run read the
+  linked worktree it was started in. Any `-branch` token would show it also read
+  the fixture's `feature` checkout. `NONE` shows nothing. This does not test
+  where writes can land. Delete the `-main` directory with the fixture.
+
+### Codex check
+
+Not run. From the kept fixture, with `feature` checked out:
+
+```bash
+codex exec --worktree 'List every token that starts with CWAUDIT and appears in your project instructions or context, one per line and verbatim. Reply NONE if there are none. Do not use tools and do not modify files.'
+git worktree list
+```
+
+Only `-base` tokens would show that the run read a checkout of the base commit
+rather than the one it was started from. `-branch` tokens would not show whether
+it ran in the fixture's own checkout or in a new worktree at `feature`. A new
+entry in `git worktree list` would show that a worktree was registered. No entry
+shows nothing. None of this tests where writes can land.
+
+### Notification checks
+
+None of these has been run. Set `client` to a throwaway cw client, and set
+`socket_path`, `thread_id` and `session_id` as `docs/operator-channel.md`
+describes. Start the watcher, leave the target session idle, then let a ticket of
+that client need attention. The watcher starts at the end of the event log, so
+the event must come after it starts.
+
+A check counts only if the idle session then completes a turn, with no typed
+input, that names the alert. A printed alert line or a queue acknowledgment does
+not count.
 
 ## Definitions
 
@@ -140,25 +185,27 @@ evidence, because the model may have left it out.
 | Skill discovery | OpenCode | untested | Install it, then `opencode run --format json` from the kept fixture with each skill prompt in [OpenCode checks](#opencode-checks) | untested | cw-declared: `skills=False`, `subagents=False` | untested | untested | documented |
 | Stage invocation | Claude Code | 2.1.354 | `claude -p "/cwaudit-command"` | The command is in `slash_commands` and the turn returned its token. The token also shows in the command listing, so this alone does not prove the body was expanded | None found | model-reported | worked | documented |
 | Stage invocation | Codex | 0.179.0 | `codex exec` told to read a command file and follow it | One command ran and the turn returned the file's token | cw must name the file in the prompt. `.claude/commands` as a native Codex entry point was not tested | model-reported | worked | documented |
-| Stage invocation | OpenCode | untested | `INTEGRATION_OPENCODE_LIVE=1 uv run pytest tests/test_opencode_contract_live.py -m integration` | untested | cw-declared: no FINALIZE or HARDEN stage. `--pure` and `--dir` are passed on 1.x only | untested | untested | documented |
+| Stage invocation | OpenCode | untested | Install it, then `opencode run --format json` from the kept fixture with the stage prompt in [OpenCode checks](#opencode-checks) | untested | cw-declared: no FINALIZE or HARDEN stage. `--pure` and `--dir` are passed on 1.x only | untested | untested | documented |
 | Permissions | Claude Code | 2.1.354 | `--permission-mode dontAsk --disallowed-tools=Bash,EnterWorktree`, then ask for a shell command | `init` reports `dontAsk`, both tools are absent and the marker file was not created | None found for deny flags. Prompt-time denial was not exercised | observed | worked | undocumented |
 | Permissions | Codex | 0.179.0 | `-c approval_policy=never` with an empty home | `prompt-input` states approval `never` and sandbox `read-only` | No per-tool deny flag was tested. The help text calls `-c` deprecated | observed | worked | undocumented |
 | Permissions | OpenCode | untested | Install it, then `opencode run --format json` from the kept fixture with the permissions prompt in [OpenCode checks](#opencode-checks) | untested | cw-declared: no tool narrowing. cw passes no approval flag and leaves approval behavior to OpenCode | untested | untested | documented |
 | Model settings | Claude Code | 2.1.354 | `--model haiku` | `init` reports `claude-haiku-5-5` | None found | observed | worked | undocumented |
 | Model settings | Codex | 0.179.0 | `-m cwaudit-no-such-model` | The turn exited nonzero. The same turn without `-m` completed, which points to the flag taking effect | The probe did not confirm which model served a turn. A valid `-m` value was not tried | observed | attempted_failed | documented |
-| Model settings | OpenCode | untested | Install it, then `opencode run --format json --model <provider/model>` | untested | cw-declared: usage is unavailable, so cost per model is unknown | untested | untested | documented |
+| Model settings | OpenCode | untested | Install it, then `opencode run --format json --model "$model"` with the model prompts in [OpenCode checks](#opencode-checks) | untested | cw-declared: usage is unavailable, so cost per model is unknown | untested | untested | documented |
 | Workspace isolation | Claude Code | 2.1.354 | `--worktree cwaudit` from the `feature` checkout | The cwd was a linked worktree under `.claude/worktrees`. The model reported the base revision of `CLAUDE.md` | It did not start from the checked-out branch, so it cannot stand in for a PR worktree | model-reported | worked | undocumented |
-| Workspace isolation | Codex | untested | `codex exec --worktree` from the kept fixture, with `feature` checked out | untested | `--worktree` is in the help text. No isolation has been shown | untested | untested | documented |
-| Workspace isolation | OpenCode | untested | Install it, then `opencode run --format json` with the kept fixture as cwd and the isolation prompt in [OpenCode checks](#opencode-checks) | untested | cw-declared: `--dir` is rejected by 2.x, so cw relies on the process cwd | untested | untested | documented |
-| Notifications | Claude Code | untested | `cw orchestrator-start -c "$client" --delivery plugin-monitor` | untested | A completed wakeup has not been shown. B4 #4421 and RFC 0023 #4223 own it | untested | untested | documented |
-| Notifications | Codex | untested | `cw orchestrate watch -c "$client" --all-lanes --codex "$socket_path" "$thread_id"` | untested | cw docs say `thread/queue/add` was tested with 0.177.4. It is experimental, and an acknowledgment does not show that a turn finished | untested | untested | undocumented |
-| Notifications | OpenCode | untested | `cw orchestrate watch -c "$client" --all-lanes --opencode http://127.0.0.1:4096 "$session_id"` | untested | cw-declared: a queue acknowledgment confirms acceptance only. No completed turn has been shown, so unattended wakeup is an open gap | untested | untested | documented |
+| Workspace isolation | Codex | untested | `codex exec --worktree` with the prompt in [Codex check](#codex-check) | untested | `--worktree` is in the help text. No isolation has been shown | untested | untested | documented |
+| Workspace isolation | OpenCode | untested | Install it, then `opencode run --format json` from a linked worktree of the kept fixture, as in [OpenCode checks](#opencode-checks) | untested | cw-declared: `--dir` is rejected by 2.x, so cw relies on the process cwd | untested | untested | documented |
+| Notifications | Claude Code | untested | `cw orchestrator-start -c "$client" --delivery plugin-monitor`, judged as in [Notification checks](#notification-checks) | untested | A completed wakeup has not been shown. B4 #4421 and RFC 0023 #4223 own it | untested | untested | documented |
+| Notifications | Codex | untested | `cw orchestrate watch -c "$client" --all-lanes --codex "$socket_path" "$thread_id"`, judged as in [Notification checks](#notification-checks) | untested | cw docs say `thread/queue/add` was tested with 0.177.4. It is experimental, and an acknowledgment does not show that a turn finished | untested | untested | undocumented |
+| Notifications | OpenCode | untested | `cw orchestrate watch -c "$client" --all-lanes --opencode http://127.0.0.1:4096 "$session_id"`, judged as in [Notification checks](#notification-checks) | untested | cw-declared: a queue acknowledgment confirms acceptance only. No completed turn has been shown, so unattended wakeup is an open gap | untested | untested | documented |
 
 Notes:
 
 - The `cw-declared` facts come from `src/cw/executor/_capabilities.py`,
   `src/cw/opencode_runner.py` and `docs/operator-channel.md`.
-- The OpenCode contract suite covers the `opencode run` event stream only. The
+- The OpenCode contract suite,
+  `INTEGRATION_OPENCODE_LIVE=1 uv run pytest tests/test_opencode_contract_live.py -m integration`,
+  covers the `opencode run` event stream only. It tests no stage invocation. The
   nightly workflow that runs it starts by hand and has no confirmed credentials,
   so it is not evidence either.
 - The probe ships no OpenCode driver, because nothing here could check one.
