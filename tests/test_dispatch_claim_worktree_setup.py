@@ -28,6 +28,7 @@ from cw.dev_queue.dispositions import (
 )
 from cw.dispatch.claim import _claim_next_pending, _spawn_claimed_task
 from cw.dispatch.claim import worktree_setup as setup_mod
+from cw.dispatch.claim.outcome import _park_streak, reset_park_streak
 from cw.events import read_events
 from cw.exceptions import WorktreeError, WorktreeSetupError
 from cw.models import OrchestratorEventType, QueueItemStatus
@@ -301,7 +302,10 @@ def test_commands_have_no_timeout_and_no_queue_lock(
 # --- failure parks ---------------------------------------------------------
 
 
-def test_nonzero_exit_parks_uncharged_and_spawns_nothing(claim: _Claim) -> None:
+def test_nonzero_exit_parks_uncharged_and_spawns_nothing(
+    claim: _Claim, caplog: pytest.LogCaptureFixture
+) -> None:
+    reset_park_streak()
     claim.configure(_append("one:"), _py("raise SystemExit(7)"), _append("three:"))
     task = claim.claim()
 
@@ -322,6 +326,8 @@ def test_nonzero_exit_parks_uncharged_and_spawns_nothing(claim: _Claim) -> None:
     assert not outcome.spawned
     assert not outcome.spawn_error
     assert outcome.capability_parked
+    assert _park_streak == [0]
+    assert f"parking {_CLIENT}/{_TICKET}" in caplog.text
 
 
 def test_missing_binary_parks_the_same_way(claim: _Claim, tmp_path: Path) -> None:
@@ -425,6 +431,7 @@ def test_failure_disposition_is_not_a_hold_and_not_a_worktree_error() -> None:
 def test_lost_claim_spawns_nothing_and_leaves_the_row(
     claim: _Claim,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     action: Callable[[], None],
     returncode: int,
 ) -> None:
@@ -441,6 +448,7 @@ def test_lost_claim_spawns_nothing_and_leaves_the_row(
     assert not outcome.spawned
     assert not outcome.spawn_error
     assert not outcome.capability_parked
+    assert f"{_CLIENT}/{_TICKET} was cancelled or claimed again" in caplog.text
 
 
 @pytest.mark.parametrize("field", ["attempts", "claimed_at", "session_id"])
