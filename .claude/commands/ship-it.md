@@ -307,7 +307,7 @@ If the Bash call running the block above is itself denied by the auto-mode permi
 
 `--head-sha` is the local `HEAD` just pushed; `arm-automerge` passes it to `gh pr merge --match-head-commit`, tying the arm to that verified SHA at arm time (closing the verify-to-arm window). If the PR head differs, gh refuses, `arm-automerge` exits 1 and its `gh_stderr` carries gh's message: BLOCK with it verbatim, never treat it as a skip.
 
-Exit 2 from `check-automerge-allowed` or `arm-automerge` can also mean `.claude/project-config.yaml` exists but `pr.auto_merge` cannot be determined (fail closed, #2581): no `gh` call was made and the stderr names the reason, so quote it in the BLOCK.
+Exit 2 from `check-automerge-allowed` or `arm-automerge` can also mean `.claude/project-config.yaml` exists but `pr.auto_merge` cannot be determined (fail closed, #2581): no `gh pr merge` call was made and the stderr names the reason, so quote it in the BLOCK.
 
 If `check-automerge-allowed` permits arming and `arm-automerge` exits 1 after its bounded retries, BLOCK with the wording above — the PR exists but auto-merge isn't on; don't silently leave it unset. Quote the JSON `gh_stderr` verbatim; when it is empty, say gh exited 0 but `autoMergeRequest` read back null. Exit 2 is an invocation error, not a gh failure: BLOCK with the invocation-error wording and do not retry. Exit 3 means the script itself saw `pr.auto_merge: false`: leave PR #$PR_NUMBER open and do not BLOCK. If `check-automerge-allowed` reports disallowed, this is expected, deliberate repo state, not a failure — do not BLOCK.
 

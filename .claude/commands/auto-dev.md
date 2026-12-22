@@ -1805,7 +1805,7 @@ A `worktree_path` ending in `dev-proj-1234-fix-login` is wrong — that pattern 
 - `"user_resolve_ambiguities"` — Step 1c surfaced ambiguities; the orchestrator resolves them against the ticket's sources of truth (escalating only genuine product/scope forks); answers belong on the Linear ticket before re-invoking
 - `"close_issue_as_completed"` — `no_op` outcome: the targeted change was already in place; the orchestrator closes the ticket as completed with a citation (the skill does not auto-close)
 - `"attach_ui_evidence"` — Stage 4d UI Evidence Gate "Hold" branch (interactive only): PR was created with frontend file changes but the body has no screenshots/video, the human chose to hold rather than ship-anyway or capture-now; auto-merge was NOT enabled
-- `"attach_ui_evidence_and_enable_automerge"` — Stage 4d UI Evidence Gate fired in headless: PR was created with frontend file changes but the body has no screenshots/video; auto-merge was NOT enabled; the orchestrator embeds media in the PR body then runs `gh pr merge --auto --squash`
+- `"attach_ui_evidence_and_enable_automerge"` — Stage 4d UI Evidence Gate fired in headless: PR was created with frontend file changes but the body has no screenshots/video; auto-merge was NOT enabled; the orchestrator embeds media in the PR body then arms the PR through `prep_pr_finalize.py arm-automerge` (`auto-dev-finalize.md` Step 4d), never `gh pr merge --auto`; if that refuses, the PR stays open for a human
 
 <!-- el: orch.sentinel-ambiguities -->
 **`ambiguities`** — populated when `status="ambiguities_pending_resolution"`. List of structured items, one per question. Each item:

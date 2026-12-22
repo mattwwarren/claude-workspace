@@ -95,7 +95,7 @@ Orchestrator session (coordinator)
     │         ├── Stage 1: Plan     → posts plan to Linear / GitHub Issue
     │         ├── Stage 2: Impl     → pushes branch to origin
     │         ├── Stage 3: Review   → runs reviewers, fix loop
-    │         ├── Stage 4: PR       → opens PR, enables auto-merge
+    │         ├── Stage 4: PR       → opens PR, arms auto-merge where permitted
     │         └── emits AUTO_DEV_RESULT sentinel (JSON)
     │                 │
     │                 ▼
@@ -110,19 +110,19 @@ Orchestrator session (coordinator)
 
 | Status | Action |
 |---|---|
-| `shipped` | Done. PR is live with auto-merge. |
+| `shipped` | Done. PR is live, with auto-merge armed only where the repository permits it. |
 | `no_op` | Ticket already satisfied. The orchestrator closes it as completed with a citation. |
 | `stage_complete` | Staged pipeline: one stage (HARDEN/PLAN/IMPL/REVIEW) finished cleanly — not terminal. `cw` auto-advances the ticket to the next stage. |
 | `merge_pending` | PR created but CI/merge gate hasn't cleared yet. Not a failure — don't re-dispatch, just monitor the PR. |
 | `ambiguities_pending_resolution` | The orchestrator answers the questions on the issue from the ticket's sources of truth (a genuine product/scope fork goes to the human, batched into one question), then re-dispatches. |
 | `premises_pending_verification` | The orchestrator verifies the flagged premises on the issue, then re-dispatches. |
 | `plan_pending_approval` | Usually released automatically by the `auto_adopt_clean_plan` gate recipe (on by default) unless it touches a forbidden area or carries `scope_hint: large`. If it stays parked on a forbidden area, the orchestrator reads the plan comment, then runs `cw dev-queue approve` (records the approval on the row for any tracker; `--post-marker` also posts an audit-only `<!-- auto-dev-plan-approved: <sha> -->` on GitHub, binding it to the approved draft's fingerprint — nothing reads it back as approval evidence). A `scope_hint: large` park is the operator's own "gate this ticket" flag: the orchestrator notifies the human instead of approving it. |
-| `review_pending_approval` | Usually released automatically by the `auto_approve_clean_review` gate recipe (on by default) unless health is degraded, a forbidden area is touched, or it carries `scope_hint: large`. If it stays parked on degraded health or a forbidden area, the orchestrator reviews the diff against the ticket's sources of truth, then either approves (`cw dev-queue approve`) or ships directly (`gh pr create` + `gh pr merge --squash --auto`). A `scope_hint: large` park is the operator's own "gate this ticket" flag: the orchestrator notifies the human instead of approving or shipping it. |
-| `merge_gate_blocked` | A prior pipeline PR is still open. The orchestrator merges or closes it, then re-dispatches. |
+| `review_pending_approval` | Usually released automatically by the `auto_approve_clean_review` gate recipe (on by default) unless health is degraded, a forbidden area is touched, or it carries `scope_hint: large`. If it stays parked on degraded health or a forbidden area, the orchestrator reviews the diff against the ticket's sources of truth, then either approves (`cw dev-queue approve`) or ships directly (`gh pr create` + `prep_pr_finalize.py arm-automerge`). Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`. Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml` in your current directory. A `scope_hint: large` park is the operator's own "gate this ticket" flag: the orchestrator notifies the human instead of approving or shipping it. |
+| `merge_gate_blocked` | A prior pipeline PR is still open. The orchestrator merges or closes it, then re-dispatches. Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`. Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml` in your current directory. |
 | `scope_exceeded` | Diff grew past the declared scope tier. The orchestrator re-scopes the ticket or approves it. |
 | `forbidden_area` | Change touches a forbidden path (see client config). The orchestrator triages it; only a genuine product/scope fork goes to a human. |
 | `empty_diff_blocked` | The branch has no commits ahead of the default branch at IMPL/REVIEW exit. The orchestrator checks what the worker did, then requeues, or closes the ticket only once its acceptance criteria are verified satisfied (cite the merged PR/commit) or it is verified duplicate/obsolete (cite the superseding ticket). |
-| `stale_dispatch` | The ticket already has an open, unmerged PR from an earlier dispatch. The orchestrator merges or closes that PR, then requeues. |
+| `stale_dispatch` | The ticket already has an open, unmerged PR from an earlier dispatch. The orchestrator merges or closes that PR, then requeues. Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`. Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml` in your current directory. |
 | `blocked` | The orchestrator triages `blocker.reason` and `blocker.retry_eligible`, and re-dispatches if eligible. The row copies `blocker.reason` into its `blocked_reason` (the `cw dev-queue tasks` REASON column). |
 
 Use the `/cw-session-watch` skill to read a session's exit status without hand-grepping events and transcripts, and `/cw-followup` to act on the sentinel automatically (close `no_op`, rebase+PR for `merge_gate_blocked`, draft a Decisions section for ambiguities/premises, escalate real blockers).
@@ -325,7 +325,7 @@ Stage 0: Intake          ← fetch ticket, resolve tracker, origin sync check
 Stage 1: Plan            ← draft or validate plan, ambiguity scan, spec+soundness review
 Stage 2: Implement       ← spawn impl agent in worktree, push branch
 Stage 3: Review          ← spawn review agents, adjudicate findings, fix loop (≤5 cycles)
-Stage 4: PR Creation     ← merge gate check, create PR, enable auto-merge
+Stage 4: PR Creation     ← merge gate check, create PR, arm auto-merge where permitted
 Stage 5: CI Wait         ← skipped headless (orchestrator concern)
 ```
 

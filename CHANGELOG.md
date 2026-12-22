@@ -10,6 +10,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Codex, Claude background sessions and OpenCode now use their own approval defaults. Check host permissions before unattended runs. OpenCode workers also receive the selected configuration paths and inline configuration.
 - Tracker plugin turns no longer enable all tools by default. Onboarding preserves malformed settings instead of replacing them.
+- `pr.auto_merge: false` on the PR's base branch or in the main checkout now blocks arming and direct merge; a branch can tighten the setting but not loosen it. A missing `origin/HEAD` does not block. `cw init` records the merge choice for new setups; where it cannot (bare, submodule or separate-git-dir repo with no committed config, or a write error) it refuses registration and names the fix. `cw init --auto-merge` writes `true` only after verifying who can merge and whether auto-merge is off for the PR (#4419).
+
+### Added
+
+- `cw init NAME --remove` undoes a client's setup and keeps files edited since. `--dry-run` previews it (#4419).
 
 ### Fixed
 

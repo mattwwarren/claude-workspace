@@ -469,7 +469,10 @@ cites one of these.
     merge unless the owner opts that repository into unattended merge, and
     relaxing a stage stop never opts it in; this applies to new setups only
     (existing setups keep current behavior), and enforcement lands with #4419
-    and #4424. — Source:
+    and #4424. One exception applies to every setup, existing ones included: an
+    explicit `pr.auto_merge: false` on the PR's base branch or in the main
+    checkout also blocks a direct merge and binds a branch that sets `true`.
+    — Source:
     `docs/adr/0026-new-pr-workflows-leave-merging-to-a-human.md`
 19. A queue stage stop must be enforced by the dispatcher, never by a skill
     alone (the one exception, the orchestrator not releasing a stop by explicit
@@ -588,7 +591,10 @@ principle, grounded in the same source document.
 18. Silently enabling auto-merge while relaxing a stage stop, making unattended
     merge a default for new setups, or having the orchestrator or pipeline
     merge a PR that a new setup left for a human. An existing setup that keeps
-    its current merge behavior is not an instance of this. — Source:
+    its current merge behavior is not an instance of this, except that an
+    explicit `pr.auto_merge: false` on the PR's base branch or in the main
+    checkout also blocks a direct merge there and binds a branch that sets
+    `true`. — Source:
     `docs/adr/0026-new-pr-workflows-leave-merging-to-a-human.md`
 19. Enforcing a dispatcher stop only in a skill — a queue stage boundary that
     holds only while a skill, prompt or session is there to pause it, so the

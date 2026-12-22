@@ -1069,13 +1069,13 @@ directly (see §6 in [`session-disposition.md`](session-disposition.md)).
 | `ambiguities_pending_resolution` | The orchestrator resolves the ambiguities against the ticket's sources of truth (a genuine product/scope fork is batched into one question for the human), writes the answers to a decisions file, and runs `cw dev-queue resolve <T> -c <client> --file <decisions.md>` from the orchestrator session: it records them on the row as binding resolutions and requeues at the plan stage. Posting the printed relay block, or passing `--post` to queue it as a ticket comment through the outbox on any tracker, is an optional mirror. Fallback: post a `Pre-flight Resolutions` comment on the issue, then `cw dev-queue requeue`. |
 | `premises_pending_verification` | The orchestrator verifies the flagged premises and records the results with `cw dev-queue resolve <T> -c <client> --file <decisions.md>`, which requeues at the plan stage. Fallback: record the results on the issue, then re-dispatch. |
 | `plan_pending_approval` | Usually released automatically by the `auto_adopt_clean_plan` gate recipe (on by default) unless it touches a forbidden area or carries `scope_hint: large`. If it stays parked: only parks for **large** (or unresolved) scope tier — a small-tier plan advances unattended. For a forbidden-area or recipes-disabled park, the orchestrator reads the plan comment, verifies it is faithful to the ticket, then runs `cw dev-queue approve <T> -c <client>`. A `scope_hint: large` park is the operator's own opted-in human gate: the orchestrator notifies the human and does not approve it. The approval is recorded on the dev-queue row (`plan_approved_at`) and reaches the re-dispatched plan stage via `queue_metadata` on every tracker; on any tracker you may additionally pass `--post-marker` to queue an audit-only `<!-- auto-dev-plan-approved: <sha> -->` comment on the outbox, binding the approval to the approved draft's fingerprint (the unbound `<!-- auto-dev-plan-approved -->` when no valid fingerprint is recorded); the drain delivers it. Approving a changed draft queues a fresh marker; re-approving the same draft prints `already queued` and queues no duplicate. Nothing reads the marker back as approval evidence — the evidence is the row's `plan_approved_at` and `plan_approved_fingerprint`. Advances to impl only once the plan is quality-reviewed (both signoff markers present); otherwise `approve` re-queues at plan stage to run Plan Quality Review first (#968). |
-| `review_pending_approval` | Usually released automatically by the `auto_approve_clean_review` gate recipe (on by default) unless health is degraded, a forbidden area is touched, or it carries `scope_hint: large`. If it stays parked: only parks for large (or unresolved) tier, except the finalize park (`stage_reached: "stage4a_merge_gate"`, see "Which verb for which park" below), which parks at any tier because a finalize Step 4.0b stale-tip park carries the ticket's real tier (#2911). For a degraded-health, forbidden-area or recipes-disabled park, the orchestrator verifies the pushed branch diff and gates, then runs `cw dev-queue approve` to advance to FINALIZE (which creates the PR) — or ships it directly (PR + auto-merge, §9.4) and cancels the task. A `scope_hint: large` park is the operator's own opted-in human gate: the orchestrator notifies the human and neither approves nor ships it. With signoff configured, `approve` re-routes to `AWAITING_OPERATOR_SIGNOFF`; approve again (§2). |
-| `merge_pending` | PR created but CI/merge gate not yet cleared (#899). Not a failure — the task parks with `pr_url` preserved; monitor/merge the PR. Do **not** re-dispatch. |
+| `review_pending_approval` | Usually released automatically by the `auto_approve_clean_review` gate recipe (on by default) unless health is degraded, a forbidden area is touched, or it carries `scope_hint: large`. If it stays parked: only parks for large (or unresolved) tier, except the finalize park (`stage_reached: "stage4a_merge_gate"`, see "Which verb for which park" below), which parks at any tier because a finalize Step 4.0b stale-tip park carries the ticket's real tier (#2911). For a degraded-health, forbidden-area or recipes-disabled park, the orchestrator verifies the pushed branch diff and gates, then runs `cw dev-queue approve` to advance to FINALIZE (which creates the PR) — or ships it directly (§9.4) and cancels the task. Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`. Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml` in your current directory. A `scope_hint: large` park is the operator's own opted-in human gate: the orchestrator notifies the human and neither approves nor ships it. With signoff configured, `approve` re-routes to `AWAITING_OPERATOR_SIGNOFF`; approve again (§2). |
+| `merge_pending` | PR created but CI/merge gate not yet cleared (#899). Not a failure — the task parks with `pr_url` preserved; monitor the PR. Do **not** re-dispatch. Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`. Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml` in your current directory. |
 | `scope_exceeded` | Scope rejection; the orchestrator relaxes the constraint and re-dispatches, or closes the ticket only when its acceptance criteria are verified satisfied (cite the merged PR/commit in the close comment) or it is verified duplicate/obsolete (cite the superseding ticket). |
 | `forbidden_area` | Forbidden-area rejection; the orchestrator updates constraints or reroutes. |
 | `blocked` | Triage `blocker.reason`. Check `blocker.retry_eligible` and `blocker.recovery_hint`. `blocker.reason: "plan_unreviewable"` / `"plan_unsound"` mean plan review needs orchestrator judgment. On either PLAN lane (codex, or claude-native through `cw dev-queue plan-ledger`), `"plan_review_unconverged"` (an open blocking finding after the third revision) and `"plan_review_deadlock"` (an unchanged section or a dispute held twice) are not retry-eligible: read the findings in `blocker.details`, then answer with `cw dev-queue resolve <T> -c <C> --file <decisions.md>` (a deadlock needs new text; see the "Review rounds" bullet of the codex PLAN section below) — if the pipeline bounces repeatedly on an intricate ticket, use the **spec-driven subagent escape hatch** (§7) rather than retrying. A `blocked` at FINALIZE with `blocker.reason: "agent_block"` self-heals: dispatch auto-regresses the ticket to IMPL (up to 2 regressions, #770) — no operator action. |
-| `merge_gate_blocked` | A prior pipeline PR is still open. The orchestrator merges or closes it, then re-dispatches. The row has no PR of its own to repair, so its release is a plain `cw dev-queue requeue`, not a regress. Each consecutive park on the same gate backs the row off before it can be claimed again: 60 s, doubling to a 900 s cap (#2717). The page's `breadcrumbs` read `occurrence=N next_eligible_at=<ISO>`. `cw dev-queue requeue` bypasses the wait, and under `reap_policy: auto` the Variant B release clears it once the blocking PR is MERGED or CLOSED. The delays are fixed constants, not configurable; set the per-client `gate_block_backoff_enabled` setting to `false` to disable the rollout; the next claim ignores a gate-owned wait already stamped on a row (a usage-limit or spawn-error window still holds). While waiting, `cw dev-queue show` and lane summaries label the row `spawn_error_backoff`. To stop the park altogether for a client, set `merge_gate_enabled: false` in `clients.yaml` (#2851, operator-only; `cw doctor` lists it as `merge-gate/<client>`); the worker then skips Stage 4a, notes `merge gate disabled by client config` in `friction_highlights`, and never emits this status. Risk: a PR that conflicts with an open sibling is created anyway, and whichever merges second needs a manual rebase. |
-| `stale_dispatch` | **This** ticket already has an open, unmerged PR from an earlier dispatch (#1862) — distinct from `merge_gate_blocked`, which is about a *different* ticket's PR. The session found it and refused rather than re-implementing work already in review; `blocker.details` names the PR. Land or close that PR, then `cw dev-queue requeue <T> -c <client>`. Re-dispatching first just reproduces the refusal. |
+| `merge_gate_blocked` | A prior pipeline PR is still open. The orchestrator merges or closes it, then re-dispatches. Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`. Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml` in your current directory. The row has no PR of its own to repair, so its release is a plain `cw dev-queue requeue`, not a regress. Each consecutive park on the same gate backs the row off before it can be claimed again: 60 s, doubling to a 900 s cap (#2717). The page's `breadcrumbs` read `occurrence=N next_eligible_at=<ISO>`. `cw dev-queue requeue` bypasses the wait, and under `reap_policy: auto` the Variant B release clears it once the blocking PR is MERGED or CLOSED. The delays are fixed constants, not configurable; set the per-client `gate_block_backoff_enabled` setting to `false` to disable the rollout; the next claim ignores a gate-owned wait already stamped on a row (a usage-limit or spawn-error window still holds). While waiting, `cw dev-queue show` and lane summaries label the row `spawn_error_backoff`. To stop the park altogether for a client, set `merge_gate_enabled: false` in `clients.yaml` (#2851, operator-only; `cw doctor` lists it as `merge-gate/<client>`); the worker then skips Stage 4a, notes `merge gate disabled by client config` in `friction_highlights`, and never emits this status. Risk: a PR that conflicts with an open sibling is created anyway, and whichever merges second needs a manual rebase. |
+| `stale_dispatch` | **This** ticket already has an open, unmerged PR from an earlier dispatch (#1862) — distinct from `merge_gate_blocked`, which is about a *different* ticket's PR. The session found it and refused rather than re-implementing work already in review; `blocker.details` names the PR. Land or close that PR, then `cw dev-queue requeue <T> -c <client>`. Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml` in your current directory. Re-dispatching first just reproduces the refusal. |
 
 Not a sentinel status but seen in the same `disposition` field:
 `stale_dispatch_gate` — the same condition caught *before* any session was
@@ -1240,7 +1240,14 @@ every refusal names the right one for the row (`Run: ...`), and
   the row and requeues); otherwise answer or verify on the ticket, then
   `requeue`.
 - `merge_gate_blocked` / `stale_dispatch`: merge or close the open PR, then
-  `requeue`. A `merge_gate_blocked` (or `prior_pipeline_pr_open`) park also
+  `requeue`.
+  Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge
+  --auto`. Before any direct `gh pr merge`, run
+  `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR
+  repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0.
+  Otherwise leave the PR for a human. Do not decide from the
+  `.claude/project-config.yaml` in your current directory.
+  A `merge_gate_blocked` (or `prior_pipeline_pr_open`) park also
   backs the row off, 60 s doubling to 900 s per consecutive park (#2717);
   `requeue` bypasses that wait and the `reap_policy: auto` release clears it.
   The delays are not configurable. To turn the gate off for a client, see
@@ -3941,7 +3948,8 @@ has the object, `git push --force-with-lease origin
   next tick retries (up to 3 attempts). If every `push_rejected` retry fails
   after the PR was disarmed, the PR stays **DISARMED**, still `CONFLICTING` and
   NOT re-armed; recover with `cw dev-queue requeue <T> -c <C> --from-completed`
-  or re-arm by hand with `gh pr merge <n> --auto`. `auto_merge_was_armed` in
+  or re-arm by hand with `prep_pr_finalize.py arm-automerge <n> --repo-path
+  <worktree> --head-sha <head-sha>`. `auto_merge_was_armed` in
   the payload reflects the armed state read on the LAST attempt, so a retry
   after a successful disarm reads `false`; the error text still says
   "auto-merge was disarmed and is NOT re-armed".
@@ -4990,9 +4998,13 @@ orchestrator):
    the worktree's `origin/<base>` ref, so it must have fetched the change), or
    run the gate by hand and merge the PR yourself, then `cw dev-queue remove
    <T> -c <C>`: a hand merge does not release the row automatically.
-   `pr.auto_merge: false` is not an escape, because the arm seam reads the
-   worktree's own config and setting it would change the head. To undo the hold
-   by hand, run `"$FINALIZE" ci-hold release --repo-path <worktree>`.
+   Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py
+   check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge
+   only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do
+   not decide from the `.claude/project-config.yaml` in your current directory.
+   `pr.auto_merge: false` is not an escape: on the PR's base branch or in the
+   main checkout it keeps the PR unarmed, but it also reserves the merge for a
+   human. To undo the hold by hand, run `"$FINALIZE" ci-hold release --repo-path <worktree>`.
 
 The hold stays in force across any later commit on the branch (Step 7 autofix,
 fix loops, Step 8 remaining changes, the changelog gate) and is released only
@@ -8075,8 +8087,10 @@ gh pr create \
   --title "<ticket title>" \
   --body "Manual finalize — sentinel showed PROCEED (#774)"
 
-# 2. Enable squash auto-merge
-gh pr merge <PR-number> --squash --auto
+# 2. Arm auto-merge, only where the repository permits it (exit 3: leave the PR
+#    open for a human; never run `gh pr merge --auto`)
+~/.claude/scripts/prep_pr_finalize.py arm-automerge <PR-number> \
+  --repo-path <worktree> --head-sha <head-sha>
 
 # 3. Once the PR merges, reap the stale queue task
 cw dev-queue cancel <ticket> --client <client>
@@ -8128,8 +8142,10 @@ gh pr create \
   --title "<ticket title>" \
   --body "Manual finalize — rescue_attempted tombstone (#816)"
 
-# 2. Enable squash auto-merge
-gh pr merge <PR-number> --squash --auto
+# 2. Arm auto-merge, only where the repository permits it (exit 3: leave the PR
+#    open for a human; never run `gh pr merge --auto`)
+~/.claude/scripts/prep_pr_finalize.py arm-automerge <PR-number> \
+  --repo-path <worktree> --head-sha <head-sha>
 
 # 3. Once the PR merges, retire the stale queue task
 cw dev-queue cancel <ticket-id> --client <client>
