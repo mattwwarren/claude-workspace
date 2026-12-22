@@ -203,6 +203,35 @@ def unreachable_warning(base_url: str) -> str:
     )
 
 
+def unconfirmed_delivery_notice(client_name: str) -> str:
+    """The stdout notice printed after every channel launch (#4031).
+
+    Whether ``claude --bg`` honours the development-channel flag is untested, so
+    the launcher says so instead of implying that pushes will arrive.
+    """
+    config = build_orchestrator_mcp_config(client_name, resolve_base_url())
+    command = shlex.join(
+        [
+            "claude",
+            "--mcp-config",
+            json.dumps(config, separators=(",", ":")),
+            f"--dangerously-load-development-channels={ORCHESTRATOR_CHANNEL}",
+        ]
+    )
+    return (
+        "Push delivery is unconfirmed for this background launch (#4031). Do not "
+        "rely on its pushes alone; read state with: "
+        f"cw dev-queue tasks -c {client_name}\n"
+        "To check delivery: a 'Channel notifications skipped' line in the "
+        f"session's MCP log (mcp-logs-{ORCHESTRATOR_MCP_SERVER}/ under the Claude "
+        "Code cache directory) means pushes are being dropped. No such line does "
+        f'not prove delivery; a <channel source="{ORCHESTRATOR_MCP_SERVER}"> turn '
+        "in the session does.\n"
+        "An interactive session is known to deliver pushes. To start one: "
+        f"{command}"
+    )
+
+
 def _attach_argv(ref: str) -> list[str]:
     return ["claude", "attach", ref]
 

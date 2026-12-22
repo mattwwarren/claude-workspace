@@ -13,6 +13,7 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
+import click
 import pytest
 from click.testing import CliRunner, Result
 
@@ -31,6 +32,7 @@ from tests._shared.stop_hook_context import (
 )
 
 _SPAWNED_RE = re.compile(r"Spawned orchestrator session: (\S+)")
+_UNCONFIRMED_NOTICE = "Push delivery is unconfirmed for this background launch (#4031)"
 
 
 @pytest.fixture(autouse=True)
@@ -186,6 +188,32 @@ def test_prompt_reads_state_at_start_and_arms_monitor_only_when_down(
     assert "live only" in prompt
     assert ("watch Monitor" in prompt) is not reachable
     assert ("until it is up" in prompt) is not reachable
+    assert "unconfirmed (#4031)" in prompt
+    assert "silence is normal" not in prompt
+
+
+def test_launch_prompt_is_delivered_after_the_channel_flag(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    """#4031: the variadic channel flag must not consume the launch prompt."""
+    from cw.native_daemon import _build_spawn_argv
+
+    ws = make_git_repo("ws-argv")
+    write_clients_yaml(ClientSpec("argv-client", ws))
+
+    result = _invoke("-c", "argv-client")
+
+    assert result.exit_code == 0, result.output
+    prompt = daemon.spawn_calls[0][1]
+    argv = _build_spawn_argv(
+        mode=daemon.spawn_permission_modes[0],
+        extra_args=daemon.spawn_extra_args[0],
+        prompt=prompt,
+    )
+    assert "--bg" in argv
+    assert argv[-2] == "--dangerously-load-development-channels=server:cw-operator"
+    assert argv[-1] == prompt
+    assert prompt.startswith("You are the cw orchestrator session")
 
 
 def test_mcp_config_file_contents_and_location(
@@ -588,6 +616,107 @@ def test_state_lookup_miss_falls_back_to_generic_hint(
     assert result.exit_code == 0, result.output
     assert attach_recorder.refs == []
     assert "claude agents" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("tty", "args"),
+    [
+        pytest.param(False, (), id="non-tty"),
+        pytest.param(True, ("--detach",), id="detach"),
+        pytest.param(True, (), id="tty"),
+    ],
+)
+def test_channel_launch_says_push_delivery_is_unconfirmed(
+    daemon: FakeNativeDaemonClient,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    tty: bool,
+    args: tuple[str, ...],
+) -> None:
+    ws = make_git_repo("ws-notice")
+    write_clients_yaml(ClientSpec("notice-client", ws))
+    monkeypatch.setattr("cw.cli.orchestrate.stdio_is_tty", lambda: tty)
+
+    result = _invoke("-c", "notice-client", *args)
+
+    assert result.exit_code == 0, result.output
+    assert _UNCONFIRMED_NOTICE in result.stdout
+    assert "cw dev-queue tasks -c notice-client" in result.stdout
+    assert len(daemon.spawn_calls) == 1
+
+
+def test_unconfirmed_notice_is_printed_before_the_attach(
+    daemon: FakeNativeDaemonClient,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The attach blocks, so a notice printed after it would come too late."""
+    ws = make_git_repo("ws-notice-order")
+    write_clients_yaml(ClientSpec("order-client", ws))
+    _tty(monkeypatch)
+
+    def _marking_attach(_ref: str) -> int:
+        click.echo("ATTACHED")
+        return 0
+
+    monkeypatch.setattr("cw.cli.orchestrate.attach_session", _marking_attach)
+
+    result = _invoke("-c", "order-client")
+
+    assert result.exit_code == 0, result.output
+    assert daemon.spawn_calls
+    assert result.stdout.index(_UNCONFIRMED_NOTICE) < result.stdout.index("ATTACHED")
+
+
+def test_plugin_monitor_prints_no_unconfirmed_notice(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    ws = make_git_repo("ws-notice-plugin")
+    write_clients_yaml(ClientSpec("plugin-client", ws))
+
+    result = _invoke("-c", "plugin-client", "--delivery", "plugin-monitor")
+
+    assert result.exit_code == 0, result.output
+    assert daemon.spawn_calls
+    assert "Verify cw-attention" in result.stdout
+    assert "unconfirmed" not in result.output
+
+
+def test_failed_spawn_prints_no_unconfirmed_notice(
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = make_git_repo("ws-notice-fail")
+    write_clients_yaml(ClientSpec("c", ws))
+
+    def _boom(**_kwargs: object) -> str:
+        msg = "spawn failed"
+        raise CwError(msg)
+
+    monkeypatch.setattr("cw.cli.orchestrate.spawn_create_impl", _boom)
+
+    result = _invoke("-c", "c")
+
+    assert result.exit_code != 0
+    assert "spawn failed" in result.output
+    assert "unconfirmed" not in result.output
+
+
+def test_help_says_push_delivery_is_unconfirmed_and_how_to_check() -> None:
+    result = CliRunner().invoke(
+        main, ["orchestrator-start", "--help"], terminal_width=200
+    )
+
+    assert result.exit_code == 0, result.output
+    text = _whitespace_collapsed(result.output)
+    for needle in (
+        "#4031",
+        "unconfirmed",
+        "claude --bg",
+        "known to deliver",
+        "Channel notifications skipped",
+        "mcp-logs-cw-operator/",
+    ):
+        assert needle in text, needle
 
 
 def test_detach_in_help() -> None:
