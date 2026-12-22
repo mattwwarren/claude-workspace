@@ -14,7 +14,7 @@ Use the same example repository with a fresh copy of the issue for each walkthro
 | Manage the queue (intermediate) | The operator agent runs one tick at a time or manages a session loop. | Process two tickets, handle a blocked decision and end the session. Active workers finish and no new work starts. |
 | Stay connected (advanced) | A supervised dispatcher keeps working. GitHub and queue events reach the operator. | Observe a real PR update, recover after a missed event and hand off to another operator. |
 
-**2.0 requirement — leave a new repository’s PR open for a human to merge.** Make unattended merge a separate repository decision. A connected operator can still work in a repository that requires human review.
+**2.0 requirement — leave a new repository’s PR open for a human to merge.** Make unattended merge a separate repository decision. A connected operator can still work in a repository that requires human review. [ADR-0026](adr/0026-new-pr-workflows-leave-merging-to-a-human.md) records this rule. It applies to new setups; repositories already set up keep their current behavior.
 
 ## Show the actual files
 
@@ -96,7 +96,7 @@ Check lane limits too. Adding servers requires no concurrency increase. To step 
 
 ## Train a new client while the server runs
 
-Use one dispatcher. Let a mature client keep processing work while a new client waits for decisions. The dispatcher owns enforcement. A setup skill can explain the choices and write the configuration, but it may be offline when a worker finishes.
+Use one dispatcher. Let a mature client keep processing work while a new client waits for decisions. The dispatcher owns enforcement. A setup skill can explain the choices and write the configuration, but it may be offline when a worker finishes. [ADR-0027](adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md) records this split.
 
 ### Available today
 
@@ -129,7 +129,7 @@ Test with one mature and one training ticket. The training ticket must stay stop
 
 ### Offer automation after a full guided run
 
-Each approval during training applies once. After the person completes every phase on one issue, show the result and ask once about future tickets. Skip the offer on a partial, failed or abandoned run.
+Each approval during training applies once. After the person completes every phase on one issue, show the result and ask once about future tickets. Skip the offer on a partial, failed or abandoned run ([ADR-0027](adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md)).
 
 For a repository where CW has verified the PR will wait for human merge, show the open PR and its diff, then use this prompt.
 
@@ -145,10 +145,10 @@ Test that declining or dismissing the offer leaves configuration untouched. Acce
 
 ## Resolve these conflicts first
 
-- **Merge defaults.** Test an absent config, an existing project and a PR that changes its own config. Verify that a new setup produces an unmerged PR with auto-merge disabled. Preserve deliberate 1.x choices on upgrade. A pre-finalize hold such as `--hold-finalize` stops earlier than the desired PR handoff.
-- **One dispatcher.** [The lock](dispatch-runbook.md) covers the entire state directory. A scoped loop for one client prevents a separate manual tick for another. An unscoped loop can pick up eligible work from other projects. Use lane gates for concurrent operation and test the scope of each hold. Never recommend bypassing the lock.
+- **Merge defaults.** Test an absent config, an existing project and a PR that changes its own config. Verify that a new setup produces an unmerged PR with auto-merge disabled, as [ADR-0026](adr/0026-new-pr-workflows-leave-merging-to-a-human.md) requires for new setups. Preserve deliberate 1.x choices on upgrade. A pre-finalize hold such as `--hold-finalize` stops earlier than the desired PR handoff.
+- **One dispatcher.** [The lock](dispatch-runbook.md) covers the entire state directory, and [ADR-0028](adr/0028-one-dispatcher-per-state-directory.md) makes one dispatcher per state directory the rule. A scoped loop for one client prevents a separate manual tick for another. An unscoped loop can pick up eligible work from other projects. Use lane gates for concurrent operation and test the scope of each hold. Never recommend bypassing the lock.
 - **Installation scope.** [Onboarding](../src/cw/cli/maintenance.py) registers MCP servers, grants a user-wide Claude allowlist entry, installs a hook and writes repository guidance together. Registration and running a server are separate actions. Skipping onboarding skips all four. Test which pieces a clean install actually needs.
-- **Who can approve.** [ADR 0020](adr/0020-the-operator-is-the-orchestrator-session.md) assigns routine decisions to the orchestrator. In each walkthrough identify decisions reserved for a person, demonstrate a refusal and explain who can resume the ticket.
+- **Who can approve.** [ADR 0020](adr/0020-the-operator-is-the-orchestrator-session.md) assigns routine decisions to the orchestrator. For new setups that have not opted into unattended merge, [ADR-0026](adr/0026-new-pr-workflows-leave-merging-to-a-human.md) reserves the merge to a human. In each walkthrough identify decisions reserved for a person, demonstrate a refusal and explain who can resume the ticket.
 
 ## Audit what each tool already does
 
@@ -165,6 +165,8 @@ CW runs [generic Codex turns](../src/cw/codex_review/__init__.py) and a [Claude 
 Target all three paths on Claude Code, Codex and OpenCode. Publish a matrix with a tested version and result for each combination. Exercise phase handoff, repository instructions, worker permissions, session exit, human merge and notification delivery separately. If OpenCode lacks a capability, document the exact gap and tested fallback. For example, keep manual and queue operation available if unattended wakeup fails. Require a live demonstration before promising event delivery.
 
 ## Release sequence
+
+[Milestone 31](https://github.com/mattwwarren/claude-workspace/milestone/31) tracks the tickets. Two of them come before the new stage stops: [S3](https://github.com/mattwwarren/claude-workspace/issues/4447) records the decisions as ADRs, and [S4](https://github.com/mattwwarren/claude-workspace/issues/4448) audits today's code against the existing ones. [A5](https://github.com/mattwwarren/claude-workspace/issues/4449) repeats that audit on the release candidate before A4 gives its go or no-go recommendation.
 
 1. **Prove the smallest workflow.** Run the tool audit alongside a clean install with no existing CW services or inherited permissions. Show each file change, each phase result, one blocked ticket and the stop procedure. Repeat with a second registered project and verify its work stays untouched. Confirm the first run needs no dispatch tick.
 2. **Write the reader paths.** Start the README with the three choices and one worked example. Move the command inventory into reference material. Follow the links through [installation](INSTALL.md), [dispatch](dispatch-runbook.md), [configuration](../config/CONFIG_REFERENCE.md) and troubleshooting. Give each procedure a prerequisite, an observable result and a recovery step. Remove internal issue history from instructions. Check links, command help and YAML against the release wheel.
