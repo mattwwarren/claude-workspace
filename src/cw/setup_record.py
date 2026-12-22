@@ -519,6 +519,21 @@ def _apply(name: str, record: SetupRecord | None, steps: Iterable[UndoStep]) -> 
             dump_clients_doc(rt, doc, path)
 
 
+def _rebase(name: str, record: SetupRecord) -> None:
+    """Restart each undone entry from its pre-image; kept entries stay as they are.
+
+    A kept journal would otherwise compare the next setup, or the owner's own
+    edit, with what the undone setup wrote. No entry is dropped: an empty record
+    is deleted, and with it the marker that the client predates setup.
+    """
+    for target, entry in record.entries.items():
+        if _read(Path(target)) == entry.pre_bytes():
+            entry.sealed_sha256 = _sha256(entry.pre_bytes())
+            entry.pending = None
+            entry.diverged = False
+    _save(name, record)
+
+
 def _refuse_busy(name: str) -> None:
     """Refuse while the client has queue rows or a session that has not ended."""
     rows = [task.ticket_id for task in load_dev_queue().tasks if task.client == name]
@@ -577,7 +592,11 @@ def remove_client_setup(name: str, *, dry_run: bool = False) -> list[UndoStep]:
         record, steps = _plan(name, current, shared_repo=shared)
         refuse_real_state_write(clients_file())
         try:
-            _apply(name, record, steps)
+            try:
+                _apply(name, record, steps)
+            finally:  # a failure part way keeps the journal too
+                if record is not None:
+                    _rebase(name, record)
         except OSError as exc:
             msg = f"could not undo {exc.filename}: {exc.strerror}; run again once fixed"
             raise CwError(msg) from exc

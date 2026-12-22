@@ -267,6 +267,219 @@ def test_second_remove_keeps_a_client_registered_before_setup(client: Path) -> N
         assert clients_file().read_bytes() == registry
 
 
+# --- The journal kept after a removal -------------------------------------------------
+
+GRANT = '{"permissions": {"allow": ["Bash(cw:*)"]}}\n'
+
+
+def _setup_edits(repo: Path, settings: Path) -> None:
+    """One setup of client ``one``: a changed file, a new file and the grant."""
+    _edit("one", repo / "ship.md", "setup's\n")
+    _edit("one", repo / "new.md", "setup's\n")
+    _edit("one", settings, GRANT)
+
+
+def _register_by_setup(repo: Path) -> None:
+    setup = MergeDefaultSetup("one", repo, "main")
+    init_client(
+        "one", repo, before_write=setup.before_write, after_write=setup.after_write
+    )
+
+
+@pytest.mark.parametrize("had_settings", [True, False])
+def test_second_remove_restores_the_second_setup(
+    client: Path, settings: Path, had_settings: bool
+) -> None:
+    (client / "ship.md").write_text("before\n")
+    if had_settings:
+        settings.write_text("{}\n")
+
+    for _ in range(2):
+        _setup_edits(client, settings)
+        steps = _steps("one")
+
+        assert steps == {
+            "ship.md": "restore",
+            "new.md": "delete",
+            "settings.json": "restore" if had_settings else "delete",
+            "client one": "keep it was registered before this setup; not removed",
+        }
+        assert (client / "ship.md").read_text() == "before\n"
+        assert not (client / "new.md").exists()
+        assert (settings.read_text() if settings.exists() else None) == (
+            "{}\n" if had_settings else None
+        )
+
+
+@pytest.mark.parametrize("edited", ["ship.md", "new.md", "settings.json"])
+def test_owner_edit_between_a_remove_and_the_next_setup_is_kept(
+    client: Path, settings: Path, edited: str
+) -> None:
+    (client / "ship.md").write_text("before\n")
+    _setup_edits(client, settings)
+    remove_client_setup("one")
+    path = settings if edited == "settings.json" else client / edited
+    path.write_text("the owner's\n")
+
+    _setup_edits(client, settings)
+    steps = _steps("one")
+
+    del steps["client one"]
+    kept = {name for name, step in steps.items() if step.startswith("keep")}
+    assert kept == {edited}
+    assert steps[edited].startswith("keep edited since setup")
+    assert path.read_text() == (GRANT if path == settings else "setup's\n")
+
+
+def test_second_remove_restores_for_a_client_setup_registered(
+    client: Path, settings: Path
+) -> None:
+    clients_file().write_text("clients: {}\n")
+    (client / "ship.md").write_text("before\n")
+
+    for _ in range(2):
+        _register_by_setup(client)
+        _setup_edits(client, settings)
+        steps = _steps("one")
+
+        assert not [step for step in steps.values() if step.startswith("keep")]
+        assert (client / "ship.md").read_text() == "before\n"
+        assert not (client / "new.md").exists()
+        assert not (client / CONFIG).exists()
+        assert not settings.exists()
+        assert load_clients() == {}
+        assert not record_path("one").exists()
+
+
+def test_repeated_remove_keeps_setup_content_the_owner_put_back(
+    client: Path, settings: Path
+) -> None:
+    (client / "ship.md").write_text("before\n")
+    _setup_edits(client, settings)
+    remove_client_setup("one")
+    by_hand = {client / "ship.md": "setup's\n", client / "new.md": "setup's\n"}
+    by_hand[settings] = GRANT
+    for path, content in by_hand.items():
+        path.write_text(content)
+
+    steps = _steps("one")
+
+    assert all(step.startswith("keep") for step in steps.values())
+    assert {path: path.read_text() for path in by_hand} == by_hand
+
+
+def test_remove_rebases_a_diverged_entry_found_already_restored(client: Path) -> None:
+    path = client / "a.md"
+    path.write_text("zero")
+    _edit("one", path, "first")
+    path.write_text("owner's edit")
+    _edit("one", path, "second")
+    path.write_text("zero")
+    assert _steps("one")["a.md"] == "already restored"
+
+    _edit("one", path, "third")
+
+    assert _steps("one")["a.md"] == "restore"
+    assert path.read_text() == "zero"
+
+
+def test_remove_closes_an_open_capture_on_a_file_it_restores(client: Path) -> None:
+    path = client / "a.md"
+    path.write_text("zero")
+    _edit("one", path, "setup")
+    record_before("one", [path])  # abandoned
+    assert _steps("one")["a.md"] == "restore"
+    assert _entries("one")[str(path)]["pending"] is None
+
+    _edit("one", path, "setup")
+
+    assert _steps("one")["a.md"] == "restore"
+    assert path.read_text() == "zero"
+
+
+def test_abandoned_capture_kept_by_a_remove_stays_kept(client: Path) -> None:
+    """C1 holds across a removal: nobody knows who wrote the content."""
+    path = client / "a.md"
+    path.write_text("zero")
+    record_before("one", [path])
+    path.write_text("unknown author")
+    before = _entries("one")
+    assert _steps("one")["a.md"] == "keep setup did not finish recording it"
+    assert _entries("one") == before
+
+    _edit("one", path, "setup")
+
+    assert _steps("one")["a.md"] == "keep edited since setup"
+    assert path.read_text() == "setup"
+
+
+def test_entry_kept_for_an_owner_edit_is_unchanged_by_a_remove(client: Path) -> None:
+    path = client / "a.md"
+    _edit("one", path, "setup")
+    path.write_text("owner's edit")
+    before = _entries("one")
+
+    for _ in range(2):
+        assert _steps("one")["a.md"] == "keep edited since setup"
+        assert _entries("one") == before
+    _edit("one", path, "setup")
+
+    assert _steps("one")["a.md"] == "keep edited since setup"
+    assert path.read_text() == "setup"
+
+
+@pytest.mark.parametrize("setup_again", [True, False])
+def test_entry_kept_as_shared_is_undone_once_no_longer_shared(
+    client: Path, settings: Path, setup_again: bool
+) -> None:
+    _setup_edits(client, settings)
+    registry = clients_file().read_bytes()
+    init_client("two", client)
+    before = _entries("one")
+    steps = _steps("one")
+    assert steps["new.md"] == "keep another client uses this repository"
+    assert steps["settings.json"].startswith("keep another client uses this grant")
+    assert _entries("one") == before
+
+    clients_file().write_bytes(registry)
+    if setup_again:
+        _edit("one", client / "new.md", "setup's, revised\n")
+    steps = _steps("one")
+
+    assert steps["new.md"] == "delete"
+    assert steps["settings.json"] == "delete"
+    assert not (client / "new.md").exists()
+    assert not settings.exists()
+
+
+def test_files_restored_before_a_failed_remove_are_rebased(
+    client: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The journal is kept after a failure too, with some files already undone."""
+    done, stuck = client / "new.md", client / "ship.md"
+    stuck.write_text("before\n")
+    _edit("one", done, "setup's\n")
+    _edit("one", stuck, "setup's\n")
+    real = setup_record.atomic_write_bytes
+
+    def _denied(path: Path, data: bytes, *, mode: int | None = None) -> None:
+        if path == stuck:
+            raise PermissionError(13, "Permission denied", str(path))
+        real(path, data, mode=mode)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(setup_record, "atomic_write_bytes", _denied)
+        with pytest.raises(CwError, match=r"ship\.md: Permission denied; run again"):
+            remove_client_setup("one")
+    assert not done.exists()
+
+    _edit("one", done, "setup's\n")
+    steps = _steps("one")
+
+    assert steps["new.md"] == "delete"
+    assert steps["ship.md"] == "restore"
+
+
 def test_no_record_removes_only_the_registry_entry(client: Path) -> None:
     assert _steps("one") == {
         "one": "unregister no setup record: only the registry entry"
