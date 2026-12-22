@@ -214,6 +214,30 @@ def test_setup_scopes_the_merge_evidence_to_github_pr_repositories() -> None:
     )
 
 
-def test_setup_shows_the_local_handoff_and_the_undo() -> None:
-    assert "--hold-finalize" in _step(9)
+def test_setup_without_a_client_does_not_record_edits() -> None:
+    assert "declined this machine's `cw` configuration:** skip `cw init`" in _step(4)
+    recording = _step(5)
+    assert "**With no client registered:**" in recording
+    assert "without `--record-before` and `--record-after`" in recording
+    assert "Step 10's undo does not cover them" in recording
+    assert "file list from the Step 2 preview is what to revert by hand" in recording
+    assert "With no client registered, skip both record commands" in _step(6)
+    undo = _step(10)
+    assert "With no client registered there is no setup record" in undo
+    assert "revert the files in the Step 2 preview by hand" in undo
+
+
+def test_setup_hands_off_a_branch_only_where_origin_exists() -> None:
+    with_origin, without_origin = _step(9).split("**No `origin` remote:**")
+    assert "**With an `origin` remote" in with_origin
+    assert "enqueue with `--hold-finalize`" in with_origin
+    assert "`git diff <base>...<branch>`" in with_origin
+    assert "cw cannot dispatch to this repository" in without_origin
+    assert "do not enqueue" in without_origin
+    assert "Setup ends with the repository registered" in without_origin
+    assert "owner merges any local branch themselves" in without_origin
+    assert "--hold-finalize" not in without_origin
+
+
+def test_setup_shows_the_undo() -> None:
     assert "cw init <name> --remove --dry-run cw init <name> --remove" in _step(10)

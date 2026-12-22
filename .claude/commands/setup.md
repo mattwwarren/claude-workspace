@@ -57,6 +57,7 @@ Otherwise run `cw init <name> --path . --no-onboarding`, adding `--auto-merge` o
   ```
 
 - **`cw init --auto-merge` exits nonzero after registering:** it could not verify the merge handoff, so the setting stays `false`. Report the missing evidence it named and finish the approved setup, but do not enqueue or dispatch.
+- **The owner declined this machine's `cw` configuration:** skip `cw init`. No client is registered, so Steps 5, 6 and 10 run without the setup record.
 - **`cw init` was skipped and there is no config file:** Step 5 writes the answer itself, at the main checkout root. With no main checkout, tell the owner to commit the setting to the default branch first. For `true`, run the two required checks of Step 8 first, and write `false` if either cannot be read.
 
 The guided single-issue path stays available whatever happens here.
@@ -77,13 +78,15 @@ cw init <name> --record-after <file>
 
 The record is what lets Step 10 undo the edit. Do not record `clients.yaml`; `cw init` does that itself.
 
+**With no client registered:** both commands need a registered client, so make the edits without `--record-before` and `--record-after`. Step 10's undo does not cover them. Tell the owner that the file list from the Step 2 preview is what to revert by hand.
+
 - Write `.claude/project-config.yaml` from the **Config template**. Keep an existing `pr.auto_merge` line exactly as it is, including the one `cw init` just wrote. Do not add the key to a config that had none.
 - Bootstrap ship-it if the repository has none (see **Bootstrap Per-Project `/ship-it`**).
 - Write nothing when nothing changed. A second run must leave no diff.
 
 ### Step 6: Global grant, only if the owner opted in
 
-Do not edit permission settings yourself. Run `--record-before` on the user settings file, ask the owner to add `"Bash(cw:*)"` to `permissions.allow` there, then run `--record-after` on it.
+Do not edit permission settings yourself. Run `--record-before` on the user settings file, ask the owner to add `"Bash(cw:*)"` to `permissions.allow` there, then run `--record-after` on it. With no client registered, skip both record commands; the owner removes that line by hand to undo it.
 
 Without the grant a headless worker may be denied `cw` calls. This checklist demonstrates setup, not dispatch.
 
@@ -126,7 +129,10 @@ Say this plainly: `pr.auto_merge: false` tells cw not to merge. It does not stop
 
 ### Step 9: Repositories without PRs
 
-This applies when `pr.tool` is `local`, there is no `origin` remote, or `origin` is not on GitHub. Enqueue with `--hold-finalize` so the work stops at a reviewed branch. Then show the human the branch name, `git diff <base>...<branch>`, and the merge command to run: `git merge <branch>` from `<base>`.
+This applies when `pr.tool` is `local`, there is no `origin` remote, or `origin` is not on GitHub.
+
+- **With an `origin` remote:** enqueue with `--hold-finalize` so the work stops at a reviewed branch. Then show the human the branch name, `git diff <base>...<branch>`, and the merge command to run: `git merge <branch>` from `<base>`.
+- **No `origin` remote:** cw cannot dispatch to this repository, because the pipeline fetches from `origin` and pushes to it. Say so, and do not enqueue. Setup ends with the repository registered, and the owner merges any local branch themselves.
 
 ### Step 10: Confirm, and show the undo
 
@@ -145,7 +151,7 @@ cw init <name> --remove --dry-run
 cw init <name> --remove
 ```
 
-It restores or deletes only files nobody has edited since setup, and names each one it keeps.
+It restores or deletes only files nobody has edited since setup, and names each one it keeps. With no client registered there is no setup record and these commands do not apply: revert the files in the Step 2 preview by hand.
 
 ### Notes
 
