@@ -17999,6 +17999,7 @@ class TestStageHighWaterStamping:
             stage_override="harden",
             client_cfg=client_cfg,
             allow_regress=True,
+            operator_release=True,
         )
         assert task.stage_high_water == Stage.IMPL
 
@@ -18018,6 +18019,7 @@ class TestStageHighWaterStamping:
             stage_override="review",
             client_cfg=client_cfg,
             allow_regress=False,
+            operator_release=True,
         )
         assert task.stage_high_water == Stage.REVIEW
 
@@ -18037,6 +18039,7 @@ class TestStageHighWaterStamping:
             stage_override="review",
             client_cfg=client_cfg,
             allow_regress=False,
+            operator_release=True,
         )
         assert task.stage_high_water == Stage.FINALIZE
 

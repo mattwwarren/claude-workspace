@@ -158,7 +158,7 @@ def _classify_requeue_move(
     *,
     allow_regress: bool,
     infer_regress: bool = False,
-    operator_release: bool = False,
+    operator_release: bool,
 ) -> Literal["regress", "forward"]:
     """The pure, lock-free stage gate of a requeue: regress or forward move.
 
@@ -247,7 +247,7 @@ def _apply_requeue_stage(
     *,
     allow_regress: bool,
     infer_regress: bool = False,
-    operator_release: bool = False,
+    operator_release: bool,
 ) -> bool:
     """Resolve a requeue stage_override and mutate ``task``; report regress.
 

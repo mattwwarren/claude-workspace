@@ -235,6 +235,18 @@ def test_the_rule(
         assert found == (UnreleasedStop(*expected) if expected else None)
 
 
+def test_the_finalize_stops_do_not_guard_plan_after_harden() -> None:
+    found = unreleased_stop(
+        make_task(scope_hint="large"),
+        stop_client(ACME, **_HOLD),
+        [Stage.HARDEN, *_ALL],
+        Stage.PLAN,
+        current=Stage.HARDEN,
+        operator_release=False,
+    )
+    assert found is None
+
+
 def test_a_new_row_at_a_stopped_first_stage_is_not_refused() -> None:
     assert (
         unreleased_stop(
