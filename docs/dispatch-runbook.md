@@ -5404,6 +5404,38 @@ document; cw, outside the turn, does everything else:
     over. A partial answer re-parks the remainder, renumbered from 1; the
     first answer to an item stands, and a changed answer reaches the stage
     as the reviewer reopening the decision.
+  - **Answering a claude-lane decision park.** On the claude-native plan
+    lane, `plan-ledger record` ties a `cw dev-queue resolve` entry to the
+    decision park the row was parked on, whether or not the worker writes its
+    settlement line. Start each answer's line with the item id the park
+    lists.
+    - A one-item park is answered by any non-empty resolution recorded on it.
+    - A larger park is answered only for the items the text names. A line
+      names an item when, after heading, list and emphasis markers, it begins
+      with the exact id: `A1: (b)`, `- A1) (b)`, or `## A1: which store?`
+      with the answer below it. From the second park on the id is `R<k>.A<n>`
+      (`R2.A1: (b)`). The answer runs to the next line naming another item.
+    - `## 1. Config key name`, an id in the middle of a line and a quoted line
+      (`> A1: ...`) name nothing on a larger park. Neither does an empty
+      answer. An item no resolution names needs the worker's settlement line
+      and `--park-comment`, or it re-parks.
+    - One resolution that names an item, then another item, then the first
+      again with different text answers that item with neither text, and the
+      settlement line does not count either. It re-parks; answer the new park.
+      Otherwise the newest resolution naming the item decides.
+    - A decision from an advisory run is in no decision park. Only a line
+      starting with its ledger id (`PF-<lineage>-<n>: <answer>`), in a
+      resolution recorded after the finding, answers it. A decision carried
+      into a new lineage or reopened is not answered this way; it parks.
+    - cw does not read the prose. It does not notice `A1: (a)` followed
+      directly by `A1: (b)`, a named answer that says "not decided yet", or
+      the second id in `A1 and A2: (b)`. The Plan Reviewer still decides
+      `open` or `resolved` for every item.
+    - Binding rests on the session the row was parked under. It does not prove
+      the operator saw the question: a resolution recorded on a one-item park
+      whose comment never posted still binds.
+    - The same text sent for two successive parks is not appended the second
+      time, so it never binds to the second park. Word the answer differently.
   - **Unanswered requeue.** A re-dispatch with no resolution newer than the
     park, no unapplied resolutions source and no tracker delta re-emits the
     same park with no model turn, and posts it only when the ticket does not

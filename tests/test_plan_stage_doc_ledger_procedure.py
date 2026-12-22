@@ -144,6 +144,44 @@ def test_the_park_row_names_the_park_fields_and_writes_no_park() -> None:
     assert "record_decision_park" not in _doc()
 
 
+def test_the_park_comment_says_how_to_name_an_answer() -> None:
+    row = _row(_step_1f3(), _PARK_ROW)
+    assert "start each answer's line with its item id (`<id>: <answer>`)" in row
+
+
+def test_the_first_record_after_a_decision_park_requires_line_and_comment() -> None:
+    section = _step_1f2()
+    start = section.index("**Required on the first record after a decision park:**")
+    rule = section[start : section.index("\n", start)]
+    assert "`### Decision park <n>` line" in rule
+    assert "`plan-stage-settled` line of each answered item" in rule
+    assert "already written to `.cw/plan-draft.md`" in rule
+    assert "and `--park-comment <file>`" in rule
+
+
+def test_the_naming_rule_is_documented() -> None:
+    rule = _between(
+        "**Naming items in a decision-park answer.**",
+        "**Decisions from an advisory run.**",
+    )
+    for phrase in (
+        "On a one-item park such a resolution answers the item.",
+        "lead each answer with the full item id",
+        "`R2.A2` from the second park on",
+        "A numbered heading (`## 1. Config key name`)",
+        "names nothing",
+        "answered by neither the resolution nor its settlement line",
+    ):
+        assert phrase in rule
+
+
+def test_the_advisory_naming_rule_is_documented() -> None:
+    rule = _between("**Decisions from an advisory run.**", "\n")
+    assert "is in no decision park" in rule
+    assert "`PF-<lineage>-<n>: <answer>`" in rule
+    assert "An answer that does not name the id does not count." in rule
+
+
 def test_the_blocked_row_emits_stage_errored_in_order() -> None:
     row = _row(_step_1f3(), _BLOCKED_ROW)
     steps = [
