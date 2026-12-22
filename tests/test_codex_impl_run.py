@@ -56,8 +56,14 @@ from cw.outbox import OutboxRole
 from cw.scope_grants import review_policy_fingerprint
 from cw.stage_verification.impl_block import ImplBlock, RefusalKind
 from cw.stage_verification.impl_feedback import ProbeOutcome, probe_default_branch
+from cw.stage_verification.impl_gates import approved_extra
 from cw.stage_verification.push import SYNTHETIC_MISMATCH_PREFIX
-from cw.ticket_snapshot import TicketSnapshot, normalize_ticket_id, write_snapshot
+from cw.ticket_snapshot import (
+    TicketSnapshot,
+    normalize_ticket_id,
+    snapshot_for_stage,
+    write_snapshot,
+)
 from cw.tracker import TRACKER_LINEAR
 from cw.tracker_io._argv import build_tracker_io_argv, comment_tools_for
 from cw.tracker_io._prompt import REFRESH_TURN_MARKER
@@ -656,7 +662,7 @@ def test_the_snapshot_refresh_runs_before_the_guards(
     h = harness()
     h.turn()
     order: list[str] = []
-    real_snapshot, real_guards = impl_pre_turn.snapshot_for_stage, impl_pre_turn._guards
+    real_snapshot, real_guards = snapshot_for_stage, impl_pre_turn._guards
 
     def _snapshot(*args: Any, **kwargs: Any) -> object:
         order.append("snapshot")
@@ -1256,13 +1262,12 @@ def test_a_stored_scope_ledger_is_carried_before_gate_2_reads_the_transport(
     save_dev_queue(store)
     monkeypatch.setattr(impl_pre_turn, "_resolve_repo_slug", lambda _path: GRANT_SLUG)
     seen: list[tuple[list[str] | None, str | None]] = []
-    real_approved_extra = impl_pre_turn.approved_extra
 
     def _spy(worktree: Path, task: TicketTask) -> tuple[list[str], list[str]]:
         seen.append(
             (task.scope_drift_approved_extra_files, task.scope_drift_approved_head)
         )
-        return real_approved_extra(worktree, task)
+        return approved_extra(worktree, task)
 
     monkeypatch.setattr(impl_pre_turn, "approved_extra", _spy)
     h.turn()
@@ -1538,7 +1543,7 @@ def test_repair_conflict_merges_default_then_commit_concludes_the_merge(
     _conflicting_repair(h, tmp_path)
     script = Path.home() / ".claude" / "scripts" / "check_plan_scope_conformance.py"
     script.parent.mkdir(parents=True, exist_ok=True)
-    script.write_text("# cw-script-version: 3\n" + drift_unless_empty, encoding="utf-8")
+    script.write_text("# cw-script-version: 4\n" + drift_unless_empty, encoding="utf-8")
     h.turn(files={"clash.py": "resolved\n"})
     result = h.run()
     assert result.status == "stage_complete"
@@ -1666,7 +1671,7 @@ def test_repair_conflict_with_a_planned_file_edit_still_trips_gate2(
     _conflicting_repair(h, tmp_path)
     script = Path.home() / ".claude" / "scripts" / "check_plan_scope_conformance.py"
     script.parent.mkdir(parents=True, exist_ok=True)
-    script.write_text("# cw-script-version: 3\n" + drift_if_any, encoding="utf-8")
+    script.write_text("# cw-script-version: 4\n" + drift_if_any, encoding="utf-8")
     h.turn(files={"clash.py": "resolved\n", WIDGET: "WIDGET = 1\n"})
     result = h.run()
     _assert_block(result, "plan_scope_drift")
@@ -1959,7 +1964,8 @@ def test_impl_stage_complete_through_the_door_advances_the_row_to_review_not_ter
     h.turn()
     result = h.run()
     row = load_dev_queue().tasks[0]
-    assert row.stage == Stage.IMPL
+    stage_before = row.stage
+    assert stage_before == Stage.IMPL
     client = ClientConfig(name="test", workspace_path=h.worktree)
     apply_staged_decision(
         row, result.status, result.model_dump(mode="json"), {"test": client}

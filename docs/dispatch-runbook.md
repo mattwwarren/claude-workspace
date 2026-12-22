@@ -5560,7 +5560,7 @@ pushes. cw does everything else:
   (`codex_fix_loop_growth_guard_enabled`, 40 net lines) parks
   `codex_fix_growth_budget_exceeded`; gate 2 runs
   `check_plan_scope_conformance.py` and parks `plan_scope_drift` (a stale or
-  unmarked script, below `cw-script-version` 3, parks `impl_failed`); then the
+  unmarked script, below `cw-script-version` 4, parks `impl_failed`); then the
   repo's quality gates park `impl_failed` with the gate output, except that a
   red gate that only rewrote its own touched files is re-run once and accepted
   (`codex_fix_gate_autofixed` friction on success; a rejection parks

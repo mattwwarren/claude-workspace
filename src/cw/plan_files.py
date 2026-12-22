@@ -88,7 +88,7 @@ _FILES_HEADING_PREFIX = "## Files"
 # and table header/separator rows ("| File |", "|---|---|") sit under the
 # heading without being counted as files.
 _PATH_MARKERS = ("/", ".")
-_STRIP_CHARS = "`*_'\",;:()[]"
+_STRIP_CHARS = "`*'\",;:()[]"  # no "_": it can be part of a filename
 
 # A markdown table row needs at least a leading and a trailing pipe before its
 # first cell can be read as a path. Named here (the mirrored script inlines the
@@ -112,16 +112,38 @@ def _looks_like_path(token: str) -> bool:
     return any(marker in token for marker in _PATH_MARKERS)
 
 
+def _strip_decoration(token: str) -> str:
+    """Strip markdown/punctuation decoration without eating a filename's ``_``."""
+    # Whatever sits before an opening backtick is decoration; inside the span
+    # every underscore belongs to the name.
+    head = token.lstrip("*_'\",;:()[]")
+    if head.startswith("`"):
+        return head.lstrip("`").partition("`")[0].strip(_STRIP_CHARS)
+    while True:
+        bare = token.strip(_STRIP_CHARS)
+        body = bare.lstrip("_")
+        lead = len(bare) - len(body)
+        trail = len(bare) - len(bare.rstrip("_"))
+        if lead and lead == trail:  # _x_, __x__
+            token = bare[lead:-trail]
+        elif lead and body.startswith("*"):  # _**a.py** (x)_
+            token = body
+        else:
+            return bare
+
+
 def _extract_path_token(text: str) -> str | None:
     """Return *text*'s first whitespace-delimited token if it looks like a path.
 
     List/emphasis/table decoration is stripped first, so ``- `a/b.py` `` and
-    ``- **a/b.py**`` both yield ``a/b.py``.
+    ``- **a/b.py**`` both yield ``a/b.py``. ``_`` is stripped only as a matched
+    pair around the token and never inside backticks (#4443), so ``_tasks.py``
+    keeps its underscore and so does ``_a/b.py (new)_``.
     """
-    token = text.strip().lstrip("*_ ").split(maxsplit=1)[0:1]
+    token = text.strip().lstrip("* ").split(maxsplit=1)[0:1]
     if not token:
         return None
-    candidate = token[0].strip(_STRIP_CHARS)
+    candidate = _strip_decoration(token[0])
     return candidate if _looks_like_path(candidate) else None
 
 
