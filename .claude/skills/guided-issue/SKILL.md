@@ -15,7 +15,8 @@ an existing doc under `.claude/commands/`. Follow the doc as written, except for
 the overrides below. This skill decides only where to stop, what replaces a
 remote write, and where to resume.
 
-Claude Code only. Codex and OpenCode are not supported.
+Claude Code only. Codex and OpenCode are not supported. This flow has not yet been
+exercised live.
 
 ## Rules
 

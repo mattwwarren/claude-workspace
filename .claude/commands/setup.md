@@ -62,7 +62,7 @@ Then run `cw init <name> --path . --branch <default> --no-onboarding`, adding `-
 - **The owner declined this machine's `cw` configuration:** skip `cw init`. No client is registered, so Steps 5, 6 and 10 run without the setup record.
 - **`cw init` was skipped and there is no config file:** Step 5 writes the answer itself, at the main checkout root. With no main checkout, tell the owner to commit the setting to the default branch first. For `true`, run the two required checks of Step 8 first, and write `false` if either cannot be read.
 
-The guided single-issue path (`/guided-issue <ticket-id>`) stays available whatever happens here. It uses no dispatcher. It does need a registered client, and it asks before it adds one.
+The guided single-issue path (`/guided-issue <ticket-id>`) stays available whatever happens here. It uses no dispatcher. It does need a registered client, and it asks before it adds one. The guided flow has not yet been exercised live.
 
 ### Step 5: Write the files, recording each edit
 
