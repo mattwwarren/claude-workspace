@@ -110,11 +110,13 @@ Check that `.cw/` is ignored, from the worktree:
 git check-ignore .cw/plan.md
 ```
 
-**STOP `exclude`.** Only when it is not ignored. Preview: one line added to the
-repository's shared `info/exclude`, which is never committed.
+**STOP `exclude`.** Only when it is not ignored. Preview: a newline and then
+`.cw/` appended to the repository's shared `info/exclude`, which is never
+committed. The newline keeps `.cw/` off the last pattern, and leaves a blank line
+when the file already ends with one.
 
 ```bash
-printf '.cw/\n' >> <git-common-dir>/info/exclude
+printf '\n.cw/\n' >> <git-common-dir>/info/exclude
 ```
 
 If you created the worktree, ask the person to open a session in it and run

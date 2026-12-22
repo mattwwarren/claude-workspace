@@ -219,6 +219,21 @@ class TestShape:
         assert not [f for f in _bash_fences(_doc()) if banned in f]
 
 
+class TestExcludeFence:
+    def test_a_last_pattern_with_no_newline_survives(self, tmp_path: Path) -> None:
+        (fence,) = [f for f in _bash_fences(_doc()) if "info/exclude" in f]
+        exclude = tmp_path / "info" / "exclude"
+        exclude.parent.mkdir()
+        exclude.write_text("secrets.env")
+        command = substitute_fence_placeholders(
+            fence, {"git-common-dir": str(tmp_path)}
+        )
+
+        subprocess.run(["/bin/bash", "-c", command], check=True)
+
+        assert exclude.read_text().splitlines() == ["secrets.env", ".cw/"]
+
+
 class TestRules:
     def test_one_answer_releases_one_stop(self) -> None:
         rules = _flat(_sections()["Rules"])
