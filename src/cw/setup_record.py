@@ -581,5 +581,8 @@ def remove_client_setup(name: str, *, dry_run: bool = False) -> list[UndoStep]:
         except OSError as exc:
             msg = f"could not undo {exc.filename}: {exc.strerror}; run again once fixed"
             raise CwError(msg) from exc
-        record_path(name).unlink(missing_ok=True)
+        # A record without a registry entry is what says the client predates this
+        # setup. Without it, a second run would unregister that client.
+        if record is None or str(clients_file()) in record.entries:
+            record_path(name).unlink(missing_ok=True)
     return steps

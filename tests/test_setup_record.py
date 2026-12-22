@@ -87,7 +87,8 @@ def test_restore_and_delete_when_unchanged(client: Path) -> None:
     assert existing.read_text() == "before\n"
     assert existing.stat().st_mode & 0o777 == 0o755
     assert not created.exists()
-    assert not record_path("one").exists()
+    # The client predates this setup, so the journal stays to say so.
+    assert record_path("one").exists()
 
 
 def test_record_file_is_private(client: Path) -> None:
@@ -252,6 +253,18 @@ def test_remove_record_without_registry_entry_keeps_client(client: Path) -> None
     )
     assert clients_file().read_bytes() == registry
     assert not path.exists()
+
+
+def test_second_remove_keeps_a_client_registered_before_setup(client: Path) -> None:
+    _edit("one", client / "a.md", "setup")
+    registry = clients_file().read_bytes()
+
+    for _ in range(2):
+        steps = _steps("one")
+        assert steps["client one"] == (
+            "keep it was registered before this setup; not removed"
+        )
+        assert clients_file().read_bytes() == registry
 
 
 def test_no_record_removes_only_the_registry_entry(client: Path) -> None:
