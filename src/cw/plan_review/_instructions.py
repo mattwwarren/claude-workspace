@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Final
 
+from cw.dev_queue.plan_station_evidence import PLAN_REVIEWER
 from cw.plan_review._plan_rules import render_rule_list
 
 #: The fixed output instruction every station prompt ends with; the Plan
@@ -66,6 +67,13 @@ CLAUDE_BARE_JSON_RULE: Final = (
     "JSON parser and refuses a review it cannot parse."
 )
 
+#: The Claude lane's prompt has no role heading, so the exact string
+#: ``record`` checks ``reviewer_role`` against is stated here (#4464).
+_CLAUDE_ROLE_RULE: Final = (
+    f'Set reviewer_role to exactly "{PLAN_REVIEWER}". That is your role name, '
+    "not your agent file name; cw refuses any other value.\n"
+)
+
 #: The Plan Reviewer's output instruction on the Claude-native lane, appended
 #: to its prompt by ``cw dev-queue plan-ledger context``.
 PLAN_REVIEWER_CLAUDE_OUTPUT_INSTRUCTIONS: Final = (
@@ -73,6 +81,7 @@ PLAN_REVIEWER_CLAUDE_OUTPUT_INSTRUCTIONS: Final = (
     + "\n"
     + CLAUDE_BARE_JSON_RULE
     + "\n"
+    + _CLAUDE_ROLE_RULE
     + PLAN_REVIEWER_FINDING_FIELDS
     + render_rule_list("claude")
     + "\n\n"
