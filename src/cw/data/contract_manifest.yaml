@@ -1144,6 +1144,11 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: deferred, ref: {kind: ticket, number: 2464}, note: "codex review has no built-in adjudication or reviewer roster"}
       opencode: {disposition: not-applicable, reason: "names Claude Code-only machinery (Agent tool, Skill tool, hooks); opencode prompts are self-contained (see the shared-fragment note in src/cw/opencode_runner.py)"}
+  review.fix-in-session-without-context:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: deferred, ref: {kind: ticket, number: 2464}, note: "applies only to an interactive Claude Code session with no cw context file; codex review has no in-session fix agent"}
+      opencode: {disposition: not-applicable, reason: "applies only to an interactive Claude Code session with no cw context file; an opencode review always runs from a dispatched row"}
   review.sparse-feedback-gate-then-re-run-review:
     cells:
       claude-native: {disposition: implemented}

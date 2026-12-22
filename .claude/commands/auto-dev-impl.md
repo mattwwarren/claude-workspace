@@ -364,6 +364,8 @@ inside a cw dispatch worktree:**
 ```bash
 if [ -f ".claude/cw-context.json" ]; then
   IN_DISPATCH_WORKTREE=true
+elif [ "$(git branch --show-current)" = "<branch-name>" ]; then
+  IN_DISPATCH_WORKTREE=true   # no context, but this checkout is already on the ticket's branch
 else
   IN_DISPATCH_WORKTREE=false
 fi
@@ -421,7 +423,8 @@ resolved above — Sonnet unless tier Large, `large_diff` or `scope_hint: large`
   dispatch worktree IS the sandbox. Spawn with no `isolation` key and
   with `model: $IMPL_MODEL` — the agent works directly in the current cwd, and
   `worktree_path` in `.claude/cw-context.json` is the authoritative anchor for all git
-  operations.
+  operations. With no context file, the anchor is the checkout root
+  (`git rev-parse --show-toplevel`).
 
 **Async dispatch note (verified 2026-08-19).** The Agent tool is asynchronous
 unconditionally: waiting for the impl agent means **ending the parent turn** and resuming

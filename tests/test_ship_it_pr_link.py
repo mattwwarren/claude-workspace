@@ -18,10 +18,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _trailer(cwd: Path) -> str:
-    fences = [f for f in _bash_fences(_cmd("ship-it.md")) if "Closes #" in f]
+def _run_fence(cwd: Path, needle: str, tail: str = "") -> str:
+    """Run ship-it's one bash fence containing *needle*, then *tail*."""
+    fences = [f for f in _bash_fences(_cmd("ship-it.md")) if needle in f]
     assert len(fences) == 1
-    script = f"{fences[0]}\nprintf '%s' \"$CLOSES_TRAILER\"\n"
+    script = f"{fences[0]}\n{tail}"
     result = subprocess.run(
         ["/bin/bash", "-c", script],
         cwd=cwd,
@@ -31,6 +32,10 @@ def _trailer(cwd: Path) -> str:
         check=True,
     )
     return result.stdout
+
+
+def _trailer(cwd: Path) -> str:
+    return _run_fence(cwd, "Closes #", "printf '%s' \"$CLOSES_TRAILER\"")
 
 
 def _context(root: Path, ticket_id: str) -> None:
@@ -82,3 +87,16 @@ def test_body_template_carries_the_plan_notes() -> None:
     template = template[: template.index("\n```\n")]
     assert template.index("$PLAN_PR_NOTES") < template.index("${CLOSES_TRAILER}")
     assert "`## PR Description Notes`" in doc
+
+
+@pytest.mark.parametrize("tail", ["", "\n## Files Modified\n\n- x.py\n"])
+def test_plan_notes_are_printed_without_their_neighbours(
+    tmp_path: Path, tail: str
+) -> None:
+    _plan(tmp_path, f"# Plan\n\n## PR Description Notes\n\n- untested\n{tail}")
+    assert _run_fence(tmp_path, "PR Description Notes").strip() == "- untested"
+
+
+def test_plan_without_notes_prints_nothing(tmp_path: Path) -> None:
+    _plan(tmp_path, "# Plan\n\n## Files Modified\n\n- x.py\n")
+    assert _run_fence(tmp_path, "PR Description Notes") == ""

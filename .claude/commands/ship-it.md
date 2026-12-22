@@ -153,8 +153,21 @@ if [ -f .claude/cw-context.json ]; then
   TICKET_ID=$(jq -r '.ticket_id // empty' .claude/cw-context.json 2>/dev/null)
   if printf '%s' "$TICKET_ID" | grep -qE '^[0-9]+$'; then
     CLOSES_TRAILER="Closes #${TICKET_ID}"
+    if grep -qxF '**PR link:** refs' .cw/plan.md 2>/dev/null; then
+      CLOSES_TRAILER="Refs #${TICKET_ID}"
+    fi
   fi
 fi
+```
+
+The plan line `**PR link:** refs` is for a ticket that must stay open after this PR
+merges. It must be the whole line.
+
+When `.cw/plan.md` has a `## PR Description Notes` section, print it so it can go into
+the PR body:
+
+```bash
+sed -n '/^## PR Description Notes$/,/^## /{/^## /!p;}' .cw/plan.md 2>/dev/null
 ```
 
 Echo each variable's final state so it lands in the agent's context before it's used to compose the PR body:
@@ -229,7 +242,7 @@ EXTRA_LABEL_ARGS=""
      EXTRA_LABEL_ARGS="--label no-changelog"
      ```
 
-Author the fully-rendered PR body via the **Write tool** — see CLAUDE.md's **Agent File Operations** rule — to `.cw/pr-body.md`, substituting the `$RANGE_BODY` / `$CLOSES_TRAILER` / `$LAST_RESORT_TITLE` values echoed above into this template:
+Author the fully-rendered PR body via the **Write tool** — see CLAUDE.md's **Agent File Operations** rule — to `.cw/pr-body.md`, substituting the `$RANGE_BODY` / `$CLOSES_TRAILER` / `$LAST_RESORT_TITLE` values echoed above into this template. `$PLAN_PR_NOTES` is the plan's `## PR Description Notes` section printed above, under a `## Notes` heading; leave it out when the plan has none:
 
 ```markdown
 ## Summary
@@ -242,6 +255,8 @@ $RANGE_BODY
 - [ ] mypy — zero type errors
 - [ ] pytest — 100% pass rate
 - [ ] No regressions in dispatch, reconcile, or other affected modules
+
+$PLAN_PR_NOTES
 
 ${CLOSES_TRAILER}
 ${LAST_RESORT_TITLE:+
