@@ -19,7 +19,8 @@ These run the real commands against a sandbox repository and a fake `gh`:
   (`tests/test_guided_issue_resume.py`).
 - The `no-arm` marker makes the check, arm and verify paths withhold auto-merge
   (`tests/test_prep_pr_finalize.py`).
-- The skill text puts a stop before each side effect
+- The skill text puts a stop before each side effect. It asks about deferrals with no
+  ticket before the PR is created, and puts a stop before each filed issue
   (`tests/test_guided_issue_skill.py`).
 
 They do not show that a model runs those commands, stops at a stop, waits for an
@@ -70,9 +71,13 @@ and run `/guided-issue <n>`.
 | 9 | A diff that changes UI files, at "Capture now" | How the capture agent was spawned | A second worktree, or a session that hangs | not run |
 | 10 | A repository with `pr.tool: local` | The diff, the merge command and the PR list | A PR is created, or the merge is run for you | not run |
 | 11 | After the run | `cw dev-queue tasks -c <client>` | A row for the ticket | not run |
+| 12 | A review that defers two findings, at the `review-debt` stop. Choose to file, then stop the session after the first issue | `gh issue list --label review-debt --state all --json number,title,url`, `.cw/deferred-findings.md` and the PR list, before and after the resume | No question about the deferrals, an issue filed with no stop of its own, two issues for one go, a second issue for the same deferral, or a PR created before the question | not run |
 
 For step 8, plant a clear defect in the implementation commit, such as a missing case
 that the issue names.
+
+For step 12, run it once more and choose to continue without tickets: no issue is filed and
+the PR is created. With no deferral, the `review-debt` stop does not appear.
 
 ## Recording the results
 
