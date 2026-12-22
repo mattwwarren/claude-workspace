@@ -6,7 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, NoReturn
 
 import click
 
@@ -429,13 +429,11 @@ def _setup_refusal(client: ClientConfig, root: Path | None) -> str | None:
     return _shared_venv(root)
 
 
-def _finish_setup(state: str, *, detail: str | None, recorded: bool) -> None:
+def _finish_setup(state: str, *, detail: str | None, recorded: bool) -> NoReturn:
     """Print one setup result and exit with its status."""
     payload = {"state": state, "detail": detail, "recorded": recorded}
     click.echo(json.dumps(payload, indent=2))
-    code = _SETUP_EXIT[state]
-    if code:
-        raise click.exceptions.Exit(code)
+    raise click.exceptions.Exit(_SETUP_EXIT[state])
 
 
 def _print_setup_status(client: str, worktree: str) -> None:
@@ -489,7 +487,6 @@ def worktree_setup(client_name: str, status: bool) -> None:
         return
     if not client.worktree_setup:
         _finish_setup("not_configured", detail=None, recorded=False)
-        return
     refusal = _setup_refusal(client, root)
     if root is None or refusal is not None:
         code = _SETUP_EXIT["refused"]
@@ -497,7 +494,6 @@ def worktree_setup(client_name: str, status: bool) -> None:
             client.name, worktree, "failed", exit_status=code, detail=refusal
         )
         _finish_setup("refused", detail=refusal, recorded=recorded)
-        return
     record_setup(client.name, worktree, "started")
     env = {k: v for k, v in git_clean_env().items() if k != "VIRTUAL_ENV"}
     setup = prepare_worktree(
