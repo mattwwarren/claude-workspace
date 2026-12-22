@@ -420,7 +420,7 @@ def _unpushed_grant_head(
     )
     if local and local == task.stage_base_ref:
         return local
-    push = f"git -C {shlex.quote(str(repo))} push origin {shlex.quote(branch)}"
+    push = f"git -C {shlex.quote(str(repo))} push origin {branch}"
     if not local:
         remedy = (
             f"no local branch {branch} could be read in {repo}, so there is"

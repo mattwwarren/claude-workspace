@@ -27,6 +27,7 @@ from tests._ticket_view_helpers import (
     make_blocked,
     queue_row,
     seed_queue,
+    write_lane_client,
 )
 
 if TYPE_CHECKING:
@@ -204,14 +205,14 @@ def test_no_recorded_base_is_refused_with_a_check_then_push_hint(
     assert "recorded base" not in message
 
 
-@pytest.mark.parametrize("recorded", [True, False])
+@pytest.mark.parametrize("stamp", ["head", None, ""], ids=["recorded", "none", "blank"])
 def test_missing_local_branch_is_refused_without_a_push_hint(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, recorded: bool
+    repo: Path, monkeypatch: pytest.MonkeyPatch, stamp: str | None
 ) -> None:
-    base = _base(repo)
+    base = _base(repo) if stamp == "head" else stamp
     git_in(repo, "checkout", "main")
     git_in(repo, "branch", "-D", _BRANCH)
-    _park(base if recorded else None)
+    _park(base)
     _stub_lookups(monkeypatch)
 
     message = _refusal()
@@ -256,3 +257,17 @@ def test_resolved_origin_head_wins_without_an_existence_lookup(
 
     assert _approve()["approved_head"] == _ORIGIN_SHA
     assert lookups.exists == []
+
+
+def test_push_hint_quotes_the_repository_path(
+    repo: Path,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spaced = make_git_repo("w s")
+    git_in(spaced, "checkout", "-b", _BRANCH)
+    write_lane_client(ACME, spaced)
+    _park(None)
+    _stub_lookups(monkeypatch)
+
+    assert f"git -C '{spaced}' push origin {_BRANCH}" in _refusal()
