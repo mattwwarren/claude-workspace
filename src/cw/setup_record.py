@@ -296,7 +296,7 @@ class MergeDefaultSetup:
 
     name: str
     workspace: Path
-    default_branch: str
+    branch: str
     want_true: bool = False
     verified: bool = False
     result: MergeDefault | None = None
@@ -306,7 +306,7 @@ class MergeDefaultSetup:
         """What setup would do; writes nothing and never raises for the repo."""
         return inspect_merge_setting(
             self.workspace,
-            default_branch=self.default_branch,
+            default_branch=self.branch,
             shared=_is_shared(self.name, self.workspace, load_clients()),
         )
 
