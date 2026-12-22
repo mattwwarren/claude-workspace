@@ -14,7 +14,7 @@ import pytest
 from click.testing import CliRunner
 
 from cw.cli import main
-from cw.cli.worktree import _setup_refusal
+from cw.cli.worktree import _rev_parse_path, _setup_refusal
 from cw.events import read_events
 from cw.models import ClientConfig, OrchestratorEventType
 from tests._clients_yaml import ClientSpec, write_clients_yaml
@@ -266,6 +266,36 @@ def test_refuses_the_main_checkout(
     _configure(repo, _append("one:"))
 
     _assert_refused(_setup(), repo.root, "main checkout")
+
+
+@pytest.mark.parametrize("configured", ["subdirectory", "linked worktree"])
+def test_refuses_the_main_checkout_whatever_the_configured_path(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch, configured: str
+) -> None:
+    """The configured path need not be the main checkout for git to know it."""
+    if configured == "subdirectory":
+        path = repo.root / "sub"
+        path.mkdir()
+    else:
+        path = repo.worktree("configured")
+    monkeypatch.chdir(repo.root)
+    write_clients_yaml(
+        ClientSpec("a", path, extra={"worktree_setup": [_append("one:")]})
+    )
+
+    _assert_refused(_setup(), repo.root, "main checkout")
+
+
+def test_refuses_when_the_git_dir_cannot_be_read(
+    repo: _Repo, tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _no_git_dir(flag: str, cwd: Path) -> Path | None:
+        return None if flag == "--git-dir" else _rev_parse_path(flag, cwd)
+
+    monkeypatch.setattr("cw.cli.worktree._rev_parse_path", _no_git_dir)
+    _configure(repo, _append("one:"))
+
+    _assert_refused(_setup(), tree, "main checkout")
 
 
 def test_refuses_the_shared_session_worktree(repo: _Repo, tree: Path) -> None:

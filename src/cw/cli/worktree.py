@@ -420,6 +420,10 @@ def _setup_refusal(client: ClientConfig, root: Path | None) -> str | None:
     client_common_dir = _rev_parse_path("--git-common-dir", _git_dir(client))
     if common_dir is None or common_dir != client_common_dir:
         return f"{root} does not belong to client {client.name}'s repository"
+    # Why: only the main working tree's git dir is the common dir; the client's
+    # configured path may be a subdirectory or a linked worktree.
+    if _rev_parse_path("--git-dir", root) in (None, common_dir):
+        return f"{root} is, or cannot be told apart from, the main checkout"
     try:
         check_not_main_checkout(root, client)
     except WorktreeError as exc:
