@@ -285,7 +285,8 @@ Claude window above.
 ### `cw start`
 
 - Where: `src/cw/cli/maintenance.py:522`, `scripts/install.sh:34`,
-  `config/CONFIG_REFERENCE.md:2986-2987`, `CLAUDE.md:306`.
+  `config/CONFIG_REFERENCE.md:2987-2988`, `CLAUDE.md:325`, and the comments and
+  docstrings listed above.
 - Attempted calls: 0.
 - Callers: source and docs only, all of them text shown to a reader.
 - Working path: `cw orchestrator-start` starts an orchestrator session.
@@ -308,7 +309,7 @@ Claude window above.
 
 ### `cw resume`
 
-- Where: `CLAUDE.md:307`, which describes completing session names for it.
+- Where: `CLAUDE.md:326`, which describes completing session names for it.
 - Attempted calls: 0.
 - Callers: none.
 - Working path: `cw dev-queue requeue` returns a parked ticket to the queue.
@@ -562,7 +563,7 @@ Claude window above.
   ticket, is closed. Its acceptance search covered README, `CLAUDE.md`, `docs/`
   and the packaged skills and commands, so it did not look at `src/`,
   `scripts/` or `config/`. It searched for `cw start` and `cw resume` with the
-  `cw`, which `CLAUDE.md:306-307` does not have.
+  `cw`, which `CLAUDE.md:325-326` does not have.
 - [#4023](https://github.com/mattwwarren/claude-workspace/issues/4023) owns the
   stage diagram, which this inventory does not cover.
 - [#4425](https://github.com/mattwwarren/claude-workspace/issues/4425) (A3) owns
