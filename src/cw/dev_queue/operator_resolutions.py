@@ -203,6 +203,7 @@ def _record_locked(
                 recorded_at=datetime.now(UTC),
                 actor=actor,
                 round=round_,
+                parked_session_id=task.session_id,
             )
         )
     _audit_event(record, stripped, operator_initiated=operator_initiated)

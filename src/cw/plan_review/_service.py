@@ -48,6 +48,8 @@ from cw.plan_review._decisions import (
     ROW_SETTLEMENT_PREFIX,
     PlanSettlement,
     answered_decision_ids,
+    bind_advisory_resolutions,
+    bind_park_resolutions,
     decision_item_id,
     decision_items,
     decision_park_heading,
@@ -298,11 +300,23 @@ def _answered(
     plan_text: str,
     park_comment: str | None,
 ) -> frozenset[str]:
+    """The decision ids an operator answer is attributed to.
+
+    The worker's settlement claims, plus the resolutions cw itself ties to
+    the stored park or to an advisory-run decision (#4506). A park item one
+    resolution answers in two different ways counts through neither.
+    """
+    resolutions = task.operator_resolutions
+    advisory = bind_advisory_resolutions(ledger, open_decisions(ledger), resolutions)
     park = ledger.decision_park
     if park is None:
-        return frozenset()
-    times = source_times(task.operator_resolutions, ())
-    return answered_decision_ids(park, _claims(lines, plan_text), times, park_comment)
+        return advisory.answered
+    times = source_times(resolutions, ())
+    claimed = answered_decision_ids(
+        park, _claims(lines, plan_text), times, park_comment
+    )
+    binding = bind_park_resolutions(park, resolutions)
+    return advisory.answered | ((claimed | binding.answered) - binding.conflicted)
 
 
 def _reviewed(

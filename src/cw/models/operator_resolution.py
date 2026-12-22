@@ -38,3 +38,7 @@ class OperatorResolution(BaseModel):
     recorded_at: datetime
     actor: str
     round: int = Field(ge=1)
+    #: The session the row was parked on when this entry was recorded (#4506);
+    #: ``None`` when it had none or the entry predates the field. cw's own
+    #: attribution fact: it never reaches ``queue_metadata``.
+    parked_session_id: str | None = None
