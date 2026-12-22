@@ -13,7 +13,12 @@ import pytest
 from pydantic import ValidationError
 
 from cw.config import save_state
-from cw.dev_queue import load_dev_queue, save_dev_queue
+from cw.dev_queue import (
+    _approve_ticket_locked,
+    _marker_version,
+    load_dev_queue,
+    save_dev_queue,
+)
 from cw.gh import _PLAN_MARKER
 from cw.models import (
     ClientConfig,
@@ -30,19 +35,19 @@ from cw.models import (
 from cw.outbox_producer import SKIP_ENQUEUE_FAILED, EnqueueOutcome
 from cw.reconcile.deferred import DeferredReconcileJobs, run_post_lock_jobs
 from cw.reconcile.gate_plan_probes import PlanProbes
-from cw.reconcile.gate_predicates import _review_tier_verified
+from cw.reconcile.gate_predicates import (
+    _clean_review_snapshot,
+    _predicate_holds,
+    _review_tier_verified,
+)
 from cw.reconcile.gate_recipes import (
     RECIPE_AUTO_ADOPT_PLAN,
     RECIPE_AUTO_APPROVE_REVIEW,
     GateRecipeCandidate,
     _act_auto_adopt_plan,
     _act_auto_approve_review,
-    _approve_ticket_locked,
-    _clean_review_snapshot,
     _detect_auto_approve_review,
     _find_blocked_task,
-    _marker_version,
-    _predicate_holds,
     _stamp_gate_recipe_failure,
     gate_recipe_will_release,
     resolve_gate_recipe_enabled,
@@ -1593,7 +1598,7 @@ class TestActApproveFailure:
 
         def _fail_beta_only(
             ticket_id: str, client: str, *, resolved_task: TicketTask | None = None
-        ) -> dict[str, str | bool]:
+        ) -> dict[str, str | bool | None]:
             if client == "beta":
                 raise ApproveGateError(boom_msg)
             return real_approve_locked(ticket_id, client, resolved_task=resolved_task)
@@ -2776,7 +2781,7 @@ class TestActAdoptRecheckRace:
         approve_calls: list[dict[str, Any]] = []
         real_approve = _approve_ticket_locked
 
-        def _spy_approve(*args: Any, **kwargs: Any) -> dict[str, str | bool]:
+        def _spy_approve(*args: Any, **kwargs: Any) -> dict[str, str | bool | None]:
             approve_calls.append(kwargs)
             return real_approve(*args, **kwargs)
 
@@ -3254,7 +3259,8 @@ def _ledger_client_yaml(tmp_path: Path, *, backend: str) -> None:
 
 def _pending_ledger_digest() -> str:
     from cw.plan_ledger import write_ledger
-    from tests.test_plan_ledger_models import _ledger, _record
+    from tests._shared.plan_ledger_builders import make_ledger as _ledger
+    from tests._shared.plan_ledger_builders import make_ledger_finding as _record
 
     return write_ledger(
         _ledger(

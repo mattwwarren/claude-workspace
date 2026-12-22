@@ -19,7 +19,7 @@ import pytest
 from freezegun import freeze_time
 
 from cw.config import save_state, sessions_lock
-from cw.dev_queue import load_dev_queue, save_dev_queue
+from cw.dev_queue import _local_plan_body, load_dev_queue, save_dev_queue
 from cw.gh import FETCH_COMMENTS_TIMEOUT
 from cw.models import (
     ClientConfig,
@@ -465,7 +465,7 @@ class TestCaptureMirrorsDetect:
 
         patch_worktree(monkeypatch, "read_branch", _branch)
         local_reads: list[str] = []
-        real_local = gate_recipes._local_plan_body
+        real_local = _local_plan_body
 
         def _spy_local(task: TicketTask, client_cfg: ClientConfig | None) -> str | None:
             local_reads.append(task.ticket_id)

@@ -197,9 +197,9 @@ def assert_no_review_record(task: TicketTask) -> None:
     assert task.review_attestation is None
 
 
-def red_pr_bundle(**overrides: object) -> RedPrRecovery:
+def red_pr_bundle() -> RedPrRecovery:
     """A ``RedPrRecovery`` bundle (copy of ``test_red_pr_recovery._bundle``)."""
-    bundle = RedPrRecovery(
+    return RedPrRecovery(
         pr_url=ADOPT_PR_URL,
         repo="acme/widgets",
         pr_number=7,
@@ -211,7 +211,6 @@ def red_pr_bundle(**overrides: object) -> RedPrRecovery:
         backend=CLAUDE_NATIVE_BACKEND,
         lane="default",
     )
-    return bundle._replace(**overrides)
 
 
 ATTEST_TICKET = "T-1"
