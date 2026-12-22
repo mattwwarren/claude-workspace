@@ -270,6 +270,8 @@ MERGE_CONFIG_RELPATH = Path(".claude") / "project-config.yaml"
 _MERGE_CONFIG_MODE = 0o644
 _GIT_TIMEOUT_SECONDS = 30
 
+VALUE_TRUE = "true"
+VALUE_FALSE = "false"
 VALUE_UNSET = "unset"
 VALUE_UNREADABLE = "unreadable"
 
@@ -294,9 +296,9 @@ class MergeDefault:
     """The merge setting's outcome for one repository.
 
     *path* is the file at the write root (``None`` when there is no write root).
-    *value* is ``true``, ``false``, :data:`VALUE_UNSET` or
-    :data:`VALUE_UNREADABLE`. *cause* and *fix* are set for the two outcomes that
-    refuse registration. *note* names a config file cw found but does not read.
+    *value* is one of the ``VALUE_*`` constants. *cause* and *fix* are set for the
+    two outcomes that refuse registration. *note* names a config file cw found but
+    does not read.
     """
 
     outcome: MergeOutcome
@@ -380,6 +382,10 @@ def main_checkout_root(path: Path) -> Path | None:
         return None
 
 
+def _bool_value(auto_merge: bool) -> str:
+    return VALUE_TRUE if auto_merge else VALUE_FALSE
+
+
 def merge_value(text: str) -> str:
     """The ``pr.auto_merge`` value *text* declares (see :class:`MergeDefault`)."""
     try:
@@ -394,7 +400,7 @@ def merge_value(text: str) -> str:
     if block is None or (isinstance(block, dict) and "auto_merge" not in block):
         return VALUE_UNSET
     value = block["auto_merge"] if isinstance(block, dict) else None
-    return str(value).lower() if isinstance(value, bool) else VALUE_UNREADABLE
+    return _bool_value(value) if isinstance(value, bool) else VALUE_UNREADABLE
 
 
 def _committed_refs(path: Path, default_branch: str) -> list[str]:
@@ -521,7 +527,7 @@ def _inspect(workspace: Path, default_branch: str, *, shared: bool) -> MergeDefa
 
 def merge_default_bytes(*, auto_merge: bool) -> bytes:
     """The whole ``project-config.yaml`` setup writes for a new repository."""
-    return f"pr:\n  auto_merge: {str(auto_merge).lower()}\n".encode()
+    return f"pr:\n  auto_merge: {_bool_value(auto_merge)}\n".encode()
 
 
 def write_merge_default(path: Path, *, auto_merge: bool) -> MergeDefault:
@@ -534,7 +540,7 @@ def write_merge_default(path: Path, *, auto_merge: bool) -> MergeDefault:
         return MergeDefault(MergeOutcome.EXISTING, path=path, value=_file_value(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     replace_merge_default(path, auto_merge=auto_merge)
-    return MergeDefault(MergeOutcome.WRITTEN, path=path, value=str(auto_merge).lower())
+    return MergeDefault(MergeOutcome.WRITTEN, path=path, value=_bool_value(auto_merge))
 
 
 def replace_merge_default(path: Path, *, auto_merge: bool) -> bytes:

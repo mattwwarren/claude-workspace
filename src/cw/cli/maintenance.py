@@ -34,6 +34,7 @@ from cw.gh.probes import check_merge_handoff
 from cw.models import Stage, StageExecutorConfig
 from cw.onboarding import (
     CW_ALLOWLIST_ENTRY,
+    VALUE_TRUE,
     VALUE_UNREADABLE,
     VALUE_UNSET,
     MergeOutcome,
@@ -607,7 +608,7 @@ def _report_merge_default(result: MergeDefault, *, flag_given: bool) -> None:
     click.echo("Merge setting:")
     if result.outcome is MergeOutcome.WRITTEN:
         meaning = (
-            "cw may arm auto-merge" if result.value == "true" else "a human merges"
+            "cw may arm auto-merge" if result.value == VALUE_TRUE else "a human merges"
         )
         click.echo(f"  wrote {result.path}: pr.auto_merge: {result.value} ({meaning})")
     elif result.value == VALUE_UNSET:

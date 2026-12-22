@@ -45,6 +45,7 @@ from cw.exceptions import CwError
 from cw.models import TERMINAL_SESSION_STATUSES
 from cw.onboarding import (
     CW_ALLOWLIST_ENTRY,
+    VALUE_TRUE,
     MergeDefault,
     MergeOutcome,
     git_common_dir,
@@ -388,7 +389,7 @@ class MergeDefaultSetup:
             except OSError as exc:
                 self.true_error = f"{written.path}: {exc.strerror}"
             else:
-                self.result = replace(written, value="true")
+                self.result = replace(written, value=VALUE_TRUE)
         _seal(self.name, written.path, final)
 
 
