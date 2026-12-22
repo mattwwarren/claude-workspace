@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - `worktree_setup` in `clients.yaml` lists commands that dispatch runs in a ticket's worktree before its first worker spawns, for example `["npm", "ci"]`. It is off by default. The commands run on the host with no timeout, and the dispatch loop waits for them. A failure parks the row `worktree_setup_failed` without starting a worker; fix it and `cw dev-queue requeue` (#4445).
+- Isolation reviewers now run a client's `worktree_setup` commands in their own worktree with `cw worktree setup`, so they can run the project's tests. The same setting covers both sites, following the decision on #4389 to have one provisioning design. A failed setup leaves a read-only coverage note, and `cw doctor` warns after two in a row (#4389).
 
 ### Changed
 
