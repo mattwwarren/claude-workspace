@@ -133,19 +133,28 @@ def _save(name: str, record: SetupRecord) -> None:
 
 
 def _capture(name: str, paths: Iterable[Path]) -> None:
-    """Open a capture on each path; the first pre-image of a path is kept."""
+    """Open a capture on each path; the first pre-image of a path is kept.
+
+    A capture still open from an abandoned run says nothing about who changed the
+    file since, so a changed file is marked diverged and an undo keeps it.
+    """
     record = _load(name) or SetupRecord()
     for path in paths:
         data = _read(path)
+        sha256 = _sha256(data)
         entry = record.entries.get(str(path))
         if entry is None:
             record.entries[str(path)] = RecordEntry(
                 pre_image=None if data is None else base64.b64encode(data).decode(),
                 mode=None if data is None else path.stat().st_mode & 0o777,
-                pending=PendingCapture(sha256=_sha256(data), created=True),
+                pending=PendingCapture(sha256=sha256, created=True),
             )
         elif entry.pending is None:
-            entry.pending = PendingCapture(sha256=_sha256(data), created=False)
+            entry.pending = PendingCapture(sha256=sha256, created=False)
+        elif entry.pending.sha256 != sha256:
+            entry.diverged = True
+            # created=False: closing this capture must not drop the older entry.
+            entry.pending = PendingCapture(sha256=sha256, created=False)
     _save(name, record)
 
 

@@ -131,14 +131,50 @@ def test_second_capture_keeps_first_baseline(client: Path) -> None:
     assert path.read_text() == "zero"
 
 
-def test_capture_on_an_open_capture_changes_nothing(client: Path) -> None:
+def test_capture_on_an_open_capture_of_an_unchanged_file_changes_nothing(
+    client: Path,
+) -> None:
     path = client / "a.md"
     path.write_text("zero")
     record_before("one", [path])
-    path.write_text("half")
     before = _entries("one")
     record_before("one", [path])
     assert _entries("one") == before
+
+    path.write_text("setup")
+    assert record_after("one", [path]) == [(path, "recorded")]
+    assert _steps("one")["a.md"] == "restore"
+    assert path.read_text() == "zero"
+
+
+def test_owner_edit_during_an_abandoned_capture_is_kept(client: Path) -> None:
+    path = client / "a.md"
+    path.write_text("zero")
+    record_before("one", [path])
+    pre_image = _entries("one")[str(path)]["pre_image"]
+    path.write_text("owner's edit")
+
+    _edit("one", path, "owner's edit, then setup's")
+
+    entry = _entries("one")[str(path)]
+    assert entry["diverged"] is True
+    assert entry["pre_image"] == pre_image
+    assert _steps("one")["a.md"] == "keep edited since setup"
+    assert path.read_text() == "owner's edit, then setup's"
+
+
+def test_abandoned_capture_is_still_reported_when_the_next_run_writes_nothing(
+    client: Path,
+) -> None:
+    path = client / "a.md"
+    path.write_text("zero")
+    record_before("one", [path])
+    path.write_text("changed")
+    record_before("one", [path])
+    assert record_after("one", [path]) == [(path, "unchanged")]
+
+    assert _steps("one")["a.md"] == "keep setup did not finish recording it"
+    assert path.read_text() == "changed"
 
 
 def test_external_edit_marks_diverged(client: Path) -> None:
