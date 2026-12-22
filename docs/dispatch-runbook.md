@@ -4648,7 +4648,9 @@ every later run a no-op that prints `already completed at <ts>`.
 ### Requeue at a different stage (`--stage` / `--regress`)
 
 `cw dev-queue requeue` defaults to re-running the ticket's **current** stage.
-`--stage plan|impl|review|finalize` requeues at a forward stage instead. A
+`--stage plan|impl|review|finalize` requeues at a forward stage instead. That
+releases only the operator stop before the named stage and refuses at an
+earlier one (#4423, [the rule](#stops-before-implementation-and-review-4420)). A
 **backward** target on a parked ticket (e.g. a plan-deviation review exit back
 to `impl`) is a regress: since #2692 it is inferred without `--regress` and
 announced on stdout before the `Requeued` line, with the new
