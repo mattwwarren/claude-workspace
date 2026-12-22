@@ -466,7 +466,8 @@ Claude window above.
 - Where: `README.md:302` says "Post-merge cleanup and debt filing". The command
   posts a pull request review with inline comments.
 - Attempted calls: 0 through the Skill tool or a typed prompt.
-- Callers: not scanned, since this is a slash command.
+- Callers, by hand: `README.md:302` advertises it. No skill, hook, CI, service
+  or recovery caller found.
 - Working path: the command itself. Only its description is wrong.
 - Undocumented dependency: someone following README could post a review by
   mistake.
@@ -502,7 +503,7 @@ Claude window above.
 
 - Where: `.claude/commands/session-done.md:90-98` (packaged).
 - Attempted calls: 0 through the Skill tool or a typed prompt.
-- Callers: not scanned, since this is a slash command. README does not name it.
+- Callers, by hand: none found. README does not name it.
 - Working path: not established for a fresh install.
 - Undocumented dependency: it runs `session_complete.py`,
   `generate_handoff.py` and `sync_github_issue.py`, and points to
@@ -518,7 +519,9 @@ Claude window above.
 - Where: `.claude/commands/review-sweep.md:20` and
   `.claude/commands/review-sweep.md:259` (packaged).
 - Attempted calls: 0 through the Skill tool or a typed prompt.
-- Callers: not scanned, since this is a slash command.
+- Callers, by hand: `README.md:297` advertises it, and the command file shows a
+  `/ralph-loop` invocation of it (`.claude/commands/review-sweep.md:279`). No
+  hook, CI, service or recovery caller found.
 - Working path: not established for a fresh install, because its first step
   runs the missing script.
 - Undocumented dependency: `review_sweep.py`, which the wheel does not package.
@@ -534,7 +537,9 @@ Claude window above.
   `/feature-parallel`, `/debug-start`, `/debug-end` and `/verify`.
 - Attempted calls: 0 for `/orchestrate-phase`. The absent ones are not packaged,
   so the script would not report them.
-- Callers: not scanned, since these are slash commands.
+- Callers, by hand, of `/orchestrate-phase`: `README.md:316` and
+  `.claude/commands/install-cw.md:78` advertise it. No hook, CI, service or
+  recovery caller found.
 - Working path: `/review` for the review step. Not established for the others.
 - Undocumented dependency: every command named above.
 - Class: investigate
