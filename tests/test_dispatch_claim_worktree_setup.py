@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+import cw.worktree_setup as core_mod
 from cw.declared_command import CommandOutcome, run_declared_command
 from cw.dev_queue import (
     add_ticket,
@@ -35,6 +36,7 @@ from cw.models import OrchestratorEventType, QueueItemStatus
 from cw.native_daemon import FakeNativeDaemonClient
 from tests._clients_yaml import write_clients_yaml
 from tests._shared.session_seeding import _make_ticket_task
+from tests._shared.setup_commands import _append, _order, _py
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -47,23 +49,6 @@ if TYPE_CHECKING:
 _CLIENT = "test-client"
 _TICKET = "T-9"
 _PRINTED = "hunter2-token"
-_APPEND = "import os; open('order.txt', 'a').write({text!r} + os.getcwd() + '\\n')"
-
-
-def _py(code: str) -> list[str]:
-    return [sys.executable, "-c", code]
-
-
-def _append(text: str) -> list[str]:
-    """A command that appends *text* and its cwd to ``order.txt`` in the cwd."""
-    return _py(_APPEND.format(text=text))
-
-
-def _order(worktree: Path) -> list[str]:
-    path = worktree / "order.txt"
-    if not path.exists():
-        return []
-    return path.read_text(encoding="utf-8").splitlines()
 
 
 class _RecordingDaemon(FakeNativeDaemonClient):
@@ -172,7 +157,7 @@ def _during_setup(
         snapshots.append(_row())
         return CommandOutcome(returncode, "")
 
-    monkeypatch.setattr(setup_mod, "run_declared_command", _run)
+    monkeypatch.setattr(core_mod, "run_declared_command", _run)
     return snapshots
 
 
@@ -199,7 +184,7 @@ def test_unset_setting_runs_nothing_and_spawns(
 ) -> None:
     calls: list[object] = []
     monkeypatch.setattr(
-        setup_mod, "run_declared_command", lambda *a, **_kw: calls.append(a)
+        core_mod, "run_declared_command", lambda *a, **_kw: calls.append(a)
     )
     monkeypatch.setattr(
         setup_mod, "load_dev_queue", lambda: pytest.fail("extra row read")
@@ -240,6 +225,21 @@ def test_second_run_is_skipped_until_the_commands_change(claim: _Claim) -> None:
     claim.configure(_append("changed:"))
     setup_mod.run_worktree_setup(task, claim.client, claim.worktree)
     assert claim.order() == [f"one:{claim.worktree}", f"changed:{claim.worktree}"]
+
+
+def test_a_skipped_run_does_not_re_check_the_claim(
+    claim: _Claim, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claim.configure(_append("one:"))
+    task = claim.claim()
+    setup_mod.run_worktree_setup(task, claim.client, claim.worktree)
+    monkeypatch.setattr(
+        setup_mod, "load_dev_queue", lambda: pytest.fail("extra row read")
+    )
+
+    setup_mod.run_worktree_setup(task, claim.client, claim.worktree)
+
+    assert len(claim.order()) == 1
 
 
 def test_a_failed_change_drops_the_old_marker(claim: _Claim) -> None:
@@ -291,7 +291,7 @@ def test_commands_have_no_timeout_and_no_queue_lock(
             argv, cwd=cwd, env=env, timeout=timeout, watch=watch
         )
 
-    monkeypatch.setattr(setup_mod, "run_declared_command", _run)
+    monkeypatch.setattr(core_mod, "run_declared_command", _run)
     claim.configure(_append("one:"))
 
     setup_mod.run_worktree_setup(claim.claim(), claim.client, claim.worktree)

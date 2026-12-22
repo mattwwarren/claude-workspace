@@ -591,6 +591,12 @@ class OrchestratorEventType(StrEnum):
     # ``session_not_found``. A non-paging audit record, deliberately NOT added
     # to _DEFAULT_OPERATOR_EVENT_TYPES (orchestrator_config/operator_forward.py).
     SESSION_STOP_HOOK_EARLY_RETURN = "session.stop_hook_early_return"
+    # Reviewer worktree setup (GitHub #4389): ``cw worktree setup`` started,
+    # finished or failed a client's ``worktree_setup`` commands. The durable
+    # record behind its ``--status`` and the ``cw doctor`` warning, since the
+    # agent worktree may be gone. A non-paging audit record, deliberately NOT
+    # added to WATCHED_TYPES or _DEFAULT_OPERATOR_EVENT_TYPES.
+    WORKTREE_SETUP = "worktree.setup"
 
 
 # The event types `cw orchestrate watch` pages on (#2693). One classifier for
