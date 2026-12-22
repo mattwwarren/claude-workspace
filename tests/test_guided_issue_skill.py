@@ -55,6 +55,25 @@ _NO_STOP = (
     "<finalize-script> no-arm status ",
 )
 
+# Every side-effect fence in document order, with the stop that releases it.
+_FENCE_STOPS = [
+    ("git fetch origin", "intake-start"),
+    ("git worktree add", "worktree"),
+    ("printf", "exclude"),
+    ("cw init", "client"),
+    ("cw worktree setup", "worktree-setup"),
+    ("cw ticket snapshot", "snapshot"),
+    ("<finalize-script> no-arm set", "no-arm"),
+    ("cw guided comment", "plan-comment"),
+    ("cw guided push", "implement-push"),
+    ("cw guided push", "review-push"),
+    ("cw guided comment", "review-comment"),
+    ("<finalize-script> no-arm set", "finalize-no-arm"),
+    ("cw guided push", "finalize-push"),
+    ("cw guided comment", "pr-link"),
+    ("cw guided push", "ci-push"),
+]
+
 # Stop names in document order, by phase.
 _STOPS = {
     "1. Intake": [
@@ -133,7 +152,7 @@ class TestShape:
 
     def test_every_side_effect_fence_has_its_own_stop_just_before_it(self) -> None:
         doc = _doc()
-        used: list[str] = []
+        used: list[tuple[str, str]] = []
         previous_end = 0
         for match in _FENCE.finditer(doc):
             lead = doc[previous_end : match.start()]
@@ -146,8 +165,10 @@ class TestShape:
                 assert len(commands) == 1, commands
                 stops = _STOP.findall(lead)
                 assert stops, commands
-                used.append(stops[-1])
-        assert len(used) == len(set(used))
+                prefix = next(p for p in _SIDE_EFFECTS if commands[0].startswith(p))
+                used.append((prefix.strip(), stops[-1]))
+        # Explicit, so a fence cannot borrow a stop that has no fence of its own.
+        assert used == _FENCE_STOPS
 
     def test_every_phase_records_after_its_last_required_stop(self) -> None:
         for title, phase in (
