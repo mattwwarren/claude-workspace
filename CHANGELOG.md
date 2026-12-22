@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `worktree_setup` in `clients.yaml` lists commands that dispatch runs in a ticket's worktree before its first worker spawns, for example `["npm", "ci"]`. It is off by default. The commands run on the host with no timeout, and the dispatch loop waits for them. A failure parks the row `worktree_setup_failed` without starting a worker; fix it and `cw dev-queue requeue` (#4445).
+
 ### Changed
 
 - Codex, Claude background sessions and OpenCode now use their own approval defaults. Check host permissions before unattended runs. OpenCode workers also receive the selected configuration paths and inline configuration.
