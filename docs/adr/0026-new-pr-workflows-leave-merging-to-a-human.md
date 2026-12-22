@@ -77,9 +77,10 @@ Setup and the merge gate follow the rule (#4419):
   `prep_pr_finalize.py` read the main checkout's config and the one committed on
   the PR's base branch, so a branch can tighten the setting but not loosen it.
 - The merge sites in the commands, skills, guide, README and operator docs
-  require `check-merge-allowed` first. Two places that can send a session to
-  merge do not carry it yet: the `next:` text in `park_guidance.py` and the
-  recovery hint in `auto-dev-intake-appendix.md`. The rule is written
+  require `check-merge-allowed` first. Three places that can send a session to
+  merge do not carry it yet: the `next:` text in `park_guidance.py`, the
+  recovery hint in `auto-dev-intake-appendix.md`, and the "merge the
+  dependency PR" step in `orchestrate-sprint/SKILL.md`. The rule is written
   guidance: nothing stops a session that ignores it.
 
 Still open:
