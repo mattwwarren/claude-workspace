@@ -351,6 +351,10 @@ class TestOverrides:
         check = ci_push.index("`gh pr view <branch-name> --json autoMergeRequest`")
         assert check < ci_push.index("cw guided push")
 
+    def test_another_tracker_covers_every_emitted_part(self) -> None:
+        steps = _flat(_sections()["Comments on another tracker"])
+        assert "Repeat steps 3 and 4 for every `part-<n>.md` file" in steps
+
     def test_local_result_creates_no_pr(self) -> None:
         local = _flat(_sections()["Local result"])
         assert "Do not create a PR." in local

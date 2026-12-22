@@ -597,6 +597,39 @@ class TestCommentsJson:
         }
         assert run.gh.calls == []
 
+    def test_every_emitted_part_of_a_split_comment_is_found(
+        self, run: GuidedRun
+    ) -> None:
+        source = _body(run, "line of text\n" * 8000)
+        out_dir = run.worktree / ".cw" / "guided-comment"
+        args = ["post-comment", TICKET, "-c", CLIENT, "--body-file", source]
+        emitted = CliRunner().invoke(
+            main, [*args, "--emit-only", "--out-dir", str(out_dir)]
+        )
+        assert emitted.exit_code == 0, emitted.output
+        parts = sorted(out_dir.glob("part-*.md"))
+        assert len(parts) > 1
+        posted = [
+            {
+                "body": f"{part.read_text(encoding='utf-8')}\n\n{AGENT_COMMENT_MARKER}",
+                "url": part.name,
+            }
+            for part in parts
+        ]
+        fetched = str(run.write_cw("comments.json", json.dumps(posted)))
+
+        for part in parts:
+            payload = run.ok(
+                "comment",
+                "--kind",
+                "body",
+                "--body-file",
+                str(part),
+                "--comments-json",
+                fetched,
+            )
+            assert payload == {"present": True, "posted": False, "url": part.name}
+
     @pytest.mark.parametrize("text", ["nope", "{}", "[1]", '[{"body": 1}]'])
     def test_malformed_list(self, run: GuidedRun, text: str) -> None:
         _refused(self._ask(run, text), "comments.json")

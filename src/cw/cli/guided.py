@@ -485,12 +485,17 @@ def _same_text(part: str) -> Callable[[str], bool]:
     return lambda body: readback_matches(part, strip_trailing_marker(body))
 
 
-def _comment_parts(text: str, cfg: ClientConfig) -> tuple[str, ...]:
-    """*text* redacted and split exactly as it is posted."""
+def _comment_parts(text: str, cfg: ClientConfig, *, prepared: bool) -> tuple[str, ...]:
+    """*text* redacted and split exactly as it is posted.
+
+    A *prepared* body is one emitted part file: its part label counts against
+    the comment limit, not the text limit, so it is not split again.
+    """
     return plan_parts(
         text,
         home=resolve_home(os.environ),
         worktrees=redaction_anchors(cfg, git_toplevel(), None),
+        single=prepared,
     ).bodies
 
 
@@ -583,7 +588,7 @@ def guided_comment(
     cfg = get_client(client)
     text = _read_text(body_file, "body file")
     _require_url(kind, url, text)
-    parts = _comment_parts(text, cfg)
+    parts = _comment_parts(text, cfg, prepared=comments_json is not None)
     if comments_json is not None:
         missing, found = _missing_parts(parts, _load_comments(comments_json), url)
         _emit({"present": not missing, "posted": False, "url": found})

@@ -539,4 +539,7 @@ cw guided comment <ticket-id> -c <client> --kind body --body-file .cw/guided-com
 4. Only when it prints `"present": false`, and after the go for that stop, post the
    part with the tracker's tool. If the list cannot be fetched, post nothing.
 
+Repeat steps 3 and 4 for every `part-<n>.md` file that step 1 wrote, in number order,
+each with its own file in `--body-file`. Each part is its own comment with its own go.
+
 For the PR link, use `--kind pr-link --url <pr-url>` in step 3.
