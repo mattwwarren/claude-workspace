@@ -228,6 +228,8 @@ def _resolution(
         ("A1:\nA2: (b)", {2}, set()),
         ("A5: (a)\nA1: (b)", {1}, set()),
         ("A1 and A2: (b)", {1}, set()),
+        ("A1:\n\nTake (b).", {1}, set()),
+        ("## A1: which?\n(a)\nA2: (a)\n## A1: which?\n(b)", {2}, {1}),
     ],
 )
 def test_bind_park_resolutions_grammar(
@@ -409,6 +411,13 @@ def test_a_park_not_holding_the_advisory_finding_does_not_hide_it() -> None:
     entry = _resolution("PF-x-4: (b)")
     bound = _bind_advisory(_advisory_decision(), entry, park=_park(("PF-x-6",)))
     assert bound == ({"PF-x-4"}, set())
+
+
+def test_a_ledger_with_no_finding_reads_any_resolution_text() -> None:
+    """The first review after a scan park: a resolution, but no finding yet."""
+    entry = _resolution("A1: (b)\n\n: none")
+    ledger = make_ledger(findings=())
+    assert bind_advisory_resolutions(ledger, (), [entry]) == (set(), set())
 
 
 def test_a_newer_answer_decides_a_conflicted_advisory_finding() -> None:
