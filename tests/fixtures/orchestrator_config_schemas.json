@@ -917,6 +917,32 @@
      "default": null,
      "title": "Finalize Gate"
     },
+    "impl_gate": {
+     "anyOf": [
+      {
+       "const": "manual",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Impl Gate"
+    },
+    "review_gate": {
+     "anyOf": [
+      {
+       "const": "manual",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Review Gate"
+    },
     "codex_fix_loop_enabled": {
      "anyOf": [
       {
@@ -2205,6 +2231,32 @@
        "default": null,
        "title": "Finalize Gate"
       },
+      "impl_gate": {
+       "anyOf": [
+        {
+         "const": "manual",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Impl Gate"
+      },
+      "review_gate": {
+       "anyOf": [
+        {
+         "const": "manual",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Review Gate"
+      },
       "codex_fix_loop_enabled": {
        "anyOf": [
         {
@@ -3186,6 +3238,32 @@
      ],
      "default": null,
      "title": "Large Tier Release"
+    },
+    "impl_gate": {
+     "anyOf": [
+      {
+       "const": "manual",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Impl Gate"
+    },
+    "review_gate": {
+     "anyOf": [
+      {
+       "const": "manual",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Review Gate"
     },
     "pipeline": {
      "$ref": "#/$defs/StagePipelineConfig"
@@ -4175,6 +4253,32 @@
      "default": null,
      "title": "Finalize Gate"
     },
+    "impl_gate": {
+     "anyOf": [
+      {
+       "const": "manual",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Impl Gate"
+    },
+    "review_gate": {
+     "anyOf": [
+      {
+       "const": "manual",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Review Gate"
+    },
     "codex_fix_loop_enabled": {
      "anyOf": [
       {
@@ -4455,6 +4559,8 @@
    "worker_profile": null,
    "signoff": null,
    "finalize_gate": null,
+   "impl_gate": null,
+   "review_gate": null,
    "codex_fix_loop_enabled": null,
    "codex_fix_loop_stall_cycles": null,
    "codex_fix_loop_growth_guard_enabled": null,
