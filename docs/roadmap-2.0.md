@@ -63,7 +63,7 @@ per_client_ceiling:
   demo: 1
 ```
 
-Check the effective limit again because runtime overrides take precedence. Start with agent-issued ticks. For continuous dispatch during a session, test `cw dev-queue run -c demo` in the foreground. Close the operator normally and then simulate an unexpected exit with one active worker and another task pending. Require the worker to finish, the pending task to stay pending and the next operator to recover the result. Until both cases pass for a harness, teach explicit ticks there.
+Check the effective limit again because runtime overrides take precedence. Start with agent-issued ticks. For continuous dispatch during a session, test `cw dev-queue run -c demo` in the foreground. Close the operator normally and then simulate an unexpected exit with one active worker and another task pending. Require the worker to finish, the pending task to stay pending and the next operator to recover the result. Until both cases pass for a harness, teach explicit ticks there. The [operator-exit matrix](rfc-0026-b4-operator-delivery-2026-12.md#operator-exit-matrix) shows which cases have passed.
 
 ### Stay connected
 
