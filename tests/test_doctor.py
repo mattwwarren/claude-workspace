@@ -2854,9 +2854,13 @@ class TestWedgeReapRecipes:
             monkeypatch, tmp_config_dir, timeout_on={"phantom-1"}
         )
         routed_calls: list[object] = []
+
+        def _record_routed(findings: object) -> list[str]:
+            routed_calls.append(findings)
+            return []
+
         monkeypatch.setattr(
-            "cw.doctor.wedge.reap.reap_routed_result_findings",
-            lambda findings: routed_calls.append(findings) or [],
+            "cw.doctor.wedge.reap.reap_routed_result_findings", _record_routed
         )
 
         result = _reap_wedge_findings(self._timeout_findings(with_routed=True))
@@ -2908,9 +2912,13 @@ class TestWedgeReapRecipes:
             monkeypatch, tmp_config_dir, timeout_on=set()
         )
         routed_calls: list[object] = []
+
+        def _record_routed(findings: object) -> list[str]:
+            routed_calls.append(findings)
+            return []
+
         monkeypatch.setattr(
-            "cw.doctor.wedge.reap.reap_routed_result_findings",
-            lambda findings: routed_calls.append(findings) or [],
+            "cw.doctor.wedge.reap.reap_routed_result_findings", _record_routed
         )
 
         result = _reap_wedge_findings(self._timeout_findings(with_routed=True))
@@ -4668,10 +4676,10 @@ class TestReapSessionBySelector:
         import contextlib
         from collections.abc import Iterator
 
+        from cw.config import sessions_lock as real_sessions_lock
         from cw.doctor import _reap_session_by_selector, loop_health
 
         seen: list[bool] = []
-        real_sessions_lock = loop_health.sessions_lock
 
         @contextlib.contextmanager
         def _spy(*, bounded: bool = False) -> Iterator[None]:
