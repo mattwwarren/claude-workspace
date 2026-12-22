@@ -3877,8 +3877,10 @@ is not auto-wired — `cw init` does not write it into `.mcp.json`.
 `config/cw-operator-events.mcp.json.example`, scoped to the session's client)
 and passes it with `--mcp-config` plus
 `--dangerously-load-development-channels=server:cw-operator`; `cw spawn close`
-removes it. It writes no hook or context files into the workspace. Copy the
-example into `.mcp.json` only when every session in the workspace should load
+removes it. That launch is `claude --bg`, and push delivery in it is
+unconfirmed (#4031): do not rely on its pushes alone; read
+`cw dev-queue tasks -c <client>`. It writes no hook or context files into the
+workspace. Copy the example into `.mcp.json` only when every session in the workspace should load
 it, and start those sessions with the same dev-channels flag. To attach one
 session by hand, see "Attaching one session by hand" in
 [`docs/operator-channel.md`](../docs/operator-channel.md). It shares the same

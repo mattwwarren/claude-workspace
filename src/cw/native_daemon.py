@@ -443,9 +443,9 @@ def _build_spawn_argv(
 ) -> list[str]:
     """Assemble the full ``claude --bg`` argv for a spawn call.
 
-    The prompt is always appended AFTER extra_args so no preceding
-    value-taking or variadic flag can consume it as a value.
-    See GitHub issue #733 (``--disallowed-tools`` variadic regression).
+    The prompt is appended after extra_args. That alone does not protect it
+    from a variadic flag: callers must pass such a flag as one ``=``-joined
+    token (#733, #4031).
     """
     cmd = ["claude", "--bg"]
     if mode is not None:

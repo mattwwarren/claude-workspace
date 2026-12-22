@@ -420,6 +420,12 @@ session it spawns, and into no other session:
 that a background session drops the development-channel flag. That has not been
 tested with a real `cw orchestrator-start`, so do not rely on its pushes alone:
 read `cw dev-queue tasks -c <client>`, or arm `cw orchestrate watch`. The
+command says so on every channel launch and prints an interactive command; an
+interactive session is known to receive pushes
+([Attaching one session by hand](#attaching-one-session-by-hand)). To check a
+session, see [Protocol era](#protocol-era-3968): a
+`Channel notifications skipped` line in `mcp-logs-cw-operator/` means pushes
+are being dropped. The
 [delivery matrix](rfc-0026-b4-operator-delivery-2026-12.md#delivery-matrix)
 records the result once it is tested. After a reconnect, read state again,
 because pushes from the gap are not replayed.
@@ -469,7 +475,8 @@ this route. The file loads the server in every session in the workspace. Start
 those sessions with `--dangerously-load-development-channels=server:cw-operator`
 too; whether pushes arrive without the flag is unverified. The skills and
 runbook now adopt the channel through `cw orchestrator-start` (the per-session
-route above), which supersedes the deferral once tracked in #1003.
+route above; push delivery on that route is unconfirmed (#4031)), which
+supersedes the deferral once tracked in #1003.
 
 There is no `operator-channel serve` subcommand — the channel rides the
 existing `cw queue-channel serve` process (`cw_queue_events_server.make_app()`

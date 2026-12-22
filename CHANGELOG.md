@@ -23,6 +23,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `## Files Modified` parsing keeps a filename's leading underscore (`_tasks.py`, `__init__.py`), so these no longer park `plan_scope_drift` (#4443).
 - CI retries the macOS job once when no hosted runner ever acquired it, so a stalled runner no longer leaves a PR's required check red until someone re-runs it (#4496).
 - `cw dev-queue approve --scope-drift` now works when IMPL parked before the first push: if origin has no branch and the local branch is still at the recorded stage base, the grant binds to that base. Otherwise the refusal says why and, where there is a local branch, gives the push command (#4442).
+- `cw orchestrator-start` with channel delivery now says, in its output, `--help` and launch prompt, that push delivery is unconfirmed for its `claude --bg` launch, prints an interactive command that delivers, and says how to check. The launch itself is unchanged (refs #4031).
 
 ## [1.132.1] - 2026-12-19
 
