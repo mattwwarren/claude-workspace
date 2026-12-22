@@ -264,6 +264,15 @@ class TestOverrides:
         assert "skip Step 4c, then run Step 4c.6, Step 4d and Stage 5" in resume
         assert "`unreviewed_commits`" in resume
 
+    def test_open_pr_is_not_pushed_to_while_armed(self) -> None:
+        resume = _flat(_sections()["Resume with an open PR"])
+        check = resume.index("`gh pr view <branch-name> --json autoMergeRequest`")
+        assert check < resume.index("Start at the marker check")
+        assert "Before any push" in resume
+        assert "If it is not null, stop" in resume
+        assert "`gh pr merge --disable-auto`" in resume
+        assert "Push nothing until it is null." in resume
+
     def test_local_result_creates_no_pr(self) -> None:
         local = _flat(_sections()["Local result"])
         assert "Do not create a PR." in local

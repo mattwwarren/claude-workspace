@@ -415,6 +415,10 @@ Do not run Intake again, and never create a second PR. Follow the interactive pa
 the Pre-Stage Detector Guard in the Finalize doc: reuse the PR, skip Step 4c, then run
 Step 4c.6, Step 4d and Stage 5.
 
+Before any push, read `gh pr view <branch-name> --json autoMergeRequest`. The marker
+stops new arming only. If it is not null, stop, tell the person, and give them
+`gh pr merge --disable-auto` to run themselves. Push nothing until it is null.
+
 Start at the marker check in [Finalize](#5-finalize) and keep every stop and override
 there. If `unreviewed_commits` is above 0, show those commits and offer Review first.
 
