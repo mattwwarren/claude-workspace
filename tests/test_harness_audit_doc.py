@@ -60,6 +60,13 @@ _EVIDENCE_KINDS = {
     "untested",
 }
 _OUTCOMES = {"worked", "attempted_failed", "untested"}
+# What an untested cell may name as the command that would test it.
+_TEST_COMMANDS = (
+    "opencode run",
+    "codex exec",
+    "cw orchestrate watch",
+    "cw orchestrator-start",
+)
 _DEPENDENCIES = {"documented", "undocumented"}
 _SOURCE_LABELS = {
     "REVIEW.md": "review_md",
@@ -125,9 +132,29 @@ def test_untested_cells_say_so_and_name_the_command() -> None:
         if untested:
             assert row["Version"] == "untested", row
             assert row["Observed result"] == "untested", row
-            assert re.search(r"`[^`]+`", row["Fixture"]), row
+            spans = re.findall(r"`([^`]+)`", row["Fixture"])
+            assert any(
+                span == command or span.startswith(f"{command} ")
+                for span in spans
+                for command in _TEST_COMMANDS
+            ), row
         else:
             assert re.fullmatch(r"\d+\.\d+\.\d+", row["Version"]), row
+
+
+def _anchor(heading: str) -> str:
+    """The anchor GitHub gives *heading*."""
+    return re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+
+
+def test_fixture_cell_links_resolve_to_headings() -> None:
+    # Drop fenced blocks first: a shell comment there is not a heading.
+    prose = re.sub(r"^```.*?^```$", "", _text(), flags=re.MULTILINE | re.DOTALL)
+    headings = re.findall(r"^#{1,6} (.+)$", prose, re.MULTILINE)
+    anchors = {_anchor(heading) for heading in headings}
+    for row in _matrix():
+        for target in re.findall(r"\]\(#([^)]*)\)", row["Fixture"]):
+            assert target in anchors, row
 
 
 def test_no_opencode_row_claims_evidence() -> None:

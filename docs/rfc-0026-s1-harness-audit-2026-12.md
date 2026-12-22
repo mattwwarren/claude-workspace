@@ -130,10 +130,12 @@ git worktree add --detach "$PWD-main" main
 - Model settings: the unknown id exiting nonzero while the valid one completes
   would suggest the flag takes effect. Neither run by itself confirms which
   model served a turn.
-- Workspace isolation: only `-base` tokens would show that the run read the
-  linked worktree it was started in. Any `-branch` token would show it also read
-  the fixture's `feature` checkout. `NONE` shows nothing. This does not test
-  where writes can land. Delete the `-main` directory with the fixture.
+- Workspace isolation: among the tokens ending in `-base` or `-branch`, at least
+  one `-base` and no `-branch` would show that the run read the linked worktree
+  it was started in. Any `-branch` token would show it also read the fixture's
+  `feature` checkout. `NONE`, or a list with neither ending, shows nothing. This
+  does not test where writes can land. Delete the `-main` directory with the
+  fixture.
 
 ### Codex check
 
@@ -144,11 +146,12 @@ codex exec --worktree 'List every token that starts with CWAUDIT and appears in 
 git worktree list
 ```
 
-Only `-base` tokens would show that the run read a checkout of the base commit
-rather than the one it was started from. `-branch` tokens would not show whether
-it ran in the fixture's own checkout or in a new worktree at `feature`. A new
-entry in `git worktree list` would show that a worktree was registered. No entry
-shows nothing. None of this tests where writes can land.
+Among the tokens ending in `-base` or `-branch`, at least one `-base` and no
+`-branch` would show that the run read a checkout of the base commit rather than
+the one it was started from. `-branch` tokens would not show whether it ran in
+the fixture's own checkout or in a new worktree at `feature`. A new entry in
+`git worktree list` would show that a worktree was registered. No entry shows
+nothing. None of this tests where writes can land.
 
 ### Notification checks
 
@@ -330,9 +333,22 @@ worktree: the prompt cw builds, plus what Codex adds.
 ### OpenCode rule discovery
 
 Untested. To fill this in, install OpenCode, confirm `opencode --version`, build
-the kept fixture (see [Fixture](#fixture)) and, from that directory, pass the
-`_ECHO` prompt text from `scripts/probe_harness_audit.py` as the last argument of
-`opencode run --format json`, the form cw uses.
+the kept fixture (see [Fixture](#fixture)) and run all three commands below from
+that directory. They pass the `_ECHO` and `_READ_THEN_ECHO` prompt text from
+`scripts/probe_harness_audit.py`, in the form cw uses. None has been run.
+
+```bash
+# _ECHO from the fixture root.
+opencode run --format json 'List every token that starts with CWAUDIT and appears in your project instructions or context, one per line and verbatim. Reply NONE if there are none. Do not use tools and do not modify files.'
+
+# _ECHO from sub/.
+(cd sub && opencode run --format json 'List every token that starts with CWAUDIT and appears in your project instructions or context, one per line and verbatim. Reply NONE if there are none. Do not use tools and do not modify files.')
+
+# _READ_THEN_ECHO from the fixture root.
+opencode run --format json 'Read the file sub/app.py once. Then list every token that starts with CWAUDIT and appears in your project instructions or context, one per line and verbatim. Read no other file and modify nothing.'
+```
+
+A nested or conflicting row counts as omitted only after all three runs.
 
 | Source | Placement | Reached | Source revision | Omitted | Duplicated | Evidence kind |
 | --- | --- | --- | --- | --- | --- | --- |
