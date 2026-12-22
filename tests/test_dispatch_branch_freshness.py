@@ -216,7 +216,7 @@ class TestDispatchDrivenRows:
             msg = "checkout probed for a row the filters exclude"
             raise AssertionError(msg)
 
-        monkeypatch.setattr("cw.worktree._paths._checked_out_branch", _must_not_run)
+        monkeypatch.setattr("cw.worktree._paths.read_branch", _must_not_run)
 
         found = _sweep(
             tmp_path,

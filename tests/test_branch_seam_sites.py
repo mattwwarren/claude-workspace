@@ -95,7 +95,7 @@ def test_resolve_task_worktree_trusts_the_row_branch_worktree(
     worktree.mkdir(parents=True)
     checked_out = {"branch": expected}
     monkeypatch.setattr(
-        "cw.worktree._paths._checked_out_branch", lambda _p: checked_out["branch"]
+        "cw.worktree._paths.read_branch", lambda _p: checked_out["branch"]
     )
 
     assert resolve_task_worktree(_row(branch), sample_client_config) == worktree
@@ -116,7 +116,7 @@ def test_resolve_task_worktree_without_checkout_probe(
         msg = "verify_checkout=False must not probe the branch"
         raise AssertionError(msg)
 
-    monkeypatch.setattr("cw.worktree._paths._checked_out_branch", _no_probe)
+    monkeypatch.setattr("cw.worktree._paths.read_branch", _no_probe)
     worktree = worktree_path_for(sample_client_config, expected)
     row = _row(branch)
 

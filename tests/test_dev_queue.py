@@ -19462,7 +19462,7 @@ class TestPlanIsReviewedTrackerAware:
         checked_out: str | None = "dev/GEN-500",
     ) -> None:
         patch_worktree(monkeypatch, "worktree_path_for", lambda _client, _branch: wt)
-        patch_worktree(monkeypatch, "_checked_out_branch", lambda _wt: checked_out)
+        patch_worktree(monkeypatch, "read_branch", lambda _wt: checked_out)
 
     def test_linear_tracker_skips_fetch_and_reads_branch_worktree(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

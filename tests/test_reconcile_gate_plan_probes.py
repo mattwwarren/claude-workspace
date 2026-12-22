@@ -448,7 +448,7 @@ class TestCaptureMirrorsDetect:
     def test_local_fallback_reads_happen_in_capture_only(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """The `.cw/plan.md` fallback and its `git branch --show-current`
+        """The `.cw/plan.md` fallback and its checked-out-branch read
         run in the capture pass, never in the lookup detect."""
         from cw.reconcile import gate_recipes
 
@@ -463,7 +463,7 @@ class TestCaptureMirrorsDetect:
             branch_reads.append(path)
             return "dev/GEN-1"
 
-        patch_worktree(monkeypatch, "_checked_out_branch", _branch)
+        patch_worktree(monkeypatch, "read_branch", _branch)
         local_reads: list[str] = []
         real_local = gate_recipes._local_plan_body
 

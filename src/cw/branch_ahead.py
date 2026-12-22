@@ -5,10 +5,11 @@ Answers one question: **how many commits does this worktree's HEAD carry that
 nothing — there is no diff to review, nothing to ship, and no scope decision an
 operator could meaningfully approve. Two sibling measurements share the module
 and its contracts: ``current_head_sha`` (#2123) and ``merge_in_progress``
-(#2421, whether ``MERGE_HEAD`` is still set in the worktree). #4053:
-``merge_in_progress`` reads the worktree's git directory and runs no
-subprocess, so Rule 5a may call it under ``sessions_lock``; the two
-``git``-backed siblings are unchanged.
+(#2421, whether ``MERGE_HEAD`` is still set in the worktree). Those two read the
+worktree's git directory and run no subprocess, so a gate may call them under
+``sessions_lock`` (#4053, #4230); ``current_head_sha`` runs git only in a
+reftable repository. ``commits_ahead_of_default`` needs the object graph and is
+the one ``git``-backed measurement here.
 
 Two hard contracts, the ones ``dispatch/branch_freshness`` also documents:
 
@@ -43,6 +44,7 @@ from __future__ import annotations
 import stat
 from typing import TYPE_CHECKING
 
+from cw.git_head import read_head_sha
 from cw.installed_resolve import gitdir_of
 from cw.worktree import _run_git
 
@@ -93,8 +95,10 @@ def current_head_sha(worktree_path: Path | None) -> str | None:
 
     Same fail-open-never-raise contract as ``commits_ahead_of_default`` above,
     and the same three-valued discipline: every unresolvable state (no
-    worktree, git missing, a non-zero git exit, an empty stdout) resolves to
-    ``None``, never to a partial or guessed sha. Single-arg -- HEAD needs no
+    worktree, no repository, an unborn branch, an unreadable or malformed HEAD
+    or ref) resolves to ``None``, never to a partial or guessed sha. The sha is
+    read from files by :func:`cw.git_head.read_head_sha` (#4230), which asks git
+    only in a reftable repository. Single-arg -- HEAD needs no
     ``default_branch`` and reads no remote ref, so unlike its sibling this
     cannot fail on an unfetched ``origin/<default>``.
 
@@ -107,16 +111,7 @@ def current_head_sha(worktree_path: Path | None) -> str | None:
     """
     if worktree_path is None or not worktree_path.exists():
         return None
-    try:
-        result = _run_git("rev-parse", "HEAD", cwd=worktree_path, check=False)
-    except OSError:
-        return None
-    if result.returncode != 0:
-        return None
-    # An empty string would compare unequal to every real sentinel sha and read
-    # as a *mismatch* downstream rather than as "unmeasurable". Both park, but
-    # conflating them would hide which one actually happened.
-    return result.stdout.strip() or None
+    return read_head_sha(worktree_path)
 
 
 def merge_in_progress(worktree_path: Path | None) -> bool | None:

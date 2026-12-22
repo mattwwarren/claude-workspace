@@ -873,6 +873,7 @@ class TestStructure:
             "cw._git",
             "cw.gh",
             "cw.branch_ahead",
+            "cw.git_head",
             "cw.merge_probe",
         }
         for node in ast.walk(tree):
@@ -890,7 +891,13 @@ class TestStructure:
                 for a in n.names
             }
         )
-        assert not names & {"current_head_sha", "run_git", "_checked_out_branch"}
+        assert not names & {
+            "current_head_sha",
+            "run_git",
+            "_checked_out_branch",
+            "read_branch",
+            "read_head_sha",
+        }
 
     def test_counts_derivation_names_no_git_or_resolution(self) -> None:
         source = Path(builder_mod.__file__).read_text(encoding="utf-8")
@@ -910,6 +917,8 @@ class TestStructure:
                     "load_ledger",
                     "run_git",
                     "current_head_sha",
+                    "read_branch",
+                    "read_head_sha",
                 }
 
 

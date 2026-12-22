@@ -3171,7 +3171,7 @@ class TestDetectAdoptPlanTrackerAware:
         (wt / ".cw").mkdir(parents=True)
         (wt / ".cw" / "plan.md").write_text(plan_body(), encoding="utf-8")
         patch_worktree(monkeypatch, "worktree_path_for", lambda _c, _b: wt)
-        patch_worktree(monkeypatch, "_checked_out_branch", lambda _wt: "dev/GEN-1")
+        patch_worktree(monkeypatch, "read_branch", lambda _wt: "dev/GEN-1")
         task = _make_task(stage=Stage.PLAN, worktree_path=None)
         state = CwState(sessions=[_make_session(last_result=_plan_result())])
 

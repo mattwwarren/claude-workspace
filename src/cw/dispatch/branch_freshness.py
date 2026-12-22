@@ -35,8 +35,8 @@ Three hard contracts:
   :data:`_SWEEP_BUDGET_SECONDS` wall-clock budget checked before each probe, so
   the worst case is the budget plus one probe (up to three git calls, each
   bounded by :data:`cw.merge_probe.PROBE_TIMEOUT_SECONDS`), not the budget
-  alone. Resolving a dispatch-driven row's worktree costs one local
-  ``git branch --show-current`` per candidate, before the cap: bounded by the
+  alone. Resolving a dispatch-driven row's worktree costs one local read of its
+  checked-out branch per candidate, before the cap: bounded by the
   RUNNING IMPL and REVIEW rows a pending event names, not by the cap. A worktree that
   does not resolve or does not verify is a no-probe (fail open). IMPL and
   REVIEW rows share the one cap and budget.
@@ -96,7 +96,7 @@ def _gate_worktree(task: TicketTask, client: ClientConfig | None) -> Path | None
 
     The stamped ``task.worktree_path`` wins (user-origin and test rows). For a
     dispatch-driven row, which carries no stamped path, the branch-derived
-    worktree is used only once ``git branch --show-current`` there names the
+    worktree is used only once the branch checked out there is the
     row's branch; a stale or foreign checkout is skipped (fail open). The gate
     probes every IMPL and REVIEW row whose worktree resolves, not only stamped ones: RFC
     0020 runs every epic child as a dispatch row, and D-8 relies on ADR-0022

@@ -351,6 +351,6 @@ def install_no_git_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     """Wire git and every subprocess entry point to fail the test."""
     monkeypatch.setattr("cw._git.run_git", forbidden_call)
     monkeypatch.setattr("cw.dispatch.review_gates.current_head_sha", forbidden_call)
-    monkeypatch.setattr("cw.worktree._paths._checked_out_branch", forbidden_call)
+    monkeypatch.setattr("cw.worktree._paths.read_branch", forbidden_call)
     monkeypatch.setattr(subprocess, "run", forbidden_call)
     monkeypatch.setattr(subprocess, "Popen", forbidden_call)
