@@ -83,6 +83,7 @@ _SHARED_NAMES = frozenset(
     {
         "FakeGh",
         "stub_gh_api",
+        "stub_gh_api_routes",
         "_FakeGh",
         "_ReadyGh",
         "ReadyGh",
@@ -315,6 +316,7 @@ class TestShellShims:
             "stub_gh_issue_create",
             "stub_gh_issue_list",
             "stub_gh_api",
+            "stub_gh_api_routes",
             "__init__",
         } <= set(writers)
         assert [name for name, records in writers.items() if not records] == []
@@ -1313,3 +1315,34 @@ class TestStubGhApi:
         failed = _run(["gh", "api", "x"], shim_env(failing_bin))
         assert failed.returncode == 4
         assert_gh_calls(failing_bin, [["api", "x"]])
+
+
+class TestStubGhApiRoutes:
+    def test_routes_by_url_applies_jq_and_records_argv(self, tmp_path: Path) -> None:
+        fake_bin = _tool_fakes.stub_gh_api_routes(
+            tmp_path,
+            {
+                "/jobs": (0, '{"jobs":[{"id":7}]}'),
+                "/runs": (0, '{"total_count":2}'),
+                "/rerun": (4, '{"ignored":true}'),
+            },
+        )
+        env = shim_env(fake_bin)
+        jobs = ["api", "repos/o/r/jobs?per_page=1", "--jq", ".jobs[].id"]
+        runs = ["api", "-X", "GET", "repos/o/r/runs"]
+        rerun = ["api", "-X", "POST", "repos/o/r/rerun"]
+        unrouted = ["api", "repos/o/r/other"]
+        non_api = ["issue", "list", "/jobs"]
+
+        first = _run(["gh", *jobs], env)
+        second = _run(["gh", *runs], env)
+        failed = _run(["gh", *rerun], env)
+        missed = _run(["gh", *unrouted], env)
+        rejected = _run(["gh", *non_api], env)
+
+        assert (first.returncode, first.stdout.strip()) == (0, "7")
+        assert (second.returncode, second.stdout) == (0, '{"total_count":2}')
+        assert (failed.returncode, failed.stdout) == (4, "")
+        assert missed.returncode == 2
+        assert rejected.returncode == 2
+        assert_gh_calls(fake_bin, [jobs, runs, rerun, unrouted, non_api])
