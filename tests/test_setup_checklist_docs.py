@@ -217,6 +217,14 @@ def test_setup_treats_an_unset_origin_head_as_information() -> None:
     assert "`git remote set-head origin -a`. That is not a failure." in step
 
 
+def test_setup_stops_when_the_handoff_check_fails() -> None:
+    step = _step(7)
+    assert "**If any check in this step fails:**" in step
+    assert "report which one and the fix" in step
+    assert "update the installed scripts" in step
+    assert "Do not enqueue or dispatch until the check passes." in step
+
+
 def test_setup_blocks_only_on_the_required_facts() -> None:
     step = _step(8)
     required, information = step.split("**Information only.**")

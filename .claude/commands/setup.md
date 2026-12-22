@@ -125,6 +125,8 @@ Without the grant a headless worker may be denied `cw` calls. This checklist dem
 3. A repository with no main checkout cannot be checked this way. Confirm the committed line with `git show origin/<default>:.claude/project-config.yaml`.
 4. Confirm that the ship-it file arms auto-merge only through `arm-automerge` and runs no direct `gh pr merge`.
 
+**If any check in this step fails:** report which one and the fix (for example, update the installed scripts). Do not enqueue or dispatch until the check passes.
+
 ### Step 8: Verify who can merge
 
 This step applies to repositories with a GitHub PR flow; step 9 covers the rest.
