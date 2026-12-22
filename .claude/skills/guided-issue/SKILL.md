@@ -431,8 +431,11 @@ Overrides:
 - Skip Steps 2a and 2b of Step 4d. The section above replaced them.
 - Do not run item 4 of Step 4d, which posts its own PR-link comment, including on a
   resume with an open PR. The `pr-link` stop below replaces it.
-- Before you append the review adjudication to the PR body, read the body. Skip the
-  append when it already has a `## Review adjudication` section.
+- Before you write the review adjudication into the PR body, read the body. With no
+  `## Review adjudication` section, append it. When the section is there and
+  `.cw/deferred-findings.md` has entries the body lacks, replace that section at the
+  `pr-body` stop, and never add a second one. Keep every entry and `ticket:` line the
+  body already has. When nothing is missing, write nothing.
 - A message that auto-merge is disabled here means the marker, not the setting.
 
 **STOP `finalize-push`.** Before every push that `/prep-pr` or ship-it reaches.

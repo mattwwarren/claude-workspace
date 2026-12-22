@@ -298,7 +298,12 @@ class TestOverrides:
     def test_finalize_runs_in_this_session(self) -> None:
         finalize = _flat(_sections()["5. Finalize"])
         assert "Do not spawn the Step 4c agent." in finalize
-        assert "already has a `## Review adjudication` section" in finalize
+        assert "With no `## Review adjudication` section, append it." in finalize
+        assert "has entries the body lacks, replace that section" in finalize
+        assert "never add a second one" in finalize
+        assert "Keep every entry and `ticket:` line the body already has." in finalize
+        assert "When nothing is missing, write nothing." in finalize
+        assert "Skip the append" not in finalize
 
     def test_finalize_posts_no_second_pr_link(self) -> None:
         finalize = _flat(_sections()["5. Finalize"])
