@@ -114,7 +114,7 @@ Make the running dispatcher honor each client's selected stops while other clien
 - **Wave:** 0
 - **Sprint:** 1
 - **Depends on:** none
-- **Context:** D-1 to D-5 live only in this RFC. The finalize helper, stage walk, gate recipes, onboarding and operator surfaces must agree on D-2 and D-3, so implementers and reviewers need a record to cite.
+- **Context:** Before this ticket, D-1 to D-5 lived only in this RFC. The finalize helper, stage walk, gate recipes, onboarding and operator surfaces must agree on D-2 and D-3, so implementers and reviewers need a record to cite.
 - **Scope:** D-1, D-2, D-3
 - **Acceptance:**
   - One ADR per decision that qualifies (expected: D-2 and D-3), written from `docs/adr/template.md`. Use the next free number at write time, since other branches may add ADRs. Each names the invariant, the modules that must honor it, the alternatives it closes off, and the test or ticket that enforces it (A1, B1, B2, B3).
@@ -130,7 +130,7 @@ Make the running dispatcher honor each client's selected stops while other clien
 - **Wave:** 0
 - **Sprint:** 1
 - **Depends on:** none
-- **Context:** This RFC changes enforcement paths that existing ADRs and `ARCHITECTURE.md` already govern, and nobody has checked how well the code conforms there. Two violations are known and open: #4230 (ADR-0019) and #2525 (ADR-0014).
+- **Context:** This RFC changes enforcement paths that existing ADRs and `ARCHITECTURE.md` already govern, and at filing nobody had checked how well the code conforms there. Two violations are known and open: #4230 (ADR-0019) and #2525 (ADR-0014).
 - **Scope:** D-5
 - **Acceptance:**
   - A report in `docs/` (with a machine-readable twin, following the `rfc-0024-m0-baseline-2026-12` pattern) that lists each Accepted ADR (0000 onward) and each `ARCHITECTURE.md` §7 principle and §8 anti-pattern that applies on those paths. For each, give the enforcement point (`file:line`), the test that fails on a violation, and a verdict: conforms, gap, or untested.

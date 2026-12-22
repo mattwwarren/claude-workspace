@@ -472,13 +472,14 @@ cites one of these.
     (existing setups keep current behavior), and enforcement lands with #4419
     and #4424. — Source:
     `docs/adr/0026-new-pr-workflows-leave-merging-to-a-human.md`
-19. A queue stage stop is enforced by the dispatcher, never by a skill alone
-    (the one exception, the orchestrator not releasing a stop by explicit CLI
-    command, is an ADR-0020 conduct rule); enforcement of the new stops before implementation and review lands with
-    #4420 and #4423. — Source:
+19. A queue stage stop must be enforced by the dispatcher, never by a skill
+    alone (the one exception, the orchestrator not releasing a stop by explicit
+    CLI command, is an ADR-0020 conduct rule). Today `requeue --stage`,
+    `add --stage` and `add --adopt-pr` run no stop check (#4423), and the new
+    stops before implementation and review do not exist yet (#4420). — Source:
     `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
-20. A training approval applies once and changes no setting; cw offers to
-    change future settings only after a complete guided run, and enforcement
+20. A training approval must apply once and change no setting; cw must offer
+    to change future settings only after a complete guided run. Enforcement
     lands with #4423 and #4424. — Source:
     `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
 21. One dispatch loop serves a state directory, and clients differ by settings

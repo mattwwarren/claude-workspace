@@ -95,9 +95,9 @@ def test_adr_states_its_relation_to_each_named_adr(name: str, related: str) -> N
         (
             _ADR_0027,
             (
-                "One approval releases one stop, for one ticket and one stage.",
+                "One approval must release one stop, for one ticket and one stage.",
                 "only after a complete guided run",
-                "is enforced by the dispatcher",
+                "must be enforced by the dispatcher",
                 "extends ADR-0020 decision item 2",
                 "the orchestrator notifies the human and does not approve or release "
                 "them",
@@ -147,8 +147,8 @@ def test_adr_0012_is_not_amended() -> None:
             "## §8 Anti-patterns",
             (
                 "18. A new PR workflow leaves its PR open with auto-merge off",
-                "19. A queue stage stop is enforced by the dispatcher",
-                "20. A training approval applies once and changes no setting",
+                "19. A queue stage stop must be enforced by the dispatcher",
+                "20. A training approval must apply once and change no setting",
                 "21. One dispatch loop serves a state directory",
                 *(f"docs/adr/{name}" for name in _NEW_ADRS),
             ),
