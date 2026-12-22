@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.133.0] - 2026-12-22
+
 ### Added
 
 - `cw init NAME --remove` undoes a client's setup and keeps files edited since. `--dry-run` previews it (#4419).
