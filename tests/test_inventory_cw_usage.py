@@ -201,6 +201,8 @@ class TestInvocationExtraction:
             "cat > notes.md <<'EOF'\ncw start\ncw status\nEOF\n",
             "git commit -m \"$(cat <<'EOF'\ndon't use cw status\nEOF\n)\"",
             'git commit -m "$(cat <<\'EOF\'\nrun "a; cw status" first\nEOF\n)"',
+            'git commit -m "fix (#1)"; cat > f <<EOF\ncw status\nEOF',
+            'echo "$(date) (x"; cat > f <<EOF\ncw status\nEOF',
             "command -v cw",
             "grep -rn cw src",
             "ls src/cw",

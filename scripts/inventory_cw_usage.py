@@ -123,6 +123,8 @@ def _nest(stack: list[str], piece: str) -> None:
             stack.pop()
         else:
             stack.append(piece)
+    elif top == '"' and not piece.startswith("$("):
+        return  # a bare parenthesis in quotes is text
     elif piece in {"$((", "(("}:
         stack += ["a", "a"]
     elif piece in {"$(", "("}:
