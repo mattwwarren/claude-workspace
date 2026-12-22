@@ -224,7 +224,8 @@ class TestReftableFallback:
         calls: list[list[str]] = []
 
         def _run(argv: list[str], **_k: object) -> subprocess.CompletedProcess[str]:
-            calls.append(argv)
+            assert argv[0] == "git"
+            calls.append(argv[1:])
             return result
 
         monkeypatch.setattr(worktree_git.subprocess, "run", _run)
@@ -238,10 +239,10 @@ class TestReftableFallback:
         calls = self._answer(monkeypatch, done)
 
         assert read_branch(repo) == "answer"
-        assert calls == [["git", "branch", "--show-current"]]
+        assert calls == [["branch", "--show-current"]]
         calls.clear()
         assert read_head_sha(repo) == "answer"
-        assert calls == [["git", "rev-parse", "HEAD"]]
+        assert calls == [["rev-parse", "HEAD"]]
 
     @pytest.mark.parametrize(("code", "stdout"), [(128, "HEAD\n"), (0, "\n")])
     def test_failed_or_empty_rev_parse_is_none(
