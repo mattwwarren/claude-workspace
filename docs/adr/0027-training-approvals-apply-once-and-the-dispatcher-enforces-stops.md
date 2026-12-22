@@ -35,13 +35,24 @@ skill can guide the choices inside a phase but cannot be what holds the queue.
   policy is resolved for a row.
 - `src/cw/dev_queue/approval.py`: an approval advances the one row it names.
 - `src/cw/dev_queue/requeue/stage_gate.py`: a forward
-  `cw dev-queue requeue --stage` moves a row with no worker result to route. It
-  must check the stops it would cross, or refuse. The approved plan it requires
-  for IMPL is not a stop check.
+  `cw dev-queue requeue --stage` moves a row with no worker result to route.
+  Run by the orchestrator, a worker or a recipe, it must check the stops it
+  would cross, or refuse. A human's explicit `requeue --stage` is that human's
+  release of the stop before the stage it names, for that ticket only. That
+  includes the documented step after `approve --override-must-fix`: the
+  override is stamp-only, and `requeue --stage finalize` is a human step on a
+  ticket with a finalize hold, operator signoff or `scope_hint: large`. The
+  command does not tell cw whether a human or the orchestrator ran it, so B1
+  and B2 must not infer that. They must keep a way for the human's command to
+  cross the stop; refusing it for every caller would strand the overridden
+  branch. The orchestrator stays bound not to release the stop (ADR-0020). The
+  approved plan the command requires for IMPL is not a stop check.
 - `src/cw/dev_queue/crud.py`: `cw dev-queue add --stage` can create a row at a
-  later stage. It must check the stops before that stage, or refuse.
+  later stage. It must check the stops before that stage, or refuse, under the
+  same rule for who is asking as `requeue --stage`.
 - `src/cw/adopt_pr.py`: an adopted row enters directly at IMPL or REVIEW. It
-  must check the stops before its entry stage, or refuse.
+  must check the stops before its entry stage, or refuse, under the same rule:
+  a human's explicit `add --adopt-pr` releases the stop before the entry stage.
 - `src/cw/reconcile/gate_recipes.py`: recipes release worker-reported parks,
   never a hold the owner set.
 - `src/cw/models/orchestrator_config/lane.py`: where a lane's stops are
