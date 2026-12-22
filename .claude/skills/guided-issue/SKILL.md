@@ -43,6 +43,8 @@ exercised live.
 - Never add this ticket to the dev queue, and never start a queue loop or a
   channel server. Skip any step of a phase doc that needs a dev-queue row.
 - One ticket per run. There is no headless mode and no result sentinel.
+- A `.claude/cw-context.json` found in this worktree belongs to an earlier run. Never
+  take a client, ticket, headless flag or review mode from it.
 
 Placeholders: `<client>` is the cw client registered for this repository,
 `<branch-name>` is `<prefix>/<ticket-id>` (the client's `feature_branch_prefix`,
@@ -135,12 +137,14 @@ Then check the following. All of it only reads.
 ```bash
 cw guided --help
 cw review decided --help
+cw review adjudicate --help
 cw review converge config
 gh repo view --json nameWithOwner,viewerPermission
 ```
 
-- `cw review decided --help` must list `--no-row-plan`. If either help fails, cw is
-  too old: stop.
+- `cw review decided --help` must list `--no-row-plan`, and
+  `cw review adjudicate --help` must list `--no-debt-filing`. If one is missing or a
+  help fails, cw is too old: stop.
 - Every copy of the finalize script that exists must know `no-arm`. This command
   prints each copy that does not. If it prints one, publishing is off until that
   copy is updated:
@@ -287,8 +291,13 @@ Overrides:
 cw review decided <ticket-id> -c <client> --no-row-plan .cw/plan.md
 ```
 
-- Call `cw review adjudicate` without `-c` or `--ticket`, so it files no
-  review-debt issue. Finalize asks about the deferrals that have no ticket.
+- Review is blocking here, whatever `cw review converge config` prints. Never run
+  `cw review converge record-round`, which can file review debt on its own.
+- Adjudicate only with
+  `cw review adjudicate --no-debt-filing --deferred-findings-out .cw/deferred-findings.md -`,
+  with no `-c` or `--ticket`. Skip the review-debt filing step of Checkpoint 3a: no
+  `cw review debt` command and no filing on a tracker. Finalize asks about the
+  deferrals that have no ticket.
 - In Step 3b, take the branch for a run with no context file: the fix agent runs in
   this session, and no handoff is recorded. Its two asks are the `review-fix` and
   `review-push` stops below.

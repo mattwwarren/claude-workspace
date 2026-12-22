@@ -7,17 +7,30 @@ The detection fences of the phase docs are run in bash against a sandbox.
 
 from __future__ import annotations
 
+import json
 import re
+import shlex
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 import yaml
+from click.testing import CliRunner
 
+from cw.cli import main
+from tests._cli_review_helpers import (
+    _accepted_payload,
+    _defer_entry,
+    _seed_review_row,
+    _session_repo,
+    _verdict_payload,
+)
+from tests._review_debt_helpers import _register_debt_client, _stub_visibility
 from tests._shared.git_repos import _clean_git_env, git_in
 from tests._shared.guard_fences import substitute_fence_placeholders
 from tests._shared.workflow_text import _bash_fences, _cmd, _skill
+from tests._tool_fakes import FakeGhCli
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -46,6 +59,7 @@ _NO_STOP = (
     "cw guided --help",
     "cw review decided ",
     "cw review converge config",
+    "cw review adjudicate --help",
     "cw post-comment ",
     "git check-ignore ",
     "git rev-parse HEAD",
@@ -108,6 +122,12 @@ _STOPS = {
         "ci-push",
     ],
 }
+
+
+_ADJUDICATE = (
+    "cw review adjudicate --no-debt-filing --deferred-findings-out"
+    " .cw/deferred-findings.md -"
+)
 
 
 def _doc() -> str:
@@ -251,8 +271,18 @@ class TestOverrides:
         assert "Skip `record-plan-decisions`." in plan
         review = _flat(_sections()["4. Review"])
         assert "--no-row-plan .cw/plan.md" in review
-        assert "Call `cw review adjudicate` without `-c` or `--ticket`" in review
         assert "no handoff is recorded" in review
+
+    def test_review_files_nothing_whatever_context_is_left_over(self) -> None:
+        review = _flat(_sections()["4. Review"])
+        assert f"`{_ADJUDICATE}`" in review
+        assert "Skip the review-debt filing step" in review
+        assert "Never run `cw review converge record-round`" in review
+        assert "`cw review adjudicate --help` must list `--no-debt-filing`" in _flat(
+            _sections()["1. Intake"]
+        )
+        rules = _flat(_sections()["Rules"])
+        assert "belongs to an earlier run" in rules
 
     def test_review_fix_agent_gets_no_push_instruction(self) -> None:
         review = _flat(_sections()["4. Review"])
@@ -389,6 +419,43 @@ class TestReviewDebt:
         assert "Start at the marker check in [Finalize](#5-finalize)" in resume
         finalize = _sections()["5. Finalize"]
         assert finalize.index("no-arm status") < finalize.index("STOP `review-debt`")
+
+
+class TestLeftoverContext:
+    """A reused worktree keeps an earlier run's context file and queue row."""
+
+    @pytest.mark.parametrize("skill_command", [True, False])
+    def test_only_the_skills_adjudicate_command_files_nothing(
+        self,
+        skill_command: bool,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        repo = _session_repo(make_git_repo, monkeypatch, client="acme", ticket_id="7")
+        _register_debt_client(repo, name="acme", auto_create_issues=True)
+        _stub_visibility(monkeypatch, "PRIVATE")
+        _seed_review_row("7", "acme")
+        gh = FakeGhCli().install(monkeypatch)
+        gh.reply("gh", "label", "create")
+        gh.reply("gh", "issue", "list", stdout="[]")
+        gh.reply("gh", "issue", "create", stdout="https://github.com/o/r/issues/9\n")
+        args = shlex.split(_ADJUDICATE)[1:]
+        if not skill_command:
+            args.remove("--no-debt-filing")
+        payload = {
+            "verdict": _verdict_payload(
+                _accepted_payload(line_start=2, line_end=2, file="src/thing.py")
+            ),
+            "adjudications": [_defer_entry(file="src/thing.py")],
+        }
+
+        result = CliRunner().invoke(main, args, input=json.dumps(payload))
+
+        assert result.exit_code == 0, result.output
+        creates = [a for a in gh.argvs() if a[:3] == ["gh", "issue", "create"]]
+        # Without the flag the same leftover state files, so the test can fail.
+        assert len(creates) == (0 if skill_command else 1)
+        assert (repo / ".cw" / "deferred-findings.md").is_file()
 
 
 def _detection_fence(name: str) -> str:

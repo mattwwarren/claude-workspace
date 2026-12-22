@@ -230,6 +230,15 @@ class _AdjudicateInput(BaseModel):
         "ticket_id in .claude/cw-context.json; see -c."
     ),
 )
+@click.option(
+    "--no-debt-filing",
+    is_flag=True,
+    help=(
+        "File no review debt, whatever -c, --ticket or .claude/cw-context.json "
+        "say. --deferred-findings-out is still written; without it the deferrals "
+        "are not persisted."
+    ),
+)
 @handle_errors
 def review_adjudicate(
     path: str,
@@ -237,6 +246,7 @@ def review_adjudicate(
     client: str | None,
     ticket: str | None,
     ledger_path: Path,
+    no_debt_filing: bool,
 ) -> None:
     """Stamp adjudication outcomes into a ReviewVerdict (#1805).
 
@@ -274,9 +284,10 @@ def review_adjudicate(
 
     After the verdict is stamped and any --deferred-findings-out artifact is
     written, every ticketless defer entry is filed as a review-debt ticket
-    (RFC 0017 D-7). Filing never changes the verdict or the exit code: a
-    failure prints one stderr line per entry plus friction
-    debt_filing_failed: <n> and exits 0. Without --deferred-findings-out the
+    (RFC 0017 D-7), unless --no-debt-filing is given. Filing never changes
+    the verdict or the exit code: a failure prints one stderr line per entry
+    plus friction debt_filing_failed: <n> and exits 0.
+    Without --deferred-findings-out the
     default artifact exists only inside a cw session (a .claude/cw-context.json
     naming a ticket at the git toplevel); outside one nothing is read, written
     or filed (friction debt_filing: skipped_no_session, #3113). An entry naming
@@ -295,7 +306,8 @@ def review_adjudicate(
 
     # #3041: file review debt after the artifact write, before the verdict
     # echo; it degrades on every failure and never changes the exit code.
-    run_debt_filing(client, ticket, deferred_findings_out, applied)
+    if not no_debt_filing:
+        run_debt_filing(client, ticket, deferred_findings_out, applied)
     click.echo(verdict.model_dump_json(indent=2))
 
 
