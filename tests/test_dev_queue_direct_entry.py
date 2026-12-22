@@ -404,6 +404,48 @@ class TestRequeue:
         assert queue_row().stage is Stage.REVIEW
 
 
+_FROM_ROWS = [
+    (QueueItemStatus.CANCELLED, "--from-cancelled", "from_cancelled"),
+    (QueueItemStatus.FAILED, "--from-failed", "from_failed"),
+    (QueueItemStatus.COMPLETED, "--from-completed", "from_completed"),
+]
+
+
+class TestRefusalNamesAnAdmittedCommand:
+    @pytest.mark.parametrize(
+        ("status", "flag", "kwarg"),
+        _FROM_ROWS,
+        ids=["cancelled", "failed", "completed"],
+    )
+    def test_a_terminal_row_command_carries_its_flag(
+        self, tmp_path: Path, status: QueueItemStatus, flag: str, kwarg: str
+    ) -> None:
+        _configure(tmp_path, impl=True)
+        seed_queue([make_task(stage=Stage.PLAN, status=status)])
+        with pytest.raises(RequeueStageError) as raised:
+            _requeue("review", operator=True, **{kwarg: True})
+        assert (
+            f"`cw dev-queue requeue ACM-1 -c acme --stage impl {flag}`"
+            " releases that one stop."
+        ) in str(raised.value)
+
+        _requeue("impl", operator=True, **{kwarg: True})
+        row = queue_row()
+        assert (row.stage, row.status) == (Stage.IMPL, QueueItemStatus.PENDING)
+
+    def test_a_row_no_requeue_admits_is_offered_no_release(
+        self, tmp_path: Path
+    ) -> None:
+        _configure(tmp_path, impl=True)
+        seed_queue([make_task(stage=Stage.PLAN, status=QueueItemStatus.RUNNING)])
+        with pytest.raises(RequeueStageError, match="impl_gate") as raised:
+            _requeue("review", operator=True)
+        message = str(raised.value)
+        assert "status is 'running'" in message
+        assert "releases that one stop" not in message
+        assert "--stage impl" not in message
+
+
 class TestRequeueCli:
     def test_operator_releases_one_stop_and_no_more(self, tmp_path: Path) -> None:
         _configure(tmp_path, impl=True)

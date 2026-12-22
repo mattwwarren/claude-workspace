@@ -20,6 +20,7 @@ from cw.dev_queue.lifecycle import (
     _stage_regress,
 )
 from cw.dev_queue.next_commands import dev_queue_command
+from cw.dev_queue.next_commands._common import _FROM_FLAGS
 from cw.dev_queue.refusal import (
     bound_session,
     refusal_hint,
@@ -37,6 +38,7 @@ from cw.models.scope_recovery import awaits_plan_signature
 from cw.worktree import resolve_task_worktree
 
 if TYPE_CHECKING:
+    from cw.dev_queue.direct_entry import UnreleasedStop
     from cw.models import ClientConfig, TicketTask
 
 
@@ -120,6 +122,18 @@ def _refuse_held_past_plan(task: TicketTask, target_stage: Stage) -> None:
     raise RequeueStageError(msg)
 
 
+def _release_advice(task: TicketTask, stages: list[Stage], stop: UnreleasedStop) -> str:
+    """How the operator releases *stop*, given what the row's status admits."""
+    flag = _FROM_FLAGS.get(task.status)
+    if flag is None and task.status not in _REGRESSABLE_STATUSES:
+        state_error = _requeue_state_error_message(task.ticket_id, task.status)
+        hint = refusal_suffix_for_stages(task, bound_session(task), stages)
+        return f"{state_error}{hint}"
+    extra = () if flag is None else (flag,)
+    release = dev_queue_command("requeue", task, "--stage", stop.stage.value, *extra)
+    return f"`{release}` releases that one stop."
+
+
 def _refuse_unreleased_stop(
     task: TicketTask,
     stages: list[Stage],
@@ -141,11 +155,10 @@ def _refuse_unreleased_stop(
         return
     if not operator_release:
         raise RequeueStageError(worker_refusal(task, stop))
-    release = dev_queue_command("requeue", task, "--stage", stop.stage.value)
     msg = (
         f"Cannot requeue ticket '{task.ticket_id}' to stage '{target_stage.value}':"
-        f" {stop.key} stops it before '{stop.stage.value}'. `{release}` releases"
-        " that one stop."
+        f" {stop.key} stops it before '{stop.stage.value}'."
+        f" {_release_advice(task, stages, stop)}"
     )
     raise RequeueStageError(msg)
 
