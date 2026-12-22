@@ -128,7 +128,9 @@ Notes:
   differ. A stage worker also loads the user's settings. The `claude -p`
   reviewer passes `--setting-sources ""` and disables slash commands. Neither
   launch was run here.
-- The live Codex turns used the host's own Codex configuration, as cw does.
+- The live Codex turns used the host's own Codex configuration with one
+  override, `-c approval_policy=never`. cw passes no approval override, so its
+  Codex turns use the approval policy that configuration selects.
 - In the Claude isolation case, the linked-worktree cwd was read from the `init`
   event. The base revision is what the model reported, so the row carries the
   weaker evidence kind.
