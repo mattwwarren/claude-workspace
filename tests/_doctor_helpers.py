@@ -164,14 +164,18 @@ def make_client(
     extra: dict[str, object] = {} if bindings is None else {"bindings": bindings}
     if profile is not None:
         extra["worker_profile"] = profile
-    return ClientConfig(
-        name=name,
-        workspace_path=workspace_path
-        if workspace_path is not None
-        else default_path("doctor-client"),
-        lanes=list(lanes),
-        pipeline=make_stage_pipeline({**(executors or {}), Stage.REVIEW: backend}),
-        review=review if review is not None else ReviewConfig(),
-        tracker_mcp_gate=tracker_mcp_gate,
-        **extra,
+    return ClientConfig.model_validate(
+        {
+            "name": name,
+            "workspace_path": workspace_path
+            if workspace_path is not None
+            else default_path("doctor-client"),
+            "lanes": list(lanes),
+            "pipeline": make_stage_pipeline(
+                {**(executors or {}), Stage.REVIEW: backend}
+            ),
+            "review": review if review is not None else ReviewConfig(),
+            "tracker_mcp_gate": tracker_mcp_gate,
+            **extra,
+        }
     )

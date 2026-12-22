@@ -1,7 +1,8 @@
 """Operator grant of a ``plan_scope_drift`` park (GitHub #2337).
 
 ``cw dev-queue approve --scope-drift <paths>`` stamps the operator-approved
-extra files and the branch's current origin HEAD onto a row parked
+extra files and the branch's current origin HEAD onto a row (the recorded
+stage base instead, when origin has no such branch yet, #4442) parked
 BLOCKED_ON_USER at IMPL with ``blocked_reason`` ``plan_scope_drift``, then
 re-queues IMPL in place. A separate entry point from ``approve_ticket``
 because that park carries no approval-gate status or disposition.
@@ -18,12 +19,14 @@ from __future__ import annotations
 
 import json
 import logging
+import shlex
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TypedDict
 
 import yaml
 
+from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, capture_head_sha
 from cw.atomic import atomic_write_text
 from cw.auto_dev_result import PLAN_SCOPE_DRIFT_BLOCKER_REASON
 from cw.config import dev_queue_file, get_client
@@ -41,7 +44,7 @@ from cw.dev_queue.scope_drift_guard import (
 from cw.dev_queue.storage import _lock, load_dev_queue, save_dev_queue
 from cw.events import record_event
 from cw.exceptions import ApproveGateError, CwError
-from cw.gh import branch_head_sha_on_origin
+from cw.gh import branch_exists_on_origin, branch_head_sha_on_origin
 from cw.models import (
     SCOPE_DRIFT_APPROVED_EXTRA_FILES_KEY,
     SCOPE_DRIFT_APPROVED_HEAD_KEY,
@@ -62,6 +65,8 @@ from cw.scope_grants import (
 from cw.worktree import _git_dir
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from cw.dev_queue.scope_drift_guard import ScopeGrantExpectation
     from cw.models import DevQueueStore, TicketTask
 
@@ -180,12 +185,17 @@ def approve_scope_drift_ticket(
     ancestry), then re-queues IMPL in place so a fresh session re-runs gate 2
     with the grant in its ``queue_metadata``.
 
+    When origin definitely has no such branch (IMPL parked before the first
+    push, #4442), the grant binds to the row's ``stage_base_ref`` instead,
+    but only while the local branch is still exactly there.
+
     Returns a :class:`ScopeDriftApproval` (extra_files as stamped).
 
     Raises:
         ApproveGateError: if the row is not parked for plan_scope_drift at
             IMPL, *extra_files* is empty, or the branch head cannot be
-            resolved on origin. Nothing is mutated on any of these paths.
+            resolved on origin and the unpushed-branch binding does not
+            apply. Nothing is mutated on any of these paths.
         CwError: if no matching task is found.
     """
     facts = gather_grant_facts(client_name, repo)
@@ -378,19 +388,60 @@ def _grant_head(
     ticket_id = task.ticket_id
     client_cfg = get_client(task.client)
     branch = resolve_feature_branch(ticket_id, client_cfg, task)
-    head_sha, _gh_available = branch_head_sha_on_origin(
-        branch, cwd=_git_dir(client_cfg)
+    repo = _git_dir(client_cfg)
+    head_sha, gh_available = branch_head_sha_on_origin(branch, cwd=repo)
+    if head_sha is not None:
+        return head_sha
+    if gh_available:
+        # The head lookup cannot tell "absent" from "unknown"; only a definite
+        # False here means the branch was never pushed (#4442).
+        exists, _ = branch_exists_on_origin(branch, cwd=repo)
+        if exists is False:
+            return _unpushed_grant_head(task, repo, branch, approved_files)
+    msg = (
+        f"Cannot approve scope drift for ticket '{ticket_id}': could not"
+        f" resolve the head of origin/{branch} (gh unavailable, branch not"
+        " pushed, or a transient error) -- the approval has nothing to be"
+        f" bound to. Retry once origin/{branch} resolves:"
+        f" `{_scope_drift_command(task, ','.join(approved_files))}`."
     )
-    if head_sha is None:
-        msg = (
-            f"Cannot approve scope drift for ticket '{ticket_id}': could not"
-            f" resolve the head of origin/{branch} (gh unavailable, branch not"
-            " pushed, or a transient error) -- the approval has nothing to be"
-            f" bound to. Retry once origin/{branch} resolves:"
-            f" `{_scope_drift_command(task, ','.join(approved_files))}`."
+    raise ApproveGateError(msg)
+
+
+def _unpushed_grant_head(
+    task: TicketTask, repo: Path, branch: str, approved_files: list[str]
+) -> str:
+    """The stage base, when the never-pushed local *branch* is still on it."""
+    local = capture_head_sha(
+        repo,
+        ref=f"refs/heads/{branch}",
+        strict=False,
+        timeout=LOCAL_GIT_TIMEOUT_SECONDS,
+    )
+    if local and local == task.stage_base_ref:
+        return local
+    push = f"git -C {shlex.quote(str(repo))} push origin {branch}"
+    if not local:
+        remedy = (
+            f"no local branch {branch} could be read in {repo}, so there is"
+            f" nothing to bind to or push. Retry once origin/{branch} resolves"
         )
-        raise ApproveGateError(msg)
-    return head_sha
+    elif task.stage_base_ref is None:
+        remedy = (
+            "no stage base was recorded for this row. Check what"
+            f" {branch} holds, then run `{push}`. Then retry"
+        )
+    else:
+        remedy = (
+            f"the local {branch} is not at this stage's recorded base. If it"
+            f" holds the work, run `{push}`. Then retry"
+        )
+    msg = (
+        f"Cannot approve scope drift for ticket '{task.ticket_id}': origin has"
+        f" no {branch}, and {remedy}:"
+        f" `{_scope_drift_command(task, ','.join(approved_files))}`."
+    )
+    raise ApproveGateError(msg)
 
 
 def drop_stale_review_feedback(task: TicketTask, head_sha: str) -> str | None:

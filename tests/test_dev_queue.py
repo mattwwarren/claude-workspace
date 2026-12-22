@@ -8259,6 +8259,7 @@ class TestApproveScopeDrift:
         monkeypatch: pytest.MonkeyPatch,
         *,
         head: tuple[str | None, bool] = (_APPROVED_HEAD, True),
+        exists: tuple[bool | None, bool] = (None, True),
         status: QueueItemStatus = QueueItemStatus.BLOCKED_ON_USER,
         stage: Stage = Stage.IMPL,
         blocked_reason: str = "plan_scope_drift",
@@ -8287,6 +8288,10 @@ class TestApproveScopeDrift:
 
         monkeypatch.setattr(
             "cw.dev_queue.scope_drift.branch_head_sha_on_origin", _fake_head
+        )
+        monkeypatch.setattr(
+            "cw.dev_queue.scope_drift.branch_exists_on_origin",
+            lambda _branch, **_kwargs: exists,
         )
         monkeypatch.setattr(
             "cw.operator_identity.cached_gh_login", lambda: "test-operator"

@@ -3608,6 +3608,39 @@ class TestReviewRecipeKeyValidation:
             )
 
 
+class TestWorktreeSetup:
+    """#4445: the per-client worktree_setup commands."""
+
+    def _client(self, **extra: object) -> ClientConfig:
+        return ClientConfig.model_validate(
+            {"name": "acme", "workspace_path": Path("/dev/null"), **extra}
+        )
+
+    def test_defaults_to_empty(self) -> None:
+        assert self._client().worktree_setup == []
+
+    def test_argv_lists_load(self) -> None:
+        commands = [["npm", "ci"], ["uv", "sync", "--locked"]]
+
+        assert self._client(worktree_setup=commands).worktree_setup == commands
+
+    @pytest.mark.parametrize(
+        ("commands", "message"),
+        [
+            (["npm ci"], "valid list"),
+            ([[]], "non-empty argv list"),
+            ([["npm", "ci"], ["npm", ""]], "is empty or contains NUL"),
+            ([["npm", "c\0i"]], "is empty or contains NUL"),
+        ],
+        ids=["shell-string", "empty-argv", "empty-argument", "nul-argument"],
+    )
+    def test_malformed_commands_are_rejected(
+        self, commands: list[object], message: str
+    ) -> None:
+        with pytest.raises(ValidationError, match=message):
+            self._client(worktree_setup=commands)
+
+
 _MECHANICAL_ENTRY: dict[str, object] = {
     "paths": ["migrations/**", "max_migration.txt"],
     "repair_command": ["scripts/rechain.sh", "--fix"],

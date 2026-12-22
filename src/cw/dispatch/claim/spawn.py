@@ -3,7 +3,8 @@
 The path a row takes once :func:`~cw.dispatch.claim.screening._claim_next_pending`
 has claimed it RUNNING: the codex capability gate, worktree creation (with the
 #2213 occupied-worktree deferral and the stale-tree liveness, dirty and removal
-guards), the #1286 approved-plan bypass, the executor spawn, and the failure
+guards), the client's opt-in ``worktree_setup`` commands (#4445), the #1286
+approved-plan bypass, the executor spawn, and the failure
 routing: back to PENDING for a failure before any worker exists, or, once a
 worker has launched, keeping the row RUNNING and paging the operator (#2502).
 Extracted verbatim from the historical flat ``cw.dispatch.claim`` module by the
@@ -24,6 +25,7 @@ from cw.dev_queue import (
     load_dev_queue,
     save_dev_queue,
 )
+from cw.dev_queue.dispositions import WORKTREE_SETUP_FAILED_DISPOSITION
 from cw.dev_queue.lifecycle import _advance_stage
 from cw.dev_queue.next_commands import dev_queue_command
 from cw.dev_queue.plan_ledger_gate import plan_ledger_pending
@@ -32,6 +34,7 @@ from cw.dispatch.claim.claimed_row import _stamp_spawn_success
 from cw.dispatch.claim.events import _emit_worktree_occupied_skip_event
 from cw.dispatch.claim.outcome import _SpawnOutcome, park_before_spawn
 from cw.dispatch.claim.preflight_reach import preflight_before_spawn
+from cw.dispatch.claim.worktree_setup import run_worktree_setup
 from cw.events import record_event
 from cw.exceptions import (
     ClaudeBinaryNotFoundError,
@@ -42,6 +45,8 @@ from cw.exceptions import (
     WorkerLaunchedError,
     WorktreeError,
     WorktreeOccupiedError,
+    WorktreeSetupClaimLostError,
+    WorktreeSetupError,
 )
 from cw.executor import resolve_executor, resolve_pipeline_stages
 from cw.models import (
@@ -286,13 +291,37 @@ def _park_missed_signature_mover(
 def _handle_claim_refusal(
     task: TicketTask,
     client: ClientConfig,
-    exc: HookContextConflictError | PlanSignatureHoldError,
+    exc: (
+        HookContextConflictError
+        | PlanSignatureHoldError
+        | WorktreeSetupClaimLostError
+        | WorktreeSetupError
+    ),
     *,
     emit: Callable[[str], None] | None,
 ) -> _SpawnOutcome:
-    """Route the two refusals that must never reach the spawn-error path."""
+    """Route the refusals that must never reach the spawn-error path.
+
+    A hook-context conflict, a missed plan signature, a failed
+    ``worktree_setup`` command (parked, uncharged), and a claim lost while
+    setup ran (#4445), whose row belongs to another process and is not touched.
+    """
     if isinstance(exc, PlanSignatureHoldError):
         return _park_missed_signature_mover(task, client, exc)
+    if isinstance(exc, WorktreeSetupClaimLostError):
+        _log.warning("dispatch_tick: %s; not spawning", exc)
+        return _SpawnOutcome()
+    if isinstance(exc, WorktreeSetupError):
+        _log.warning(
+            "dispatch_tick: parking %s/%s: %s", client.name, task.ticket_id, exc
+        )
+        return park_before_spawn(
+            task,
+            client,
+            disposition=WORKTREE_SETUP_FAILED_DISPOSITION,
+            breadcrumbs=str(exc),
+            count_streak=False,
+        )
     return _handle_hook_context_conflict(task, client, exc, emit=emit)
 
 
@@ -782,6 +811,8 @@ def _spawn_claimed_task(
         # implementation could still return the same path.
         check_not_main_checkout(worktree_path, client)
 
+        run_worktree_setup(task, client, worktree_path)
+
         if task.stage == Stage.PLAN:
             _apply_plan_bypass_if_available(task, client, worktree_path)
         # #3772: re-derive the scope-drift transport from the verified ledger.
@@ -850,8 +881,13 @@ def _spawn_claimed_task(
         return _SpawnOutcome(
             usage_limit_detected=True, usage_limit_reset_at=exc.reset_at
         )
-    except (HookContextConflictError, PlanSignatureHoldError) as exc:
-        # Narrow catch ahead of the broad handler below (order matters — both
+    except (
+        HookContextConflictError,
+        PlanSignatureHoldError,
+        WorktreeSetupClaimLostError,
+        WorktreeSetupError,
+    ) as exc:
+        # Narrow catch ahead of the broad handler below (order matters — all
         # are plain CwError subclasses and would otherwise fall through). One
         # handler keeps this function inside its PLR0911 return budget. See
         # _handle_claim_refusal.

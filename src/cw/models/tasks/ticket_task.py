@@ -301,7 +301,8 @@ class TicketTask(BaseModel):
     # REVIEW-to-IMPL repair redispatch still carries the approved paths.
     # None = no transport for this spawn.
     scope_drift_approved_extra_files: list[str] | None = None
-    # The branch's origin HEAD SHA when the grant above was given — its binding,
+    # The branch's origin HEAD SHA when the grant above was given (the stage
+    # base when the branch was not yet on origin, #4442) — its binding,
     # in the role plan_approved_fingerprint plays for plan_approved_at. Gate 2
     # honors the grant only while this SHA is an ancestor of origin/<branch>
     # (more commits on top are fine; a force-push or rewrite voids it). Same
