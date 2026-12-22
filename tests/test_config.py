@@ -31,6 +31,7 @@ import cw.config
 from cw import _flock
 from cw._config_migrate import migrate_cw_state
 from cw._flock import SESSIONS_LOCK_TIMEOUT_ENV
+from cw._lock_guard import held_locks
 from cw.config import (
     _REAL_CONFIG_DIR,
     _REAL_STATE_DIR,
@@ -49,6 +50,7 @@ from cw.config import (
 )
 from cw.dev_queue import dev_queue_lock
 from cw.exceptions import (
+    CLIENTS_LOCK_NAME,
     CwError,
     CwLockReentrancyError,
     SessionsLockTimeoutError,
@@ -1052,6 +1054,75 @@ class TestShowConfig:
         output = capsys.readouterr().out
         assert "worktrees:" in output
         assert str(worktree_dir) in output
+
+
+class TestInitClientCallbacks:
+    """``before_write`` and ``after_write`` bracket the registry write (#4419)."""
+
+    def test_order_lock_and_exact_bytes(
+        self, tmp_config_dir: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        path = tmp_config_dir / ".config" / "cw" / "clients.yaml"
+        seen: list[tuple[str, bool, tuple[str, ...]]] = []
+        sealed: list[bytes] = []
+
+        def _note(step: str) -> None:
+            registered = path.exists() and "proj" in path.read_text()
+            seen.append((step, registered, tuple(h.name for h in held_locks())))
+
+        def _before() -> Callable[[], None]:
+            _note("before")
+            return lambda: _note("undo")
+
+        def _after(data: bytes) -> None:
+            _note("after")
+            sealed.append(data)
+
+        init_client(
+            "proj", make_git_repo("proj"), before_write=_before, after_write=_after
+        )
+
+        lock = (CLIENTS_LOCK_NAME,)
+        assert seen == [("before", False, lock), ("after", True, lock)]
+        assert sealed == [path.read_bytes()]
+
+    def test_duplicate_name_never_reaches_before_write(
+        self, tmp_config_dir: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        repo = make_git_repo("proj")
+        init_client("proj", repo)
+
+        def _before() -> Callable[[], None]:
+            pytest.fail("must not run")
+
+        with pytest.raises(CwError, match="already exists"):
+            init_client("proj", repo, before_write=_before)
+
+    @pytest.mark.parametrize("with_undo", [True, False])
+    def test_failed_write_runs_the_undo_and_reraises(
+        self,
+        tmp_config_dir: Path,
+        make_git_repo: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        with_undo: bool,
+    ) -> None:
+        def _interrupt(*_args: object) -> None:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr("cw.config.atomic_write_text", _interrupt)
+        undone: list[str] = []
+
+        def _before() -> Callable[[], None]:
+            return lambda: undone.append("undo")
+
+        with pytest.raises(KeyboardInterrupt):
+            init_client(
+                "proj",
+                make_git_repo("proj"),
+                before_write=_before if with_undo else None,
+                after_write=lambda _data: undone.append("after"),
+            )
+        assert undone == (["undo"] if with_undo else [])
 
 
 class TestInitClient:
@@ -2686,7 +2757,8 @@ _CHILD_READY_TIMEOUT_S = 10.0
 # and its LockTimeoutError is caught so the verb proceeds.
 _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     ("cw/cli/maintenance.py", "doctor"): 1,  # `cw doctor --reap <SESSION>`
-    ("cw/cli/maintenance.py", "init"): 1,  # `cw init` -> init_client (#2501)
+    # `cw init` -> init_client (#2501); only git and gh reads precede it
+    ("cw/cli/maintenance.py", "_add_client"): 1,
     ("cw/cli/spawn.py", "_spawn_close_impl"): 1,  # `cw spawn close`
     # `cw spawn complete`: sessions_lock + nested dev_queue_lock (#2501)
     ("cw/cli/spawn.py", "_spawn_complete_impl"): 2,
@@ -2786,6 +2858,9 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     # cw start / cw doctor --reap + dispatch tick pre-pass
     ("cw/reconcile/core.py", "reconcile"): 1,
     ("cw/session_retention.py", "prune_sessions"): 1,  # session prune
+    # `cw init NAME --remove` (#4419): sessions, dev-queue and clients locks in
+    # rank order. Only git reads precede them, and no unattended loop reaches it.
+    ("cw/setup_record.py", "remove_client_setup"): 3,
 }
 # Call sites that pass a non-literal ``bounded=<name>``: they only forward their
 # caller's choice. Anything else computing ``bounded`` at runtime defeats the

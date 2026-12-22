@@ -84,7 +84,7 @@ Detect a base row from the `base_branch:` line of `cw dev-queue show <TICKET> -c
 
 #### `shipped`
 
-The PR auto-merges via `gh pr merge --auto`. Verify it landed: read `result.pr.url` from the Step 1 JSON (fall back to `raw_payload.pr.url` when it is absent) and substitute it for `<PR_URL>`:
+If `pr.auto_merge` is true in the result, the PR merges by itself. If it is false, leave the PR open and report it: the value can be a hold (such as missing UI evidence), so do not arm or merge it from this handler. Follow the result's `next_actions` where present, then only verify state. If a human asks for a direct merge: before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml` in your current directory. Verify whether it landed: read `result.pr.url` from the Step 1 JSON (fall back to `raw_payload.pr.url` when it is absent) and substitute it for `<PR_URL>`:
 
 ```bash
 gh pr view <PR_URL> --json mergeStateStatus,state,number,title
@@ -314,8 +314,15 @@ Recipe (validated 4× in the 1.1 waves — #387, #552, #554, #558):
    (note them in the PR body as deferred follow-ups) or apply 1–4 surgical fixes
    inline in the worker's worktree (`~/.cw/wt/<hash>/auto-dev-<n>`),
    re-run the full gate suite, commit, push to the same branch.
-4. **Open the PR yourself** from the sentinel's branch with auto-merge; the body
-   carries the sentinel's review summary + the salvage note. Never re-dispatch a
+4. **Open the PR yourself** from the sentinel's branch; the body carries the
+   sentinel's review summary + the salvage note.
+   Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge
+   --auto`. Before any direct `gh pr merge`, run
+   `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR
+   repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits
+   0. Otherwise leave the PR for a human. Do not decide from the
+   `.claude/project-config.yaml` in your current directory.
+   Never re-dispatch a
    ticket whose work is already pushed — a fresh worker redoes the hour.
 
 ## Failure modes

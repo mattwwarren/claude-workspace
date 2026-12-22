@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
 from unittest.mock import patch
@@ -33,14 +34,26 @@ from cw.stage_verification.finalize_arm import (
 from cw.stage_verification.finalize_pr import PR_MERGED, PR_OPEN
 from cw.stage_verification.finalize_result import FinalizeBlock
 from cw.stage_verification.posted_text import WITHHELD
+from tests._shared.cli_preflight import _write_project_config_yaml
+from tests._shared.git_repos import add_bare_origin, git_in
 from tests._shared.secret_cut_cases import (
     CUT_LEAK_MARKER,
     CUT_SECRET_CASES,
     NEXT_LINE_SECRET_CASES,
     NEXT_LINE_VALUE,
 )
-from tests._tool_fakes import FakeGhCli, ScriptStub, stub_prep_pr_finalize
+from tests._tool_fakes import (
+    ARM_VIEW_ARMED,
+    FakeGhCli,
+    ScriptStub,
+    gh_calls,
+    stub_gh_arm,
+    stub_prep_pr_finalize,
+)
 
+_REAL_SCRIPT = (
+    Path(__file__).resolve().parents[1] / ".claude" / "scripts" / "prep_pr_finalize.py"
+)
 _URL = "https://github.com/o/r/pull/7"
 _HEAD = "a" * 40
 _PR_INFO: dict[str, object] = {"number": 7, "url": _URL}
@@ -127,6 +140,32 @@ class TestCheckAutomergeAllowed:
             block = _blocked(check_automerge_allowed(repo, _PR_INFO))
         assert block.reason == "operator_unavailable"
         assert block.retry_eligible is True
+
+
+class TestRealScriptBaseRefVeto:
+    """The committed copy on the PR's base reaches codex finalize (ADR-0026)."""
+
+    def test_base_ref_false_with_branch_true_is_disallowed(
+        self,
+        make_git_repo: Callable[..., Path],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        main = make_git_repo("main-checkout")
+        _write_project_config_yaml(main, "pr:\n  auto_merge: false\n")
+        git_in(main, "add", ".claude")
+        git_in(main, "commit", "-m", "human merge")
+        add_bare_origin(main)
+        git_in(main, "checkout", "-b", "feature")
+        _write_project_config_yaml(main, "pr:\n  auto_merge: true\n")
+        script = main / ".claude" / "scripts" / "prep_pr_finalize.py"
+        script.parent.mkdir(parents=True)
+        script.symlink_to(_REAL_SCRIPT)
+        fake_bin = stub_gh_arm(tmp_path, [(0, "", ARM_VIEW_ARMED)])
+        monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
+
+        assert check_automerge_allowed(main, _PR_INFO) is False
+        assert [c[:2] for c in gh_calls(fake_bin)] == [["pr", "view"]]
 
 
 # --- arm-automerge ------------------------------------------------------------

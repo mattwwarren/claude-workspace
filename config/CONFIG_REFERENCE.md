@@ -3716,8 +3716,13 @@ parks every requeue, because there is no timer fallback (ADR-0014). Correct or
 remove its `quality_gates.ci_evidence` entry on the base branch (the map is read
 from the worktree's `origin/<base>` ref, so it must have fetched the change), or
 run the gate by hand and merge the PR yourself, then `cw dev-queue remove`
-the row. `pr.auto_merge: false` is not an escape: it is read from the
-worktree's own config, so setting it would change the head.
+the row.
+Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py
+check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge
+only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do
+not decide from the `.claude/project-config.yaml` in your current directory.
+`pr.auto_merge: false` is not an escape: on the PR's base branch or in the main
+checkout it keeps the PR unarmed, but it also reserves the merge for a human.
 
 - **Choosing check names.** Map a gate only to a check that really runs that
   gate on the same scope. An aggregate check that the repo requires for merge

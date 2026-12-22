@@ -1,28 +1,189 @@
 ---
-description: Discover project tools and write .claude/project-config.yaml
+description: Set up a repository for cw, with a preview, a human-merge default and an undo
 argument-hint: [--reset]
 allowed-tools: Bash, Read, Write, Glob, Grep, Agent, AskUserQuestion
 ---
 
-# /setup — Project Configuration Interview
+# /setup — Project Setup Checklist
 
-Discover the current project's available tools, interview the user for preferences, and write `.claude/project-config.yaml`. Downstream commands like `/graduate-plan` read this config for tracking and plan-exit preferences. Quality gate detection is handled separately by `prep_pr_state.py`.
+Set up one repository for `cw`: preview every change, ask who merges, register the client, write `.claude/project-config.yaml`, and check that the first PR waits for a human unless the owner chose otherwise. Downstream commands like `/graduate-plan` read the config for tracking and plan-exit preferences. Quality gate detection is handled separately by `prep_pr_state.py`.
 
 `.claude/` remains the canonical project-local namespace even when this workflow is reused from Codex or another wrapper. Do not introduce a parallel `.codex/` config tree for the same project concepts.
 
 ## Arguments
 
-- **--reset**: Regenerate config from scratch (ignore existing config)
+- **--reset**: Regenerate config from scratch (ignore existing config). It never overwrites an explicit `pr.auto_merge` value.
 
-## Instructions
+## Checklist
 
-### Step 1: Check for Existing Config
+Work through the steps in order. The discovery checks, interview questions, config template and ship-it bootstrap are in the reference sections below; the steps say when to use them.
 
-Look for `.claude/project-config.yaml` in the current working directory. If it exists and `--reset` was not passed, read it and ask: "Found existing project config. Want to update it, or start fresh?"
+### Step 1: Ask what to set up
 
-### Step 2: Auto-Discovery (no user input needed)
+Ask for the repository, the harness (Claude Code, Codex or OpenCode) and what you may change: files in the repository, this machine's `cw` configuration, or only a preview.
 
-Run these checks silently and collect results:
+Look for `.claude/project-config.yaml` at the main checkout root. If it exists and `--reset` was not passed, read it and ask: "Found existing project config. Want to update it, or start fresh?" Then run **Discovery** and **Interview** below.
+
+### Step 2: Preview every change
+
+Show this before any write, and get a yes for each table:
+
+1. **Repository.** One row for each file you would create or edit, with what changes: `.claude/project-config.yaml` with its exact `pr:` lines, and the ship-it file if one is missing.
+2. **Machine.** The entry `cw init` adds to `clients.yaml`.
+3. **Global grant, as a separate question.** `Bash(cw:*)` in the user settings file allows `cw` commands in every project. It is off unless the owner opts in.
+
+### Step 3: Ask who merges
+
+Always ask this, before `cw init`, and show the current value at the main checkout root:
+
+> "Who merges the PRs? `pr.auto_merge: false` leaves every PR open for a human (the default). `true` lets cw arm auto-merge, so a PR merges with nobody watching once its checks pass."
+
+- The answer is written only when there is no config file.
+- A config file without the key stays as it is. Report `unset: current behavior allows arming`, and say how to choose: add `pr.auto_merge: false` or `true`.
+- Never overwrite an explicit value, including under `--reset`.
+- **Headless:** there is nobody to ask. Write `false`, only when there is no config file and no explicit key, and say so in the preview.
+
+### Step 4: Register the client
+
+Run `cw config show` to list the clients. If one already names this repository, skip `cw init` and use that name.
+
+Otherwise find the repository's default branch first, because `cw init` records `main` unless told otherwise. `git symbolic-ref refs/remotes/origin/HEAD` names it when set. For a repository with no `origin` remote, use the branch checked out in the main checkout (`git -C <main checkout> symbolic-ref --short HEAD`) and show it in the preview. When there is an `origin` remote and its default branch is unknown, or no branch can be read, ask the owner to confirm the branch; do not guess `main` or `master`. Headless with no determinable branch: do not register. Stop, and report that the default branch is unknown.
+
+Then run `cw init <name> --path . --branch <default> --no-onboarding`, adding `--auto-merge` or `--no-auto-merge` to carry the answer from Step 3 (headless: neither flag). It starts no service and adds no global grant. It writes the merge setting first and then registers the client.
+
+- **`cw init` refuses registration:** stop. Setup is not complete: do not enqueue or dispatch anything. Show the cause and fix it named, then resume from this step after the fix. For a repository with no main checkout (bare, submodule or separate git dir) the fix is to commit these lines to the default branch first, with `false` unless the owner chose otherwise:
+
+  ```yaml
+  pr:
+    auto_merge: false
+  ```
+
+- **`cw init --auto-merge` exits nonzero after registering:** it could not verify the merge handoff, so the setting stays `false`. Report the missing evidence it named and finish the approved setup, but do not enqueue or dispatch.
+- **The owner declined this machine's `cw` configuration:** skip `cw init`. No client is registered, so Steps 5, 6 and 10 run without the setup record.
+- **`cw init` was skipped and there is no config file:** Step 5 writes the answer itself, at the main checkout root. With no main checkout, tell the owner to commit the setting to the default branch first. For `true`, run the two required checks of Step 8 first, and write `false` if either cannot be read.
+
+The guided single-issue path stays available whatever happens here.
+
+### Step 5: Write the files, recording each edit
+
+For each file you are about to create or edit:
+
+```bash
+cw init <name> --record-before <file>
+```
+
+Make the edit, then immediately run:
+
+```bash
+cw init <name> --record-after <file>
+```
+
+The record is what lets Step 10 undo the edit. Do not record `clients.yaml`; `cw init` does that itself.
+
+**With no client registered:** both commands need a registered client, so make the edits without `--record-before` and `--record-after`. Step 10's undo does not cover them. Tell the owner that the file list from the Step 2 preview is what to revert by hand.
+
+- Write `.claude/project-config.yaml` from the **Config template**. Keep an existing `pr.auto_merge` line exactly as it is, including the one `cw init` just wrote. Do not add the key to a config that had none.
+- Bootstrap ship-it if the repository has none (see **Bootstrap Per-Project `/ship-it`**).
+- Write nothing when nothing changed. A second run must leave no diff.
+
+### Step 6: Global grant, only if the owner opted in
+
+Do not edit permission settings yourself. The user settings file can hold secrets, so never Read, `cat` or otherwise print it. Do not copy the file anywhere. Compare a hash of the file with the grant removed, so that only the hash reaches you:
+
+```bash
+set -o pipefail
+jq -S 'del(.permissions.allow[]? | select(. == "Bash(cw:*)")) | if .permissions.allow == [] then del(.permissions.allow) else . end | if .permissions == {} then del(.permissions) else . end' <settings> | sha256sum
+```
+
+Run it, then run `--record-before` on the file, then ask the owner to add `"Bash(cw:*)"` to `permissions.allow` there, changing only that line. Then run the same command again.
+
+If the file does not exist before the owner's edit, take the first hash from an empty JSON object, never a guess:
+
+```bash
+set -o pipefail
+echo '{}' | jq -S 'del(.permissions.allow[]? | select(. == "Bash(cw:*)")) | if .permissions.allow == [] then del(.permissions.allow) else . end | if .permissions == {} then del(.permissions) else . end' | sha256sum
+```
+
+- **Both commands succeed and the hashes are equal:** only the `Bash(cw:*)` entry changed. Run `--record-after` on the file.
+- **Anything else** (the hashes differ, or a command fails: no `jq`, or unreadable or invalid JSON): skip `--record-after`, whoever made the change. `cw init <name> --remove` then keeps the file and reports it, so that change is not erased. Tell the owner to remove the line by hand to undo the grant.
+
+With no client registered, skip both record commands; the owner removes that line by hand to undo it.
+
+Without the grant a headless worker may be denied `cw` calls. This checklist demonstrates setup, not dispatch.
+
+### Step 7: Verify the merge handoff
+
+1. Confirm that `~/.claude/scripts/prep_pr_finalize.py`, or the repository's own copy, contains `merge_policy`. An older script does not read the committed setting.
+2. For a `false` setup, both of these must print `false`:
+
+   ```bash
+   ~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <repo> --no-pr
+   ~/.claude/scripts/prep_pr_finalize.py check-automerge-allowed --repo-path <repo>
+   ```
+
+   Before a PR exists they read the local copies only. They may print an information line naming `git remote set-head origin -a`. That is not a failure.
+3. A repository with no main checkout cannot be checked this way. Confirm the committed line with `git show origin/<default>:.claude/project-config.yaml`.
+4. Confirm that the ship-it file arms auto-merge only through `arm-automerge` and runs no direct `gh pr merge`.
+
+**If any check in this step fails:** report which one and the fix (for example, update the installed scripts). Do not enqueue or dispatch until the check passes.
+
+### Step 8: Verify who can merge
+
+This step applies to repositories with a GitHub PR flow; step 9 covers the rest.
+
+These checks only read. Report them separately from the merge setting.
+
+**Required.** Both facts must be readable:
+
+- Who can merge:
+
+  ```bash
+  gh repo view --json nameWithOwner,viewerPermission
+  gh api --paginate "repos/<owner>/<repo>/collaborators?per_page=100" --jq '.[] | select(.permissions.push) | .login'
+  ```
+
+- Whether auto-merge is off for the PR: `gh pr view <n> --json autoMergeRequest`. Before a PR exists, `gh pr list --json number,autoMergeRequest` must be readable.
+
+If either cannot be read, name the missing evidence and finish the approved repository and machine configuration. Do not enqueue, dispatch or write `auto_merge: true`. An acknowledgment from the owner does not replace the evidence. The guided single-issue path stays available.
+
+**Information only.** Report `allow_auto_merge`, branch protection and rulesets, and name what you could not read. Missing protection or rulesets evidence does not block.
+
+Say this plainly: `pr.auto_merge: false` tells cw not to merge. It does not stop someone who holds merge credentials.
+
+### Step 9: Repositories without PRs
+
+This applies when `pr.tool` is `local`, there is no `origin` remote, or `origin` is not on GitHub.
+
+- **With an `origin` remote:** enqueue with `--hold-finalize` so the work stops at a reviewed branch. Then show the human the branch name, `git diff <base>...<branch>`, and the merge command to run: `git merge <branch>` from `<base>`.
+- **No `origin` remote:** cw cannot dispatch to this repository, because the pipeline fetches from `origin` and pushes to it. Say so, and do not enqueue. Setup ends with the repository registered, and the owner merges any local branch themselves.
+
+### Step 10: Confirm, and show the undo
+
+Show the config that was written, and say:
+
+- "Config written to `.claude/project-config.yaml`. Commit it: the copy on the default branch is what a feature branch cannot loosen."
+- "`/graduate-plan` reads this config for tracking and plan-exit preferences. Quality gates are auto-detected by `prep_pr_state.py`."
+- "Edit the file anytime, or re-run `/setup`."
+
+If the setup files go in as a PR, move the untracked local copies aside before pulling the merged PR.
+
+To undo the setup, preview it and then run it:
+
+```bash
+cw init <name> --remove --dry-run
+cw init <name> --remove
+```
+
+It restores or deletes only files nobody has edited since setup, and names each one it keeps. With no client registered there is no setup record and these commands do not apply: revert the files in the Step 2 preview by hand.
+
+### Notes
+
+- **Start small.** Take one issue through with no dispatcher running. Next, run ticks by hand or from a session loop. Add services last. Run one dispatcher at a time.
+- **Harness support.** `docs/rfc-0026-s1-harness-audit-2026-12.md` in the cw repository records what was tested on each harness. The OpenCode notification wakeup is untested, and this checklist has not been demonstrated on Codex or OpenCode.
+
+## Discovery
+
+Run these checks silently and collect results (no user input needed):
 
 **Language/framework detection** — check which files exist:
 - `pyproject.toml`, `setup.py`, `setup.cfg` → Python
@@ -82,7 +243,7 @@ command -v golangci-lint
 
 Also check `pyproject.toml`, `package.json`, etc. for configured tool sections (e.g., `[tool.ruff]`, `"eslintConfig"`, scripts like `"lint"`, `"test"`, `"typecheck"`).
 
-### Step 3: Interview the User
+## Interview
 
 Present discovery results and ask focused questions to fill gaps. Only ask what you can't determine automatically.
 
@@ -108,7 +269,7 @@ Present discovery results and ask focused questions to fill gaps. Only ask what 
 - Template: check for `.github/pull_request_template.md` or `docs/pr-template.md`. If found, ask "Use `<path>` as the PR body template?"; else leave blank (ship-it will generate a minimal body).
 - Required labels: "Any labels every PR should carry (e.g., `automated`, `auto-dev`, team tags)? Comma-separated, or skip."
 - Required reviewers: "Any GitHub usernames or team slugs that should be auto-requested? Comma-separated, or skip."
-- Auto-merge: "Enable `gh pr merge --auto --squash` after creation? (yes/no, default yes for `/auto-dev` integration)"
+- Auto-merge: asked in Step 3. Do not ask it again.
 - Draft by default: "Create PRs as draft? (yes/no, default no)"
 
 **Plan exit behavior:**
@@ -117,7 +278,7 @@ Present discovery results and ask focused questions to fill gaps. Only ask what 
   - `auto`: "I'll assess and dispatch automatically"
   - `ask`: "I'll always ask which track to take"
 
-### Step 4: Build Quality Gate Commands
+## Quality gate commands
 
 Based on discovery and user input, construct the exact commands. Use the project's runner where possible:
 
@@ -131,13 +292,12 @@ Based on discovery and user input, construct the exact commands. Use the project
 
 Check for `scripts` in `package.json` or `[tool.pytest]` etc. to use project-specific commands.
 
-### Step 5: Write Config
+## Config template
 
-Write `.claude/project-config.yaml` to the current project directory. Create the `.claude/` directory if it doesn't exist.
+Write `.claude/project-config.yaml` at the main checkout root. Create the `.claude/` directory if it doesn't exist. Step 5 says how to record the edit and what to keep.
 
 ```yaml
 # Written by /setup — edit freely, re-run /setup to regenerate
-# Generated: <current date>
 
 tracking:
   primary:
@@ -160,7 +320,7 @@ pr:
   template_path: <path or null>       # e.g., .github/pull_request_template.md — null = generate minimal body
   labels: []                          # labels applied to every PR (e.g., ["automated", "auto-dev"])
   reviewers: []                       # GitHub usernames/team slugs auto-requested (e.g., ["my-team", "alice"])
-  auto_merge: true                    # run `gh pr merge --auto --squash` after creation
+  auto_merge: false                   # false: a human merges. Keep an existing line as it is; true only per Step 3
   draft_default: false                # create PRs as draft
   title_format: "{ticket-id}: {summary}"  # tokens: {ticket-id}, {summary}, {type}, {branch}
 
@@ -172,7 +332,7 @@ plan_exit:
   mode: <suggest|ask|auto>
 ```
 
-### Step 6: Bootstrap Per-Project `/ship-it`
+## Bootstrap Per-Project `/ship-it`
 
 `/prep-pr` and `/auto-dev` both require a per-project ship-it — there is no global fallback (by design: accidental loading was bad). It may be a command (`.claude/commands/ship-it.md`) or a skill (`.claude/skills/ship-it/SKILL.md`, `.agents/skills/ship-it/SKILL.md`); `/prep-pr` Step 8 probes all three. `/setup` offers to copy the command template into the current repo so these pipelines work out of the box.
 
@@ -233,10 +393,3 @@ plan_exit:
      and ask separately before touching its resolve target
      (`.agents/skills/ship-it`, typically shared with other tooling). Never
      `rm -rf` a path you have not resolved first.
-
-### Step 7: Confirm
-
-Show the user the generated config. Tell them:
-- "Config written to `.claude/project-config.yaml`"
-- "`/graduate-plan` reads this config for tracking and plan-exit preferences. Quality gates are auto-detected by `prep_pr_state.py`."
-- "Edit the file anytime, or re-run `/setup` to regenerate."

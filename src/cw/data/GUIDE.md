@@ -518,7 +518,12 @@ cw `session_id` → `sessions.json` `surface_ref` / `claude_session_id` →
    reinstall cw before dispatching it.
 7. **Salvage** if a worker dies mid-run (rate limit, or a turn that never completes after the
    sentinel): the branch is usually pushed — verify the full gate in a clean worktree
-   (`git worktree add /tmp/v origin/dev/<n>`), then `gh pr create` + `gh pr merge --squash --auto`.
+   (`git worktree add /tmp/v origin/dev/<n>`), then `gh pr create`.
+   Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`. Before any
+   direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed
+   --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits
+   0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml`
+   in your current directory.
    Pure local compute; no model quota. The `cw-followup` skill automates this per sentinel;
    `cw dev-queue unblock` (salvage-parked) and `requeue --from-cancelled/--from-failed`
    put recovered tickets back in the queue.
@@ -528,9 +533,8 @@ cw `session_id` → `sessions.json` `surface_ref` / `claude_session_id` →
    > an orchestrator session, where you are on the *session* branch and not the feature
    > branch you mean to ship. Delegating from there pushes the session branch. `/ship-it`
    > also resolves to whichever project's `ship-it.md` the cwd belongs to, which in a
-   > cw-managed worktree is cw's own — not the client repo's — and it hardcodes
-   > `gh pr merge --auto --squash`, which will arm auto-merge even when you meant to leave
-   > the PR open.
+   > cw-managed worktree is cw's own — not the client repo's — and it arms auto-merge
+   > wherever that repo permits it, even when you meant to leave the PR open.
    >
    > The fix is one step, not an exception: **check out the feature branch before
    > delegating** (or cut it yourself, as when shipping orchestrator-authored work). All

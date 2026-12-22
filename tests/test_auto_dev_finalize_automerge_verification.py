@@ -232,7 +232,7 @@ def test_ship_it_step4_bash_case_separates_exit_1_from_invocation_error() -> Non
 
 # --- #2581: arm pinned to the verified head SHA; fail-closed exit 2 ---
 
-_UNDETERMINABLE = "cannot be determined (fail closed, #2581)"
+_UNDETERMINABLE = "cannot be determined (fail closed"
 
 
 def test_ship_it_step4_pins_arm_to_local_head() -> None:
@@ -565,7 +565,7 @@ _SHIP_IT_REFUSAL = (
 _STEP4C_CROSS_REFERENCE = (
     "An exit 1 whose JSON `gh_stderr` begins with `changelog_merge_freeze:` is a"
     " refusal, not a failed arm: emit no sentinel, proceed to Step 4c.5, and let"
-    " Step 4d's arm apply its **Merge-freeze refusal (#3190)** paragraph."
+    " Step 4d's arm apply its **Merge-freeze refusal** paragraph."
 )
 _STEP4D_STATE_CLAUSES = (
     "`moved`: push plainly (never a force-push), re-run the Step 4.0 fence (and"
