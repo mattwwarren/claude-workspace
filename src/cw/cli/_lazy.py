@@ -163,6 +163,11 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "guide",
         "Print the cw operator guide (how to drive a sprint with cw).",
     ),
+    "guided": LazyCommand(
+        "cw.cli.guided",
+        "guided",
+        "Resume and dedupe helpers for the /guided-issue skill.",
+    ),
     "init": LazyCommand(
         "cw.cli.maintenance",
         "init",
