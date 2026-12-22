@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -626,7 +627,38 @@ def _report_merge_default(result: MergeDefault, *, flag_given: bool) -> None:
         click.echo(f"  note: {result.note}")
 
 
-def _report_handoff(name: str, setup: MergeDefaultSetup, handoff: MergeHandoff) -> None:
+def _rerun_command(name: str, setup: MergeDefaultSetup, *, no_onboarding: bool) -> str:
+    """The ``cw init`` command that repeats this run with ``--auto-merge``."""
+    command = ["cw", "init", name, "--path", str(setup.workspace), "--auto-merge"]
+    if setup.branch != "main":
+        command += ["--branch", setup.branch]
+    if no_onboarding:
+        command.append("--no-onboarding")
+    return shlex.join(command)
+
+
+def _handoff_remedy(name: str, setup: MergeDefaultSetup, *, no_onboarding: bool) -> str:
+    """How to reach ``true`` after an unverified handoff.
+
+    ``--remove`` deletes only what this run wrote, so a setting that was already
+    there can only be edited by hand.
+    """
+    result = setup.result
+    config = result.path if result is not None else None
+    by_hand = f"edit {config or 'the committed .claude/project-config.yaml'} by hand"
+    if result is None or result.outcome is not MergeOutcome.WRITTEN:
+        return f"Then {by_hand}."
+    rerun = _rerun_command(name, setup, no_onboarding=no_onboarding)
+    return f"Then run cw init {name} --remove and {rerun}, or {by_hand}."
+
+
+def _report_handoff(
+    name: str,
+    setup: MergeDefaultSetup,
+    handoff: MergeHandoff,
+    *,
+    no_onboarding: bool,
+) -> None:
     """Print what the merge-handoff check read, or what it could not."""
     if handoff.verified:
         click.echo(f"  your permission: {handoff.permission}")
@@ -634,15 +666,13 @@ def _report_handoff(name: str, setup: MergeDefaultSetup, handoff: MergeHandoff) 
         for number in handoff.armed:
             click.echo(f"  note: PR #{number} already has auto-merge armed")
         return
-    config = setup.result.path if setup.result is not None else None
     click.echo("The merge handoff could not be verified:", err=True)
     for fact in handoff.missing:
         click.echo(f"  missing: {fact}", err=True)
     click.echo(
         "Run gh auth login with an account that has push access, with origin "
-        f"pointing at the GitHub repository. Then run cw init {name} --remove and "
-        f"cw init {name} again with --auto-merge, or edit "
-        f"{config or 'the committed .claude/project-config.yaml'} by hand.",
+        "pointing at the GitHub repository. "
+        + _handoff_remedy(name, setup, no_onboarding=no_onboarding),
         err=True,
     )
 
@@ -707,7 +737,7 @@ def _add_client(
     _onboard_or_warn(path, name, no_onboarding=no_onboarding)
     _print_init_next_steps(name, no_onboarding=no_onboarding)
     if handoff is not None:
-        _report_handoff(name, setup, handoff)
+        _report_handoff(name, setup, handoff, no_onboarding=no_onboarding)
     if _merge_problem(setup, handoff):
         raise click.exceptions.Exit(1)
 

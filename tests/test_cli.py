@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -8106,6 +8107,33 @@ class TestInitSetup:
         assert "cw init proj --remove" in result.output
         assert (repo / MERGE_CONFIG).read_text() == MERGE_FALSE
         assert "proj" in load_clients()
+
+    @pytest.mark.parametrize(
+        ("extra", "tail"),
+        [
+            (("--no-onboarding",), " --no-onboarding"),
+            ((), ""),
+            (("--branch", "develop"), " --branch develop"),
+        ],
+    )
+    def test_init_unverified_remedy_is_the_full_rerun_command(
+        self, repo: Path, gh: FakeGhCli, extra: tuple[str, ...], tail: str
+    ) -> None:
+        gh.reply("repo", "view", returncode=1, stderr="no auth")
+        result = _init("proj", "--path", repo, "--auto-merge", *extra)
+        assert result.exit_code == 1
+        rerun = f"cw init proj --path {shlex.quote(str(repo))} --auto-merge{tail}"
+        assert f"cw init proj --remove and {rerun}, or edit " in result.output
+
+    def test_init_unverified_existing_value_offers_only_a_hand_edit(
+        self, repo: Path, gh: FakeGhCli
+    ) -> None:
+        gh.reply("repo", "view", returncode=1, stderr="no auth")
+        _write_project_config_yaml(repo, MERGE_FALSE)
+        result = _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert result.exit_code == 1
+        assert f"Then edit {repo / MERGE_CONFIG} by hand." in result.output
+        assert "--remove" not in result.output
 
     def test_init_true_write_failure_stays_false_and_exits_nonzero(
         self, repo: Path, gh: FakeGhCli, monkeypatch: pytest.MonkeyPatch
