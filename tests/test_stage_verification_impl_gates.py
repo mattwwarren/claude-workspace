@@ -422,7 +422,8 @@ class TestGate2:
             "# cw-script-version: abc",
             "# cw-script-version: 1234567",
             "# cw-script-version: 2",
-            "# cw-script-version: 3 trailing",
+            "# cw-script-version: 3",
+            "# cw-script-version: 4 trailing",
         ],
     )
     def test_stale_or_missing_marker_blocks_impl_failed_headless_block(
@@ -462,7 +463,7 @@ class TestGate2:
 
     def test_marker_on_line_six_is_missing(self, repo: Path, tmp_path: Path) -> None:
         script = install_home_scope_script(0, "{}", "")
-        text = "#!/usr/bin/env python3\n" + "#\n" * 5 + "# cw-script-version: 3\n"
+        text = "#!/usr/bin/env python3\n" + "#\n" * 5 + "# cw-script-version: 4\n"
         script.write_text(text + "import sys\n", encoding="utf-8")
         block, _ = _scope(repo, tmp_path)
         assert block is not None
@@ -498,7 +499,7 @@ class TestGate2:
         local = repo / ".claude" / "scripts" / "check_plan_scope_conformance.py"
         local.parent.mkdir(parents=True)
         local.write_text(
-            "# cw-script-version: 3\nimport sys\nsys.exit(0)\n", encoding="utf-8"
+            "# cw-script-version: 4\nimport sys\nsys.exit(0)\n", encoding="utf-8"
         )
         assert _scope(repo, tmp_path) == (None, [])
 
@@ -510,7 +511,7 @@ class TestGate2:
         script = Path.home() / ".claude" / "scripts" / "check_plan_scope_conformance.py"
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text(
-            "# cw-script-version: 3\n"
+            "# cw-script-version: 4\n"
             "import json, os, sys\n"
             "plan = sys.argv[sys.argv.index('--plan') + 1]\n"
             "seen = {'argv': sys.argv, 'exe': sys.executable, 'cwd': os.getcwd(),\n"
@@ -552,7 +553,7 @@ class TestGate2:
         script = Path.home() / ".claude" / "scripts" / "check_plan_scope_conformance.py"
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text(
-            "# cw-script-version: 3\n"
+            "# cw-script-version: 4\n"
             "import json, sys\n"
             f"json.dump(sys.argv, open({str(log)!r}, 'w'))\n"
             "print(json.dumps({'triggered': False, 'extra_files': []}))\n",
@@ -1043,7 +1044,7 @@ class TestMeasureInstalledScope:
     def test_a_differing_repo_local_copy(self, installed: Path, tree: Path) -> None:
         local = tree / ".claude" / "scripts" / installed.name
         local.parent.mkdir(parents=True)
-        local.write_text("# cw-script-version: 3\nraise SystemExit(0)\n")
+        local.write_text("# cw-script-version: 4\nraise SystemExit(0)\n")
 
         assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None
 
@@ -1062,7 +1063,7 @@ class TestMeasureInstalledScope:
         ids=["not-json", "exit-disagrees", "no-extras", "other-exit"],
     )
     def test_an_unusable_verdict(self, installed: Path, tree: Path, body: str) -> None:
-        installed.write_text(f"# cw-script-version: 3\n{body}\n", encoding="utf-8")
+        installed.write_text(f"# cw-script-version: 4\n{body}\n", encoding="utf-8")
 
         assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None
 

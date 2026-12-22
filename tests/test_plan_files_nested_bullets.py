@@ -142,6 +142,19 @@ _CASES: list[tuple[str, str, list[str]]] = [
         ["src/cw/a.py", "tests/test_a.py"],
     ),
     (
+        "underscore_dir_with_nested_underscore_file",
+        _plan("- _templates/\n  - _tasks.py"),
+        ["_templates/", "_templates/_tasks.py"],
+    ),
+    (
+        "table_rows_keep_underscores",
+        _plan(
+            "| File | Change |\n|------|--------|\n"
+            "| `_tasks.py` | edit |\n| __init__.py | new |"
+        ),
+        ["_tasks.py", "__init__.py"],
+    ),
+    (
         "dedup_after_resolution",
         _plan("- a/x.py\n- a/\n  - x.py"),
         ["a/x.py", "a/"],
@@ -173,6 +186,43 @@ def test_nested_bullet_resolution(
     parser: Callable[[str], list[str]], plan_text: str, expected: list[str]
 ) -> None:
     assert parser(plan_text) == expected
+
+
+# Underscores that belong to the filename survive; paired emphasis does not
+# (#4443). Each entry is one bullet's text and the single path it names.
+_UNDERSCORE_CASES: list[tuple[str, str]] = [
+    ("_tasks.py (~8 lines)", "_tasks.py"),
+    ("`_tasks.py` (~8)", "_tasks.py"),
+    ("**_tasks.py**", "_tasks.py"),
+    ("__init__.py", "__init__.py"),
+    ("src/__init__.py", "src/__init__.py"),
+    ("**__init__.py**", "__init__.py"),
+    ("**`__init__.py`**", "__init__.py"),
+    ("_templates/", "_templates/"),
+    ("_a/b.py_", "a/b.py"),
+    ("_a/b.py_:", "a/b.py"),
+    ("__a/b.py__", "a/b.py"),
+    ("_**_tasks.py**_", "_tasks.py"),
+    ("_*a/b.py*_", "a/b.py"),
+    ("_**a/b.py** (new)_", "a/b.py"),
+    ("__`a/b.py` (new)__", "a/b.py"),
+    ("`a/b.py (new)`", "a/b.py"),
+    ("`a/b.py`: edit", "a/b.py"),
+    # Inside backticks even a matched pair belongs to the name.
+    ("`_a/b.py_`", "_a/b.py_"),
+    # Emphasis closing after the first token looks the same as ``_tasks.py
+    # (~8 lines)`` from that token, so its leading underscores are kept.
+    ("_a/b.py (new)_", "_a/b.py"),
+    ("__a/b.py (new)__", "__a/b.py"),
+]
+
+
+@pytest.mark.parametrize("parser", _PARSERS)
+@pytest.mark.parametrize(("bullet", "expected"), _UNDERSCORE_CASES)
+def test_underscores_are_stripped_only_as_emphasis(
+    parser: Callable[[str], list[str]], bullet: str, expected: str
+) -> None:
+    assert parser(_plan(f"- {bullet}")) == [expected]
 
 
 def test_thirteen_file_shape_matches_diff_set() -> None:

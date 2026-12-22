@@ -1172,7 +1172,7 @@ def install_home_prep_pr_state(
 
 
 def install_home_scope_script(
-    exit_code: int, stdout: str, stderr: str, version: int = 3
+    exit_code: int, stdout: str, stderr: str, version: int = 4
 ) -> Path:
     """Write a stub ``check_plan_scope_conformance.py`` under the per-test HOME.
 
