@@ -171,6 +171,7 @@ def test_abandoned_capture_is_still_reported_when_the_next_run_writes_nothing(
     record_before("one", [path])
     path.write_text("changed")
     record_before("one", [path])
+    assert _entries("one")[str(path)]["diverged"] is True
     assert record_after("one", [path]) == [(path, "unchanged")]
 
     assert _steps("one")["a.md"] == "keep setup did not finish recording it"
