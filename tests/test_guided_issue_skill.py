@@ -37,6 +37,8 @@ _SIDE_EFFECTS = (
     "cw guided push ",
     "cw guided comment ",
     "<finalize-script> no-arm set ",
+    "gh label create ",
+    "gh issue create ",
 )
 _NO_STOP = (
     "cw guided status ",
@@ -50,6 +52,8 @@ _NO_STOP = (
     "git diff ",
     "gh repo view ",
     "gh pr view ",
+    "gh issue list ",
+    "gh label list ",
     "grep -L ",
     "<finalize-script> check-automerge-allowed ",
     "<finalize-script> no-arm status ",
@@ -69,6 +73,8 @@ _FENCE_STOPS = [
     ("cw guided push", "review-push"),
     ("cw guided comment", "review-comment"),
     ("<finalize-script> no-arm set", "finalize-no-arm"),
+    ("gh label create", "debt-label"),
+    ("gh issue create", "debt-file"),
     ("cw guided push", "finalize-push"),
     ("cw guided comment", "pr-link"),
     ("cw guided push", "ci-push"),
@@ -91,6 +97,9 @@ _STOPS = {
     "5. Finalize": [
         "finalize-start",
         "finalize-no-arm",
+        "review-debt",
+        "debt-label",
+        "debt-file",
         "finalize-push",
         "pr-create",
         "pr-body",
@@ -255,10 +264,9 @@ class TestOverrides:
     def test_implement_agent_does_not_push(self) -> None:
         assert "The agent does not push." in _sections()["3. Implement"]
 
-    def test_finalize_files_no_debt_and_runs_in_this_session(self) -> None:
+    def test_finalize_runs_in_this_session(self) -> None:
         finalize = _flat(_sections()["5. Finalize"])
         assert "Do not spawn the Step 4c agent." in finalize
-        assert "Skip Steps 2a and 2b of Step 4d" in finalize
         assert "already has a `## Review adjudication` section" in finalize
 
     def test_finalize_posts_no_second_pr_link(self) -> None:
@@ -317,6 +325,70 @@ class TestOverrides:
         assert 'grep -L "no-arm"' in intake
         assert "arm auto-merge only through `arm-automerge`" in intake
         assert "PR Hygiene Sweep as written" in intake
+
+
+class TestReviewDebt:
+    """Deferrals with no ticket: ask, then one stop per filed issue."""
+
+    def _debt(self) -> str:
+        finalize = _sections()["5. Finalize"]
+        return finalize.split("### Deferrals with no ticket\n")[1].split("\n### ")[0]
+
+    def test_the_stop_lists_them_and_offers_both_choices(self) -> None:
+        debt = _flat(self._debt())
+        listed = debt.index("List every deferral that has no `ticket:` line")
+        stop = debt.index("**STOP `review-debt`.**")
+        assert listed < stop
+        ask = debt[stop : debt.index("**STOP `debt-label`.**")]
+        assert "file them as issues or to continue without tickets" in ask
+        assert "This answer files nothing." in ask
+
+    def test_no_stop_when_every_deferral_has_a_ticket(self) -> None:
+        debt = _flat(self._debt())
+        assert "If there are none, go on without a stop." in debt
+        assert "**STOP `review-debt`.** Only when that list is not empty." in debt
+
+    def test_nothing_is_filed_without_its_own_stop(self) -> None:
+        debt = self._debt()
+        assert "The skill files nothing by itself." in _flat(debt)
+        assert _doc().count("gh issue create") == 1
+        stop = debt.index("**STOP `debt-file`.** Before every issue.")
+        assert stop < debt.index("gh issue create")
+        assert "One go files one issue. Stop again for the next one." in _flat(debt)
+
+    def test_filing_follows_the_sweep_and_needs_no_row(self) -> None:
+        debt = _flat(self._debt())
+        assert "item 4 of Step H3 in `.claude/commands/auto-dev.md`" in debt
+        assert "Do not run Steps 2a and 2b of Step 4d" in debt
+        assert not [f for f in _bash_fences(_doc()) if "cw review debt" in f]
+        # The step the skill points at still files one labelled issue per finding.
+        sweep = _cmd("auto-dev.md").split("### Step H3:")[1].split("\n### ")[0]
+        item = sweep[sweep.index("\n4. **For each finding") :]
+        assert "**File** the ticket" in item
+        assert "`review-debt` label" in item
+
+    def test_a_filed_deferral_is_not_filed_again(self) -> None:
+        debt = _flat(self._debt())
+        assert "add `ticket: <issue-url>` as the last line of that entry" in debt
+        assert "If an open issue already covers a deferral, do not file it" in debt
+
+    def test_the_stop_comes_before_the_pr_creation_phase(self) -> None:
+        doc = _doc()
+        assert doc.count("**STOP `review-debt`.**") == 1
+        filed = doc.index("gh issue create")
+        assert doc.index("**STOP `review-debt`.**") < filed
+        for creates_pr in (
+            "`/prep-pr --skip-review",
+            "**STOP `finalize-push`.**",
+            "**STOP `pr-create`.**",
+        ):
+            assert filed < doc.index(creates_pr)
+
+    def test_an_open_pr_resume_reaches_the_stop(self) -> None:
+        resume = _flat(_sections()["Resume with an open PR"])
+        assert "Start at the marker check in [Finalize](#5-finalize)" in resume
+        finalize = _sections()["5. Finalize"]
+        assert finalize.index("no-arm status") < finalize.index("STOP `review-debt`")
 
 
 def _detection_fence(name: str) -> str:

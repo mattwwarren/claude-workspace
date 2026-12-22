@@ -288,7 +288,7 @@ cw review decided <ticket-id> -c <client> --no-row-plan .cw/plan.md
 ```
 
 - Call `cw review adjudicate` without `-c` or `--ticket`, so it files no
-  review-debt issue.
+  review-debt issue. Finalize asks about the deferrals that have no ticket.
 - In Step 3b, take the branch for a run with no context file: the fix agent runs in
   this session, and no handoff is recorded. Its two asks are the `review-fix` and
   `review-push` stops below.
@@ -348,15 +348,70 @@ create a PR without the marker.
 <finalize-script> no-arm set --repo-path <worktree-path>
 ```
 
+### Deferrals with no ticket
+
+Do this before anything creates or updates the PR. Do not run Steps 2a and 2b of
+Step 4d. Their `cw review debt` commands need a dev-queue row, which this run does not
+have. This section replaces them.
+
+Read `.cw/deferred-findings.md`. List every deferral that has no `ticket:` line, with
+its severity, file, summary and rationale. A missing file means there are none. If there
+are none, go on without a stop.
+
+**STOP `review-debt`.** Only when that list is not empty. Preview: the list. Ask whether
+to file them as issues or to continue without tickets. This answer files nothing.
+
+- **Continue without tickets:** file nothing. The deferrals stay in
+  `.cw/deferred-findings.md` and in the PR body, and the next hygiene sweep can file them.
+- **File them:** use the filing path of the hygiene sweep, item 4 of Step H3 in
+  `.claude/commands/auto-dev.md`: its bar, its duplicate search and one `review-debt`
+  issue per deferral. The skill files nothing by itself. On a tracker other than GitHub,
+  use the tracker's own tool behind the same `debt-file` stop, and skip the commands below.
+
+Look for duplicates and for the label first. Both commands only read:
+
+```bash
+gh issue list --state open --label review-debt --limit 200 --json number,title,url,body
+gh label list --search review-debt --json name
+```
+
+If an open issue already covers a deferral, do not file it. Record that issue's URL as
+described below.
+
+**STOP `debt-label`.** Only when an issue will be filed and no label is named exactly
+`review-debt`. Preview: the new label.
+
+```bash
+gh label create review-debt --description "Review finding deferred during cw review"
+```
+
+For each deferral, write the body to `.cw/debt-issue.md` with the Write tool: the file,
+the rationale, and a link to the PR. When there is no PR yet, name `<ticket-id>` and
+`<branch-name>` instead. Leave out secrets and local paths. The title is the summary,
+without single quotes.
+
+**STOP `debt-file`.** Before every issue. Preview: the title, the body and the label of
+this one issue. One go files one issue. Stop again for the next one. If the person
+declines an issue, leave that deferral without a ticket and go to the next.
+
+```bash
+gh issue create --title '<issue-title>' --body-file .cw/debt-issue.md --label review-debt
+```
+
+After each issue, add `ticket: <issue-url>` as the last line of that entry in
+`.cw/deferred-findings.md`, indented like its other lines. A resume then skips it, and so
+does the hygiene sweep. If an open PR's body already lists the deferral, add the same line
+there at the `pr-body` stop.
+
+### Publish
+
 Overrides:
 
 - Do not spawn the Step 4c agent. Run
   `/prep-pr --skip-review --base <base> --title "<title>"` and the project ship-it
   in this session, so that each remote write can stop. Run the Step 4c verify,
   Step 4c.5 and Step 4d as written.
-- Skip Steps 2a and 2b of Step 4d, which file review debt. List the deferrals that
-  have no ticket. They stay in `.cw/deferred-findings.md` and in the PR body, and
-  the next hygiene sweep can file them.
+- Skip Steps 2a and 2b of Step 4d. The section above replaced them.
 - Do not run item 4 of Step 4d, which posts its own PR-link comment, including on a
   resume with an open PR. The `pr-link` stop below replaces it.
 - Before you append the review adjudication to the PR body, read the body. Skip the

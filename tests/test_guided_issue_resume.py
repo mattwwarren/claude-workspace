@@ -303,3 +303,29 @@ def test_stop_after_the_link(skill: SkillRunner) -> None:
     assert skill.start()["next"] == "finalize_open_pr"
     skill.finalize()
     assert skill.effects() == before
+
+
+def test_a_debt_issue_is_filed_with_its_title_unexpanded(tmp_path: Path) -> None:
+    """One run of the documented fence is one ``gh issue create``."""
+    fences = [f for f in _bash_fences(_section(FINALIZE)) if "gh issue create" in f]
+    assert len(fences) == 1
+    title = 'retry `helper` ignores "$HOME"'
+    shim = RecordingShim(tmp_path, "gh")
+    subprocess.run(
+        ["/bin/bash", "-c", fences[0].replace("<issue-title>", title)],
+        cwd=tmp_path,
+        env=shim.env(_clean_git_env()),
+        check=True,
+    )
+    assert shim.calls == [
+        [
+            "issue",
+            "create",
+            "--title",
+            title,
+            "--body-file",
+            ".cw/debt-issue.md",
+            "--label",
+            "review-debt",
+        ]
+    ]
