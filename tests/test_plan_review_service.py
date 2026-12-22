@@ -479,7 +479,7 @@ def test_wrapped_reviewer_output_fails_closed(
 def test_a_reviewer_that_is_not_ok_is_unreviewable(
     client: ClientConfig, fields: dict[str, object]
 ) -> None:
-    verdict = _record(client, _message(**fields))
+    verdict = _record(client, json.dumps(json.loads(_message()) | fields))
     assert verdict.action is Disposition.PLAN_UNREVIEWABLE
     assert verdict.reason is VerdictReason.REVIEWER_NOT_OK
     assert current_ledger(client, ACME_TICKET).findings == ()
@@ -846,7 +846,8 @@ def test_a_non_park_verdict_keeps_the_stored_park(client: ClientConfig) -> None:
     )
     assert verdict.action is Disposition.REVISE
     assert verdict.park_ordinal is None
-    assert verdict.decision_items == verdict.decision_item_ids == []
+    assert verdict.decision_items == []
+    assert verdict.decision_item_ids == []
     assert _stored().decision_park == park
 
 
