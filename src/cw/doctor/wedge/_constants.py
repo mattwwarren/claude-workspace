@@ -25,6 +25,7 @@ from cw.dev_queue.dispositions import (
     REVIEW_CAPABILITY_UNMET_DISPOSITION,
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
     STALE_DISPATCH_GATE_DISPOSITION,
+    WORKTREE_SETUP_FAILED_DISPOSITION,
 )
 from cw.models import DispatchSkipReason
 from cw.models.enums import DEPENDENCY_HOLD_DISPOSITION
@@ -117,6 +118,9 @@ _OPERATOR_GATED_PARK_DISPOSITIONS: frozenset[str] = frozenset(
         # and requeuing, so a reap revert would re-park it into the same refusal.
         REVIEW_CAPABILITY_UNMET_DISPOSITION,
         REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
+        # #4445: waits on the operator fixing the setup command or environment;
+        # a reap revert would run the same failing setup again.
+        WORKTREE_SETUP_FAILED_DISPOSITION,
         # RFC 0019 H2b (#3744): the binding reachability parks. The reader
         # canonicalizes first, so a persisted legacy tracker_mcp_gate row
         # (TRACKER_MCP_GATE_DISPOSITION, read as binding_unreachable) stays
