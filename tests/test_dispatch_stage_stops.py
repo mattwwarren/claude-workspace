@@ -27,6 +27,7 @@ from cw.dispatch import (
     dispatch_tick,
 )
 from cw.dispatch.claim.screening import _claim_next_pending
+from cw.doctor.wedge._constants import _OPERATOR_GATED_PARK_DISPOSITIONS
 from cw.events import read_events, record_event
 from cw.models import (
     ClientConfig,
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
 
 _TICKET = "STOP-1"
 _CLIENT = "test-client"
+_PR_URL = "https://example.test/pr/1"
 _RULE_1 = "Rule 1"
 _RULE_3 = "Rule 3"
 _RULE_WALK = "stage_walk"
@@ -149,13 +151,13 @@ class TestWorkerResultParksAtStop:
 
     def test_finished_implementation_stops_before_review(self) -> None:
         task = _route(
-            _running(Stage.IMPL, pr_url="https://example.test/pr/1"),
+            _running(Stage.IMPL, pr_url=_PR_URL),
             _result("stage_complete", "stage2_impl"),
             stop_client(lanes=[LaneConfig(name="default", review_gate="manual")]),
         )
         _assert_held(task, Stage.IMPL, "review_gate", "lane")
         assert _rules() == [_RULE_3]
-        assert task.pr_url == "https://example.test/pr/1"
+        assert task.pr_url == _PR_URL
 
     def test_a_stop_only_holds_its_own_boundary(self) -> None:
         task = _route(
@@ -389,7 +391,7 @@ class TestUnenforceableStop:
         self, key: str, stages: list[Stage], stop_stage: str, problem: str, where: str
     ) -> None:
         client = stop_client(pipeline=_pipeline(*stages), **{key: "manual"})
-        row = _pending(stages[0], attempts=2, unproductive_attempts=1)
+        row = _pending(stages[0], attempts=2, unproductive_attempts=1, pr_url=_PR_URL)
         save_dev_queue(DevQueueStore(tasks=[row]))
 
         assert _claim(client) is None
@@ -405,6 +407,7 @@ class TestUnenforceableStop:
         assert parked.disposition == STAGE_STOP_UNENFORCEABLE_DISPOSITION
         assert parked.blocked_reason == reason
         assert (parked.attempts, parked.unproductive_attempts) == (2, 1)
+        assert parked.pr_url == _PR_URL
         assert _pages() == [
             {
                 "session_id": "",
@@ -467,3 +470,5 @@ def test_a_stop_pages_at_once_and_is_never_drained(disposition: str) -> None:
     assert disposition not in HOLD_DISPOSITIONS
     assert disposition not in DRAIN_DISPOSITIONS
     assert not _is_held(row)
+    # `cw doctor --reap` must not revert it either.
+    assert disposition in _OPERATOR_GATED_PARK_DISPOSITIONS

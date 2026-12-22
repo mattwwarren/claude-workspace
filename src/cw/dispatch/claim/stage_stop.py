@@ -67,7 +67,6 @@ def park_stage_stop_unenforceable(
         blocked_reason=reason,
         # BLOCKED_ON_USER assigns pr_url unconditionally; carry the row's link.
         pr_url=task.pr_url,
-        unproductive=False,
     )
     save_dev_queue(store)
     _log.warning(

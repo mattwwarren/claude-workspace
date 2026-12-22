@@ -494,12 +494,9 @@ def _advance_stage(
     call enters nothing and checks nothing.
     """
     old_stage = task.stage
-    if target_stage != old_stage:
-        start = stages.index(old_stage) + 1 if old_stage in stages else 0
-        for entered in stages[start : stages.index(target_stage) + 1]:
-            require_stage_entry(
-                task, client, entered, operator_release=operator_release
-            )
+    start = stages.index(old_stage) + 1 if old_stage in stages else 0
+    for entered in stages[start : stages.index(target_stage) + 1]:
+        require_stage_entry(task, client, entered, operator_release=operator_release)
     if target_stage != old_stage:
         enter_stage(task, target_stage)
     _consume_red_recovery_evidence(task, old_stage, target_stage)
