@@ -651,6 +651,61 @@ Not covered:
 - A child whose supervisor was killed keeps its SIGHUP handler: SIGHUP then
   makes it exit 75 and nothing restarts it. Start `serve --supervised` again.
 
+### When the operating session exits
+
+What happens to queued work depends on how the loop was started:
+
+- **Agent-issued ticks** (`run --once`): nothing claims work between ticks. This
+  is the recommended recipe for a session that dispatches.
+- **`run` or `serve` as a child of the session**: it claims work until its process
+  dies. The [support matrix](rfc-0026-b4-operator-delivery-2026-12.md#operator-exit-matrix)
+  shows which harnesses have been tested. Use ticks until both exits have passed.
+- **`serve --supervised` under tmux or `nohup`**: it outlives the session and keeps
+  claiming work. Stop it yourself if you want no new work.
+- **`serve --supervised` in a plain terminal**: closing the window can start one
+  more child before the supervisor stops, and that child may claim a pending
+  ticket. This is inferred from the restart rules above and has not been tested.
+
+To recover a result after the exit, read it first:
+
+```bash
+cw dev-queue wait <T> -c <C> --timeout 30
+```
+
+Keep the short `--timeout`: the default is 6 hours. `wait` does not route the
+row, which may still say RUNNING. It prints a recorded result only when that
+result is an exit result. For `stage_complete` it prints no result, only a
+timeout (exit 124), or an `ATTENTION` line (exit 3) when the transcript is stale
+and the worker is not in the daemon roster. Either way, go on to the routing
+steps below.
+
+To route the row without claiming pending tickets:
+
+The tick can still start a push-capable review fix worker. Every full tick
+dispatches a recorded fix-loop handoff (`pending_fix_dispatch` on a RUNNING row).
+Pausing lanes does not stop it, `-c` does not narrow it (it covers every client),
+it needs no enabled review recipe, and it skips lane and host-capacity limits.
+
+1. Stop any `serve` or `run` loop. The tick below is refused while one runs.
+2. `cw dev-queue tasks --json`, for all clients: record the rows. A RUNNING row
+   with a `pending_fix_dispatch` can get a fix worker in step 4. If you do not
+   want that worker, stop here.
+3. `cw lane ls <C>`, and pause **every** lane that is not already paused with
+   `cw lane pause <C> <lane>`, with or without pending rows. Routing can return
+   the row to PENDING in its own lane, where the same tick would claim it. Leave
+   already-paused lanes alone.
+4. `cw dev-queue run --once -c <C>`.
+5. `cw dev-queue tasks --json` again: confirm that no row gained a new
+   `session_id` or a new `fix_dispatch_session_id`. A fix worker shows only in
+   the second field.
+6. Resume the lanes you paused when you want new work.
+
+`cw lane pause` refuses a lane the client does not declare. A row in such a lane
+is not claimed while the lane stays undeclared, so do not add lanes between the
+pause and the tick. This is a full tick, for example it can also reconcile rows
+and fast-forward main: see
+[what the recovery tick also does](rfc-0026-b4-operator-delivery-2026-12.md#what-the-recovery-tick-also-does).
+
 ### Lane serialization — cli.py and other shared files
 
 Tickets that touch the same file conflict at merge. `cli.py` is the

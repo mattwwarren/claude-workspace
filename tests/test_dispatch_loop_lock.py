@@ -23,6 +23,7 @@ import pytest
 from cw import config as cw_config
 from cw.config import CMD_KEY, PID_KEY, dispatch_loop_lock, dispatch_loop_lock_file
 from cw.exceptions import DispatchLoopLockedError
+from tests._loop_identity_helpers import sighup_disposition
 from tests._shared.workflow_text import _SRC_ROOT
 
 pytestmark = pytest.mark.platform_sensitive
@@ -120,24 +121,31 @@ _HOLD_SCRIPT = textwrap.dedent(
 _READY_TIMEOUT_S = 10
 
 
-def test_sigkill_leaves_no_stale_lock() -> None:
-    """A SIGKILLed holder leaves no stale lock: the kernel releases flock on death.
+def _kill_holder_and_reacquire(signum: signal.Signals) -> None:
+    """Start a lock holder, end it with *signum*, then take the lock freely.
 
-    This is the one acceptance-criterion test that genuinely needs a second OS
-    process: flock is released when a process's fd table is torn down, which a
-    thread-based simulation cannot exercise. The holder is a ``subprocess``
-    child with ``PYTHONPATH`` set to this checkout's ``src/``, so it imports the
-    same ``cw`` as the test.
+    These tests genuinely need a second OS process: flock is released when a
+    process's fd table is torn down, which a thread-based simulation cannot
+    exercise. The holder is a ``subprocess`` child with ``PYTHONPATH`` set to
+    this checkout's ``src/``, so it imports the same ``cw`` as the test.
     """
     lock_path = dispatch_loop_lock_file()
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "PYTHONPATH": str(_SRC_ROOT)}
-    proc = subprocess.Popen(
-        [sys.executable, "-c", _HOLD_SCRIPT, str(cw_config.STATE_DIR), str(lock_path)],
-        env=env,
-        stdout=subprocess.PIPE,
-        text=True,
-    )
+    # Pinned because a runner under nohup passes an ignored SIGHUP to the child.
+    with sighup_disposition(signal.SIG_DFL):
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _HOLD_SCRIPT,
+                str(cw_config.STATE_DIR),
+                str(lock_path),
+            ],
+            env=env,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
     assert proc.stdout is not None
     try:
         readable, _, _ = select.select([proc.stdout], [], [], _READY_TIMEOUT_S)
@@ -146,17 +154,34 @@ def test_sigkill_leaves_no_stale_lock() -> None:
         # The child holds the lock; a same-process acquisition must be denied.
         with pytest.raises(DispatchLoopLockedError), dispatch_loop_lock():
             pass
-        proc.send_signal(signal.SIGKILL)
+        proc.send_signal(signum)
         returncode = proc.wait(timeout=10)
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=10)
         proc.stdout.close()
-    assert returncode == -signal.SIGKILL
+    assert returncode == -signum
     # The kernel released the flock on the child's death — re-acquire freely.
     with dispatch_loop_lock():
         pass
+
+
+def test_sigkill_leaves_no_stale_lock() -> None:
+    """A SIGKILLed holder leaves no stale lock: the kernel releases flock on death."""
+    _kill_holder_and_reacquire(signal.SIGKILL)
+
+
+@pytest.mark.parametrize(
+    "signum",
+    [
+        pytest.param(signal.SIGTERM, id="normal-exit-sigterm"),
+        pytest.param(signal.SIGHUP, id="unexpected-exit-sighup"),
+    ],
+)
+def test_operator_exit_signal_leaves_no_stale_lock(signum: signal.Signals) -> None:
+    """#4421: the next operator can tick after the loop's session ends."""
+    _kill_holder_and_reacquire(signum)
 
 
 _IDENTITY: dict[str, object] = {
