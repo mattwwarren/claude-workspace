@@ -400,7 +400,9 @@ registered orchestrator leaves the ceiling count and the ORPHAN? annotation,
 and still counts against `host_session_budget`. It writes a client-scoped `cw-operator` MCP config under the state
 dir, launches with `--mcp-config <file>` and
 `--dangerously-load-development-channels=server:cw-operator`, and leaves
-the repo's `.mcp.json` alone (`cw spawn close` removes the file). It writes no
+the repo's `.mcp.json` alone (`cw spawn close` removes the file). That launch
+is `claude --bg`, and push delivery in it is unconfirmed (#4031): do not rely
+on its pushes alone; read `cw dev-queue tasks -c <client>`. It writes no
 hook or context files (#3967), and removes cw's own stale ones left by a closed
 session. On a terminal it also opens in your terminal by default; `--detach` is
 the opt-out (#3667). It warns on
@@ -1643,6 +1645,21 @@ worker spawns. Setting them up:
   advisory pass clears it on the bound row, as does any later status transition.
 - **Row cancelled or claimed again during setup.** Dispatch spawns nothing and
   leaves the row as it is; the dispatcher log has one warning.
+- **Isolation reviewers (#4389).** A claude-native reviewer spawned in its own
+  worktree runs the same commands there with `cw worktree setup -c <client>`.
+  A failure parks nothing: that reviewer runs no tests, and the round's
+  `friction_highlights` carry `reviewer_setup_failed: <role> (exit <status>)`.
+  - **Log.** `.cw/worktree-setup.log` in the agent worktree, which Claude Code
+    may remove afterwards. The `worktree.setup` events outlive it.
+  - **Exit 3 is a refusal; no command ran.** The directory is not a git
+    worktree, belongs to another repository, is the client's main checkout, holds
+    `.claude/cw-context.json`, or would share a venv (an absolute
+    `UV_PROJECT_ENVIRONMENT` or a symlinked `.venv`).
+  - **`cw doctor`** warns `worktree-setup/<client>` when the client's last two
+    completed setups both failed. One later success clears it.
+  - **`--status`** runs nothing and prints this worktree's latest recorded
+    outcome: `started` (still running or interrupted), `ready`, `failed` or
+    `none`.
 
 ### Bulk cleanup of stale terminal rows (`cw dev-queue prune`)
 

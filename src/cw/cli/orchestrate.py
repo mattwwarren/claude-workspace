@@ -64,6 +64,7 @@ from cw.orchestrator_session import (
     orchestrator_launch_args,
     remove_orchestrator_config,
     stdio_is_tty,
+    unconfirmed_delivery_notice,
     unreachable_warning,
     write_orchestrator_mcp_config,
 )
@@ -775,13 +776,14 @@ def _orchestrator_prompt(client_name: str, *, channel_reachable: bool) -> str:
     """
     prompt = (
         f"You are the cw orchestrator session for client {client_name}. "
-        'Attention events arrive as `<channel source="cw-operator">` pushes. '
+        'Attention events are sent as `<channel source="cw-operator">` pushes, but '
+        "delivery to this background session is unconfirmed (#4031). "
         "They are live only: nothing from before you connected is sent. Start "
         f"by running `cw dev-queue tasks -c {client_name}` and "
         "`cw orchestrate retire`."
     )
     if channel_reachable:
-        return f"{prompt} After that, silence is normal."
+        return f"{prompt} After that, do not read silence as nothing to do."
     return (
         f"{prompt} The channel server was not reachable at launch, so no pushes "
         "will arrive until it is up (the proxy keeps retrying): arm the cw "
@@ -863,6 +865,16 @@ def orchestrator_start(
     of the channel. This requires Claude plugin monitors and permission to load
     local plugins. Verify cw-attention in /tasks before relying on delivery.
 
+    Channel delivery (the default) starts the session with ``claude --bg``, and
+    push delivery is unconfirmed for that launch mode (#4031): do not rely on its
+    pushes alone; read ``cw dev-queue tasks -c <client>``. An interactive
+    ``claude`` session with
+    ``--dangerously-load-development-channels=server:cw-operator`` is known to
+    deliver; the success output prints the command (see "Attaching one session by
+    hand" in docs/operator-channel.md). To check delivery, look in the session's
+    MCP log (mcp-logs-cw-operator/ under the Claude Code cache directory): a
+    ``Channel notifications skipped`` line means pushes are being dropped.
+
     By default the session loads the cw-orchestrator agent and subscribes to the
     client-scoped cw-operator channel through a per-session ``--mcp-config``
     file under the state dir (removed by ``cw spawn close``). The repo's
@@ -931,6 +943,8 @@ def orchestrator_start(
     click.echo(f"Spawned orchestrator session: {session_id}")
     if delivery == "plugin-monitor":
         click.echo("Verify cw-attention in /tasks before relying on plugin delivery.")
+    else:
+        click.echo(unconfirmed_delivery_notice(client_cfg.name))
     _attach_or_print_command(session_id, detach=detach)
 
 

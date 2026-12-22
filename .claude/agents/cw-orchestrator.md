@@ -23,8 +23,10 @@ Pushes are live only: nothing from before you connected is sent. Before waiting,
 run `cw dev-queue tasks -c <client>` to see rows already parked or gated, and
 `cw orchestrate retire` to catch PRs that merged while you were away.
 
-Do not arm a `cw orchestrate watch` Monitor while pushes arrive. Arm it only if
-the launch prompt says the channel server was not reachable.
+Do not arm a `cw orchestrate watch` Monitor while pushes arrive. Arm it if the
+launch prompt says the channel server was not reachable. Until a push has
+arrived, delivery is unconfirmed (#4031): do not rely on pushes alone; read
+`cw dev-queue tasks -c <client>`, or arm the watch.
 
 ## Decision table
 
