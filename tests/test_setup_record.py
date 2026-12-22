@@ -11,6 +11,7 @@ import pytest
 
 from cw import setup_record
 from cw._lock_guard import held_locks
+from cw.atomic import atomic_write_bytes
 from cw.config import clients_file, clients_lock, init_client, load_clients
 from cw.exceptions import CLIENTS_LOCK_NAME, CwError
 from cw.setup_record import (
@@ -460,7 +461,7 @@ def test_files_restored_before_a_failed_remove_are_rebased(
     stuck.write_text("before\n")
     _edit("one", done, "setup's\n")
     _edit("one", stuck, "setup's\n")
-    real = setup_record.atomic_write_bytes
+    real = atomic_write_bytes
 
     def _denied(path: Path, data: bytes, *, mode: int | None = None) -> None:
         if path == stuck:
