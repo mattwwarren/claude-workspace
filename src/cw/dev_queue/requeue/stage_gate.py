@@ -12,6 +12,7 @@ from cw.dev_queue._requeue_messages import (
     _requeue_state_error_message,
 )
 from cw.dev_queue.crud import _APPROVABLE_STATUSES, _validate_stage_in_pipeline
+from cw.dev_queue.direct_entry import unreleased_stop, worker_refusal
 from cw.dev_queue.lifecycle import (
     _PLAN_SOUNDNESS_MARKER,
     _PLAN_SPEC_MARKER,
@@ -19,6 +20,7 @@ from cw.dev_queue.lifecycle import (
     _stage_regress,
 )
 from cw.dev_queue.next_commands import dev_queue_command
+from cw.dev_queue.next_commands._common import _FROM_FLAGS
 from cw.dev_queue.refusal import (
     bound_session,
     refusal_hint,
@@ -36,6 +38,7 @@ from cw.models.scope_recovery import awaits_plan_signature
 from cw.worktree import resolve_task_worktree
 
 if TYPE_CHECKING:
+    from cw.dev_queue.direct_entry import UnreleasedStop
     from cw.models import ClientConfig, TicketTask
 
 
@@ -119,13 +122,56 @@ def _refuse_held_past_plan(task: TicketTask, target_stage: Stage) -> None:
     raise RequeueStageError(msg)
 
 
+def _release_advice(task: TicketTask, stages: list[Stage], stop: UnreleasedStop) -> str:
+    """How the operator releases *stop*, given what the row's status admits."""
+    flag = _FROM_FLAGS.get(task.status)
+    if flag is None and task.status not in _REGRESSABLE_STATUSES:
+        state_error = _requeue_state_error_message(task.ticket_id, task.status)
+        hint = refusal_suffix_for_stages(task, bound_session(task), stages)
+        return f"{state_error}{hint}"
+    extra = () if flag is None else (flag,)
+    release = dev_queue_command("requeue", task, "--stage", stop.stage.value, *extra)
+    return f"`{release}` releases that one stop."
+
+
+def _refuse_unreleased_stop(
+    task: TicketTask,
+    stages: list[Stage],
+    target_stage: Stage,
+    client_cfg: ClientConfig,
+    *,
+    operator_release: bool,
+) -> None:
+    """A forward requeue releases the stop before its target and no other (#4423)."""
+    stop = unreleased_stop(
+        task,
+        client_cfg,
+        stages,
+        target_stage,
+        current=task.stage,
+        operator_release=operator_release,
+    )
+    if stop is None:
+        return
+    if not operator_release:
+        raise RequeueStageError(worker_refusal(task, stop))
+    msg = (
+        f"Cannot requeue ticket '{task.ticket_id}' to stage '{target_stage.value}':"
+        f" {stop.key} stops it before '{stop.stage.value}'."
+        f" {_release_advice(task, stages, stop)}"
+    )
+    raise RequeueStageError(msg)
+
+
 def _classify_requeue_move(
     task: TicketTask,
     stages: list[Stage],
     target_stage: Stage,
+    client_cfg: ClientConfig,
     *,
     allow_regress: bool,
     infer_regress: bool = False,
+    operator_release: bool,
 ) -> Literal["regress", "forward"]:
     """The pure, lock-free stage gate of a requeue: regress or forward move.
 
@@ -137,11 +183,16 @@ def _classify_requeue_move(
     :func:`precheck_requeue` so the prediction and the real call cannot drift
     (#2517). "forward" includes the same-stage move. Refusals name the row's
     legal next command (#2692). A row holding an unsigned returned plan is
-    refused any target past PLAN, in either direction (#4042).
+    refused any target past PLAN, in either direction (#4042). A forward move
+    that crosses an operator stop *operator_release* does not release is refused
+    (:func:`_refuse_unreleased_stop`).
     """
     _validate_requeue_stages(task, stages, target_stage)
     _refuse_held_past_plan(task, target_stage)
     if stages.index(target_stage) >= stages.index(task.stage):
+        _refuse_unreleased_stop(
+            task, stages, target_stage, client_cfg, operator_release=operator_release
+        )
         return "forward"
     # Both stages are proven in the pipeline: the position needs no config read.
     hint = refusal_suffix_for_stages(task, bound_session(task), stages)
@@ -209,6 +260,7 @@ def _apply_requeue_stage(
     *,
     allow_regress: bool,
     infer_regress: bool = False,
+    operator_release: bool,
 ) -> bool:
     """Resolve a requeue stage_override and mutate ``task``; report regress.
 
@@ -240,8 +292,10 @@ def _apply_requeue_stage(
         task,
         stages,
         target_stage,
+        client_cfg,
         allow_regress=allow_regress,
         infer_regress=infer_regress,
+        operator_release=operator_release,
     )
 
     if move == "regress":
@@ -305,7 +359,13 @@ def _apply_requeue_stage(
     # Forward or same-stage: caller enforces the BLOCKED_ON_USER precondition.
     # Forward stage move → direction="advance"; the same-stage case is naturally
     # guarded silent by _emit_stage_change's old==new check. RFC 0008 W1.
-    # Only an explicit --stage reaches here, and ADR-0027 counts an operator's as
-    # the release of the stop; refusing a headless caller is #4423.
-    _advance_stage(task, stages, target_stage, client=client_cfg, operator_release=True)
+    # The gate above already refused every stop this caller does not release
+    # (#4423); the seam re-checks a caller that is not a person.
+    _advance_stage(
+        task,
+        stages,
+        target_stage,
+        client=client_cfg,
+        operator_release=operator_release,
+    )
     return False

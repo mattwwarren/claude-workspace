@@ -112,7 +112,9 @@ _ADOPT_HELP = (
     "Adopt open PR N as the one TICKET, pinned to its head (RFC 0016). A green PR"
     " enters at review; a PR with a merge conflict or failing CI enters at impl"
     " with synthesized repair feedback. To supply the feedback yourself, add"
-    " --stage impl and --review-feedback-file."
+    " --stage impl and --review-feedback-file. A stop before the entry stage refuses"
+    " the adoption; in a dispatch worker a stop at the entry stage refuses it too"
+    " (ADR-0027)."
 )
 _FEEDBACK_HELP = (
     "JSON file containing one bounded review report. Requires exactly one"

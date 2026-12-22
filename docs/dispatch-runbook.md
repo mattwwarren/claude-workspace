@@ -158,6 +158,10 @@ cw dev-queue add <TICKET-ID> [<TICKET-ID> ...] --client <client> \
   raises before the row is written. Closes a recovery gap: a row removed with
   `cw dev-queue remove` can be re-added directly at the stage it was parked
   at, instead of `add` → `cancel` → `requeue --from-cancelled --stage <x>`.
+  A re-added row has crossed no stop, so on a lane with operator stops the
+  command refuses when a stop lies before an earlier stage than `<x>`. Re-add it
+  at the stage the refusal names (#4423); see
+  [Stops before implementation and review](#stops-before-implementation-and-review-4420).
 
 ### Review-feedback handoff
 
@@ -377,9 +381,12 @@ ticket before that stage. The ticket stays at the stage it finished,
   stop. Fix the configuration, then `cw dev-queue requeue <T> -c <client>`.
 - Interactive `/auto-dev` runs outside cw's control; these stops do not apply to
   it. `cw spawn` refuses an `/auto-dev` prompt while either key is set.
-- Known gap (#4423): `cw dev-queue requeue --stage`, `add --stage` and
-  `add --adopt-pr` run no stop check. A worker can use them to pass a stop, and
-  an operator's `requeue --stage` can jump two stops at once.
+- `cw dev-queue requeue --stage`, `add --stage` and `add --adopt-pr` check
+  every stop they would cross, the ones before finalize included
+  (`finalize_gate`, `signoff`, `scope_hint: large`). An operator's command
+  releases only the stop before the stage it names. If an earlier stop is
+  unreleased, the command refuses, changes nothing and names that stop. In a
+  dispatch worker the stop before the named stage refuses it too (#4423).
 
 ### After you enqueue — monitor with the skills, not raw status
 
@@ -4649,7 +4656,9 @@ every later run a no-op that prints `already completed at <ts>`.
 ### Requeue at a different stage (`--stage` / `--regress`)
 
 `cw dev-queue requeue` defaults to re-running the ticket's **current** stage.
-`--stage plan|impl|review|finalize` requeues at a forward stage instead. A
+`--stage plan|impl|review|finalize` requeues at a forward stage instead. That
+releases only the operator stop before the named stage and refuses at an
+earlier one (#4423, [the rule](#stops-before-implementation-and-review-4420)). A
 **backward** target on a parked ticket (e.g. a plan-deviation review exit back
 to `impl`) is a regress: since #2692 it is inferred without `--regress` and
 announced on stdout before the `Requeued` line, with the new

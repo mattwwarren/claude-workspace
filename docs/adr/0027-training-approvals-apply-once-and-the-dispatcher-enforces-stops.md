@@ -68,6 +68,8 @@ under "Current state and enforcement".
   hold, operator signoff or `scope_hint: large`. That command releases the stop
   before finalize. The approved plan the command requires for IMPL is not a stop
   check.
+- `src/cw/dev_queue/direct_entry.py`: finds the first unreleased stop a direct
+  move would cross. The three commands above share it.
 - `src/cw/dev_queue/crud.py`: `cw dev-queue add --stage` can create a row at a
   later stage, so the same rules must apply to it.
 - `src/cw/adopt_pr.py`: an adopted row enters directly at IMPL or REVIEW, so the
@@ -97,17 +99,15 @@ Part of this holds today:
   make a successful stage pause.
 - An automatic approve does not release a finalize hold, and it routes a row
   that needs signoff to `AWAITING_OPERATOR_SIGNOFF` instead of advancing it.
+- `cw dev-queue requeue --stage`, `add --stage` and `add --adopt-pr` check every
+  stop they would cross, `finalize_gate`, `signoff` and `scope_hint: large`
+  included (B2, #4423). An operator's command releases the stop before the stage
+  it names and refuses at an earlier one.
+- In a headless worker context the three commands release nothing, so a worker
+  cannot use them to pass a stop (#4423).
 
-These gaps are open:
+This gap is open:
 
-- `cw dev-queue requeue --stage`, `add --stage` and `add --adopt-pr` run no stop
-  check, including the existing `finalize_gate` and signoff stops. B2 (#4423)
-  owns this: its acceptance covers direct stage entry.
-- None of the three refuses a headless worker context, so a worker can run
-  `cw dev-queue requeue <ticket> --stage finalize` past a finalize hold. B2
-  (#4423) owns this too.
-- Bounding a worker to its next stop holds for dispatcher assignment only: a
-  worker can still use the commands above to pass a stop. B2 (#4423) owns this.
 - The offer after a guided run does not exist. B3 (#4424) owns the offer, the
   preview and dismissal.
 
@@ -117,7 +117,11 @@ Enforcement:
   automatic approve leaves a finalize hold in place.
 - `tests/test_stage_stops.py` and `tests/test_dispatch_stage_stops.py` pin the
   stops before implementation and review.
-- B2 (#4423) owns one-time approvals across retries, restarts and recovery.
+- `tests/test_dispatch_stage_stops.py::TestOneReleaseOneStop` pins one-time
+  approvals across retries, restarts and recovery (#4423).
+- `tests/test_dev_queue_direct_entry.py` pins the direct-entry rule for an
+  operator and a worker. `tests/test_stage_stops.py` also pins that only a CLI
+  command can say a person asked.
 
 ## Relation to other ADRs
 

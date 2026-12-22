@@ -11350,7 +11350,9 @@ class TestStageStopRelease:
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
         self._seed(tmp_config_dir, tmp_path, stage=Stage.IMPL)
-        requeue_ticket("GEN-500", "genhealth", stage_override="review")
+        requeue_ticket(
+            "GEN-500", "genhealth", stage_override="review", operator_release=True
+        )
         assert _only_row().stage is Stage.REVIEW
 
     def test_the_refusal_names_the_disposition(
@@ -17997,6 +17999,7 @@ class TestStageHighWaterStamping:
             stage_override="harden",
             client_cfg=client_cfg,
             allow_regress=True,
+            operator_release=True,
         )
         assert task.stage_high_water == Stage.IMPL
 
@@ -18016,6 +18019,7 @@ class TestStageHighWaterStamping:
             stage_override="review",
             client_cfg=client_cfg,
             allow_regress=False,
+            operator_release=True,
         )
         assert task.stage_high_water == Stage.REVIEW
 
@@ -18035,6 +18039,7 @@ class TestStageHighWaterStamping:
             stage_override="review",
             client_cfg=client_cfg,
             allow_regress=False,
+            operator_release=True,
         )
         assert task.stage_high_water == Stage.FINALIZE
 

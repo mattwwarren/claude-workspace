@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `cw dev-queue requeue --stage`, `add --stage` and `add --adopt-pr` now check operator stops: `impl_gate`, `review_gate`, `finalize_gate`, `signoff` and `scope_hint: large`. Your command releases only the stop before the stage it names, and refuses if it would also jump an earlier one. For example, `add --stage finalize` refuses on a lane with `review_gate: manual`. Inside a dispatch worker, any stop in the way refuses the command, so a worker can no longer requeue a `scope_hint: large` ticket to `finalize`. Nothing changes for a ticket with none of these stops (#4423).
+
 ## [1.133.0] - 2026-12-22
 
 ### Added
