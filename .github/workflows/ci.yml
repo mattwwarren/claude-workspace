@@ -139,6 +139,8 @@ jobs:
   # runs the complete unit and integration suites.
   # `name` keeps the check name the old matrix leg reported, which branch
   # protection requires.
+  # ci-stall-retry.yml matches this job by name to retry a runner stall (#4496):
+  # rename it there too.
   test-macos:
     name: test (macos-latest, 3.13)
     if: github.event_name == 'pull_request'
