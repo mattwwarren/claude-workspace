@@ -34,6 +34,14 @@ skill can guide the choices inside a phase but cannot be what holds the queue.
 - `src/cw/dispatch/review_gates.py` and `src/cw/queue_rows.py`: where stop
   policy is resolved for a row.
 - `src/cw/dev_queue/approval.py`: an approval advances the one row it names.
+- `src/cw/dev_queue/requeue/stage_gate.py`: a forward
+  `cw dev-queue requeue --stage` moves a row with no worker result to route. It
+  must check the stops it would cross, or refuse. The approved plan it requires
+  for IMPL is not a stop check.
+- `src/cw/dev_queue/crud.py`: `cw dev-queue add --stage` can create a row at a
+  later stage. It must check the stops before that stage, or refuse.
+- `src/cw/adopt_pr.py`: an adopted row enters directly at IMPL or REVIEW. It
+  must check the stops before its entry stage, or refuse.
 - `src/cw/reconcile/gate_recipes.py`: recipes release worker-reported parks,
   never a hold the owner set.
 - `src/cw/models/orchestrator_config/lane.py`: where a lane's stops are
