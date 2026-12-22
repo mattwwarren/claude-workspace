@@ -524,19 +524,13 @@ def _snapshot(clients: Mapping[str, ClientConfig]) -> dict[str, Path]:
 def _uses_shared_repo(name: str, clients: Mapping[str, ClientConfig]) -> bool:
     """Whether another client uses the repository *name*'s setup wrote to.
 
-    A client already gone from the registry is judged by the files recorded in its
-    repository.
+    Judged by the recorded files, so it also holds for a client already gone from
+    the registry. The two machine-wide files say nothing about the repository.
     """
-    client = clients.get(name)
-    if client is not None:
-        return _is_shared(name, _repo_of(client), clients)
+    machine = {clients_file(), user_settings_path()}
     record = _load(name) or SetupRecord()
-    machine = {str(clients_file()), str(user_settings_path())}
-    return any(
-        _is_shared(name, Path(target).parent, clients)
-        for target in record.entries
-        if target not in machine
-    )
+    parents = {Path(t).parent for t in record.entries if Path(t) not in machine}
+    return any(_is_shared(name, parent, clients) for parent in parents)
 
 
 def remove_client_setup(name: str, *, dry_run: bool = False) -> list[UndoStep]:

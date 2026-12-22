@@ -8312,9 +8312,13 @@ class TestInitSetup:
         self, repo: Path, tmp_path: Path, tmp_config_dir: Path, ended: bool
     ) -> None:
         assert _init("proj", "--path", repo).exit_code == 0
-        _seed_daemon_session(tmp_path, tmp_config_dir, "other001", client="other")
         status = SessionStatus.COMPLETED if ended else SessionStatus.ACTIVE
         _seed_daemon_session(tmp_path, tmp_config_dir, client="proj", status=status)
+        state = load_state()
+        theirs = {"id": "other001", "name": "other/x", "client": "other"}
+        live = {"status": SessionStatus.ACTIVE}
+        state.sessions.append(state.sessions[0].model_copy(update=theirs | live))
+        save_state(state)
         result = _init("proj", "--remove")
         assert result.exit_code == (0 if ended else 1)
         assert ("sessions that have not ended" in result.output) is not ended
