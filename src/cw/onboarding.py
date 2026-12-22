@@ -139,8 +139,17 @@ def install_cw_allowlist(*, on_write: OnWrite | None = None) -> bool:
         return False
 
     allow.append(CW_ALLOWLIST_ENTRY)
-    _CLAUDE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    _write(_CLAUDE_SETTINGS_PATH, json.dumps(data, indent=2) + "\n", on_write)
+    # The atomic rename would replace an owner's symlink, so write its target.
+    target = _CLAUDE_SETTINGS_PATH.resolve()
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _write(target, json.dumps(data, indent=2) + "\n", on_write)
+    except OSError:
+        click.echo(
+            "cw init: cannot add to permissions.allow in "
+            f"{_CLAUDE_SETTINGS_PATH}, cw left it unchanged"
+        )
+        return False
     return True
 
 

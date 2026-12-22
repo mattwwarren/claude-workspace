@@ -8274,6 +8274,45 @@ class TestInitSetup:
         assert (self._registry() or b"") == (before or b"")
         assert not record_path("proj").exists()
 
+    @pytest.mark.parametrize("original", ['{"permissions": {"allow": []}}', None])
+    def test_init_then_remove_keeps_a_symlinked_user_settings_file(
+        self, repo: Path, user_settings: Path, tmp_path: Path, original: str | None
+    ) -> None:
+        """``None`` is a dangling link into a directory that does not exist."""
+        target = tmp_path / "dotfiles" / "settings.json"
+        if original is not None:
+            target.parent.mkdir()
+            target.write_text(original)
+        user_settings.unlink(missing_ok=True)
+        user_settings.symlink_to(target)
+
+        result = _init("proj", "--path", repo)
+        assert result.exit_code == 0, result.output
+        assert user_settings.is_symlink()
+        assert "Bash(cw:*)" in target.read_text()
+
+        undone = _init("proj", "--remove")
+        assert undone.exit_code == 0, undone.output
+        assert user_settings.is_symlink()
+        assert user_settings.readlink() == target
+        assert (target.read_text() if target.exists() else None) == original
+
+    def test_init_dangling_user_settings_link_it_cannot_write_is_left(
+        self, repo: Path, user_settings: Path, tmp_path: Path
+    ) -> None:
+        locked = tmp_path / "locked"
+        locked.mkdir(mode=0o500)
+        user_settings.unlink(missing_ok=True)
+        user_settings.symlink_to(locked / "dotfiles" / "settings.json")
+
+        result = _init("proj", "--path", repo)
+
+        assert result.exit_code == 0, result.output
+        assert f"in {user_settings}, cw left it unchanged" in result.output
+        assert user_settings.is_symlink()
+        assert _init("proj", "--remove").exit_code == 0
+        assert user_settings.is_symlink()
+
     def test_init_remove_restores_clients_yaml_bytes(
         self, repo: Path, tmp_path: Path
     ) -> None:
