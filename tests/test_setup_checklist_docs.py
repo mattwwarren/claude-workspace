@@ -127,6 +127,16 @@ def test_refusals_do_not_claim_that_no_gh_call_was_made(relpath: str) -> None:
     assert "no `gh` call was made and the stderr names the reason" not in text
 
 
+def test_shipped_handler_never_arms_a_waiting_pr() -> None:
+    text = _read(".claude/skills/cw-followup/SKILL.md")
+    start = text.index("#### `shipped`")
+    handler = " ".join(text[start : text.index("\n####", start + 4)].split())
+    assert "do not arm or merge it from this handler" in handler
+    assert "`next_actions`" in handler
+    assert "arm-automerge" not in handler
+    assert "arm only" not in handler.lower()
+
+
 # --- setup.md -----------------------------------------------------------------------
 
 
