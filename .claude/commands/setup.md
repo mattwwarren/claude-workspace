@@ -103,6 +103,8 @@ Without the grant a headless worker may be denied `cw` calls. This checklist dem
 
 ### Step 8: Verify who can merge
 
+This step applies to repositories with a GitHub PR flow; step 9 covers the rest.
+
 These checks only read. Report them separately from the merge setting.
 
 **Required.** Both facts must be readable:

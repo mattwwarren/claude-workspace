@@ -199,6 +199,13 @@ def test_setup_blocks_only_on_the_required_facts() -> None:
     assert "does not block" in information
 
 
+def test_setup_scopes_the_merge_evidence_to_github_pr_repositories() -> None:
+    assert _step(8).startswith(
+        "### Step 8: Verify who can merge This step applies to repositories with a "
+        "GitHub PR flow; step 9 covers the rest."
+    )
+
+
 def test_setup_shows_the_local_handoff_and_the_undo() -> None:
     assert "--hold-finalize" in _step(9)
     assert "cw init <name> --remove --dry-run cw init <name> --remove" in _step(10)
