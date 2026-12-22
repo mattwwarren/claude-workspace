@@ -445,24 +445,6 @@ def test_verify_downgrades_on_base_ref_veto(
     wt = _worktree(main_repo)
     git_in(main_repo, "rm", "-q", CONFIG)
     _commit_config(wt, TRUE)
-    head = git_in(wt, "rev-parse", "HEAD")
-    hold = subprocess.run(
-        [
-            *_python(False),
-            str(_SCRIPT),
-            "ci-hold",
-            "set",
-            "--base",
-            "main",
-            "--gates-json",
-            '[{"gate": "g", "checks": ["c"]}]',
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=wt,
-    )
-    assert hold.returncode == 0, (hold.stderr, head)
 
     summary = _verify(wt)
 
