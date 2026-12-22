@@ -1,0 +1,446 @@
+---
+name: guided-issue
+description: "Work one ticket through intake, plan, implementation, review and finalize, stopping for your go before each side effect. Use for a first cw run or to inspect every phase."
+argument-hint: "<ticket-id>"
+---
+
+# Guided issue
+
+Work one ticket through the five existing phases in this session. Before each
+side effect, say what is about to happen and wait. No dispatcher, dev-queue row
+or event server is involved.
+
+The phases are Intake, Plan, Implement, Review, Finalize, in that order. Each is
+an existing doc under `.claude/commands/`. Follow the doc as written, except for
+the overrides below. This skill decides only where to stop, what replaces a
+remote write, and where to resume.
+
+Claude Code only. Codex and OpenCode are not supported.
+
+## Rules
+
+- **One answer releases exactly one stop.** An answer never carries over to the
+  next stop, even when the person sounds sure about the rest. Anything other than
+  a clear go means stop.
+- **A stop precedes every side effect.** At a line that starts with **STOP**, show
+  the preview, ask, and end the turn. Run what follows only after a go.
+- **Each remote write has its own stop:** a push, a comment, a PR, a PR edit, a
+  label, a filed issue. A phase's start stop releases only local work: agents,
+  file edits, local commits and local test runs.
+- If a phase doc reaches a remote write that has no stop below, stop for it anyway
+  and name it.
+- **A subagent cannot stop for the person.** Put this line in every agent prompt:
+  "Commit if the phase needs it. Never push, never post a comment, and never
+  create or edit a PR." The main session does those, each after its stop.
+- Never write a merge, gate or lane setting, and never offer to automate a stage.
+- Never add this ticket to the dev queue, and never start a queue loop or a
+  channel server. Skip any step of a phase doc that needs a dev-queue row.
+- One ticket per run. There is no headless mode and no result sentinel.
+
+Placeholders: `<client>` is the cw client registered for this repository,
+`<branch-name>` is `<prefix>/<ticket-id>` (the client's `feature_branch_prefix`,
+default `dev`), and `<base>` is the repository's default branch.
+
+## Start here, every time
+
+Run this first, on a new run and on every resume:
+
+```bash
+cw guided status <ticket-id> -c <client>
+```
+
+It only reads. Pass `--no-pr` when `origin` is not on GitHub. If it exits
+non-zero, show the message and fix the cause; do not guess the state. If the
+client is not registered yet, start at Intake.
+
+Go to the phase that `next` names:
+
+- `worktree` or `intake`: [Intake](#1-intake). Intake is repeatable, because each
+  step looks for its own result first.
+- `plan`: [Plan](#2-plan).
+- `implement`: [Implement](#3-implement). When `impl_trailer` is true the
+  implementation agent already finished. Never spawn it again. With `unpushed`
+  above 0 go to the `implement-push` stop, otherwise go to the gates after it.
+- `review`: [Review](#4-review). With `unpushed` above 0, go to the `review-push`
+  stop first and then review the pushed tip.
+- `finalize`: [Finalize](#5-finalize).
+- `finalize_open_pr`: [Resume with an open PR](#resume-with-an-open-pr).
+- `local_result`: [Local result](#local-result).
+- `stop`: the PR is merged or closed. Say so and end.
+
+## 1. Intake
+
+Doc: `.claude/commands/auto-dev-intake.md`, then the PR Hygiene Sweep in
+`.claude/commands/auto-dev.md`.
+
+**STOP `intake-start`.** Preview: this fetches `origin` and reads the ticket, the
+open PRs and the setup. It writes nothing remote.
+
+```bash
+git fetch origin
+```
+
+### Where it runs
+
+The run happens in a linked worktree on `<branch-name>`, in a session opened
+there. If this session is already in it, skip to the preflight. Reuse an existing
+worktree or branch. If the main checkout itself is on `<branch-name>`, ask the
+person to switch it to another branch first.
+
+**STOP `worktree`.** Preview: the path and the branch. Leave out `-b` and
+`origin/<base>` when the branch already exists.
+
+```bash
+git worktree add -b <branch-name> <worktree-path> origin/<base>
+```
+
+Check that `.cw/` is ignored, from the worktree:
+
+```bash
+git check-ignore .cw/plan.md
+```
+
+**STOP `exclude`.** Only when it is not ignored. Preview: one line added to the
+repository's shared `info/exclude`, which is never committed.
+
+```bash
+printf '.cw/\n' >> <git-common-dir>/info/exclude
+```
+
+If you created the worktree, ask the person to open a session in it and run
+`/guided-issue <ticket-id>` again. End here.
+
+### Preflight
+
+**STOP `client`.** Only when no client is registered for this repository. Preview:
+one entry in this machine's `clients.yaml`; it starts no service. If the person
+declines, stop the run.
+
+```bash
+cw init <client> --path <main-checkout> --branch <base> --no-onboarding
+```
+
+Then check the following. All of it only reads.
+
+```bash
+cw guided --help
+cw review decided --help
+cw review converge config
+gh repo view --json nameWithOwner,viewerPermission
+```
+
+- `cw review decided --help` must list `--no-row-plan`. If either help fails, cw is
+  too old: stop.
+- Every copy of the finalize script that exists must know `no-arm`. This command
+  prints each copy that does not. If it prints one, publishing is off until that
+  copy is updated:
+
+```bash
+grep -L "no-arm" .claude/scripts/prep_pr_finalize.py scripts/prep_pr_finalize.py ~/.claude/scripts/prep_pr_finalize.py
+```
+
+- Below, `<finalize-script>` is the first of those copies that exists.
+- A project ship-it command must exist, and it must arm auto-merge only through
+  `arm-automerge`. Read it. If it merges or arms a PR directly, publishing is off.
+- Whether arming is allowed, read from the setting:
+
+```bash
+<finalize-script> check-automerge-allowed --repo-path <worktree-path>
+```
+
+  Exit 2 means the setting cannot be read: publishing is off, and say so now. Exit
+  0 or 1 does not block publishing.
+- Report who can merge, from `viewerPermission` and the checks in Step 8 of
+  `.claude/commands/setup.md`. Say that nothing here stops a person with merge
+  rights from merging.
+- Say that this run uses blocking review and the built-in reviewers. Clean mode and
+  `review.engine` apply only to dispatched runs.
+- Run the Origin Sync Check as written.
+- Run the PR Hygiene Sweep as written. Each fix the person picks in Step H2, and
+  each issue or label in Step H3, takes its own stop.
+
+**STOP `worktree-setup`.** Only when the client declares `worktree_setup`. Preview:
+the commands, which run on this machine in this worktree.
+
+```bash
+cw worktree setup -c <client>
+```
+
+**STOP `snapshot`.** Preview: the ticket and its comments are saved to cw's local
+store and to `.cw/context.json`. For a tracker other than GitHub, use the form in
+Step 0d of the Intake doc.
+
+```bash
+cw ticket snapshot <ticket-id> -c <client>
+```
+
+### Publish, or keep the result local
+
+Ask whether this run ends in a PR or in a local result. The person chooses. The
+default is a PR, or the local result when `pr.tool` is `local` or `origin` is not
+on GitHub. If publishing is off, only the local result is available. With no
+`origin` remote at all, stop: later phases need a pushed branch.
+
+**STOP `no-arm`.** Only when publishing. Preview: a marker in the git directory
+that stops cw from arming auto-merge for `<branch-name>`. It changes no setting.
+
+```bash
+<finalize-script> no-arm set --repo-path <worktree-path>
+```
+
+Confirm that it prints `"marked": true`:
+
+```bash
+<finalize-script> no-arm status --repo-path <worktree-path>
+```
+
+Show the ticket, its dependencies, the base, the branch and the preflight results.
+Then record the choice, with `pr` or `local`. This is the last Intake step, so a
+run that stops earlier starts Intake again.
+
+```bash
+cw guided record <ticket-id> -c <client> --phase intake --result <pr|local>
+```
+
+## 2. Plan
+
+Doc: `.claude/commands/auto-dev-plan.md`.
+
+**STOP `plan-start`.** Preview: planning and plan-review agents run, and they write
+`.cw/plan-draft.md` and `.cw/plan.md`.
+
+Overrides:
+
+- Skip `record-plan-decisions`. It needs a dev-queue row; Review reads the plan file
+  instead.
+- Post the plan with the command below, not with the tracker directly.
+
+Show the plan, the files in scope, the forbidden areas and the acceptance test.
+Approving the plan at Checkpoint 1 does not release the comment.
+
+**STOP `plan-comment`.** Preview: the comment, which is `.cw/plan.md`.
+
+```bash
+cw guided comment <ticket-id> -c <client> --kind body --body-file .cw/plan.md
+```
+
+It posts nothing when the same comment is already there. Show the `url` it prints,
+then record the phase:
+
+```bash
+cw guided record <ticket-id> -c <client> --phase plan
+```
+
+## 3. Implement
+
+Doc: `.claude/commands/auto-dev-impl.md`.
+
+**STOP `implement-start`.** Preview: an agent edits files, runs tests and commits on
+`<branch-name>` in this worktree.
+
+Overrides:
+
+- The agent does not push. Its last commit still carries the
+  `Auto-Dev-Stage: impl-complete` trailer.
+- Push from this session with the command below.
+
+Show the diff stat and the test output.
+
+**STOP `implement-push`.** Preview: the commits that go to `origin/<branch-name>`.
+
+```bash
+cw guided push <ticket-id> -c <client>
+```
+
+It is a plain push, never forced, and it does nothing when `origin` already has
+this commit. If a slow pre-push hook outlasts the command, run `cw guided status`
+again before you do anything else.
+
+Run the Step 2.5 gates. If a gate needs another commit, stop at `implement-push`
+again. Then record the phase and show the pushed commit:
+
+```bash
+cw guided record <ticket-id> -c <client> --phase implement
+```
+
+## 4. Review
+
+Doc: `.claude/commands/auto-dev-review.md`.
+
+**STOP `review-start`.** Preview: which reviewers run, on which commit.
+
+Overrides:
+
+- Fill the `## Decided Constraints` block from the plan file:
+
+```bash
+cw review decided <ticket-id> -c <client> --no-row-plan .cw/plan.md
+```
+
+- Call `cw review adjudicate` without `-c` or `--ticket`, so it files no
+  review-debt issue.
+- In Step 3b, take the branch for a run with no context file: the fix agent runs in
+  this session, and no handoff is recorded.
+
+Show the rules that were loaded, the findings and what you decided on each.
+
+**STOP `review-fix`.** Before every fix cycle. Preview: the findings that the agent
+will fix. The answer covers one cycle.
+
+Show the new diff after the cycle.
+
+**STOP `review-push`.** Before every push of review fixes. Preview: the commits.
+
+```bash
+cw guided push <ticket-id> -c <client>
+```
+
+Review the pushed commit again, as Step 3b says.
+
+**STOP `review-comment`.** Only when the review doc asks for a tracker comment, such
+as voided findings. Write the text to `.cw/review-comment.md` with the Write tool.
+Preview: that text.
+
+```bash
+cw guided comment <ticket-id> -c <client> --kind body --body-file .cw/review-comment.md
+```
+
+When no blocking finding is left, record the phase:
+
+```bash
+cw guided record <ticket-id> -c <client> --phase review
+```
+
+The record covers exactly this commit. Any later commit, including one from
+Finalize, makes a resume run Review again.
+
+If this run keeps its result local, go to [Local result](#local-result).
+
+## 5. Finalize
+
+Doc: `.claude/commands/auto-dev-finalize.md`.
+
+**STOP `finalize-start`.** Preview: changelog edits, local commits and gate runs.
+
+Check the marker before any push or PR:
+
+```bash
+<finalize-script> no-arm status --repo-path <worktree-path>
+```
+
+**STOP `finalize-no-arm`.** Only when it prints `"marked": false`. Do not push or
+create a PR without the marker.
+
+```bash
+<finalize-script> no-arm set --repo-path <worktree-path>
+```
+
+Overrides:
+
+- Do not spawn the Step 4c agent. Run
+  `/prep-pr --skip-review --base <base> --title "<title>"` and the project ship-it
+  in this session, so that each remote write can stop. Run the Step 4c verify,
+  Step 4c.5 and Step 4d as written.
+- Skip Steps 2a and 2b of Step 4d, which file review debt. List the deferrals that
+  have no ticket. They stay in `.cw/deferred-findings.md` and in the PR body, and
+  the next hygiene sweep can file them.
+- Before you append the review adjudication to the PR body, read the body. Skip the
+  append when it already has a `## Review adjudication` section.
+- A message that auto-merge is disabled here means the marker, not the setting.
+
+**STOP `finalize-push`.** Before every push that `/prep-pr` or ship-it reaches.
+Preview: the commits. Use this command in place of theirs:
+
+```bash
+cw guided push <ticket-id> -c <client>
+```
+
+Look for a PR just before creating one. If `pr` is not null, do not create another;
+go to [Resume with an open PR](#resume-with-an-open-pr).
+
+```bash
+cw guided status <ticket-id> -c <client>
+```
+
+**STOP `pr-create`.** Preview: the title, the body and the base.
+
+**STOP `pr-body`.** Before every edit of the PR body. Preview: the text that is
+added.
+
+**STOP `monitor`.** Only when a step registers the PR with a review monitor.
+Preview: what is registered.
+
+**STOP `pr-link`.** Write one line with the PR URL to `.cw/pr-link.md` with the Write
+tool. Preview: that comment.
+
+```bash
+cw guided comment <ticket-id> -c <client> --kind pr-link --url <pr-url> --body-file .cw/pr-link.md
+```
+
+Follow Stage 5 for CI and first review feedback.
+
+**STOP `ci-push`.** Before every push of a CI or review fix. Preview: the commits.
+
+```bash
+cw guided push <ticket-id> -c <client>
+```
+
+### Show the result
+
+```bash
+gh pr view <branch-name> --json number,url,state,baseRefName,headRefOid,autoMergeRequest
+git rev-parse HEAD
+git diff origin/<base>...HEAD --stat
+```
+
+All four must hold: the state is `OPEN`, the base is `<base>`, `headRefOid` equals
+`HEAD`, and `autoMergeRequest` is null. If one does not, report it and ask. A person
+or a GitHub workflow can still arm or merge the PR.
+
+Say that the marker stays. If the person later wants cw to arm this branch, they run
+`<finalize-script> no-arm release --branch <branch-name>` themselves. Do not run it.
+
+## Resume with an open PR
+
+Do not run Intake again, and never create a second PR. Follow the interactive path of
+the Pre-Stage Detector Guard in the Finalize doc: reuse the PR, skip Step 4c, then run
+Step 4c.6, Step 4d and Stage 5.
+
+Start at the marker check in [Finalize](#5-finalize) and keep every stop and override
+there. If `unreviewed_commits` is above 0, show those commits and offer Review first.
+
+## Local result
+
+Stop after Review. Do not create a PR. The branch is on `origin`, because Review needed
+a pushed commit. Show the branch, the diff and the merge command. The person runs the
+merge.
+
+```bash
+git diff origin/<base>...<branch-name>
+```
+
+The merge command to show, from `<base>`: `git merge <branch-name>`.
+
+## Comments on another tracker
+
+`cw guided comment` posts only to GitHub. For a tracker reached through MCP, at each
+comment stop above:
+
+1. Write the redacted comment to local files:
+
+```bash
+cw post-comment <ticket-id> -c <client> --body-file <body-file> --emit-only --out-dir .cw/guided-comment
+```
+
+2. List the ticket's comments with the tracker's tool. Save them to
+   `.cw/guided-comments.json` as a JSON list of objects with `body` and `url`.
+3. Ask whether each part is already there. This posts nothing:
+
+```bash
+cw guided comment <ticket-id> -c <client> --kind body --body-file .cw/guided-comment/part-1.md --comments-json .cw/guided-comments.json
+```
+
+4. Only when it prints `"present": false`, and after the go for that stop, post the
+   part with the tracker's tool. If the list cannot be fetched, post nothing.
+
+For the PR link, use `--kind pr-link --url <pr-url>` in step 3.
