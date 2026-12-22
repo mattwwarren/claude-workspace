@@ -194,7 +194,7 @@ def test_isolated_roles_are_told_to_prepare_their_tree() -> None:
         "**Transitive Impact and tree access",
         _PROMPT_START,
     )
-    assert "then prepare that tree as the `## Your Isolation Worktree` block" in access
+    assert "have each of those three reviewers prepare its tree as the" in access
 
 
 def test_failed_setup_is_rendered_in_friction_and_the_disposition_summary() -> None:
