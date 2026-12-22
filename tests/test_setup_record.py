@@ -482,3 +482,20 @@ def test_undo_keeps_a_config_someone_else_rewrote(
         undo()
     assert (repo / CONFIG).exists()
     assert not record_path("two").exists()
+
+
+def test_remove_restores_symlinked_user_settings_through_the_link(
+    client: Path, settings: Path, tmp_path: Path
+) -> None:
+    del client
+    target = tmp_path / "dotfiles.json"
+    target.write_text("{}\n")
+    settings.symlink_to(target)
+    _edit("one", settings, '{"permissions": {"allow": ["Bash(cw:*)"]}}\n')
+
+    steps = _steps("one")
+
+    assert steps["settings.json"] == "restore"
+    assert settings.is_symlink()
+    assert settings.resolve() == target
+    assert target.read_text() == "{}\n"

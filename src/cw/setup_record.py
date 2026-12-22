@@ -498,9 +498,10 @@ def _apply(name: str, record: SetupRecord | None, steps: Iterable[UndoStep]) -> 
             Path(step.target).unlink()
         elif step.action is UndoAction.RESTORE and record is not None:
             entry = record.entries[step.target]
-            atomic_write_bytes(
-                Path(step.target), entry.pre_bytes() or b"", mode=entry.mode
-            )
+            target = Path(step.target)
+            if target == user_settings_path():
+                target = target.resolve()  # write through an owner's symlink
+            atomic_write_bytes(target, entry.pre_bytes() or b"", mode=entry.mode)
         elif step.action is UndoAction.UNREGISTER:
             path = clients_file()
             rt, doc = load_clients_doc(path)
