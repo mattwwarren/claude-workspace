@@ -38,7 +38,7 @@ _RULE_FILE: Final = ".claude/review-extras.md"
 # listed; a missing key means zero. Measured with ``_TICKET_REF`` on the tree.
 _PINS: Final[dict[str, int]] = {
     ".claude/commands/auto-dev-finalize-appendix.md": 25,
-    ".claude/commands/auto-dev-finalize.md": 106,
+    ".claude/commands/auto-dev-finalize.md": 102,
     ".claude/commands/auto-dev-impl-appendix.md": 50,
     ".claude/commands/auto-dev-impl.md": 54,
     ".claude/commands/auto-dev-intake-appendix.md": 10,
@@ -56,12 +56,12 @@ _PINS: Final[dict[str, int]] = {
     ".claude/commands/review.md": 3,
     ".claude/commands/session-done.md": 1,
     ".claude/commands/setup.md": 2,
-    ".claude/commands/ship-it.md": 6,
+    ".claude/commands/ship-it.md": 5,
     ".claude/skills/adopt-pr/SKILL.md": 4,
     ".claude/skills/cw-fanout/SKILL.md": 17,
     ".claude/skills/cw-followup/SKILL.md": 26,
     ".claude/skills/cw-followup/references/no-sentinel-patterns.md": 5,
-    ".claude/skills/cw-orchestration/SKILL.md": 22,
+    ".claude/skills/cw-orchestration/SKILL.md": 21,
     ".claude/skills/cw-queue-peek/SKILL.md": 11,
     ".claude/skills/cw-session-watch/SKILL.md": 6,
     ".claude/skills/cw-smoke-test/SKILL.md": 17,

@@ -420,7 +420,7 @@ when `prep_pr_finalize.py verify --require-automerge` reported the
     "details": "Step 4c re-verification: prep_pr_finalize.py verify --require-automerge reported automerge-enabled check failed (autoMergeRequest read back null) for PR #<N>; arm-automerge: attempts=<k>/<max>, gh exit <code>, gh stderr: <verbatim gh_stderr, or 'none -- gh exited 0 but autoMergeRequest read back null'>",
     "exception_type": null,
     "message": "auto-merge was never armed after bounded retries (see details for gh's error)",
-    "recovery_hint": "Orchestrator: run `prep_pr_finalize.py arm-automerge <pr-number> --repo-path <worktree> --head-sha <head-sha>` and re-verify, or merge the PR directly",
+    "recovery_hint": "Orchestrator: run `prep_pr_finalize.py arm-automerge <pr-number> --repo-path <worktree> --head-sha <head-sha>` and re-verify. Merge directly only if `prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <pr-number>` prints `true` and exits 0; do not decide from the project-config.yaml in your current directory. Otherwise leave the PR for a human",
     "retry_eligible": true,
     "retry_delay_seconds": null
   },
@@ -820,10 +820,14 @@ path-filtered) parks every requeue, because there is no timer fallback
 (ADR-0014). Either correct or remove its `quality_gates.ci_evidence` entry on
 the base branch (the map is read from the worktree's `origin/<base>` ref, so it
 must have fetched the change), or run the gate by hand and merge the PR
-yourself, then `cw dev-queue remove` the row. `pr.auto_merge: false` is not
-offered: the arm seam reads the worktree's own `.claude/project-config.yaml`,
-so it would need a branch commit and change the head. To undo the hold by hand
-without a requeue, run `"$FINALIZE" ci-hold release --repo-path <worktree>`.
+yourself under the rule below, then `cw dev-queue remove` the row.
+Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py
+check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge
+only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do
+not decide from the `.claude/project-config.yaml` in your current directory.
+`pr.auto_merge: false` is not offered: on the PR's base branch or in the main
+checkout it keeps the PR unarmed, but it also reserves the merge for a human.
+To undo the hold by hand without a requeue, run `"$FINALIZE" ci-hold release --repo-path <worktree>`.
 
 **Why not `agent_block`.** Nothing failed: the gates were deferred to CI and
 the PR is waiting on it, and a fresh IMPL session cannot make a CI check finish.
