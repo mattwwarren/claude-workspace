@@ -198,6 +198,18 @@ def test_unreadable_loose_ref_never_yields_the_packed_value(
     assert _read_without_subprocess(monkeypatch, repo) == ("dev/x", None)
 
 
+def test_non_utf8_ref_name_does_not_hide_the_other_packed_refs(
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A git ref name is bytes: one foreign name must not void every lookup."""
+    repo = _packed(make_git_repo("repo"))
+    sha = git_in(repo, "rev-parse", "HEAD")
+    with (repo / ".git/packed-refs").open("ab") as packed:
+        packed.write(sha.encode() + b" refs/heads/zz-\xff\n")
+
+    assert _read_without_subprocess(monkeypatch, repo) == ("dev/x", sha)
+
+
 def test_unreadable_head_is_unmeasurable(
     make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
