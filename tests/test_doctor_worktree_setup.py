@@ -20,11 +20,16 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from cw.worktree_setup import SetupRecordOutcome
+
 _COMMANDS = [["setup"]]
 
 
 def _record(
-    client: str, *outcomes: str, exit_status: int = 1, detail: str = "it broke"
+    client: str,
+    *outcomes: SetupRecordOutcome,
+    exit_status: int = 1,
+    detail: str = "it broke",
 ) -> None:
     for outcome in outcomes:
         failed = outcome == "failed"
@@ -95,7 +100,7 @@ def test_the_latest_failure_is_the_one_named() -> None:
     ],
 )
 def test_no_warning_without_two_consecutive_failures(
-    outcomes: tuple[str, ...],
+    outcomes: tuple[SetupRecordOutcome, ...],
 ) -> None:
     _record("a", *outcomes)
 
