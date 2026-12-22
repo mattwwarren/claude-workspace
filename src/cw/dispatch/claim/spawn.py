@@ -3,7 +3,8 @@
 The path a row takes once :func:`~cw.dispatch.claim.screening._claim_next_pending`
 has claimed it RUNNING: the codex capability gate, worktree creation (with the
 #2213 occupied-worktree deferral and the stale-tree liveness, dirty and removal
-guards), the #1286 approved-plan bypass, the executor spawn, and the failure
+guards), the client's opt-in ``worktree_setup`` commands (#4445), the #1286
+approved-plan bypass, the executor spawn, and the failure
 routing: back to PENDING for a failure before any worker exists, or, once a
 worker has launched, keeping the row RUNNING and paging the operator (#2502).
 Extracted verbatim from the historical flat ``cw.dispatch.claim`` module by the
