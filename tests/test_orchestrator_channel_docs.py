@@ -193,6 +193,31 @@ def test_operator_channel_doc_states_the_tool_surface_disclosure() -> None:
     assert "`cw orchestrator-start` writes no hook or context files" in doc
 
 
+def test_operator_channel_doc_says_delivery_is_unconfirmed_and_how_to_check() -> None:
+    """#4031: the background launch must not read as one that delivers pushes."""
+    doc = _norm(_read(OPERATOR_DOC))
+    for needle in (
+        "**Delivery is unconfirmed.**",
+        "known to receive pushes",
+        "`Channel notifications skipped`",
+    ):
+        assert needle in doc, needle
+
+
+def test_skills_and_agent_say_delivery_is_unconfirmed() -> None:
+    watching = _between(
+        _read(SKILLS / "cw-orchestration" / "SKILL.md"),
+        "- **Watching.**",
+        "- **Posting tracker comments.**",
+    )
+    phase4 = _between(
+        _read(SKILLS / "orchestrate-sprint" / "SKILL.md"), "### Phase 4", "### Phase 5"
+    )
+    agent = _norm(_read(ORCHESTRATOR_AGENT))
+    for name, text in (("watching", watching), ("phase4", phase4), ("agent", agent)):
+        assert "unconfirmed (#4031)" in text, name
+
+
 def test_cw_orchestration_watching_includes_the_by_hand_attach() -> None:
     content = _read(SKILLS / "cw-orchestration" / "SKILL.md")
     watching = _between(content, "- **Watching.**", "- **Posting tracker comments.**")

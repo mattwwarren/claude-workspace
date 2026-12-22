@@ -21,6 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The claude-native Plan Reviewer prompt now states the exact `reviewer_role` that `cw dev-queue plan-ledger record` accepts, so a clean review is less likely to park `plan_unreviewable` for naming itself `plan-reviewer` (#4464).
 - The stage-advance gates read a worktree's branch and HEAD from files instead of running git, so routing a finished worker's result no longer holds up other `cw` processes on those two git calls. Reftable repositories still use git (#4230).
 - `cw dev-queue approve --scope-drift` now works when IMPL parked before the first push: if origin has no branch and the local branch is still at the recorded stage base, the grant binds to that base. Otherwise the refusal says why and, where there is a local branch, gives the push command (#4442).
+- `cw orchestrator-start` with channel delivery now says, in its output, `--help` and launch prompt, that push delivery is unconfirmed for its `claude --bg` launch, prints an interactive command that delivers, and says how to check. The launch itself is unchanged (refs #4031).
 
 ## [1.132.1] - 2026-12-19
 

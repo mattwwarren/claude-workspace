@@ -400,7 +400,9 @@ registered orchestrator leaves the ceiling count and the ORPHAN? annotation,
 and still counts against `host_session_budget`. It writes a client-scoped `cw-operator` MCP config under the state
 dir, launches with `--mcp-config <file>` and
 `--dangerously-load-development-channels=server:cw-operator`, and leaves
-the repo's `.mcp.json` alone (`cw spawn close` removes the file). It writes no
+the repo's `.mcp.json` alone (`cw spawn close` removes the file). That launch
+is `claude --bg`, and push delivery in it is unconfirmed (#4031): do not rely
+on its pushes alone; read `cw dev-queue tasks -c <client>`. It writes no
 hook or context files (#3967), and removes cw's own stale ones left by a closed
 session. On a terminal it also opens in your terminal by default; `--detach` is
 the opt-out (#3667). It warns on

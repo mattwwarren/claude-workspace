@@ -296,10 +296,13 @@ Check the scope and current tasks once. Triage incoming attention against
 current ticket state and report a missing or stopped watch.
 
 **Started via `cw orchestrator-start`.** By default that session is subscribed to the
-client-scoped `cw-operator` channel through a per-session `--mcp-config` file,
-so attention events arrive as `<channel source="cw-operator">` pushes: skip
-the Monitor below and triage each push as it lands. Pushes are live only, so
-read `cw dev-queue tasks -c <C>` once at start for anything already parked. If `cw orchestrator-start`
+client-scoped `cw-operator` channel through a per-session `--mcp-config` file.
+It launches with `claude --bg`, and push delivery in that mode is
+unconfirmed (#4031): do not rely on its pushes alone; read
+`cw dev-queue tasks -c <C>`, or arm the Monitor below. Once
+`<channel source="cw-operator">` pushes arrive, skip the Monitor and triage
+each push as it lands. Pushes are live only, so read the tasks once at start
+for anything already parked. If `cw orchestrator-start`
 warned at launch that the channel server was not reachable, no pushes come
 until the server is up (the proxy keeps retrying); arm the Monitor below instead. On a terminal, `cw orchestrator-start` attaches your terminal to the session by default (`--detach` opts out); an agent running it from a Bash tool call is non-TTY, so it never attaches and gets the printed `claude attach` command. A session attached to the channel by
 hand (the command is under *Watching* in `/cw-orchestration`) skips the Monitor
@@ -764,9 +767,9 @@ are in `docs/dispatch-runbook.md`, "Open and land an epic".
   `age_m` (Phase 4).
 - **Polling on top of the stream.** The event bus is push; trust the silence
   once the scope line matches the work you dispatched (Phase 4).
-- **Arming a Monitor in a `cw orchestrator-start` session that gets pushes.**
-  The `cw-operator` channel already delivers the attention events; a Monitor
-  on top doubles every line (Phase 4).
+- **Arming a Monitor in a session that gets pushes.** Once
+  `<channel source="cw-operator">` pushes arrive, a Monitor on top doubles
+  every line (Phase 4).
 - **Running `cw dev-queue wait` in the foreground.** It now waits up to 6
   hours; run it as a background task (Phase 4).
 - **Dribbling decisions.** Five one-question round-trips for what could've been
