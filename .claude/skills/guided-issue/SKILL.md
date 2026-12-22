@@ -32,7 +32,8 @@ Claude Code only. Codex and OpenCode are not supported.
 - **A subagent cannot stop for the person.** Put this line in every agent prompt:
   "Commit if the phase needs it. Never push, never post a comment, and never
   create or edit a PR." The main session does those, each after its stop.
-- Never write a merge, gate or lane setting, and never offer to automate a stage.
+- Never write a merge, gate or lane setting, except the one the `client` stop names.
+  Never offer to automate a stage.
 - Never add this ticket to the dev queue, and never start a queue loop or a
   channel server. Skip any step of a phase doc that needs a dev-queue row.
 - One ticket per run. There is no headless mode and no result sentinel.
@@ -113,8 +114,10 @@ If you created the worktree, ask the person to open a session in it and run
 ### Preflight
 
 **STOP `client`.** Only when no client is registered for this repository. Preview:
-one entry in this machine's `clients.yaml`; it starts no service. If the person
-declines, stop the run.
+two writes. It adds one entry in this machine's `clients.yaml`. It also writes
+`.claude/project-config.yaml` with `pr.auto_merge: false` in the main checkout
+when the repository has no merge setting yet. An existing setting is not
+overwritten. It starts no service. If the person declines, stop the run.
 
 ```bash
 cw init <client> --path <main-checkout> --branch <base> --no-onboarding

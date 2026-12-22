@@ -185,8 +185,18 @@ class TestRules:
     def test_no_settings_no_automation_no_queue(self) -> None:
         rules = _flat(_sections()["Rules"])
         assert "Never write a merge, gate or lane setting" in rules
-        assert "never offer to automate a stage" in rules
+        assert "Never offer to automate a stage" in rules
         assert "Never add this ticket to the dev queue" in rules
+
+    def test_client_preview_names_both_writes(self) -> None:
+        intake = _flat(_sections()["1. Intake"])
+        preview = intake[intake.index("**STOP `client`.**") : intake.index("cw init")]
+        assert "one entry in this machine's `clients.yaml`" in preview
+        assert "`.claude/project-config.yaml` with `pr.auto_merge: false`" in preview
+        assert "when the repository has no merge setting yet" in preview
+        assert "An existing setting is not overwritten." in preview
+        rules = _flat(_sections()["Rules"])
+        assert "except the one the `client` stop names" in rules
 
     def test_every_next_value_has_a_destination(self) -> None:
         from cw.cli.guided import NEXT_VALUES
