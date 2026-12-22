@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
@@ -103,6 +104,7 @@ def _reset(*records: LedgerFinding) -> tuple[LedgerFinding, ...]:
                 "stuck_rounds": 0,
                 "dispute_count": 0,
                 "review_section_hash": None,
+                "advisory_raised_at": None,
             }
         )
         for record in records
@@ -428,6 +430,30 @@ def test_carried_records_survive_a_second_completion(client: ClientConfig) -> No
     complete_lineage(client, ACME_TICKET)
     third = _record(client, PLAN_A)
     assert third.carried_obligations == _reset(*done.findings[:4], *second.findings)
+
+
+def _decision_finding(summary: str) -> ReviewedFinding:
+    return replace(_finding(summary), kind=FindingKind.DECISION)
+
+
+def test_an_advisory_review_dates_each_new_decision(client: ClientConfig) -> None:
+    before = datetime.now(UTC)
+    _record(client, PLAN_A, _finding("gap"), _decision_finding("advisory?"))
+    _record(client, PLAN_A, _decision_finding("binding?"), binding=True)
+    dates = {r.summary: r.advisory_raised_at for r in _stored().findings}
+    raised = dates.pop("advisory?")
+    assert raised is not None
+    assert before <= raised <= datetime.now(UTC)
+    assert dates == {"gap": None, "binding?": None}
+
+
+def test_a_carried_decision_loses_its_advisory_date(client: ClientConfig) -> None:
+    (raised,) = _record(client, PLAN_A, _decision_finding("which?")).findings
+    assert raised.advisory_raised_at is not None
+    complete_lineage(client, ACME_TICKET)
+    (carried,) = _record(client, PLAN_B).carried_obligations
+    assert carried.id == raised.id
+    assert carried.advisory_raised_at is None
 
 
 def test_a_carried_source_key_is_recorded_again(client: ClientConfig) -> None:

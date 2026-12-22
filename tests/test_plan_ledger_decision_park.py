@@ -68,7 +68,7 @@ def client(tmp_path: Path) -> ClientConfig:
         ticket_id=ACME_TICKET,
         client=ACME,
     )
-    seed_queue([make_task(plan_ledger_digest=digest)])
+    seed_queue([make_task(plan_ledger_digest=digest, session_id="sess-1")])
     return client_config(tmp_path)
 
 
@@ -83,6 +83,8 @@ class TestRecordDecisionPark:
         assert stored.decision_park == DecisionPark(
             ordinal=1, parked_at=_PARKED, finding_ids=(_DECISION,)
         )
+        # The codex lane names no session, so no resolution binds to it.
+        assert stored.decision_park.session_id is None
         assert stored.revision == before.revision + 1
         assert stored.schema_version == 2
 

@@ -694,6 +694,18 @@
        "minimum": 1,
        "title": "Round",
        "type": "integer"
+      },
+      "parked_session_id": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Parked Session Id"
       }
      },
      "required": [
@@ -3860,6 +3872,18 @@
        "minimum": 1,
        "title": "Round",
        "type": "integer"
+      },
+      "parked_session_id": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Parked Session Id"
       }
      },
      "required": [
@@ -7047,6 +7071,18 @@
        "minimum": 1,
        "title": "Round",
        "type": "integer"
+      },
+      "parked_session_id": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Parked Session Id"
       }
      },
      "required": [
@@ -10520,6 +10556,18 @@
        "minimum": 1,
        "title": "Round",
        "type": "integer"
+      },
+      "parked_session_id": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Parked Session Id"
       }
      },
      "required": [
@@ -13685,6 +13733,18 @@
        "minimum": 1,
        "title": "Round",
        "type": "integer"
+      },
+      "parked_session_id": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Parked Session Id"
       }
      },
      "required": [

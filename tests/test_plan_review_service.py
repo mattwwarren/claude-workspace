@@ -1,7 +1,7 @@
 """Tests for cw.plan_review._service: the Claude-native ledger service (RFC 0024 P8).
 
 Every test runs against the real ledger store and a seeded ``acme``/``ACM-1``
-row. Reviewer messages are built here as ``PlanReviewerDocument`` JSON (the
+row. ``tests/_shared/plan_ledger_builders`` builds the reviewer messages (the
 shape ``tests/_tool_fakes.station_findings_doc`` writes for the codex lane).
 """
 
@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -51,7 +51,20 @@ from cw.plan_review import _service as service
 from cw.plan_review._instructions import PLAN_REVIEWER_CLAUDE_OUTPUT_INSTRUCTIONS
 from cw.plan_review._quotes import QuoteVerdicts, UnmatchedQuote
 from tests._review_history_helpers import client_config
-from tests._shared.plan_ledger_builders import PLAN_A
+from tests._shared.plan_ledger_builders import (
+    _ROLE,
+    PLAN_A,
+    _decision,
+    _draft,
+    _finding,
+    _message,
+    _open_ids,
+    _park_comment,
+    _record,
+    _resolved,
+    _stored,
+    _unattributed,
+)
 from tests._ticket_view_helpers import ACME_TICKET, make_task, queue_row, seed_queue
 
 if TYPE_CHECKING:
@@ -64,29 +77,12 @@ PLAN_B = PLAN_A.replace("Add the widget.", "Add the gadget.")
 PLAN_C = PLAN_A.replace("Add the widget.", "Add the sprocket.")
 PLAN_D = PLAN_A.replace("Add the widget.", "Add the flange.")
 PLAN_E = PLAN_A.replace("Add the widget.", "Add the gear.")
-_ROLE = "Plan Reviewer"
 
 
 @pytest.fixture
 def client(tmp_path: Path) -> ClientConfig:
     seed_queue([make_task()])
     return client_config(tmp_path)
-
-
-def _finding(summary: str = "gap one", **fields: object) -> dict[str, object]:
-    data: dict[str, object] = {
-        "severity": "MUST_FIX",
-        "file": ".cw/plan.md",
-        "line_start": None,
-        "line_end": None,
-        "summary": summary,
-        "consequence": "the plan would mislead the implementer",
-        "suggested_fix": "revise the plan section",
-        "evidence": "the plan text",
-        "confidence": "HIGH",
-    }
-    data.update(fields)
-    return data
 
 
 def _binding_gap() -> dict[str, object]:
@@ -97,57 +93,6 @@ def _binding_gap() -> dict[str, object]:
         rule_evidence="Files Modified lists src/cw/widget.py but no test file.",
         suggested_fix="List tests/test_widget.py in Files Modified.",
     )
-
-
-def _decision(summary: str = "Which store holds the widget?") -> dict[str, object]:
-    return _finding(summary, kind="decision")
-
-
-def _message(
-    *findings: dict[str, object],
-    statuses: dict[str, str] | None = None,
-    **fields: object,
-) -> str:
-    doc: dict[str, object] = {
-        "reviewer_role": _ROLE,
-        "status": "ok",
-        "detail": "checked the plan against the ticket",
-        "findings": list(findings),
-        "statuses": [
-            {"id": finding_id, "status": status, "cause": None}
-            for finding_id, status in (statuses or {}).items()
-        ],
-    }
-    doc.update(fields)
-    return json.dumps(doc)
-
-
-def _record(
-    client: ClientConfig, message: str, plan: str = PLAN_A, **kwargs: Any
-) -> LedgerVerdict:
-    return service.record_review(
-        client,
-        ACME_TICKET,
-        plan_text=plan,
-        message=message,
-        source=service.SOURCE_FILE,
-        **kwargs,
-    )
-
-
-def _stored() -> PlanLedger:
-    stored = read_ledger(queue_row())
-    assert stored is not None
-    return stored
-
-
-def _open_ids(kind: FindingKind | None = None) -> dict[str, str]:
-    return {
-        record.id: "open"
-        for record in _stored().findings
-        if record.status is not FindingStatus.RESOLVED
-        and (kind is None or record.kind is kind)
-    }
 
 
 def _commits(monkeypatch: pytest.MonkeyPatch) -> list[PlanLedger]:
@@ -597,10 +542,6 @@ def test_a_decision_park_is_stored_in_the_review_commit(
     assert len(verdict.open_findings) == (1 if with_gap else 0)
 
 
-def _resolved() -> dict[str, str]:
-    return dict.fromkeys(_open_ids(), "resolved")
-
-
 def _seed_resolutions(*rounds: tuple[int, datetime]) -> None:
     """Replace the row's resolutions with one per ``(round, recorded_at)`` pair."""
     resolutions = [
@@ -617,20 +558,6 @@ def _answer(plan: str, item_id: str, *, after: timedelta) -> str:
     _seed_resolutions((1, park.parked_at + after))
     block = render_leading_block(LeadingBlock(scan_round=1))
     return block + settled_line(item_id, "ADOPTED") + plan
-
-
-def _draft(*entries: str, plan: str = PLAN_A) -> str:
-    """*plan* under a leading block carrying *entries* as settled lines."""
-    return render_leading_block(LeadingBlock(scan_round=1, settled=entries)) + plan
-
-
-def _park_comment(ordinal: int) -> str:
-    return f"## Decisions\n\n{decision_park_heading(ordinal)}\n"
-
-
-def _unattributed(verdict: LedgerVerdict) -> list[str]:
-    prefix = PLAN_DECISION_UNATTRIBUTED_PREFIX
-    return [token for token in verdict.friction if token.startswith(prefix)]
 
 
 def test_a_scan_settlement_does_not_answer_a_later_decision_park(

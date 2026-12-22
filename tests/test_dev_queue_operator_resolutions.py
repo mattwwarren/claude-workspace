@@ -153,6 +153,13 @@ class TestAppend:
             (2, "second"),
         ]
 
+    @pytest.mark.parametrize("session_id", ["sess-7", None])
+    def test_the_entry_names_the_parked_session(self, session_id: str | None) -> None:
+        _seed(last_result=_AMBIGUITIES, session_id=session_id)
+        _record()
+        (entry,) = _row().operator_resolutions
+        assert entry.parked_session_id == session_id
+
     def test_append_records_one_event_without_the_text(self) -> None:
         _seed(last_result=_AMBIGUITIES)
         _record()

@@ -79,6 +79,7 @@ _CARRY_RESET: dict[str, object] = {
     "stuck_rounds": 0,
     "dispute_count": 0,
     "review_section_hash": None,
+    "advisory_raised_at": None,
 }
 
 
@@ -283,6 +284,17 @@ def _new_findings(
     return added
 
 
+def _advisory_raised(added: Sequence[LedgerFinding]) -> list[LedgerFinding]:
+    """*added* with each decision dated as raised by an advisory review."""
+    update = {"advisory_raised_at": datetime.now(UTC)}
+    return [
+        record.model_copy(update=update)
+        if record.kind is FindingKind.DECISION
+        else record
+        for record in added
+    ]
+
+
 def _stamp_deadlock(ledger: PlanLedger) -> PlanLedger:
     ids = tuple(record.id for record in deadlocked(ledger))
     return ledger.model_copy(
@@ -330,6 +342,8 @@ def _ingest(
         findings=findings,
         round_=round_,
     )
+    if not binding:
+        added = _advisory_raised(added)
     working = working.model_copy(
         update={
             "next_seq": working.next_seq + len(added),
@@ -359,22 +373,36 @@ def _ingest(
 
 
 def _with_park(
-    ledger: PlanLedger, *, ordinal: int, finding_ids: Sequence[str]
+    ledger: PlanLedger,
+    *,
+    ordinal: int,
+    finding_ids: Sequence[str],
+    session_id: str | None = None,
 ) -> PlanLedger:
     """*ledger* carrying a decision park of *finding_ids* at *ordinal*, now."""
     park = DecisionPark(
-        ordinal=ordinal, parked_at=datetime.now(UTC), finding_ids=tuple(finding_ids)
+        ordinal=ordinal,
+        parked_at=datetime.now(UTC),
+        finding_ids=tuple(finding_ids),
+        session_id=session_id,
     )
     return ledger.model_copy(update={"decision_park": park})
 
 
-def _with_directive(ledger: PlanLedger, directive: ParkDirective) -> PlanLedger:
+def _with_directive(
+    ledger: PlanLedger, directive: ParkDirective, *, session_id: str | None
+) -> PlanLedger:
     """*ledger* after a dispatch-ending verdict: count reset, park stored."""
     updated = ledger.model_copy(update={"revisions_used": 0})
     if not directive.decision_ids:
         return updated
     stored = ledger.decision_park.ordinal if ledger.decision_park else 0
-    return _with_park(updated, ordinal=stored + 1, finding_ids=directive.decision_ids)
+    return _with_park(
+        updated,
+        ordinal=stored + 1,
+        finding_ids=directive.decision_ids,
+        session_id=session_id,
+    )
 
 
 def record_station_review(
@@ -422,7 +450,7 @@ def record_station_review(
     if binding and park_when is not None:
         directive = park_when(updated)
         if directive is not None:
-            updated = _with_directive(updated, directive)
+            updated = _with_directive(updated, directive, session_id=task.session_id)
     if updated is stored:
         return updated
     commit_ledger(updated, expected_digest=task.plan_ledger_digest)
@@ -482,9 +510,10 @@ def record_decision_park(
     """Record a decision park (#4256): its ordinal, ids and ``parked_at`` (now).
 
     Replaces any earlier park of the lineage. Only the codex lane calls this,
-    and it does not stamp settled lines, so the stored stamps are dropped:
-    a later Claude-lane record cannot place a line it first sees after this
-    park, and fails closed on it (#4395). Raises like
+    and it names no session, so no row resolution binds to the park
+    (#4506). It does not stamp settled lines either, so the stored stamps
+    are dropped: a later Claude-lane record cannot place a line it first
+    sees after this park, and fails closed on it (#4395). Raises like
     :func:`record_station_review`.
     """
     task, stored = _row_and_ledger(client.name, ticket_id)

@@ -121,6 +121,18 @@ def test_consolidated_park_advisory_section_omitted_when_clean() -> None:
     assert "omit this sub-section when both stations returned NO_ISSUES" in block
 
 
+def test_consolidated_park_lists_ledger_ids_for_advisory_findings() -> None:
+    """The ledger id is a prefix: the finding and its `Decided:` line stay."""
+    block = _park_block()
+    start = block.index("On a dispatched headless row, keep each Plan Reviewer")
+    rule = block[start : block.index("Append the `advisory findings decided", start)]
+    assert "finding verbatim, with its grouping and any `Decided:` line" in rule
+    assert "prefix it with the ledger id (`PF-...`)" in rule
+    assert "the advisory `record` verdict's `open_findings`" in rule
+    assert "when that verdict has none, list the finding without an id" in rule
+    assert "starting a line with that id (`PF-...: <answer>`)" in rule
+
+
 # ---------------------------------------------------------------------------
 # 3. Status, sentinel, and payload contracts unchanged.
 # ---------------------------------------------------------------------------

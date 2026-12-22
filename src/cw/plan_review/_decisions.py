@@ -4,21 +4,28 @@ The park item builder, the item-id grammar, the ``### Decision park <n>``
 heading, the settlement claim model and the attribution of answers to a
 stored :class:`~cw.plan_ledger.DecisionPark`. The codex lane's park exit, its
 re-emit and its turn-claim attribution stay in :mod:`cw.codex_plan`.
+
+Binding (#4506, Claude lane) attributes a row resolution without a worker
+claim. A line *names* an item when it begins, after heading, list and emphasis
+markers, with the item's exact id as a whole token; it opens a section that
+runs to the next line naming another item. Empty sections attribute nothing,
+and differing sections for one item conflict. No prose is interpreted, and
+binding does not prove the operator saw the question.
 """
 
 from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from cw.models.operator_resolution import OperatorResolution
-    from cw.plan_ledger import DecisionPark, LedgerFinding
+    from cw.plan_ledger import DecisionPark, LedgerFinding, PlanLedger
 
 #: The next action of a decision park, as the PLAN contract names it.
 RESOLVE_NEXT_ACTION: Final = "user_resolve_ambiguities"
@@ -32,6 +39,16 @@ ITEM_ID: Final = re.compile(
 )
 _NO_SUMMARY: Final = "(no summary)"
 _ANSWER_LETTER: Final = "A"
+#: What may precede an item name on its line: indent, heading, list and
+#: emphasis markers. Single-character repeats only, so a long run of markers
+#: cannot backtrack badly.
+_LINE_MARKERS: Final = r"[ \t]*(?:(?:[#*_+-]|[0-9]+[.)])[ \t]*)*"
+#: What must follow an item name for it to be a whole token.
+_NAME_END: Final = r"(?=[*_]*(?:[:)\s]|\.[*_]*(?:\s|$)|$))"
+#: A line that names a park item; it ends an advisory finding's section.
+_ITEM_LINE: Final = re.compile(rf"{_LINE_MARKERS}(?:{ITEM_ID.pattern}){_NAME_END}")
+#: Markers and punctuation between an item name and its answer.
+_ANSWER_LEAD: Final = " *_#:.)-"
 
 
 class PlanSettlement(BaseModel):
@@ -47,6 +64,13 @@ class PlanSettlement(BaseModel):
     item_id: str
     token: str
     source: str
+
+
+class ParkBinding(NamedTuple):
+    """Finding ids the resolutions answer, and those one answers two ways."""
+
+    answered: frozenset[str]
+    conflicted: frozenset[str]
 
 
 def _one_line(text: str) -> str:
@@ -170,13 +194,137 @@ def answered_decision_ids(
     return frozenset(answered)
 
 
+def _section_text(lines: Sequence[str]) -> str:
+    """Comparable section text; ``""`` when it has no letter or digit."""
+    text = _one_line("\n".join(lines)).lstrip(_ANSWER_LEAD).casefold()
+    return text if any(char.isalnum() for char in text) else ""
+
+
+def _sections(
+    text: str, names: Mapping[str, str], stop: re.Pattern[str] | None = None
+) -> dict[str, list[str]]:
+    """Finding id to the text of each of its sections in *text*.
+
+    *names* maps each exact item name to its finding id. A line matching
+    *stop* that names none of them also ends the open section.
+    """
+    alternatives = "|".join(map(re.escape, names))
+    naming = re.compile(rf"{_LINE_MARKERS}(?P<id>{alternatives}){_NAME_END}")
+    found: dict[str, list[list[str]]] = {}
+    current: str | None = None
+    for line in text.splitlines():
+        match = naming.match(line)
+        if match is not None:
+            finding_id = names[match["id"]]
+            if finding_id != current:
+                found.setdefault(finding_id, []).append([])
+                current = finding_id
+            # The name itself is never answer text, so a repeated bare name
+            # leaves the section empty.
+            found[finding_id][-1].append(line[match.end() :])
+        elif stop is not None and stop.match(line):
+            current = None
+        elif current is not None:
+            found[current][-1].append(line)
+    return {
+        key: [_section_text(part) for part in parts] for key, parts in found.items()
+    }
+
+
+def _deciding(sectioned: Iterable[Mapping[str, Sequence[str]]]) -> ParkBinding:
+    """Per finding, the newest non-empty sections decide; input oldest first."""
+    conflicted_by_id: dict[str, bool] = {}
+    for sections in sectioned:
+        for finding_id, texts in sections.items():
+            distinct = {text for text in texts if text}
+            if distinct:
+                conflicted_by_id[finding_id] = len(distinct) > 1
+    return ParkBinding(
+        frozenset(key for key, bad in conflicted_by_id.items() if not bad),
+        frozenset(key for key, bad in conflicted_by_id.items() if bad),
+    )
+
+
+def bind_park_resolutions(
+    park: DecisionPark, resolutions: Sequence[OperatorResolution]
+) -> ParkBinding:
+    """What the resolutions recorded on *park* say about its items (#4506).
+
+    Only a resolution recorded while the row was parked on the park's own
+    session, strictly after it parked, is read. It answers the item of a
+    one-item park without naming it; on a larger park only the items it
+    names, by the printed item id or the ledger finding id.
+    """
+    names: dict[str, str] = {}
+    for number, finding_id in enumerate(park.finding_ids, start=1):
+        names[decision_item_id(park.ordinal, number)] = finding_id
+        names[finding_id] = finding_id
+    bound = [
+        entry
+        for entry in resolutions
+        if park.session_id is not None
+        and entry.parked_session_id == park.session_id
+        and _utc(entry.recorded_at) > park.parked_at
+    ]
+    sectioned: list[dict[str, list[str]]] = []
+    for entry in sorted(bound, key=lambda r: _utc(r.recorded_at)):
+        sections = _sections(entry.text, names)
+        if len(park.finding_ids) == 1:
+            whole = [_section_text([entry.text])]
+            sections.setdefault(park.finding_ids[0], whole)
+        sectioned.append(sections)
+    return _deciding(sectioned)
+
+
+def bind_advisory_resolutions(
+    ledger: PlanLedger,
+    decisions: Sequence[LedgerFinding],
+    resolutions: Sequence[OperatorResolution],
+) -> ParkBinding:
+    """What the resolutions say about advisory-run decisions in no park (#4506).
+
+    Such a decision was never an item of a park comment, so only its exact
+    ledger id names it, in a resolution newer than the finding. The id
+    carries the lineage, so the session it was recorded on does not matter.
+    A reopened decision, or one in the newest park, is never answered here.
+    """
+    park = ledger.decision_park
+    parked = set(park.finding_ids) if park is not None else set()
+    raised = {
+        record.id: record.advisory_raised_at
+        for record in decisions
+        if record.advisory_raised_at is not None
+        and record.reopen_evidence is None
+        and record.id not in parked
+    }
+    if not raised:
+        return ParkBinding(frozenset(), frozenset())
+    records = (*ledger.findings, *ledger.carried_obligations)
+    names = {record.id: record.id for record in records}
+    sectioned: list[dict[str, list[str]]] = []
+    for entry in sorted(resolutions, key=lambda r: _utc(r.recorded_at)):
+        at = _utc(entry.recorded_at)
+        found = _sections(entry.text, names, stop=_ITEM_LINE)
+        sectioned.append(
+            {
+                key: texts
+                for key, texts in found.items()
+                if key in raised and at > raised[key]
+            }
+        )
+    return _deciding(sectioned)
+
+
 __all__ = [
     "ALT_OTHER",
     "ITEM_ID",
     "RESOLVE_NEXT_ACTION",
     "ROW_SETTLEMENT_PREFIX",
+    "ParkBinding",
     "PlanSettlement",
     "answered_decision_ids",
+    "bind_advisory_resolutions",
+    "bind_park_resolutions",
     "decision_item_id",
     "decision_items",
     "decision_park_heading",

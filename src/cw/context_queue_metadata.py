@@ -185,7 +185,8 @@ def build_queue_metadata(task: TicketTask) -> dict[str, object]:
         # refuses an append past MAX_TOTAL_RESOLUTION_BYTES (#2727); a row grown
         # before that cap is still delivered whole.
         OPERATOR_RESOLUTIONS_KEY: [
-            resolution.model_dump(mode="json")
+            # cw's own attribution fact, not worker input (#4506).
+            resolution.model_dump(mode="json", exclude={"parked_session_id"})
             for resolution in task.operator_resolutions
         ],
         # v13 (#2728): `row:<N>:<sha256>` over the whole list, computed here so

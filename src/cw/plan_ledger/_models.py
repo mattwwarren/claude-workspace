@@ -141,6 +141,9 @@ class LedgerFinding(BaseModel):
     dispute_evidence: tuple[str, ...] = ()
     stuck_rounds: int = Field(default=0, ge=0)
     review_section_hash: str | None = None
+    #: When an advisory review first recorded this decision (#4506).
+    #: Optional and additive: the schema version stays 2.
+    advisory_raised_at: AwareDatetime | None = None
 
 
 def _status(value: str) -> FindingStatus:
@@ -169,7 +172,9 @@ class DecisionPark(BaseModel):
     numbering is positional, so the map is the id order itself. ``ordinal``
     is the park's ordinal in this lineage (the stored ordinal plus one on the
     Claude lane; the park comment count on the codex lane), and an answer
-    counts only from a source newer than ``parked_at``.
+    counts only from a source newer than ``parked_at``. ``session_id`` is
+    the Claude-lane session that parked (#4506); ``None`` means no row
+    resolution can be bound to this park.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -177,6 +182,7 @@ class DecisionPark(BaseModel):
     ordinal: int = Field(ge=1)
     parked_at: AwareDatetime
     finding_ids: tuple[str, ...] = Field(min_length=1)
+    session_id: str | None = None
 
 
 class SettledLine(BaseModel):
