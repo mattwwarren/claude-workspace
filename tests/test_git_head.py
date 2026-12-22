@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from cw.git_head import read_branch, read_head_sha
-from cw.worktree import _git as worktree_git
 from tests._shared.git_repos import commit_tracked_file, git_in
 
 if TYPE_CHECKING:
@@ -240,7 +239,7 @@ class TestReftableFallback:
             calls.append(argv[1:])
             return result
 
-        monkeypatch.setattr(worktree_git.subprocess, "run", _run)
+        monkeypatch.setattr("cw.worktree._git.subprocess.run", _run)
         return calls
 
     def test_each_reader_makes_its_one_git_call(
@@ -279,7 +278,7 @@ class TestReftableFallback:
             msg = "git not found"
             raise OSError(msg)
 
-        monkeypatch.setattr(worktree_git.subprocess, "run", _boom)
+        monkeypatch.setattr("cw.worktree._git.subprocess.run", _boom)
 
         assert read_branch(repo) is None
         assert read_head_sha(repo) is None
