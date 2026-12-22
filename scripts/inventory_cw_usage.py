@@ -68,7 +68,15 @@ _MILLISECONDS: Final = 1000
 
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=.*", re.DOTALL)
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
-_HEREDOC = re.compile(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_]\w*)\2")
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_]\w*)\2")
+# Outside double quotes: an escape, a whole single-quoted string or comment, or
+# an operator. Inside them only an escape, ``$(``, ``$((`` and ``"`` matter.
+_CODE_PIECE = re.compile(
+    r"\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|(?<![^\s;&|()<>])#[^\n]*"
+    r"|\$\(\(|\$\(|\(\(|<<<|<<|.",
+    re.DOTALL,
+)
+_QUOTED_PIECE = re.compile(r"\\.|\$\(\(|\$\(|.", re.DOTALL)
 _SHELL_WORD = re.compile(r"(?:^|[\s;&|(/])(?:ba|z|da)?sh(?=\s|$)")
 _KEYWORDS: Final = frozenset(
     {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "$"}
@@ -107,24 +115,66 @@ class Call:
     forms: frozenset[str]
 
 
-def _strip_heredocs(command: str) -> str:
-    """Drop heredoc bodies, except one fed to a shell, which is a script."""
+def _nest(stack: list[str], piece: str) -> None:
+    """Track the open double quotes and parentheses; ``a`` is arithmetic."""
+    top = stack[-1] if stack else ""
+    if piece == '"':
+        if top == '"':
+            stack.pop()
+        else:
+            stack.append(piece)
+    elif piece in {"$((", "(("}:
+        stack += ["a", "a"]
+    elif piece in {"$(", "("}:
+        stack.append("a" if piece == "(" and top == "a" else "(")
+    elif piece == ")" and top in {"a", "("}:
+        stack.pop()
+
+
+def _skip_bodies(
+    command: str, index: int, waiting: list[tuple[str, bool, bool]]
+) -> tuple[str, int]:
+    """Read the bodies that start at *index*: what to keep and where they end."""
     kept: list[str] = []
+    while waiting and index < len(command):
+        line = command[index:].split("\n", 1)[0]
+        index += len(line) + 1
+        word, indented, is_script = waiting[0]
+        if (line.lstrip("\t") if indented else line).rstrip() == word:
+            waiting.pop(0)
+        elif is_script:
+            kept.append(f"{line}\n")
+    waiting.clear()
+    return "".join(kept), index
+
+
+def _strip_heredocs(command: str) -> str:
+    """Drop heredoc bodies, except one fed to a shell, which is a script.
+
+    A ``<<`` in quotes, a comment or arithmetic opens nothing. One inside
+    ``"$(...)"`` does, which ``_shell_scan`` does not recognise.
+    """
+    kept: list[str] = []
+    stack: list[str] = []
     waiting: list[tuple[str, bool, bool]] = []
-    for line in command.split("\n"):
-        if waiting:
-            word, indented, is_script = waiting[0]
-            if (line.lstrip("\t") if indented else line).rstrip() == word:
-                waiting.pop(0)
-            elif is_script:
-                kept.append(line)
-            continue
-        waiting = [
-            (m[3], bool(m[1]), bool(_SHELL_WORD.search(line[: m.start()])))
-            for m in _HEREDOC.finditer(line)
-        ]
-        kept.append(_HEREDOC.sub(" ", line))
-    return "\n".join(kept)
+    index = 0
+    while match := (_QUOTED_PIECE if stack[-1:] == ['"'] else _CODE_PIECE).match(
+        command, index
+    ):
+        piece, start, index = match[0], index, match.end()
+        opener = piece == "<<" and stack[-1:] != ["a"]
+        if opener and (heredoc := _HEREDOC.match(command, start)):
+            line = command[command.rfind("\n", 0, start) + 1 : start]
+            waiting.append(
+                (heredoc[3], bool(heredoc[1]), bool(_SHELL_WORD.search(line)))
+            )
+            piece, index = " ", heredoc.end()
+        kept.append(piece)
+        _nest(stack, piece)
+        if piece == "\n" and waiting:
+            body, index = _skip_bodies(command, index, waiting)
+            kept.append(body)
+    return "".join(kept)
 
 
 def _substitutions(token: str) -> Iterator[str]:
