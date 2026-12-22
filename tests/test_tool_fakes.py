@@ -1323,13 +1323,13 @@ class TestStubGhApiRoutes:
             tmp_path,
             {
                 "/jobs": (0, '{"jobs":[{"id":7}]}'),
-                "/runs": (0, '{"total_count":2}'),
+                "/runs?a=1&b=2": (0, '{"total_count":2}'),
                 "/rerun": (4, '{"ignored":true}'),
             },
         )
         env = shim_env(fake_bin)
         jobs = ["api", "repos/o/r/jobs?per_page=1", "--jq", ".jobs[].id"]
-        runs = ["api", "-X", "GET", "repos/o/r/runs"]
+        runs = ["api", "-X", "GET", "repos/o/r/runs?a=1&b=2"]
         rerun = ["api", "-X", "POST", "repos/o/r/rerun"]
         unrouted = ["api", "repos/o/r/other"]
         non_api = ["issue", "list", "/jobs"]
