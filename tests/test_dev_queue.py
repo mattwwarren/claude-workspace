@@ -17,9 +17,10 @@ from pydantic import ValidationError
 
 from cw.atomic import _BACKUP_SUFFIX
 from cw.cli import main
-from cw.config import load_clients, load_orchestrator_config
+from cw.config import get_client, load_clients, load_orchestrator_config
 from cw.dev_queue import (
     DEFAULT_PRUNE_OLDER_THAN_DAYS,
+    STAGE_STOP_HELD_DISPOSITION,
     _find_ticket,
     _lock,
     add_ticket,
@@ -34,6 +35,7 @@ from cw.dev_queue import (
     prune_tickets,
     register_watched_pr,
     remove_ticket,
+    requeue_ticket,
     resolve_client,
     save_dev_queue,
     save_plan,
@@ -58,7 +60,12 @@ from cw.dispatch import (
     _lane_stats_for_client,
 )
 from cw.dispatch.claim.screening import resolve_occupied_ticket_ids
-from cw.exceptions import CwError, LaneNotFoundError, UnknownClientError
+from cw.exceptions import (
+    ApproveGateError,
+    CwError,
+    LaneNotFoundError,
+    UnknownClientError,
+)
 from cw.models import (
     DEFAULT_LANE,
     DEFAULT_STAGE,
@@ -111,6 +118,7 @@ from tests._shared.session_seeding import (
     _make_ticket_task,
     _patch_ticks,
 )
+from tests._shared.stage_stop_builders import no_stop_client
 from tests._ticket_view_helpers import (
     CASES,
     bound_session_for,
@@ -11176,6 +11184,185 @@ def _only_row() -> TicketTask:
     return next(t for t in load_dev_queue().tasks if t.ticket_id == "GEN-500")
 
 
+class TestStageStopRelease:
+    """#4420: ``approve`` releases one operator stop, and only a person can."""
+
+    @staticmethod
+    def _seed(
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        *,
+        stage: Stage = Stage.PLAN,
+        held: bool = True,
+        status: str = "stage_complete",
+        gates: tuple[str, ...] = ("impl_gate", "review_gate"),
+        **row: object,
+    ) -> None:
+        from cw.config import save_state
+        from cw.models import CwState
+
+        _write_client_yaml(
+            tmp_config_dir, tmp_path, extra=dict.fromkeys(gates, "manual")
+        )
+        task = _make_blocked_task(
+            stage=stage,
+            session_id="sess-stop",
+            disposition=STAGE_STOP_HELD_DISPOSITION if held else status,
+        )
+        save_dev_queue(DevQueueStore(tasks=[task.model_copy(update=row)]))
+        session = _make_session(session_id="sess-stop", last_result={"status": status})
+        save_state(CwState(sessions=[session]))
+
+    @pytest.fixture(autouse=True)
+    def _no_reviewed_plan(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """No plan carries review markers unless a test says so."""
+        stub_fetch_plan(
+            monkeypatch,
+            None,
+            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+        )
+
+    def test_one_approve_releases_one_stop(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import approve_ticket
+        from cw.dispatch import apply_staged_decision
+
+        self._seed(tmp_config_dir, tmp_path)
+
+        result = approve_ticket("GEN-500", "genhealth")
+
+        assert (result["from_stage"], result["to_stage"]) == ("plan", "impl")
+        assert "stage_stop_held" not in result
+        row = _only_row()
+        assert (row.stage, row.status) == (Stage.IMPL, QueueItemStatus.PENDING)
+        # The next boundary has its own stop.
+        row.status = QueueItemStatus.RUNNING
+        apply_staged_decision(
+            row,
+            "stage_complete",
+            {"status": "stage_complete", "stage_reached": "stage2_impl"},
+            {"genhealth": get_client("genhealth")},
+        )
+        assert row.stage is Stage.IMPL
+        assert row.disposition == STAGE_STOP_HELD_DISPOSITION
+
+    def test_the_review_stop_is_released_too(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import approve_ticket
+
+        self._seed(tmp_config_dir, tmp_path, stage=Stage.IMPL)
+        assert approve_ticket("GEN-500", "genhealth")["to_stage"] == "review"
+        assert _only_row().stage is Stage.REVIEW
+
+    def test_a_held_plan_without_review_markers_advances(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        """The seam only holds results dispatch would have advanced, so sending
+        this row back for plan review would park it here again forever."""
+        from cw.dev_queue import approve_ticket
+
+        self._seed(tmp_config_dir, tmp_path, gates=("impl_gate",))
+        result = approve_ticket("GEN-500", "genhealth")
+        assert result["plan_requeued"] is False
+        assert _only_row().stage is Stage.IMPL
+
+    @pytest.mark.parametrize("gates", [("impl_gate",), ()], ids=["stop", "omitted"])
+    def test_an_unreviewed_plan_gate_still_goes_back_to_plan_review(
+        self, tmp_config_dir: Path, tmp_path: Path, gates: tuple[str, ...]
+    ) -> None:
+        from cw.dev_queue import approve_ticket
+
+        self._seed(
+            tmp_config_dir,
+            tmp_path,
+            held=False,
+            status="plan_pending_approval",
+            gates=gates,
+        )
+        result = approve_ticket("GEN-500", "genhealth")
+        assert result["plan_requeued"] is True
+        assert _only_row().stage is Stage.PLAN
+        assert _only_row().status is QueueItemStatus.PENDING
+
+    def test_a_pending_ledger_still_goes_back_to_plan(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import approve_ticket
+        from tests._shared.plan_ledger_builders import make_ledger_finding, seed_ledger
+
+        digest = seed_ledger(
+            make_ledger_finding(
+                original_severity="MUST_FIX", effective_severity="MUST_FIX"
+            ),
+            ticket_id="GEN-500",
+            client="genhealth",
+        )
+        self._seed(tmp_config_dir, tmp_path, plan_ledger_digest=digest)
+        result = approve_ticket("GEN-500", "genhealth")
+        assert result["plan_ledger_pending"] is True
+        assert result["plan_requeued"] is True
+        assert _only_row().stage is Stage.PLAN
+
+    def test_an_automatic_approve_changes_nothing(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        capture_events: Callable[..., list[CapturedEvent]],
+    ) -> None:
+        from cw.dev_queue import _approve_ticket_locked, dev_queue_lock
+
+        self._seed(tmp_config_dir, tmp_path, held=False, status="plan_pending_approval")
+        before = load_dev_queue()
+        audit = capture_events("cw.dev_queue.approval_audit")
+
+        with dev_queue_lock():
+            result = _approve_ticket_locked("GEN-500", "genhealth", plan_reviewed=True)
+
+        assert result == {
+            "from_stage": "plan",
+            "to_stage": "plan",
+            "ticket_id": "GEN-500",
+            "client": "genhealth",
+            "awaiting_signoff": False,
+            "plan_requeued": False,
+            "finalize_held": False,
+            "plan_approved_fingerprint": None,
+            "plan_promoted": False,
+            "body_drift_warning": None,
+            "review_approver_kind": None,
+            "review_approved_sha": None,
+            "stage_stop_held": True,
+        }
+        assert load_dev_queue() == before
+        assert audit == []
+
+    def test_a_plain_requeue_reruns_the_same_stage(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        self._seed(tmp_config_dir, tmp_path)
+        requeue_ticket("GEN-500", "genhealth")
+        assert _only_row().stage is Stage.PLAN
+        assert _only_row().status is QueueItemStatus.PENDING
+
+    def test_an_operator_requeue_to_the_stage_releases(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        self._seed(tmp_config_dir, tmp_path, stage=Stage.IMPL)
+        requeue_ticket("GEN-500", "genhealth", stage_override="review")
+        assert _only_row().stage is Stage.REVIEW
+
+    def test_the_refusal_names_the_disposition(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import approve_ticket
+
+        self._seed(tmp_config_dir, tmp_path, held=False, status="blocked")
+        with pytest.raises(ApproveGateError, match="'stage_stop_held'"):
+            approve_ticket("GEN-500", "genhealth")
+
+
 class TestReviewApprovalRecord:
     """#2767: a REVIEW-stage release records who approved which reviewed head."""
 
@@ -16363,6 +16550,24 @@ class TestCLIDevQueueDrain:
         assert result.exit_code == 0, result.output
         assert "No held tickets to drain" in result.output
 
+    @pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["drain", "dry-run"])
+    def test_drain_never_releases_a_stage_stop(
+        self, tmp_config_dir: Path, tmp_path: Path, flags: tuple[str, ...]
+    ) -> None:
+        """#4420: a stop is released one ticket at a time, never in a batch."""
+        _write_client_yaml(tmp_config_dir, tmp_path)
+        task = _make_blocked_task(disposition=STAGE_STOP_HELD_DISPOSITION)
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        before = load_dev_queue()
+
+        result = CliRunner().invoke(
+            main, ["dev-queue", "drain", "--held", "--client", "genhealth", *flags]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "No held tickets to drain for genhealth." in result.output
+        assert load_dev_queue() == before
+
     def test_drain_lane_filter(self, tmp_config_dir: Path, tmp_path: Path) -> None:
         from cw.dev_queue import AWAITING_OPERATOR_DISPOSITION
 
@@ -17643,7 +17848,7 @@ class TestStageRegress:
 
         # Ordinary forward advance (approve_ticket's path): PLAN -> IMPL.
         task.status = QueueItemStatus.RUNNING
-        _advance_task_pointer(task, stages)
+        _advance_task_pointer(task, stages, client=no_stop_client())
 
         assert task.stage == Stage.IMPL
         # Cumulative counter correctly still nonzero (bounds FINALIZE self-heal).
@@ -17747,7 +17952,7 @@ class TestStageHighWaterStamping:
 
         stages = [Stage.HARDEN, Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE]
         task = _make_stage_task(stage=Stage.HARDEN, stage_high_water=None)
-        _advance_task_pointer(task, stages)
+        _advance_task_pointer(task, stages, client=no_stop_client())
         assert task.stage_high_water == Stage.PLAN
 
     def test_advance_harden_plan_impl_sets_high_water_to_impl(self) -> None:
@@ -17755,9 +17960,9 @@ class TestStageHighWaterStamping:
 
         stages = [Stage.HARDEN, Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE]
         task = _make_stage_task(stage=Stage.HARDEN, stage_high_water=None)
-        _advance_task_pointer(task, stages)  # HARDEN -> PLAN
+        _advance_task_pointer(task, stages, client=no_stop_client())  # HARDEN -> PLAN
         task.status = QueueItemStatus.RUNNING
-        _advance_task_pointer(task, stages)  # PLAN -> IMPL
+        _advance_task_pointer(task, stages, client=no_stop_client())  # PLAN -> IMPL
         assert task.stage_high_water == Stage.IMPL
 
     def test_advance_does_not_lower_high_water(self) -> None:
@@ -17765,7 +17970,7 @@ class TestStageHighWaterStamping:
 
         stages = [Stage.HARDEN, Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE]
         task = _make_stage_task(stage=Stage.HARDEN, stage_high_water=Stage.REVIEW)
-        _advance_task_pointer(task, stages)  # HARDEN -> PLAN
+        _advance_task_pointer(task, stages, client=no_stop_client())  # HARDEN -> PLAN
         assert task.stage_high_water == Stage.REVIEW
 
     def test_stage_regress_leaves_high_water_unchanged(self) -> None:
@@ -17899,7 +18104,7 @@ class TestStampSalvageStage:
         task = _make_stage_task(stage=Stage.HARDEN, stage_high_water=None)
         for _ in range(len(stages) - 1):
             task.status = QueueItemStatus.RUNNING
-            _advance_task_pointer(task, stages)
+            _advance_task_pointer(task, stages, client=no_stop_client())
         assert task.stage == Stage.FINALIZE
         assert task.stage_high_water == Stage.FINALIZE
 
@@ -18308,7 +18513,9 @@ class TestUnproductiveAttempts:
             status=QueueItemStatus.RUNNING,
             stage=Stage.PLAN,
         )
-        _advance_task_pointer(task, [Stage.PLAN, Stage.IMPL, Stage.REVIEW])
+        _advance_task_pointer(
+            task, [Stage.PLAN, Stage.IMPL, Stage.REVIEW], client=no_stop_client()
+        )
         assert task.unproductive_attempts == 0
         assert task.stage == Stage.IMPL
 
@@ -18320,7 +18527,9 @@ class TestUnproductiveAttempts:
             stage=Stage.PLAN,
             unproductive_attempts=3,
         )
-        _advance_task_pointer(task, [Stage.PLAN, Stage.IMPL, Stage.REVIEW])
+        _advance_task_pointer(
+            task, [Stage.PLAN, Stage.IMPL, Stage.REVIEW], client=no_stop_client()
+        )
         assert task.unproductive_attempts == 3
 
     def test_stage_regress_never_charges(self) -> None:

@@ -43,6 +43,7 @@ from cw.models.scope_recovery import (
     supersede_receipts,
 )
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.stage_stops import require_stage_entry
 from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 from cw.worktree import _git_dir, resolve_task_worktree
 
@@ -465,7 +466,14 @@ def _consume_red_recovery_evidence(
         task.red_pr_recovery_sha = None
 
 
-def _advance_stage(task: TicketTask, stages: list[Stage], target_stage: Stage) -> Stage:
+def _advance_stage(
+    task: TicketTask,
+    stages: list[Stage],
+    target_stage: Stage,
+    *,
+    client: ClientConfig,
+    operator_release: bool = False,
+) -> Stage:
     """Advance ``task.stage`` forward, raise high-water, emit the change event.
 
     Shared tail for every forward stage-pointer mutation (GitHub #1286 Fix
@@ -478,8 +486,20 @@ def _advance_stage(task: TicketTask, stages: list[Stage], target_stage: Stage) -
     dev-queue-backed callers, holds under :func:`dev_queue_lock` for) --
     this helper does no locking, loading, or saving of its own; the caller
     keeps that ownership. Returns the pre-mutation stage.
+
+    Raises ``StageStopHeldError`` before any mutation when an operator stop
+    (#4420) guards a stage this move enters or jumps over, unless
+    *operator_release* says a person asked for the move. The default refuses,
+    so a caller that forgets the flag is treated as automatic. A same-stage
+    call enters nothing and checks nothing.
     """
     old_stage = task.stage
+    if target_stage != old_stage:
+        start = stages.index(old_stage) + 1 if old_stage in stages else 0
+        for entered in stages[start : stages.index(target_stage) + 1]:
+            require_stage_entry(
+                task, client, entered, operator_release=operator_release
+            )
     if target_stage != old_stage:
         enter_stage(task, target_stage)
     _consume_red_recovery_evidence(task, old_stage, target_stage)
@@ -540,7 +560,13 @@ def _stamp_salvage_stage(task: TicketTask) -> None:
     _emit_stage_change(task, old_stage, Stage.FINALIZE, "advance")
 
 
-def _advance_task_pointer(task: TicketTask, stages: list[Stage]) -> None:
+def _advance_task_pointer(
+    task: TicketTask,
+    stages: list[Stage],
+    *,
+    client: ClientConfig,
+    operator_release: bool = False,
+) -> None:
     """Advance task to the next pipeline stage (no status precondition check).
 
     Mutates task in-place. The caller is responsible for any precondition checks.
@@ -552,9 +578,16 @@ def _advance_task_pointer(task: TicketTask, stages: list[Stage]) -> None:
     dispatch spawn or a forward requeue, both of which already clear that
     marker. Clearing it here would be a no-op; *reading* it here would
     resurrect the sticky-counter false positive the field exists to avoid.
+
+    Raises ``StageStopHeldError`` before any mutation when an operator stop
+    (#4420) guards the next stage and *operator_release* is not set; see
+    :func:`_advance_stage`.
     """
     old_stage = task.stage
     idx = stages.index(task.stage)
+    require_stage_entry(
+        task, client, stages[idx + 1], operator_release=operator_release
+    )
     enter_stage(task, stages[idx + 1])
     _consume_red_recovery_evidence(task, old_stage, task.stage)
     _raise_stage_high_water(task, stages, task.stage)

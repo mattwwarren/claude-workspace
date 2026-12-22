@@ -745,6 +745,12 @@ class ClientConfig(BaseModel):
     # the LIVE config by `cw review check-approval`, the dispatch claim gate and
     # the repair fence; never stamped into the worker-writable context.
     large_tier_release: LargeTierRelease | None = None
+    # Client-level operator stops before implementation and before review
+    # (#4420, ADR-0027). They apply to every lane; a lane's own key wins but can
+    # only add a stop. None means no stop, and there is no global default. Read
+    # from the live config by cw.stage_stops, never stamped on the row.
+    impl_gate: Literal["manual"] | None = None
+    review_gate: Literal["manual"] | None = None
     # RFC 0005 A1 — dormant pipeline config; no dispatch wiring yet (#612).
     pipeline: StagePipelineConfig = Field(default_factory=StagePipelineConfig)
 

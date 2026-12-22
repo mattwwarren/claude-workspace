@@ -3446,3 +3446,77 @@ class TestAdoptPlanLedger:
             _ledger_clients(backend=_CLAUDE_NATIVE),
             _config(),
         )
+
+
+class TestImplStop:
+    """#4420: the plan recipe never releases an operator stop before impl."""
+
+    @staticmethod
+    def _stopped() -> dict[str, ClientConfig]:
+        client = _SEAM1_CLIENTS["acme"].model_copy(update={"impl_gate": "manual"})
+        return {"acme": client}
+
+    def test_a_stopped_plan_park_is_not_released(self) -> None:
+        task = _make_task(stage=Stage.PLAN)
+        args = (task, _plan_result())
+        assert gate_recipe_will_release(*args, _SEAM1_CLIENTS, _config())
+        assert not gate_recipe_will_release(*args, self._stopped(), _config())
+
+    def test_detect_skips_a_stopped_row(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "cw.reconcile.gate_recipes.fetch_approved_plan_comment",
+            forbidden_plan_fetch(),
+        )
+        state = CwState(sessions=[_make_session(last_result=_plan_result())])
+        candidates = detect_adopt_plan_prefetched(
+            state,
+            [_make_task(stage=Stage.PLAN)],
+            clients=self._stopped(),
+            config=_config(),
+        )
+        assert candidates == []
+
+    def test_a_stop_added_after_detect_emits_the_held_correction(
+        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from cw.events import read_events
+
+        stub_fetch_plan(monkeypatch, plan_body())
+        task = _make_task(stage=Stage.PLAN)
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        state = CwState(sessions=[_make_session(last_result=_plan_result())])
+        save_state(state)
+        candidates = detect_adopt_plan_prefetched(
+            state, [task], clients=_SEAM1_CLIENTS, config=_config()
+        )
+        assert len(candidates) == 1
+        before = load_dev_queue()
+        # The operator adds the stop inside the detect-to-act window.
+        write_clients_yaml(
+            ClientSpec(
+                "acme",
+                tmp_path,
+                default_branch="main",
+                lanes=_GATE_LANES,
+                extra={"impl_gate": "manual"},
+            )
+        )
+
+        recovered = call_and_drain(_act_auto_adopt_plan, candidates, now=_NOW)
+
+        assert recovered == []
+        assert load_dev_queue() == before
+        assert before.tasks[0].gate_recipe_failed_at is None
+        assert entries_for("acme") == []
+        (held,) = read_events(
+            consumer="test-impl-stop-held",
+            event_types=[OrchestratorEventType.GATE_AUTO_APPROVE_HELD],
+        )
+        assert held.correlation_id == "GEN-1"
+        assert held.payload == {
+            "ticket_id": "GEN-1",
+            "client": "acme",
+            "lane": "default",
+            "session_id": "sess-1",
+            "recipe": RECIPE_AUTO_ADOPT_PLAN,
+        }

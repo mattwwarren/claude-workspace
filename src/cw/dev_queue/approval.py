@@ -32,7 +32,10 @@ from typing import TYPE_CHECKING
 from cw.config import get_client
 from cw.dev_queue.approval_audit import _save_approval_and_audit
 from cw.dev_queue.crud import _APPROVABLE_STATUSES, _find_ticket
-from cw.dev_queue.dispositions import SIGNOFF_GATE_DISPOSITION
+from cw.dev_queue.dispositions import (
+    SIGNOFF_GATE_DISPOSITION,
+    STAGE_STOP_HELD_DISPOSITION,
+)
 from cw.dev_queue.gates import _not_at_approval_gate
 from cw.dev_queue.lifecycle import (
     _advance_task_pointer,
@@ -74,6 +77,7 @@ from cw.plan_fingerprint import (
     compute_body_sha,
     extract_persisted_body_sha,
 )
+from cw.stage_stops import is_stage_stopped
 from cw.worktree import _git_dir, resolve_task_worktree
 
 if TYPE_CHECKING:
@@ -105,6 +109,9 @@ REVIEW_LESS_RELEASE_KEY = "review_less_release"
 # True iff THIS call re-queued planning for a returned plan it could not sign
 # (#4042); absent otherwise.
 RETURNED_PLAN_UNSIGNED_KEY = "returned_plan_unsigned"
+# True iff an operator stop before the next stage declined THIS automatic call
+# (#4420): the row is untouched. Absent otherwise.
+STAGE_STOP_HELD_KEY = "stage_stop_held"
 
 
 def approve_ticket(
@@ -525,7 +532,8 @@ def _raise_if_not_at_approval_gate(
     msg = (
         f"Cannot approve ticket '{ticket_id}': not at an approval gate"
         f" (disposition={task.disposition!r}, last_result status={actual!r})."
-        " Expected disposition 'approval_gate' or 'finalize_gate_held', or"
+        " Expected disposition 'approval_gate', 'finalize_gate_held' or"
+        " 'stage_stop_held', or"
         " last_result status one of: plan_pending_approval,"
         " review_pending_approval."
         f"{refusal_suffix_for_stages(task, session, stages)}"
@@ -599,7 +607,9 @@ def _review_less_release_result(
     }
 
 
-def _clear_signoff_gate(task: TicketTask, stages: list[Stage]) -> None:
+def _clear_signoff_gate(
+    task: TicketTask, stages: list[Stage], client: ClientConfig
+) -> None:
     """Clear an operator-signoff gate parked on *task*, advancing the pipeline.
 
     The gate was parked *before* the terminal/non-terminal advance decision
@@ -629,14 +639,15 @@ def _clear_signoff_gate(task: TicketTask, stages: list[Stage]) -> None:
     whose status is ``BLOCKED_ON_USER``, which by (1) can never take the
     ``_clear_signoff_gate`` branch. Only the human ``approve_ticket`` path
     (which resolves an ``AWAITING_OPERATOR_SIGNOFF`` row) reaches here, so no
-    ``operator_initiated`` threading is needed.
+    ``operator_initiated`` threading is needed. For the same reason the advance
+    always counts as an operator release of a stage stop (#4420).
     """
     if stage_position(task.stage, stages).is_terminal:
         transition_task_status(
             task, QueueItemStatus.COMPLETED, disposition=SIGNOFF_GATE_DISPOSITION
         )
     else:
-        _advance_task_pointer(task, stages)
+        _advance_task_pointer(task, stages, client=client, operator_release=True)
 
 
 def _clear_signoff_and_report(
@@ -644,15 +655,38 @@ def _clear_signoff_and_report(
     task: TicketTask,
     stages: list[Stage],
     ticket_id: str,
-    client_name: str,
+    client_cfg: ClientConfig,
 ) -> dict[str, str | bool | None]:
     """Clear an operator-signoff gate and save (PLR0915 extraction)."""
     from_stage = task.stage.value
-    _clear_signoff_gate(task, stages)
+    _clear_signoff_gate(task, stages, client_cfg)
     save_dev_queue(store)
     return _no_plan_approval_result(
-        ticket_id, client_name, from_stage, task.stage.value
+        ticket_id, client_cfg.name, from_stage, task.stage.value
     )
+
+
+def _automatic_stop_result(
+    task: TicketTask,
+    stages: list[Stage],
+    client_cfg: ClientConfig,
+    *,
+    operator_initiated: bool,
+) -> dict[str, str | bool | None] | None:
+    """The no-op result when an automatic approve meets a stage stop (#4420).
+
+    ``None`` when the approve may go on: a person asked for it, or no operator
+    stop guards the next stage. Nothing was stamped, saved or audited, so the
+    result carries no audit key. *task* is never at the terminal stage here.
+    """
+    next_stage = stages[stages.index(task.stage) + 1]
+    if operator_initiated or not is_stage_stopped(client_cfg, task.lane, next_stage):
+        return None
+    stage = task.stage.value
+    return {
+        **_no_plan_approval_result(task.ticket_id, client_cfg.name, stage, stage),
+        STAGE_STOP_HELD_KEY: True,
+    }
 
 
 def _approve_ticket_locked(
@@ -708,7 +742,10 @@ def _approve_ticket_locked(
 
     When the hold fires, this function performs NO mutation at all -- the row
     is already parked and stays exactly as it is -- and reports
-    ``finalize_held=True`` so the caller can emit its own correction event.
+    ``finalize_held=True`` so the caller can emit its own correction event. An
+    operator stop before the next stage (#4420) answers an automatic caller the
+    same way, with ``stage_stop_held=True``; a human approve releases that one
+    stop.
 
     ``signer`` (#4042) is the operator login ``approve`` resolved before the
     lock. The advance branch passes it to ``settle_plan_signature``, which
@@ -774,13 +811,13 @@ def _approve_ticket_locked(
     position = stage_position(task.stage, stages)
 
     if task.status == QueueItemStatus.AWAITING_OPERATOR_SIGNOFF:
-        return _clear_signoff_and_report(store, task, stages, ticket_id, client_name)
+        return _clear_signoff_and_report(store, task, stages, ticket_id, client_cfg)
 
-    state = load_state()
-    session = None
-    if task.session_id is not None:
-        session = state.find_by_name_or_id(task.session_id)
-
+    session = (
+        load_state().find_by_name_or_id(task.session_id)
+        if task.session_id is not None
+        else None
+    )
     if session is None:
         msg = (
             f"Cannot approve ticket '{ticket_id}': session not found"
@@ -814,6 +851,11 @@ def _approve_ticket_locked(
     ledger_pending = task.stage == Stage.PLAN and plan_ledger_holds(
         task, client_cfg, reviewed=reviewed
     )
+    held = _automatic_stop_result(
+        task, stages, client_cfg, operator_initiated=operator_initiated
+    )
+    if held is not None:
+        return held
 
     from_stage = task.stage.value
     # Stamped before the branch chain (which never touches these fields) so
@@ -857,7 +899,12 @@ def _approve_ticket_locked(
     ):
         _park_signoff_gate(task)
         awaiting_signoff = True
-    elif task.stage == Stage.PLAN and (ledger_pending or not reviewed()):
+    elif task.stage == Stage.PLAN and (
+        ledger_pending
+        # #4420: only a result dispatch would have advanced is held at a stop,
+        # so sending it back for review would park it here again.
+        or (task.disposition != STAGE_STOP_HELD_DISPOSITION and not reviewed())
+    ):
         _reset_for_same_stage_requeue(task)
         plan_requeued = True
     else:
@@ -878,7 +925,9 @@ def _approve_ticket_locked(
             plan_reviewed=plan_reviewed,
             session=session,
         )
-        _advance_task_pointer(task, stages)
+        _advance_task_pointer(
+            task, stages, client=client_cfg, operator_release=operator_initiated
+        )
     review_stamp = _stamp_review_approval(
         task,
         from_stage,
