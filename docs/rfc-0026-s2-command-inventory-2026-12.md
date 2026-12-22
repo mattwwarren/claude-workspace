@@ -9,9 +9,10 @@ corrects no document: corrections belong to A3
 Results in brief:
 
 - `cw start`, `cw bg`, `cw resume`, `cw done` and `cw watch` are still missing
-  from the installed command tree. README no longer names them. Four other files
-  still print or document `cw start`, and `CLAUDE.md` describes completion for
-  `start` and `resume`.
+  from the installed command tree. README no longer names them. Outside comments
+  and docstrings, three other files still print or document `cw start`, and
+  `CLAUDE.md` describes completion for `start` and `resume`. Comments and
+  docstrings under `src/cw` still name `cw start` and `cw done`.
 - The scan found further stale references in the packaged commands and the
   operator guides, and packaged commands that depend on files cw does not
   package.
@@ -57,7 +58,7 @@ tree instead. The output says which was used.
 not counted. Transcripts expire, so the usage figures cannot be rebuilt once
 the files are gone.
 
-Four findings come from reading, not from the script:
+Some findings come from reading, not from the script:
 
 - `CLAUDE.md` describes completion without writing `cw`:
   `grep -n -A8 '^Completions provide' CLAUDE.md`.
@@ -70,6 +71,10 @@ Four findings come from reading, not from the script:
   checked again.
 - Callers that pass the command through a variable (see
   [Callers](#callers)).
+- Comments and docstrings, which the script does not read:
+  `git grep -nE 'cw (start|bg|resume|done|watch)' -- src`.
+- Callers of the slash commands, which the script does not scan:
+  `git grep -nE '/(post-review|session-done|review-sweep|orchestrate-phase)'`.
 
 ## Documents compared with the command tree
 
@@ -113,11 +118,37 @@ It checked 2,946 `cw` mentions and reported:
     mention (`_MENTION_EXEMPT`) and says to delete the exemption when it is
     fixed.
   - `scripts/install.sh:34` tells a new user to run `cw start <client>`.
-  - `config/CONFIG_REFERENCE.md:2986-2987` lists `cw start` as an operator
+  - `config/CONFIG_REFERENCE.md:2987-2988` lists `cw start` as an operator
     command that reconciles.
-  - `CLAUDE.md:306-307` describes completion for `start` and `resume`.
+  - `CLAUDE.md:325-326` describes completion for `start` and `resume`.
   - `src/cw/models/client.py:831` says the surface was removed. That is correct
     and needs no change.
+
+### Comments and docstrings
+
+Neither `docs` nor `callers` reads Python comments or docstrings, so nothing
+above or below counts them. A single-line search of `src` finds these, and can
+miss a name that wraps onto a second line:
+
+- `cw start` described as a command that still runs, mostly as an operator
+  command that reconciles:
+  - `src/cw/dispatch/gating/usage_limit.py:120`
+  - `src/cw/dispatch_state.py:638`
+  - `src/cw/reconcile/core.py:117`, `:129` and `:242`
+  - `src/cw/reconcile/dirty_checks.py:113`
+  - `src/cw/reconcile/gate_plan_probes.py:48`
+  - `src/cw/reconcile/prepasses.py:169` and `:207`
+  - `src/cw/reconcile/review_recipes/core.py:19`, `:32`, `:185`, `:529` and
+    `:543`
+  - `src/cw/reconcile/roster_skip_streak.py:24`
+  - `src/cw/worktree/_lifecycle.py:129` and `:316`
+  - `src/cw/worktree/_tick_fetch.py:26`
+- `cw done` described the same way: `src/cw/reconcile/leaked_workers.py:4`.
+- `src/cw/_config_migrate.py:172` and `src/cw/models/client.py:242` mention the
+  retired surface as history and need no change.
+- `cw bg`, `cw resume` and `cw watch`: none found.
+
+These are a known gap with no owner. #4425 covers README and guides.
 
 ## Usage
 
@@ -199,7 +230,7 @@ trend.
 
 ## Callers
 
-`callers` lists every place that names or launches a command. The kind comes
+`callers` lists the places it can see that name or launch a command. The kind comes
 from the file, first match wins, and the exact patterns are printed under
 `kind_rules`:
 
@@ -287,13 +318,14 @@ Claude window above.
 
 ### `cw done`
 
-- Where: no reference left in the scanned files.
+- Where: no reference left in the scanned files. One docstring still names it,
+  `src/cw/reconcile/leaked_workers.py:4`.
 - Attempted calls: 0.
 - Callers: none.
 - Working path: `cw spawn close` closes a worker session.
 - Undocumented dependency: none found.
 - Class: correct the docs
-- Owner: done in #4428. Nothing left to do.
+- Owner: the documents were done in #4428. The docstring is unassigned.
 
 ### `cw watch`
 
