@@ -7,6 +7,10 @@ isolation reviewer runs in its own worktree (#4389).
 ``ClientConfig.worktree_setup`` holds argv lists, run in order. A marker under
 the worktree's ``.cw/`` holds a digest of the commands, so a later run in the
 same worktree skips them and an edited list runs again.
+
+``cw worktree setup`` also records each outcome as a ``worktree.setup`` event,
+because the agent worktree can be gone by the time anyone asks. Dispatch records
+none: its failures already park the row and page.
 """
 
 from __future__ import annotations
@@ -15,9 +19,11 @@ import hashlib
 import json
 import logging
 import time
-from typing import TYPE_CHECKING, Final, NamedTuple
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
 from cw.declared_command import CommandWatch, run_declared_command
+from cw.events import read_events, record_event
+from cw.models import OrchestratorEventType
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -28,6 +34,10 @@ _log = logging.getLogger("cw.dispatch")
 
 _MARKER_RELATIVE_PATH: Final = ".cw/worktree-setup.done"
 _LOG_RELATIVE_PATH: Final = ".cw/worktree-setup.log"
+
+#: The ``outcome`` of a ``worktree.setup`` event. ``started`` with nothing after
+#: it means the run was interrupted, which is not a failure.
+SetupRecordOutcome = Literal["started", "ready", "failed"]
 
 
 class SetupOutcome(NamedTuple):
@@ -123,3 +133,74 @@ def _run_commands(
                 f" output in {log_path}"
             )
     return None
+
+
+class SetupRecord(NamedTuple):
+    """One ``worktree.setup`` event, as read back from the inbox."""
+
+    worktree: str
+    outcome: str
+    exit_status: int | None
+    detail: str | None
+
+
+def record_setup(
+    client: str,
+    worktree: str,
+    outcome: SetupRecordOutcome,
+    *,
+    exit_status: int | None = None,
+    detail: str | None = None,
+) -> bool:
+    """Record one setup outcome; False when the event could not be written.
+
+    Best effort: a sandbox can deny the state directory, and that must not
+    change what the setup itself reports.
+    """
+    payload = {
+        "client": client,
+        "worktree": worktree,
+        "outcome": outcome,
+        "exit_status": exit_status,
+        "detail": detail,
+    }
+    try:
+        record_event(OrchestratorEventType.WORKTREE_SETUP, payload)
+    except OSError as exc:
+        _log.warning(
+            "worktree.setup %s for %s in %s was not recorded: %s",
+            outcome,
+            client,
+            worktree,
+            exc,
+        )
+        return False
+    return True
+
+
+def _setup_records(client: str) -> list[SetupRecord]:
+    """Every record for *client* still in the inbox, oldest first."""
+    events = read_events(
+        event_types=[OrchestratorEventType.WORKTREE_SETUP],
+        client_names=frozenset({client}),
+    )
+    return [
+        SetupRecord(
+            worktree=event.payload["worktree"],
+            outcome=event.payload["outcome"],
+            exit_status=event.payload["exit_status"],
+            detail=event.payload["detail"],
+        )
+        for event in events
+    ]
+
+
+def latest_setup(client: str, worktree: str) -> SetupRecord | None:
+    """The newest record for *client* in *worktree*, ``started`` included."""
+    records = [r for r in _setup_records(client) if r.worktree == worktree]
+    return records[-1] if records else None
+
+
+def setup_outcomes(client: str) -> list[SetupRecord]:
+    """*client*'s completed setups across all worktrees, oldest first."""
+    return [r for r in _setup_records(client) if r.outcome != "started"]

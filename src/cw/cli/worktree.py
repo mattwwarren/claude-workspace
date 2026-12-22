@@ -4,18 +4,25 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 import click
 
+from cw._git import git_clean_env, run_git
 from cw._util import NO_CLIENTS_MSG
 from cw.changelog_sync import SyncState, sync_changelog
 from cw.cli._base import _complete_client, handle_errors, main
-from cw.config import load_clients
-from cw.exceptions import CwError
+from cw.config import get_client, load_clients
+from cw.exceptions import CwError, WorktreeError
 from cw.merge_probe import probe_default_merge
 from cw.pr_hydrate import _resolve_repo_slug
-from cw.worktree import _git_dir, effective_worktree_bases
+from cw.worktree import (
+    _git_dir,
+    check_not_main_checkout,
+    effective_worktree_bases,
+)
 from cw.worktree_gc import (
     GC_REMOVE_VERDICTS,
     GcVerdict,
@@ -23,6 +30,10 @@ from cw.worktree_gc import (
     WorktreeGcResult,
     run_worktree_gc,
 )
+from cw.worktree_setup import latest_setup, prepare_worktree, record_setup
+
+if TYPE_CHECKING:
+    from cw.models import ClientConfig
 
 _log = logging.getLogger(__name__)
 
@@ -364,3 +375,140 @@ def worktree_changelog_sync(worktree: Path, base: str, union_conflict: bool) -> 
     code = _SYNC_EXIT[synced.state]
     if code:
         raise click.exceptions.Exit(code)
+
+
+#: ``cw worktree setup`` exit codes (#4389), by printed ``state``.
+_SETUP_EXIT: dict[str, int] = {
+    "ready": 0,
+    "not_configured": 0,
+    "failed": 1,
+    "refused": 3,
+}
+
+_CW_CONTEXT = Path(".claude/cw-context.json")
+
+
+def _rev_parse_path(flag: str, cwd: Path) -> Path | None:
+    """The absolute path ``git rev-parse <flag>`` prints for *cwd*, else None."""
+    try:
+        printed = run_git(
+            ["rev-parse", "--path-format=absolute", flag], cwd=cwd, capture_output=True
+        )
+    except OSError:  # *cwd* is missing, or git is
+        return None
+    if printed.returncode != 0:
+        return None
+    return Path(printed.stdout.strip()).resolve()
+
+
+def _shared_venv(root: Path) -> str | None:
+    """Why installing in *root* would write a venv other trees use, else None."""
+    # Why: both would make every tree install into one venv, whose editable
+    # install then imports another tree's source.
+    if Path(os.environ.get("UV_PROJECT_ENVIRONMENT", "")).is_absolute():
+        return "UV_PROJECT_ENVIRONMENT is absolute, so trees would share one venv"
+    if (root / ".venv").is_symlink():
+        return f"{root / '.venv'} is a symlink, so trees would share one venv"
+    return None
+
+
+def _setup_refusal(client: ClientConfig, root: Path | None) -> str | None:
+    """Why the client's setup commands must not run in *root*, else None."""
+    if root is None:
+        return "the current directory is not in a git worktree"
+    common_dir = _rev_parse_path("--git-common-dir", root)
+    client_common_dir = _rev_parse_path("--git-common-dir", _git_dir(client))
+    if common_dir is None or common_dir != client_common_dir:
+        return f"{root} does not belong to client {client.name}'s repository"
+    try:
+        check_not_main_checkout(root, client)
+    except WorktreeError as exc:
+        return str(exc)
+    if (root / _CW_CONTEXT).exists():
+        return f"{root} holds {_CW_CONTEXT}: it is a session's shared worktree"
+    return _shared_venv(root)
+
+
+def _finish_setup(state: str, *, detail: str | None, recorded: bool) -> None:
+    """Print one setup result and exit with its status."""
+    payload = {"state": state, "detail": detail, "recorded": recorded}
+    click.echo(json.dumps(payload, indent=2))
+    code = _SETUP_EXIT[state]
+    if code:
+        raise click.exceptions.Exit(code)
+
+
+def _print_setup_status(client: str, worktree: str) -> None:
+    latest = latest_setup(client, worktree)
+    payload = {
+        "state": latest.outcome if latest else "none",
+        "exit_status": latest.exit_status if latest else None,
+        "detail": latest.detail if latest else None,
+    }
+    click.echo(json.dumps(payload, indent=2))
+
+
+@worktree_group.command(name="setup")
+@click.option(
+    "--client",
+    "-c",
+    "client_name",
+    required=True,
+    shell_complete=_complete_client,
+    help="Client whose worktree_setup commands run.",
+)
+@click.option(
+    "--status",
+    is_flag=True,
+    default=False,
+    help="Run nothing; print the latest recorded outcome for this worktree.",
+)
+@handle_errors
+def worktree_setup(client_name: str, status: bool) -> None:
+    """Run the client's worktree_setup commands in the current worktree.
+
+    For an agent's own isolation worktree; dispatch prepares ticket worktrees
+    itself. The commands run once per worktree, at its root, until the list
+    changes; their output goes to .cw/worktree-setup.log and is never printed.
+
+    Prints JSON with state, detail and recorded. Exit 0: ready (the commands ran,
+    or had already run here) or not_configured (the client declares none, nothing
+    happened). Exit 1: failed. Exit 3: refused, no command ran: not a git
+    worktree, not this client's repository, its main checkout, a session's shared
+    worktree, or a venv that trees would share.
+
+    Each run is recorded as worktree.setup events. --status prints the latest
+    one's state (started, ready, failed or none), exit_status and detail, and
+    exits 0; a refusal is recorded as failed with exit_status 3.
+    """
+    client = get_client(client_name)
+    root = _rev_parse_path("--show-toplevel", Path.cwd())
+    worktree = str(root or Path.cwd())
+    if status:
+        _print_setup_status(client.name, worktree)
+        return
+    if not client.worktree_setup:
+        _finish_setup("not_configured", detail=None, recorded=False)
+        return
+    refusal = _setup_refusal(client, root)
+    if root is None or refusal is not None:
+        code = _SETUP_EXIT["refused"]
+        recorded = record_setup(
+            client.name, worktree, "failed", exit_status=code, detail=refusal
+        )
+        _finish_setup("refused", detail=refusal, recorded=recorded)
+        return
+    record_setup(client.name, worktree, "started")
+    env = {k: v for k, v in git_clean_env().items() if k != "VIRTUAL_ENV"}
+    setup = prepare_worktree(
+        client.worktree_setup, root, label=f"{client.name}/{root.name}", env=env
+    )
+    state: Literal["ready", "failed"] = "failed" if setup.failure else "ready"
+    recorded = record_setup(
+        client.name,
+        worktree,
+        state,
+        exit_status=_SETUP_EXIT[state],
+        detail=setup.failure,
+    )
+    _finish_setup(state, detail=setup.failure, recorded=recorded)

@@ -43,6 +43,7 @@ this file pins the things that suite cannot see:
    #2130 re-captured the ``ClientConfig`` validation entry (``auto_purposes``
    left, and the ``SessionPurpose`` definition with it, since no field
    references it any more).
+   #4389 re-captured the three event-type lists (``worktree.setup``).
 2. The import surface is frozen. ``EXPECTED_EXPORTS`` is hard-coded, not
    re-derived from the package, so a dropped re-export fails loudly, and every
    ``cw.models`` re-export is the same object as the package's.
