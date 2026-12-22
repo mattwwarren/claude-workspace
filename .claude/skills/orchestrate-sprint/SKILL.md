@@ -298,7 +298,7 @@ current ticket state and report a missing or stopped watch.
 **Started via `cw orchestrator-start`.** By default that session is subscribed to the
 client-scoped `cw-operator` channel through a per-session `--mcp-config` file.
 It launches with `claude --bg`, and push delivery in that mode is
-unconfirmed (#4031): do not rely on its pushes alone; read
+unconfirmed: do not rely on its pushes alone; read
 `cw dev-queue tasks -c <C>`, or arm the Monitor below. Once
 `<channel source="cw-operator">` pushes arrive, skip the Monitor and triage
 each push as it lands. Pushes are live only, so read the tasks once at start

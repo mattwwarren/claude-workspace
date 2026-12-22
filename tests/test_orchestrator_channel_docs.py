@@ -213,9 +213,10 @@ def test_skills_and_agent_say_delivery_is_unconfirmed() -> None:
     phase4 = _between(
         _read(SKILLS / "orchestrate-sprint" / "SKILL.md"), "### Phase 4", "### Phase 5"
     )
-    agent = _norm(_read(ORCHESTRATOR_AGENT))
-    for name, text in (("watching", watching), ("phase4", phase4), ("agent", agent)):
-        assert "unconfirmed (#4031)" in text, name
+    # Skills carry no new ticket refs (test_shipped_doc_ticket_refs_guard).
+    for name, text in (("watching", watching), ("phase4", phase4)):
+        assert "push delivery in that mode is unconfirmed" in text, name
+    assert "delivery is unconfirmed (#4031)" in _norm(_read(ORCHESTRATOR_AGENT))
 
 
 def test_cw_orchestration_watching_includes_the_by_hand_attach() -> None:
