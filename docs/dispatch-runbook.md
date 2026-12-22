@@ -370,9 +370,9 @@ ticket before that stage. The ticket stays at the stage it finished,
   Moving a ticket to another lane, or editing the configuration, changes which
   stops apply to it. `cw dev-queue move` warns when the new lane has fewer.
 - A plan that is also waiting for an ordinary plan approval parks once, as
-  `approval_gate`. That one approve also releases the stop before
-  implementation, so check `cw config stops` before approving a plan
-  `approval_gate` park.
+  `approval_gate`. That one approve also releases a stop on the stage after
+  plan (`impl_gate`, or `review_gate` on a pipeline without impl), so check
+  `cw config stops` before approving a plan `approval_gate` park.
 - `stage_stop_unenforceable` means the lane's pipeline has no boundary for the
   stop. Fix the configuration, then `cw dev-queue requeue <T> -c <client>`.
 - Interactive `/auto-dev` runs outside cw's control; these stops do not apply to

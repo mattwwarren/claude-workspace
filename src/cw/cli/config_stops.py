@@ -15,11 +15,13 @@ import json
 from typing import TYPE_CHECKING, Final, Literal, TypedDict
 
 import click
+import yaml
 
 from cw.cli._base import handle_errors
 from cw.cli.config_cmds import config_group
 from cw.config import get_client, load_clients, load_effective_config
 from cw.dispatch.review_gates import resolve_signoff
+from cw.exceptions import ConfigValidationError
 from cw.executor import resolve_pipeline_stages
 from cw.models import Stage, TicketTask
 from cw.queue_rows import resolve_hold_finalize
@@ -145,6 +147,11 @@ def _finalize_keys(stops: Stops) -> list[str]:
     return [key for key, stop in pairs if stop["value"] is not None]
 
 
+def _finalize_stop_applies(stages: list[Stage]) -> bool:
+    """Dispatch applies the stop before finalize only after a review stage."""
+    return Stage.REVIEW in stages
+
+
 def _lane_warnings(client: ClientConfig, lane: str, stops: Stops) -> list[StopWarning]:
     stages = resolve_pipeline_stages(_probe(client, lane), client)
     warnings: list[StopWarning] = [
@@ -158,7 +165,7 @@ def _lane_warnings(client: ClientConfig, lane: str, stops: Stops) -> list[StopWa
         }
         for gap in unenforceable_stops(client, lane, stages)
     ]
-    if Stage.REVIEW not in stages:
+    if not _finalize_stop_applies(stages):
         warnings.extend(
             {
                 "code": "finalize_stop_without_review",
@@ -196,10 +203,11 @@ def _stopped_boundaries(
 ) -> list[str]:
     lane = next((x for x in client.effective_lanes if x.name == lane_name), None)
     stops = effective_stops(client, lane, config)
+    stages = resolve_pipeline_stages(_probe(client, lane_name), client)
     boundaries = {
         "implementation": stops["impl"]["value"] is not None,
         "review": stops["review"]["value"] is not None,
-        "finalize": bool(_finalize_keys(stops)),
+        "finalize": _finalize_stop_applies(stages) and bool(_finalize_keys(stops)),
     }
     return [name for name, stopped in boundaries.items() if stopped]
 
@@ -210,8 +218,16 @@ def fewer_stops_warning(
     """The warning for a lane move that drops a stop, or ``None`` (#4420).
 
     Stops are read from the row's current lane, so the move itself changes them.
+    The move is already saved, so an unloadable config returns a notice instead
+    of raising.
     """
-    config = load_effective_config()
+    try:
+        config = load_effective_config()
+    except (ConfigValidationError, yaml.YAMLError, OSError) as exc:
+        return (
+            f"Warning: the stops of lane '{from_lane}' and lane '{to_lane}' could"
+            f" not be compared: {exc}"
+        )
     kept = _stopped_boundaries(client, to_lane, config)
     lost = [b for b in _stopped_boundaries(client, from_lane, config) if b not in kept]
     if not lost:

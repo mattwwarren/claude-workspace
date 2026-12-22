@@ -353,14 +353,6 @@ def dev_queue_move(
             f"Moved {ticket_id} ({client}):"
             f" {result['from_lane']} -> {result['to_lane']}"
         )
-        warning = fewer_stops_warning(
-            get_client(client),
-            ticket_id,
-            from_lane=str(result["from_lane"]),
-            to_lane=str(result["to_lane"]),
-        )
-        if warning is not None:
-            click.echo(warning, err=True)
     if result["to_priority"] is not None:
         record_event(
             OrchestratorEventType.TICKET_REPRIORITIZED,
@@ -375,6 +367,16 @@ def dev_queue_move(
             f"Reprioritized {ticket_id} ({client}):"
             f" {result['from_priority']} -> {result['to_priority']}"
         )
+    # After both records: nothing here may cost the move its audit events.
+    if result["to_lane"] is not None:
+        warning = fewer_stops_warning(
+            get_client(client),
+            ticket_id,
+            from_lane=str(result["from_lane"]),
+            to_lane=str(result["to_lane"]),
+        )
+        if warning is not None:
+            click.echo(warning, err=True)
     echo_resulting_row(ticket_id, client)
 
 

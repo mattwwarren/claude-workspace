@@ -15,7 +15,14 @@ from click.testing import CliRunner
 from cw.cli import main
 from cw.config import orchestrator_config_file
 from cw.dev_queue import load_dev_queue, save_dev_queue
-from cw.models import DevQueueStore, LaneConfig, Stage, StagePipelineConfig
+from cw.events import read_events
+from cw.models import (
+    DevQueueStore,
+    LaneConfig,
+    OrchestratorEventType,
+    Stage,
+    StagePipelineConfig,
+)
 from tests._clients_yaml import write_clients_yaml
 from tests._shared.session_seeding import _make_ticket_task
 from tests._shared.stage_stop_builders import no_stop_client, stop_client
@@ -417,7 +424,7 @@ class TestMoveWarning:
         ids=["one", "two-lost-one-gained", "finalize"],
     )
     def test_a_lost_stop_is_named(
-        self, source: dict[str, str], target: dict[str, str], lost: str
+        self, source: dict[str, object], target: dict[str, object], lost: str
     ) -> None:
         result = _move(source, target)
         assert result.stderr.splitlines() == [
@@ -436,12 +443,44 @@ class TestMoveWarning:
         ids=["none", "equal", "added", "finalize-by-the-other-key"],
     )
     def test_equal_or_added_stops_are_silent(
-        self, source: dict[str, str], target: dict[str, str]
+        self, source: dict[str, object], target: dict[str, object]
     ) -> None:
         assert _move(source, target).stderr == ""
 
+    @pytest.mark.parametrize("key", ["finalize_gate", "signoff"])
+    def test_a_finalize_stop_without_a_review_stage_is_lost(self, key: str) -> None:
+        value = {"finalize_gate": "manual", "signoff": "operator"}[key]
+        pipeline = StagePipelineConfig(stages=[Stage.PLAN, Stage.IMPL, Stage.FINALIZE])
 
-def _move(source: dict[str, str], target: dict[str, str]) -> Result:
+        result = _move({key: value}, {key: value, "pipeline": pipeline})
+
+        assert result.stderr.splitlines() == [
+            "Warning: lane 'fast' has fewer stops than lane 'slow': no stop before"
+            " finalize applies to T-1 now."
+        ]
+
+    @pytest.mark.parametrize(
+        "global_yaml",
+        ["max_parallel_clients: many\n", "default_signoff: [\n"],
+        ids=["invalid-value", "invalid-yaml"],
+    )
+    def test_an_unloadable_config_does_not_fail_the_move(
+        self, global_yaml: str
+    ) -> None:
+        _write_global(global_yaml)
+
+        result = _move({}, {}, "--priority", "7")
+
+        assert (
+            "Warning: the stops of lane 'slow' and lane 'fast' could not be compared:"
+        ) in result.stderr
+        assert "Reprioritized T-1 (acme)" in result.stdout
+        recorded = [event.type for event in read_events()]
+        assert OrchestratorEventType.TICKET_MOVED in recorded
+        assert OrchestratorEventType.TICKET_REPRIORITIZED in recorded
+
+
+def _move(source: dict[str, object], target: dict[str, object], *extra: str) -> Result:
     lanes = [
         LaneConfig.model_validate({"name": "slow", **source}),
         LaneConfig.model_validate({"name": "fast", **target}),
@@ -449,7 +488,7 @@ def _move(source: dict[str, str], target: dict[str, str]) -> Result:
     write_clients_yaml(stop_client("acme", lanes=lanes))
     row = _make_ticket_task(client="acme", lane="slow")
     save_dev_queue(DevQueueStore(tasks=[row]))
-    result = _invoke("dev-queue", "move", "T-1", "-c", "acme", "--to", "fast")
+    result = _invoke("dev-queue", "move", "T-1", "-c", "acme", "--to", "fast", *extra)
     assert result.exit_code == 0, result.output
     assert load_dev_queue().tasks[0].lane == "fast"
     return result

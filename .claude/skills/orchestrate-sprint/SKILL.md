@@ -169,7 +169,8 @@ gates listed under *The human decides* stay excluded.
   not cover the human-kept gates listed below (`AWAITING_OPERATOR_SIGNOFF`,
   `finalize_gate_held`, `stage_stop_held`, `scope_hint: large`) — notify the
   human instead. Check `cw config stops -c <client>` before approving a plan
-  `approval_gate` park: if `impl_gate` applies, that approve also releases the
+  `approval_gate` park: if a stop on the stage after plan applies (`impl_gate`,
+  or `review_gate` on a pipeline without impl), that approve also releases the
   human's stop, so notify the human.
 - Adjudicating codex MUST_FIX findings against the ticket's sources of truth
   (`/cw-followup`): settle an out-of-scope, already-decided or
