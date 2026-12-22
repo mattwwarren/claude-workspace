@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from cw.codex_review import _exec_policy_argv
 from cw.models.capabilities import ToolNarrowing
 from cw.models.orchestrator_config.constants import CODEX_BACKEND
 from cw.tracker import TRACKER_LINEAR
@@ -44,8 +43,6 @@ def test_exact_argv() -> None:
     assert _argv(other_servers=("github", "linear", "notion")) == [
         "codex",
         "exec",
-        "-c",
-        "approval_policy=never",
         "--skip-git-repo-check",
         "--json",
         "--ephemeral",
@@ -69,10 +66,9 @@ def test_user_config_is_not_ignored() -> None:
     assert "--ignore-user-config" not in _argv()
 
 
-def test_exec_policy_is_the_shared_seam() -> None:
+def test_inherit_codex_approval_policy() -> None:
     argv = _argv()
-    seam = _exec_policy_argv()
-    assert argv[2 : 2 + len(seam)] == seam == ["-c", "approval_policy=never"]
+    assert not any(a.startswith("approval_policy=") for a in argv)
     assert "--sandbox" not in argv
 
 
@@ -195,7 +191,7 @@ class TestRefreshTurnKind:
         assert 'mcp_servers.linear.enabled_tools=["get_issue","list_comments"]' in argv
         assert "create_comment" not in " ".join(argv)
 
-    def test_per_server_argv_enables_the_app_and_ignores_tools(self) -> None:
+    def test_per_server_argv_inherits_app_permissions(self) -> None:
         argv = build_tracker_io_argv(
             server="linear",
             tools=turn_tools(TurnKind.REFRESH, self._POST, get_tool="get_issue"),
@@ -204,7 +200,7 @@ class TestRefreshTurnKind:
             other_servers=(),
             narrowing=ToolNarrowing.PER_SERVER,
         )
-        assert "apps.linear.default_tools_enabled=true" in argv
+        assert "apps.linear.default_tools_enabled=true" not in argv
         assert "enabled_tools" not in " ".join(argv)
 
 
@@ -224,3 +220,15 @@ def test_app_comment_turn_uses_only_requested_tools(scope: ToolNarrowing) -> Non
     )
     assert "apps.asdk_app_example.default_tools_enabled=false" in argv
     assert not any("mcp_servers.asdk_app_example" in arg for arg in argv)
+
+
+def test_turn_cannot_expand_user_allowlist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[mcp_servers.linear]\nenabled_tools=["list_comments"]'
+    )
+    with pytest.raises(TrackerIoConfigError) as exc:
+        _argv()
+    assert exc.value.reason is TrackerIoReason.TRACKER_MCP_NOT_ENABLED

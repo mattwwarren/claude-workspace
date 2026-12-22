@@ -114,7 +114,7 @@ class TestBuildGatePayload:
 
         assert "linear_mcp_unauthenticated" in payload["title"]
         assert "linear_mcp_unauthenticated" in payload["question"]
-        assert "apps.<id>.default_tools_enabled=true" in payload["question"]
+        assert "permits the required tracker tools" in payload["question"]
 
     def test_config_unreadable_names_the_detail(self) -> None:
         payload = build_gate_payload(

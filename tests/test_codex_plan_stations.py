@@ -377,16 +377,13 @@ class TestStationNames:
 
 
 class TestLaunch:
-    def test_station_argv_carries_the_policy_with_no_timeout(
-        self, tmp_path: Path
-    ) -> None:
+    def test_station_argv_inherits_policy_with_no_timeout(self, tmp_path: Path) -> None:
         runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
         _stations(runner, tmp_path)
         for call in runner.calls:
             argv = call["argv"]
             assert isinstance(argv, list)
-            assert argv[2:4] == ["-c", "approval_policy=never"]
-            assert argv.count("approval_policy=never") == 1
+            assert not any(a.startswith("approval_policy=") for a in argv)
             assert "--sandbox" not in argv
             assert call["timeout"] is None
             assert argv[-2:] == ["-m", "gpt-plan"]

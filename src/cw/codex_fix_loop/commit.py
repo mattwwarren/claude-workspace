@@ -57,7 +57,6 @@ from cw.codex_review import (
     CODEX_USAGE_LIMIT,
     FIX_CYCLE_COMMIT_PREFIX,
     _classify_codex_failure,
-    _exec_policy_argv,
     _is_codex_usage_limit_error,
     _reasoning_effort_argv,
     _terminal_message_detail,
@@ -105,13 +104,9 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-# The one text of both "fix cycle produced no changes" warnings (#1767). A
-# denied escalation exits 0 and leaves an empty tree, so the tail ties that
-# outcome to its likely cause instead of reading as a generic stall.
 _NO_CHANGES_WARNING = (
     "codex fix cycle %d produced no changes; skipping commit "
-    "(cycle still counts toward the cap); if the fixer needed an escalated "
-    "write, cw's headless approval_policy=never denied it (#1767)"
+    "(cycle still counts toward the cap); check output and host approval policy"
 )
 
 
@@ -125,11 +120,9 @@ def _build_fix_codex_argv(
     Like reviewer turns, fix turns inherit the developer's sandbox. They
     omit ``--output-schema`` and ``-o`` because the result is a worktree edit.
     """
-    # Approval override: one seam, see _const._exec_policy_argv.
     argv = [
         "codex",
         "exec",
-        *_exec_policy_argv(),
         # Fix cycles retain the host's mutation-safety policy (#1711).
         # JSONL stdout so the turn's token usage can be read (#3063). No
         # ``--ephemeral``: a fix cycle keeps its rollout under ~/.codex.

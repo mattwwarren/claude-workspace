@@ -82,7 +82,7 @@ from cw.codex_review._const import (
     STAGE4A_MERGE_GATE,
     STAGE4B_PR_CREATE,
     STAGE5_POST_CREATE,
-    _exec_policy_argv,
+    _inherits_exec_policy,
     format_input_sizes,
 )
 from cw.codex_review._context import (
@@ -247,11 +247,11 @@ __all__ = [
     "_classify_codex_output_failure",
     "_classify_turn_failure",
     "_codex_scratch_dir",
-    "_exec_policy_argv",
     "_extract_failure_message",
     "_extract_terminal_error_message",
     "_format_failures_detail",
     "_hit_from_entry",
+    "_inherits_exec_policy",
     "_is_audit_flag_rejection",
     "_is_codex_usage_limit_error",
     "_is_model_capacity_error",

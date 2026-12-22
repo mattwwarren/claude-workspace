@@ -19,6 +19,7 @@ from cw.stage_verification.posted_text import (
     redacted_tail,
     withhold_secret_lines,
 )
+from tests._shared.cpu_bounds import run_within_cpu_budget
 from tests._shared.secret_cut_cases import NEXT_LINE_SECRET_CASES, NEXT_LINE_VALUE
 
 _TOKEN = "ghp_" + "a" * 36
@@ -244,13 +245,9 @@ class TestScannerCpuBudget:
         ids=["keywords-run", "identifier-no-op", "dotted-dash-run", "colon-run"],
     )
     def test_long_adversarial_line_scans_in_budget(self, line: str) -> None:
-        import time
-
-        started = time.perf_counter()
-        withhold_secret_lines(line)
-        elapsed = time.perf_counter() - started
-        # Quadratic scans took seconds at 20-40 KB; linear is a few milliseconds.
-        assert elapsed < 1.0
+        # CPU time, not wall clock (#4045, #4462). Quadratic scans took seconds
+        # at 20-40 KB; linear is a few milliseconds.
+        run_within_cpu_budget(lambda: withhold_secret_lines(line), ceiling_s=1.0)
 
 
 class TestAssignmentScan:

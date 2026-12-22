@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Protocol
 from cw.auto_dev_result.schema._vocab import CODEX_MUST_FIX_FINDINGS
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from cw.auto_dev_result import StageReached
     from cw.executor_diagnostics import ExecutorFailureCategory
 
@@ -53,41 +55,27 @@ _COMMAND_NOT_FOUND_MARKER = "command not found"
 # whitespace token.
 _CODEX_VERSION_RE = re.compile(r"\d+(?:\.\d+){2}")
 
-# Headless approval override (#1767, operator Decision 2026-11-09, option (a)).
-# Every cw-launched ``codex exec`` carries ``-c approval_policy=never`` so an
-# escalation request (a write the sandbox blocked, retried "with permission")
-# is DENIED instead of answered by the host's approval setup.
-#
-# - ``codex exec`` (codex-cli 0.167.0) has no ``-a/--ask-for-approval`` flag
-#   (``codex exec -a never ...`` fails ``error: unexpected argument '-a'
-#   found``; only the top-level ``codex`` has it), so the override is the
-#   config form, which ``exec`` accepts.
-# - Why it is needed: a host ``~/.codex/config.toml`` with
-#   ``approvals_reviewer = "auto_review"`` auto-approved escalated writes.
-#   Live control, 2026-11-09, codex-cli 0.167.0: the model's blocked write was
-#   retried as an elevated request and the file WAS created outside the
-#   sandbox; the same prompt with this override exited 0, the file was NOT
-#   created, and the model reported a read-only filesystem.
-# - Scope: cw's headless launches only, as a per-argv ``-c``. It never reads or
-#   edits the operator's ``~/.codex/config.toml``; an interactive ``codex``
-#   keeps its own ``approvals_reviewer``. A hard-coded constant, deliberately
-#   not a config knob: a knob to re-enable approvals would reopen the escape.
-# - cw passes no ``--sandbox`` (#4253, RFC 0024 S2): the sandbox is whatever the
-#   developer's codex configuration selects, a repository's
-#   ``.codex/config.toml`` included. ``-c`` is a CLI-level setting, so this
-#   override wins over any config layer.
-_APPROVAL_POLICY_KEY_VALUE = "approval_policy=never"
-_APPROVAL_POLICY_ARGV = ("-c", _APPROVAL_POLICY_KEY_VALUE)
 
-
-def _exec_policy_argv() -> list[str]:
-    """Return ``["-c", "approval_policy=never"]``, a fresh list each call.
-
-    The one seam every ``codex exec`` argv builder (reviewer roles, fix
-    cycles, PLAN, IMPL, FINALIZE, tracker IO) emits its
-    approval policy through. cw chooses no sandbox (#4253).
-    """
-    return list(_APPROVAL_POLICY_ARGV)
+def _inherits_exec_policy(argv: Sequence[str]) -> bool:
+    """Check stage commands for approval or sandbox overrides before launch."""
+    if list(argv[:2]) != ["codex", "exec"]:
+        return False
+    for arg in argv[2:]:
+        key = arg.partition("=")[0].strip()
+        if key in {
+            "-a",
+            "--ask-for-approval",
+            "-s",
+            "--sandbox",
+            "--full-auto",
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--ignore-user-config",
+        }:
+            return False
+        setting = arg.removeprefix("--config=").removeprefix("-c").partition("=")[0]
+        if setting.strip() in {"approval_policy", "approvals_reviewer", "sandbox_mode"}:
+            return False
+    return True
 
 
 # The JSONL event stream and the no-rollout flags, emitted together by every

@@ -8,6 +8,7 @@ shape ``tests/_tool_fakes.station_findings_doc`` writes for the codex lane).
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -472,12 +473,13 @@ def test_wrapped_reviewer_output_fails_closed(
         {"status": "failed"},
         {"status": "degraded"},
         {"reviewer_role": "Plan Soundness Reviewer"},
+        {"reviewer_role": "plan-reviewer"},
     ],
 )
 def test_a_reviewer_that_is_not_ok_is_unreviewable(
     client: ClientConfig, fields: dict[str, object]
 ) -> None:
-    verdict = _record(client, _message(**fields))
+    verdict = _record(client, json.dumps(json.loads(_message()) | fields))
     assert verdict.action is Disposition.PLAN_UNREVIEWABLE
     assert verdict.reason is VerdictReason.REVIEWER_NOT_OK
     assert current_ledger(client, ACME_TICKET).findings == ()
@@ -844,7 +846,8 @@ def test_a_non_park_verdict_keeps_the_stored_park(client: ClientConfig) -> None:
     )
     assert verdict.action is Disposition.REVISE
     assert verdict.park_ordinal is None
-    assert verdict.decision_items == verdict.decision_item_ids == []
+    assert verdict.decision_items == []
+    assert verdict.decision_item_ids == []
     assert _stored().decision_park == park
 
 
@@ -945,6 +948,16 @@ def test_context_carries_the_row_resolutions(client: ClientConfig) -> None:
     _record(client, _message(_binding_gap()))
     text = service.context_text(client, ACME_TICKET, PLAN_B, None)
     assert "- Round 1: use the store" in text
+
+
+def test_the_role_context_names_is_the_one_record_accepts(
+    client: ClientConfig,
+) -> None:
+    text = service.context_text(client, ACME_TICKET, PLAN_A, None)
+    match = re.search(r'reviewer_role to exactly "([^"]+)"', text)
+    assert match is not None
+    verdict = _record(client, _message(reviewer_role=match.group(1)))
+    assert verdict.action is Disposition.PROCEED
 
 
 def test_the_subagent_record_wins_over_the_file() -> None:

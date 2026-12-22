@@ -414,12 +414,12 @@ class TestInstallClaudeMdSnippet:
 
 
 class TestInstallSessionstartHookExtra:
-    def test_corrupt_settings_file_warns_and_writes(
+    def test_corrupt_settings_file_preserved(
         self,
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """Unparseable settings.json emits a warning, resets to empty, writes hook."""
+        """An unreadable settings file must survive onboarding unchanged."""
         workspace = tmp_path / "repo"
         workspace.mkdir()
         claude_dir = workspace / ".claude"
@@ -432,17 +432,8 @@ class TestInstallSessionstartHookExtra:
 
         # Warning was emitted
         captured = capsys.readouterr()
-        assert "could not parse" in captured.out
-
-        # Valid settings.json was written with the hook
-        assert settings_path.exists()
-        data = json.loads(settings_path.read_text())
-        commands = [
-            h["command"]
-            for item in data["hooks"]["SessionStart"]
-            for h in item.get("hooks", [])
-        ]
-        assert _SESSIONSTART_COMMAND in commands
+        assert "left it unchanged" in captured.out
+        assert settings_path.read_text() == "{invalid json{{"
 
 
 # ---------------------------------------------------------------------------
@@ -496,3 +487,20 @@ class TestOnboardingNeverWritesUserLevelStopHook:
         assert not user_settings.exists()
         data = json.loads((workspace / ".claude" / "settings.json").read_text())
         assert "Stop" not in data["hooks"]
+
+
+def test_onboarding_preserves_invalid_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / ".claude/settings.json"
+    path.parent.mkdir()
+    monkeypatch.setattr("cw.onboarding._CLAUDE_SETTINGS_PATH", path)
+    for payload in (
+        b"\xff",
+        b"[]",
+        b'{"permissions":{"allow":false},"hooks":{"SessionStart":[null]}}',
+    ):
+        path.write_bytes(payload)
+        assert not install_cw_allowlist()
+        assert not install_sessionstart_hook(tmp_path)
+        assert path.read_bytes() == payload

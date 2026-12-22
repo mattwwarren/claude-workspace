@@ -29,7 +29,6 @@ from cw.codex_review import (
     run_codex_roles,
 )
 from cw.codex_review._audit_events import _extract_terminal_error_message
-from cw.codex_review._const import _exec_policy_argv
 from cw.codex_review._roles import (
     _classify_codex_output,
     _input_too_large,
@@ -132,7 +131,6 @@ class TestBuildGenericCodexArgv:
     def test_unpinned_reasoning_effort_emits_no_override(self, tmp_path: Path) -> None:
         # None emits no effort pair at all: the effort the developer's
         # config.toml sets (or codex's built-in default) applies (#4253).
-        # The approval override (#1767) is not an effort pin and always rides.
         argv = _build_generic_codex_argv(
             model=None,
             reasoning_effort=None,
@@ -140,7 +138,7 @@ class TestBuildGenericCodexArgv:
             output_path=tmp_path / "o.json",
         )
         assert not any(a.startswith("model_reasoning_effort=") for a in argv)
-        assert argv[2:4] == ["-c", "approval_policy=never"]
+        assert not any(a.startswith("approval_policy=") for a in argv)
 
     def test_explicit_none_level_still_emits_override(self) -> None:
         # "none" is a real codex level, distinct from the unpinned None.
@@ -606,8 +604,8 @@ def test_review_inherits_developer_config(
     (call,) = runner.calls
     argv = call["argv"]
     assert isinstance(argv, list)
-    assert argv[2:4] == _exec_policy_argv()
-    assert argv.count("-c") == 1
+    assert not any(a.startswith("approval_policy=") for a in argv)
+    assert "-c" not in argv
     assert "--disable" not in argv
     assert "--strict-config" not in argv
     assert "--ignore-user-config" not in argv
