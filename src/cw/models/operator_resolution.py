@@ -40,5 +40,6 @@ class OperatorResolution(BaseModel):
     round: int = Field(ge=1)
     #: The session the row was parked on when this entry was recorded (#4506);
     #: ``None`` when it had none or the entry predates the field. cw's own
-    #: attribution fact: it never reaches ``queue_metadata``.
-    parked_session_id: str | None = None
+    #: attribution fact: it never reaches ``queue_metadata``. Left out of the
+    #: dump while unset, so an entry without one is stored as before.
+    parked_session_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
