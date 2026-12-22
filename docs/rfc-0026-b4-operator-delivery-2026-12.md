@@ -196,19 +196,25 @@ restarting a watch.
 
 ### Read the preserved result
 
-`cw dev-queue wait "$ticket" -c "$client"` reports the result recorded on the
-session and leaves the row where it is. The row may still say RUNNING. That is
-not the usual end of a headless Claude worker, whose Stop hook routes the row
-itself
+`cw dev-queue wait "$ticket" -c "$client" --timeout 30` reads the result recorded
+on the session and leaves the row where it is. Keep the short `--timeout`: the
+default is 6 hours. The row may still say RUNNING. That is not the usual end of a
+headless Claude worker, whose Stop hook routes the row itself
 (`tests/test_cli.py::TestSignalStop::test_signal_stop_no_op_marks_task_completed_directly`).
 It happens when the completion event has not been consumed.
 
-- A terminal result such as `no_op` or `shipped` exits with that result's code.
-- `stage_complete` is not an exit state. `wait` keeps polling until `--timeout`
-  (exit 124), or exits 3 when the transcript is stale and the worker is not in
-  the daemon roster.
-- A plan or review approval result on a RUNNING row exits 5 after 300 seconds,
-  reported as not routed.
+`wait` prints a recorded result only when it is an exit result:
+
+- A terminal result such as `no_op` or `shipped` is printed, and `wait` exits
+  with that result's code.
+- `stage_complete` is not an exit result. `wait` prints no result, only a timeout
+  (exit 124), or an `ATTENTION` line (exit 3) when the transcript is stale and
+  the worker is not in the daemon roster. Either way, go on to
+  [Route it without claiming](#route-it-without-claiming).
+- A fix-loop handoff, or a plan or review approval result, on a RUNNING row is
+  not an exit result either. `wait` names it in a progress line on stderr and
+  times out. An approval result exits 5, reported as not routed, only when the
+  wait has run for 300 seconds, so this short timeout ends first.
 
 ### Route it without claiming
 

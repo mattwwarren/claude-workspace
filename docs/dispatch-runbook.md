@@ -669,13 +669,15 @@ What happens to queued work depends on how the loop was started:
 To recover a result after the exit, read it first:
 
 ```bash
-cw dev-queue wait <T> -c <C>
+cw dev-queue wait <T> -c <C> --timeout 30
 ```
 
-`wait` reports the result recorded on the session and does not route the row,
-which may still say RUNNING. For a `stage_complete` result it keeps polling: it
-exits 124 at `--timeout`, or 3 when the transcript is stale and the worker is not
-in the daemon roster.
+Keep the short `--timeout`: the default is 6 hours. `wait` does not route the
+row, which may still say RUNNING. It prints a recorded result only when that
+result is an exit result. For `stage_complete` it prints no result, only a
+timeout (exit 124), or an `ATTENTION` line (exit 3) when the transcript is stale
+and the worker is not in the daemon roster. Either way, go on to the routing
+steps below.
 
 To route the row without claiming pending tickets:
 
