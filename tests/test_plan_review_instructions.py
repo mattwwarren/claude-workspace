@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from cw.codex_plan._stations import PLAN_REVIEWER_OUTPUT_INSTRUCTIONS
+from cw.dev_queue.plan_station_evidence import PLAN_REVIEWER
 from cw.plan_review import (
     PLAN_LEDGER_OUTPUT_INSTRUCTIONS,
     PLAN_REVIEWER_CLAUDE_OUTPUT_INSTRUCTIONS,
@@ -147,6 +148,12 @@ def test_the_claude_instruction_requires_bare_json_and_applies_check5() -> None:
     assert _CODEX_CHECK5 not in text
     for rule_id, rule in PLAN_RULES.items():
         assert f"- {rule_id}: {rule.bullet_prefix}" in text
+
+
+def test_the_claude_instruction_names_the_exact_reviewer_role() -> None:
+    phrase = f'reviewer_role to exactly "{PLAN_REVIEWER}"'
+    assert phrase in PLAN_REVIEWER_CLAUDE_OUTPUT_INSTRUCTIONS
+    assert phrase not in PLAN_REVIEWER_OUTPUT_INSTRUCTIONS
 
 
 def test_the_rule_list_check5_line_is_lane_keyed() -> None:

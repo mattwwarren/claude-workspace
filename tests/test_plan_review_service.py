@@ -8,6 +8,7 @@ shape ``tests/_tool_fakes.station_findings_doc`` writes for the codex lane).
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -472,6 +473,7 @@ def test_wrapped_reviewer_output_fails_closed(
         {"status": "failed"},
         {"status": "degraded"},
         {"reviewer_role": "Plan Soundness Reviewer"},
+        {"reviewer_role": "plan-reviewer"},
     ],
 )
 def test_a_reviewer_that_is_not_ok_is_unreviewable(
@@ -945,6 +947,16 @@ def test_context_carries_the_row_resolutions(client: ClientConfig) -> None:
     _record(client, _message(_binding_gap()))
     text = service.context_text(client, ACME_TICKET, PLAN_B, None)
     assert "- Round 1: use the store" in text
+
+
+def test_the_role_context_names_is_the_one_record_accepts(
+    client: ClientConfig,
+) -> None:
+    text = service.context_text(client, ACME_TICKET, PLAN_A, None)
+    match = re.search(r'reviewer_role to exactly "([^"]+)"', text)
+    assert match is not None
+    verdict = _record(client, _message(reviewer_role=match.group(1)))
+    assert verdict.action is Disposition.PROCEED
 
 
 def test_the_subagent_record_wins_over_the_file() -> None:
