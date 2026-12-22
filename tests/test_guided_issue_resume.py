@@ -213,6 +213,7 @@ def test_stop_after_the_implement_push(skill: SkillRunner) -> None:
         0,
     )
     assert skill.implement()["pushed"] is False
+    assert skill.fence(IMPLEMENT, "cw guided push")["skipped"] is True
 
     assert skill.run.head() == head
     assert skill.effects() == before
@@ -224,9 +225,13 @@ def test_stop_after_review(skill: SkillRunner) -> None:
     skill.plan()
     skill.implement()
     skill.review()
+    skill.run.write_cw("review-comment.md", "voided: finding 1\n")
+    assert skill.fence(REVIEW, "cw guided comment")["posted"] is True
     before = skill.effects()
 
     assert skill.start()["next"] == "finalize"
+    skill.review()
+    assert skill.fence(REVIEW, "cw guided comment")["present"] is True
     assert skill.effects() == before
 
 
