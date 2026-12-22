@@ -227,6 +227,21 @@ def test_second_run_is_skipped_until_the_commands_change(claim: _Claim) -> None:
     assert claim.order() == [f"one:{claim.worktree}", f"changed:{claim.worktree}"]
 
 
+def test_a_skipped_run_does_not_re_check_the_claim(
+    claim: _Claim, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claim.configure(_append("one:"))
+    task = claim.claim()
+    setup_mod.run_worktree_setup(task, claim.client, claim.worktree)
+    monkeypatch.setattr(
+        setup_mod, "load_dev_queue", lambda: pytest.fail("extra row read")
+    )
+
+    setup_mod.run_worktree_setup(task, claim.client, claim.worktree)
+
+    assert len(claim.order()) == 1
+
+
 def test_a_failed_change_drops_the_old_marker(claim: _Claim) -> None:
     """Restoring the old commands after a failed change must set up again."""
     claim.configure(_append("one:"))

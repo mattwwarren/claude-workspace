@@ -14,8 +14,9 @@ import pytest
 from click.testing import CliRunner
 
 from cw.cli import main
+from cw.cli.worktree import _setup_refusal
 from cw.events import read_events
-from cw.models import OrchestratorEventType
+from cw.models import ClientConfig, OrchestratorEventType
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._shared.git_repos import git_in
 from tests._shared.setup_commands import _append, _order, _py
@@ -302,6 +303,15 @@ def test_refuses_when_the_client_repository_cannot_be_read(
     )
 
     _assert_refused(_setup(), tree, "does not belong to client a's repository")
+
+
+def test_two_unresolvable_repositories_are_not_the_same_one(tmp_path: Path) -> None:
+    client = ClientConfig(name="a", workspace_path=tmp_path / "gone")
+
+    refusal = _setup_refusal(client, tmp_path)
+
+    assert refusal is not None
+    assert "does not belong to client a's repository" in refusal
 
 
 def test_a_client_cannot_set_up_another_clients_worktree(
