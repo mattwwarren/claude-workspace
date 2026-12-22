@@ -66,6 +66,7 @@ from cw.queue_rows import (
 )
 from cw.scope_grants import carry_scope_grants
 from cw.spawn import emit_spawn_post_launch_attention
+from cw.stage_stops import is_stage_stopped
 from cw.worktree import (
     ReuseRefreshOptions,
     check_not_main_checkout,
@@ -211,6 +212,17 @@ def _apply_plan_bypass_if_available(
         )
         return
 
+    if is_stage_stopped(client, task.lane, Stage.IMPL):
+        # #4420: an approved plan is not a release of the operator's stop. The
+        # plan stage runs, and its result parks at the stop.
+        _log.debug(
+            "dispatch: %r's approved-plan auto-bypass skipped -- impl_gate stops"
+            " lane %s before implementation",
+            task.ticket_id,
+            task.lane,
+        )
+        return
+
     bypass = _impl_bypass_plan_available(task, client, allow_tracker_fallback=False)
     if not bypass.available or plan_ledger_pending(task):
         return
@@ -234,7 +246,7 @@ def _apply_plan_bypass_if_available(
                 stored_task = candidate
                 break
         if stored_task is not None:
-            _advance_stage(stored_task, stages, Stage.IMPL)
+            _advance_stage(stored_task, stages, Stage.IMPL, client=client)
             save_dev_queue(store)
 
     if stored_task is not None:

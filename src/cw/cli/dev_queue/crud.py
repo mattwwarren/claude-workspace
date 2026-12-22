@@ -10,8 +10,9 @@ import click
 from pydantic import ValidationError
 
 from cw.cli._base import handle_errors
+from cw.cli.config_stops import fewer_stops_warning
 from cw.cli.routed_orphan_close import close_routed_result_sessions_for_ticket
-from cw.config import load_orchestrator_config, load_state
+from cw.config import get_client, load_orchestrator_config, load_state
 from cw.dev_queue import (
     add_ticket,
     cancel_ticket,
@@ -366,6 +367,16 @@ def dev_queue_move(
             f"Reprioritized {ticket_id} ({client}):"
             f" {result['from_priority']} -> {result['to_priority']}"
         )
+    # After both records: nothing here may cost the move its audit events.
+    if result["to_lane"] is not None:
+        warning = fewer_stops_warning(
+            get_client(client),
+            ticket_id,
+            from_lane=str(result["from_lane"]),
+            to_lane=str(result["to_lane"]),
+        )
+        if warning is not None:
+            click.echo(warning, err=True)
     echo_resulting_row(ticket_id, client)
 
 

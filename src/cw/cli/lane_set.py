@@ -3,10 +3,10 @@
 The narrow, agent-reachable way to change a lane's ``max_parallel`` and
 ``attempt_ceiling`` without hand-editing ``clients.yaml``. The whitelist is
 deliberately just those two keys (operator resolution R1-R3): the human opt-in
-gates (``signoff``, ``finalize_gate``), ``reap_policy``, the guard toggles and
-every other lane key are refused before any file access, because the
-orchestrator never loosens a gate it is subject to (ADR-0020). ``paused``
-stays with ``cw lane pause`` / ``cw lane resume``.
+gates (``signoff``, ``finalize_gate``, ``impl_gate``, ``review_gate``),
+``reap_policy``, the guard toggles and every other lane key are refused before
+any file access, because the orchestrator never loosens a gate it is subject to
+(ADR-0020). ``paused`` stays with ``cw lane pause`` / ``cw lane resume``.
 
 Flow: the worker guard first, then parsing and the whitelist (no I/O), then
 one ``clients_lock(bounded=True)`` section that reads the old values, decides
@@ -52,7 +52,9 @@ __all__ = ["config_lane", "lane_set"]
 _SETTABLE_KEYS: frozenset[str] = frozenset({"max_parallel", "attempt_ceiling"})
 _SUPPORTED = ", ".join(sorted(_SETTABLE_KEYS))
 #: Human opt-in gates, refused with a message naming the gate (R2).
-_GATE_KEYS: frozenset[str] = frozenset({"signoff", "finalize_gate"})
+_GATE_KEYS: frozenset[str] = frozenset(
+    {"signoff", "finalize_gate", "impl_gate", "review_gate"}
+)
 _ADR_0020 = "docs/adr/0020-the-operator-is-the-orchestrator-session.md"
 #: VALUE spellings that remove the key (case-insensitive).
 _UNSET_TOKENS: frozenset[str] = frozenset({"null", "~", ""})
@@ -221,8 +223,8 @@ def lane_set(positional: tuple[str, ...], client_option: str | None) -> None:
     removes the key so the lane inherits again. max_parallel takes a positive
     integer (use `cw lane pause` to stop dispatch). attempt_ceiling takes a
     positive integer, false (disable the ceiling) or null. Gate keys
-    (signoff, finalize_gate), reap_policy and the guard toggles are not
-    settable here (ADR-0020); edit clients.yaml by hand.
+    (signoff, finalize_gate, impl_gate, review_gate), reap_policy and the
+    guard toggles are not settable here (ADR-0020); edit clients.yaml by hand.
 
     clients.yaml comments and layout survive byte-for-byte only when the file
     is in ruamel.yaml's default style (2-space indent, sequence dashes at

@@ -305,5 +305,7 @@ def _apply_requeue_stage(
     # Forward or same-stage: caller enforces the BLOCKED_ON_USER precondition.
     # Forward stage move → direction="advance"; the same-stage case is naturally
     # guarded silent by _emit_stage_change's old==new check. RFC 0008 W1.
-    _advance_stage(task, stages, target_stage)
+    # Only an explicit --stage reaches here, and ADR-0027 counts an operator's as
+    # the release of the stop; refusing a headless caller is #4423.
+    _advance_stage(task, stages, target_stage, client=client_cfg, operator_release=True)
     return False

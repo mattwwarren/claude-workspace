@@ -27,6 +27,7 @@ from cw.dev_queue.stage_entry import enter_stage
 from cw.models import DevQueueStore, Stage, TicketTask
 from cw.models.tasks.ticket_task import QueueItemStatus
 from tests._shared.session_seeding import _make_ticket_task
+from tests._shared.stage_stop_builders import no_stop_client
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -101,7 +102,7 @@ class TestAdvance:
         with freeze_time(_T0):
             enter_stage(task, Stage.PLAN)
         with freeze_time(_T1):
-            _advance_task_pointer(task, _STAGES)
+            _advance_task_pointer(task, _STAGES, client=no_stop_client())
         assert task.stage == Stage.IMPL
         assert task.stage_entered_at == _T1
 
@@ -110,7 +111,7 @@ class TestAdvance:
         with freeze_time(_T0):
             enter_stage(task, Stage.PLAN)
         with freeze_time(_T1):
-            _advance_stage(task, _STAGES, Stage.REVIEW)
+            _advance_stage(task, _STAGES, Stage.REVIEW, client=no_stop_client())
         assert task.stage == Stage.REVIEW
         assert task.stage_entered_at == _T1
 
@@ -119,7 +120,7 @@ class TestAdvance:
         with freeze_time(_T0):
             enter_stage(task, Stage.FINALIZE)
         with freeze_time(_T1):
-            _advance_stage(task, _STAGES, Stage.FINALIZE)
+            _advance_stage(task, _STAGES, Stage.FINALIZE, client=no_stop_client())
         assert task.stage == Stage.FINALIZE
         assert task.stage_entered_at == _T0
 

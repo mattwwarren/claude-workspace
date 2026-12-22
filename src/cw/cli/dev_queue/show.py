@@ -14,6 +14,7 @@ import os
 from datetime import UTC, datetime
 
 import click
+import yaml
 
 from cw.cli._base import handle_errors
 from cw.dev_queue import load_dev_queue
@@ -49,7 +50,7 @@ def echo_resulting_row(
         view = build_ticket_view(
             ticket_id, client, now=now, sources=sources or ViewSources()
         )
-    except (CwError, OSError, ValueError):
+    except (CwError, OSError, ValueError, yaml.YAMLError):
         _log.debug(
             "row echo skipped for %s/%s: the view could not be built",
             client,

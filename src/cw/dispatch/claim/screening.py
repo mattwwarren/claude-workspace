@@ -52,6 +52,7 @@ from cw.dispatch.claim.preflight_reach import (
     skip_for_codex_usage_limit,
 )
 from cw.dispatch.claim.review_capability import park_review_capability_unmet
+from cw.dispatch.claim.stage_stop import park_stage_stop_unenforceable
 from cw.dispatch.ticket_state_gate import TICKET_CLOSED_CANCEL_REASON
 from cw.dispatch_state_ticket_state import (
     mark_ticket_closed_cancelled,
@@ -402,7 +403,8 @@ def _park_if_pre_dispatch_gated(
     the large-tier review-approval gate (#2773; a deferral hold returns True
     with no write, like the settle-flag skip above, leaving the row PENDING),
     then the review-capability preflight
-    (#3790), the last gate before claim so its park stays uncharged. Grouped so
+    (#3790), then the unenforceable-stop preflight (#4420). Those two read only
+    config and run last before claim, so their parks stay uncharged. Grouped so
     :func:`_screen_and_claim` stays inside its PLR0911 return budget.
     """
     # The session-end settle may have been marked after the lock-free
@@ -438,7 +440,9 @@ def _park_if_pre_dispatch_gated(
         if not approval.defer:
             _park_review_approval_hold(task, client_name, lane, store, approval)
         return True
-    return park_review_capability_unmet(task, client, client_name, lane, store)
+    return park_review_capability_unmet(
+        task, client, client_name, lane, store
+    ) or park_stage_stop_unenforceable(task, client, client_name, lane, store)
 
 
 def resolve_occupied_ticket_ids(

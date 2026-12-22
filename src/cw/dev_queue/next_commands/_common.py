@@ -16,6 +16,7 @@ from cw.auto_dev_result import (
 )
 from cw.dev_queue.dispositions import (
     FINALIZE_GATE_HELD_DISPOSITION,
+    STAGE_STOP_HELD_DISPOSITION,
 )
 from cw.dev_queue.gates import (
     APPROVAL_GATE_REASON,
@@ -94,7 +95,8 @@ def is_human_kept_gate(task: TicketTask) -> bool:
     """True iff *task* is parked at a gate only the human may release.
 
     An operator-signoff park, a finalize hold (``hold_finalize`` /
-    ``finalize_gate: manual``), a ``scope_hint: large`` approval gate, or the
+    ``finalize_gate: manual``), a stage stop (``impl_gate`` / ``review_gate``,
+    #4420), a ``scope_hint: large`` approval gate, or the
     ``approval_gate`` park of a reviewed returned plan awaiting its signature
     (#4042). A large-by-size gate without ``scope_hint: large`` is not one of
     these, and neither is a ``scope_hint: large`` row parked for any other
@@ -104,7 +106,10 @@ def is_human_kept_gate(task: TicketTask) -> bool:
         return True
     if task.status != QueueItemStatus.BLOCKED_ON_USER:
         return False
-    if task.disposition == FINALIZE_GATE_HELD_DISPOSITION:
+    if task.disposition in (
+        FINALIZE_GATE_HELD_DISPOSITION,
+        STAGE_STOP_HELD_DISPOSITION,
+    ):
         return True
     return (
         task.scope_hint == SCOPE_TIER_LARGE

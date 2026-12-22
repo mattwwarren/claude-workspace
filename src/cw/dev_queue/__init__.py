@@ -18,6 +18,8 @@ module is now a package of focused submodules:
 * ``crud`` — operator-facing queue mutations (add/remove/cancel/move/clear/
   prune) and the ticket-resolution helpers (resolve/list/find).
 * ``approval`` — the plan/review approval + operator-signoff-clearing gates.
+* ``approval_audit`` — saves an approved row and records its gate-release
+  audit event, split out of ``approval`` (#4420). Not re-exported.
 * ``scope_drift`` — the operator's grant of a ``plan_scope_drift`` park
   (``approve_scope_drift_ticket``), split out of ``approval`` (#2719).
 * ``must_fix_override`` — the operator's override of a codex MUST_FIX park.
@@ -129,6 +131,8 @@ from cw.dev_queue.dispositions import (
     REVIEW_MUST_FIX_MECHANICALLY_REJECTED_DISPOSITION,
     REVIEW_STALENESS_GATE_DISPOSITION,
     SIGNOFF_GATE_DISPOSITION,
+    STAGE_STOP_HELD_DISPOSITION,
+    STAGE_STOP_UNENFORCEABLE_DISPOSITION,
     STALE_DISPATCH_DISPOSITION,
     STALE_DISPATCH_GATE_DISPOSITION,
     TRACKER_MCP_GATE_DISPOSITION,
@@ -217,6 +221,8 @@ __all__ = [
     "REVIEW_MUST_FIX_MECHANICALLY_REJECTED_DISPOSITION",
     "REVIEW_STALENESS_GATE_DISPOSITION",
     "SIGNOFF_GATE_DISPOSITION",
+    "STAGE_STOP_HELD_DISPOSITION",
+    "STAGE_STOP_UNENFORCEABLE_DISPOSITION",
     "STALE_DISPATCH_DISPOSITION",
     "STALE_DISPATCH_GATE_DISPOSITION",
     "TERMINAL_ROW_STATUSES",

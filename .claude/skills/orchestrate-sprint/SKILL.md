@@ -167,7 +167,11 @@ gates listed under *The human decides* stay excluded.
   scope (`cw dev-queue approve`). A ticket's size is not a scope question:
   the gate recipes already release most such parks without a page. This does
   not cover the human-kept gates listed below (`AWAITING_OPERATOR_SIGNOFF`,
-  `finalize_gate_held`, `scope_hint: large`) — notify the human instead.
+  `finalize_gate_held`, `stage_stop_held`, `scope_hint: large`) — notify the
+  human instead. Check `cw config stops -c <client>` before approving a plan
+  `approval_gate` park: if a stop on the stage after plan applies (`impl_gate`,
+  or `review_gate` on a pipeline without impl), that approve also releases the
+  human's stop, so notify the human.
 - Adjudicating codex MUST_FIX findings against the ticket's sources of truth
   (`/cw-followup`): settle an out-of-scope, already-decided or
   non-reproducible finding with `cw review settle <file> --reason <why>
@@ -210,7 +214,8 @@ gates listed under *The human decides* stay excluded.
 - Changes to sprint direction or composition.
 - Gates the human opted into: `signoff: operator` lanes/tickets
   (`AWAITING_OPERATOR_SIGNOFF`), finalize force-holds (`hold_finalize`,
-  `finalize_gate: manual`, `finalize_gate_held`), and `scope_hint: large`
+  `finalize_gate: manual`, `finalize_gate_held`), stage stops (`impl_gate`,
+  `review_gate`, `stage_stop_held`), and `scope_hint: large`
   (the operator's own "gate this ticket" flag). You never approve or release
   these; notify the human. A large-by-size gate *without* `scope_hint: large`
   is not one of these — you adjudicate it.

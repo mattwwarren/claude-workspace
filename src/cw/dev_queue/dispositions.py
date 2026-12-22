@@ -410,6 +410,18 @@ REVIEW_CAPABILITY_RELANE_GENERIC: Final = REVIEW_CAPABILITY_RELANE_STEPS.format(
 # exported from ``cw.dev_queue``.
 WORKTREE_SETUP_FAILED_DISPOSITION: Final = "worktree_setup_failed"
 
+# An operator stop before implementation or review (``impl_gate`` /
+# ``review_gate``, #4420) holds the row at the stage before it. Released one
+# ticket at a time by ``cw dev-queue approve``. Not a HOLD_DISPOSITIONS member:
+# its page goes out at once instead of into the digest, and ``drain --held``
+# never selects it.
+STAGE_STOP_HELD_DISPOSITION: Final = "stage_stop_held"
+
+# The claim screen's refusal of such a stop when the lane's pipeline lacks the
+# stage it names, or starts with it. Uncharged; released by fixing the config
+# and ``cw dev-queue requeue``.
+STAGE_STOP_UNENFORCEABLE_DISPOSITION: Final = "stage_stop_unenforceable"
+
 # Textually identical to cw.reconcile._shared._NEEDS_SALVAGE_REASON
 # ("needs_salvage") but a SEPARATE constant, not an import of it: _shared
 # imports FROM cw.dev_queue (dev_queue -> reconcile is the only cycle-safe

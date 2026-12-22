@@ -36,6 +36,7 @@ from cw.dev_queue import (
     GATE_TIMEOUT_DISPOSITION,
     REVIEW_APPROVAL_GATE_DISPOSITION,
     REVIEW_STALENESS_GATE_DISPOSITION,
+    STAGE_STOP_HELD_DISPOSITION,
     approve_scope_drift_ticket,
     approve_ticket,
     finalize_park,
@@ -888,6 +889,27 @@ _IMPORT_FIRST = (
     "cw.dev_queue.scope_drift",
     "cw.dev_queue.dispositions",
 )
+
+
+@pytest.mark.parametrize(
+    ("stage", "gate"),
+    [(Stage.PLAN, "impl_gate"), (Stage.IMPL, "review_gate")],
+)
+def test_a_stage_stop_is_operator_only(stage: Stage, gate: str) -> None:
+    """#4420: only a person releases the stop, one ticket at a time."""
+    assert gate
+    task = make_blocked(stage=stage, disposition=STAGE_STOP_HELD_DISPOSITION)
+    session = bound_session_for(task, last_result=_STAGE_COMPLETE)
+
+    first = _first(task, session, PipelinePosition.INTERIOR)
+
+    assert is_human_kept_gate(task)
+    assert first.command == cmd("approve")
+    assert first.operator_only is True
+    assert first.purpose == (
+        "operator-only human gate; not for an agent to run: release the"
+        f" operator-set stop so the ticket advances past {stage.value}"
+    )
 
 
 def _import_in_fresh_interpreter(module: str) -> None:

@@ -85,6 +85,7 @@ from cw.dev_queue import (
     load_dev_queue,
     save_dev_queue,
 )
+from cw.dev_queue.approval import STAGE_STOP_HELD_KEY, next_stage_stopped
 from cw.dev_queue.plan_ledger_gate import (
     plan_lane_clears_ledger,
     plan_ledger_holds,
@@ -315,6 +316,7 @@ def gate_recipe_will_release(
             and _plan_predicate_holds(plan_snapshot, task)
             and _recipe_gate_open(config, task, clients, RECIPE_AUTO_ADOPT_PLAN)
             and not _ledger_strands(task, clients)
+            and not next_stage_stopped(task, clients.get(task.client))
         )
     return False
 
@@ -495,7 +497,9 @@ def _detect_auto_adopt_plan(
             continue
         if task.gate_recipe_failed_at is not None:
             continue
-        if not _row_eligible(task, Stage.PLAN):
+        if not _row_eligible(task, Stage.PLAN) or next_stage_stopped(
+            task, clients.get(task.client)
+        ):
             continue
         if task.session_id is None:
             continue
@@ -652,6 +656,27 @@ def _handle_gate_recipe_approve_failure(
     _stamp_gate_recipe_failure(task.ticket_id, task.client, now=now)
 
 
+def _emit_approve_held(task: TicketTask, session: Session, recipe: str) -> None:
+    """Correct an already-durable GATE_AUTO_APPROVED an operator hold declined.
+
+    Nothing was mutated and nothing is broken, so no failure latch is stamped.
+    """
+    _log.info(
+        "gate_recipe_approve_held ticket=%s client=%s", task.ticket_id, task.client
+    )
+    record_event(
+        OrchestratorEventType.GATE_AUTO_APPROVE_HELD,
+        {
+            "ticket_id": task.ticket_id,
+            "client": task.client,
+            "lane": task.lane,
+            "session_id": session.id,
+            "recipe": recipe,
+        },
+        correlation_id=task.ticket_id,
+    )
+
+
 def _act_auto_approve_review(
     candidates: list[GateRecipeCandidate],
     *,
@@ -756,22 +781,7 @@ def _act_auto_approve_review(
                 # nothing is broken, so no failure latch is stamped -- but the
                 # already-durable GATE_AUTO_APPROVED needs a correction, or it
                 # stands alone on the operator channel as a false "approved".
-                _log.info(
-                    "gate_recipe_approve_held ticket=%s client=%s",
-                    task.ticket_id,
-                    task.client,
-                )
-                record_event(
-                    OrchestratorEventType.GATE_AUTO_APPROVE_HELD,
-                    {
-                        "ticket_id": task.ticket_id,
-                        "client": task.client,
-                        "lane": task.lane,
-                        "session_id": session.id,
-                        "recipe": RECIPE_AUTO_APPROVE_REVIEW,
-                    },
-                    correlation_id=task.ticket_id,
-                )
+                _emit_approve_held(task, session, RECIPE_AUTO_APPROVE_REVIEW)
                 continue
             approved.append(task.ticket_id)
             comment_jobs.append((task.ticket_id, task.client, snapshot, session.id))
@@ -902,7 +912,7 @@ def _act_auto_adopt_plan(
                 # trigger a second live _plan_is_reviewed() fetch. True
                 # advances a reviewed plan to IMPL; False sends an unreviewed
                 # one back to PLAN for Plan Quality Review.
-                _approve_ticket_locked(
+                result = _approve_ticket_locked(
                     task.ticket_id,
                     task.client,
                     resolved_task=task,
@@ -912,6 +922,10 @@ def _act_auto_adopt_plan(
                 _handle_gate_recipe_approve_failure(
                     task, session, RECIPE_AUTO_ADOPT_PLAN, exc, now=now
                 )
+                continue
+            if result.get(STAGE_STOP_HELD_KEY):
+                # #4420: a stop added since detect declined the approve.
+                _emit_approve_held(task, session, RECIPE_AUTO_ADOPT_PLAN)
                 continue
             approved.append(task.ticket_id)
             comment_jobs.append((task.ticket_id, task.client, snapshot, session.id))

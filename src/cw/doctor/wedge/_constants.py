@@ -24,6 +24,8 @@ from cw.dev_queue.dispositions import (
     REVIEW_APPROVAL_GATE_DISPOSITION,
     REVIEW_CAPABILITY_UNMET_DISPOSITION,
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
+    STAGE_STOP_HELD_DISPOSITION,
+    STAGE_STOP_UNENFORCEABLE_DISPOSITION,
     STALE_DISPATCH_GATE_DISPOSITION,
     WORKTREE_SETUP_FAILED_DISPOSITION,
 )
@@ -121,6 +123,11 @@ _OPERATOR_GATED_PARK_DISPOSITIONS: frozenset[str] = frozenset(
         # #4445: waits on the operator fixing the setup command or environment;
         # a reap revert would run the same failing setup again.
         WORKTREE_SETUP_FAILED_DISPOSITION,
+        # #4420: an operator stop waits on `cw dev-queue approve`, and an
+        # unenforceable one on a config fix; a reap revert would only re-run a
+        # finished stage, or re-park the row into the same refusal.
+        STAGE_STOP_HELD_DISPOSITION,
+        STAGE_STOP_UNENFORCEABLE_DISPOSITION,
         # RFC 0019 H2b (#3744): the binding reachability parks. The reader
         # canonicalizes first, so a persisted legacy tracker_mcp_gate row
         # (TRACKER_MCP_GATE_DISPOSITION, read as binding_unreachable) stays

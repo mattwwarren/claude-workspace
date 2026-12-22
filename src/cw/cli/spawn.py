@@ -39,6 +39,7 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     SessionStatus,
+    Stage,
 )
 from cw.native_daemon import NativeDaemonClient, get_native_daemon_client
 from cw.orchestrator_session import remove_orchestrator_config
@@ -48,6 +49,7 @@ from cw.reconcile.session_close import record_operator_close
 from cw.session_event_vocabulary import OPERATOR_CLOSE_DETAIL
 from cw.spawn import spawn_create_impl
 from cw.spawn_hooks import remove_main_checkout_hook_files
+from cw.stage_stops import STOP_KEYS, resolve_stage_gate
 
 if TYPE_CHECKING:
     from cw.models import ReapReason, Session
@@ -55,6 +57,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _SPAWN_CLOSE_COMMAND = "cw spawn close"
+_MONOLITH_COMMAND = "/auto-dev"
+_STOP_BOUNDARY_NAMES = {Stage.IMPL: "implementation", Stage.REVIEW: "review"}
 
 
 def _spawn_create_impl(
@@ -83,6 +87,38 @@ def _spawn_create_impl(
         headless=headless,
         native_daemon=native_daemon,
     )
+
+
+def _refuse_monolith_past_stops(client: ClientConfig, prompt_file: Path) -> None:
+    """Refuse an ``/auto-dev`` monolith prompt when a lane has a stage stop (#4420).
+
+    The monolith runs every stage in one session, so there is no hand-over at
+    which cw could hold it. Only the prompt's first word counts, and only
+    ``impl_gate`` and ``review_gate``: the older finalize gates never refuse.
+    """
+    configured = [
+        f"lane '{lane.name}' stops before {_STOP_BOUNDARY_NAMES[stage]}"
+        f" ({key}: manual, from {gate.source})"
+        for lane in client.effective_lanes
+        for stage, key in STOP_KEYS.items()
+        if (gate := resolve_stage_gate(client, lane.name, stage)).value is not None
+    ]
+    if not configured:
+        return
+    words = prompt_file.read_text(encoding="utf-8").split(maxsplit=1)
+    if not words or words[0] != _MONOLITH_COMMAND:
+        return
+    msg = (
+        f"Refusing to spawn the {_MONOLITH_COMMAND} monolith for client"
+        f" '{client.name}': it runs every stage in one session, so cw cannot hold"
+        f" it at a stop. Configured: {'; '.join(configured)}. To run one stage, put"
+        " `/auto-dev-plan <ticket> --headless` in the prompt file. Or run"
+        f" `cw dev-queue add <ticket> -c {client.name} --lane <lane>` and release"
+        f" each stop with `cw dev-queue approve <ticket> -c {client.name}`, or"
+        " remove the stop from the configuration. Interactive /auto-dev is outside"
+        " cw's control; these stops do not apply to it."
+    )
+    raise CwError(msg)
 
 
 def _staged_route_ticket_id(sess: Session) -> str | None:
@@ -393,6 +429,7 @@ def spawn(
     # At this point client/worktree/prompt_file are guaranteed non-None
     # (the `if missing` guard above raised CwError if any were absent).
     client_config = get_client(cast("str", client))
+    _refuse_monolith_past_stops(client_config, Path(cast("str", prompt_file)))
     session_id = _spawn_create_impl(
         client=client_config,
         worktree=Path(cast("str", worktree)),

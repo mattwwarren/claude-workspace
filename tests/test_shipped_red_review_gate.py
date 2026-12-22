@@ -26,6 +26,7 @@ from tests._adopt_pr_helpers import (
     load_adopt_fixture,
     make_repair_feedback,
 )
+from tests._shared.stage_stop_builders import no_stop_client
 from tests._shipped_red_helpers import HEAD_SHA, install_red_gh, make_red_row
 from tests._ticket_view_helpers import (
     ACME,
@@ -99,7 +100,7 @@ def test_recovered_row_walks_impl_review_finalize_and_loses_its_approval(
         row.review_approver_kind,
         row.review_approved_sha,
     ) == (None, None, None)
-    _advance_task_pointer(row, list(STAGES))
+    _advance_task_pointer(row, list(STAGES), client=no_stop_client())
     assert row.stage is Stage.REVIEW
-    _advance_task_pointer(row, list(STAGES))
+    _advance_task_pointer(row, list(STAGES), client=no_stop_client())
     assert row.stage is Stage.FINALIZE
