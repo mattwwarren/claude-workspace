@@ -204,6 +204,10 @@ def test_scope_drift_approval_binds_to_the_row_branch_head(
     monkeypatch.setattr(
         "cw.dev_queue.scope_drift.branch_head_sha_on_origin", _fake_head
     )
+    monkeypatch.setattr(
+        "cw.dev_queue.scope_drift.branch_exists_on_origin",
+        lambda _branch, **_kwargs: (None, True),
+    )
 
     with pytest.raises(ApproveGateError, match=f"origin/{expected}"):
         approve_scope_drift_ticket(_TICKET, _CLIENT, ["src/a.py"])

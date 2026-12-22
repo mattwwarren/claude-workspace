@@ -37,6 +37,7 @@ from cw.dev_queue.dispositions import (
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
     STALE_DISPATCH_GATE_DISPOSITION,
     TRACKER_MCP_GATE_DISPOSITION,
+    WORKTREE_SETUP_FAILED_DISPOSITION,
     _hold_aware_disposition,
 )
 from cw.dev_queue.next_commands import (
@@ -126,6 +127,8 @@ _GATED: list[tuple[str, str | None]] = [
     (REVIEW_APPROVAL_GATE_DISPOSITION, None),
     # #3790: a runner missing a required runtime capability waits on a config fix.
     (REVIEW_CAPABILITY_UNMET_DISPOSITION, None),
+    # #4445: a failed worktree_setup command waits on a fix and a requeue.
+    (WORKTREE_SETUP_FAILED_DISPOSITION, None),
     # #3216: an unsupported review backend waits on a config or manifest fix.
     (REVIEW_ENGINE_UNSUPPORTED_DISPOSITION, None),
     # #3055: the pre-dispatch tracker-MCP gate park waits on a config fix

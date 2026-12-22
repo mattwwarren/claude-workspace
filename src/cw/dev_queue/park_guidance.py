@@ -23,6 +23,7 @@ from cw.dev_queue.dispositions import (
     REVIEW_HEALTH_GATE_DISPOSITION,
     REVIEW_STALENESS_GATE_DISPOSITION,
     STALE_DISPATCH_DISPOSITION,
+    WORKTREE_SETUP_FAILED_DISPOSITION,
 )
 from cw.dev_queue.gates import (
     AMBIGUITIES_PENDING_RESOLUTION_STATUS,
@@ -78,6 +79,11 @@ PARK_GUIDANCE: dict[str, str] = {
         " worker started. Declare the missing capabilities on this lane's"
         " pipeline.executors.review.runtime_capabilities in clients.yaml, then"
         " `cw dev-queue requeue` releases it. " + REVIEW_CAPABILITY_RELANE_GENERIC
+    ),
+    WORKTREE_SETUP_FAILED_DISPOSITION: (
+        "A worktree_setup command failed, so no worker started. See"
+        " `.cw/worktree-setup.log` in the ticket's worktree, fix the command or"
+        " environment, then `cw dev-queue requeue`."
     ),
     GATE_TIMEOUT_DISPOSITION: (
         "The gate was cut off at the foreground ceiling, not failed;"

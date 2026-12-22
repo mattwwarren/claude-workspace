@@ -3133,6 +3133,16 @@
      ],
      "default": null
     },
+    "worktree_setup": {
+     "items": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "title": "Worktree Setup",
+     "type": "array"
+    },
     "review": {
      "$ref": "#/$defs/ReviewConfig"
     },

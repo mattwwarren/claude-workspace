@@ -1301,7 +1301,11 @@ every refusal names the right one for the row (`Run: ...`), and
   The delays are not configurable. To turn the gate off for a client, see
   `merge_gate_enabled` (#2851) in `config/CONFIG_REFERENCE.md`.
 - `plan_scope_drift` (IMPL): `approve --scope-drift <paths>`, or `requeue`
-  to re-run impl without them. An adopted PR also has two zero-grant exits,
+  to re-run impl without them. When IMPL parked before the first push (origin
+  has no such branch), the grant binds to the row's recorded stage base, as
+  long as the local branch is still exactly there (#4442). Otherwise the
+  refusal says why and, where there is a local branch, gives the
+  `git push origin <branch>` to run before retrying. An adopted PR also has two zero-grant exits,
   `recover-plan-scope-drift --action replan|retry-original-plan` (see "Plan
   scope drift recovery (#4042)"). The grant drops stored review feedback whose
   `reviewed_sha` is no longer the branch head (#3637); the CLI names the dropped
@@ -1507,6 +1511,7 @@ common wedge conditions:
   operator gate: disposition `finalize_gate_held`, `stale_dispatch_gate`,
   `attempt_cap_blocked`, the RFC 0016 adoption parks, `review_approval_gate`,
   `review_capability_unmet` (#3790),
+  `worktree_setup_failed` (#4445: see **`worktree_setup`** below),
   `binding_unreachable`, `binding_unbound` or
   `binding_tool_missing` (RFC 0019 H2b #3744; the legacy `tracker_mcp_gate`
   reads as `binding_unreachable`; #3055: fix the branch settings file or the
@@ -1602,6 +1607,42 @@ run `cw lane pause <lane> -c <C>` on the incompatible lane first, then
 then `cw lane resume <lane> -c <C>`. `move` needs the row PENDING, and a requeued
 row is PENDING in the incompatible lane, so without the pause a dispatch tick may
 re-park it before `move` runs. `cw doctor --reap` never reverts this park.
+
+### `worktree_setup` (#4445)
+
+A client's `worktree_setup` commands run in a ticket's worktree before its first
+worker spawns. Setting them up:
+[`config/CONFIG_REFERENCE.md`](../config/CONFIG_REFERENCE.md#worktree-setup).
+
+- **Park: `worktree_setup_failed`.** A command failed or could not run, so no
+  worker started. The `session.needs_attention` breadcrumbs name the command,
+  its exit code and the log. Read `.cw/worktree-setup.log` in the ticket's
+  worktree, fix the command or environment, then
+  `cw dev-queue requeue <T> -c <C>`, which runs the setup again.
+  `cw doctor --reap` never reverts this park.
+- **Stall scope.** The commands have no timeout. While one runs, the dispatch
+  loop stops for every client it serves: completion consumption, PR state and
+  merge steps, `dispatch_tick` and its reconcile, and the stale-client watchdog.
+- **Finding a hung setup.** The start log line gives the pgid and the log path.
+  It is INFO, so it shows under `cw -v`; without `-v`, list the dispatcher's
+  child processes with `ps`.
+- **Stopping it.** `kill -TERM -- -<pgid>`. The command then exits non-zero and
+  the row parks `worktree_setup_failed`.
+- **After a dispatcher died during setup.** An unsupervised SIGTERM, a SIGKILL or
+  a crash leaves the setup's process group running, and no worker or roster
+  entry shows it. Before you requeue the row or restart the loop, look for the
+  orphan (the pgid from the start log line, or `ps -eo pid,pgid,ppid,lstart,args`
+  for the setup command) and stop it with `kill -TERM -- -<pgid>`. Otherwise the
+  next claim runs a second setup in the same worktree, and both write the same
+  log.
+- **Known false page.** A reconcile run by another process (for example
+  `cw doctor`) reports a row that is still RUNNING and unbound after
+  `SPAWN_GRACE_SECONDS` (30s) as sessionless, although setup is in flight. Check
+  the setup process before releasing the row. The page latches `advisory_note`.
+  The success stamp does not clear it; the next reconcile's session-id mismatch
+  advisory pass clears it on the bound row, as does any later status transition.
+- **Row cancelled or claimed again during setup.** Dispatch spawns nothing and
+  leaves the row as it is; the dispatcher log has one warning.
 
 ### Bulk cleanup of stale terminal rows (`cw dev-queue prune`)
 
