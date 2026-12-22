@@ -65,6 +65,7 @@ from tests._ticket_view_helpers import events_of
 if TYPE_CHECKING:
     from cw.models import ClientConfig, TicketTask
     from cw.review_convergence import ConvergenceLedger
+    from cw.review_findings import Severity
 
 SHA = "a" * 40
 OTHER = OTHER_SHA
@@ -119,7 +120,7 @@ def _build(
     )
 
 
-def _identity(summary: str, severity: str = "SHOULD_FIX") -> FindingIdentity:
+def _identity(summary: str, severity: Severity = "SHOULD_FIX") -> FindingIdentity:
     return FindingIdentity(
         severity=severity, file="src/a.py", summary_normalized=summary
     )
@@ -873,6 +874,7 @@ class TestStructure:
             "cw._git",
             "cw.gh",
             "cw.branch_ahead",
+            "cw.git_head",
             "cw.merge_probe",
         }
         for node in ast.walk(tree):
@@ -890,7 +892,13 @@ class TestStructure:
                 for a in n.names
             }
         )
-        assert not names & {"current_head_sha", "run_git", "_checked_out_branch"}
+        assert not names & {
+            "current_head_sha",
+            "run_git",
+            "_checked_out_branch",
+            "read_branch",
+            "read_head_sha",
+        }
 
     def test_counts_derivation_names_no_git_or_resolution(self) -> None:
         source = Path(builder_mod.__file__).read_text(encoding="utf-8")
@@ -910,6 +918,8 @@ class TestStructure:
                     "load_ledger",
                     "run_git",
                     "current_head_sha",
+                    "read_branch",
+                    "read_head_sha",
                 }
 
 
@@ -1094,6 +1104,7 @@ class TestRefreshDeferralTickets:
         )
         task = _stored_row([linked], records=[])
         assert refresh_deferral_tickets(task) is None
+        assert task.review_attestation is not None
         assert (task.review_attestation.deferrals or [])[0].ticket_id == "101"
 
     def test_refresh_at_other_head_still_fills(self) -> None:
@@ -1113,6 +1124,7 @@ class TestRefreshDeferralTickets:
             records=[_debt_record(key=BUILTIN_KEY)],
         )
         before = task.review_attestation
+        assert before is not None
         assert refresh_deferral_tickets(task) is None
         assert task.review_attestation is before
         assert (before.deferrals or [])[0].ticket_id is None

@@ -59,8 +59,12 @@ keeps that order and extends it to every other state-file lock.
    | `pr_hydrate` repo-slug check (`git remote get-url`) in the review-recipe act phase | #2564 |
    | `local_runner.synthesize_git_result` in the local harvest | #2565 |
    | `cli.stop_hook.locked` headless scope verification (`git merge-base`, `git diff --numstat`) | #2566 |
+   | `review_convergence._merge_tolerance`: the REVIEW staleness gate's tolerated-merge check, for a converged clean-mode ledger with `reviewed_sha` behind HEAD | #4491 |
+   | `git_head`: branch and HEAD reads in a reftable repository only (every other repository is read from files) | #4491 |
+   | `branch_ahead`: the empty-diff gate's `git rev-list --count`, only for a row with a stamped `worktree_path` | #4492 |
 
-   #2563 to #2566 were found by the #1233 suite probe.
+   #2563 to #2566 were found by the #1233 suite probe. The last three rows are
+   the stage-advance gates' (#4230).
 
    The daemon roster (`claude agents --json`) is read into a tick-scoped
    snapshot before the lock (#2550); the in-lock code only looks it up. A
@@ -181,4 +185,5 @@ keeps that order and extends it to every other state-file lock.
 
 ## Referenced by
 
-- #1233, #1228, #1229, #485, #765, #2545-#2551, #2557, #2563-#2566, ADR-0005
+- #1233, #1228, #1229, #485, #765, #2545-#2551, #2557, #2563-#2566, #4230, #4491, #4492,
+  ADR-0005

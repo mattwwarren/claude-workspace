@@ -164,6 +164,13 @@ class _TerminalOptIns(TypedDict, total=False):
     from_completed: bool
 
 
+class _RestageFlags(TypedDict):
+    """The flags that let a PENDING row be restaged in place."""
+
+    idempotent_pending: bool
+    infer_regress: bool
+
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -19462,7 +19469,7 @@ class TestPlanIsReviewedTrackerAware:
         checked_out: str | None = "dev/GEN-500",
     ) -> None:
         patch_worktree(monkeypatch, "worktree_path_for", lambda _client, _branch: wt)
-        patch_worktree(monkeypatch, "_checked_out_branch", lambda _wt: checked_out)
+        patch_worktree(monkeypatch, "read_branch", lambda _wt: checked_out)
 
     def test_linear_tracker_skips_fetch_and_reads_branch_worktree(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -20150,7 +20157,7 @@ class TestRequeueRefusalsNameNextCommand:
 
         events = capture_events("cw.dev_queue.lifecycle")
         seed_queue([_pending_example_a(Stage.IMPL, total_cost_usd=1.5)])
-        kwargs = {"idempotent_pending": True, "infer_regress": True}
+        kwargs: _RestageFlags = {"idempotent_pending": True, "infer_regress": True}
         if call_name == "precheck":
             precheck_requeue(
                 "ACM-1", "acme", "review", native_daemon=self.fake, **kwargs
@@ -20204,7 +20211,7 @@ class TestRequeueRefusalsNameNextCommand:
             scope_grants=[make_grant()],
         )
         seed_queue([task])
-        kwargs = {"idempotent_pending": True, "infer_regress": True}
+        kwargs: _RestageFlags = {"idempotent_pending": True, "infer_regress": True}
         precheck_requeue("ACM-1", "acme", target, native_daemon=self.fake, **kwargs)
         result = requeue_ticket(
             "ACM-1", "acme", target, native_daemon=self.fake, **kwargs
@@ -20258,7 +20265,7 @@ class TestRequeueRefusalsNameNextCommand:
         seed_queue([task], [bound_session_for(task, surface_ref="abcd1234")])
         self.fake._live.add("abcd1234")
         before = load_dev_queue().model_dump()
-        kwargs = {"idempotent_pending": True, "infer_regress": True}
+        kwargs: _RestageFlags = {"idempotent_pending": True, "infer_regress": True}
         with pytest.raises(RequeueLiveSessionError):
             precheck_requeue(
                 "ACM-1", "acme", "review", native_daemon=self.fake, **kwargs

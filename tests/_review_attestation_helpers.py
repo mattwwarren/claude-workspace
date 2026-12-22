@@ -197,9 +197,9 @@ def assert_no_review_record(task: TicketTask) -> None:
     assert task.review_attestation is None
 
 
-def red_pr_bundle(**overrides: object) -> RedPrRecovery:
+def red_pr_bundle() -> RedPrRecovery:
     """A ``RedPrRecovery`` bundle (copy of ``test_red_pr_recovery._bundle``)."""
-    bundle = RedPrRecovery(
+    return RedPrRecovery(
         pr_url=ADOPT_PR_URL,
         repo="acme/widgets",
         pr_number=7,
@@ -211,7 +211,6 @@ def red_pr_bundle(**overrides: object) -> RedPrRecovery:
         backend=CLAUDE_NATIVE_BACKEND,
         lane="default",
     )
-    return bundle._replace(**overrides)
 
 
 ATTEST_TICKET = "T-1"
@@ -351,6 +350,6 @@ def install_no_git_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     """Wire git and every subprocess entry point to fail the test."""
     monkeypatch.setattr("cw._git.run_git", forbidden_call)
     monkeypatch.setattr("cw.dispatch.review_gates.current_head_sha", forbidden_call)
-    monkeypatch.setattr("cw.worktree._paths._checked_out_branch", forbidden_call)
+    monkeypatch.setattr("cw.worktree._paths.read_branch", forbidden_call)
     monkeypatch.setattr(subprocess, "run", forbidden_call)
     monkeypatch.setattr(subprocess, "Popen", forbidden_call)

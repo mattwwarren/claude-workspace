@@ -65,13 +65,17 @@ _LIVE_REF = "abcd1234"
 # #2546's ADR row and its ``cw.reconcile.main_drift`` entry are deleted too:
 # the main-drift checks and concierge recipe 3's git read run lock-free.
 # #2641's ``cw.reconcile._shared._sentinels`` entry, the last one, is deleted:
-# the salvaged-sentinel scope check's git runs in a lockless pre-pass, so the
-# allowlist is empty. It never had an ADR row. #2550's ADR row is deleted; it
-# never had an allowlist entry (every test stubbed the roster read, so the
-# probe never saw it); the roster read runs in a lockless snapshot.
+# the salvaged-sentinel scope check's git runs in a lockless pre-pass, which
+# left the allowlist empty until #4230. It never had an ADR row.
+# #2550's ADR row is deleted; it never had an allowlist entry (every test
+# stubbed the roster read, so the probe never saw it); the roster read runs in a
+# lockless snapshot.
 # #2549's usage-limit stop is no longer an in-lock exception: it is queued on
 # the post-lock sink, so its ADR row and stop-guard entry are gone (the ticket
 # number stays here as a documented reference).
+# #4491 and #4492 are the live entries, filed by #4230 for the stage-advance
+# gates: #4491 moves the tip-tolerance git and the reftable HEAD fallback before
+# the lock, #4492 covers the empty-diff gate's git on a stamped row.
 _DOCUMENTED_TICKETS = frozenset(
     {
         "#2545",
@@ -87,6 +91,8 @@ _DOCUMENTED_TICKETS = frozenset(
         "#2565",
         "#2566",
         "#2641",
+        "#4491",
+        "#4492",
     }
 )
 

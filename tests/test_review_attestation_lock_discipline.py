@@ -38,11 +38,7 @@ from cw.reconcile.idle import _act_on_idle_candidates, _detect_idle_candidates
 from cw.reconcile.idle import _detect as idle_detect
 from cw.worktree import resolve_task_worktree, worktree_path_for
 from tests._clients_yaml import ClientSpec, pipeline_stages_extra, write_clients_yaml
-from tests._lock_invariants import (
-    SUBPROCESS_UNDER_SESSIONS_ALLOWLIST,
-    LockTrace,
-    install,
-)
+from tests._lock_invariants import LockTrace, install
 from tests._reconcile_helpers import (
     _mk_headless_daemon_session,
     _stage_complete_payload,
@@ -91,7 +87,6 @@ def trace(monkeypatch: pytest.MonkeyPatch) -> LockTrace:
 
 
 def _assert_no_subprocess(trace: LockTrace) -> None:
-    assert SUBPROCESS_UNDER_SESSIONS_ALLOWLIST == {}
     assert trace.subprocess_calls() == ()
     trace.assert_clean()
 
@@ -214,14 +209,12 @@ def idle_daemon(monkeypatch: pytest.MonkeyPatch) -> FakeNativeDaemonClient:
 
 @pytest.fixture
 def stub_git_review_gates(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stub the three pre-existing git-measuring REVIEW gates to pass.
+    """Stub the three worktree-measuring REVIEW gates to pass.
 
-    Their own git under ``sessions_lock`` is pre-existing and out of scope
-    here: run unstubbed, the harness attributes a ``git`` launch to
-    ``cw.dispatch.review_gates`` (via ``resolve_task_worktree``'s branch
-    probe), never to the attestation seam, and with no worktree the
-    staleness gate parks the row instead. Tracked as debt in the #3040
-    friction report. These tests pin only that II1's seam adds no subprocess.
+    With no real worktree the staleness gate would park the row before the
+    attestation seam runs. The gates' own lock discipline is covered by
+    ``tests/test_stage_gate_lock_discipline.py`` (#4230); these tests pin only
+    that II1's seam adds no subprocess.
     """
     for name in (
         "_should_gate_for_empty_diff",
@@ -384,6 +377,7 @@ def test_builder_imports_no_git_seam() -> None:
         "cw._git",
         "cw.gh",
         "cw.branch_ahead",
+        "cw.git_head",
         "cw.merge_probe",
     }
 

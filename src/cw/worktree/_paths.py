@@ -1,9 +1,9 @@
 """Worktree path and base-directory resolution for :mod:`cw.worktree`.
 
 Pure path computation: ``slugify_branch`` -> ``worktree_path_for`` ->
-``resolve_task_worktree``. The only git call is the checked-out-branch probe
-``resolve_task_worktree`` uses to trust an on-disk worktree; its
-``verify_checkout=False`` form skips it and is subprocess-free (#3040). The one
+``resolve_task_worktree``. The checked-out-branch check ``resolve_task_worktree``
+uses to trust an on-disk worktree reads HEAD from files (#4230) and runs git only
+in a reftable repository; its ``verify_checkout=False`` form skips it (#3040). The one
 filesystem mutation is :func:`apply_worker_tmpdir`, which creates the
 per-worktree scratch directory it points a worker's TMPDIR at (#2470).
 """
@@ -15,8 +15,9 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from cw.git_head import read_branch
 from cw.models import WORKER_TMPDIR_RELATIVE_PATH, resolve_feature_branch
-from cw.worktree._git import _checked_out_branch, _git_dir
+from cw.worktree._git import _git_dir
 
 if TYPE_CHECKING:
     from cw.models import ClientConfig, TicketTask
@@ -173,9 +174,13 @@ def resolve_task_worktree(
     (not a file under it) is what lets the two consumers ask different
     questions of the same resolution.
 
-    ``verify_checkout=False`` (#3040) skips the ``git branch --show-current``
-    probe and returns the derived path whenever it exists, so the call runs no
-    subprocess and is safe under ``sessions_lock`` (ADR-0019). Only a caller
+    The branch is read from the worktree's HEAD file (:func:`cw.git_head.read_branch`,
+    #4230), so the verified form launches no subprocess either, except in a
+    reftable repository, where it runs ``git branch --show-current`` (a ticketed
+    ADR-0019 exception).
+
+    ``verify_checkout=False`` (#3040) skips that check and returns the derived
+    path whenever it exists, so the call never runs a subprocess. Only a caller
     whose file authenticates itself may use it: the attestation builder reads
     a convergence ledger there and checks its ticket id and clean sha. The
     repair fence (#4040) is the second such caller: it snapshots the path under
@@ -195,6 +200,6 @@ def resolve_task_worktree(
     wt_path = worktree_path_for(client_cfg, branch)
     if not wt_path.exists():
         return None
-    if verify_checkout and _checked_out_branch(wt_path) != branch:
+    if verify_checkout and read_branch(wt_path) != branch:
         return None
     return wt_path
