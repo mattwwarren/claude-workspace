@@ -1301,7 +1301,11 @@ every refusal names the right one for the row (`Run: ...`), and
   The delays are not configurable. To turn the gate off for a client, see
   `merge_gate_enabled` (#2851) in `config/CONFIG_REFERENCE.md`.
 - `plan_scope_drift` (IMPL): `approve --scope-drift <paths>`, or `requeue`
-  to re-run impl without them. An adopted PR also has two zero-grant exits,
+  to re-run impl without them. When IMPL parked before the first push (origin
+  has no such branch), the grant binds to the row's recorded stage base, as
+  long as the local branch is still exactly there (#4442). Otherwise the
+  refusal says why and, where there is a local branch, gives the
+  `git push origin <branch>` to run before retrying. An adopted PR also has two zero-grant exits,
   `recover-plan-scope-drift --action replan|retry-original-plan` (see "Plan
   scope drift recovery (#4042)"). The grant drops stored review feedback whose
   `reviewed_sha` is no longer the branch head (#3637); the CLI names the dropped
