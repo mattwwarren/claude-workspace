@@ -363,6 +363,17 @@ Claude window above.
 - Class: correct the docs
 - Owner: #4425, by explicit pickup.
 
+### `cw spawn create`
+
+- Where: `config/CONFIG_REFERENCE.md:489`, which speaks of a `cw spawn create`
+  prompt. `cw spawn` has no `create` subcommand.
+- Attempted calls: 0.
+- Callers: docs only.
+- Working path: `cw spawn --client <name> --worktree <path> --prompt-file <file>`.
+- Undocumented dependency: none found.
+- Class: correct the docs
+- Owner: #4425.
+
 ### `cw dispatch`
 
 - Where: `.claude/commands/auto-dev.md:1792` and
