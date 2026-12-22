@@ -209,6 +209,13 @@ class TestRules:
 
 
 class TestOverrides:
+    def test_plan_resume_reuses_the_plan_file(self) -> None:
+        start = _flat(_sections()["Start here, every time"])
+        assert (
+            "When `cw_files` already contains `plan.md`, do not rerun planning: go to"
+            " the `plan-comment` stop with the file unchanged, then record." in start
+        )
+
     def test_plan_and_review_need_no_row(self) -> None:
         plan = _flat(_sections()["2. Plan"])
         assert "Skip `record-plan-decisions`." in plan

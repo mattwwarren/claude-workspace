@@ -68,6 +68,7 @@ class SkillRunner:
         self.run = run
         self.shim = RecordingShim(tmp_path, "cw")
         self.pr_url = "https://github.com/acme/repo/pull/7"
+        self.planned = 0
 
     def _argv(self, fence: str) -> list[str]:
         """The argv bash passes to ``cw`` for *fence*, placeholders filled in."""
@@ -109,7 +110,12 @@ class SkillRunner:
         self.fence("Intake", "--phase intake")
 
     def plan(self, *, record: bool = True) -> dict[str, Any]:
-        self.run.write_cw("plan.md", "# Plan\n\nthe plan\n")
+        """The phase as documented; a planning run never writes the same text twice."""
+        start = " ".join(_section("Start here, every time").split())
+        reuse = "do not rerun planning" in start
+        if not (reuse and "plan.md" in self.start()["cw_files"]):
+            self.planned += 1
+            self.run.write_cw("plan.md", f"# Plan\n\nplanning run {self.planned}\n")
         comment = self.fence(PLAN, "cw guided comment")
         if record:
             self.fence(PLAN, "--phase plan")

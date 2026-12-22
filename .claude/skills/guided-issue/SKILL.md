@@ -58,7 +58,8 @@ Go to the phase that `next` names:
 
 - `worktree` or `intake`: [Intake](#1-intake). Intake is repeatable, because each
   step looks for its own result first.
-- `plan`: [Plan](#2-plan).
+- `plan`: [Plan](#2-plan). When `cw_files` already contains `plan.md`, do not rerun
+  planning: go to the `plan-comment` stop with the file unchanged, then record.
 - `implement`: [Implement](#3-implement). When `impl_trailer` is true the
   implementation agent already finished. Never spawn it again. With `unpushed`
   above 0 go to the `implement-push` stop, otherwise go to the gates after it.
