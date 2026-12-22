@@ -402,8 +402,8 @@ def _committed_refs(path: Path, default_branch: str) -> list[str]:
     head = _git_read(
         path, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", ok=(0, 1)
     )
-    refs = [head, f"refs/remotes/origin/{default_branch}"]
-    return [ref for ref in refs if ref in tracking.split()]
+    # An unset head or a missing ref resolves to no commit in _committed_value.
+    return [head, f"refs/remotes/origin/{default_branch}"]
 
 
 def _committed_value(path: Path, default_branch: str) -> str | None:

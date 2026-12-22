@@ -832,6 +832,21 @@ def test_dot_git_repo_marked_bare_has_no_write_root(
     assert main_checkout_root(repo) is None
 
 
+@pytest.mark.parametrize("layout", ["separate-git-dir", "bare-dot-git"])
+def test_linked_worktree_without_a_main_checkout_has_no_write_root(
+    make_git_repo: Callable[..., Path], tmp_path: Path, layout: str
+) -> None:
+    repo = make_git_repo("repo")
+    path = repo
+    if layout == "separate-git-dir":
+        path = build_layout(layout, repo, tmp_path)
+    linked = tmp_path / "linked"
+    git_in(path, "worktree", "add", "-b", "x", str(linked))
+    if layout == "bare-dot-git":
+        git_in(repo, "config", "core.bare", "true")
+    assert main_checkout_root(linked) is None
+
+
 def test_work_tree_away_from_its_git_dir_has_no_write_root(
     make_git_repo: Callable[..., Path], tmp_path: Path
 ) -> None:

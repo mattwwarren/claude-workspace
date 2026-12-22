@@ -167,21 +167,17 @@ def _committed_text(repo: Path, commit: str, label: str, run: Runner) -> str | N
         directory = entry(CONFIG_DIR)
         if directory is None or directory.mode != _LINK_MODE:
             return None
-        found = entry(f"{_hop('', blob(directory), label)}/{CONFIG_NAME}")
+        found = entry(_hop("", f"{blob(directory)}/{CONFIG_NAME}"))
         if found is None:
             return None
     elif found.mode == _LINK_MODE:
-        found = entry(_hop(CONFIG_DIR, blob(found), label))
+        found = entry(_hop(CONFIG_DIR, blob(found)))
     if found is None or found.mode not in _FILE_MODES:
         msg = f"{label} is not a readable file"
         raise _UnreadableError(msg)
     return blob(found)
 
 
-def _hop(directory: str, target: str, label: str) -> str:
-    """The in-tree path a symlink in *directory* names; raises if it leaves the tree."""
-    path = posixpath.normpath(posixpath.join(directory, target))
-    if path.startswith(("/", "..")):
-        msg = f"{label} is a symlink that leaves the repository"
-        raise _UnreadableError(msg)
-    return path
+def _hop(directory: str, target: str) -> str:
+    """The path a symlink in *directory* names; git refuses one outside the tree."""
+    return posixpath.normpath(posixpath.join(directory, target))

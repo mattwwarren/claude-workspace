@@ -254,6 +254,35 @@ def test_shared_repo_is_seen_when_the_client_is_already_gone(client: Path) -> No
     assert _steps("one")["a.md"] == "keep another client uses this repository"
 
 
+@pytest.mark.parametrize("registered", [True, False])
+def test_machine_files_do_not_make_the_repo_shared(
+    client: Path, settings: Path, registered: bool
+) -> None:
+    """Another client may be the repository that holds clients.yaml (dotfiles)."""
+    del settings
+    dotfiles = clients_file().parent
+    git_in(dotfiles, "init", "-b", "main")
+    path = client / "a.md"
+    if registered:
+        _edit("one", path, "setup")
+        init_client("dotfiles", dotfiles)
+    else:
+        clients_file().write_text("clients: {}\n")
+        setup = MergeDefaultSetup("one", client, "main")
+        init_client(
+            "one",
+            client,
+            before_write=setup.before_write,
+            after_write=setup.after_write,
+        )
+        _edit("one", path, "setup")
+        clients_file().write_text(
+            f"clients:\n  dotfiles:\n    workspace_path: {dotfiles}\n"
+        )
+    assert _steps("one")["a.md"] == "delete"
+    assert set(load_clients()) == {"dotfiles"} | ({"one"} if registered else set())
+
+
 def test_edited_grant_names_the_entry_to_remove(client: Path, settings: Path) -> None:
     del client
     _edit("one", settings, "{}")

@@ -68,6 +68,7 @@ from cw.models import (
     TicketTask,
 )
 from cw.models.pr_ref import PrRef
+from cw.onboarding import MergeDefault, MergeOutcome
 from cw.setup_record import MergeDefaultSetup, record_path
 from cw.sprint import AppliedBuildout, BuildoutPlan
 from tests._adopt_pr_helpers import make_repair_feedback
@@ -8153,6 +8154,45 @@ class TestInitSetup:
         assert (repo / MERGE_CONFIG).read_text() == want
         assert len(gh.calls) == (3 if answer else 0)
 
+    def test_init_flag_answers_the_prompt(self, repo: Path) -> None:
+        result = _init(
+            "--no-onboarding", "--no-auto-merge", answers=f"proj\n{repo}\nmain\n"
+        )
+        assert result.exit_code == 0, result.output
+        assert "unattended merge" not in result.output
+
+    def test_init_repo_repaired_after_the_first_look_stays_false(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The handoff check was skipped, so ``true`` is never written unverified."""
+        real = MergeDefaultSetup.inspect
+        first = [MergeDefault(MergeOutcome.FAILED, cause="x", fix="y")]
+        monkeypatch.setattr(
+            MergeDefaultSetup, "inspect", lambda s: first.pop() if first else real(s)
+        )
+        result = _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert result.exit_code == 1
+        assert "the merge handoff was not verified" in result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_FALSE
+
+    def test_init_from_a_worktree_names_its_own_uncommitted_config(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        wt = tmp_path / "wt"
+        git_in(repo, "worktree", "add", "-b", "x", str(wt))
+        _write_project_config_yaml(wt, MERGE_TRUE)
+        result = _init("proj", "--path", wt, "--no-onboarding")
+        assert result.exit_code == 0, result.output
+        assert f"note: {wt.resolve() / MERGE_CONFIG} is not committed" in result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_FALSE
+
+    def test_init_auto_merge_asks_nothing_about_an_unknown_repository(
+        self, repo: Path, gh: FakeGhCli
+    ) -> None:
+        gh.reply(*_PR_LIST, stdout="[]")
+        _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert [argv[1:3] for argv in gh.argvs()] == [["repo", "view"], ["pr", "list"]]
+
     def test_init_asks_only_when_the_answer_would_be_used(self, repo: Path) -> None:
         by_name = _init("one", "--path", repo, "--no-onboarding")
         shared = _init("--no-onboarding", answers=f"two\n{repo}\nmain\n")
@@ -8228,6 +8268,18 @@ class TestInitSetup:
         assert "late" in load_clients()
         assert "proj" not in load_clients()
 
+    def test_init_remove_after_the_entry_was_deleted_by_hand(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        assert _init("proj", "--path", repo, "--no-onboarding").exit_code == 0
+        text = f"clients:\n  mine:\n    workspace_path: {tmp_path}\n"
+        clients_file().write_text(text)
+        result = _init("proj", "--remove")
+        assert result.exit_code == 0, result.output
+        assert "proj is already gone from it" in result.output
+        assert clients_file().read_text() == text
+        assert not (repo / MERGE_CONFIG).exists()
+
     def test_init_remove_leaves_other_client_untouched(
         self, repo: Path, make_git_repo: Callable[[str], Path]
     ) -> None:
@@ -8260,6 +8312,7 @@ class TestInitSetup:
         self, repo: Path, tmp_path: Path, tmp_config_dir: Path, ended: bool
     ) -> None:
         assert _init("proj", "--path", repo).exit_code == 0
+        _seed_daemon_session(tmp_path, tmp_config_dir, "other001", client="other")
         status = SessionStatus.COMPLETED if ended else SessionStatus.ACTIVE
         _seed_daemon_session(tmp_path, tmp_config_dir, client="proj", status=status)
         result = _init("proj", "--remove")

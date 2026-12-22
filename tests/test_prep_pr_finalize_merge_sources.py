@@ -502,6 +502,33 @@ def test_verify_keeps_required_when_the_pr_base_cannot_be_read(
     assert _verify_warnings(wt) == []
 
 
+def test_verify_keeps_the_local_warning_for_a_worktree_false(
+    main_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_gh(tmp_path, monkeypatch, _verify_view())
+    _commit_config(main_repo, FALSE)
+    _publish(main_repo)
+    warnings = _verify_warnings(_worktree(main_repo))
+    assert warnings
+    assert "declared in" not in "".join(warnings)
+
+
+def test_verify_reads_no_config_copy_when_arming_is_not_required(
+    main_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_bin = _install_gh(tmp_path, monkeypatch, _verify_view())
+    _publish(main_repo)
+    subprocess.run(
+        [*_python(False), str(_SCRIPT), "verify", "--json"],
+        capture_output=True,
+        check=False,
+        cwd=_worktree(main_repo),
+    )
+    calls = gh_calls(fake_bin)
+    assert calls
+    assert all("baseRefName" not in arg for call in calls for arg in call)
+
+
 def test_base_ref_is_fetched_when_tracking_ref_absent_or_old(
     main_repo: Path, gh_bin: Path
 ) -> None:
@@ -586,6 +613,9 @@ def test_arm_retries_a_base_read_that_recovers(
 
     assert arm.returncode == 0, arm.stderr
     assert json.loads(arm.stdout)["status"] == "armed"
+    # The failed first read never reached the recording shim: one good read, no more.
+    base_read = ["pr", "view", _ARM_PR, "--json", "baseRefName"]
+    assert gh_calls(fake_bin).count(base_read) == 1
 
 
 # --- local rows and the no-remote case ---------------------------------------------
@@ -736,11 +766,18 @@ def test_base_ref_git_failure_refuses(
         return done
 
     monkeypatch.setattr(_mod, "_bounded", _bounded)
-    argv = ["check-merge-allowed", "--repo-path", str(main_repo), "--pr", _ARM_PR]
-    assert _mod.main(argv) == 2
-    captured = capsys.readouterr()
-    assert captured.out == "false\n"
-    assert expected in captured.err
+    repo = ["--repo-path", str(main_repo)]
+    for argv in (
+        ["check-merge-allowed", *repo, "--pr", _ARM_PR],
+        ["check-automerge-allowed", *repo],
+    ):
+        assert _mod.main(argv) == 2
+        captured = capsys.readouterr()
+        assert captured.out == "false\n"
+        assert expected in captured.err
+    arm = ["arm-automerge", _ARM_PR, *repo, "--head-sha", "a" * 40]
+    assert _mod.main(arm) == 2
+    assert expected in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -791,6 +828,22 @@ def test_committed_symlink_config_followed_once(main_repo: Path, gh_bin: Path) -
     _commit_symlink(main_repo, CONFIG, "../shared.yaml")
     _publish_and_clear(main_repo)
     assert _run_merge_check(main_repo, "--pr", _ARM_PR).returncode == 1
+
+
+@pytest.mark.parametrize("kind", ["directory", "symlinked-directory"])
+def test_committed_claude_directory_without_a_config_allows(
+    main_repo: Path, gh_bin: Path, kind: str
+) -> None:
+    del gh_bin
+    real = ".claude" if kind == "directory" else "agent"
+    (main_repo / real).mkdir()
+    (main_repo / real / "CLAUDE.md").write_text("notes")
+    git_in(main_repo, "add", real)
+    git_in(main_repo, "commit", "-m", "notes")
+    if kind == "symlinked-directory":
+        _commit_symlink(main_repo, ".claude", "agent")
+    _publish(main_repo)
+    assert _run_merge_check(main_repo, "--pr", _ARM_PR).returncode == 0
 
 
 def test_committed_config_directory_symlink_is_followed(
@@ -852,7 +905,9 @@ def test_check_without_repo_path_from_subdirectory_and_config_less_worktree(
     outside.mkdir()
     assert _check_in(outside).returncode == 0
     _write_project_config_yaml(outside, FALSE)
-    assert _check_in(outside).returncode == 1
+    vetoed = _check_in(outside)
+    assert vetoed.returncode == 1
+    assert "declared in worktree config" in vetoed.stderr
 
 
 @pytest.mark.parametrize("source", ["base-ref", "main-checkout"])

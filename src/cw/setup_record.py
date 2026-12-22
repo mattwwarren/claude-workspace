@@ -21,7 +21,7 @@ import contextlib
 import hashlib
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -333,7 +333,10 @@ class MergeDefaultSetup:
             _capture(self.name, captured)
             if config is not None:
                 blocked = config
-                found = write_merge_default(config, auto_merge=False)
+                note = found.note
+                found = replace(
+                    write_merge_default(config, auto_merge=False), note=note
+                )
         except OSError as exc:
             with contextlib.suppress(OSError):
                 undo()
@@ -369,9 +372,7 @@ class MergeDefaultSetup:
             except OSError as exc:
                 self.true_error = f"{written.path}: {exc.strerror}"
             else:
-                self.result = MergeDefault(
-                    MergeOutcome.WRITTEN, path=written.path, value="true"
-                )
+                self.result = replace(written, value="true")
         _seal(self.name, written.path, final)
 
 
@@ -523,13 +524,19 @@ def _snapshot(clients: Mapping[str, ClientConfig]) -> dict[str, Path]:
 def _uses_shared_repo(name: str, clients: Mapping[str, ClientConfig]) -> bool:
     """Whether another client uses the repository *name*'s setup wrote to.
 
-    A client already gone from the registry is judged by its recorded files.
+    A client already gone from the registry is judged by the files recorded in its
+    repository.
     """
     client = clients.get(name)
     if client is not None:
         return _is_shared(name, _repo_of(client), clients)
     record = _load(name) or SetupRecord()
-    return any(_is_shared(name, Path(t).parent, clients) for t in record.entries)
+    machine = {str(clients_file()), str(user_settings_path())}
+    return any(
+        _is_shared(name, Path(target).parent, clients)
+        for target in record.entries
+        if target not in machine
+    )
 
 
 def remove_client_setup(name: str, *, dry_run: bool = False) -> list[UndoStep]:
