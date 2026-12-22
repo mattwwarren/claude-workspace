@@ -264,7 +264,9 @@ def test_resolutions_are_a_list_of_dicts_in_round_order() -> None:
 def test_the_parked_session_is_not_delivered() -> None:
     entry = _resolution(1, "first").model_copy(update={"parked_session_id": "sess-1"})
     task = _make_ticket_task(operator_resolutions=[entry])
-    (delivered,) = build_queue_metadata(task)[OPERATOR_RESOLUTIONS_KEY]
+    entries = build_queue_metadata(task)[OPERATOR_RESOLUTIONS_KEY]
+    assert isinstance(entries, list)
+    (delivered,) = entries
     assert set(delivered) == {"text", "recorded_at", "actor", "round"}
 
 

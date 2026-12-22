@@ -13,6 +13,7 @@ from cw.models.operator_resolution import OperatorResolution
 from cw.plan_ledger import DecisionPark
 from cw.plan_review import (
     ALT_OTHER,
+    ParkBinding,
     PlanSettlement,
     answered_decision_ids,
     bind_advisory_resolutions,
@@ -174,6 +175,10 @@ def _park(
     )
 
 
+def _expect(answered: set[str], conflicted: set[str]) -> ParkBinding:
+    return ParkBinding(frozenset(answered), frozenset(conflicted))
+
+
 def _resolution(
     text: str,
     *,
@@ -269,13 +274,13 @@ def test_bind_park_resolutions_names_follow_the_park(
     park: DecisionPark, text: str, answered: set[str]
 ) -> None:
     binding = bind_park_resolutions(park, [_resolution(text)])
-    assert binding == (answered, set())
+    assert binding == _expect(answered, set())
 
 
 @pytest.mark.parametrize("ids", [_ONE, _TWO], ids=["one-item", "two-items"])
 def test_the_operator_ruling_wording_binds(ids: tuple[str, ...]) -> None:
     binding = bind_park_resolutions(_park(ids), [_resolution(_RULING)])
-    assert binding == ({"PF-x-1"}, set())
+    assert binding == _expect({"PF-x-1"}, set())
 
 
 @pytest.mark.parametrize(
@@ -300,7 +305,7 @@ def test_the_operator_ruling_wording_binds(ids: tuple[str, ...]) -> None:
 def test_only_a_resolution_recorded_on_the_park_binds(
     park: DecisionPark, resolution: OperatorResolution
 ) -> None:
-    assert bind_park_resolutions(park, [resolution]) == (set(), set())
+    assert bind_park_resolutions(park, [resolution]) == _expect(set(), set())
 
 
 _CONFLICT = "A1: (a)\nA2: (a)\nA1: (b)"
@@ -330,7 +335,7 @@ def test_the_newest_resolution_naming_an_item_decides_it(
         _resolution(newer, at=_AFTER + timedelta(hours=1), round_=2),
         _resolution(older),
     ]
-    assert bind_park_resolutions(_park(), entries) == (answered, conflicted)
+    assert bind_park_resolutions(_park(), entries) == _expect(answered, conflicted)
 
 
 def test_binding_does_not_show_the_operator_saw_the_question() -> None:
@@ -351,7 +356,7 @@ def _bind_advisory(
     decision: LedgerFinding,
     *resolutions: OperatorResolution,
     park: DecisionPark | None = None,
-) -> tuple[frozenset[str], frozenset[str]]:
+) -> ParkBinding:
     ledger = make_ledger(decision, make_ledger_finding("PF-x-6"), decision_park=park)
     return bind_advisory_resolutions(ledger, [decision], resolutions)
 
@@ -381,13 +386,13 @@ def test_bind_advisory_resolutions(
 ) -> None:
     # Another park's session: the id and the time are the whole match.
     entry = _resolution(text, session_id="sess-9")
-    assert _bind_advisory(_advisory_decision(), entry) == (answered, conflicted)
+    assert _bind_advisory(_advisory_decision(), entry) == _expect(answered, conflicted)
 
 
 @pytest.mark.parametrize("at", [_PARKED, _PARKED - timedelta(hours=1)])
 def test_an_answer_not_newer_than_the_advisory_finding_is_ignored(at: datetime) -> None:
     entry = _resolution("PF-x-4: (b)", at=at)
-    assert _bind_advisory(_advisory_decision(), entry) == (set(), set())
+    assert _bind_advisory(_advisory_decision(), entry) == _expect(set(), set())
 
 
 @pytest.mark.parametrize(
@@ -404,24 +409,24 @@ def test_an_ineligible_advisory_finding_is_not_answered(
 ) -> None:
     decision = _advisory_decision(**updates)
     entry = _resolution("PF-x-4: (b)")
-    assert _bind_advisory(decision, entry, park=park) == (set(), set())
+    assert _bind_advisory(decision, entry, park=park) == _expect(set(), set())
 
 
 def test_a_park_not_holding_the_advisory_finding_does_not_hide_it() -> None:
     entry = _resolution("PF-x-4: (b)")
     bound = _bind_advisory(_advisory_decision(), entry, park=_park(("PF-x-6",)))
-    assert bound == ({"PF-x-4"}, set())
+    assert bound == _expect({"PF-x-4"}, set())
 
 
 def test_a_ledger_with_no_finding_reads_any_resolution_text() -> None:
     """The first review after a scan park: a resolution, but no finding yet."""
     entry = _resolution("A1: (b)\n\n: none")
     ledger = make_ledger(findings=())
-    assert bind_advisory_resolutions(ledger, (), [entry]) == (set(), set())
+    assert bind_advisory_resolutions(ledger, (), [entry]) == _expect(set(), set())
 
 
 def test_a_newer_answer_decides_a_conflicted_advisory_finding() -> None:
     older = _resolution("PF-x-4: (a)\nPF-x-6: fix it\nPF-x-4: (b)")
     newer = _resolution("PF-x-4: (b)", at=_AFTER + timedelta(hours=1), round_=2)
     bound = _bind_advisory(_advisory_decision(), newer, older)
-    assert bound == ({"PF-x-4"}, set())
+    assert bound == _expect({"PF-x-4"}, set())
