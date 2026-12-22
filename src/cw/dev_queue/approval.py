@@ -32,14 +32,15 @@ from typing import TYPE_CHECKING
 from cw.config import get_client
 from cw.dev_queue.approval_audit import _save_approval_and_audit
 from cw.dev_queue.crud import _APPROVABLE_STATUSES, _find_ticket
+from cw.dev_queue.dispositions import SIGNOFF_GATE_DISPOSITION
 from cw.dev_queue.gates import _not_at_approval_gate
 from cw.dev_queue.lifecycle import (
     _advance_task_pointer,
-    _clear_signoff_gate,
     _plan_is_reviewed,
     _reset_for_same_stage_requeue,
     _stamp_review_approval,
     _tracker_allows_github_fetch,
+    transition_task_status,
 )
 from cw.dev_queue.next_commands import dev_queue_command, is_human_kept_gate
 from cw.dev_queue.plan_ledger_gate import PLAN_LEDGER_PENDING_KEY, plan_ledger_holds
@@ -596,6 +597,46 @@ def _review_less_release_result(
         AUDIT_EVENT_RECORDED_KEY: True,
         REVIEW_LESS_RELEASE_KEY: True,
     }
+
+
+def _clear_signoff_gate(task: TicketTask, stages: list[Stage]) -> None:
+    """Clear an operator-signoff gate parked on *task*, advancing the pipeline.
+
+    The gate was parked *before* the terminal/non-terminal advance decision
+    was made (dispatch's ``_stage_advance_unchecked`` was skipped in favor of
+    the park), so this helper makes that decision now: complete at the
+    pipeline's terminal stage, otherwise advance the stage pointer -- mirrors
+    ``_stage_advance_unchecked``'s branch shape. Mutates task in place.
+    See GitHub #990.
+
+    Not gated by the RFC 0011 A3 force hold (#1160): the automatic gate-recipe
+    reactor can never reach this function. Two independent facts combine to
+    prove it, both checkable in place (not merely asserted):
+
+    1. ``_approve_ticket_locked`` only calls this
+       function from its own explicit
+       ``if task.status == QueueItemStatus.AWAITING_OPERATOR_SIGNOFF:`` branch
+       -- checked after task resolution and the approvability/stage guard
+       clauses, but still before the ``operator_initiated``/force-hold branch
+       below it is ever reached.
+    2. The automatic reactor's candidates are produced by
+       ``_detect_auto_approve_review`` and re-resolved by
+       ``_find_blocked_task`` (both in ``cw.reconcile.gate_recipes``), and both
+       filter on ``task.status == QueueItemStatus.BLOCKED_ON_USER`` -- the
+       mutually exclusive status to (1)'s precondition.
+
+    So the reactor can only ever invoke ``_approve_ticket_locked`` on a row
+    whose status is ``BLOCKED_ON_USER``, which by (1) can never take the
+    ``_clear_signoff_gate`` branch. Only the human ``approve_ticket`` path
+    (which resolves an ``AWAITING_OPERATOR_SIGNOFF`` row) reaches here, so no
+    ``operator_initiated`` threading is needed.
+    """
+    if stage_position(task.stage, stages).is_terminal:
+        transition_task_status(
+            task, QueueItemStatus.COMPLETED, disposition=SIGNOFF_GATE_DISPOSITION
+        )
+    else:
+        _advance_task_pointer(task, stages)
 
 
 def _clear_signoff_and_report(

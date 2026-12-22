@@ -4,8 +4,7 @@ Extracted from the flat ``cw.dev_queue`` module (#1318, part 2). Owns the
 mutation-authority layer for a ``TicketTask``: ``transition_task_status`` (the
 single status-transition primitive), the terminal-status constants,
 the stage-pointer helpers (``_advance_task_pointer`` / ``_stage_regress`` /
-``_raise_stage_high_water`` / ``_stamp_salvage_stage`` /
-``_clear_signoff_gate``), the same-stage requeue
+``_raise_stage_high_water`` / ``_stamp_salvage_stage``), the same-stage requeue
 reset, the plan-review gate (``_plan_is_reviewed``), and the terminal-wait poll
 loop (``wait_for_terminal`` + its ``consume_completed_sessions`` dispatch
 wrapper). The disposition vocabulary and the sentinel-derivation helpers moved
@@ -26,7 +25,6 @@ from typing import TYPE_CHECKING, Literal
 
 from cw.dev_queue.dispositions import (
     _SALVAGE_NO_SENTINEL_DISPOSITION,
-    SIGNOFF_GATE_DISPOSITION,
 )
 from cw.dev_queue.rearm_owed import emit_cancelled_rearm_owed_attention
 from cw.dev_queue.review_attestation import (
@@ -38,7 +36,6 @@ from cw.dev_queue.storage import load_dev_queue
 from cw.events import record_event
 from cw.gh import fetch_approved_plan_comment
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
-from cw.models.enums import stage_position
 from cw.models.scope_recovery import (
     awaits_plan_signature,
     invalidate_open_retry,
@@ -946,43 +943,3 @@ def _reset_for_same_stage_requeue(task: TicketTask) -> None:
     transition_task_status(task, QueueItemStatus.PENDING)
     task.session_id = None
     task.stage_base_ref = None
-
-
-def _clear_signoff_gate(task: TicketTask, stages: list[Stage]) -> None:
-    """Clear an operator-signoff gate parked on *task*, advancing the pipeline.
-
-    The gate was parked *before* the terminal/non-terminal advance decision
-    was made (dispatch's ``_stage_advance_unchecked`` was skipped in favor of
-    the park), so this helper makes that decision now: complete at the
-    pipeline's terminal stage, otherwise advance the stage pointer -- mirrors
-    ``_stage_advance_unchecked``'s branch shape. Mutates task in place.
-    See GitHub #990.
-
-    Not gated by the RFC 0011 A3 force hold (#1160): the automatic gate-recipe
-    reactor can never reach this function. Two independent facts combine to
-    prove it, both checkable in place (not merely asserted):
-
-    1. ``_approve_ticket_locked`` (``dev_queue/approval.py``) only calls this
-       function from its own explicit
-       ``if task.status == QueueItemStatus.AWAITING_OPERATOR_SIGNOFF:`` branch
-       -- checked after task resolution and the approvability/stage guard
-       clauses, but still before the ``operator_initiated``/force-hold branch
-       below it is ever reached.
-    2. The automatic reactor's candidates are produced by
-       ``_detect_auto_approve_review`` and re-resolved by
-       ``_find_blocked_task`` (both in ``cw.reconcile.gate_recipes``), and both
-       filter on ``task.status == QueueItemStatus.BLOCKED_ON_USER`` -- the
-       mutually exclusive status to (1)'s precondition.
-
-    So the reactor can only ever invoke ``_approve_ticket_locked`` on a row
-    whose status is ``BLOCKED_ON_USER``, which by (1) can never take the
-    ``_clear_signoff_gate`` branch. Only the human ``approve_ticket`` path
-    (which resolves an ``AWAITING_OPERATOR_SIGNOFF`` row) reaches here, so no
-    ``operator_initiated`` threading is needed.
-    """
-    if stage_position(task.stage, stages).is_terminal:
-        transition_task_status(
-            task, QueueItemStatus.COMPLETED, disposition=SIGNOFF_GATE_DISPOSITION
-        )
-    else:
-        _advance_task_pointer(task, stages)
