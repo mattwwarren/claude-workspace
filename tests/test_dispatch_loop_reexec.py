@@ -25,6 +25,7 @@ from cw.dispatch.loop_lifecycle import (
     idle_wait,
     loop_exit_payload,
 )
+from cw.dispatch_loop_identity import process_code_identity
 from cw.dispatch_reexec import SUPERVISOR_PID_ENV, ReexecControl, sighup_reexec
 from cw.exceptions import VersionDriftError
 from cw.models import OrchestratorEventType, QueueItemStatus, TicketTask
@@ -38,7 +39,10 @@ if TYPE_CHECKING:
 
     from cw.models import ClientConfig
 
-pytestmark = pytest.mark.platform_sensitive
+pytestmark = [
+    pytest.mark.platform_sensitive,
+    pytest.mark.usefixtures("no_loop_identity_probe"),
+]
 
 _PKG = "claude-workspace"
 
@@ -199,6 +203,33 @@ def test_sighup_during_sleep_exits_within_one_slice(
     assert ticks.call_count == 1
     assert sum(slept) <= 1.0
     assert control.requested is True
+
+
+def test_loop_launches_no_child_when_the_identity_memo_is_cold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sleep-recording tests hold whichever test ran before them (#4540).
+
+    ``process_code_identity`` is memoized per process, so only the first loop
+    of a process forks ``git rev-parse``. ``subprocess`` polls that child with
+    the process-wide ``time.sleep`` those tests record, so an order that left
+    the memo cold failed them. Any other child on the loop's path would too.
+    """
+    process_code_identity.cache_clear()
+    launched: list[object] = []
+
+    def _refuse(args: object, *_args: object, **_kwargs: object) -> None:
+        launched.append(args)
+        raise FileNotFoundError
+
+    monkeypatch.setattr("subprocess.Popen", _refuse)
+    _count_ticks(monkeypatch, real=False)
+    control = ReexecControl()
+    control.requested = True
+
+    run_dispatch_loop(reexec=control)
+
+    assert launched == []
 
 
 def test_flag_set_before_first_tick_still_finishes_one_tick_then_exits(
