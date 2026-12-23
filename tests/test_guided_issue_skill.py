@@ -496,10 +496,8 @@ class TestPreviews:
         block = self._block("4. Review", "fix-cap")
         for said in (
             "the cap of five fix cycles",
-            "the finding",
-            "what the five cycles already tried",
-            "another cycle",
-            "end the run",
+            "Preview: the finding, and what the five cycles already tried.",
+            "Ask: another cycle, or end the run.",
             "without a clear go",
             "report the finding",
             "do not record Review",
