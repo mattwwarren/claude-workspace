@@ -1350,8 +1350,10 @@ open enum; consumers MUST tolerate unknown values. Known values:
   `session_id` is the session that finished the stage, and `breadcrumbs` names
   the key, its source, the lane and the release. It pages at once and is never
   buffered into the digest. The row is BLOCKED_ON_USER at the stage it finished.
-  Released only by a per-ticket approval, `cw dev-queue approve <T> -c <C>`,
-  which is the human's (ADR-0020); `cw dev-queue drain --held` never releases it.
+  Released only by a per-ticket approval: `cw dev-queue approve <T> -c <C>`, or
+  an operator's `cw dev-queue requeue <T> -c <C> --stage <next stage>` run
+  outside a dispatch worker (#4423). Either is the human's (ADR-0020);
+  `cw dev-queue drain --held` never releases it.
 - `"stage_stop_unenforceable"` — dispatch refused to claim a PENDING row because
   a stop on its lane names a stage the pipeline lacks or starts with (#4420). No
   session ran. `breadcrumbs` is the row's `blocked_reason`: the key, the problem

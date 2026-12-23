@@ -7,20 +7,27 @@ a client that sets neither key behaves exactly as before.
 
 from __future__ import annotations
 
+import threading
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from cw.config import clients_file, dev_queue_file, load_state, save_state
 from cw.cw_operator_events import _is_held
 from cw.dev_queue import (
+    FINALIZE_GATE_HELD_DISPOSITION,
     STAGE_STOP_HELD_DISPOSITION,
     STAGE_STOP_UNENFORCEABLE_DISPOSITION,
     _stage_regress,
+    approve_ticket,
     load_dev_queue,
     requeue_ticket,
     save_dev_queue,
 )
-from cw.dev_queue.gates import DRAIN_DISPOSITIONS, HOLD_DISPOSITIONS
+from cw.dev_queue.dispositions import HOLD_DISPOSITIONS
+from cw.dev_queue.gates import DRAIN_DISPOSITIONS
+from cw.dev_queue.requeue.plan_guard import _ImplBypassPlanCheck
 from cw.dispatch import (
     apply_staged_decision,
     consume_completed_sessions,
@@ -29,6 +36,7 @@ from cw.dispatch import (
 from cw.dispatch.claim.screening import _claim_next_pending
 from cw.doctor.wedge._constants import _OPERATOR_GATED_PARK_DISPOSITIONS
 from cw.events import read_events, record_event
+from cw.exceptions import ApproveGateError, CwError
 from cw.models import (
     ClientConfig,
     DevQueueStore,
@@ -36,24 +44,30 @@ from cw.models import (
     OrchestratorConfig,
     OrchestratorEventType,
     QueueItemStatus,
+    ReapPolicy,
+    SessionStatus,
     Stage,
     StagePipelineConfig,
     TicketTask,
 )
+from cw.native_daemon import FakeNativeDaemonClient
+from cw.queue_rows import _revert_claimed_task_to_pending
+from cw.reconcile import reconcile
 from tests._clients_yaml import write_clients_yaml
-from tests._shared.review_builders import plan_body
+from tests._reconcile_helpers import run_gate_recipes_prefetched, use_reconcile_daemon
+from tests._shared.review_builders import plan_body, stub_fetch_plan
 from tests._shared.session_seeding import (
     _make_daemon_session,
     _make_ticket_task,
     _seed_sessions,
 )
 from tests._shared.stage_stop_builders import no_stop_client, stop_client
+from tests._ticket_view_helpers import invoke_dev_queue, patch_roster
+from tests.test_reconcile_gate_recipes import _clean_result, _plan_result
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
-
-    from cw.native_daemon import FakeNativeDaemonClient
 
 _TICKET = "STOP-1"
 _CLIENT = "test-client"
@@ -288,14 +302,13 @@ def _repo_client(
     make_git_repo: Callable[[str], Path],
     tmp_path: Path,
     name: str,
-    *,
-    impl: bool = False,
+    **fields: Any,
 ) -> ClientConfig:
     return stop_client(
         name,
-        impl=impl,
         workspace=make_git_repo(f"workspace/{name}"),
         worktree_base=tmp_path / "worktrees" / name,
+        **fields,
     )
 
 
@@ -390,7 +403,8 @@ class TestUnenforceableStop:
     def test_it_parks_uncharged_before_any_claim(
         self, key: str, stages: list[Stage], stop_stage: str, problem: str, where: str
     ) -> None:
-        client = stop_client(pipeline=_pipeline(*stages), **{key: "manual"})
+        fields: dict[str, Any] = {key: "manual"}
+        client = stop_client(pipeline=_pipeline(*stages), **fields)
         row = _pending(stages[0], attempts=2, unproductive_attempts=1, pr_url=_PR_URL)
         save_dev_queue(DevQueueStore(tasks=[row]))
 
@@ -472,3 +486,422 @@ def test_a_stop_pages_at_once_and_is_never_drained(disposition: str) -> None:
     assert not _is_held(row)
     # `cw doctor --reap` must not revert it either.
     assert disposition in _OPERATOR_GATED_PARK_DISPOSITIONS
+
+
+# -- one release, one stop, whatever happens in between (#4423) ---------------------
+
+_REACHED = {
+    Stage.PLAN: "stage1_plan",
+    Stage.IMPL: "stage2_impl",
+    Stage.REVIEW: "stage3_review",
+}
+
+
+def _row(ticket_id: str = _TICKET) -> TicketTask:
+    return next(t for t in load_dev_queue().tasks if t.ticket_id == ticket_id)
+
+
+def _position(ticket_id: str = _TICKET) -> tuple[Stage, QueueItemStatus]:
+    row = _row(ticket_id)
+    return row.stage, row.status
+
+
+class _Loop:
+    """One dispatch loop over the real queue, session and event files."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *clients: str) -> None:
+        self._monkeypatch = monkeypatch
+        self.config = OrchestratorConfig(
+            tick_interval_seconds=30,
+            per_client_max_parallel=dict.fromkeys(clients, 2),
+        )
+        self.restart()
+
+    def restart(self) -> None:
+        """A new process and daemon: only what is on disk survives."""
+        self.daemon = FakeNativeDaemonClient()
+        use_reconcile_daemon(self._monkeypatch, self.daemon)
+
+    def tick(self, count: int = 1) -> None:
+        for _ in range(count):
+            consume_completed_sessions()
+            dispatch_tick(self.config, native_daemon=self.daemon)
+
+    def prompts(self) -> list[str]:
+        return [prompt for _, prompt in self.daemon.spawn_calls]
+
+    def finish(self, ticket_id: str = _TICKET, reached: str | None = None) -> str:
+        """The row's worker reports success and ends; returns its session id."""
+        row = _row(ticket_id)
+        result = _result("stage_complete", reached or _REACHED[row.stage])
+        session_id = self.end_worker(ticket_id, result)
+        self.report(ticket_id, session_id, row.client)
+        return session_id
+
+    def end_worker(
+        self, ticket_id: str = _TICKET, result: dict[str, object] | None = None
+    ) -> str:
+        """Close the row's worker, with no completion event; returns its id."""
+        row = _row(ticket_id)
+        assert row.status is QueueItemStatus.RUNNING
+        state = load_state()
+        session = next(s for s in state.sessions if s.id == row.session_id)
+        session.last_result = result
+        session.status = SessionStatus.COMPLETED
+        session.completed_at = datetime.now(UTC)
+        save_state(state)
+        assert session.surface_ref is not None
+        self.daemon.stop(session.surface_ref)
+        return session.id
+
+    def report(self, ticket_id: str, session_id: str, client: str = _CLIENT) -> None:
+        record_event(
+            OrchestratorEventType.SESSION_COMPLETED,
+            {"ticket_id": ticket_id, "session_id": session_id, "client": client},
+        )
+
+
+_HELD_AT_PLAN = (Stage.PLAN, QueueItemStatus.BLOCKED_ON_USER)
+_QUEUED_FOR_IMPL = (Stage.IMPL, QueueItemStatus.PENDING)
+_HELD_AT_IMPL = (Stage.IMPL, QueueItemStatus.BLOCKED_ON_USER)
+
+
+class TestOneReleaseOneStop:
+    """One approval moves one ticket past one stop, once (ADR-0027 D-3)."""
+
+    @pytest.fixture(autouse=True)
+    def _no_tracker_plan(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for module in ("dev_queue.lifecycle", "reconcile.gate_recipes"):
+            stub_fetch_plan(
+                monkeypatch, None, target=f"cw.{module}.fetch_approved_plan_comment"
+            )
+
+    @pytest.fixture
+    def loop(
+        self,
+        make_git_repo: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> _Loop:
+        """One ticket whose finished plan is held at ``impl_gate``."""
+        client = _repo_client(make_git_repo, tmp_path, _CLIENT, impl=True, review=True)
+        write_clients_yaml(client)
+        save_dev_queue(DevQueueStore(tasks=[_pending(Stage.PLAN)]))
+        loop = _Loop(monkeypatch, _CLIENT)
+        loop.tick()
+        loop.finish()
+        loop.tick()
+        assert _position() == _HELD_AT_PLAN
+        assert _row().disposition == STAGE_STOP_HELD_DISPOSITION
+        return loop
+
+    def test_training_waits_at_each_stop_while_mature_runs_through(
+        self,
+        make_git_repo: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        lane = LaneConfig(name="default", finalize_gate="manual")
+        write_clients_yaml(
+            _repo_client(
+                make_git_repo,
+                tmp_path,
+                "training",
+                impl=True,
+                review=True,
+                lanes=[lane],
+            ),
+            _repo_client(make_git_repo, tmp_path, "mature"),
+        )
+        save_dev_queue(
+            DevQueueStore(
+                tasks=[
+                    _pending(Stage.PLAN, ticket_id="T-1", client="training"),
+                    _pending(Stage.PLAN, ticket_id="M-1", client="mature"),
+                ]
+            )
+        )
+        loop = _Loop(monkeypatch, "training", "mature")
+        loop.tick()
+
+        parks = [
+            (Stage.PLAN, STAGE_STOP_HELD_DISPOSITION, Stage.IMPL),
+            (Stage.IMPL, STAGE_STOP_HELD_DISPOSITION, Stage.REVIEW),
+            (Stage.REVIEW, FINALIZE_GATE_HELD_DISPOSITION, Stage.FINALIZE),
+        ]
+        for stage, disposition, following in parks:
+            loop.finish("T-1")
+            loop.finish("M-1")
+            loop.tick()
+            assert _position("T-1") == (stage, QueueItemStatus.BLOCKED_ON_USER)
+            assert _position("M-1") == (following, QueueItemStatus.RUNNING)
+
+            patch_roster(monkeypatch, set())
+            shown = invoke_dev_queue("show", "T-1", "-c", "training").output
+            assert f"disposition: {disposition}" in shown
+            assert "cw dev-queue approve T-1 -c training" in shown
+            assert "operator-only human gate" in shown
+
+            approve_ticket("T-1", "training")
+            assert _position("T-1") == (following, QueueItemStatus.PENDING)
+            loop.tick()
+            assert _position("T-1") == (following, QueueItemStatus.RUNNING)
+
+    def test_a_retry_keeps_the_release_and_the_next_stop(self, loop: _Loop) -> None:
+        approve_ticket(_TICKET, _CLIENT)
+        loop.tick()
+        first = loop.end_worker()
+        assert _revert_claimed_task_to_pending(
+            _CLIENT, _TICKET, expected_session_id=first
+        )
+        assert _position() == _QUEUED_FOR_IMPL
+
+        loop.tick()
+
+        assert _position() == (Stage.IMPL, QueueItemStatus.RUNNING)
+        assert _row().session_id != first
+        loop.finish()
+        loop.tick()
+        assert _position() == _HELD_AT_IMPL
+        assert _row().disposition == STAGE_STOP_HELD_DISPOSITION
+
+    def test_a_restart_neither_forgets_nor_repeats_a_release(self, loop: _Loop) -> None:
+        loop.restart()
+        loop.tick(2)
+        assert _position() == _HELD_AT_PLAN
+        assert loop.prompts() == []
+
+        approve_ticket(_TICKET, _CLIENT)
+        loop.restart()
+        loop.tick(2)
+
+        assert _position() == (Stage.IMPL, QueueItemStatus.RUNNING)
+        assert loop.prompts() == [f"/auto-dev-impl {_TICKET} --headless"]
+
+    def test_repeated_ticks_leave_a_held_row_alone(self, loop: _Loop) -> None:
+        spawned = len(loop.daemon.spawn_calls)
+        before = dev_queue_file().read_bytes()
+        loop.tick(4)
+        assert dev_queue_file().read_bytes() == before
+        assert len(loop.daemon.spawn_calls) == spawned
+        assert [p["paused_status"] for p in _pages()] == ["stage_stop_held"]
+
+    @pytest.fixture
+    def _auto_recovery(self, loop: _Loop, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Reconcile may act, and sees a roster without this ticket's worker."""
+        config = loop.config.model_copy(update={"reap_policy": ReapPolicy.AUTO})
+        monkeypatch.setattr(
+            "cw.reconcile.core.load_orchestrator_config", lambda: config
+        )
+        monkeypatch.setattr(
+            "cw.reconcile._deps.pr_is_merged_for_ticket",
+            lambda _tid, **_kw: (False, True),
+        )
+        # A live bystander, so an empty roster does not read as a daemon outage.
+        monkeypatch.setattr(
+            "cw.reconcile.core._claude_agents_json",
+            lambda: [{"sessionId": "decoy000"}],
+        )
+
+    @pytest.mark.usefixtures("_auto_recovery")
+    def test_recovery_leaves_a_held_row_whose_session_is_gone(
+        self, loop: _Loop
+    ) -> None:
+        state = load_state()
+        state.sessions = []
+        save_state(state)
+        reconcile()
+        loop.tick()
+        assert _position() == _HELD_AT_PLAN
+        assert _row().disposition == STAGE_STOP_HELD_DISPOSITION
+
+    @pytest.mark.usefixtures("_auto_recovery")
+    def test_recovery_of_a_released_row_keeps_the_next_stop(self, loop: _Loop) -> None:
+        approve_ticket(_TICKET, _CLIENT)
+        loop.tick()
+        assert _position() == (Stage.IMPL, QueueItemStatus.RUNNING)
+        # The worker vanished, past the grace reconcile gives a new spawn.
+        state = load_state()
+        session = next(s for s in state.sessions if s.id == _row().session_id)
+        session.started_at -= timedelta(hours=1)
+        session.surface_bound_at = session.started_at
+        save_state(state)
+        assert reconcile().reverted_ticket_ids == [_TICKET]
+        assert _position() == _QUEUED_FOR_IMPL
+
+        loop.tick()
+        loop.finish()
+        loop.tick()
+        assert _position() == _HELD_AT_IMPL
+
+    def test_a_replayed_result_releases_nothing(self, loop: _Loop) -> None:
+        plan_session = _row().session_id
+        assert plan_session is not None
+        approve_ticket(_TICKET, _CLIENT)
+        loop.report(_TICKET, plan_session)
+        loop.tick()
+        assert _position() == (Stage.IMPL, QueueItemStatus.RUNNING)
+        impl_session = _row().session_id
+
+        loop.report(_TICKET, plan_session)
+        loop.tick()
+
+        assert _position() == (Stage.IMPL, QueueItemStatus.RUNNING)
+        assert _row().session_id == impl_session
+
+    def test_a_stale_approval_is_refused(self, loop: _Loop) -> None:
+        approve_ticket(_TICKET, _CLIENT)
+        with pytest.raises(ApproveGateError, match="status is 'pending'"):
+            approve_ticket(_TICKET, _CLIENT)
+        loop.tick()
+        with pytest.raises(ApproveGateError, match="status is 'running'"):
+            approve_ticket(_TICKET, _CLIENT)
+        assert _row().stage is Stage.IMPL
+
+    def test_a_ticket_sent_back_needs_a_new_approval(self, loop: _Loop) -> None:
+        approve_ticket(_TICKET, _CLIENT)
+        loop.tick()
+        loop.finish()
+        loop.tick()
+        assert _position() == _HELD_AT_IMPL
+        requeue_ticket(_TICKET, _CLIENT, "plan", allow_regress=True)
+        loop.tick()
+        loop.finish()
+        loop.tick()
+        assert _position() == _HELD_AT_PLAN
+
+    @pytest.mark.parametrize("rival", ["approve", "requeue"])
+    def test_concurrent_releases_cross_one_boundary(
+        self, loop: _Loop, monkeypatch: pytest.MonkeyPatch, rival: str
+    ) -> None:
+        monkeypatch.setattr(
+            "cw.dev_queue.requeue.stage_gate._impl_bypass_plan_available",
+            lambda *_a, **_k: _ImplBypassPlanCheck(True, True, None),
+        )
+        start = threading.Barrier(2)
+        outcomes: list[str] = []
+
+        def _run(release: Callable[[], object]) -> None:
+            start.wait(timeout=10)
+            try:
+                release()
+            except CwError:
+                outcomes.append("refused")
+            else:
+                outcomes.append("released")
+
+        releases: list[Callable[[], object]] = [
+            lambda: approve_ticket(_TICKET, _CLIENT),
+            lambda: (
+                approve_ticket(_TICKET, _CLIENT)
+                if rival == "approve"
+                else requeue_ticket(_TICKET, _CLIENT, "impl", operator_release=True)
+            ),
+        ]
+        threads = [threading.Thread(target=_run, args=(r,)) for r in releases]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+
+        assert sorted(outcomes) == ["refused", "released"]
+        assert _position() == _QUEUED_FOR_IMPL
+        changes = _payloads(OrchestratorEventType.TASK_STAGE_CHANGED)
+        assert [(c["old_stage"], c["new_stage"]) for c in changes] == [("plan", "impl")]
+
+    def test_a_multi_stage_result_is_not_walked_again(
+        self,
+        make_git_repo: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        write_clients_yaml(
+            _repo_client(make_git_repo, tmp_path, _CLIENT, impl=True, review=True)
+        )
+        save_dev_queue(DevQueueStore(tasks=[_pending(Stage.PLAN)]))
+        loop = _Loop(monkeypatch, _CLIENT)
+        loop.tick()
+        old = loop.finish(reached="stage3_review")
+        loop.tick()
+        assert _position() == _HELD_AT_PLAN
+
+        approve_ticket(_TICKET, _CLIENT)
+        assert _position() == _QUEUED_FOR_IMPL
+        loop.report(_TICKET, old)
+        loop.tick(2)
+        assert _position() == (Stage.IMPL, QueueItemStatus.RUNNING)
+
+    def test_a_sibling_and_the_settings_are_untouched(self, loop: _Loop) -> None:
+        store = load_dev_queue()
+        sibling = store.tasks[0].model_copy(update={"ticket_id": "STOP-2"})
+        store.tasks.append(sibling)
+        save_dev_queue(store)
+        before = _row("STOP-2").model_dump()
+        settings = clients_file().read_bytes()
+
+        approve_ticket(_TICKET, _CLIENT)
+        loop.tick()
+
+        assert _row().stage is Stage.IMPL
+        assert _row("STOP-2").model_dump() == before
+        assert clients_file().read_bytes() == settings
+
+    @pytest.mark.parametrize("stopped", [True, False], ids=["stopped", "control"])
+    def test_the_gate_recipes_release_no_stop(
+        self, tmp_path: Path, stopped: bool
+    ) -> None:
+        """The control rows prove both recipes would act without the stops."""
+        recipes = {"auto_approve_clean_review": True, "auto_adopt_clean_plan": True}
+        lane = LaneConfig(
+            name="default",
+            gate_recipes=recipes,
+            finalize_gate="manual" if stopped else None,
+        )
+        client = stop_client(
+            _CLIENT, impl=stopped, workspace=tmp_path / "ws", lanes=[lane]
+        )
+        write_clients_yaml(client, ensure_workspaces=True)
+        rows = [
+            ("P-1", Stage.PLAN, _plan_result(), STAGE_STOP_HELD_DISPOSITION),
+            ("R-1", Stage.REVIEW, _clean_result(), FINALIZE_GATE_HELD_DISPOSITION),
+        ]
+        save_dev_queue(
+            DevQueueStore(
+                tasks=[
+                    _running(
+                        stage,
+                        ticket_id=ticket,
+                        session_id=f"sess-{ticket}",
+                        status=QueueItemStatus.BLOCKED_ON_USER,
+                        disposition=disposition if stopped else "approval_gate",
+                    )
+                    for ticket, stage, _, disposition in rows
+                ]
+            )
+        )
+        _seed_sessions(
+            *(
+                _make_daemon_session(
+                    id=f"sess-{ticket}",
+                    name=f"{_CLIENT}/auto-dev/{ticket}",
+                    client=_CLIENT,
+                    surface_ref=None,
+                    worktree_path=None,
+                    last_result=result,
+                )
+                for ticket, _, result, _ in rows
+            )
+        )
+        before = dev_queue_file().read_bytes()
+        config = OrchestratorConfig(gate_recipes_enabled=True)
+
+        released = [
+            ticket
+            for _ in range(3)
+            for ticket in run_gate_recipes_prefetched(
+                now=datetime.now(UTC), config=config
+            )
+        ]
+
+        assert sorted(released) == ([] if stopped else ["P-1", "R-1"])
+        assert (dev_queue_file().read_bytes() == before) is stopped

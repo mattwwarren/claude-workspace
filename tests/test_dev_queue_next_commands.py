@@ -263,6 +263,8 @@ def _requeue_is_legal(parsed: _Parsed) -> None:
         # The CLI's regress opt-in (cli/dev_queue/crud.py), so a backward
         # `--stage review` from a finalize park is judged as the CLI runs it.
         infer_regress=True,
+        # The operator runs what `show` prints (#4423).
+        operator_release=True,
     )
 
 
