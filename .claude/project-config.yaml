@@ -47,10 +47,12 @@ quality_gates:
     ruff-check: uv run ruff check --fix src/ tests/
     ruff-format: uv run ruff format src/ tests/
   # Headless finalize trusts CI at the PR head for these gates instead of running
-  # them locally (#3618). The ubuntu `test` job runs all three; diff-cover reads
-  # the coverage.xml the unit gate writes, so those two move together. Lint and
-  # type gates are fast and stay local. See config/CONFIG_REFERENCE.md "Quality
-  # Gate CI Evidence".
+  # them locally (#3618). The `test (ubuntu-latest, 3.13)` check is green only if
+  # all three passed: the unit suite runs in the `test-unit` shards with
+  # integration on shard 1 (#4327, #4540), and `test` needs every Ubuntu job and
+  # runs diff-cover on the combined coverage. diff-cover reads the coverage.xml
+  # the unit gate writes, so those two move together. Lint and type gates are fast
+  # and stay local. See config/CONFIG_REFERENCE.md "Quality Gate CI Evidence".
   ci_evidence:
     pytest-not-integration: test (ubuntu-latest, 3.13)
     pytest-integration: test (ubuntu-latest, 3.13)
