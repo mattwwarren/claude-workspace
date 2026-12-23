@@ -10089,6 +10089,7 @@ class TestDevQueueSingletonLock:
         assert "999999" in result.output
         assert "cw dev-queue run" in result.output
 
+    @pytest.mark.usefixtures("no_loop_identity_probe")
     def test_serve_blocked_when_run_already_running(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

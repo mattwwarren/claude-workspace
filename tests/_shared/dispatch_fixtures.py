@@ -31,6 +31,19 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture
+def no_loop_identity_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep ``run_dispatch_loop`` from forking git for its lock record (#4540).
+
+    ``process_code_identity`` is memoized per process, so whether a loop runs a
+    real ``git rev-parse`` depends on which tests the process ran before.
+    ``subprocess`` polls the child with the process-wide ``time.sleep``: a test
+    that patches ``time.sleep``, runs the loop and asserts on the recorded
+    calls needs this fixture, or it fails when the memo is cold.
+    """
+    monkeypatch.setattr("cw.dispatch.loop.loop_record_fields", dict)
+
+
+@pytest.fixture
 def repair_workspace(tmp_path: Path) -> Path:
     """The client workspace both conflict-repair recipes' tests run against."""
     path = tmp_path / "client"

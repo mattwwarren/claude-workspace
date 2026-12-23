@@ -2,7 +2,7 @@
 
 | Workflow | Schedule | Runner | Purpose |
 |---|---|---|---|
-| `ci.yml` | Push / PR | ubuntu + macOS | Lint, type check, workflow lint (actionlint), unit tests, integration tests, diff coverage, and on PRs a merge-time CHANGELOG freeze re-check against the latest base (#3190) |
+| `ci.yml` | Push / PR | ubuntu + macOS | Lint, type check, workflow lint (actionlint), unit tests, integration tests, diff coverage, and on PRs a merge-time CHANGELOG freeze re-check against the latest base (#3190). On Ubuntu the unit tests run as 4 parallel shards with the integration tests on shard 1, and `test (ubuntu-latest, 3.13)` combines their coverage and fails unless `test-gates` and every shard succeeded |
 | `ci-stall-retry.yml` | CI workflow_run completed | ubuntu | Re-runs a macOS job that was cancelled with no runner and no steps (no hosted runner acquired it) on a failed PR run, unless a newer run exists: up to 4 retries (5 attempts in total), then one PR comment and a failed run (#4496, #4521) |
 | `nightly-native.yml` | Manual (`workflow_dispatch`) | ubuntu | Full test suite (incl. integration) + native daemon smoke tests |
 | `nightly-codex.yml` | Manual (`workflow_dispatch`) | ubuntu | Live `codex exec` CLI contract suite (requires `OPENAI_CI_KEY`) |
