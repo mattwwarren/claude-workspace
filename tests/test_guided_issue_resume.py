@@ -175,6 +175,28 @@ def test_a_full_run_has_one_of_each_effect(skill: SkillRunner) -> None:
     assert skill.effects() == Effects(2, skill.run.head(), 1)
 
 
+def test_a_harness_worktree_is_switched_in_place(
+    skill: SkillRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    skill.run.throwaway_worktree(monkeypatch)
+    assert skill.start()["next"] == "worktree"
+    assert skill.fence("Intake", "cw guided switch-check")["allowed"] is True
+
+    fences = [f for f in _bash_fences(_section("Intake")) if f.startswith("git switch")]
+    assert len(fences) == 1
+    script = substitute_fence_placeholders(
+        fences[0], {"branch-name": BRANCH, "base": "main"}
+    )
+    subprocess.run(
+        ["/bin/bash", "-c", script],
+        cwd=skill.run.worktree,
+        env=_clean_git_env(),
+        check=True,
+    )
+
+    assert skill.start()["next"] == "intake"
+
+
 def test_stop_after_the_plan_comment(skill: SkillRunner) -> None:
     skill.intake()
     assert skill.plan(record=False)["posted"] is True
