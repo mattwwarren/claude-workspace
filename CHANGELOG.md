@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `/guided-issue` in a clean worktree that has no commits of its own, such as one the harness created, now switches that directory to the ticket branch and continues, after the same `worktree` stop, instead of asking for a new session. `cw guided switch-check` decides whether the directory can be switched and lists why when it cannot (#4534).
+
 ## [1.134.0] - 2026-12-23
 
 ### Added
