@@ -1196,8 +1196,8 @@ _RESIDUAL = (
     "Layer C re-checks only while `test (ubuntu-latest, 3.13)` is still running,"
     " and Layer B only when the PR is armed after the cut.",
     "A PR armed before the cut whose `test` job had already finished green is not"
-    " re-checked by anything: when `test (macos-latest, 3.13)` or `gate-changelog`"
-    " finishes after the cut, GitHub merges it with the pre-cut result",
+    " re-checked by anything: when `gate-changelog` finishes after the cut,"
+    " GitHub merges it with the pre-cut result",
     "The window runs from the end of `test`'s last step to the merge, which is"
     " minutes, not seconds, and it widens by however long the last required check"
     " finishes after `test`.",

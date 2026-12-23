@@ -8,8 +8,9 @@ cannot silently miss the cut set, and a retired one cannot linger.
 
 The scans are AST-based on attribute nodes, never raw text, so docstrings,
 comments and string literals (including this guard's own snippets) cannot trip
-them. Mirrors the registered-and-applied check in ``tests/test_ci_workflow.py``
-and the AST scan in ``tests/test_changelog_slice_guard.py``.
+them. Mirrors the registered-and-applied check in
+``tests/test_macos_weekly_workflow.py`` and the AST scan in
+``tests/test_changelog_slice_guard.py``.
 """
 
 from __future__ import annotations
