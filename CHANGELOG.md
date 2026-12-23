@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.135.0] - 2026-12-23
+
 ### Changed
 
 - `/guided-issue` now stops only before something leaves the machine, changes host setup or needs your decision, and reports other steps in one line (#4535). Removed stops: `intake-start`, `worktree`, `exclude`, `worktree-setup`, `snapshot`, `no-arm`, `plan-start`, `implement-start`, `review-start`, `review-fix`, `finalize-start`, `finalize-no-arm`. Added stop: `fix-cap`, asked when a blocking finding survives five fix cycles. A hygiene-sweep fix now checks auto-merge on the branch it pushes. Recorded runs resume unchanged.
