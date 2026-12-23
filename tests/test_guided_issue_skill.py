@@ -246,7 +246,7 @@ class TestWhereItRuns:
     def test_the_check_is_rerun_after_the_go_and_before_the_switch(self) -> None:
         where = self._where()
         stop = where.index("**STOP `worktree`.**")
-        switch = where.index("\ngit switch --no-track")
+        switch = where.index("\ngit switch --no-track --no-overwrite-ignore -c")
         between = _flat(where[stop:switch])
         assert "After the go, rerun the command above." in between
         assert (
@@ -258,7 +258,14 @@ class TestWhereItRuns:
     def test_a_switch_keeps_this_session(self) -> None:
         where = _flat(self._where())
         assert "continue in this session. Do not ask for a new one." in where
-        assert "When `branch_exists` is true, run `git switch <branch-name>`" in where
+        assert (
+            "When `branch_exists` is true, run `git switch --no-overwrite-ignore"
+            " <branch-name>` instead." in where
+        )
+        assert (
+            "If git refuses because a file would be overwritten, show the message"
+            " and stop: do not move or delete the file." in where
+        )
 
     def test_the_fallback_gives_every_reason_and_says_why(self) -> None:
         where = _flat(self._where().replace("> ", ""))

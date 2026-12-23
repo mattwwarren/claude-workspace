@@ -121,10 +121,12 @@ above. Switch only when `allowed` is still true and `current`, `branch_exists`
 and `holder` are unchanged. Otherwise show the new result and stop again.
 
 ```bash
-git switch --no-track -c <branch-name> origin/<base>
+git switch --no-track --no-overwrite-ignore -c <branch-name> origin/<base>
 ```
 
-When `branch_exists` is true, run `git switch <branch-name>` instead. Then rerun
+When `branch_exists` is true, run `git switch --no-overwrite-ignore <branch-name>`
+instead. If git refuses because a file would be overwritten, show the message and
+stop: do not move or delete the file. Then rerun
 `cw guided status <ticket-id> -c <client>` if the client is registered, and
 continue in this session. Do not ask for a new one. Warn the person:
 

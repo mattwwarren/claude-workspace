@@ -19,7 +19,7 @@ import pytest
 from click.testing import CliRunner
 
 from cw.cli import main
-from tests._shared.git_repos import _clean_git_env
+from tests._shared.git_repos import _clean_git_env, git_in
 from tests._shared.guard_fences import substitute_fence_placeholders
 from tests._shared.guided_run import (
     BRANCH,
@@ -160,6 +160,21 @@ def skill(
     return SkillRunner(build_guided_run(make_git_repo, tmp_path, monkeypatch), tmp_path)
 
 
+def _run_switch_fence(run: GuidedRun) -> subprocess.CompletedProcess[bytes]:
+    """The skill's one ``git switch`` fence, run in the session's worktree."""
+    fences = [f for f in _bash_fences(_section("Intake")) if f.startswith("git switch")]
+    assert len(fences) == 1
+    script = substitute_fence_placeholders(
+        fences[0], {"branch-name": BRANCH, "base": "main"}
+    )
+    return subprocess.run(
+        ["/bin/bash", "-c", script],
+        cwd=run.worktree,
+        env=_clean_git_env(),
+        check=False,
+    )
+
+
 def test_a_full_run_has_one_of_each_effect(skill: SkillRunner) -> None:
     assert skill.start()["next"] == "intake"
     skill.intake()
@@ -182,19 +197,29 @@ def test_a_harness_worktree_is_switched_in_place(
     assert skill.start()["next"] == "worktree"
     assert skill.fence("Intake", "cw guided switch-check")["allowed"] is True
 
-    fences = [f for f in _bash_fences(_section("Intake")) if f.startswith("git switch")]
-    assert len(fences) == 1
-    script = substitute_fence_placeholders(
-        fences[0], {"branch-name": BRANCH, "base": "main"}
-    )
-    subprocess.run(
-        ["/bin/bash", "-c", script],
-        cwd=skill.run.worktree,
-        env=_clean_git_env(),
-        check=True,
-    )
+    assert _run_switch_fence(skill.run).returncode == 0
 
     assert skill.start()["next"] == "intake"
+
+
+def test_the_switch_keeps_an_ignored_file_the_target_tracks(
+    skill: SkillRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The content of an ignored file is not in git, so no switch may replace it."""
+    run = skill.run
+    run.throwaway_worktree(monkeypatch)
+    (run.repo / ".env").write_text("tracked\n", encoding="utf-8")
+    git_in(run.repo, "add", ".env")
+    git_in(run.repo, "commit", "-m", "track .env")
+    git_in(run.repo, "push", "origin", "main")
+    (run.repo / ".git" / "info" / "exclude").write_text(".env\n", encoding="utf-8")
+    local = run.worktree / ".env"
+    local.write_text("local secret\n", encoding="utf-8")
+    assert skill.fence("Intake", "cw guided switch-check")["allowed"] is True
+
+    assert _run_switch_fence(run).returncode != 0
+
+    assert local.read_text(encoding="utf-8") == "local secret\n"
 
 
 def test_stop_after_the_plan_comment(skill: SkillRunner) -> None:
