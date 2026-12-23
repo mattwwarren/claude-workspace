@@ -275,22 +275,21 @@ class TestHeadBinding:
 
     def test_a_moved_head_is_not_an_arm_result(self) -> None:
         text = _norm(_arm_item())
-        assert "A `ci_evidence_head_moved` line is not an arm result" in text
+        assert "A `ci_evidence_head_moved` line (exit 4) is not an arm result" in text
         after = text[text.index("A `ci_evidence_head_moved` line") :]
         assert after.index("Return to item 2c.") < after.index("Exit **0**")
 
     def test_both_re_arm_paths_return_to_item_2c_first(self) -> None:
-        for lead, rearm in (
-            ("**Merge-freeze refusal (#3190).**", "and re-run the arm once"),
-            ("**Conflicting-PR refusal (#3861).**", "and re-arm once"),
+        for lead in (
+            "**Merge-freeze refusal (#3190).**",
+            "**Conflicting-PR refusal (#3861).**",
         ):
             moved = _paragraph(_arm_item(), lead)
             moved = moved[moved.index("`moved`: push plainly") :]
             assert (
-                moved.index("re-capture `HEAD_SHA`")
-                < moved.index("return to item 2c when CI evidence is in play")
-                < moved.index(rearm)
-            ), lead
+                "When CI evidence is in play, return to item 2c after the push and"
+                " before that re-arm: its evidence was for the old head."
+            ) in moved, lead
 
     def test_no_headless_release_before_item_2c(self) -> None:
         step = _section_between(_RAW, "### Step 4c.6", "### Step 4d:")

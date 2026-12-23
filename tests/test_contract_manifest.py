@@ -2081,7 +2081,7 @@ def test_codex_finalize_cell_counts() -> None:
             counts[cell.disposition] = counts.get(cell.disposition, 0) + 1
     assert counts == {
         "implemented": 48,
-        "not-applicable": 44,
+        "not-applicable": 45,
     }
 
 
