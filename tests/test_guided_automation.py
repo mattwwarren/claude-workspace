@@ -237,7 +237,7 @@ class TestStillStops:
         _client()
         _write_global("default_signoff: operator\n")
         assert automation.propose(CLIENT, ("implement", "review")).still_stops == []
-        _client(**pipeline_stages_extra("plan", "impl", "finalize"))
+        _client(lanes=None, **pipeline_stages_extra("plan", "impl", "finalize"))
         assert automation.propose(CLIENT, ALL).still_stops == []
 
 
@@ -385,7 +385,7 @@ class TestUnenforceable:
 
     def test_a_broken_stop_this_choice_does_not_write_is_not_reported(self) -> None:
         stages = pipeline_stages_extra("impl", "review", "finalize")
-        _client(impl_gate="manual", **stages)
+        _client(lanes=None, impl_gate="manual", **stages)
         assert automation.propose(CLIENT, ("review",)).unenforceable == []
 
 

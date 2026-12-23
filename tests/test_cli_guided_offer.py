@@ -23,6 +23,7 @@ from cw.cli import main
 from cw.config import clients_file, load_state, orchestrator_config_file, save_state
 from cw.dev_queue import save_dev_queue
 from cw.events import read_events, record_event
+from cw.guided_automation import work_in_flight
 from cw.models import (
     DevQueueStore,
     OrchestratorEventType,
@@ -310,7 +311,7 @@ class TestOneOffer:
         self, run: GuidedRun, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         run.through_finalize()
-        real = offer_mod.work_in_flight
+        real = work_in_flight
         inner: list[str] = []
 
         def _nested(name: str) -> object:
@@ -762,7 +763,7 @@ class TestUndo:
         _apply(offered, *_PLAN_AND_REVIEW)
         edited = clients_file().read_text().replace("    impl_gate: manual\n", "")
         clients_file().write_text(edited)
-        clear = {"rows": [], "sessions": []}
+        clear: dict[str, list[object]] = {"rows": [], "sessions": []}
         expected = {
             "ticket": TICKET,
             "client": CLIENT,

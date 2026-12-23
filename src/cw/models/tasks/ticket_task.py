@@ -493,10 +493,10 @@ class TicketTask(BaseModel):
     # ``cw dev-queue add --signoff operator``. See GitHub #990.
     signoff: Literal["operator"] | None = None
     # Ticket-level proactive finalize-hold override (RFC 0011 A3). Takes
-    # precedence over LaneConfig.finalize_gate and
+    # precedence over LaneConfig.finalize_gate, ClientConfig.finalize_gate and
     # OrchestratorConfig.default_finalize_gate in resolve_hold_finalize's
-    # 3-tier resolution. None means "no ticket-level override -- fall through
-    # to lane/global". Set via ``cw dev-queue add --hold-finalize``.
+    # 4-tier resolution. None means "no ticket-level override -- fall through
+    # to lane/client/global". Set via ``cw dev-queue add --hold-finalize``.
     #
     # Sibling to `signoff` above, not a duplicate of it: signoff parks the row
     # AWAITING_OPERATOR_SIGNOFF (an authorization state a second `approve`

@@ -6,7 +6,7 @@ import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -41,6 +41,9 @@ from tests._shared.session_seeding import _make_ticket_task
 from tests._shared.ticket_context import observed_issue_envelope
 from tests._tool_fakes import ARM_VIEW_ARMED, ARM_VIEW_OPEN
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
 #: Captured ``gh`` auth-failure stderr (#3041), shared with the debt tests.
 _AUTH_STDERR = (
     Path(__file__).parent / "fixtures" / "gh_issue_create_stderr_auth.txt"
@@ -63,7 +66,9 @@ class TestGithubPrUrl:
         )
 
 
-def _make_run_result(returncode: int = 0, stdout: str = "", stderr: str = "") -> Any:
+def _make_run_result(
+    returncode: int = 0, stdout: str = "", stderr: str = ""
+) -> MagicMock:
     result = MagicMock()
     result.returncode = returncode
     result.stdout = stdout
@@ -1422,12 +1427,12 @@ class TestFetchIssueBody:
 class TestFetchApprovedPlanComment:
     """Tests for fetch_approved_plan_comment."""
 
-    def _make_comments_result(self, comments: list[dict[str, str]]) -> Any:
+    def _make_comments_result(self, comments: Sequence[Mapping[str, object]]) -> Any:
         return _make_run_result(0, json.dumps({"comments": comments}))
 
     def _make_dispatched_run(
         self,
-        comments: list[dict[str, Any]],
+        comments: Sequence[Mapping[str, object]],
         identity: str | int | BaseException,
         calls: list[list[str]] | None = None,
         kwargs_by_call: list[dict[str, object]] | None = None,
@@ -1472,7 +1477,7 @@ class TestFetchApprovedPlanComment:
             "## Implementation Plan\n\nDo the thing."
             "\n<!-- plan-spec-reviewed: 2026-01-01 v1 -->"
         )
-        comments = [
+        comments: list[dict[str, object]] = [
             {"body": "First comment, no marker"},
             {"body": plan_body, "author": {"login": "mattwwarren"}},
         ]
