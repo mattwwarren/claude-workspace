@@ -16,24 +16,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The full gate suite runs on Linux only. macOS runners bill at 10x and the
-  # full unit suite took ~10 min there, so `test-macos` below runs just the
-  # `platform_sensitive` subset. The one-entry `os` matrix keeps this job's
-  # check name `test (ubuntu-latest, 3.13)` stable for branch protection.
-  test:
-    runs-on: ${{ matrix.os }}
-    # Pre-xdist green ubuntu runs: ~5-7 min; default is 360 (#1937)
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-        python-version: ["3.13"]
-
+  # Lock, lint, types, the freeze and pre-commit wiring run once, here, in
+  # parallel with the Ubuntu unit shards below. Nothing in this job is sharded:
+  # none of these checks carries coverage data.
+  test-gates:
+    runs-on: ubuntu-latest
+    # Basis: run 51285396754, about 3.5 min for these steps (pre-commit 161 s,
+    # mypy 16 s) (#4540).
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
         with:
-          # diff-cover needs main's history to compute the patch diff
+          # The CHANGELOG freeze check reads release history
           fetch-depth: 0
           # check_changelog_frozen.py diffs CHANGELOG.md against release tags
           fetch-tags: true
@@ -41,8 +35,8 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
 
-      - name: Set up Python ${{ matrix.python-version }}
-        run: uv python install ${{ matrix.python-version }}
+      - name: Set up Python 3.13
+        run: uv python install 3.13
 
       # Must run BEFORE `uv sync`: sync without --locked/--frozen silently
       # rewrites a stale uv.lock on disk, which would make this check a no-op.
@@ -78,30 +72,150 @@ jobs:
       - name: Validate pre-commit hook config
         run: uv run pre-commit run --all-files --show-diff-on-failure
 
-      # Measures both worker-loaded source trees so the diff-cover step below
-      # sees `.claude/scripts` diffs too (#2249). No --cov-fail-under here: one
-      # blended figure would let src/cw regress behind the scripts tree.
-      # `-n logical` starts one worker per logical CPU (`auto` counts physical
-      # cores); COVERAGE_CORE=sysmon (3.12+) removes the default tracer's ~33%
-      # overhead. No terminal report here: the floors step prints one table per
-      # source tree (#4349).
+  # The unit suite, split into four shards (#4327, #4540). Each shard runs
+  # `-m 'not integration'` under xdist, measures both source trees, and writes
+  # its coverage data plus a partition report, which the `test` job below
+  # combines. Shard 1 also runs the integration tests. `-n logical` starts one
+  # worker per logical CPU; COVERAGE_CORE=sysmon (3.12+) removes the default
+  # tracer's ~33% overhead (#4349).
+  test-unit:
+    runs-on: ubuntu-latest
+    # Basis: run 51285396754. A shard is about 8 min estimated: 116 s of
+    # collection, which every shard repeats, plus a quarter of 1100 s (#4540).
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          # Same history and tags as `test-gates`: the tests read git state.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --locked --dev --extra mcp
+
+      # Measures both worker-loaded source trees (#2249). No --cov-fail-under
+      # and no XML here: `test` combines the shard data, then applies one floor
+      # per tree. `--shard-report` writes this shard's partition report, which
+      # `test` checks against the other three.
       - name: Test (unit) with coverage
         env:
           COVERAGE_CORE: sysmon
-        run: uv run pytest tests/ -n logical --tb=short -m 'not integration' --cov=cw --cov=.claude/scripts --cov-report=xml --integration-files="$RUNNER_TEMP/integration.txt"
+        run: uv run pytest tests/ -n logical --tb=short -m 'not integration' --cov=cw --cov=.claude/scripts --cov-report= --integration-files="$RUNNER_TEMP/integration.txt" --shard-index ${{ matrix.shard }} --num-shards ${{ strategy.job-total }} --shard-report=shard-data/report-${{ matrix.shard }}.json
 
-      # One floor per source tree, read from the `.coverage` file the unit step
-      # just wrote (#2249). Ratchet: when a PR lifts `.claude/scripts` coverage,
-      # raise its floor in the same PR to floor(measured) - 2; never lower it.
+      # Shard 1 only. The unit step's collection wrote the list of integration
+      # modules, before shard deselection, so only those are reopened.
+      - name: Test (integration)
+        if: matrix.shard == 1
+        run: uv run pytest @"$RUNNER_TEMP/integration.txt" --tb=short -m integration
+
+      - name: Collect shard coverage
+        run: mv .coverage shard-data/coverage-${{ matrix.shard }}
+
+      # `overwrite`: a re-run of a failed shard replaces its own upload.
+      - name: Upload shard data
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: unit-shard-${{ matrix.shard }}
+          path: shard-data/
+          if-no-files-found: error
+          overwrite: true
+
+  # The required Ubuntu check, and the only one that gates on the unit suite
+  # (#4327). `if: always()` makes it run even when a needed job failed or was
+  # skipped, so it reports red rather than skipped. The first step fails unless
+  # every needed job succeeded. The name is the branch-protection context.
+  test:
+    name: test (ubuntu-latest, 3.13)
+    needs: [test-gates, test-unit]
+    if: always()
+    runs-on: ubuntu-latest
+    # Basis: about 1 min estimated for setup, combine, floors and diff-cover;
+    # no test runs here (#4540).
+    timeout-minutes: 10
+    steps:
+      - name: Require every Ubuntu job to have succeeded
+        env:
+          NEEDS_RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          [ -n "$NEEDS_RESULTS" ] || exit 1
+          for result in $NEEDS_RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::a required Ubuntu job ended: $NEEDS_RESULTS"
+              exit 1
+            fi
+          done
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          # diff-cover needs main's history to compute the patch diff
+          fetch-depth: 0
+          # check_changelog_frozen.py diffs CHANGELOG.md against release tags
+          fetch-tags: true
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --locked --dev --extra mcp
+
+      - name: Download unit shard data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          pattern: unit-shard-*
+          path: shard-data
+          merge-multiple: true
+
+      # Equal digests, a pure assignment function and sum(selected) == total
+      # prove the shards partitioned the same suite (tests/_ci_shard_plugin.py).
+      - name: Check the shards partition the unit suite
+        run: uv run python -m tests._ci_shard_plugin shard-data
+
+      # `coverage combine` takes the explicit file paths: a directory argument
+      # would pick up only `.coverage.*` names. This job passes no `--cov`, so
+      # the XML is written with a single `<source>` (the repo root) and
+      # repo-relative filenames, which diff-cover resolves.
+      # No shard's data may be dropped: every report needs its coverage file,
+      # and `combine` skips an unreadable file (leaving it on disk) yet succeeds.
+      - name: Combine shard coverage
+        run: |
+          for report in shard-data/report-*.json; do
+            shard="${report##*/report-}"
+            data="shard-data/coverage-${shard%.json}"
+            if [ ! -s "$data" ]; then
+              echo "::error::missing or empty shard coverage file: $data"
+              exit 1
+            fi
+          done
+          uv run coverage combine shard-data/coverage-*
+          for data in shard-data/coverage-*; do
+            if [ -e "$data" ]; then
+              echo "::error::shard coverage file was not combined: $data"
+              exit 1
+            fi
+          done
+          uv run coverage xml
+
+      # One floor per source tree, read from the combined `.coverage` file
+      # (#2249). Ratchet: when a PR lifts `.claude/scripts` coverage, raise its
+      # floor in the same PR to floor(measured) - 2; never lower it.
       - name: Coverage floors (per source tree)
         run: |
           uv run coverage report --include='src/cw/*' --fail-under=88
           uv run coverage report --include='.claude/scripts/*' --fail-under=84
-
-      # The unit run already collected every test. Reopen only modules with
-      # integration cases, including modules that mix both markers.
-      - name: Test (integration)
-        run: uv run pytest @"$RUNNER_TEMP/integration.txt" --tb=short -m integration
 
       - name: Patch coverage (diff-cover vs origin/main)
         if: github.event_name == 'pull_request'
@@ -115,6 +229,7 @@ jobs:
           name: coverage-xml
           path: coverage.xml
           if-no-files-found: error
+          overwrite: true
 
       # Merge-time re-check (#3190). The checkout above is GitHub's merge ref as of the
       # last push, so a release cut that landed since is invisible to the freeze step.
