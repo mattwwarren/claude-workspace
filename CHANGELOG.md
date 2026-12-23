@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `/guided-issue TICKET` works one ticket through intake, plan, implementation, review and finalize in your own Claude Code session, with a stop before each side effect and no dispatcher. `cw guided status|record|push|comment` decide where it resumes and skip a push or comment that already happened. It has not been run live yet (#4422).
+- `cw review adjudicate --no-debt-filing` stamps the verdict and writes `--deferred-findings-out` but files no review debt, whatever the session context says. `/guided-issue` uses it (#4422).
+- `prep_pr_finalize.py no-arm set|status|release` withholds auto-merge for one branch. `/guided-issue` sets it; only you release it (#4422).
+
 ### Changed
 
 - `cw dev-queue requeue --stage`, `add --stage` and `add --adopt-pr` now check operator stops: `impl_gate`, `review_gate`, `finalize_gate`, `signoff` and `scope_hint: large`. Your command releases only the stop before the stage it names, and refuses if it would also jump an earlier one. For example, `add --stage finalize` refuses on a lane with `review_gate: manual`. Inside a dispatch worker, any stop in the way refuses the command, so a worker can no longer requeue a `scope_hint: large` ticket to `finalize`. Nothing changes for a ticket with none of these stops (#4423).

@@ -11,7 +11,8 @@ not one class:
     :class:`FakePostCommentGh` (``cw.tracker_post`` posting),
     :class:`ReadyGh` (``prep_pr_finalize.run`` for ``gh pr ready``),
     :class:`FakeGhComment` (``cw.gh._sp.run`` for ``gh issue comment``),
-    :class:`FakeGhCli` (a generic scripted ``subprocess.run``), the
+    :class:`FakeGhCli` (a generic scripted ``subprocess.run``),
+    :class:`StatefulGhCli` (the same with a comment thread and a PR list), the
     ``stub_gh*`` shell shims for workflow and script tests, and
     ``FakeGhHead`` (defined in ``tests/_changelog_repair_helpers.py``,
     re-exported lazily below).
@@ -101,6 +102,7 @@ __all__ = [
     "RecordingShim",
     "ScriptStub",
     "ScriptedCodexRunner",
+    "StatefulGhCli",
     "any_call",
     "argv_has",
     "assert_gh_calls",
@@ -1191,6 +1193,66 @@ class FakeGhCli:
         """Patch *target* (dotted path) with this fake; return it."""
         monkeypatch.setattr(target, self)
         return self
+
+
+class StatefulGhCli(FakeGhCli):
+    """A :class:`FakeGhCli` that remembers one issue thread and a PR list.
+
+    ``issue view --json comments`` returns :attr:`thread`, ``issue comment``
+    appends to it, ``pr list --head`` filters :attr:`prs` by ``headRefName`` and
+    ``pr view <url>`` returns that PR. A scripted :meth:`reply` wins over the
+    state, so a test can make one call fail.
+    """
+
+    REPO_URL = "https://github.com/acme/repo"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.thread: list[dict[str, object]] = []
+        self.prs: list[dict[str, object]] = []
+
+    def add_pr(self, number: int, branch: str, head: str, state: str = "OPEN") -> str:
+        """Add an unarmed PR into ``main``, newest first; return its URL."""
+        url = f"{self.REPO_URL}/pull/{number}"
+        self.prs.insert(
+            0,
+            {
+                "number": number,
+                "url": url,
+                "state": state,
+                "mergedAt": None,
+                "headRefName": branch,
+                "headRefOid": head,
+                "baseRefName": "main",
+                "autoMergeRequest": None,
+            },
+        )
+        return url
+
+    def _post(self) -> str:
+        body = (self.records[-1].stdin or b"").decode()
+        url = f"{self.REPO_URL}/issues/1#issuecomment-{len(self.thread) + 1}"
+        self.thread.append({"url": url, "body": body})
+        return url
+
+    def _match(self, args: Sequence[str]) -> _ScriptedReply | None:
+        scripted = super()._match(args)
+        if scripted is not None:
+            return scripted
+        verb = tuple(args[:2])
+        stdout: str | None = None
+        if verb == ("issue", "view"):
+            stdout = json.dumps({"comments": self.thread})
+        elif verb == ("issue", "comment"):
+            stdout = self._post()
+        elif verb == ("pr", "list"):
+            head = args[list(args).index("--head") + 1]
+            stdout = json.dumps([p for p in self.prs if p["headRefName"] == head])
+        elif verb == ("pr", "view"):
+            stdout = json.dumps(next(p for p in self.prs if p["url"] == args[2]))
+        if stdout is None:
+            return None
+        return _ScriptedReply(verb, GhReply(0, stdout, ""), None)
 
 
 class AbsentToolCli:

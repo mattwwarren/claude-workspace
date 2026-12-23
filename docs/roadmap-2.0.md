@@ -50,7 +50,7 @@ The first run may use `gh` and the harness’s own workers. Use a small issue wi
 | Review | Repository rules, reviewers and permission to apply fixes | Rules actually loaded, findings and any changes |
 | Finalize | Required checks and permission to publish the PR | PR URL, correct head, auto-merge off and no merge |
 
-Today's interactive [auto-dev](../.claude/commands/auto-dev.md) chains phases and can skip approvals. Test the packaged phase commands individually before publishing a recipe. Preserve the parent command’s preflight and PR hygiene checks, verify context survives each handoff, and resume after an interruption without duplicating a push or PR. If a guided skill is needed, have it call the existing phases and pause at their boundaries. Keep the person’s one-time decisions separate from reusable repository settings.
+Today's interactive [auto-dev](../.claude/commands/auto-dev.md) chains phases and can skip approvals. Test the packaged phase commands individually before publishing a recipe. Preserve the parent command’s preflight and PR hygiene checks, verify context survives each handoff, and resume after an interruption without duplicating a push or PR. [`/guided-issue`](../.claude/skills/guided-issue/SKILL.md) calls the existing phases and pauses before each side effect; its [live rehearsal](rfc-0026-a2-guided-rehearsal-2026-12.md) has not been run. Keep the person’s one-time decisions separate from reusable repository settings.
 
 ### Manage the queue
 

@@ -567,15 +567,18 @@ Run this exact check before spawning:
 ```bash
 if [ -f ".claude/cw-context.json" ]; then
   IN_DISPATCH_WORKTREE=true   # cw provisioned this worktree (dispatch OR standalone `cw spawn`)
+elif [ "$(git branch --show-current)" = "<branch-name>" ]; then
+  IN_DISPATCH_WORKTREE=true   # no context, but this checkout is already on the ticket's branch
 else
-  IN_DISPATCH_WORKTREE=false  # interactive hand-run from a normal checkout — the ONLY isolation case
+  IN_DISPATCH_WORKTREE=false  # interactive hand-run from a checkout on another branch — the ONLY isolation case
 fi
 ```
 
 `cw-context.json` is written into the worktree by **both** dispatch and standalone
 `cw spawn` (`src/cw/spawn.py`), so for every headless/cw-driven finalize the answer is
-`true`. `isolation: "worktree"` is reserved for a human hand-running `/auto-dev-finalize`
-from a normal checkout.
+`true`. A hand-run whose checkout is already on `<branch-name>` is also `true`: a second
+worktree on that branch would collide the same way. `isolation: "worktree"` is reserved for
+a human hand-running `/auto-dev-finalize` from a checkout on another branch.
 
 <!-- el: finalize.pre-spawn-gate-run -->
 #### Step 4c.1b — run the quality gates here before spawning (headless only)
@@ -618,7 +621,8 @@ result per the two cases below:
 
 - **`IN_DISPATCH_WORKTREE=true` (default for every headless/cw-spawned run): OMIT
   `isolation: "worktree"` entirely.** Spawn scoped to the session cwd (`worktree_path` in
-  `.claude/cw-context.json` is the authoritative anchor) — no nested worktree, so no branch
+  `.claude/cw-context.json` is the authoritative anchor, or the checkout root when there is no
+  context file) — no nested worktree, so no branch
   collision and no primary-checkout path to `cd` into. **Keep the git-refresh sequence below
   unconditionally** (fetch + `checkout -B` + the merge probe, merging `origin/<base>` only on a
   conflict); it runs against the session cwd instead of a spawned worktree.
@@ -1154,7 +1158,7 @@ After `/prep-pr` returns with a PR number:
    2. Ship anyway — proceed to auto-merge (you'll attach evidence post-merge)
    3. Hold — leave PR open, do NOT enable auto-merge, exit ticket
    ```
-   - **Capture now** → apply the same Dispatch Detection test as Step 4c (`.claude/cw-context.json` present). **In a dispatch worktree:** spawn a `general-purpose` agent (`subagent_type: "general-purpose"`, `model: "haiku"`, no `isolation` key) scoped to the session cwd — same #766/#1047 rationale as Step 4c. **Otherwise:** spawn a `general-purpose` agent (`subagent_type: "general-purpose"`, `isolation: "worktree"`, `model: "haiku"`). Agent spawns are async unconditionally (`run_in_background` is not one of their parameters) — end the turn and resume on the completion notification rather than polling. This async-dispatch exemption is scoped to the Agent tool's subagent spawn only — it does not extend to a raw Bash call; see `auto-dev.md`'s Worker Execution Discipline section for the no-backgrounding rule that applies there. **Non-Claude executor (opencode FINALIZE, #1670):** this file is also consumed by `opencode run`, which has no Agent tool, no Stop hook, and no completion notifications — there, do NOT attempt a spawn or a turn-end wait; run the capture inline in the current session and keep going. Either way, pass the playwright-cli capture + `gh pr edit --body` instructions from the project's `/ship-it` Step 6b. Re-run this gate after the agent returns; max 2 capture attempts before falling through to "Hold".
+   - **Capture now** → apply the same Dispatch Detection test as Step 4c (`.claude/cw-context.json` present, or the checkout is on `<branch-name>`). **In a dispatch worktree:** spawn a `general-purpose` agent (`subagent_type: "general-purpose"`, `model: "haiku"`, no `isolation` key) scoped to the session cwd — same rationale as Step 4c. **Otherwise:** spawn a `general-purpose` agent (`subagent_type: "general-purpose"`, `isolation: "worktree"`, `model: "haiku"`). Agent spawns are async unconditionally (`run_in_background` is not one of their parameters) — end the turn and resume on the completion notification rather than polling. This async-dispatch exemption is scoped to the Agent tool's subagent spawn only — it does not extend to a raw Bash call; see `auto-dev.md`'s Worker Execution Discipline section for the no-backgrounding rule that applies there. **Non-Claude executor (opencode FINALIZE):** this file is also consumed by `opencode run`, which has no Agent tool, no Stop hook, and no completion notifications — there, do NOT attempt a spawn or a turn-end wait; run the capture inline in the current session and keep going. Either way, pass the playwright-cli capture + `gh pr edit --body` instructions from the project's `/ship-it` Step 6b. Re-run this gate after the agent returns; max 2 capture attempts before falling through to "Hold".
    - **Ship anyway** → continue to step 2 (auto-merge enable). Append `"ui_evidence_missing_user_override"` to `friction_highlights`.
    - **Hold** → skip step 2 entirely (do NOT enable auto-merge). The PR waits for the orchestrator to attach evidence and arm with `~/.claude/scripts/prep_pr_finalize.py arm-automerge <PR number> --repo-path <worktree> --head-sha <head-sha>`; if that refuses, the PR stays open for a human. Set `pr.auto_merge: false` and `next_actions: ["attach_ui_evidence"]`.
 

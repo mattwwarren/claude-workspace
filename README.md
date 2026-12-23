@@ -265,6 +265,7 @@ These are invoked inside a Claude Code session and form the daily operational to
 | Command | When to use |
 |---------|-------------|
 | `/auto-dev <ticket-id>` | Full automated pipeline: intake → plan → impl → review → PR. Main driver for individual tickets in interactive mode. |
+| `/guided-issue <ticket-id>` | The same five phases by hand: it stops for your go before each side effect and needs no dispatcher. Use it for a first run. It has not yet been exercised live. |
 | `/auto-dev --headless` | Same pipeline, no interactive prompts. This is what `cw dev-queue run` dispatches workers to run. |
 | `/harden-ticket <id>` | Pre-flight sweep: resolves technical ambiguities, escalates product forks, posts **Pre-flight Resolutions** comment. Run before every non-trivial dispatch. |
 

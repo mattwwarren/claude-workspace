@@ -4554,3 +4554,313 @@ def test_script_withholding_scan_is_linear_on_adversarial_input() -> None:
 def test_cap_gh_stderr_withholds_escaped_json_before_cut() -> None:
     text = r"{\"password\": \"" + "X" * _mod.GH_STDERR_LIMIT + r"\"}"
     assert _mod._cap_gh_stderr(text) == _mod.WITHHELD_LINE
+
+
+# --- no-arm marker: a person's run withholds auto-merge for one branch ---
+
+
+def _no_arm(
+    capsys: pytest.CaptureFixture[str], repo: Path, sub: str, *extra: str
+) -> tuple[int, dict[str, object], str]:
+    code = _mod.main(["no-arm", sub, *extra, "--repo-path", str(repo)])
+    captured = capsys.readouterr()
+    return code, json.loads(captured.out) if captured.out else {}, captured.err
+
+
+def _head_view(branch: str, *, armed: bool = False) -> str:
+    """The ``gh pr view`` JSON of an open PR whose head is *branch*."""
+    merge = {"mergeMethod": "SQUASH"} if armed else None
+    return json.dumps(
+        {
+            "state": "OPEN",
+            "autoMergeRequest": merge,
+            "baseRefName": "main",
+            "headRefName": branch,
+        }
+    )
+
+
+def _arm_pr_from(
+    repo: Path, tmp_path: Path, branch: str, label: str
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Arm a PR headed by *branch*, with *repo* as ``--repo-path``."""
+    root = tmp_path / label
+    root.mkdir()
+    fake_bin = stub_gh_arm(
+        root,
+        [(0, "", _head_view(branch, armed=True))],
+        initial_view=_head_view(branch),
+    )
+    return _run_arm(repo, fake_bin, head_sha=_head(repo)), fake_bin
+
+
+def _assert_not_armed(
+    result: subprocess.CompletedProcess[str], fake_bin: Path, branch: str
+) -> None:
+    assert result.returncode == 3, result.stderr
+    out = json.loads(result.stdout)
+    assert (out["status"], out["attempts"]) == ("skipped", 0)
+    for text in (out["detail"], result.stderr):
+        assert f"no-arm marker for branch {branch}" in text
+        assert "no-arm release" in text
+    assert _merge_calls(fake_bin) == []
+
+
+def test_no_arm_round_trip(
+    hold_wt: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    unmarked = {"branch": "feat", "marked": False}
+    assert _no_arm(capsys, hold_wt, "status")[:2] == (0, unmarked)
+    assert _no_arm(capsys, hold_wt, "set")[:2] == (
+        0,
+        {"branch": "feat", "marked": True},
+    )
+    assert _no_arm(capsys, hold_wt, "set")[0] == 0
+    assert _no_arm(capsys, hold_wt, "status")[1]["marked"] is True
+    assert git_in(hold_wt, "status", "--porcelain") == ""
+
+    allowed = _run_check_allowed(hold_wt)
+    assert (allowed.stdout.strip(), allowed.returncode) == ("false", 1)
+    assert "no-arm marker for branch feat" in allowed.stderr
+    assert "no-arm release" in allowed.stderr
+    assert "pr.auto_merge: false" not in allowed.stderr
+    _assert_not_armed(*_arm_pr_from(hold_wt, tmp_path, "feat", "gh"), "feat")
+
+    assert _no_arm(capsys, hold_wt, "release")[:2] == (0, unmarked)
+    assert _no_arm(capsys, hold_wt, "release")[0] == 0
+    _assert_arms(hold_wt, tmp_path, _head(hold_wt))
+
+
+def test_no_arm_survives_ci_hold_release(
+    hold_wt: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    _hold_set(hold_wt)
+    assert _hold(hold_wt, "release").returncode == 0
+    assert _no_arm(capsys, hold_wt, "status")[1]["marked"] is True
+    assert _run_check_allowed(hold_wt).returncode == 1
+
+
+def test_no_arm_is_per_branch(
+    arm_repo: Path, hold_wt: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    assert _run_check_allowed(arm_repo).returncode == 0
+    result, fake_bin = _arm_pr_from(arm_repo, tmp_path, "main", "gh")
+    assert result.returncode == 0, result.stderr
+    assert len(_merge_calls(fake_bin)) == 1
+
+
+def test_no_arm_slash_branches_do_not_collide(
+    arm_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, arm_repo, "set", "--branch", "dev/1")
+    for other in ("dev", "dev%2F1", "dev/1/x"):
+        status = _no_arm(capsys, arm_repo, "status", "--branch", other)[1]
+        assert status == {"branch": other, "marked": False}
+
+
+def test_no_arm_outlives_the_worktree_and_releases_by_branch(
+    arm_repo: Path, hold_wt: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    git_in(arm_repo, "worktree", "remove", str(hold_wt))
+    _assert_not_armed(*_arm_pr_from(arm_repo, tmp_path, "feat", "gh"), "feat")
+    _no_arm(capsys, arm_repo, "release", "--branch", "feat")
+    result, _ = _arm_pr_from(arm_repo, tmp_path, "feat", "gh_released")
+    assert result.returncode == 0, result.stderr
+
+
+def test_no_arm_applies_to_a_sibling_checkout_of_the_branch(
+    arm_repo: Path, hold_wt: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    sibling = tmp_path / "sibling"
+    git_in(arm_repo, "worktree", "add", "--force", str(sibling), "feat")
+    assert _run_check_allowed(sibling).returncode == 1
+
+
+def test_no_arm_from_a_detached_tree_follows_the_pr_head(
+    arm_repo: Path, hold_wt: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    scratch = tmp_path / "scratch"
+    git_in(arm_repo, "worktree", "add", "--detach", str(scratch), "feat")
+    assert _run_check_allowed(scratch).returncode == 0
+    _assert_not_armed(*_arm_pr_from(scratch, tmp_path, "feat", "gh"), "feat")
+    result, _ = _arm_pr_from(scratch, tmp_path, "other", "gh_other")
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("view", ["{}", "not json"])
+def test_no_arm_unreadable_pr_head_refuses_while_a_marker_exists(
+    arm_repo: Path,
+    hold_wt: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    view: str,
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    fake_bin = stub_gh_arm(tmp_path, [(0, "", ARM_VIEW_ARMED)], initial_view=view)
+    result = _run_arm(arm_repo, fake_bin)
+    assert result.returncode == 1
+    out = json.loads(result.stdout)
+    assert out["attempts"] == 0
+    assert out["gh_stderr"].startswith("pr_head_unreadable: ")
+    assert result.stderr.startswith("ERROR: pr_head_unreadable: ")
+    assert _merge_calls(fake_bin) == []
+
+
+def test_arm_reads_no_pr_head_without_a_marker(arm_repo: Path, tmp_path: Path) -> None:
+    fake_bin = _fake_gh(tmp_path, "gh")
+    assert _run_arm(arm_repo, fake_bin).returncode == 0
+    assert not [c for c in gh_calls(fake_bin) if "headRefName" in c]
+
+
+def test_no_arm_in_process_arm_paths(
+    arm_repo: Path,
+    hold_wt: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In-process twins of the arm cases (a subprocess leaves coverage blind)."""
+    _no_arm(capsys, hold_wt, "set")
+    monkeypatch.setattr(_mod.shutil, "which", lambda _name: "/usr/bin/gh")
+    argv = ["arm-automerge", _ARM_PR, "--head-sha", _SHA, "--backoff-seconds", "0"]
+    argv += ["--attempts", "2", "--repo-path", str(arm_repo)]
+    real = _mod._bounded
+    replies: list[subprocess.CompletedProcess[str] | OSError] = []
+
+    def _bounded(cmd: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+        if cmd[0] != "gh":
+            done: subprocess.CompletedProcess[str] = real(cmd, cwd=cwd)
+            return done
+        reply = replies.pop(0)
+        if isinstance(reply, OSError):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(_mod, "_bounded", _bounded)
+    failed = subprocess.CompletedProcess(["gh"], 1, "", "HTTP 502")
+    marked = subprocess.CompletedProcess(["gh"], 0, _head_view("feat"), "")
+
+    replies[:] = [failed, marked]
+    assert _mod.main(argv) == 3
+    assert json.loads(capsys.readouterr().out)["status"] == "skipped"
+
+    replies[:] = [failed, OSError("boom")]
+    assert _mod.main(argv) == 1
+    assert "pr_head_unreadable: " in capsys.readouterr().err
+    assert replies == []
+
+
+def test_no_arm_check_in_process(
+    hold_wt: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    argv = ["check-automerge-allowed", "--repo-path", str(hold_wt)]
+    assert _mod.main(argv) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "false\n"
+    assert "no-arm marker for branch feat" in captured.err
+
+
+def test_no_arm_verify_downgrades_with_its_own_warning(
+    monkeypatch: pytest.MonkeyPatch, hold_wt: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    payload = _verify_without_pr(
+        monkeypatch, hold_wt, capsys, "--require-automerge", "--require-monitor"
+    )
+    assert _find_check(payload, "automerge-enabled")["required"] is False
+    assert _find_check(payload, "monitor-registered")["required"] is False
+    warnings = _downgrade_warnings(payload)
+    assert len(warnings) == 1
+    assert warnings[0].startswith("no-arm marker for branch feat")
+
+
+@pytest.mark.parametrize(("branch", "required"), [("feat", False), ("other", True)])
+def test_no_arm_verify_follows_the_pr_branch_not_the_checkout(
+    monkeypatch: pytest.MonkeyPatch,
+    arm_repo: Path,
+    hold_wt: Path,
+    capsys: pytest.CaptureFixture[str],
+    branch: str,
+    required: bool,
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    payload = _verify_without_pr(
+        monkeypatch, arm_repo, capsys, "--require-automerge", "--branch", branch
+    )
+    assert _find_check(payload, "automerge-enabled")["required"] is required
+
+
+def test_no_arm_verify_hold_warning_keeps_precedence(
+    monkeypatch: pytest.MonkeyPatch, hold_wt: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    _hold_set(hold_wt)
+    payload = _verify_without_pr(monkeypatch, hold_wt, capsys, "--require-automerge")
+    assert _downgrade_warnings(payload)[0].startswith("ci-evidence hold active")
+
+
+def test_no_arm_command_errors(
+    arm_repo: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert _no_arm(capsys, plain, "status")[0] == 2
+
+    git_in(arm_repo, "checkout", "--detach")
+    code, _, err = _no_arm(capsys, arm_repo, "set")
+    assert code == 2
+    assert "detached" in err
+
+    # A directory where the marker belongs: present, and not removable as a file.
+    marker_dir = arm_repo / ".git" / "cw-no-arm"
+    (marker_dir / "feat").mkdir(parents=True)
+    code, _, err = _no_arm(capsys, arm_repo, "release", "--branch", "feat")
+    assert code == 1
+    assert "could not remove" in err
+    (marker_dir / "feat").rmdir()
+    marker_dir.rmdir()
+    marker_dir.write_text("a file")
+    code, _, err = _no_arm(capsys, arm_repo, "set", "--branch", "feat")
+    assert code == 1
+    assert "could not write" in err
+
+    monkeypatch.setattr(_mod, "_no_arm_dir", lambda _repo: None)
+    for sub in ("set", "release"):
+        code, _, err = _no_arm(capsys, arm_repo, sub, "--branch", "feat")
+        assert code == 1
+        assert "cannot resolve" in err
+
+
+def test_no_arm_unresolvable_or_unreadable_marker_counts_as_marked(
+    arm_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = Path.lstat
+
+    def _denied(self: Path) -> os.stat_result:
+        if "cw-no-arm" in self.parts:
+            raise PermissionError
+        return real(self)
+
+    monkeypatch.setattr(Path, "lstat", _denied)
+    assert _mod._no_arm_marked(arm_repo, "main") is True
+    monkeypatch.undo()
+    monkeypatch.setattr(_mod, "_no_arm_dir", lambda _repo: None)
+    assert _mod._no_arm_marked(arm_repo, "main") is True
+    assert _mod._any_no_arm_marker(arm_repo) is True
+    assert _mod._no_arm_marked(tmp_path, "main") is False
+
+
+def test_any_no_arm_marker_fails_closed_on_an_unlistable_directory(
+    arm_repo: Path,
+) -> None:
+    assert _mod._any_no_arm_marker(arm_repo) is False
+    (arm_repo / ".git" / "cw-no-arm").write_text("a file")
+    assert _mod._any_no_arm_marker(arm_repo) is True

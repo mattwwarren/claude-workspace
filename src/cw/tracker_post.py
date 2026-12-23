@@ -47,6 +47,7 @@ __all__ = [
     "PostResult",
     "PostStatus",
     "PostedPart",
+    "fetch_thread",
     "find_comment_body",
     "normalize_for_compare",
     "parse_comment_url",
@@ -359,6 +360,15 @@ def find_comment_body(comments: Sequence[dict[str, object]], url: str) -> str | 
         if comment.get("url") == url and isinstance(body, str):
             return body
     return None
+
+
+def fetch_thread(ticket_id: str, *, cwd: Path | None) -> list[dict[str, object]] | None:
+    """The comments of *ticket_id*, to dedupe a post against; None if unreadable.
+
+    For a poster deciding whether its comment is already there, never for
+    reading the ticket as stage input (that is ``cw.ticket_snapshot``).
+    """
+    return fetch_issue_comments(ticket_id, FETCH_COMMENTS_TIMEOUT, cwd=cwd)
 
 
 def _read_back(
