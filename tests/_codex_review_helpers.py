@@ -1135,13 +1135,28 @@ class PrepPrStateStub:
         *,
         park: dict[str, object] | None = None,
         skip: tuple[tuple[str, tuple[str, ...]], ...] = (),
+        required: tuple[tuple[str, tuple[str, ...]], ...] = (),
+        pending: tuple[str, ...] = (),
     ) -> None:
-        """Make ``ci-reuse-plan`` answer *park* / *skip*; every other gate runs."""
+        """Make ``ci-reuse-plan`` answer *park* / *skip*; every other gate runs.
+
+        *required* entries are skips whose checks are all required on the base
+        branch; the gates named in *pending* are not green yet (#4539).
+        """
+        entries: list[dict[str, object]] = [
+            {"gate": g, "checks": list(c)} for g, c in skip
+        ]
+        entries += [
+            {"gate": g, "checks": list(c), "required": True} for g, c in required
+        ]
+        for entry in entries:
+            if entry["gate"] in pending:
+                entry["pending"] = True
         names = [str(g["name"]) for g in self.gates_config()]
-        skipped = {gate for gate, _ in skip}
+        skipped = {entry["gate"] for entry in entries}
         body: dict[str, object] = {
             "park": park,
-            "skip": [] if park else [{"gate": g, "checks": list(c)} for g, c in skip],
+            "skip": [] if park else entries,
             "run": [] if park else [n for n in names if n not in skipped],
         }
         self.set(reuse_plan_raw=json.dumps(body))

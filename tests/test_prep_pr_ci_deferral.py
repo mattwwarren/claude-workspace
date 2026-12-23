@@ -286,6 +286,7 @@ def _reuse_plan(
     monkeypatch.setattr(_mod, "_run_git", git_returning(HEAD))
     monkeypatch.setattr(_mod, "_pr_state", github.pr_state)
     monkeypatch.setattr(_mod, "_check_entries", github.check_entries)
+    monkeypatch.setattr(_mod, "_required_on_base", github.required_on_base)
     plan: dict[str, Any] = _mod.ci_reuse_plan(7, repo, base)
     return plan
 
@@ -553,6 +554,7 @@ class TestCiReusePlanCli:
         github = Github(pr(base="develop"), _green())
         monkeypatch.setattr(_mod, "_pr_state", github.pr_state)
         monkeypatch.setattr(_mod, "_check_entries", github.check_entries)
+        monkeypatch.setattr(_mod, "_required_on_base", github.required_on_base)
         out = _run_cli(
             monkeypatch, capsys, *self._argv("--repo", "o/r", "--base", "develop")
         )
@@ -571,6 +573,7 @@ class TestCiReusePlanCli:
         github = Github(pr(), {CHECK: []})
         monkeypatch.setattr(_mod, "_pr_state", github.pr_state)
         monkeypatch.setattr(_mod, "_check_entries", github.check_entries)
+        monkeypatch.setattr(_mod, "_required_on_base", github.required_on_base)
         out = _run_cli(monkeypatch, capsys, *self._argv())
         assert out["park"]["flavor"] == "pending"
         assert bases == ["main"]

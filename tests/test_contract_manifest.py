@@ -1305,6 +1305,19 @@ def test_ci_deferred_create_path_element() -> None:
     assert "awaiting_ci_evidence" in codex.reason
 
 
+def test_ci_evidence_arm_gate_element_records_the_codex_divergence() -> None:
+    """#4539: the claude lane waits for a mapped check; codex parks at once."""
+    elements = _manifest().elements
+    element = elements["finalize.ci-evidence-arm-gate"]
+    neighbour = elements["finalize.ci-deferred-create-path"]
+    for backend in set(element.cells) - {CODEX_BACKEND}:
+        assert element.cells[backend] == neighbour.cells[backend], backend
+    codex = element.cells[CODEX_BACKEND]
+    assert isinstance(codex, NotApplicableDisposition)
+    assert "never waits on gh event listen" in codex.reason
+    assert "parks awaiting_ci_evidence at once" in codex.reason
+
+
 def test_codex_gate_reasons_name_the_ci_evidence_deferral() -> None:
     for element_id in ("prep-pr.detect-quality-gates", "prep-pr.run-quality-gates"):
         cell = _real_cell(element_id, CODEX_BACKEND)

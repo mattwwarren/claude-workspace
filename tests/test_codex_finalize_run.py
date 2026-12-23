@@ -2314,6 +2314,76 @@ def test_a_deferred_gate_creates_the_pr_unarmed_and_parks(
     assert mergeability == []
 
 
+def test_a_deferred_gate_required_on_the_base_releases_the_hold_and_arms(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    h = harness(gates=_logged_gate(tmp_path, "lint", "fmt"))
+    h.gates.defer(("lint", ("ci-lint",)))
+    h.gates.reuse_plan(required=(("lint", ("ci-lint",)),), pending=("lint",))
+    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    result = h.run()
+    assert result.status == "shipped"
+    assert result.pr is not None
+    assert result.pr.auto_merge is True
+    assert _arm_names(h) == ["ci-hold", "check-automerge-allowed", "arm-automerge"]
+    assert h.arm.calls()[2][-2:] == ["--head-sha", h.head]
+    assert _gates_ran(tmp_path) == ["fmt"]
+    assert (
+        "create_path_gate_ci_required: lint via ci-lint" in result.friction_highlights
+    )
+    assert "ci-reuse-plan --pr 7 --base main" in h.gates.calls()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"skip": (("lint", ("ci-lint",)),)},
+        {"park": _park_plan("pending", "queued")},
+        {"park": _park_plan("red", "failure")},
+        None,
+    ],
+    ids=["green-not-required", "pending", "red", "unavailable"],
+)
+def test_a_deferred_gate_not_proven_required_parks_deferred_at_once(
+    harness: Callable[..., Harness], tmp_path: Path, answer: dict[str, Any] | None
+) -> None:
+    h = harness(gates=_logged_gate(tmp_path, "lint"))
+    h.gates.defer(("lint", ("ci-lint",)))
+    if answer is None:
+        h.gates.set(reuse_plan_exit=2)
+    else:
+        h.gates.reuse_plan(**answer)
+    h.turn()
+    result = h.run()
+    _assert_block(result, "awaiting_ci_evidence", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.details == (
+        f"ci_evidence_deferred: PR #{PR_NUMBER} ({PR_URL}) at head {h.head}: gate "
+        "lint mapped to check(s) ci-lint deferred to CI and not run locally. "
+        "cw did not arm auto-merge."
+    )
+    assert h.arm.calls() == []
+
+
+def test_a_failing_release_on_the_create_path_parks_hold_error(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    h = harness(gates=_logged_gate(tmp_path, "lint"))
+    h.gates.defer(("lint", ("ci-lint",)))
+    h.gates.reuse_plan(required=(("lint", ("ci-lint",)),))
+    h.arm = stub_prep_pr_finalize(Path.home(), hold_exit=1, hold_stderr="boom")
+    h.turn()
+    result = h.run()
+    _assert_block(result, "awaiting_ci_evidence", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.details == (
+        f"ci_evidence_hold_error: PR #{PR_NUMBER} ({PR_URL}) at head {h.head}: "
+        "ci-hold release failed (exit 1: boom). cw did not arm auto-merge."
+    )
+    assert _arm_names(h) == ["ci-hold"]
+    assert h.gh_argvs("pr", "merge") == []
+
+
 def test_a_partial_deferral_runs_the_unmapped_gate_before_the_park(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
