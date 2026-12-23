@@ -24,6 +24,7 @@ from cw.auto_dev_result import AutoDevResult
 from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_finalize_stage
 from cw.codex_finalize import _run
+from cw.codex_finalize._prompt import render_finalize_prompt
 from cw.codex_finalize._ship import _context
 from cw.codex_review import _CODEX_FINALIZE_BLOCKED_NEXT_ACTIONS
 from cw.codex_runner import CodexRunResult
@@ -83,6 +84,8 @@ from tests.test_codex_plan_run import SID, TICKET, persisted_result, script_gh
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+
+    from tests._backend_mcp_helpers import McpStage
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 
@@ -1911,7 +1914,7 @@ def test_an_absent_plan_source_is_friction_and_the_run_still_ships(
 
 
 def _linear_client(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worktree: Path, state: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worktree: Path, state: McpStage
 ) -> ClientConfig:
     client = codex_tracker_client(tmp_path, {"codex": "linear"})
     _write_tracker_config(client.workspace_path, TRACKER_LINEAR)
@@ -1951,7 +1954,7 @@ def test_no_usable_snapshot_continues_with_no_ticket_text_and_never_blocks(
     h.turn()
     with patch(
         "cw.codex_finalize._run.render_finalize_prompt",
-        wraps=_run.render_finalize_prompt,
+        wraps=render_finalize_prompt,
     ) as spy:
         result = h.run()
     assert result.status == "shipped"
@@ -1979,7 +1982,7 @@ def test_a_failed_refresh_continues_on_the_last_snapshot_with_one_degraded_event
 
 
 def _courier_client(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str = "enabled"
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: McpStage = "enabled"
 ) -> ClientConfig:
     """A Linear client with a codex MCP binding and one operator id (#3760)."""
     client = codex_tracker_client(tmp_path, None)
@@ -2436,8 +2439,7 @@ def test_the_traced_gate_step_keeps_its_slot_and_receives_the_ci_context(
 ) -> None:
     h = harness().trace()
     h.turn()
-    spy = Mock(wraps=_run.run_finalize_quality_gates)
-    h.monkeypatch.setattr("cw.codex_finalize._run.run_finalize_quality_gates", spy)
+    spy = _spy(h, "run_finalize_quality_gates")
     result = h.run()
     assert result.status == "shipped"
     (call,) = spy.call_args_list
@@ -2463,8 +2465,7 @@ def test_the_gate_step_receives_the_clients_tolerated_paths(
         review=ReviewConfig(tolerated_worktree_paths=["tol.txt"]),
     )
     (h.worktree / "tol.txt").write_text("operator tool output\n", encoding="utf-8")
-    spy = Mock(wraps=_run.run_finalize_quality_gates)
-    h.monkeypatch.setattr("cw.codex_finalize._run.run_finalize_quality_gates", spy)
+    spy = _spy(h, "run_finalize_quality_gates")
     result = h.run()
     assert result.status == "shipped"
     (call,) = spy.call_args_list
@@ -2476,8 +2477,7 @@ def test_the_gate_step_receives_no_tolerated_paths_by_default(
 ) -> None:
     h = harness().trace()
     h.turn()
-    spy = Mock(wraps=_run.run_finalize_quality_gates)
-    h.monkeypatch.setattr("cw.codex_finalize._run.run_finalize_quality_gates", spy)
+    spy = _spy(h, "run_finalize_quality_gates")
     assert h.run().status == "shipped"
     (call,) = spy.call_args_list
     assert call.kwargs["tolerated"] == frozenset()
@@ -2488,8 +2488,7 @@ def test_a_reuse_pass_hands_the_bound_pr_to_the_consult(
 ) -> None:
     h = harness()
     h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("OPEN"))
-    spy = Mock(wraps=_run.run_finalize_quality_gates)
-    h.monkeypatch.setattr("cw.codex_finalize._run.run_finalize_quality_gates", spy)
+    spy = _spy(h, "run_finalize_quality_gates")
     assert h.run().status == "shipped"
     (call,) = spy.call_args_list
     assert call.kwargs["path"] == "reuse"
