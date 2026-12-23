@@ -766,9 +766,10 @@ def test_automate_never_touches_merge_settings(
     project = tmp_path / "repo" / ".claude" / "project-config.yaml"
     project.parent.mkdir(parents=True)
     project.write_text("pr:\n  auto_merge: false\n")
-    marker = tmp_path / "repo" / ".git" / "cw-no-arm"
-    marker.parent.mkdir()
-    marker.write_text("dev/123\n")
+    # prep_pr_finalize's layout: one empty file per quoted branch name.
+    marker = tmp_path / "repo" / ".git" / "cw-no-arm" / "dev%2F123"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
     _write_global("default_signoff: operator\n")
     write_clients_yaml(
         ClientSpec(CLIENT, tmp_path / "repo", extra={"review_gate": "manual"})
