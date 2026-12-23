@@ -430,8 +430,10 @@ class TestInFlight:
         with pytest.raises(CwError) as caught:
             automation.undo(CLIENT)
 
-        assert f"set review_gate: manual on lane 'a' of clients.{CLIENT}." in str(
-            caught.value
+        assert str(caught.value) == (
+            f"{self._LEAD}Dev-queue rows: 9 (running). Finish or cancel them and run"
+            f" again, or restore the stops by hand: in {clients_file()}, set"
+            f" review_gate: manual on lane 'a' of clients.{CLIENT}."
         )
         assert clients_file().read_bytes() == before
         assert automation_record_path(CLIENT).exists()
@@ -593,6 +595,29 @@ class TestUndo:
             (None, "review_gate", "manual", None),
             (None, "finalize_gate", "manual", None),
         ]
+
+    def test_nothing_restored_leaves_the_file_unwritten(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _client()
+        written = clients_file().read_text()
+        _apply(*ALL[:1])
+        clients_file().write_text(written)  # every stop taken out by hand
+        saved: list[Path] = []
+        monkeypatch.setattr(
+            automation, "atomic_write_text", lambda path, _text: saved.append(path)
+        )
+        undone = automation.undo(CLIENT)
+        assert (undone.changes, len(undone.kept), saved) == ([], 3, [])
+
+    def test_every_write_passes_the_real_state_guard(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _client()
+        guarded: list[Path] = []
+        monkeypatch.setattr(automation, "refuse_real_state_write", guarded.append)
+        _apply(*PLAN_AND_REVIEW)
+        assert guarded == [automation_record_path(CLIENT), clients_file()]
 
     def test_a_removed_lane_is_kept_out(self) -> None:
         _client([{"name": "a", "impl_gate": "manual"}, {"name": "b"}])

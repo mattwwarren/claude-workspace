@@ -264,6 +264,11 @@ class TestLocalResult:
         run.commit("late")
         assert _refusal(run) == f"{moved} origin"
 
+        # The later commit is on both sides, but nobody reviewed it.
+        git_in(run.worktree, "push", "origin", BRANCH)
+        assert _refusal(run) == f"{moved} origin"
+        git_in(run.worktree, "push", "--force", "origin", f"{reviewed}:{BRANCH}")
+
         # Origin moved while this clone's tracking ref still names the old tip.
         git_in(run.worktree, "push", "origin", BRANCH)
         git_in(run.worktree, "reset", "--hard", reviewed)

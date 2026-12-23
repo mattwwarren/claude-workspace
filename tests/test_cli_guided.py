@@ -7,6 +7,7 @@ ticket worktree, a bare origin and a stateful fake ``gh``.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from typing import TYPE_CHECKING
 
@@ -348,6 +349,13 @@ class TestRecordFinalize:
         run.through_plan()
         assert (run.worktree / ".cw" / "guided-state.lock").exists()
         assert run.status()["cw_files"] == ["guided-state.json", "plan.md"]
+
+    def test_a_lock_that_cannot_be_made_is_reported(self, run: GuidedRun) -> None:
+        cw_dir = run.worktree / ".cw"
+        shutil.rmtree(cw_dir, ignore_errors=True)
+        cw_dir.write_text("in the way")
+        result = run.invoke("record", "--phase", "plan")
+        assert error_text(result) == f"could not create {cw_dir}: File exists"
 
     @pytest.mark.parametrize("local", [True, False])
     def test_refused_without_a_pr_result(self, run: GuidedRun, local: bool) -> None:
