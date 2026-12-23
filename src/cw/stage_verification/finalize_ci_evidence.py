@@ -2,9 +2,11 @@
 
 When the base branch's committed ``quality_gates.ci_evidence`` maps a detected
 gate to CI checks, the create path does not run that gate before the PR exists
-(it is deferred and the stage parks ``awaiting_ci_evidence`` once the PR is
-created, unarmed) and the reuse path skips it only when every mapped check is
-green at the PR head. The decision is made once, by ``prep_pr_state.py``'s
+(it is deferred; once the PR is created the stage arms only when every deferred
+gate's checks are required on the base branch with no bypass, and otherwise
+parks ``awaiting_ci_evidence``, unarmed) and the reuse path skips it only when
+every mapped check is green at the PR head or required that way (#4539). Codex
+never waits for a check. The decision is made once, by ``prep_pr_state.py``'s
 ``ci-deferral`` and ``ci-reuse-plan``; this module shells that script and
 consumes its JSON, re-implementing no aggregation (R4). It never imports the
 script. Any failure to get a usable answer is "unavailable": the gates run
@@ -41,6 +43,9 @@ BlockFlavor = Literal["deferred", "pending", "red", "hold_error"]
 UNAVAILABLE_PREFIX: Final = "ci_evidence_unavailable: "
 CREATE_DEFERRED_PREFIX: Final = "create_path_gate_ci_deferred: "
 REUSE_COVERED_PREFIX: Final = "reuse_path_gate_ci_covered: "
+#: A gate not run because GitHub itself holds the merge for its checks (#4539).
+REUSE_REQUIRED_PREFIX: Final = "reuse_path_gate_ci_required: "
+CREATE_REQUIRED_PREFIX: Final = "create_path_gate_ci_required: "
 CI_DEFERRAL_COMMAND: Final = "ci-deferral"
 CI_REUSE_PLAN_COMMAND: Final = "ci-reuse-plan"
 CI_HOLD_COMMAND: Final = "ci-hold"
@@ -93,10 +98,15 @@ class ReusePark:
 
 @dataclass(frozen=True)
 class ReusePlan:
-    """The reuse decision: a park, or the gates to skip (and what to log)."""
+    """The reuse decision: a park, or the gates to skip (and what to log).
+
+    *required_names* are the skipped gates whose checks are all proven required
+    on the base branch, green or not.
+    """
 
     park: ReusePark | None = None
     skip_names: frozenset[str] = frozenset()
+    required_names: frozenset[str] = frozenset()
     friction: tuple[str, ...] = ()
 
 
@@ -186,6 +196,12 @@ def _gate_entries(raw: object, what: str) -> tuple[DeferredGate, ...]:
     return tuple(entries)
 
 
+def _flagged(raw: object, flag: str) -> frozenset[str]:
+    """The gates of *raw* (already checked by :func:`_gate_entries`) with *flag*."""
+    entries = raw if isinstance(raw, list) else []
+    return frozenset(entry["gate"] for entry in entries if entry.get(flag) is True)
+
+
 def _covered(entries: tuple[DeferredGate, ...], prefix: str) -> tuple[str, ...]:
     return tuple(f"{prefix}{e.gate} via {', '.join(e.checks)}" for e in entries)
 
@@ -264,13 +280,26 @@ def _reuse_plan(script: Path, worktree: Path, ctx: CiContext) -> ReusePlan:
     if "park" not in data:
         msg = "output has no park key"
         raise _UnavailableError(msg)
-    skipped = _gate_entries(data.get("skip"), "skip")
+    raw_skip = data.get("skip")
+    skipped = _gate_entries(raw_skip, "skip")
+    required = _flagged(raw_skip, "required")
+    pending = _flagged(raw_skip, "pending")
     park = _parse_park(data["park"])
     if park is not None:
         return ReusePlan(park=park)
     return ReusePlan(
         skip_names=frozenset(entry.gate for entry in skipped),
-        friction=_covered(skipped, REUSE_COVERED_PREFIX),
+        required_names=required,
+        friction=tuple(
+            line
+            for entry in skipped
+            for line in _covered(
+                (entry,),
+                REUSE_REQUIRED_PREFIX
+                if entry.gate in pending
+                else REUSE_COVERED_PREFIX,
+            )
+        ),
     )
 
 
@@ -284,6 +313,29 @@ def consult_reuse(script: Path, worktree: Path, ctx: CiContext) -> ReusePlan:
         return _reuse_plan(script, worktree, ctx)
     except _UnavailableError as exc:
         return ReusePlan(friction=(_unavailable(CI_REUSE_PLAN_COMMAND, exc.cause),))
+
+
+def release_if_required(
+    script: Path | None,
+    worktree: Path,
+    ctx: CiContext,
+    deferred: tuple[DeferredGate, ...],
+) -> list[str] | None:
+    """Friction lines when the create path may release the hold and arm, else ``None``.
+
+    Only when ``ci-reuse-plan`` parks nothing and every *deferred* gate is
+    proven required on the base branch: GitHub then holds the merge until its
+    checks report. A green check that is not required is not enough, and an
+    unavailable plan proves nothing. The caller does the release.
+    """
+    if script is None:
+        return None
+    plan = consult_reuse(script, worktree, ctx)
+    if plan.park is not None or not plan.required_names.issuperset(
+        gate.gate for gate in deferred
+    ):
+        return None
+    return list(_covered(deferred, CREATE_REQUIRED_PREFIX))
 
 
 # -- the park ------------------------------------------------------------------
@@ -400,7 +452,7 @@ def _hold_release(script: Path, worktree: Path) -> str | None:
 def release_ci_hold(
     worktree: Path, pr_info: dict[str, object], *, head: str | None = None
 ) -> FinalizeBlock | None:
-    """Release a CI-evidence hold before a reuse pass arms, or the ``hold_error`` block.
+    """Release a CI-evidence hold before a pass arms, or the ``hold_error`` block.
 
     Resolved through the arm seam's own probe (``_probe_arm_script``). A script
     without ``ci-hold`` cannot hold anything: skipped. A missing script, a

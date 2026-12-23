@@ -500,7 +500,9 @@ class FinalizeGateRun:
     """The quality-gate step: a block, the friction it logs, the gates CI owns.
 
     *deferred* is non-empty only on the create path, when the base branch maps
-    detected gates to CI checks; the caller parks once the PR exists.
+    detected gates to CI checks; once the PR exists the caller arms if every
+    one is required on the base branch, else parks. *ci_script* is the
+    ``prep_pr_state.py`` that deferred them, for that second consult.
     """
 
     block: FinalizeBlock | None = None
@@ -508,6 +510,7 @@ class FinalizeGateRun:
     deferred: tuple[DeferredGate, ...] = ()
     failed_gate: str = ""
     failed_output: str = ""
+    ci_script: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -567,7 +570,12 @@ def _nothing_to_run(
         tail = []
     else:
         tail = [f"{label}passed"]
-    return FinalizeGateRun(None, [*ci_plan.friction, *tail], ci_plan.deferred)
+    return FinalizeGateRun(
+        None,
+        [*ci_plan.friction, *tail],
+        ci_plan.deferred,
+        ci_script=ci_plan.plan.script,
+    )
 
 
 def _failure_block(path: str, failure: GateFailure) -> FinalizeBlock:
@@ -660,8 +668,9 @@ def run_finalize_quality_gates(
 
     Gates the base branch maps to CI (*ci*) do not run here: the create path
     defers them (returned in ``deferred``), the reuse path skips the ones
-    already green at the PR head and parks, as the returned block, on a
-    pending, missing or red mapped check. A consult that cannot answer runs
+    already green at the PR head or required on the base branch, and parks, as
+    the returned block, on a red mapped check or one that is pending or missing
+    and not required. A consult that cannot answer runs
     every gate locally.
 
     A red gate that left tracked files modified adds a bounded note naming them
@@ -693,7 +702,10 @@ def run_finalize_quality_gates(
     )
     if failure is None:
         return FinalizeGateRun(
-            None, [*ci_plan.friction, f"{label}passed"], ci_plan.deferred
+            None,
+            [*ci_plan.friction, f"{label}passed"],
+            ci_plan.deferred,
+            ci_script=ci_plan.plan.script,
         )
     block = _red_block(
         worktree, failure, path=path, ci_plan=ci_plan, scope=scope, ci=ci
