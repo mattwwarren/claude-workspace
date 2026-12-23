@@ -7,6 +7,8 @@ or a comment already happened.
 
 - ``status`` reads git, the ``.cw/`` files and the branch's pull request, and
   names the next phase. It writes nothing.
+- ``switch-check`` says whether the current directory can take the ticket
+  branch with ``git switch``, or why not. It writes nothing.
 - ``record`` stores a finished phase's commit in ``.cw/guided-state.json``.
 - ``push`` pushes the ticket branch unless origin already has HEAD.
 - ``comment`` posts a tracker comment unless an agent-authored one matches.
@@ -52,7 +54,9 @@ from cw.gh import (
     read_required_checks,
 )
 from cw.models.branch import resolve_feature_branch
+from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH
 from cw.redact_post_text import git_toplevel, redaction_anchors, resolve_home
+from cw.review_adjudication import DEFERRED_FINDINGS_RELATIVE_PATH
 from cw.stage_verification.impl_resume import IMPL_COMPLETE_STAGE
 from cw.tracker_post import (
     PostStatus,
@@ -82,6 +86,15 @@ _BRANCH_LINE = "branch refs/heads/"
 _ISSUE_NUMBER = re.compile(r"\d+")
 _TRAILER_FORMAT = "--format=%(trailers:key=Auto-Dev-Stage,valueonly)"
 _PR_OPEN = "OPEN"
+
+#: ``.cw/`` files a later run in the same directory would pick up as its own.
+_CARRIED_FILES = (
+    _STATE_FILE,
+    _PLAN_FILE,
+    PLAN_DRAFT_RELATIVE_PATH.name,
+    DEFERRED_FINDINGS_RELATIVE_PATH.name,
+)
+_NAMED_CHANGES = 5
 
 _FINALIZE = "finalize"
 _PHASES = ("intake", "plan", "implement", "review", _FINALIZE)
@@ -130,6 +143,13 @@ class _Target(NamedTuple):
     worktree: Path | None
 
 
+class _Checkout(NamedTuple):
+    """One ``git worktree list`` entry; no branch means a detached HEAD."""
+
+    path: Path
+    branch: str | None
+
+
 class _Tips(NamedTuple):
     """What the local refs say about the ticket branch."""
 
@@ -165,14 +185,26 @@ def _ticket_id(ticket: str) -> str:
     return ticket.removeprefix("#")
 
 
+def _worktrees(repo: Path) -> list[_Checkout]:
+    """Every checkout of *repo*, the main checkout first."""
+    checkouts: list[_Checkout] = []
+    for block in _git(repo, "worktree", "list", "--porcelain").split("\n\n"):
+        lines = block.splitlines()
+        branch = next(
+            (
+                line.removeprefix(_BRANCH_LINE)
+                for line in lines
+                if line.startswith(_BRANCH_LINE)
+            ),
+            None,
+        )
+        checkouts.append(_Checkout(Path(lines[0].removeprefix(_WORKTREE_LINE)), branch))
+    return checkouts
+
+
 def _linked_worktree(repo: Path, branch: str) -> Path | None:
     """The linked worktree on *branch*; the main checkout, listed first, never."""
-    blocks = _git(repo, "worktree", "list", "--porcelain").split("\n\n")
-    for block in blocks[1:]:
-        lines = block.splitlines()
-        if f"{_BRANCH_LINE}{branch}" in lines:
-            return Path(lines[0].removeprefix(_WORKTREE_LINE))
-    return None
+    return next((c.path for c in _worktrees(repo)[1:] if c.branch == branch), None)
 
 
 def _target(ticket: str, cfg: ClientConfig) -> _Target:
@@ -451,6 +483,81 @@ def _emit(payload: dict[str, object]) -> None:
     click.echo(json.dumps(payload, indent=2))
 
 
+def _switch_refusals(
+    toplevel: Path, base: str, *, in_main: bool, held: str | None
+) -> list[str]:
+    """Every reason *toplevel* must not change branch; *held* is one of them."""
+    reasons = ["this directory is the main checkout"] if in_main else []
+    changes = _git(
+        toplevel,
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--",
+        ".",
+        f":(exclude){_CW_DIR}",
+    ).splitlines()
+    if changes:
+        # Split, not sliced: _git strips the first line's leading status column.
+        names = ", ".join(
+            line.split(maxsplit=1)[1] for line in changes[:_NAMED_CHANGES]
+        )
+        reasons.append(f"{len(changes)} uncommitted file(s): {names}")
+    ahead = _count(toplevel, f"{_ORIGIN}{base}", "HEAD")
+    if ahead:
+        reasons.append(f"HEAD has {ahead} commit(s) that {_ORIGIN}{base} does not have")
+    if held is not None:
+        reasons.append(held)
+    carried = [name for name in _cw_files(toplevel) if name in _CARRIED_FILES]
+    if carried:
+        reasons.append(
+            f"{_CW_DIR}/ holds files from an earlier run: {', '.join(carried)}"
+        )
+    return reasons
+
+
+def _switch_check(ticket: str, cfg: ClientConfig | None) -> dict[str, object]:
+    """Whether the current directory can be switched to TICKET's branch."""
+    found = git_toplevel()
+    if found is None:
+        msg = "run this inside a git worktree"
+        raise CwError(msg)
+    toplevel = Path(found).resolve()
+    repo = _git_dir(cfg) if cfg else toplevel
+    checkouts = _worktrees(repo)
+    paths = [checkout.path.resolve() for checkout in checkouts]
+    if toplevel not in paths:
+        # An error, not a refusal: a new worktree would be in the wrong repository.
+        msg = f"{toplevel} is not a checkout of the client's repository {repo}"
+        raise CwError(msg)
+    here = paths.index(toplevel)
+    branch = resolve_feature_branch(_ticket_id(ticket), cfg)
+    base = _default_branch(repo)
+    holder: Path | None = None
+    held: str | None = None
+    for index, checkout in enumerate(checkouts):
+        # The main checkout counts even when this is it: the run never uses it.
+        if checkout.branch == branch and (index == 0 or index != here):
+            holder = paths[index]
+            held = (
+                f"the main checkout holds {branch}: {holder}"
+                if index == 0
+                else f"{branch} is checked out in the worktree {holder}"
+            )
+    reasons = _switch_refusals(toplevel, base, in_main=here == 0, held=held)
+    refs = (f"refs/heads/{branch}", f"refs/remotes/{_ORIGIN}{branch}")
+    return {
+        "worktree": str(toplevel),
+        "current": checkouts[here].branch,
+        "branch": branch,
+        "base": base,
+        "branch_exists": any(_ref_sha(repo, ref) is not None for ref in refs),
+        "holder": None if holder is None else str(holder),
+        "allowed": not reasons,
+        "reasons": reasons,
+    }
+
+
 _client_option = click.option(
     "--client",
     "-c",
@@ -479,6 +586,23 @@ def guided_status(ticket: str, client: str, no_pr: bool) -> None:
     Reads only. Run `git fetch origin` first: it compares local refs.
     """
     _emit(_status(_target(ticket, get_client(client)), read_pr=not no_pr))
+
+
+@guided.command("switch-check")
+@click.argument("ticket")
+@click.option(
+    "--client",
+    "-c",
+    default=None,
+    help="Client registered for the ticket's repository, when there is one.",
+)
+@handle_errors
+def guided_switch_check(ticket: str, client: str | None) -> None:
+    """Report whether this directory can be switched to TICKET's branch.
+
+    Reads only, and exits 0 when it refuses. Run `git fetch origin` first.
+    """
+    _emit(_switch_check(ticket, get_client(client) if client else None))
 
 
 @guided.command("record")

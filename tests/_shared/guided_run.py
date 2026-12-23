@@ -136,6 +136,24 @@ class GuidedRun:
         path.write_text(text, encoding="utf-8")
         return path
 
+    def throwaway_worktree(
+        self, monkeypatch: pytest.MonkeyPatch, *, keep_branch: bool = False
+    ) -> None:
+        """Swap the ticket worktree for one on ``worktree-x``, as a harness makes.
+
+        The ticket branch is deleted unless *keep_branch*. The run's ``worktree``
+        becomes the new directory and the process moves into it.
+        """
+        monkeypatch.chdir(self.repo)
+        git_in(self.repo, "worktree", "remove", "--force", str(self.worktree))
+        if not keep_branch:
+            git_in(self.repo, "branch", "-D", BRANCH)
+        self.worktree = self.worktree.with_name("harness-wt")
+        git_in(
+            self.repo, "worktree", "add", "-b", "worktree-x", str(self.worktree), "main"
+        )
+        monkeypatch.chdir(self.worktree)
+
     def through_plan(self) -> None:
         self.ok("record", "--phase", "intake", "--result", "pr")
         self.write_cw("plan.md")

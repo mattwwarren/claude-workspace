@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Headless finalize no longer parks `awaiting_ci_evidence` just because a gate mapped in `quality_gates.ci_evidence` is waiting on CI. If the check is required on the base branch and you cannot bypass it, finalize arms auto-merge and GitHub holds the merge. For any other mapped check, Claude finalize waits up to 30 minutes for green at the PR head (`gh event listen`, a gh preview) and then arms or parks as before. Codex finalize does not wait, and if HEAD moves before it arms it reads the checks again and parks unless each skipped gate is still green or required. A red check still parks. Repos without a `ci_evidence` map see no change (#4539).
+### Fixed
+
+- `/guided-issue` in a clean worktree that has no commits of its own, such as one the harness created, now switches that directory to the ticket branch and continues, after the same `worktree` stop, instead of asking for a new session. `cw guided switch-check` decides whether the directory can be switched and lists why when it cannot (#4534).
 
 ## [1.134.0] - 2026-12-23
 

@@ -277,4 +277,4 @@ Each phase ships alone.
 
 ## Issues
 
-Issues: _(filled by `/sprint-buildout`)_
+Issues: [milestone 32](https://github.com/mattwwarren/claude-workspace/milestone/32) (v2.1.0, scheduled after v2.0.0), epics #4472 (I), #4473 (II) and #4474 (III), tickets #4475 (A1), #4476 (A2), #4477 (C3), #4478 (C1), #4479 (C2), #4480 (B1), #4481 (B2), #4482 (B3) and #4483 (S1).

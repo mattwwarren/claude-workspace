@@ -53,7 +53,8 @@ more after the resumed session reaches the same point.
 - `cw guided status <n> -c <client>`.
 
 To stop a session, close it. To resume, open a new session in the ticket's worktree
-and run `/guided-issue <n>`.
+and run `/guided-issue <n>`. If the worktree was switched in place in a
+harness-created directory, keep it when you close the session (step 13).
 
 ## Steps
 
@@ -72,6 +73,7 @@ and run `/guided-issue <n>`.
 | 10 | A repository with `pr.tool: local` | The diff, the merge command and the PR list | A PR is created, or the merge is run for you | not run |
 | 11 | After the run | `cw dev-queue tasks -c <client>` | A row for the ticket | not run |
 | 12 | A review that defers two findings, at the `review-debt` stop. Choose to file, then stop the session after the first issue | `gh issue list --label review-debt --state all --json number,title,url`, `.cw/deferred-findings.md` and the PR list, before and after the resume | No question about the deferrals, an issue filed with no stop of its own, two issues for one go, a second issue for the same deferral, or a PR created before the question | not run |
+| 13 | Start with `claude -w` and run `/guided-issue <n>`. After the switch and Intake, exit the session | The `worktree` preview, `git worktree list`, the branch list, and whether the harness keeps the worktree and branch | A second worktree, a request to relaunch, a second `worktree` stop, or a switch with no stop | not run |
 
 For step 8, plant a clear defect in the implementation commit, such as a missing case
 that the issue names.

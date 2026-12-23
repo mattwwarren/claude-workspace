@@ -19,7 +19,8 @@ from cw.cli import main
 from cw.config import dev_queue_file
 from cw.exceptions import CwError
 from cw.gh import AGENT_COMMENT_MARKER
-from tests._shared.git_repos import git_in
+from tests._clients_yaml import ClientSpec, write_clients_yaml
+from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.guided_run import (
     BRANCH,
     CLIENT,
@@ -508,6 +509,212 @@ def _body(run: GuidedRun, text: str, name: str = "comment.md") -> str:
     return str(run.write_cw(name, text))
 
 
+def _switch_check(*args: str) -> dict[str, object]:
+    result = CliRunner().invoke(main, ["guided", "switch-check", *args])
+    assert result.exit_code == 0, result.output
+    payload: dict[str, object] = json.loads(result.stdout)
+    return payload
+
+
+class TestSwitchCheck:
+    """Whether the current directory can take the ticket branch in place."""
+
+    @pytest.fixture
+    def harness(self, run: GuidedRun, monkeypatch: pytest.MonkeyPatch) -> GuidedRun:
+        run.throwaway_worktree(monkeypatch)
+        return run
+
+    def _refusal(self, run: GuidedRun) -> list[str]:
+        payload = run.ok("switch-check")
+        assert payload["allowed"] is False
+        reasons: list[str] = payload["reasons"]
+        return reasons
+
+    def test_clean_throwaway_branch_is_allowed(self, harness: GuidedRun) -> None:
+        payload = harness.ok("switch-check")
+        assert payload == {
+            "worktree": str(harness.worktree.resolve()),
+            "current": "worktree-x",
+            "branch": BRANCH,
+            "base": "main",
+            "branch_exists": False,
+            "holder": None,
+            "allowed": True,
+            "reasons": [],
+        }
+
+    def test_a_branch_behind_the_base_is_allowed(self, harness: GuidedRun) -> None:
+        git_in(harness.repo, "commit", "--allow-empty", "-m", "upstream")
+        git_in(harness.repo, "push", "origin", "main")
+        assert harness.ok("switch-check")["allowed"] is True
+
+    def test_a_detached_head_with_no_commits_is_allowed(
+        self, harness: GuidedRun
+    ) -> None:
+        git_in(harness.worktree, "checkout", "--detach")
+        payload = harness.ok("switch-check")
+        assert (payload["current"], payload["allowed"]) == (None, True)
+
+    def test_an_existing_local_branch_with_commits_is_allowed(
+        self, run: GuidedRun, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        run.commit()
+        run.throwaway_worktree(monkeypatch, keep_branch=True)
+        payload = run.ok("switch-check")
+        assert (payload["branch_exists"], payload["allowed"]) == (True, True)
+
+    def test_a_branch_only_on_origin_exists(self, harness: GuidedRun) -> None:
+        git_in(harness.repo, "push", "origin", f"main:refs/heads/{BRANCH}")
+        assert harness.ok("switch-check")["branch_exists"] is True
+
+    def test_its_own_linked_worktree_on_the_branch_is_not_a_holder(
+        self, run: GuidedRun
+    ) -> None:
+        payload = run.ok("switch-check")
+        assert (payload["current"], payload["holder"]) == (BRANCH, None)
+        assert payload["allowed"] is True
+
+    def test_no_client_uses_the_default_prefix(self, harness: GuidedRun) -> None:
+        write_clients_yaml()
+        payload = _switch_check(TICKET)
+        assert (payload["branch"], payload["allowed"]) == (BRANCH, True)
+
+    def test_a_client_prefix_names_the_branch(self, harness: GuidedRun) -> None:
+        write_clients_yaml(
+            ClientSpec(
+                CLIENT,
+                workspace_path=harness.repo,
+                extra={"feature_branch_prefix": "topic"},
+            )
+        )
+        assert harness.ok("switch-check")["branch"] == f"topic/{TICKET}"
+
+    def test_a_hash_prefixed_ticket_names_the_same_branch(
+        self, harness: GuidedRun
+    ) -> None:
+        assert _switch_check(f"#{TICKET}")["branch"] == BRANCH
+
+    def test_the_context_file_alone_is_not_a_change(self, harness: GuidedRun) -> None:
+        harness.write_cw("context.json", "{}")
+        assert harness.ok("switch-check")["allowed"] is True
+
+    def test_the_main_checkout_is_refused(
+        self, harness: GuidedRun, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(harness.repo)
+        assert self._refusal(harness) == ["this directory is the main checkout"]
+
+    def test_a_modified_tracked_file_is_refused(self, harness: GuidedRun) -> None:
+        commit_tracked_file(harness.repo, "tracked.py")
+        git_in(harness.repo, "push", "origin", "main")
+        git_in(harness.worktree, "merge", "--ff-only", "main")
+        (harness.worktree / "tracked.py").write_text("x = 2\n", encoding="utf-8")
+        assert self._refusal(harness) == ["1 uncommitted file(s): tracked.py"]
+
+    def test_an_untracked_file_is_named(self, harness: GuidedRun) -> None:
+        (harness.worktree / "new").mkdir()
+        (harness.worktree / "new" / "file.py").write_text("x\n", encoding="utf-8")
+        assert self._refusal(harness) == ["1 uncommitted file(s): new/file.py"]
+
+    def test_at_most_five_files_are_named(self, harness: GuidedRun) -> None:
+        for index in range(7):
+            (harness.worktree / f"f{index}").write_text("x\n", encoding="utf-8")
+        assert self._refusal(harness) == ["7 uncommitted file(s): f0, f1, f2, f3, f4"]
+
+    @pytest.mark.parametrize("detach", [False, True])
+    def test_a_commit_beyond_the_base_is_refused(
+        self, harness: GuidedRun, detach: bool
+    ) -> None:
+        if detach:
+            git_in(harness.worktree, "checkout", "--detach")
+        harness.commit()
+        assert self._refusal(harness) == [
+            "HEAD has 1 commit(s) that origin/main does not have"
+        ]
+
+    def test_a_branch_held_by_another_worktree_is_refused(
+        self, run: GuidedRun, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        run.throwaway_worktree(monkeypatch, keep_branch=True)
+        other = tmp_path / "other-wt"
+        git_in(run.repo, "worktree", "add", str(other), BRANCH)
+        payload = run.ok("switch-check")
+        assert payload["holder"] == str(other.resolve())
+        assert payload["reasons"] == [
+            f"{BRANCH} is checked out in the worktree {other.resolve()}"
+        ]
+
+    def test_a_branch_held_by_the_main_checkout_is_refused(
+        self, run: GuidedRun, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        run.throwaway_worktree(monkeypatch, keep_branch=True)
+        git_in(run.repo, "checkout", BRANCH)
+        payload = run.ok("switch-check")
+        assert payload["holder"] == str(run.repo.resolve())
+        assert payload["reasons"] == [
+            f"the main checkout holds {BRANCH}: {run.repo.resolve()}"
+        ]
+
+    def test_the_main_checkout_on_the_branch_is_its_own_holder(
+        self, run: GuidedRun, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(run.repo)
+        git_in(run.repo, "worktree", "remove", str(run.worktree))
+        git_in(run.repo, "checkout", BRANCH)
+        payload = run.ok("switch-check")
+        assert payload["holder"] == str(run.repo.resolve())
+        assert payload["reasons"] == [
+            "this directory is the main checkout",
+            f"the main checkout holds {BRANCH}: {run.repo.resolve()}",
+        ]
+
+    @pytest.mark.parametrize(
+        "name",
+        ["guided-state.json", "plan.md", "plan-draft.md", "deferred-findings.md"],
+    )
+    def test_a_file_from_an_earlier_run_is_refused(
+        self, harness: GuidedRun, name: str
+    ) -> None:
+        harness.write_cw(name)
+        assert self._refusal(harness) == [
+            f".cw/ holds files from an earlier run: {name}"
+        ]
+
+    def test_every_reason_is_listed(self, harness: GuidedRun) -> None:
+        harness.commit()
+        (harness.worktree / "new.py").write_text("x\n", encoding="utf-8")
+        harness.write_cw("plan.md")
+        assert len(self._refusal(harness)) == 3
+
+    def test_outside_a_git_worktree(
+        self, run: GuidedRun, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        outside = tmp_path / "plain"
+        outside.mkdir()
+        monkeypatch.chdir(outside)
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+        _refused(run.invoke("switch-check"), "inside a git worktree")
+
+    def test_without_origin_head(self, harness: GuidedRun) -> None:
+        git_in(harness.repo, "remote", "set-head", "origin", "--delete")
+        _refused(harness.invoke("switch-check"), "origin/HEAD is not set")
+
+    def test_a_client_of_another_repository(
+        self, harness: GuidedRun, make_git_repo: Callable[..., Path]
+    ) -> None:
+        other = make_git_repo("other")
+        write_clients_yaml(ClientSpec(CLIENT, workspace_path=other))
+        result = harness.invoke("switch-check")
+        _refused(result, str(other))
+        assert str(harness.worktree.resolve()) in result.stderr
+
+    def test_after_the_switch_the_run_continues_here(self, harness: GuidedRun) -> None:
+        assert harness.status()["next"] == "worktree"
+        git_in(harness.worktree, "switch", "--no-track", "-c", BRANCH, "origin/main")
+        assert harness.status()["next"] == "intake"
+        harness.ok("record", "--phase", "intake", "--result", "pr")
+
+
 class TestComment:
     def test_body_twice_posts_once(self, run: GuidedRun) -> None:
         path = _body(run, "## Plan\n\nthe plan\n")
@@ -694,6 +901,7 @@ def test_no_command_touches_the_dev_queue(run: GuidedRun) -> None:
     run.through_review()
     run.ok("comment", "--kind", "body", "--body-file", _body(run, "x"))
     run.status()
+    run.ok("switch-check")
     assert not dev_queue_file().exists()
 
 
