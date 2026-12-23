@@ -617,9 +617,18 @@ class TestOverrides:
     def test_plan_resume_reuses_the_plan_file(self) -> None:
         start = _flat(_sections()["Start here, every time"])
         assert (
-            "When `cw_files` already contains `plan.md`, do not rerun planning: go to"
-            " the `plan-comment` stop with the file unchanged, then record." in start
+            "When `cw_files` already contains `plan.md`, do not rerun planning: run"
+            " Steps 1e and 1f of the plan phase doc on the file, then go to the"
+            " `plan-comment` stop, then record." in start
         )
+
+    def test_a_resumed_plan_is_reviewed_before_the_stop(self) -> None:
+        start = _flat(_sections()["Start here, every time"])
+        assert (
+            "Step 1f skips a station whose marker is current, so a reviewed plan"
+            " reaches the stop unchanged." in start
+        )
+        assert "with the file unchanged" not in start
 
     def test_plan_is_not_posted_before_the_plan_comment_stop(self) -> None:
         plan = _flat(_sections()["2. Plan"])
@@ -638,10 +647,10 @@ class TestOverrides:
     def test_an_adjusted_plan_is_reviewed_again_before_the_stop(self) -> None:
         plan = _flat(_sections()["2. Plan"])
         assert (
-            'On "adjust", re-plan, remove both the `plan-spec-reviewed` and'
-            " `plan-soundness-reviewed` marker lines from the plan, run Steps 1e"
-            " and 1f again, rewrite `.cw/plan.md`, and only then show this stop"
-            " again." in plan
+            'On "adjust", first remove both the `plan-spec-reviewed` and'
+            " `plan-soundness-reviewed` marker lines from `.cw/plan.md`. Then"
+            " re-plan, run Steps 1e and 1f again, rewrite `.cw/plan.md`, and only"
+            " then show this stop again." in plan
         )
 
     def test_plan_and_review_need_no_row(self) -> None:

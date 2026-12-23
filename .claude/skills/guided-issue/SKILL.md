@@ -110,7 +110,9 @@ Go to the phase that `next` names:
 - `worktree` or `intake`: [Intake](#1-intake). Intake is repeatable, because each
   step looks for its own result first.
 - `plan`: [Plan](#2-plan). When `cw_files` already contains `plan.md`, do not rerun
-  planning: go to the `plan-comment` stop with the file unchanged, then record.
+  planning: run Steps 1e and 1f of the plan phase doc on the file, then go to the
+  `plan-comment` stop, then record. Step 1f skips a station whose marker is
+  current, so a reviewed plan reaches the stop unchanged.
 - `implement`: [Implement](#3-implement). When `impl_trailer` is true the
   implementation agent already finished. Never spawn it again. With `unpushed`
   above 0 go to the `implement-push` stop, otherwise go to the gates after it.
@@ -336,9 +338,9 @@ Overrides:
 
 **STOP `plan-comment`.** Preview: the comment, which is `.cw/plan.md`, the files in
 scope, the forbidden areas and the acceptance test. A go approves the plan and
-posts it. On "adjust", re-plan, remove both the `plan-spec-reviewed` and
-`plan-soundness-reviewed` marker lines from the plan, run Steps 1e and 1f again,
-rewrite `.cw/plan.md`, and only then show this stop again.
+posts it. On "adjust", first remove both the `plan-spec-reviewed` and
+`plan-soundness-reviewed` marker lines from `.cw/plan.md`. Then re-plan, run Steps
+1e and 1f again, rewrite `.cw/plan.md`, and only then show this stop again.
 
 ```bash
 cw guided comment <ticket-id> -c <client> --kind body --body-file .cw/plan.md
