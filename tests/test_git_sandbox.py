@@ -763,11 +763,7 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
         "fake-return",
     ): 1,
     ("tests/test_default_branch_merge_policy_docs.py", "_run_fence", "argv-data"): 1,
-    (
-        "tests/test_dispatch.py",
-        "TestRunDispatchLoopTickFetchGate.test_one_gate_spans_iterations_so_a_backoff_carries_over._hang",
-        "comparison",
-    ): 1,
+    ("tests/test_dispatch.py", "_hanging_fetch._hang", "comparison"): 1,
     (
         "tests/test_dispatch_branch_freshness.py",
         "TestFailOpen.test_a_git_failure_is_not_a_conflict",
