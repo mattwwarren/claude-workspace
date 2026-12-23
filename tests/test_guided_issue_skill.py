@@ -635,6 +635,15 @@ class TestOverrides:
         assert "1f and 1g" not in plan
         assert plan.count("with the tracker directly") == 1
 
+    def test_an_adjusted_plan_is_reviewed_again_before_the_stop(self) -> None:
+        plan = _flat(_sections()["2. Plan"])
+        assert (
+            'On "adjust", re-plan, remove both the `plan-spec-reviewed` and'
+            " `plan-soundness-reviewed` marker lines from the plan, run Steps 1e"
+            " and 1f again, rewrite `.cw/plan.md`, and only then show this stop"
+            " again." in plan
+        )
+
     def test_plan_and_review_need_no_row(self) -> None:
         plan = _flat(_sections()["2. Plan"])
         assert "Skip `record-plan-decisions`." in plan

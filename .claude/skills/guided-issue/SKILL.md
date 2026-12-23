@@ -336,7 +336,9 @@ Overrides:
 
 **STOP `plan-comment`.** Preview: the comment, which is `.cw/plan.md`, the files in
 scope, the forbidden areas and the acceptance test. A go approves the plan and
-posts it. On "adjust", re-plan and show this stop again.
+posts it. On "adjust", re-plan, remove both the `plan-spec-reviewed` and
+`plan-soundness-reviewed` marker lines from the plan, run Steps 1e and 1f again,
+rewrite `.cw/plan.md`, and only then show this stop again.
 
 ```bash
 cw guided comment <ticket-id> -c <client> --kind body --body-file .cw/plan.md
