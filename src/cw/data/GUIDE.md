@@ -373,6 +373,14 @@ nothing when the push or comment already happened. To let cw arm that branch lat
 `prep_pr_finalize.py no-arm release` yourself. Live behavior is untested until the rehearsal
 in `docs/rfc-0026-a2-guided-rehearsal-2026-12.md` is recorded.
 
+The run happens in a linked worktree on the ticket's branch. A session already in a clean
+worktree with no commits of its own, such as one `claude -w` made, is switched to that branch
+with `git switch` and continues. `cw guided switch-check <ticket> [-c <client>]` decides
+this and lists every reason when it refuses. When the directory cannot be switched, the skill
+creates a second worktree and you open a new session there. Claude Code may remove a worktree
+it created when you exit, and ignored `.cw/` run files do not count as work, so keep the
+worktree if asked; otherwise a resumed run starts again at Intake.
+
 After a complete run, cw offers once to automate stages for that client. A run that ends in
 a pull request gets the offer only when cw can read the PR's required checks and none is
 failing, pending or cancelled. A refusal for pending checks does not use up the offer: once

@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - CI runs the Ubuntu unit tests as four parallel shards and combines their coverage. The required check `test (ubuntu-latest, 3.13)` keeps its name, coverage floors and patch gate, and fails unless every shard and the new `test-gates` job succeeded (#4540).
+### Fixed
+
+- `/guided-issue` in a clean worktree that has no commits of its own, such as one the harness created, now switches that directory to the ticket branch and continues, after the same `worktree` stop, instead of asking for a new session. `cw guided switch-check` decides whether the directory can be switched and lists why when it cannot (#4534).
 
 ## [1.134.0] - 2026-12-23
 

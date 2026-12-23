@@ -97,19 +97,67 @@ git fetch origin
 
 ### Where it runs
 
-The run happens in a linked worktree on `<branch-name>`, in a session opened
-there. If this session is already in it, skip to the preflight. Reuse an existing
-worktree or branch. If the main checkout itself is on `<branch-name>`, ask the
-person to switch it to another branch first.
+The run happens in a linked worktree on `<branch-name>`. Reuse an existing
+worktree or branch. If this session is already in a linked worktree on
+`<branch-name>`, go to the `.cw/` ignore check below.
 
-**STOP `worktree`.** Preview: the path and the branch. Leave out `--no-track`, `-b`
-and `origin/<base>` when the branch already exists.
+Otherwise ask cw whether this directory can be switched to that branch. It only
+reads. Leave out `-c <client>` when no client is registered.
+
+```bash
+cw guided switch-check <ticket-id> -c <client>
+```
+
+If the command does not exist, cw is too old: stop. If it exits non-zero for any
+other reason, show the message and stop: run neither `git switch` nor
+`git worktree add`.
+
+**STOP `worktree`.** Only when `holder` is null. Preview, for a switch: the
+directory, the old branch or detached commit, the new branch, and that the old
+branch is kept. Preview, for a new worktree: the path and the branch.
+
+When `allowed` is true, switch this directory. After the go, rerun the command
+above. Switch only when `allowed` is still true and `current`, `branch_exists`
+and `holder` are unchanged. Otherwise show the new result and stop again.
+
+```bash
+git switch --no-track --no-overwrite-ignore -c <branch-name> origin/<base>
+```
+
+When `branch_exists` is true, run `git switch --no-overwrite-ignore <branch-name>`
+instead. If git refuses because a file would be overwritten, show the message and
+stop: do not move or delete the file. Then rerun
+`cw guided status <ticket-id> -c <client>` if the client is registered, and
+continue in this session. Do not ask for a new one. Warn the person:
+
+> Claude Code may remove a worktree it created when you exit, and ignored `.cw/`
+> files do not count as work. Keep the worktree if asked; a clean, unnamed session
+> may be removed without asking. Commits and the PR stay, but a resumed run starts
+> again at Intake.
+
+When `holder` is set, neither create nor switch. If the reason says the main
+checkout holds the branch, ask the person to switch the main checkout to another
+branch first, whether or not this session is in it, and then rerun the command.
+Otherwise ask the person to open a session at `holder` and run
+`/guided-issue <ticket-id>` there. End here.
+
+When `allowed` is false and `holder` is null, put this in the stop's preview:
+
+> This directory cannot be switched to `<branch-name>`: <every entry of
+> `reasons`>. A new worktree is needed, and this session cannot move into it.
+
+After the go at the `worktree` stop, create it. Leave out `--no-track`, `-b` and
+`origin/<base>` when the branch already exists. Run it on its own. Never join it
+to a `cd` into the new worktree: a worktree-isolated session refuses that.
 
 ```bash
 git worktree add --no-track -b <branch-name> <worktree-path> origin/<base>
 ```
 
-Check that `.cw/` is ignored, from the worktree:
+Then ask the person to open a session in it and run `/guided-issue <ticket-id>`
+again. End here.
+
+Check that `.cw/` is ignored, from the worktree this session is in:
 
 ```bash
 git check-ignore .cw/plan.md
@@ -123,9 +171,6 @@ when the file already ends with one.
 ```bash
 printf '\n.cw/\n' >> <git-common-dir>/info/exclude
 ```
-
-If you created the worktree, ask the person to open a session in it and run
-`/guided-issue <ticket-id>` again. End here.
 
 ### Preflight
 
