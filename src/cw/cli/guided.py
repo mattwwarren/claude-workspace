@@ -10,14 +10,18 @@ or a comment already happened.
 - ``record`` stores a finished phase's commit in ``.cw/guided-state.json``.
 - ``push`` pushes the ticket branch unless origin already has HEAD.
 - ``comment`` posts a tracker comment unless an agent-authored one matches.
+- ``offer``, ``preview``, ``apply`` and ``undo`` (:mod:`cw.cli.guided_offer`)
+  offer to automate stages after a complete run (#4424).
 
 Each prints one JSON object. A failed ``git`` or ``gh`` read exits non-zero
-before anything is written remotely. No command records an event: a push is
-visible in git and a comment on the tracker.
+before anything is written remotely. Only offer's claim writes state beyond
+record; apply and undo record ``lane.config_changed``, and no other command
+records an event.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -28,21 +32,24 @@ from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast
 import click
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from cw._flock import acquire_flock
 from cw._git import (
     LOCAL_GIT_TIMEOUT_SECONDS,
     is_ancestor,
     run_git,
     run_git_unbounded,
 )
+from cw._lock_guard import LockRank
 from cw.atomic import atomic_write_text
 from cw.cli._base import handle_errors, main
-from cw.config import get_client
+from cw.config import _guarded_state_lock, get_client
 from cw.dev_queue.lifecycle import _tracker_allows_github_fetch
 from cw.exceptions import CwError
 from cw.gh import (
     fetch_branch_prs,
     fetch_pr_head,
     is_agent_authored,
+    read_required_checks,
 )
 from cw.models.branch import resolve_feature_branch
 from cw.redact_post_text import git_toplevel, redaction_anchors, resolve_home
@@ -58,14 +65,16 @@ from cw.tracker_post import (
 from cw.worktree import _git_dir
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
+    from cw.gh import BranchPr, PrHead, RequiredCheck
     from cw.models import ClientConfig
 
 __all__ = ["NEXT_VALUES", "GuidedState", "guided"]
 
 _CW_DIR = ".cw"
 _STATE_FILE = "guided-state.json"
+_STATE_LOCK_FILE = "guided-state.lock"
 _PLAN_FILE = "plan.md"
 _ORIGIN = "origin/"
 _WORKTREE_LINE = "worktree "
@@ -74,8 +83,9 @@ _ISSUE_NUMBER = re.compile(r"\d+")
 _TRAILER_FORMAT = "--format=%(trailers:key=Auto-Dev-Stage,valueonly)"
 _PR_OPEN = "OPEN"
 
-_PHASES = ("intake", "plan", "implement", "review")
-_PUSHED_PHASES = frozenset({"implement", "review"})
+_FINALIZE = "finalize"
+_PHASES = ("intake", "plan", "implement", "review", _FINALIZE)
+_PUSHED_PHASES = frozenset({"implement", "review", _FINALIZE})
 _KIND_BODY = "body"
 _KIND_PR_LINK = "pr-link"
 
@@ -96,7 +106,10 @@ type _Result = Literal["pr", "local"]
 
 
 class GuidedState(BaseModel):
-    """``.cw/guided-state.json``: each finished phase's commit, and the result."""
+    """``.cw/guided-state.json``: each finished phase's commit, and the result.
+
+    ``offered`` is when the run's one automation offer was claimed.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -104,7 +117,9 @@ class GuidedState(BaseModel):
     plan: str | None = None
     implement: str | None = None
     review: str | None = None
+    finalize: str | None = None
     result: _Result | None = None
+    offered: str | None = None
 
 
 class _Target(NamedTuple):
@@ -217,6 +232,24 @@ def _state_path(worktree: Path) -> Path:
     return worktree / _CW_DIR / _STATE_FILE
 
 
+@contextlib.contextmanager
+def _state_lock(worktree: Path) -> Iterator[None]:
+    """Hold this across every load, change and save of the guided state."""
+    path = worktree / _CW_DIR / _STATE_LOCK_FILE
+    try:
+        path.parent.mkdir(exist_ok=True)
+    except OSError as exc:
+        msg = f"could not create {path.parent}: {exc.strerror}"
+        raise CwError(msg) from exc
+    with _guarded_state_lock(
+        "guided_state",
+        path,
+        LockRank.STATE,
+        lambda fd: acquire_flock(fd, path, lock_name="guided_state", bounded=False),
+    ):
+        yield
+
+
 def _load_state(worktree: Path) -> GuidedState:
     """The recorded phases; an absent file is an empty state, a bad one an error."""
     path = _state_path(worktree)
@@ -252,7 +285,7 @@ def _recorded_reaches(target: _Target, sha: str, tip: str) -> bool:
     return reaches
 
 
-def _branch_pr(target: _Target) -> dict[str, object] | None:
+def _find_pr(target: _Target) -> tuple[BranchPr, PrHead] | None:
     """The branch's PR, an OPEN one first; ``CwError`` when gh cannot say."""
     prs, _available = fetch_branch_prs(target.branch, cwd=target.repo)
     if prs is None:
@@ -265,13 +298,92 @@ def _branch_pr(target: _Target) -> dict[str, object] | None:
     if head is None:
         msg = f"could not read the head of {pr.url} with gh"
         raise CwError(msg)
+    return pr, head
+
+
+def _branch_pr(target: _Target) -> dict[str, object] | None:
+    """:func:`_find_pr` as ``status`` prints it."""
+    found = _find_pr(target)
+    if found is None:
+        return None
+    pr, head = found
     return {"number": pr.number, "url": pr.url, "state": pr.state, "head": head.oid}
+
+
+def _require_green_checks(repo: Path, url: str, *, retry: str) -> None:
+    """Refuse unless every required check of *url* has finished green (#4424).
+
+    *retry* is what the person runs once pending checks have finished.
+    """
+    read = read_required_checks(url, cwd=repo)
+    if read.none_reported:
+        msg = (
+            f"no required checks were reported for the PR head of {url}, so cw cannot"
+            " tell whether the run was clean; a repository without CI gets no"
+            " automation offer after a pull request run"
+        )
+        raise CwError(msg)
+    if read.failing is None or read.pending is None or read.cancelled is None:
+        msg = f"could not read the required checks of {url} with gh"
+        raise CwError(msg)
+    sentences = [
+        f"required checks {state} on {url}: {_names(checks)}"
+        for state, checks in (
+            ("are failing", read.failing),
+            ("were cancelled", read.cancelled),
+            ("are still pending", read.pending),
+        )
+        if checks
+    ]
+    if read.pending:
+        sentences.append(f"The offer is not used up: {retry}")
+    if sentences:
+        raise CwError(". ".join(sentences))
+
+
+def _names(checks: Sequence[RequiredCheck]) -> str:
+    return ", ".join(check.name for check in checks)
+
+
+def _completed_pr(
+    target: _Target, tips: _Tips, *, recorded: str | None, closed: str, retry: str
+) -> BranchPr:
+    """The run's PR, refused unless it is open, unarmed, at the tip and green.
+
+    ``offer`` passes the *recorded* finalize commit, which the PR must also be
+    at; ``record`` passes None. *closed* says what a finished PR rules out.
+    """
+    found = _find_pr(target)
+    if found is None:
+        msg = f"there is no pull request for {target.branch}"
+        raise CwError(msg)
+    pr, head = found
+    if head.state != _PR_OPEN:
+        msg = f"{pr.url} is {head.state.lower()}; only an open pull request {closed}"
+        raise CwError(msg)
+    if head.oid != tips.local or recorded not in (None, head.oid):
+        wanted = (
+            f"the local tip {tips.local}"
+            if recorded is None
+            else f"the recorded finalize commit {recorded} at the local tip"
+        )
+        msg = f"{pr.url} is at {head.oid}, not {wanted}"
+        raise CwError(msg)
+    if head.auto_merge_armed:
+        msg = f"auto-merge is armed on {pr.url}"
+        raise CwError(msg)
+    _require_green_checks(target.repo, pr.url, retry=retry)
+    return pr
 
 
 def _cw_files(worktree: Path | None) -> list[str]:
     if worktree is None or not (worktree / _CW_DIR).is_dir():
         return []
-    return sorted(p.name for p in (worktree / _CW_DIR).iterdir() if p.is_file())
+    return sorted(
+        path.name
+        for path in (worktree / _CW_DIR).iterdir()
+        if path.is_file() and path.name != _STATE_LOCK_FILE
+    )
 
 
 def _has_impl_trailer(repo: Path, tips: _Tips) -> bool:
@@ -386,7 +498,9 @@ def guided_record(ticket: str, client: str, phase: str, result: str | None) -> N
     """Record a finished phase of TICKET at the current commit.
 
     Run it from the ticket's worktree. The implement and review phases are
-    refused until the commit is on origin.
+    refused until the commit is on origin. The finalize phase is refused unless
+    the pull request is open, unarmed, at this commit, with its required checks
+    readable and none failing, pending or cancelled.
     """
     if (phase == "intake") != (result is not None):
         msg = "--result is required with --phase intake, and only there"
@@ -394,6 +508,9 @@ def guided_record(ticket: str, client: str, phase: str, result: str | None) -> N
     target = _target(ticket, get_client(client))
     worktree = _own_worktree(target)
     tips = _tips(target)
+    if phase == _FINALIZE:
+        # Before the pushed-tip check: a merged PR's branch may be gone.
+        _require_complete_pr_run(ticket, client, target, tips, _load_state(worktree))
     if phase in _PUSHED_PHASES and not tips.pushed:
         msg = (
             f"{target.branch} differs from origin, so {phase} is not recorded;"
@@ -403,8 +520,29 @@ def guided_record(ticket: str, client: str, phase: str, result: str | None) -> N
     update: dict[str, str | None] = {phase: tips.local}
     if result is not None:
         update["result"] = result
-    _save_state(worktree, _load_state(worktree).model_copy(update=update))
+    with _state_lock(worktree):
+        _save_state(worktree, _load_state(worktree).model_copy(update=update))
     _emit({"phase": phase, "sha": tips.local})
+
+
+def _require_complete_pr_run(
+    ticket: str, client: str, target: _Target, tips: _Tips, state: GuidedState
+) -> None:
+    """Refuse a finalize record unless the run ended in a clean, open PR."""
+    if state.result != "pr":
+        msg = "finalize is recorded only for a run that ends in a pull request"
+        raise CwError(msg)
+    args = f"{_ticket_id(ticket)} -c {client}"
+    _completed_pr(
+        target,
+        tips,
+        recorded=None,
+        closed="completes a run, so there is no automation offer",
+        retry=(
+            "once every required check has finished green, run cw guided record"
+            f" {args} --phase finalize, then cw guided offer {args} again."
+        ),
+    )
 
 
 def _refresh_origin_tip(worktree: Path, branch: str) -> str | None:

@@ -599,6 +599,7 @@ _GUARDED: frozenset[tuple[str, str]] = frozenset(
         ("cw/history.py", "_history_lock"),
         ("cw/outbox/_lock.py", "_outbox_lock"),
         ("cw/codex_fix_loop/cycle_restore.py", "worktree_restore_lock"),
+        ("cw/cli/guided.py", "_state_lock"),
     }
 )
 
