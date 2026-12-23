@@ -1487,7 +1487,7 @@ elements:
   finalize.ci-deferred-create-path:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "cw does this in Python: codex_finalize/_run.py::_create parks awaiting_ci_evidence after the PR is created when run_finalize_quality_gates deferred a mapped gate"}
+      codex: {disposition: not-applicable, reason: "cw does this in Python: after the PR is created, codex_finalize/_run.py::_create releases the hold and arms only when ci-reuse-plan shows every gate run_finalize_quality_gates deferred is required on the base branch with no bypass; otherwise it parks awaiting_ci_evidence at once, without the claude lane's CI-evidence wait"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   finalize.post-push-mergeability-verification:
     cells:
@@ -1563,6 +1563,11 @@ elements:
     cells:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/finalize_review_artifacts.py, symbol: link_debt_tickets}}
+      opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
+  finalize.ci-evidence-arm-gate:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: not-applicable, reason: "codex FINALIZE is Python and does not execute the stage doc, so it never waits on gh event listen: a mapped check that is pending or missing and not proven required (with no bypass) on the base branch parks awaiting_ci_evidence at once"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   finalize.enable-auto-merge:
     cells:
@@ -1722,7 +1727,7 @@ elements:
   prep-pr.detect-quality-gates:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "cw does this in Python: stage_verification/finalize_gates.py::run_finalize_quality_gates runs the repo's gates on the create path before the push, except gates the base branch's quality_gates.ci_evidence maps to CI checks, which stage_verification/finalize_ci_evidence.py defers and _run.py::_create parks as awaiting_ci_evidence once the PR exists"}
+      codex: {disposition: not-applicable, reason: "cw does this in Python: stage_verification/finalize_gates.py::run_finalize_quality_gates runs the repo's gates on the create path before the push, except gates the base branch's quality_gates.ci_evidence maps to CI checks, which stage_verification/finalize_ci_evidence.py defers; once the PR exists _run.py::_create arms if every deferred gate is required on the base branch with no bypass and parks awaiting_ci_evidence otherwise"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   prep-pr.run-self-review:
     cells:
@@ -1732,7 +1737,7 @@ elements:
   prep-pr.run-quality-gates:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "cw does this in Python: stage_verification/finalize_gates.py::run_finalize_quality_gates runs the repo's gates on the create path before the push, except gates the base branch's quality_gates.ci_evidence maps to CI checks, which stage_verification/finalize_ci_evidence.py defers and _run.py::_create parks as awaiting_ci_evidence once the PR exists"}
+      codex: {disposition: not-applicable, reason: "cw does this in Python: stage_verification/finalize_gates.py::run_finalize_quality_gates runs the repo's gates on the create path before the push, except gates the base branch's quality_gates.ci_evidence maps to CI checks, which stage_verification/finalize_ci_evidence.py defers; once the PR exists _run.py::_create arms if every deferred gate is required on the base branch with no bypass and parks awaiting_ci_evidence otherwise"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   prep-pr.clean-mode-convergence:
     cells:

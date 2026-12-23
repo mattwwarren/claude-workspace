@@ -128,6 +128,9 @@ evidence-triggered exceptions where an age is one of the gates:
 `Clarification (#3256)` (the leaked-worker sweep's 180 s grace) and
 `Clarification (#4034)` (the finished fix-session completion, where roster
 `state == "done"` is the trigger and the transcript quiet time only delays).
+A third, `Clarification (#4539)`, is not evidence-triggered: an operator ruling
+bounds the finalize CI-evidence wait by the clock, and expiry only ends the wait
+in the park the run would have taken anyway.
 
 See `docs/adr/0006-reaping-is-gated-by-an-authority.md`,
 `docs/adr/0009-branch-absence-is-diagnostic-not-completion.md`, and
@@ -423,7 +426,8 @@ cites one of these.
     counts, per ADR-0020). The recorded exceptions are the leaked-worker
     sweep's age gate (ADR-0014 `Clarification (#3256)`) and the finished
     fix-session completion's settle delay (ADR-0014
-    `Clarification (#4034)`). — Source:
+    `Clarification (#4034)`), and the finalize CI-evidence wait's bound
+    (ADR-0014 `Clarification (#4539)`, operator ruling). — Source:
     `docs/adr/0014-timers-never-destroy-work.md`
 14. Lock discipline: state-file locks are acquired in non-decreasing rank
     (`sessions_lock`, then STATE locks, then the review ledger lock, then a
@@ -564,7 +568,9 @@ principle, grounded in the same source document.
     stamps `TIMED_OUT`, reverts RUNNING→PENDING, parks `BLOCKED_ON_USER`,
     stops a daemon surface, or removes a worktree because a clock ran out
     rather than because evidence arrived. The ADR's recorded clarifications
-    are the only exceptions, and each is evidence-triggered. — Source:
+    are the only exceptions, and each is evidence-triggered except one: the
+    finalize CI-evidence wait (`Clarification (#4539)`) is bounded by the
+    clock, and its expiry only ends the wait. — Source:
     `docs/adr/0014-timers-never-destroy-work.md`
 14. Acquiring a lock against the hierarchy (a STATE lock then
     `sessions_lock`, anything under an inbox or history lock), calling a

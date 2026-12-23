@@ -29,7 +29,10 @@ from cw.stage_verification.finalize_changelog_repair import (
     check_mergeability_repairing,
     repair_arm_refusal,
 )
-from cw.stage_verification.finalize_ci_evidence import CiContext
+from cw.stage_verification.finalize_ci_evidence import (
+    CiContext,
+    recheck_moved_head,
+)
 from cw.stage_verification.finalize_conflict_resolve import (
     resolve_post_push_conflict,
 )
@@ -218,6 +221,27 @@ def _arm_pr(run: _Run, state: _State, bound: BoundPr) -> bool | FinalizeBlock | 
     return _arm_repairing(run, state, bound, pr_info)
 
 
+def _stale_evidence(run: _Run, state: _State, bound: BoundPr) -> FinalizeBlock | None:
+    """Head binding (#4539): re-read the skipped gates if HEAD has left them.
+
+    Covers every move before an arm: the pre-arm union merge and an arm-refusal
+    repair. Only the reuse path skips a gate; the create path arms on required
+    checks alone, which GitHub holds the merge for on any head.
+    """
+    if not state.ci_skipped or state.head == state.ci_head:
+        return None
+    block, friction = recheck_moved_head(
+        state.ci_script,
+        run.worktree,
+        _ci_context(run, state, bound),
+        state.ci_skipped,
+    )
+    state.friction.extend(line for line in friction if line not in state.friction)
+    if block is None:
+        state.ci_head = state.head
+    return block
+
+
 def _arm_repairing(
     run: _Run, state: _State, bound: BoundPr, pr_info: dict[str, object]
 ) -> bool | FinalizeBlock | Payload:
@@ -230,6 +254,9 @@ def _arm_repairing(
     """
     spent = {PR_CONFLICTING_PREFIX} if state.conflict_merged else set[str]()
     while True:
+        stale = _stale_evidence(run, state, bound)
+        if stale is not None:
+            return stale
         result = arm(
             run.worktree, pr_number=bound.number, head_sha=state.head, pr_info=pr_info
         )

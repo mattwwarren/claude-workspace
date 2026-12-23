@@ -20,6 +20,7 @@ import pytest
 
 from cw.auto_dev_result import Review
 from cw.blocked_result import make_blocked
+from cw.changelog_sync import ChangelogSync, SyncState
 from cw.codex_fix_loop.cycle_restore import REF_ROOT, preserve_and_reset
 from cw.codex_fix_loop.duplicate_reader import check_duplicate_reader
 from cw.codex_fix_loop.provenance import (
@@ -1135,13 +1136,28 @@ class PrepPrStateStub:
         *,
         park: dict[str, object] | None = None,
         skip: tuple[tuple[str, tuple[str, ...]], ...] = (),
+        required: tuple[tuple[str, tuple[str, ...]], ...] = (),
+        pending: tuple[str, ...] = (),
     ) -> None:
-        """Make ``ci-reuse-plan`` answer *park* / *skip*; every other gate runs."""
+        """Make ``ci-reuse-plan`` answer *park* / *skip*; every other gate runs.
+
+        *required* entries are skips whose checks are all required on the base
+        branch; the gates named in *pending* are not green yet (#4539).
+        """
+        entries: list[dict[str, object]] = [
+            {"gate": g, "checks": list(c)} for g, c in skip
+        ]
+        entries += [
+            {"gate": g, "checks": list(c), "required": True} for g, c in required
+        ]
+        for entry in entries:
+            if entry["gate"] in pending:
+                entry["pending"] = True
         names = [str(g["name"]) for g in self.gates_config()]
-        skipped = {gate for gate, _ in skip}
+        skipped = {entry["gate"] for entry in entries}
         body: dict[str, object] = {
             "park": park,
-            "skip": [] if park else [{"gate": g, "checks": list(c)} for g, c in skip],
+            "skip": [] if park else entries,
             "run": [] if park else [n for n in names if n not in skipped],
         }
         self.set(reuse_plan_raw=json.dumps(body))
@@ -1155,6 +1171,26 @@ class PrepPrStateStub:
         if not self.calls_path.exists():
             return []
         return self.calls_path.read_text(encoding="utf-8").splitlines()
+
+
+def moving_changelog_sync(
+    calls: list[tuple[str, dict[str, Any]]],
+    after: Callable[[], None] | None = None,
+) -> Callable[..., ChangelogSync]:
+    """A changelog sync that really moves HEAD with one commit per call.
+
+    *after* runs once the commit exists, to re-script what the new head shows.
+    """
+
+    def _sync(worktree: Path, base: str, **kwargs: Any) -> ChangelogSync:
+        calls.append((base, kwargs))
+        commit_tracked_file(worktree, f"moved-{len(calls)}.txt")
+        head = git_in(worktree, "rev-parse", "HEAD")
+        if after is not None:
+            after()
+        return ChangelogSync(SyncState.MOVED, None, head, None, (), (), "")
+
+    return _sync
 
 
 def install_home_prep_pr_state(

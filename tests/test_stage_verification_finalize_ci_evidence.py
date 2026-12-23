@@ -37,6 +37,7 @@ from cw.stage_verification.finalize_ci_evidence import (
     consult_create,
     consult_reuse,
     release_ci_hold,
+    release_if_required,
 )
 from tests._codex_review_helpers import PrepPrStateStub, install_home_prep_pr_state
 from tests._shared.ci_evidence_fakes import CHECK, GATE, check_run, commit_status, pr
@@ -234,6 +235,35 @@ class TestConsultReuse:
         )
         assert stub.calls() == ["ci-reuse-plan --pr 7 --base main"]
 
+    def test_a_required_pending_gate_is_skipped_under_its_own_literal(
+        self, stub: PrepPrStateStub, tmp_path: Path
+    ) -> None:
+        stub.reuse_plan(
+            skip=(("fmt", ("ci-fmt",)),),
+            required=(("lint", ("ci-a", "ci-b")), ("types", ("ci-t",))),
+            pending=("lint",),
+        )
+        plan = consult_reuse(stub.script, tmp_path, _REUSE)
+        assert plan == ReusePlan(
+            skip_names=frozenset({"fmt", "lint", "types"}),
+            required_names=frozenset({"lint", "types"}),
+            friction=(
+                "reuse_path_gate_ci_covered: fmt via ci-fmt",
+                "reuse_path_gate_ci_required: lint via ci-a, ci-b",
+                "reuse_path_gate_ci_covered: types via ci-t",
+            ),
+        )
+
+    @pytest.mark.parametrize("value", ["true", 1, None, False])
+    def test_only_a_json_true_marks_a_gate_required(
+        self, stub: PrepPrStateStub, tmp_path: Path, value: object
+    ) -> None:
+        entry = {"gate": "lint", "checks": ["c"], "required": value, "pending": value}
+        stub.set(reuse_plan_raw=json.dumps({"park": None, "skip": [entry]}))
+        plan = consult_reuse(stub.script, tmp_path, _REUSE)
+        assert plan.required_names == frozenset()
+        assert plan.friction == ("reuse_path_gate_ci_covered: lint via c",)
+
     def test_the_default_answer_runs_everything(
         self, stub: PrepPrStateStub, tmp_path: Path
     ) -> None:
@@ -337,6 +367,60 @@ class TestConsultReuse:
             friction=("ci_evidence_unavailable: ci-reuse-plan no PR number",)
         )
         assert stub.calls() == []
+
+
+# --- release_if_required ------------------------------------------------------
+
+
+class TestReleaseIfRequired:
+    """The codex create path arms only on proven-required checks (#4539)."""
+
+    _DEFERRED = (DeferredGate("lint", ("ci-a", "ci-b")), DeferredGate("fmt", ("f",)))
+
+    def _ask(self, stub: PrepPrStateStub, tmp_path: Path) -> list[str] | None:
+        return release_if_required(stub.script, tmp_path, _REUSE, self._DEFERRED)
+
+    def test_every_deferred_gate_required_returns_the_friction(
+        self, stub: PrepPrStateStub, tmp_path: Path
+    ) -> None:
+        stub.reuse_plan(
+            required=(("lint", ("ci-a", "ci-b")), ("fmt", ("f",))), pending=("lint",)
+        )
+        assert self._ask(stub, tmp_path) == [
+            "create_path_gate_ci_required: lint via ci-a, ci-b",
+            "create_path_gate_ci_required: fmt via f",
+        ]
+        assert stub.calls() == ["ci-reuse-plan --pr 7 --base main"]
+
+    def test_a_green_gate_that_is_not_required_is_not_enough(
+        self, stub: PrepPrStateStub, tmp_path: Path
+    ) -> None:
+        stub.reuse_plan(skip=(("fmt", ("f",)),), required=(("lint", ("ci-a", "ci-b")),))
+        assert self._ask(stub, tmp_path) is None
+
+    def test_a_deferred_gate_left_to_run_is_not_enough(
+        self, stub: PrepPrStateStub, tmp_path: Path
+    ) -> None:
+        stub.reuse_plan(required=(("lint", ("ci-a", "ci-b")),))
+        assert self._ask(stub, tmp_path) is None
+
+    @pytest.mark.parametrize("flavor", ["pending", "red"])
+    def test_a_park_is_none(
+        self, stub: PrepPrStateStub, tmp_path: Path, flavor: str
+    ) -> None:
+        stub.reuse_plan(park=_park(flavor, "x"))
+        assert self._ask(stub, tmp_path) is None
+
+    def test_an_unavailable_plan_is_none(
+        self, stub: PrepPrStateStub, tmp_path: Path
+    ) -> None:
+        stub.set(reuse_plan_exit=2)
+        assert self._ask(stub, tmp_path) is None
+
+    def test_no_script_is_none(self, tmp_path: Path) -> None:
+        with patch("cw.stage_verification.finalize_ci_evidence.subprocess.run") as run:
+            assert release_if_required(None, tmp_path, _REUSE, self._DEFERRED) is None
+        run.assert_not_called()
 
 
 # --- awaiting_ci_evidence_block -----------------------------------------------

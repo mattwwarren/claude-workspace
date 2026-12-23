@@ -378,6 +378,9 @@ def stub_gh_ci(
     pr: Mapping[str, Any] | None,
     check_runs: Sequence[Mapping[str, Any]] | None,
     statuses: Sequence[Mapping[str, Any]] | None,
+    branch_rules: Sequence[Mapping[str, Any]] | None = None,
+    ruleset: Mapping[str, Any] | None = None,
+    branch: Mapping[str, Any] | None = None,
 ) -> Path:
     """Write a read-only ``gh`` stub answering the CI-evidence reads (#3618).
 
@@ -386,7 +389,10 @@ def stub_gh_ci(
     ``api repos/.../commits/<sha>/check-runs`` prints a ``check_runs`` page of
     *check_runs* and ``api repos/.../commits/<sha>/status`` a ``statuses``
     page of *statuses*. The stub does no ``check_name`` filtering (the script
-    refilters by name itself). A ``None`` argument makes that read exit 1, the
+    refilters by name itself). The required-check reads (#4539) are
+    ``api .../rules/branches/<base>`` (*branch_rules*), ``api .../rulesets/<id>``
+    (*ruleset*) and ``api .../branches/<base>`` (*branch*, the protection
+    summary). A ``None`` argument makes that read exit 1, the
     way an unreachable GitHub does. Every call is logged (:func:`gh_calls`);
     any other subcommand exits 2.
     """
@@ -404,6 +410,9 @@ def stub_gh_ci(
             if statuses is None
             else {"total_count": len(statuses), "statuses": list(statuses)}
         ),
+        "rules.json": None if branch_rules is None else list(branch_rules),
+        "ruleset.json": ruleset,
+        "branch.json": branch,
     }
     for name, payload in pages.items():
         if payload is not None:
@@ -422,6 +431,10 @@ def stub_gh_ci(
         '    case "$4" in',
         "      */check-runs) serve runs.json;;",
         "      */status) serve status.json;;",
+        # Before */branches/*, which matches a rules/branches path too.
+        "      */rules/branches/*) serve rules.json;;",
+        "      */rulesets/*) serve ruleset.json;;",
+        "      */branches/*) serve branch.json;;",
         "    esac;;",
         "esac",
         'echo "unexpected gh invocation: $@" >&2',

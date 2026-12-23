@@ -210,6 +210,38 @@ class TestShellShims:
         ok = _run(["gh", "api", "-X", "GET", "x/status"], env)
         assert json.loads(ok.stdout) == {"total_count": 0, "statuses": []}
 
+    def test_stub_gh_ci_serves_the_required_check_reads(self, tmp_path: Path) -> None:
+        rules = [{"type": "required_status_checks", "ruleset_id": 1}]
+        ruleset = {"id": 1, "current_user_can_bypass": "never"}
+        branch = {"protected": False}
+        bin_dir = stub_gh_ci(
+            tmp_path,
+            pr=None,
+            check_runs=None,
+            statuses=None,
+            branch_rules=rules,
+            ruleset=ruleset,
+            branch=branch,
+        )
+        env = shim_env(bin_dir)
+
+        def read(path: str) -> object:
+            return json.loads(_run(["gh", "api", "-X", "GET", path], env).stdout)
+
+        # rules/branches also matches the plain branches route: order matters.
+        assert read("repos/o/r/rules/branches/main") == rules
+        assert read("repos/o/r/rulesets/1") == ruleset
+        assert read("repos/o/r/branches/main") == branch
+
+    def test_stub_gh_ci_required_check_reads_fail_by_default(
+        self, tmp_path: Path
+    ) -> None:
+        bin_dir = stub_gh_ci(tmp_path, pr=None, check_runs=None, statuses=None)
+        env = shim_env(bin_dir)
+        for path in ("rules/branches/main", "rulesets/1", "branches/main"):
+            argv = ["gh", "api", "-X", "GET", f"repos/o/r/{path}"]
+            assert _run(argv, env).returncode == 1, path
+
     def test_stub_gh_issue_create_captures_the_body(self, tmp_path: Path) -> None:
         bin_dir = stub_gh_issue_create(tmp_path)
         env = shim_env(bin_dir)
