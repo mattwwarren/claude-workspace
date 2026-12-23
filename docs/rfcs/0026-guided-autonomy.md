@@ -188,7 +188,7 @@ Make the running dispatcher honor each client's selected stops while other clien
 - **Scope:** D-1, D-2, D-3
 - **Acceptance:**
   - Reuse intake, plan, implementation, review and finalize. Preserve preflight and PR hygiene. Run without a dispatcher or CW event servers.
-  - Show proposed side effects before each phase, wait for the person and show resulting artifacts. Demonstrate stop and resume without duplicate tracker comments, pushes or PRs.
+  - Show proposed side effects before each phase, wait for the person and show resulting artifacts. Demonstrate stop and resume without duplicate tracker comments, pushes or PRs. "Before each phase" is read as "before each outward side effect" (#4535).
   - Verify the final diff and open PR with auto-merge off, or the agreed local result.
 
 ### B2 — Enforce one-time approvals across retries and restarts

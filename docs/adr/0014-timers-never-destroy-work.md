@@ -288,6 +288,22 @@ merges and commit run with no deadline.
 - **What stays bounded.** Network `git`/`gh` calls and local plumbing keep
   their deadlines; none runs a repo hook.
 
+## Clarification (#4539): the finalize CI-evidence wait's bound
+
+Headless claude finalize waits for a mapped CI check that is pending or missing
+and not proven required on the base branch (`auto-dev-finalize.md` Step 4d item
+2c). The bound on that wait rests on an operator ruling of 2026-12-23. This ADR's
+text did not already permit it.
+
+- **The bound.** 30 minutes in all, in foreground `gh event listen` slices of at
+  most 240 seconds.
+- **What expiry does.** Expiry of the wait ends only the wait and reaches the same `awaiting_ci_evidence` park the run takes today; it destroys nothing and charges no attempt.
+- **What arms.** Neither an event nor the clock arms auto-merge. Only the state
+  read does, and evidence that permits arming auto-merge is bound to the exact
+  SHA passed to the arm; any head move invalidates it.
+- **What stays forbidden.** This authorizes no other timer. Codex FINALIZE and
+  every Python path still have no wait.
+
 ## Alternatives considered
 
 - **Keep timers but route everything through `signal_only`.** Rejected: the

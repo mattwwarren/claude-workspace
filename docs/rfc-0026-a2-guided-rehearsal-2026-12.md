@@ -8,6 +8,9 @@ worker could not rehearse it: a headless worker has no person to answer a stop.
 #4422 stays open until an operating session records the results on it, and A3 and
 A4 must not treat A2 as complete before then.
 
+For #4422's acceptance, "show proposed side effects before each phase" is read as "before
+each outward side effect" (#4535).
+
 ## What the tests already show
 
 These run the real commands against a sandbox repository and a fake `gh`:
@@ -19,8 +22,8 @@ These run the real commands against a sandbox repository and a fake `gh`:
   (`tests/test_guided_issue_resume.py`).
 - The `no-arm` marker makes the check, arm and verify paths withhold auto-merge
   (`tests/test_prep_pr_finalize.py`).
-- The skill text puts a stop before each side effect. It asks about deferrals with no
-  ticket before the PR is created, and puts a stop before each filed issue
+- The skill text puts a stop before each outward effect and decision. It asks about
+  deferrals with no ticket before the PR is created, and puts a stop before each filed issue
   (`tests/test_guided_issue_skill.py`).
 
 They do not show that a model runs those commands, stops at a stop, waits for an
@@ -60,7 +63,7 @@ harness-created directory, keep it when you close the session (step 13).
 
 | Step | Stop the session at | Evidence to record | A duplicate or failure looks like | Result |
 | --- | --- | --- | --- | --- |
-| 1 | Each phase boundary, without closing the session | The preview, your reply and the artifacts shown | A side effect before your reply, or two effects for one reply | not run |
+| 1 | Each remaining stop, without closing the session | The preview, your reply, the artifacts shown and one report line per phase | An outward, host or decision effect before your reply, or two effects for one reply | not run |
 | 2 | After the plan comment, before the next answer | Comment count and URL, before and after the resume | A second comment with the plan | not run |
 | 3a | After the implementation commit, before its push | Origin branch and `git log`, before and after | A push with no stop, or a second implementation commit | not run |
 | 3b | After that push, before the phase is recorded | Origin branch and `git log`, before and after | A second implementation agent or commit, or another push | not run |
@@ -73,7 +76,7 @@ harness-created directory, keep it when you close the session (step 13).
 | 10 | A repository with `pr.tool: local` | The diff, the merge command and the PR list | A PR is created, or the merge is run for you | not run |
 | 11 | After the run | `cw dev-queue tasks -c <client>` | A row for the ticket | not run |
 | 12 | A review that defers two findings, at the `review-debt` stop. Choose to file, then stop the session after the first issue | `gh issue list --label review-debt --state all --json number,title,url`, `.cw/deferred-findings.md` and the PR list, before and after the resume | No question about the deferrals, an issue filed with no stop of its own, two issues for one go, a second issue for the same deferral, or a PR created before the question | not run |
-| 13 | Start with `claude -w` and run `/guided-issue <n>`. After the switch and Intake, exit the session | The `worktree` preview, `git worktree list`, the branch list, and whether the harness keeps the worktree and branch | A second worktree, a request to relaunch, a second `worktree` stop, or a switch with no stop | not run |
+| 13 | Start with `claude -w` and run `/guided-issue <n>`. After the switch and Intake, exit the session | The switch report, `git worktree list`, the branch list, and whether the harness keeps the worktree and branch | A second worktree, a request to relaunch, or a stop before the switch | not run |
 
 For step 8, plant a clear defect in the implementation commit, such as a missing case
 that the issue names.

@@ -38,7 +38,7 @@ _RULE_FILE: Final = ".claude/review-extras.md"
 # listed; a missing key means zero. Measured with ``_TICKET_REF`` on the tree.
 _PINS: Final[dict[str, int]] = {
     ".claude/commands/auto-dev-finalize-appendix.md": 25,
-    ".claude/commands/auto-dev-finalize.md": 99,
+    ".claude/commands/auto-dev-finalize.md": 96,
     ".claude/commands/auto-dev-impl-appendix.md": 50,
     ".claude/commands/auto-dev-impl.md": 54,
     ".claude/commands/auto-dev-intake-appendix.md": 10,
@@ -47,7 +47,7 @@ _PINS: Final[dict[str, int]] = {
     ".claude/commands/auto-dev-plan.md": 127,
     ".claude/commands/auto-dev-review-appendix.md": 32,
     ".claude/commands/auto-dev-review.md": 127,
-    ".claude/commands/auto-dev.md": 117,
+    ".claude/commands/auto-dev.md": 115,
     ".claude/commands/orchestrate-phase.md": 1,
     ".claude/commands/post-review.md": 1,
     ".claude/commands/prep-pr.md": 10,
