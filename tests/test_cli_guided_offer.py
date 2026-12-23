@@ -510,9 +510,13 @@ def test_automate_finalize_flags_unverified_merge_policy(run: GuidedRun) -> None
     write_clients_yaml(
         ClientSpec(CLIENT, workspace_path=run.repo, extra={"finalize_gate": "manual"})
     )
-    _apply(run, "--automate", "finalize")
+    args = _apply_args(run, "--automate", "finalize")
+    before = len(run.gh.calls)
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
     assert not config.exists()
-    assert run.gh.prs[0]["autoMergeRequest"] is None
+    # Nothing that could arm or merge: apply does not talk to GitHub at all.
+    assert run.gh.calls[before:] == []
 
 
 class TestPreview:
