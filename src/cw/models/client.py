@@ -752,6 +752,10 @@ class ClientConfig(BaseModel):
     # from the live config by cw.stage_stops, never stamped on the row.
     impl_gate: Literal["manual"] | None = None
     review_gate: Literal["manual"] | None = None
+    # Client-level stop before finalize (#4424). A lane's own key wins but can
+    # only add a stop. None defers to OrchestratorConfig.default_finalize_gate.
+    # Resolved by cw.queue_rows.resolve_hold_finalize.
+    finalize_gate: Literal["manual"] | None = None
     # RFC 0005 A1 — dormant pipeline config; no dispatch wiring yet (#612).
     pipeline: StagePipelineConfig = Field(default_factory=StagePipelineConfig)
 

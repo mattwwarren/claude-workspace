@@ -224,9 +224,9 @@ def resolve_view_client(
 def resolve_human_opt_in(
     task: TicketTask, client_cfg: ClientConfig | None, config: OrchestratorConfig
 ) -> bool:
-    """True iff the ticket, its lane or the global default arms a human gate.
+    """True iff the ticket, its lane, client or the global default arms a human gate.
 
-    A finalize hold (``hold_finalize`` / lane ``finalize_gate`` /
+    A finalize hold (``hold_finalize`` / lane or client ``finalize_gate`` /
     ``default_finalize_gate``) or operator signoff (``signoff`` / lane
     ``signoff`` / ``default_signoff``), resolved exactly as dispatch resolves
     them. ``next_commands`` passes it as ``operator_opt_in`` so rules 6/6a do

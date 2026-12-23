@@ -103,10 +103,14 @@ def _probe(client: ClientConfig, lane: str) -> TicketTask:
     return TicketTask(ticket_id="", client=client.name, lane=lane, stage=Stage.REVIEW)
 
 
-def _finalize_value(value: str | None, *, on_lane: bool) -> StopValue:
+def _finalize_value(
+    value: str | None, *, on_lane: bool, on_client: bool = False
+) -> StopValue:
     if value is None:
         return {"value": None, "source": "default"}
-    return {"value": value, "source": "lane" if on_lane else "global"}
+    if on_lane:
+        return {"value": value, "source": "lane"}
+    return {"value": value, "source": "client" if on_client else "global"}
 
 
 def _stage_value(client: ClientConfig, lane: str, stage: Stage) -> StopValue:
@@ -128,6 +132,7 @@ def effective_stops(
             "finalize_gate": _finalize_value(
                 resolve_hold_finalize(probe, clients, config),
                 on_lane=lane is not None and lane.finalize_gate is not None,
+                on_client=client.finalize_gate is not None,
             ),
             "signoff": _finalize_value(
                 resolve_signoff(probe, clients, config),

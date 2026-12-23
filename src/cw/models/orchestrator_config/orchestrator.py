@@ -344,8 +344,8 @@ class OrchestratorConfig(BaseModel):
     # invalid value, which is the correct fail-closed behavior here.
     default_signoff: Literal["none", "operator"] = "none"
     # Global default for the proactive finalize hold (RFC 0011 A3), used when
-    # neither the ticket (TicketTask.hold_finalize) nor its lane
-    # (LaneConfig.finalize_gate) sets an override. "auto" == no hold (today's
+    # the ticket (TicketTask.hold_finalize), its lane (LaneConfig.finalize_gate)
+    # and its client (ClientConfig.finalize_gate) set none. "auto" == no hold (today's
     # behavior); "manual" stops every ticket at the REVIEW->FINALIZE checkpoint
     # with disposition `finalize_gate_held`, released by an explicit
     # ``cw dev-queue approve``.

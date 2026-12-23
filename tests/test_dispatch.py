@@ -13498,6 +13498,28 @@ class TestApplyStagedDecision:
         )
         assert resolve_hold_finalize(task_global, clients_no_lane, config_auto) is None
 
+    @pytest.mark.parametrize("lane", [DEFAULT_LANE, "no-such-lane"])
+    def test_resolve_hold_finalize_client_key_sits_between_lane_and_global(
+        self, tmp_path: Path, lane: str
+    ) -> None:
+        """The client's key applies to every lane, declared or not (#4424)."""
+        from cw.dispatch import resolve_hold_finalize
+
+        task = TicketTask(ticket_id="HC1", client="test-client", lane=lane)
+        config_auto = OrchestratorConfig(default_finalize_gate="auto")
+        client = ClientConfig(
+            name="test-client",
+            workspace_path=tmp_path,
+            finalize_gate="manual",
+            lanes=[LaneConfig(name=DEFAULT_LANE)],
+        )
+
+        assert resolve_hold_finalize(task, {client.name: client}, config_auto) == (
+            "manual"
+        )
+        unset = client.model_copy(update={"finalize_gate": None})
+        assert resolve_hold_finalize(task, {unset.name: unset}, config_auto) is None
+
     def test_resolve_hold_finalize_falls_through_for_unknown_client_or_lane(
         self, tmp_path: Path
     ) -> None:

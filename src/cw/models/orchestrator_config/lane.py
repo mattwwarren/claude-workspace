@@ -106,7 +106,8 @@ class LaneConfig(BaseModel):
     # OrchestratorConfig.default_signoff. See GitHub #990.
     signoff: Literal["operator"] | None = None
     # Lane-level proactive finalize-hold override (RFC 0011 A3, #1160). None
-    # defers to OrchestratorConfig.default_finalize_gate. Overridden by
+    # defers to ClientConfig.finalize_gate (#4424), then to
+    # OrchestratorConfig.default_finalize_gate. Overridden by
     # TicketTask.hold_finalize -- see resolve_hold_finalize
     # (dispatch/review_gates.py, moved from dispatch/routing.py by #1823).
     finalize_gate: Literal["manual"] | None = None

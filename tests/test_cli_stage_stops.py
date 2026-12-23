@@ -196,6 +196,27 @@ class TestConfigStopsJson:
 
         assert shown == {"finalize_gate": gate, "signoff": signoff}
 
+    @pytest.mark.parametrize("global_yaml", ["", "default_finalize_gate: manual\n"])
+    def test_a_client_finalize_gate_is_shown_as_the_clients(
+        self, global_yaml: str
+    ) -> None:
+        if global_yaml:
+            _write_global(global_yaml)
+        lanes = [
+            LaneConfig(name="fast"),
+            LaneConfig(name="slow", finalize_gate="manual"),
+        ]
+        write_clients_yaml(stop_client("acme", lanes=lanes, finalize_gate="manual"))
+
+        (client,) = _stops()["clients"]
+
+        shown = [client, *client["lanes"]]
+        assert [s["stops"]["finalize"]["finalize_gate"] for s in shown] == [
+            _manual("client"),
+            _manual("client"),
+            _manual("lane"),
+        ]
+
     @pytest.mark.parametrize(
         ("lane", "stages", "code", "message"),
         [

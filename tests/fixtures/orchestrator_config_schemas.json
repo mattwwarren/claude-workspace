@@ -3267,6 +3267,19 @@
      "default": null,
      "title": "Review Gate"
     },
+    "finalize_gate": {
+     "anyOf": [
+      {
+       "const": "manual",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Finalize Gate"
+    },
     "pipeline": {
      "$ref": "#/$defs/StagePipelineConfig"
     }
