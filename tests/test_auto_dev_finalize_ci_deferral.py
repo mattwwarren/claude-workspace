@@ -2,12 +2,12 @@
 
 When the base branch's committed ``quality_gates.ci_evidence`` maps a detected
 gate, the headless create path (``/prep-pr`` Step 7) opens the PR unarmed under
-a per-worktree ``ci-hold`` and finalize parks ``awaiting_ci_evidence``; the
-requeued reuse pass (Step 4c.6) asks ``ci-reuse-plan`` and parks on pending,
-missing or red mapped checks. Pure-markdown assertions over the finalize
-command, its appendix, ``/prep-pr``, ``/auto-dev`` and the arm-seam callers;
-the decision and the hold are code (``prep_pr_state.py``, ``prep_pr_finalize.py``)
-and are tested there.
+a per-worktree ``ci-hold``; Step 4d item 2c (``test_auto_dev_finalize_ci_wait.py``)
+then arms, waits or parks ``awaiting_ci_evidence``. The requeued reuse pass (Step
+4c.6) asks ``ci-reuse-plan`` and parks on red mapped checks. Pure-markdown
+assertions over the finalize command, its appendix, ``/prep-pr``, ``/auto-dev``
+and the arm-seam callers; the decision and the hold are code
+(``prep_pr_state.py``, ``prep_pr_finalize.py``) and are tested there.
 """
 
 from __future__ import annotations
@@ -114,11 +114,22 @@ class TestCreatePathElement:
         assert "grep -q 'ci-hold'" in text
         assert "repo-first probe from the self-heal fence" in text
 
-    def test_parks_on_active_or_corrupt_and_continues_on_none_or_stale(self) -> None:
+    def test_a_live_hold_is_kept_and_decided_by_item_2c(self) -> None:
         text = _norm(_create_path_element())
-        parks = text[text.index("`active` or `corrupt`") :]
-        assert "`deferred`" in parks.split("`none` or `stale`")[0]
-        assert "STOP" in parks.split("`none` or `stale`")[0]
+        live = text[text.index("`active` with `evaluated: true`") :]
+        live = live[: live.index("- `state` is `corrupt`")]
+        assert "non-empty `gates`" in live
+        assert "keep the hold and continue to Step 4c.5" in live
+        assert "Step 4d item 2c" in live
+        assert "STOP" not in live
+
+    def test_an_unusable_hold_parks_and_none_or_stale_continues(self) -> None:
+        text = _norm(_create_path_element())
+        parks = text[text.index("- `state` is `corrupt`") :]
+        parks = parks.split("`none` or `stale`")[0]
+        assert "`active` with `evaluated: false` or an empty `gates`" in parks
+        assert "`deferred`" in parks
+        assert "STOP" in parks
         assert "`none` or `stale`: continue to Step 4c.5" in text
         assert "lacks `ci-hold`" in text
         assert "continue to Step 4c.5" in text
@@ -141,7 +152,7 @@ class TestReusePassPlan:
     def test_scope_sentence_is_rewritten_for_deferred_gates(self) -> None:
         scope = _paragraph(_step_4c6(), "**Scope.**")
         assert "already ran every gate it did not defer to CI" in scope
-        assert "parks the run at Step 4c as `awaiting_ci_evidence`" in scope
+        assert "decided by Step 4d item 2c in the same run" in scope
         assert "decided by this step on the requeue" in scope
         assert "because `/prep-pr` Step 7 already ran the gates." not in scope
 
@@ -160,6 +171,7 @@ class TestReusePassPlan:
             "`run`",
             "`park.flavor`",
             "reuse_path_gate_ci_covered: <gate> via <checks>",
+            "reuse_path_gate_ci_required: <gate> via <checks>",
         ):
             assert token in section, token
 
@@ -169,6 +181,25 @@ class TestReusePassPlan:
         assert "never run the gate locally and never arm" in text
         assert "make no `ci-hold release`" in text
         assert "Step 4d is not reached" in text
+
+    def test_red_and_hold_error_stop_and_pending_goes_to_item_2c(self) -> None:
+        text = _norm(_step_4c6())
+        pending = text[text.index("- `park.flavor` is `pending`") :]
+        stops = pending[pending.index("- `park.flavor` is `red` or `hold_error`") :]
+        pending = pending[: pending.index("- `park.flavor` is `red`")]
+        assert "run no gate" in pending
+        assert "item 2c waits for the check" in pending
+        assert "STOP" not in pending
+        assert "STOP" in stops[: stops.index("- `park` null")]
+
+    def test_headless_re_reads_only_in_the_event_driven_slices(self) -> None:
+        text = _norm(_step_4c6())
+        headless, _, interactive = text.partition("**Interactive.**")
+        assert (
+            "Never retry it on a timer; the only re-reads are the event-driven"
+            " slices of Step 4d item 2c."
+        ) in headless
+        assert "never retry the call in a loop waiting for CI" in interactive
 
     def test_stale_script_or_non_json_runs_locally_with_friction(self) -> None:
         text = _norm(_step_4c6())
@@ -476,7 +507,7 @@ class TestOperatorDocs:
             "ADR-0014",
             "cw dev-queue remove",
             "survives later commits",
-            "only by the green reuse pass",
+            "only by finalize right before it arms",
             _RELEASE_CMD,
             "Interactive",
         ):
