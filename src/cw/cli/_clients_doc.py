@@ -31,7 +31,13 @@ from cw.exceptions import CwError
 if TYPE_CHECKING:
     from pathlib import Path
 
-__all__ = ["dump_clients_doc", "load_clients_doc", "to_plain"]
+__all__ = [
+    "dump_clients_doc",
+    "load_clients_doc",
+    "parse_clients_doc",
+    "render_clients_doc",
+    "to_plain",
+]
 
 # The document an absent ``clients.yaml`` is read as.
 _EMPTY_CLIENTS_DOC = "clients:\n"
@@ -45,10 +51,15 @@ def load_clients_doc(path: Path) -> tuple[YAML, CommentedMap]:
     ``clients_lock`` across this load and the matching
     :func:`dump_clients_doc`.
     """
+    content = path.read_text() if path.exists() else _EMPTY_CLIENTS_DOC
+    return parse_clients_doc(content, path)
+
+
+def parse_clients_doc(text: str, path: Path) -> tuple[YAML, CommentedMap]:
+    """:func:`load_clients_doc` for text already read; *path* only names it."""
     rt = YAML(typ="rt")
     rt.default_flow_style = False
-    content = path.read_text() if path.exists() else _EMPTY_CLIENTS_DOC
-    doc = rt.load(content)
+    doc = rt.load(text)
     if not isinstance(doc, CommentedMap) or "clients" not in doc:
         msg = f"{path} has no 'clients:' key."
         raise CwError(msg)
@@ -57,9 +68,14 @@ def load_clients_doc(path: Path) -> tuple[YAML, CommentedMap]:
 
 def dump_clients_doc(rt: YAML, doc: CommentedMap, path: Path) -> None:
     """Serialize *doc* with *rt* and atomically replace *path* with it."""
+    atomic_write_text(path, render_clients_doc(rt, doc))
+
+
+def render_clients_doc(rt: YAML, doc: CommentedMap) -> str:
+    """The text :func:`dump_clients_doc` would write for *doc*."""
     buf = StringIO()
     rt.dump(doc, buf)
-    atomic_write_text(path, buf.getvalue())
+    return buf.getvalue()
 
 
 def to_plain(value: object) -> object:

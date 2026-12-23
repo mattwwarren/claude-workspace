@@ -92,7 +92,9 @@ _OWNER: dict[str, str] = {
     "_parse_pr_head": _PR_READS,
     "RequiredCheck": _PR_READS,
     "_parse_required_checks": _PR_READS,
+    "RequiredChecksRead": _PR_READS,
     "fetch_required_failing_checks": _PR_READS,
+    "read_required_checks": _PR_READS,
     "OpenPrLookup": _PR_READS,
     "OpenPrHead": _PR_READS,
     "fetch_open_pr_heads": _PR_READS,
@@ -192,7 +194,8 @@ _SEAMS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("agent_marked_body", _ISSUES, ("post_issue_comment",)),
     ("fetch_pr_view", _PR_READS, ("fetch_pr_head",)),
     ("_parse_pr_head", _PR_READS, ("fetch_pr_head",)),
-    ("_parse_required_checks", _PR_READS, ("fetch_required_failing_checks",)),
+    ("_parse_required_checks", _PR_READS, ("read_required_checks",)),
+    ("read_required_checks", _PR_READS, ("fetch_required_failing_checks",)),
     ("_parse_branch_prs", _PR_READS, ("fetch_branch_prs",)),
     ("_first_open_pr_url", _PR_READS, ("pr_exists_for_branch",)),
     ("_fetch_pr_state", _MERGED, ("pr_is_merged_for_ticket",)),
@@ -239,7 +242,7 @@ def _package_files() -> list[Path]:
 
 def test_owner_table_covers_the_surface() -> None:
     """The owner and constant tables describe the same names."""
-    assert len(_OWNER) == 85
+    assert len(_OWNER) == 87
     assert _CONSTANTS.issubset(_OWNER)
 
 

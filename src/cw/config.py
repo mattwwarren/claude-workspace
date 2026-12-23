@@ -620,10 +620,12 @@ def _parse_yaml_text(text: str) -> Any:
 def load_clients() -> dict[str, ClientConfig]:
     """Load client configurations from ~/.config/cw/clients.yaml."""
     path = clients_file()
-    if not path.exists():
-        return {}
+    return parse_clients_text(_read_config_text(path), path) if path.exists() else {}
 
-    raw = _parse_yaml_text(_read_config_text(path))
+
+def parse_clients_text(text: str, path: Path) -> dict[str, ClientConfig]:
+    """Parse and validate a ``clients.yaml`` document; *path* only names it."""
+    raw = _parse_yaml_text(text)
     if raw is None:
         return {}
     if not isinstance(raw, dict):

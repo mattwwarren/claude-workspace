@@ -75,6 +75,7 @@ from cw.gh.pr_reads import (
     OpenPrLookup,
     PrHead,
     RequiredCheck,
+    RequiredChecksRead,
     _fetch_pr_state,
     _first_open_pr_url,
     _parse_branch_pr,
@@ -90,6 +91,7 @@ from cw.gh.pr_reads import (
     github_pr_url,
     parse_pr_url,
     pr_exists_for_branch,
+    read_required_checks,
 )
 from cw.gh.pr_writes import (
     add_pr_reviewer,
@@ -140,6 +142,7 @@ __all__ = [
     "OpenPrLookup",
     "PrHead",
     "RequiredCheck",
+    "RequiredChecksRead",
     "_attach_milestone",
     "_body_file",
     "_classify_failure",
@@ -194,6 +197,7 @@ __all__ = [
     "pr_is_merged_for_ticket",
     "pr_is_merged_from_state",
     "pr_state_is_fresh",
+    "read_required_checks",
     "resolve_merged_via_pr_state",
     "run_failed_job_log",
     "run_issue_view",

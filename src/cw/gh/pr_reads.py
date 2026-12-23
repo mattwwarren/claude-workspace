@@ -298,33 +298,52 @@ _PR_CHECKS_JSON_EXIT_CODES = frozenset({0, 1, 8})
 
 
 _GH_BUCKET_FAIL = "fail"
+_GH_BUCKET_PENDING = "pending"
+_GH_BUCKET_CANCEL = "cancel"
 
 
 # ``gh pr checks --required`` does NOT print ``[]`` for a PR with checks but no
 # required ones: it exits 1 with empty stdout and this stderr (Deferred Premise
 # 1, captured in tests/fixtures/gh_pr_checks_required_none.json). That is a
 # successful lookup with nothing required failing. The sibling "no checks
-# reported" message (no rollup at all) is deliberately NOT matched: it stays
-# unknown.
+# reported" message (no rollup at all) stays unknown: it is matched only to set
+# ``RequiredChecksRead.none_reported``.
 _NO_REQUIRED_CHECKS_STDERR = "no required checks reported on the"
+_NO_CHECKS_STDERR = "no checks reported on the"
 
 
 class RequiredCheck(NamedTuple):
-    """One failing required check from ``gh pr checks --required``."""
+    """One required check from ``gh pr checks --required``."""
 
     name: str
     workflow: str
     link: str
 
 
-def _parse_required_checks(stdout: str) -> list[RequiredCheck] | None:
-    """Parse ``gh pr checks --required --json`` stdout into failing checks.
+class RequiredChecksRead(NamedTuple):
+    """The required checks that are not finished green, by state (#4424).
+
+    Three ``None`` lists mean unknown. ``none_reported`` then says gh reported
+    no check at all for the PR head, rather than failing or being unreadable.
+    """
+
+    failing: list[RequiredCheck] | None
+    pending: list[RequiredCheck] | None
+    cancelled: list[RequiredCheck] | None
+    none_reported: bool
+
+
+_UNKNOWN_CHECKS = RequiredChecksRead(None, None, None, none_reported=False)
+
+
+def _parse_required_checks(stdout: str) -> RequiredChecksRead | None:
+    """Parse ``gh pr checks --required --json`` stdout, grouped by bucket.
 
     ``None`` means unknown: empty, non-JSON or non-list stdout, or ANY entry
     that is not an object with string ``name`` and ``bucket`` (a malformed
     entry could be a failing check, so a shortened list must never be
-    returned; precedent :func:`_parse_branch_prs`). ``[]`` means a fully
-    parsed list with no ``bucket == "fail"`` entry.
+    returned; precedent :func:`_parse_branch_prs`). A passing or skipped check
+    is in no list.
     """
     try:
         data = json.loads(stdout)
@@ -332,24 +351,30 @@ def _parse_required_checks(stdout: str) -> list[RequiredCheck] | None:
         return None
     if not isinstance(data, list):
         return None
-    failing: list[RequiredCheck] = []
+    checks = RequiredChecksRead([], [], [], none_reported=False)
+    by_bucket = {
+        _GH_BUCKET_FAIL: checks.failing,
+        _GH_BUCKET_PENDING: checks.pending,
+        _GH_BUCKET_CANCEL: checks.cancelled,
+    }
     for item in data:
         if not isinstance(item, dict):
             return None
         name, bucket = item.get("name"), item.get("bucket")
         if not isinstance(name, str) or not isinstance(bucket, str):
             return None
-        if bucket != _GH_BUCKET_FAIL:
+        listed = by_bucket.get(bucket)
+        if listed is None:
             continue
         workflow, link = item.get("workflow"), item.get("link")
-        failing.append(
+        listed.append(
             RequiredCheck(
                 name=name,
                 workflow=workflow if isinstance(workflow, str) else "",
                 link=link if isinstance(link, str) else "",
             )
         )
-    return failing
+    return checks
 
 
 def fetch_required_failing_checks(
@@ -364,6 +389,17 @@ def fetch_required_failing_checks(
     gh's "no required checks reported" error for a PR with none required. A
     caller must test ``is None``, never truthiness.
     """
+    return read_required_checks(pr_ref, timeout=timeout, cwd=cwd).failing
+
+
+def read_required_checks(
+    pr_ref: str, *, timeout: int = _PR_VIEW_TIMEOUT, cwd: Path | None = None
+) -> RequiredChecksRead:
+    """Read *pr_ref*'s failing, pending and cancelled REQUIRED checks (#4424).
+
+    One ``gh pr checks --required`` call. gh's "no required checks reported"
+    (checks exist, none is required) gives three empty lists.
+    """
     try:
         result = _sp.run(
             ["gh", "pr", "checks", pr_ref, "--required", "--json", _PR_CHECKS_FIELDS],
@@ -374,16 +410,15 @@ def fetch_required_failing_checks(
             cwd=cwd,
         )
     except (FileNotFoundError, OSError, _sp.TimeoutExpired):
-        return None
-    if (
-        result.returncode == 1
-        and not (result.stdout or "").strip()
-        and _NO_REQUIRED_CHECKS_STDERR in (result.stderr or "")
-    ):
-        return []
+        return _UNKNOWN_CHECKS
+    if result.returncode == 1 and not (result.stdout or "").strip():
+        stderr = result.stderr or ""
+        if _NO_REQUIRED_CHECKS_STDERR in stderr:
+            return RequiredChecksRead([], [], [], none_reported=False)
+        return _UNKNOWN_CHECKS._replace(none_reported=_NO_CHECKS_STDERR in stderr)
     if result.returncode not in _PR_CHECKS_JSON_EXIT_CODES:
-        return None
-    return _parse_required_checks(result.stdout)
+        return _UNKNOWN_CHECKS
+    return _parse_required_checks(result.stdout) or _UNKNOWN_CHECKS
 
 
 class OpenPrLookup(NamedTuple):

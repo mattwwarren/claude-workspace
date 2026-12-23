@@ -24,7 +24,7 @@ import os
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import click
 from pydantic import BaseModel, Field, ValidationError
@@ -42,7 +42,7 @@ from cw.config import (
 )
 from cw.dev_queue import dev_queue_lock, load_dev_queue
 from cw.exceptions import CwError
-from cw.models import TERMINAL_SESSION_STATUSES
+from cw.models import TERMINAL_QUEUE_STATUSES, TERMINAL_SESSION_STATUSES
 from cw.onboarding import (
     CW_ALLOWLIST_ENTRY,
     VALUE_TRUE,
@@ -60,7 +60,7 @@ from cw.onboarding import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
-    from cw.models import ClientConfig
+    from cw.models import ClientConfig, Session, TicketTask
     from cw.onboarding import OnWrite
 
 _RECORD_MODE = 0o600
@@ -534,18 +534,40 @@ def _rebase(name: str, record: SetupRecord) -> None:
     _save(name, record)
 
 
+class BusyWork(NamedTuple):
+    """One client's queue rows and the sessions that have not ended."""
+
+    rows: list[TicketTask]
+    sessions: list[Session]
+
+
+def busy_work(name: str, *, terminal_rows: bool) -> BusyWork:
+    """What is in flight for *name*; *terminal_rows* also counts finished rows."""
+    return BusyWork(
+        rows=[
+            task
+            for task in load_dev_queue().tasks
+            if task.client == name
+            and (terminal_rows or task.status not in TERMINAL_QUEUE_STATUSES)
+        ],
+        sessions=[
+            session
+            for session in load_state().sessions
+            if session.client == name
+            and session.status not in TERMINAL_SESSION_STATUSES
+        ],
+    )
+
+
 def _refuse_busy(name: str) -> None:
     """Refuse while the client has queue rows or a session that has not ended."""
-    rows = [task.ticket_id for task in load_dev_queue().tasks if task.client == name]
-    if rows:
-        msg = f"client '{name}' still has dev-queue rows: {', '.join(rows)}"
+    busy = busy_work(name, terminal_rows=True)
+    if busy.rows:
+        rows = ", ".join(task.ticket_id for task in busy.rows)
+        msg = f"client '{name}' still has dev-queue rows: {rows}"
         raise CwError(msg)
-    live = [
-        session.name
-        for session in load_state().sessions
-        if session.client == name and session.status not in TERMINAL_SESSION_STATUSES
-    ]
-    if live:
+    if busy.sessions:
+        live = [session.name for session in busy.sessions]
         msg = f"client '{name}' still has sessions that have not ended: {live}"
         raise CwError(msg)
 
