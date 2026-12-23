@@ -38,8 +38,11 @@ exercised live.
 - **A subagent cannot stop for the person.** Put this line in every agent prompt:
   "Commit if the phase needs it. Never push, never post a comment, and never
   create or edit a PR." The main session does those, each after its stop.
-- Never write a merge, gate or lane setting, except the one the `client` stop names.
-  Never offer to automate a stage.
+- Never write a merge, gate or lane setting yourself, except the one the `client` stop names.
+- **Automation is offered once, and only the person saves it.** Offer it only in
+  [Offer automation](#offer-automation), after a complete run. Never run `cw guided apply`
+  or `cw guided undo`, whatever words the person uses for their go. Print the command and
+  let them run it. Never edit `clients.yaml` to make the change another way.
 - Never add this ticket to the dev queue, and never start a queue loop or a
   channel server. Skip any step of a phase doc that needs a dev-queue row.
 - One ticket per run. There is no headless mode and no result sentinel.
@@ -76,7 +79,9 @@ Go to the phase that `next` names:
 - `finalize`: [Finalize](#5-finalize).
 - `finalize_open_pr`: [Resume with an open PR](#resume-with-an-open-pr).
 - `local_result`: [Local result](#local-result).
-- `stop`: the PR is merged or closed. Say so and end.
+- `stop`: the PR is merged or closed. Say so and end. When it is merged and
+  `recorded.finalize` is null, also say that the run was not recorded as complete, so
+  there is no automation offer.
 
 ## 1. Intake
 
@@ -494,6 +499,29 @@ or a GitHub workflow can still arm or merge the PR.
 Say that the marker stays. If the person later wants cw to arm this branch, they run
 `<finalize-script> no-arm release --branch <branch-name>` themselves. Do not run it.
 
+When all four hold, wait for CI to finish and confirm on the PR page that it passed. The
+record command does not catch a required check that has not registered yet. If a check
+failed or was cancelled, report it and end. If you stop waiting while checks are still
+running, still run the command below: it refuses and says how to get the offer later.
+Record the run as complete:
+
+```bash
+cw guided record <ticket-id> -c <client> --phase finalize
+```
+
+If the person has already merged the PR, say so, end the run and offer nothing: a run is
+recorded as complete only while its PR is open. If the command refuses because no required
+checks were reported for the PR head, tell the person that cw cannot tell whether the run
+was clean, and that a repository without CI gets no automation offer after a PR run, then
+end. A local result is not affected.
+
+If the command refuses because required checks are still pending, show the message. The
+offer is not used up: once the checks finish green, the person can have the run recorded
+with the command above and run `cw guided offer <ticket-id> -c <client>` again. End here.
+
+If the command refuses for any other reason, including failing or cancelled checks, report
+it and end. When it succeeds, go to [Offer automation](#offer-automation).
+
 ## Resume with an open PR
 
 Do not run Intake again, and never create a second PR. Follow the interactive path of
@@ -518,6 +546,69 @@ git diff origin/<base>...<branch-name>
 ```
 
 The merge command to show, from `<base>`: `git merge <branch-name>`.
+
+Then go to [Offer automation](#offer-automation).
+
+## Offer automation
+
+Only after a complete run: `record --phase finalize` succeeded, or the run kept a local
+result and you have shown the diff and the merge command. Never after a partial, failed or
+abandoned run. If a command here exits non-zero, show the message and end. When `offer`
+refuses because required checks are still pending, also say that the offer is not used up:
+the person can run `cw guided offer <ticket-id> -c <client>` again once the checks finish.
+
+```bash
+cw guided offer <ticket-id> -c <client>
+```
+
+- `already_offered`: say nothing about automation, and end.
+- `not_yet`: show `message` and every entry in `blocking`, and end.
+- `offered`: show `handoff`. When `merge_policy.warning` is not null, show it word for
+  word. Then ask the question below.
+
+> You have completed a guided run for `<client>`. cw can run some or all of these stages on
+> future tickets without stopping. Nothing is selected.
+>
+> - `plan`: there is no queue stop before planning, so choosing it changes nothing by itself
+> - `implement`: start implementation without your approval
+> - `review`: start review without your approval
+> - `finalize`: start finalize without your approval
+>
+> Answer with the stages to automate, `all`, or `keep` to keep your current settings. If
+> you name stages or `all`, every stage you leave out gets a stop, except `plan`, which has
+> no queue stop to add.
+
+When `merge_policy.verified` is true and the run ended in a PR, add: "cw will still open a
+pull request for you to review the diff and decide whether to merge." For a local result,
+add: "This run ended on the branch `<branch-name>`. Inspect it with `diff_command`; you run
+the merge."
+
+Silence, a dismissal or an unclear answer changes nothing: end the run. Otherwise run the
+one command that matches the answer. Repeat `--automate` once for each named stage.
+
+```bash
+cw guided preview <ticket-id> -c <client> --keep
+```
+
+```bash
+cw guided preview <ticket-id> -c <client> --all
+```
+
+```bash
+cw guided preview <ticket-id> -c <client> --automate <stage>
+```
+
+- `dismissed` or `unchanged`: say that nothing changed, and end.
+- `unenforceable`: show the `unenforceable` entries, say that cw will not save this choice,
+  and ask for another answer.
+
+**STOP `automate-apply`.** Only when `preview` reports `preview`. Preview: the `diff`, the
+stops before and after, every `still_stops` entry and every note. Say that
+`cw guided apply` is a command the person runs, and ask whether this is the change they
+want. After a go, print `apply_command` exactly as `preview` gave it, tell the person to
+run it in their own terminal, and end the run. Do not run it.
+
+To go back later, the person runs `cw guided undo <ticket-id> -c <client>` themselves. It restores the keys that were changed and leaves any key edited since.
 
 ## Comments on another tracker
 

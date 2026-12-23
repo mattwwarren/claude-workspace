@@ -7,12 +7,15 @@ a client that sets neither key behaves exactly as before.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from cw import guided_automation as automation
 from cw.config import clients_file, dev_queue_file, load_state, save_state
 from cw.cw_operator_events import _is_held
 from cw.dev_queue import (
@@ -55,6 +58,7 @@ from cw.queue_rows import _revert_claimed_task_to_pending
 from cw.reconcile import reconcile
 from tests._clients_yaml import write_clients_yaml
 from tests._reconcile_helpers import run_gate_recipes_prefetched, use_reconcile_daemon
+from tests._shared.git_repos import _clean_git_env
 from tests._shared.review_builders import plan_body, stub_fetch_plan
 from tests._shared.session_seeding import (
     _make_daemon_session,
@@ -62,6 +66,7 @@ from tests._shared.session_seeding import (
     _seed_sessions,
 )
 from tests._shared.stage_stop_builders import no_stop_client, stop_client
+from tests._shared.workflow_text import _REPO_ROOT
 from tests._ticket_view_helpers import invoke_dev_queue, patch_roster
 from tests.test_reconcile_gate_recipes import _clean_result, _plan_result
 
@@ -905,3 +910,70 @@ class TestOneReleaseOneStop:
 
         assert sorted(released) == ([] if stopped else ["P-1", "R-1"])
         assert (dev_queue_file().read_bytes() == before) is stopped
+
+
+class TestAutomatedPlanAndReview:
+    """What ``cw guided apply`` saves is what the next ticket meets (#4424)."""
+
+    def test_the_next_ticket_stops_before_implement_and_finalize(
+        self,
+        make_git_repo: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        for module in ("dev_queue.lifecycle", "reconcile.gate_recipes"):
+            stub_fetch_plan(
+                monkeypatch, None, target=f"cw.{module}.fetch_approved_plan_comment"
+            )
+        client = _repo_client(make_git_repo, tmp_path, _CLIENT)
+        write_clients_yaml(client)
+        selected = ("plan", "review")
+        automation.apply(
+            _CLIENT, selected, automation.propose(_CLIENT, selected).digest
+        )
+        save_dev_queue(DevQueueStore(tasks=[_pending(Stage.PLAN)]))
+        loop = _Loop(monkeypatch, _CLIENT)
+        loop.tick()
+
+        loop.finish()
+        loop.tick(2)
+        assert _position() == _HELD_AT_PLAN
+        assert _row().disposition == STAGE_STOP_HELD_DISPOSITION
+
+        approve_ticket(_TICKET, _CLIENT)
+        loop.tick()
+        assert _position() == (Stage.IMPL, QueueItemStatus.RUNNING)
+        loop.finish()
+        loop.tick()
+        # Review was automated, so nothing waits before it.
+        assert _position() == (Stage.REVIEW, QueueItemStatus.RUNNING)
+        loop.finish()
+        loop.tick(2)
+        assert _position() == (Stage.REVIEW, QueueItemStatus.BLOCKED_ON_USER)
+        assert _row().disposition == FINALIZE_GATE_HELD_DISPOSITION
+
+    def test_a_human_merge_setting_still_refuses_arming(
+        self, make_git_repo: Callable[[str], Path], tmp_path: Path
+    ) -> None:
+        client = _repo_client(make_git_repo, tmp_path, _CLIENT, impl=True)
+        write_clients_yaml(client)
+        config = client.workspace_path / ".claude" / "project-config.yaml"
+        config.parent.mkdir()
+        config.write_text("pr:\n  auto_merge: false\n")
+        automation.apply(
+            _CLIENT,
+            automation.STAGES,
+            automation.propose(_CLIENT, automation.STAGES).digest,
+        )
+
+        script = _REPO_ROOT / ".claude" / "scripts" / "prep_pr_finalize.py"
+        repo = str(client.workspace_path)
+        checked = subprocess.run(
+            [sys.executable, script, "check-automerge-allowed", "--repo-path", repo],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=_clean_git_env(),
+        )
+
+        assert (checked.returncode, checked.stdout) == (1, "false\n"), checked.stderr
