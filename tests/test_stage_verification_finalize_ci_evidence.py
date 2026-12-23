@@ -418,7 +418,9 @@ class TestReleaseIfRequired:
         assert self._ask(stub, tmp_path) is None
 
     def test_no_script_is_none(self, tmp_path: Path) -> None:
-        assert release_if_required(None, tmp_path, _REUSE, self._DEFERRED) is None
+        with patch("cw.stage_verification.finalize_ci_evidence.subprocess.run") as run:
+            assert release_if_required(None, tmp_path, _REUSE, self._DEFERRED) is None
+        run.assert_not_called()
 
 
 # --- awaiting_ci_evidence_block -----------------------------------------------

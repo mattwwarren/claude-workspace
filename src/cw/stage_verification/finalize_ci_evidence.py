@@ -326,17 +326,15 @@ def release_if_required(
 ) -> list[str] | None:
     """Friction lines when the create path may release the hold and arm, else ``None``.
 
-    Only when ``ci-reuse-plan`` parks nothing and every *deferred* gate is
-    proven required on the base branch: GitHub then holds the merge until its
-    checks report. A green check that is not required is not enough, and an
-    unavailable plan proves nothing. The caller does the release.
+    Only when every *deferred* gate is proven required on the base branch:
+    GitHub then holds the merge until its checks report. A green check that is
+    not required is not enough, and a park or an unavailable plan has no
+    ``required_names``, so it proves nothing. The caller does the release.
     """
     if script is None:
         return None
     plan = consult_reuse(script, worktree, ctx)
-    if plan.park is not None or not plan.required_names.issuperset(
-        gate.gate for gate in deferred
-    ):
+    if not plan.required_names.issuperset(gate.gate for gate in deferred):
         return None
     return list(_covered(deferred, CREATE_REQUIRED_PREFIX))
 

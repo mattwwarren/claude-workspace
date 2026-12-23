@@ -197,6 +197,24 @@ class TestRequiredOnBase:
         assert _required(monkeypatch, api) == frozenset()
         assert not any("/rulesets/" in path for path in api.paths)
 
+    def test_a_rule_that_names_no_ruleset_proves_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rules = _rules()
+        for rule in rules:
+            del rule["ruleset_id"]
+        api = _Api(rules=rules, ruleset=_ruleset())
+        assert _required(monkeypatch, api) == frozenset()
+
+    def test_only_string_contexts_are_names(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        branch = _branch("everyone")
+        section = branch["protection"]["required_status_checks"]
+        section["contexts"] = ["lint", 3, None]
+        section["checks"] = []
+        assert _required(monkeypatch, _Api(branch=branch)) == frozenset({"lint"})
+
     def test_a_base_with_a_slash_is_one_path_segment(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -290,6 +308,21 @@ class TestReusePlanWithRequiredChecks:
         plan = _reuse_plan(monkeypatch, github)
         assert plan["park"]["flavor"] == "red"
         assert plan["skip"] == []
+
+    def test_a_required_red_check_beside_a_pending_one_parks_red(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The pending gate makes the plan read the required list.
+        _gates(monkeypatch, GATE, LINT)
+        entries: dict[str, list[dict[str, Any]] | None] = {
+            LINT_CHECK: [check_run(LINT_CHECK, conclusion="failure")],
+            "second": [check_run("second")],
+        }
+        required = frozenset({CHECK, LINT_CHECK, "second"})
+        github = Github(pr(), entries, required=required)
+        plan = _reuse_plan(monkeypatch, github, config=_TWO_GATE_CONFIG)
+        assert plan["park"]["flavor"] == "red"
+        assert plan["park"]["gate"] == LINT
 
     def test_a_gate_is_covered_only_when_all_its_checks_are_required(
         self, monkeypatch: pytest.MonkeyPatch
