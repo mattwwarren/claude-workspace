@@ -91,7 +91,7 @@ def pytest_configure(config: pytest.Config) -> None:
     if index is None or num_shards is None:
         message = f"{SHARD_INDEX_OPT} and {NUM_SHARDS_OPT} must be given together"
         raise pytest.UsageError(message)
-    if num_shards < 1 or not 1 <= index <= num_shards:
+    if not 1 <= index <= num_shards:
         message = f"shard index {index} is outside 1..{num_shards}"
         raise pytest.UsageError(message)
 

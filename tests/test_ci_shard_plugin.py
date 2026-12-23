@@ -24,6 +24,7 @@ from tests._ci_shard_plugin import (
     REPORT_OPT,
     SHARD_INDEX_OPT,
     check_reports,
+    main,
     pytest_collection_modifyitems,
     shard_of,
 )
@@ -222,6 +223,16 @@ def test_report_path_in_a_directory_that_does_not_exist_yet(tmp_path: Path) -> N
     assert payload["selected"] == len(_collected_ids(inner, *shard_args))
 
 
+def test_dropped_tests_are_reported_as_deselected(tmp_path: Path) -> None:
+    """The log must say how much of the suite this shard left to the others."""
+    inner = _inner_project(tmp_path)
+    shard_args = (SHARD_INDEX_OPT, "1", NUM_SHARDS_OPT, "2")
+    kept = len(_collected_ids(inner, *shard_args))
+    result = _pytest(inner, *shard_args)
+    # 15 tests in the module, one of them already deselected by `-m`.
+    assert f"{kept} passed, {15 - kept} deselected" in result.stdout, result.stdout
+
+
 # Literal flag names on purpose: these cases pin the public spelling that `ci.yml`
 # passes, alongside the message text that names the flags.
 @pytest.mark.parametrize(
@@ -236,6 +247,14 @@ def test_report_path_in_a_directory_that_does_not_exist_yet(tmp_path: Path) -> N
         (
             ["--shard-index", "3", "--num-shards", "2"],
             "shard index 3 is outside 1..2",
+        ),
+        (
+            ["--shard-index", "1", "--num-shards", "0"],
+            "shard index 1 is outside 1..0",
+        ),
+        (
+            ["--shard-report=report-1.json"],
+            "--shard-report needs --shard-index and --num-shards",
         ),
     ],
 )
@@ -365,6 +384,39 @@ def test_check_reports_fails_when_selected_does_not_sum_to_total(
     assert any("selected" in problem for problem in problems), problems
 
 
+def _report_text(**changes: object) -> str:
+    """One shard that is the whole suite, with *changes* applied."""
+    payload: dict[str, object] = {
+        "num_shards": 1,
+        "shard": 1,
+        "total": 1,
+        "digest": "d" * 64,
+        "selected": 1,
+    }
+    return json.dumps({**payload, **changes})
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("{not json", "unreadable"),
+        ("[]", "not a JSON object"),
+        (_report_text(total="1"), "field 'total' is missing or not a int"),
+        (_report_text(digest=None), "field 'digest' is missing or not a str"),
+        (_report_text(selected=True), "field 'selected' is missing or not a int"),
+    ],
+    ids=["not-json", "not-an-object", "wrong-type", "null", "bool-for-int"],
+)
+def test_check_reports_names_a_malformed_report(
+    tmp_path: Path, content: str, message: str
+) -> None:
+    (tmp_path / "report-1.json").write_text(content)
+    problems = check_reports(tmp_path)
+    assert len(problems) == 1, problems
+    assert problems[0].startswith("report-1.json: "), problems
+    assert message in problems[0], problems
+
+
 def test_check_reports_ignores_coverage_files(tmp_path: Path) -> None:
     _write_consistent(tmp_path)
     (tmp_path / "coverage-9").write_text("not a report")
@@ -385,6 +437,11 @@ def _run_main(directory: Path) -> subprocess.CompletedProcess[str]:
         timeout=INNER_TIMEOUT_S,
         check=False,
     )
+
+
+def test_entry_point_needs_exactly_one_directory() -> None:
+    assert main([]) == 2
+    assert main(["a", "b"]) == 2
 
 
 def test_entry_point_exits_zero_on_a_consistent_directory(tmp_path: Path) -> None:
