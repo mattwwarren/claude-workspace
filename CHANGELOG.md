@@ -6,9 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `/guided-issue` now stops only before something leaves the machine, changes host setup or needs your decision, and reports other steps in one line (#4535). Removed stops: `intake-start`, `worktree`, `exclude`, `worktree-setup`, `snapshot`, `no-arm`, `plan-start`, `implement-start`, `review-start`, `review-fix`, `finalize-start`, `finalize-no-arm`. Added stop: `fix-cap`, asked when a blocking finding survives five fix cycles. A hygiene-sweep fix now checks auto-merge on the branch it pushes. Recorded runs resume unchanged.
+
 ### Fixed
 
-- `/guided-issue` in a clean worktree that has no commits of its own, such as one the harness created, now switches that directory to the ticket branch and continues, after the same `worktree` stop, instead of asking for a new session. `cw guided switch-check` decides whether the directory can be switched and lists why when it cannot (#4534).
+- `/guided-issue` in a clean worktree that has no commits of its own, such as one the harness created, now switches that directory to the ticket branch and continues, instead of asking for a new session. `cw guided switch-check` decides whether the directory can be switched and lists why when it cannot (#4534).
 
 ## [1.134.0] - 2026-12-23
 
