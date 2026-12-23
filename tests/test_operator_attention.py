@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
+import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -34,8 +36,11 @@ from cw.operator_attention import (
     build_stuck_notification,
     latch_extra,
     load_latch,
+    request_stuck_scan,
 )
 from cw.stuck_pending import PendingBlock, PendingProbe
+from tests import _lock_invariants as lock_invariants
+from tests._shared import operator_channel_fixtures
 from tests._ticket_view_helpers import make_task
 
 if TYPE_CHECKING:
@@ -149,10 +154,12 @@ def test_event_commands_without_client_is_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[object] = []
-    monkeypatch.setattr(
-        "cw.operator_attention.next_command_for_event",
-        lambda *args: calls.append(args) or "cmd",
-    )
+
+    def next_command(*args: object) -> str:
+        calls.append(args)
+        return "cmd"
+
+    monkeypatch.setattr("cw.operator_attention.next_command_for_event", next_command)
     event = record_event(_NA, {"ticket_id": "T-1"})
 
     assert EventCommands(DevQueueStore(tasks=[])).command(event) is None
@@ -368,7 +375,9 @@ def test_scanner_rearm_pushes_again_next_scan_without_new_threshold(
 
 
 def _drive_worker(
-    monkeypatch: pytest.MonkeyPatch, deliver: Callable[[dict[str, Any]], None]
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    deliver: Callable[[dict[str, Any]], None],
 ) -> Callable[[float], None]:
     """A worker over two stuck rows; the returned callable runs one scan at *at*."""
     both = [_probe("T-1"), _probe("T-2")]
@@ -378,6 +387,7 @@ def _drive_worker(
         "cw.operator_attention.load_dev_queue", lambda: SimpleNamespace(tasks=rows)
     )
     worker = StuckScanWorker(PendingStuckScanner(threshold_seconds=60.0), deliver)
+    request.addfinalizer(worker.stop)
 
     def scan_at(at: float) -> None:
         assert worker.submit(at, _NOW)
@@ -387,7 +397,9 @@ def _drive_worker(
 
 
 def test_worker_failed_delivery_does_not_drop_the_rest_and_is_retried(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     delivered: list[str] = []
     failures = [True]
@@ -400,7 +412,7 @@ def test_worker_failed_delivery_does_not_drop_the_rest_and_is_retried(
             raise OSError(msg)
         delivered.append(ticket)
 
-    scan_at = _drive_worker(monkeypatch, deliver)
+    scan_at = _drive_worker(monkeypatch, request, deliver)
 
     scan_at(0.0)
     with caplog.at_level(logging.ERROR, logger="cw.operator_attention"):
@@ -413,6 +425,142 @@ def test_worker_failed_delivery_does_not_drop_the_rest_and_is_retried(
 
     scan_at(80.0)
     assert delivered == ["T-2", "T-1"]
+
+
+# --- the worker: stopping it, and the suite's teardown (#4554) ------------------------
+
+
+def _scan_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == "operator-stuck-scan"]
+
+
+def _idle_worker() -> StuckScanWorker:
+    return StuckScanWorker(PendingStuckScanner(), lambda _notification: None)
+
+
+def _gate_queue_read(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    """Hold every scan in its queue read until the returned event is set."""
+    release = threading.Event()
+
+    def load() -> SimpleNamespace:
+        assert release.wait(5.0)
+        return SimpleNamespace(tasks=[])
+
+    monkeypatch.setattr("cw.operator_attention.load_dev_queue", load)
+    return release
+
+
+def test_worker_stop_joins_the_thread() -> None:
+    worker = _idle_worker()
+    assert worker.submit(0.0, _NOW)
+
+    assert worker.stop()
+
+    assert _scan_threads() == []
+
+
+def test_worker_stop_before_first_submit_returns_true() -> None:
+    assert _idle_worker().stop()
+
+
+def test_worker_stop_reports_a_scan_that_outlives_the_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release = _gate_queue_read(monkeypatch)
+    worker = _idle_worker()
+    assert worker.submit(0.0, _NOW)
+
+    assert not worker.stop(timeout=0.01)
+
+    release.set()
+    assert worker.stop()
+    assert _scan_threads() == []
+
+
+def test_worker_stop_reports_a_thread_that_outlives_the_join(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    worker = _idle_worker()
+    assert worker.submit(0.0, _NOW)
+    assert worker.wait_idle()
+    (thread,) = _scan_threads()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(thread, "is_alive", lambda: True)
+        assert not worker.stop()
+
+    thread.join(5.0)
+    assert not thread.is_alive()
+
+
+def test_worker_submit_after_stop_starts_a_new_thread() -> None:
+    worker = _idle_worker()
+    assert worker.submit(0.0, _NOW)
+    (first,) = _scan_threads()
+    assert worker.stop()
+
+    assert worker.submit(1.0, _NOW)
+
+    (second,) = _scan_threads()
+    assert second is not first
+    assert worker.stop()
+
+
+def test_teardown_helper_joins_the_process_wide_stuck_scan() -> None:
+    assert request_stuck_scan(0.0)
+
+    operator_channel_fixtures.stop_stuck_scan_thread()
+
+    assert _scan_threads() == []
+
+
+def test_teardown_helper_fails_on_a_stray_worker_thread() -> None:
+    stray = _idle_worker()
+    assert stray.submit(0.0, _NOW)
+    try:
+        with pytest.raises(AssertionError, match="still alive"):
+            operator_channel_fixtures.stop_stuck_scan_thread()
+    finally:
+        assert stray.stop()
+
+
+def test_teardown_helper_is_a_no_op_without_the_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stray = _idle_worker()
+    assert stray.submit(0.0, _NOW)
+    try:
+        with monkeypatch.context() as patched:
+            patched.delitem(sys.modules, "cw.operator_attention")
+            operator_channel_fixtures.stop_stuck_scan_thread()
+    finally:
+        assert stray.stop()
+
+
+def test_stuck_scan_teardown_runs_before_the_lock_invariant_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The assertion runs at this test's teardown, inside ``_lock_invariants``.
+
+    ``monkeypatch`` outlives both autouse fixtures, so the recorders are still in
+    place when they tear down.
+    """
+    calls: list[str] = []
+    stop = operator_channel_fixtures.stop_stuck_scan_thread
+    finish = lock_invariants.finish
+
+    def recording_stop() -> None:
+        calls.append("stop")
+        stop()
+
+    def checking_finish(trace: lock_invariants.LockTrace, node: pytest.Item) -> None:
+        finish(trace, node)
+        assert calls == ["stop"], "stuck scan not joined before the lock check"
+
+    monkeypatch.setattr(
+        operator_channel_fixtures, "stop_stuck_scan_thread", recording_stop
+    )
+    monkeypatch.setattr(lock_invariants, "finish", checking_finish)
 
 
 # --- the push envelope -------------------------------------------------------------

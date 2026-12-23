@@ -16,6 +16,8 @@ predate this module and are not migrated here.
 
 from __future__ import annotations
 
+import sys
+import threading
 from typing import TYPE_CHECKING
 
 import pytest
@@ -33,11 +35,22 @@ def _clear_operator_bus() -> None:
         operator_mod._event_offset[0] = 0
 
 
+def stop_stuck_scan_thread() -> None:
+    """Join the process-wide stuck-scan worker; fail if any scan thread survives."""
+    module = sys.modules.get("cw.operator_attention")
+    if module is None:
+        return
+    assert module._worker.stop(), "operator stuck-scan did not stop"
+    alive = [t for t in threading.enumerate() if t.name == module._WORKER_NAME]
+    assert not alive, f"operator-stuck-scan thread(s) still alive: {alive}"
+
+
 @pytest.fixture
 def operator_channel_state(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     """Empty bus state and a fresh stuck-scan worker, before and after the test.
 
-    Joins the worker at teardown so no scan outlives the test's tmp state.
+    Stops the worker at teardown so neither a scan nor its thread outlives the
+    test's tmp state.
     """
     from cw.cw_operator_events import broadcast
     from cw.operator_attention import PendingStuckScanner, StuckScanWorker
@@ -46,5 +59,5 @@ def operator_channel_state(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     worker = StuckScanWorker(PendingStuckScanner(), broadcast)
     monkeypatch.setattr("cw.operator_attention._worker", worker)
     yield
-    worker.wait_idle()
+    assert worker.stop()
     _clear_operator_bus()

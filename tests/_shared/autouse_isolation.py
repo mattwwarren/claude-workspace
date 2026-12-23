@@ -805,6 +805,17 @@ def _lock_invariants(
 
 
 @pytest.fixture(autouse=True)
+def _stop_operator_stuck_scan(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Join the stuck scan before the lock-invariant check runs (#4554)."""
+    # Set up after _lock_invariants, so torn down before it.
+    request.getfixturevalue("_lock_invariants")
+    yield
+    from tests._shared.operator_channel_fixtures import stop_stuck_scan_thread
+
+    stop_stuck_scan_thread()
+
+
+@pytest.fixture(autouse=True)
 def _git_sandbox_policy(request: pytest.FixtureRequest) -> Iterator[None]:
     """Switch the runner's path containment off for ``integration`` tests.
 
