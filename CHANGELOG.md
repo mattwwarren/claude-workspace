@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - CI runs the Ubuntu unit tests as four parallel shards and combines their coverage. The required check `test (ubuntu-latest, 3.13)` keeps its name, coverage floors and patch gate, and fails unless every shard and the new `test-gates` job succeeded (#4540).
+- The macOS smoke tests run weekly and on manual dispatch instead of on every pull request. A runner stall is retried up to five attempts in total; a stall past that or a test failure opens or updates its own tracking issue (#4553).
 
 ### Fixed
 
