@@ -621,6 +621,20 @@ class TestOverrides:
             " the `plan-comment` stop with the file unchanged, then record." in start
         )
 
+    def test_plan_is_not_posted_before_the_plan_comment_stop(self) -> None:
+        plan = _flat(_sections()["2. Plan"])
+        assert (
+            "from Step 1g run only the tier re-verification and the write of"
+            " `.cw/plan.md`." in plan
+        )
+        assert (
+            "Do not make Step 1g's tracker post there: the post happens at the"
+            " `plan-comment` stop, with the `cw guided comment` command below, not"
+            " with the tracker directly." in plan
+        )
+        assert "1f and 1g" not in plan
+        assert plan.count("with the tracker directly") == 1
+
     def test_plan_and_review_need_no_row(self) -> None:
         plan = _flat(_sections()["2. Plan"])
         assert "Skip `record-plan-decisions`." in plan

@@ -329,8 +329,10 @@ Overrides:
 
 - Skip `record-plan-decisions`. It needs a dev-queue row; Review reads the plan file
   instead.
-- Post the plan with the command below, not with the tracker directly.
-- Do not ask at Checkpoint 1. Run Steps 1e, 1f and 1g, then ask at `plan-comment`.
+- Do not ask at Checkpoint 1. Run Steps 1e and 1f, from Step 1g run only the tier
+  re-verification and the write of `.cw/plan.md`. Then ask at `plan-comment`.
+- Do not make Step 1g's tracker post there: the post happens at the `plan-comment`
+  stop, with the `cw guided comment` command below, not with the tracker directly.
 
 **STOP `plan-comment`.** Preview: the comment, which is `.cw/plan.md`, the files in
 scope, the forbidden areas and the acceptance test. A go approves the plan and
