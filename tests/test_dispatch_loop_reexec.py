@@ -16,7 +16,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import cw.dispatch.loop as loop_mod
 from cw.config import load_effective_config
 from cw.dev_queue import add_ticket, load_dev_queue
 from cw.dispatch import DispatchTickResult, run_dispatch_loop
@@ -25,8 +24,10 @@ from cw.dispatch.loop_lifecycle import (
     idle_wait,
     loop_exit_payload,
 )
+from cw.dispatch.tick import dispatch_tick
 from cw.dispatch_loop_identity import process_code_identity
 from cw.dispatch_reexec import SUPERVISOR_PID_ENV, ReexecControl, sighup_reexec
+from cw.events import record_event
 from cw.exceptions import VersionDriftError
 from cw.models import OrchestratorEventType, QueueItemStatus, TicketTask
 from cw.native_daemon import FakeNativeDaemonClient
@@ -74,7 +75,6 @@ class _SignallingDaemon(FakeNativeDaemonClient):
 
 def _capture_exit_events(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     payloads: list[object] = []
-    real = loop_mod.record_event
 
     def _capture(
         etype: OrchestratorEventType,
@@ -84,7 +84,7 @@ def _capture_exit_events(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     ) -> object:
         if etype is OrchestratorEventType.DISPATCH_LOOP_EXITED:
             payloads.append(payload)
-        return real(etype, payload, correlation_id=correlation_id)
+        return record_event(etype, payload, correlation_id=correlation_id)
 
     monkeypatch.setattr("cw.dispatch.loop.record_event", _capture)
     return payloads
@@ -93,7 +93,7 @@ def _capture_exit_events(monkeypatch: pytest.MonkeyPatch) -> list[object]:
 def _count_ticks(monkeypatch: pytest.MonkeyPatch, *, real: bool) -> MagicMock:
     """Wrap ``dispatch_tick`` so a test can count ticks; *real* runs the tick."""
     counter = (
-        MagicMock(wraps=loop_mod.dispatch_tick)
+        MagicMock(wraps=dispatch_tick)
         if real
         else MagicMock(return_value=DispatchTickResult(spawned=0))
     )
