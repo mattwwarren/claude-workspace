@@ -373,6 +373,18 @@ nothing when the push or comment already happened. To let cw arm that branch lat
 `prep_pr_finalize.py no-arm release` yourself. Live behavior is untested until the rehearsal
 in `docs/rfc-0026-a2-guided-rehearsal-2026-12.md` is recorded.
 
+After a complete run, cw offers once to automate stages for that client. A run that ends in
+a pull request gets the offer only when cw can read the PR's required checks and none is
+failing, pending or cancelled. A refusal for pending checks does not use up the offer: once
+they finish green, record the finalize phase and run `cw guided offer` again. When no
+required checks were reported for the PR head, cw cannot tell whether the run was clean, so
+a repository without CI gets no offer after a PR run. A local result is not affected.
+
+`cw guided preview` shows the `clients.yaml` change, and you save it yourself with the
+`cw guided apply` command it prints. `cw guided undo <ticket> -c <client>` restores the keys
+it changed. Neither runs while the client has work in flight, and neither changes a merge
+setting.
+
 **Skills** (ship with the repo; each wraps a whole operator motion):
 - `guided-issue` — work one ticket through the five phases by hand, stopping before each
   side effect (above).

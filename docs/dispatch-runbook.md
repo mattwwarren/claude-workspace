@@ -325,8 +325,8 @@ A ticket with the hold armed stops at the same ship checkpoint — the
 REVIEW→FINALIZE transition — but parks in queue status `BLOCKED_ON_USER` with
 disposition `finalize_gate_held`, rather than `AWAITING_OPERATOR_SIGNOFF`.
 Resolution precedence: per-ticket (`add --hold-finalize`) > per-lane
-(`LaneConfig.finalize_gate`) > global (`default_finalize_gate` in
-`orchestrator.yaml`, default `"auto"` = no hold).
+(`LaneConfig.finalize_gate`) > per-client (`ClientConfig.finalize_gate`) > global
+(`default_finalize_gate` in `orchestrator.yaml`, default `"auto"` = no hold).
 
 Use it when you want a ticket to reach a reviewable state and then *stop*,
 full stop — as opposed to `--signoff`, which is a second signature slot on a
@@ -335,7 +335,7 @@ ticket you already intend to ship.
 Precedence, exactly:
 
 - flag on (any config / probe / tier) → **HELD**, including Small-scope
-- flag off, lane/global `finalize_gate: manual` → **HELD**, including Small-scope
+- flag off, lane/client/global `finalize_gate: manual` → **HELD**, including Small-scope
 - flag off, config `auto`/unset, availability probe unavailable → held by the
   RFC 0011 A5 probe's own mechanism, not this one
 - flag off, config `auto`/unset, probe available → **unchanged** (Large blocks

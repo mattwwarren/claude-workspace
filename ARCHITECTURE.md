@@ -468,7 +468,7 @@ cites one of these.
 18. A new PR workflow leaves its PR open with auto-merge off for a human to
     merge unless the owner opts that repository into unattended merge, and
     relaxing a stage stop never opts it in; this applies to new setups only
-    (existing setups keep current behavior), and enforcement lands with #4419
+    (existing setups keep current behavior), and enforcement landed with #4419
     and #4424. One exception applies to every setup, existing ones included: an
     explicit `pr.auto_merge: false` on the PR's base branch or in the main
     checkout also blocks a direct merge and binds a branch that sets `true`.
@@ -486,7 +486,8 @@ cites one of these.
     `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
 20. A training approval must apply once and change no setting; cw must offer
     to change future settings only after a complete guided run. One approval per
-    stop is enforced (#4423); the offer lands with #4424. — Source:
+    stop is enforced (#4423). The offer is claimed once per run, and a person
+    saves the previewed change (`src/cw/cli/guided_offer.py`, #4424). — Source:
     `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
 21. One dispatch loop serves a state directory, and clients differ by settings
     rather than by dispatcher. — Source:

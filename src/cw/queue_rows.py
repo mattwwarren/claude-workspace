@@ -478,12 +478,12 @@ def resolve_hold_finalize(
       1. ``TicketTask.hold_finalize`` -- per-ticket override (``cw dev-queue
          add --hold-finalize``).
       2. ``LaneConfig.finalize_gate`` in the task's client config.
-      3. ``OrchestratorConfig.default_finalize_gate`` -- global default;
+      3. ``ClientConfig.finalize_gate`` -- every lane of the client (#4424).
+      4. ``OrchestratorConfig.default_finalize_gate`` -- global default;
          ``"auto"`` resolves to ``None`` (no hold).
 
-    A task whose client is absent from *clients*, or whose lane name is not
-    declared in that client's lanes, falls through to the global default --
-    identical fall-through semantics to ``resolve_signoff``. See GitHub #1160
+    A lane name the client does not declare falls through to the client's key,
+    and a client absent from *clients* to the global default. See GitHub #1160
     (RFC 0011 A3).
     """
     if task.hold_finalize is not None:
@@ -493,6 +493,8 @@ def resolve_hold_finalize(
         for lane_cfg in client_cfg.effective_lanes:
             if lane_cfg.name == task.lane and lane_cfg.finalize_gate is not None:
                 return lane_cfg.finalize_gate
+        if client_cfg.finalize_gate is not None:
+            return client_cfg.finalize_gate
     default = config.default_finalize_gate
     return default if default != "auto" else None
 

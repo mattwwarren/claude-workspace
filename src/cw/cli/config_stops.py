@@ -103,10 +103,14 @@ def _probe(client: ClientConfig, lane: str) -> TicketTask:
     return TicketTask(ticket_id="", client=client.name, lane=lane, stage=Stage.REVIEW)
 
 
-def _finalize_value(value: str | None, *, on_lane: bool) -> StopValue:
+def _finalize_value(
+    value: str | None, *, on_lane: bool, on_client: bool = False
+) -> StopValue:
     if value is None:
         return {"value": None, "source": "default"}
-    return {"value": value, "source": "lane" if on_lane else "global"}
+    if on_lane:
+        return {"value": value, "source": "lane"}
+    return {"value": value, "source": "client" if on_client else "global"}
 
 
 def _stage_value(client: ClientConfig, lane: str, stage: Stage) -> StopValue:
@@ -128,6 +132,7 @@ def effective_stops(
             "finalize_gate": _finalize_value(
                 resolve_hold_finalize(probe, clients, config),
                 on_lane=lane is not None and lane.finalize_gate is not None,
+                on_client=client.finalize_gate is not None,
             ),
             "signoff": _finalize_value(
                 resolve_signoff(probe, clients, config),
@@ -147,7 +152,7 @@ def _finalize_keys(stops: Stops) -> list[str]:
     return [key for key, stop in pairs if stop["value"] is not None]
 
 
-def _finalize_stop_applies(stages: list[Stage]) -> bool:
+def finalize_stop_applies(stages: list[Stage]) -> bool:
     """Dispatch applies the stop before finalize only after a review stage."""
     return Stage.REVIEW in stages
 
@@ -165,7 +170,7 @@ def _lane_warnings(client: ClientConfig, lane: str, stops: Stops) -> list[StopWa
         }
         for gap in unenforceable_stops(client, lane, stages)
     ]
-    if not _finalize_stop_applies(stages):
+    if not finalize_stop_applies(stages):
         warnings.extend(
             {
                 "code": "finalize_stop_without_review",
@@ -179,7 +184,8 @@ def _lane_warnings(client: ClientConfig, lane: str, stops: Stops) -> list[StopWa
     return warnings
 
 
-def _client_stops(client: ClientConfig, config: OrchestratorConfig) -> ClientStops:
+def client_stops(client: ClientConfig, config: OrchestratorConfig) -> ClientStops:
+    """*client*'s effective stops: with no lane override, then lane by lane."""
     lanes: list[LaneStops] = []
     for lane in client.effective_lanes:
         stops = effective_stops(client, lane, config)
@@ -207,7 +213,7 @@ def _stopped_boundaries(
     boundaries = {
         "implementation": stops["impl"]["value"] is not None,
         "review": stops["review"]["value"] is not None,
-        "finalize": _finalize_stop_applies(stages) and bool(_finalize_keys(stops)),
+        "finalize": finalize_stop_applies(stages) and bool(_finalize_keys(stops)),
     }
     return [name for name, stopped in boundaries.items() if stopped]
 
@@ -277,7 +283,7 @@ def config_stops(client: str | None, as_json: bool) -> None:
     else:
         selected = [cfg for _, cfg in sorted(load_clients().items())]
     config = load_effective_config()
-    clients = [_client_stops(cfg, config) for cfg in selected]
+    clients = [client_stops(cfg, config) for cfg in selected]
     if as_json:
         payload = {
             "schema_version": STOPS_SCHEMA_VERSION,

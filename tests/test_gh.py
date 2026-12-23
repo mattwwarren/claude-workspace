@@ -6,7 +6,7 @@ import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -41,6 +41,9 @@ from tests._shared.session_seeding import _make_ticket_task
 from tests._shared.ticket_context import observed_issue_envelope
 from tests._tool_fakes import ARM_VIEW_ARMED, ARM_VIEW_OPEN
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
 #: Captured ``gh`` auth-failure stderr (#3041), shared with the debt tests.
 _AUTH_STDERR = (
     Path(__file__).parent / "fixtures" / "gh_issue_create_stderr_auth.txt"
@@ -63,7 +66,9 @@ class TestGithubPrUrl:
         )
 
 
-def _make_run_result(returncode: int = 0, stdout: str = "", stderr: str = "") -> Any:
+def _make_run_result(
+    returncode: int = 0, stdout: str = "", stderr: str = ""
+) -> MagicMock:
     result = MagicMock()
     result.returncode = returncode
     result.stdout = stdout
@@ -1422,12 +1427,12 @@ class TestFetchIssueBody:
 class TestFetchApprovedPlanComment:
     """Tests for fetch_approved_plan_comment."""
 
-    def _make_comments_result(self, comments: list[dict[str, str]]) -> Any:
+    def _make_comments_result(self, comments: Sequence[Mapping[str, object]]) -> Any:
         return _make_run_result(0, json.dumps({"comments": comments}))
 
     def _make_dispatched_run(
         self,
-        comments: list[dict[str, Any]],
+        comments: Sequence[Mapping[str, object]],
         identity: str | int | BaseException,
         calls: list[list[str]] | None = None,
         kwargs_by_call: list[dict[str, object]] | None = None,
@@ -1472,7 +1477,7 @@ class TestFetchApprovedPlanComment:
             "## Implementation Plan\n\nDo the thing."
             "\n<!-- plan-spec-reviewed: 2026-01-01 v1 -->"
         )
-        comments = [
+        comments: list[dict[str, object]] = [
             {"body": "First comment, no marker"},
             {"body": plan_body, "author": {"login": "mattwwarren"}},
         ]
@@ -3486,6 +3491,80 @@ class TestFetchRequiredFailingChecks:
             "fetch_required_failing_checks",
         ):
             assert name in gh.__all__
+
+    def _names(self, checks: list[gh.RequiredCheck] | None) -> list[str]:
+        assert checks is not None
+        return [check.name for check in checks]
+
+    @pytest.mark.parametrize(
+        ("result", "none_reported"),
+        [
+            (_make_run_result(1, "", "no checks reported on the 'dev/9' branch"), True),
+            (
+                _make_run_result(4, "", "no checks reported on the 'dev/9' branch"),
+                False,
+            ),
+            (_make_run_result(1, "", "HTTP 502"), False),
+            (_make_run_result(0, "not json"), False),
+            (_make_run_result(0, '[{"name": "x"}]'), False),
+            (FileNotFoundError("gh"), False),
+        ],
+    )
+    def test_read_tells_no_checks_reported_from_unreadable(
+        self, monkeypatch: pytest.MonkeyPatch, result: Any, none_reported: bool
+    ) -> None:
+        self._stub(monkeypatch, result)
+
+        assert gh.read_required_checks(self._PR_URL) == (
+            None,
+            None,
+            None,
+            none_reported,
+        )
+
+    def test_read_of_a_pr_with_none_required_is_three_empty_lists(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cap = json.loads(self._capture("gh_pr_checks_required_none.json"))
+        self._stub(
+            monkeypatch,
+            _make_run_result(cap["returncode"], cap["stdout"], cap["stderr"]),
+        )
+
+        assert gh.read_required_checks(self._PR_URL) == ([], [], [], False)
+
+    @pytest.mark.parametrize(
+        ("buckets", "failing", "pending", "cancelled"),
+        [
+            (("pass", "pass", "pass"), [], [], []),
+            (("skipping", "pass", "pass"), [], [], []),
+            (("fail", "pass", "pass"), [0], [], []),
+            (("pass", "pending", "pending"), [], [1, 2], []),
+            (("pass", "pass", "cancel"), [], [], [2]),
+            (("cancel", "pending", "fail"), [2], [1], [0]),
+        ],
+    )
+    def test_read_groups_checks_by_state_in_one_call(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        buckets: tuple[str, ...],
+        failing: list[int],
+        pending: list[int],
+        cancelled: list[int],
+    ) -> None:
+        rows = json.loads(self._capture("gh_pr_checks_required_2986_green.json"))
+        for row, bucket in zip(rows, buckets, strict=True):
+            row["bucket"] = bucket
+        calls = self._stub(monkeypatch, _make_run_result(8, json.dumps(rows)))
+
+        read = gh.read_required_checks(self._PR_URL)
+
+        names = [row["name"] for row in rows]
+        assert self._names(read.failing) == [names[i] for i in failing]
+        assert self._names(read.pending) == [names[i] for i in pending]
+        assert self._names(read.cancelled) == [names[i] for i in cancelled]
+        assert read.none_reported is False
+        assert len(calls) == 1
 
 
 class TestFetchIssueSnapshot:

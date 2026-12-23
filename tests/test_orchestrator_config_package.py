@@ -47,6 +47,7 @@ this file pins the things that suite cannot see:
    #4420 re-captured four entries (the ``LaneConfig`` validation and
    serialization schemas, the ``LaneConfig`` default dump, and the
    ``ClientConfig`` validation schema) for ``impl_gate`` and ``review_gate``.
+   #4424 re-captured the ``ClientConfig`` validation entry for ``finalize_gate``.
 2. The import surface is frozen. ``EXPECTED_EXPORTS`` is hard-coded, not
    re-derived from the package, so a dropped re-export fails loudly, and every
    ``cw.models`` re-export is the same object as the package's.

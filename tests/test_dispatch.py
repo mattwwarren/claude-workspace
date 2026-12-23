@@ -165,6 +165,7 @@ from tests._shared.stop_hook_context import _symlink_loop
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
+    from typing import Concatenate
 
     from cw.models import OrchestratorEvent
     from cw.native_daemon import NativeDaemonClient
@@ -188,6 +189,18 @@ def _captured_windows(kwargs: dict[str, object]) -> Mapping[str, datetime]:
         msg = f"dispatch_tick was called without a window mapping: {windows!r}"
         raise TypeError(msg)
     return windows
+
+
+def _hanging_fetch[**P, R](real: Callable[P, R]) -> Callable[P, R]:
+    """Wrap *real* (subprocess.run) so a ``git fetch`` argv times out."""
+
+    def _hang(*args: P.args, **kwargs: P.kwargs) -> R:
+        cmd = args[0]
+        if isinstance(cmd, list) and cmd[:2] == ["git", "fetch"]:
+            raise subprocess.TimeoutExpired(cmd, 1.0)
+        return real(*args, **kwargs)
+
+    return _hang
 
 
 def _stub_review_head_sha(monkeypatch: pytest.MonkeyPatch, sha: str) -> None:
@@ -268,9 +281,10 @@ def test_dispatch_package_submodules_import_without_cycle() -> None:
     assert routing is not None
     assert review_gates is not None
     assert impl_gates is not None
-    assert routing._should_gate_for_unconcluded_finalize_regress_merge is not None
+    # vars() reads the module namespace: these are imports routing does not export.
+    assert vars(routing)["_should_gate_for_unconcluded_finalize_regress_merge"]
     # The two-way pair resolves in both directions at runtime.
-    assert routing._should_gate_for_branch_staleness is not None
+    assert vars(routing)["_should_gate_for_branch_staleness"]
     assert review_gates._park_scope_hint_gate is not None
 
 
@@ -1599,6 +1613,7 @@ class TestConsumeBranchConflictPrecompute:
     ) -> None:
         import cw.dispatch.loop as loop_mod
         import cw.merge_probe as probe_mod
+        from cw._git import run_git
         from cw.dispatch.branch_freshness import has_conflicting_branch
         from tests._shared.git_repos import conflicting_default_repo
 
@@ -1606,8 +1621,8 @@ class TestConsumeBranchConflictPrecompute:
         self._seed(sample_client_config, repo)
         order: list[str] = []
         locked = False
-        real_lock = loop_mod.dev_queue_lock
-        real_git = probe_mod.run_git
+        real_lock = dev_queue_lock
+        real_git = run_git
         real_apply = loop_mod.apply_pending_completions
 
         @contextlib.contextmanager
@@ -2064,7 +2079,7 @@ class TestConsumeReviewTipSweep:
         monkeypatch.setattr(review_gates, "tolerates_review_move", _must_not_run)
         stub_head(monkeypatch, self.HEAD)
 
-        real_lock = loop_mod.dev_queue_lock
+        real_lock = dev_queue_lock
 
         @contextlib.contextmanager
         def _recording_lock() -> Iterator[None]:
@@ -2624,8 +2639,9 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         PLAN, so the codex plan run can clear the ledger."""
         from cw.plan_ledger import write_ledger
         from cw.worktree import create_worktree
+        from tests._shared.plan_ledger_builders import make_ledger as _ledger
+        from tests._shared.plan_ledger_builders import make_ledger_finding as _record
         from tests._shared.review_builders import plan_body
-        from tests.test_plan_ledger_models import _ledger, _record
 
         write_clients_yaml(sample_client_config)
         branch = f"{sample_client_config.feature_branch_prefix}/GEN-LEDGER"
@@ -2949,7 +2965,7 @@ class TestDispatchTickAutoBypassesApprovedPlan:
             "cw.dev_queue.lifecycle", OrchestratorEventType.TASK_STAGE_CHANGED
         )
 
-        real_load_dev_queue = screening_mod.load_dev_queue
+        real_load_dev_queue = load_dev_queue
         call_count = {"n": 0}
 
         def _fake_load_dev_queue() -> DevQueueStore:
@@ -5481,7 +5497,9 @@ class TestDispatchCodexCapabilityGate:
         )
         capable = CodexCapabilityDiagnosis(None, "0.144.5")
 
-        def _probe_result(idx: int, diagnosis: CodexCapabilityDiagnosis) -> object:
+        def _probe_result(
+            idx: int, diagnosis: CodexCapabilityDiagnosis
+        ) -> _SpawnOutcome | None:
             dispatch_module._codex_capability_cache.clear()
             monkeypatch.setattr(
                 "cw.dispatch.claim.codex_capability.codex_capability_diagnosis",
@@ -5521,7 +5539,9 @@ def test_dispatch_tick_runs_diagnostics_cleanup_outside_lock(
     def _spy(*, retention_hours: int) -> int:
         captured["retention_hours"] = retention_hours
         captured["lock_held"] = is_rank_held(LockRank.SESSIONS)
-        captured["calls"] = int(captured.get("calls", 0)) + 1
+        calls = captured.get("calls", 0)
+        assert isinstance(calls, int)
+        captured["calls"] = calls + 1
         return 0
 
     monkeypatch.setattr("cw.dispatch.tick.cleanup_expired_diagnostics", _spy)
@@ -5633,9 +5653,8 @@ class TestClaimStampsClaimedAt:
 
     _TICKET = "GEN-2591-claim"
 
-    def _claim(
-        self, client: ClientConfig, config: OrchestratorConfig
-    ) -> TicketTask | None:
+    @staticmethod
+    def _claim(client: ClientConfig, config: OrchestratorConfig) -> TicketTask | None:
         from cw.dispatch.claim import _claim_next_pending
 
         task, _ = _claim_next_pending(
@@ -5652,10 +5671,11 @@ class TestClaimStampsClaimedAt:
         from freezegun import freeze_time
 
         from cw.dispatch.claim import screening
+        from cw.reconcile._shared._reap import resolve_attempt_ceiling
 
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id=self._TICKET, client="test-client"))
-        real_ceiling = screening.resolve_attempt_ceiling
+        real_ceiling = resolve_attempt_ceiling
 
         with freeze_time("2026-10-07 09:00:00") as frozen:
 
@@ -5713,7 +5733,7 @@ class TestClaimStampsLaunchMarker:
 
     _TICKET = "GEN-2615-claim"
     # Reused, not re-implemented: the same claim driver as the v44 tests.
-    _claim = TestClaimStampsClaimedAt._claim
+    _claim = staticmethod(TestClaimStampsClaimedAt._claim)
 
     def test_claim_stores_this_process_marker(
         self,
@@ -7665,7 +7685,6 @@ class TestDispatchUsageLimitBackoff:
 
         The saved value is a per-client mapping since #1409, keyed by the
         client that actually hit the limit."""
-        import cw.dispatch
 
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id="GEN-UL-PERSIST", client="test-client"))
@@ -7689,7 +7708,7 @@ class TestDispatchUsageLimitBackoff:
 
         # Patch time.sleep so the loop exits on the second tick.
         call_count = 0
-        original_tick = cw.dispatch.loop.dispatch_tick
+        original_tick = dispatch_tick
 
         def one_shot_tick(*args: object, **kwargs: object) -> DispatchTickResult:
             nonlocal call_count
@@ -7749,7 +7768,6 @@ class TestDispatchUsageLimitBackoff:
         a per-tick re-read, this process's in-memory usage_limited_until never
         diverges from what it loaded at startup (empty here), so it would keep
         spawning through another process's active backoff for that client."""
-        import cw.dispatch
 
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id="GEN-1346-XPROC", client="test-client"))
@@ -7759,7 +7777,7 @@ class TestDispatchUsageLimitBackoff:
 
         call_count = 0
         captured: list[Mapping[str, datetime]] = []
-        real_tick = cw.dispatch.loop.dispatch_tick
+        real_tick = dispatch_tick
 
         def observing_tick(*args: object, **kwargs: object) -> DispatchTickResult:
             nonlocal call_count
@@ -7821,7 +7839,7 @@ class TestDispatchUsageLimitBackoff:
 
         call_count = 0
         captured: list[Mapping[str, datetime]] = []
-        real_tick = cw.dispatch.loop.dispatch_tick
+        real_tick = dispatch_tick
 
         def corrupting_tick(*args: object, **kwargs: object) -> DispatchTickResult:
             nonlocal call_count
@@ -7873,8 +7891,6 @@ class TestDispatchUsageLimitBackoff:
         tick 2 spawn normally."""
         from freezegun import freeze_time
 
-        import cw.dispatch
-
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id="GEN-1346-EXPIRE", client="test-client"))
 
@@ -7888,7 +7904,7 @@ class TestDispatchUsageLimitBackoff:
 
             call_count = 0
             captured: list[Mapping[str, datetime]] = []
-            real_tick = cw.dispatch.loop.dispatch_tick
+            real_tick = dispatch_tick
 
             def advancing_tick(*args: object, **kwargs: object) -> DispatchTickResult:
                 nonlocal call_count
@@ -7928,8 +7944,6 @@ class TestDispatchUsageLimitBackoff:
         dispatch.usage_limit_cleared exactly once (#1343 R1)."""
         from freezegun import freeze_time
 
-        import cw.dispatch
-
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id="GEN-1343-CLEARED", client="test-client"))
 
@@ -7942,7 +7956,7 @@ class TestDispatchUsageLimitBackoff:
             merge_and_save_usage_limited_until({"test-client": expiring})
 
             call_count = 0
-            real_tick = cw.dispatch.loop.dispatch_tick
+            real_tick = dispatch_tick
 
             def advancing_tick(*args: object, **kwargs: object) -> DispatchTickResult:
                 nonlocal call_count
@@ -8014,8 +8028,6 @@ class TestDispatchUsageLimitBackoff:
         backoff_seconds (#1343 R2)."""
         from freezegun import freeze_time
 
-        import cw.dispatch
-
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id="GEN-1343-RESTART", client="test-client"))
 
@@ -8030,7 +8042,7 @@ class TestDispatchUsageLimitBackoff:
             merge_and_save_usage_limited_until({"test-client": expiring})
 
             call_count = 0
-            real_tick = cw.dispatch.loop.dispatch_tick
+            real_tick = dispatch_tick
 
             def advancing_tick(*args: object, **kwargs: object) -> DispatchTickResult:
                 nonlocal call_count
@@ -8330,8 +8342,6 @@ class TestUsageLimitResetThreading:
         """run_dispatch_loop saves the parsed reset when usable, else the flat."""
         from freezegun import freeze_time
 
-        import cw.dispatch
-
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id="GEN-UL-RESET-LOOP", client="test-client"))
 
@@ -8362,9 +8372,7 @@ class TestUsageLimitResetThreading:
             daemon.usage_limit_reset_at = reset_at
 
             call_count = 0
-            original_tick: Callable[..., DispatchTickResult] = (
-                cw.dispatch.loop.dispatch_tick
-            )
+            original_tick: Callable[..., DispatchTickResult] = dispatch_tick
 
             def one_shot_tick(*args: object, **kwargs: object) -> DispatchTickResult:
                 nonlocal call_count
@@ -13498,6 +13506,28 @@ class TestApplyStagedDecision:
         )
         assert resolve_hold_finalize(task_global, clients_no_lane, config_auto) is None
 
+    @pytest.mark.parametrize("lane", [DEFAULT_LANE, "no-such-lane"])
+    def test_resolve_hold_finalize_client_key_sits_between_lane_and_global(
+        self, tmp_path: Path, lane: str
+    ) -> None:
+        """The client's key applies to every lane, declared or not (#4424)."""
+        from cw.dispatch import resolve_hold_finalize
+
+        task = TicketTask(ticket_id="HC1", client="test-client", lane=lane)
+        config_auto = OrchestratorConfig(default_finalize_gate="auto")
+        client = ClientConfig(
+            name="test-client",
+            workspace_path=tmp_path,
+            finalize_gate="manual",
+            lanes=[LaneConfig(name=DEFAULT_LANE)],
+        )
+
+        assert resolve_hold_finalize(task, {client.name: client}, config_auto) == (
+            "manual"
+        )
+        unset = client.model_copy(update={"finalize_gate": None})
+        assert resolve_hold_finalize(task, {unset.name: unset}, config_auto) is None
+
     def test_resolve_hold_finalize_falls_through_for_unknown_client_or_lane(
         self, tmp_path: Path
     ) -> None:
@@ -13674,8 +13704,8 @@ class TestApplyStagedDecision:
         task.signoff = "operator"
         apply_staged_decision(task, "stage_complete", None, self._clients(tmp_path))
 
-        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.status != QueueItemStatus.AWAITING_OPERATOR_SIGNOFF
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.disposition == FINALIZE_GATE_HELD_DISPOSITION
         assert task.stage == Stage.REVIEW
 
@@ -13845,8 +13875,8 @@ class TestApplyStagedDecision:
             self._clients(tmp_path),
         )
 
-        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.status != QueueItemStatus.COMPLETED
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.stage == Stage.FINALIZE
         assert task.disposition == "review_pending_approval"
         assert task.computed_scope_tier == tier
@@ -13873,8 +13903,8 @@ class TestApplyStagedDecision:
             self._clients(tmp_path),
         )
 
-        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.status != QueueItemStatus.COMPLETED
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.stage == Stage.FINALIZE
         assert task.disposition == "review_pending_approval"
         assert task.computed_scope_tier == "small"
@@ -14035,8 +14065,8 @@ class TestApplyStagedDecision:
         task.hold_finalize = "manual"
         apply_staged_decision(task, "stage_complete", None, self._clients(tmp_path))
 
-        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.status != QueueItemStatus.AWAITING_OPERATOR_SIGNOFF
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.disposition == _APPROVAL_GATE_REASON
         assert task.disposition != FINALIZE_GATE_HELD_DISPOSITION
         assert task.stage == Stage.REVIEW
@@ -14996,7 +15026,7 @@ class TestApplyStagedDecision:
         REVIEW->FINALIZE, regress FINALIZE->IMPL]. session_id must still be the
         real value at the moment Rule 5a's regress condition is evaluated.
         """
-        import cw.dispatch
+        from cw.dev_queue.lifecycle import _stage_regress
         from cw.dispatch import apply_staged_decision
 
         stage_changed = capture_events(
@@ -15004,7 +15034,7 @@ class TestApplyStagedDecision:
         )
 
         captured_session_id: list[str | None] = []
-        real_stage_regress = cw.dispatch.routing.stage_failure._stage_regress
+        real_stage_regress = _stage_regress
 
         def _spy_stage_regress(
             task: TicketTask, target_stage: Stage, *, merge_conflict_detected: bool
@@ -19043,22 +19073,44 @@ class TestLaneCircuitBreaker:
 def _spy_spawn_outcomes(monkeypatch: pytest.MonkeyPatch) -> list[_SpawnOutcome]:
     """Record every ``_SpawnOutcome`` the lane walk receives (#2502)."""
     from cw.dispatch import lanes as lanes_mod
+    from cw.dispatch.claim.spawn import _spawn_claimed_task
 
-    real = lanes_mod._spawn_claimed_task
     outcomes: list[_SpawnOutcome] = []
+    spy = _recording_outcomes(_spawn_claimed_task, outcomes)
+    monkeypatch.setattr(lanes_mod, "_spawn_claimed_task", spy)
+    return outcomes
 
-    def _spy(task: TicketTask, client: ClientConfig, **kwargs: object) -> _SpawnOutcome:
-        outcome = real(task, client, **kwargs)
+
+def _recording_outcomes[**P](
+    real: Callable[P, _SpawnOutcome], outcomes: list[_SpawnOutcome]
+) -> Callable[P, _SpawnOutcome]:
+    """Wrap *real* so each outcome it returns is also appended to *outcomes*."""
+
+    def _spy(*args: P.args, **kwargs: P.kwargs) -> _SpawnOutcome:
+        outcome = real(*args, **kwargs)
         outcomes.append(outcome)
         return outcome
 
-    monkeypatch.setattr(lanes_mod, "_spawn_claimed_task", _spy)
-    return outcomes
+    return _spy
 
 
 def _raise_oserror(*_args: object, **_kwargs: object) -> None:
     msg = "dev_queue.json unwritable"
     raise OSError(msg)
+
+
+def _failing_first_call[**P](
+    real: Callable[Concatenate[TicketTask, P], None], attempts: list[str]
+) -> Callable[Concatenate[TicketTask, P], None]:
+    """Wrap *real* so its first call raises OSError; record each ticket id."""
+
+    def _flaky(task: TicketTask, /, *args: P.args, **kwargs: P.kwargs) -> None:
+        attempts.append(task.ticket_id)
+        if len(attempts) == 1:
+            _raise_oserror()
+        real(task, *args, **kwargs)
+
+    return _flaky
 
 
 class TestSpawnFailureClassification:
@@ -19092,7 +19144,7 @@ class TestSpawnFailureClassification:
     def _tick_with_raising_daemon(
         self,
         ticket_id: str,
-        exc: BaseException,
+        exc: Exception,
         sample_client_config: ClientConfig,
         breaker_config: OrchestratorConfig,
         monkeypatch: pytest.MonkeyPatch,
@@ -19562,20 +19614,14 @@ class TestPostLaunchSpawnFailure:
     ) -> None:
         """(c2b) The stamp fails once; the handler's one retry binds the row."""
         from cw.dispatch.claim import spawn as claim_spawn
+        from cw.dispatch.claim.claimed_row import _stamp_spawn_success
 
         outcomes, pages = self._arrange(
             sample_client_config, monkeypatch, capture_events
         )
-        real_stamp = claim_spawn._stamp_spawn_success
         attempts: list[str] = []
-
-        def _flaky(task: TicketTask, **kwargs: object) -> None:
-            attempts.append(task.ticket_id)
-            if len(attempts) == 1:
-                _raise_oserror()
-            real_stamp(task, **kwargs)
-
-        monkeypatch.setattr(claim_spawn, "_stamp_spawn_success", _flaky)
+        flaky = _failing_first_call(_stamp_spawn_success, attempts)
+        monkeypatch.setattr(claim_spawn, "_stamp_spawn_success", flaky)
         daemon = FakeNativeDaemonClient()
 
         dispatch_tick(breaker_config, native_daemon=daemon)
@@ -19907,6 +19953,7 @@ class TestStampFailedThenAdopted:
         monkeypatch: pytest.MonkeyPatch,
     ) -> tuple[Session, FakeNativeDaemonClient]:
         from cw.dispatch.claim import spawn as claim_spawn
+        from cw.dispatch.claim.claimed_row import _stamp_spawn_success
         from cw.models import HOOK_CONTEXT_RELATIVE_PATH
 
         write_clients_yaml(client)
@@ -19914,7 +19961,7 @@ class TestStampFailedThenAdopted:
         add_ticket(
             TicketTask(ticket_id=self._TICKET, client="test-client", ever_spawned=False)
         )
-        real_stamp = claim_spawn._stamp_spawn_success
+        real_stamp = _stamp_spawn_success
         monkeypatch.setattr(claim_spawn, "_stamp_spawn_success", _raise_oserror)
         daemon = FakeNativeDaemonClient()
 
@@ -20635,18 +20682,22 @@ class TestRunDispatchLoopStaleDispatchWatchHook:
         )
         order: list[str] = []
 
+        def _register() -> list[str]:
+            order.append("register")
+            return []
+
+        def _release() -> list[str]:
+            order.append("release")
+            return []
+
         monkeypatch.setattr(
-            "cw.dispatch.loop.register_stale_dispatch_watched_prs",
-            lambda: order.append("register") or [],
+            "cw.dispatch.loop.register_stale_dispatch_watched_prs", _register
         )
         monkeypatch.setattr(
             "cw.dispatch.loop.hydrate_pr_states",
             lambda _config: order.append("hydrate"),
         )
-        monkeypatch.setattr(
-            "cw.dispatch.loop.release_stale_gated_tasks",
-            lambda: order.append("release") or [],
-        )
+        monkeypatch.setattr("cw.dispatch.loop.release_stale_gated_tasks", _release)
         run_dispatch_loop(once=True, emit=None)
         assert order == ["register", "hydrate", "release"]
 
@@ -21107,10 +21158,12 @@ class TestRunDispatchLoopStaleClientWatchdogHook:
             "cw.dispatch.gating.usage_limit.reconcile", lambda **_kw: None
         )
         order: list[str] = []
-        monkeypatch.setattr(
-            "cw.dispatch.loop.dispatch_tick",
-            lambda *_a, **_k: (order.append("tick"), DispatchTickResult(spawned=0))[1],
-        )
+
+        def _spy_tick(*_a: object, **_k: object) -> DispatchTickResult:
+            order.append("tick")
+            return DispatchTickResult(spawned=0)
+
+        monkeypatch.setattr("cw.dispatch.loop.dispatch_tick", _spy_tick)
         monkeypatch.setattr(
             "cw.dispatch.loop._notify_stale_clients_with_pending",
             lambda **_kwargs: order.append("watchdog"),
@@ -21243,14 +21296,9 @@ class TestRunDispatchLoopTickFetchGate:
         )
         monkeypatch.setattr("cw.dispatch.loop.time.sleep", lambda _: None)
 
-        real_run = subprocess.run
-
-        def _hang(cmd: object, **kwargs: object) -> object:
-            if isinstance(cmd, list) and cmd[:2] == ["git", "fetch"]:
-                raise subprocess.TimeoutExpired(cmd, 1.0)
-            return real_run(cmd, **kwargs)
-
-        monkeypatch.setattr("cw.worktree._git.subprocess.run", _hang)
+        monkeypatch.setattr(
+            "cw.worktree._git.subprocess.run", _hanging_fetch(subprocess.run)
+        )
         gates: list[TickFetchGate | None] = []
         outcomes: list[type[BaseException]] = []
         ticks = 2

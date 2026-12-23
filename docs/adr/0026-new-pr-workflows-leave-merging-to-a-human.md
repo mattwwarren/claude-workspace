@@ -64,7 +64,8 @@ merge setting. Each must honor the invariant for a new setup:
 - `src/cw/opencode_runner.py`: `_finalize_prompt` names auto-merge enablement.
 - `src/cw/reconcile/review_recipes/repair_engine.py` and `repair_git.py`:
   re-arming after a repair push.
-- `src/cw/cli/maintenance.py` (onboarding), and the offer that B3 (#4424) adds.
+- `src/cw/cli/maintenance.py` (onboarding), and the automation offer
+  (`src/cw/cli/guided_offer.py`, `src/cw/guided_automation.py`, #4424).
 
 ## Current state and enforcement
 
@@ -99,8 +100,12 @@ Enforcement:
 - `tests/test_prep_pr_finalize_merge_sources.py` pins that the first PR of a new
   setup is left unarmed, and that a branch cannot loosen a `false`.
 - `tests/test_setup_checklist_docs.py` pins the merge rule in the documents.
-- A1 (#4419) owns setup and the merge default. B3 (#4424) owns the proof that
-  relaxing stage stops leaves merge rights alone.
+- `test_automate_never_touches_merge_settings` in
+  `tests/test_guided_automation.py` and
+  `test_automate_finalize_flags_unverified_merge_policy` in
+  `tests/test_cli_guided_offer.py` pin that relaxing stage stops leaves merge
+  settings alone and that an unverified merge policy is flagged (#4424).
+- A1 (#4419) owns setup and the merge default.
 
 ## Relation to other ADRs
 

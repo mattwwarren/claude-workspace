@@ -167,6 +167,7 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "cw.cli.guided",
         "guided",
         "Resume and dedupe helpers for the /guided-issue skill.",
+        also_import=("cw.cli.guided_offer",),
     ),
     "init": LazyCommand(
         "cw.cli.maintenance",

@@ -56,6 +56,8 @@ _SIDE_EFFECTS = (
 _NO_STOP = (
     "cw guided status ",
     "cw guided record ",
+    "cw guided offer ",
+    "cw guided preview ",
     "cw guided --help",
     "cw review decided ",
     "cw review converge config",
@@ -122,6 +124,7 @@ _STOPS = {
         "pr-link",
         "ci-push",
     ],
+    "Offer automation": ["automate-apply"],
 }
 
 
@@ -164,7 +167,7 @@ class TestShape:
 
     def test_phase_order_and_docs(self) -> None:
         numbered = [title for title in _sections() if title[0].isdigit()]
-        assert numbered == list(_STOPS)
+        assert numbered == [title for title in _STOPS if title[0].isdigit()]
         for title, name in zip(
             numbered, ("intake", "plan", "impl", "review", "finalize"), strict=True
         ):
@@ -206,6 +209,7 @@ class TestShape:
             ("2. Plan", "plan"),
             ("3. Implement", "implement"),
             ("4. Review", "review"),
+            ("5. Finalize", "finalize"),
         ):
             body = _sections()[title]
             last_stop = list(_STOP.finditer(body))[-1].start()
@@ -251,7 +255,8 @@ class TestRules:
     def test_no_settings_no_automation_no_queue(self) -> None:
         rules = _flat(_sections()["Rules"])
         assert "Never write a merge, gate or lane setting" in rules
-        assert "Never offer to automate a stage" in rules
+        assert "**Automation is offered once, and only the person saves it.**" in rules
+        assert "Never edit `clients.yaml` to make the change another way." in rules
         assert "Never add this ticket to the dev queue" in rules
 
     def test_client_preview_names_both_writes(self) -> None:
@@ -272,6 +277,90 @@ class TestRules:
         flat = _flat(start)
         assert "When `impl_trailer` is true the implementation agent" in flat
         assert "Never spawn it again." in flat
+
+
+class TestOfferAutomation:
+    """One offer after a complete run, saved only by the person (#4424)."""
+
+    def _offer(self) -> str:
+        return _flat(_sections()["Offer automation"])
+
+    def _finalize(self) -> str:
+        return _flat(_sections()["5. Finalize"])
+
+    def test_session_never_runs_apply_or_undo(self) -> None:
+        commands = ("cw guided apply", "cw guided undo")
+        assert not [f for f in _bash_fences(_doc()) for c in commands if c in f]
+        doc = _flat(_doc())
+        for allowed in (
+            "Never run `cw guided apply` or `cw guided undo`, whatever words the"
+            " person uses for their go.",
+            "Say that `cw guided apply` is a command the person runs",
+            "To go back later, the person runs"
+            " `cw guided undo <ticket-id> -c <client>` themselves.",
+        ):
+            assert doc.count(allowed) == 1, allowed
+            doc = doc.replace(allowed, "")
+        assert not [command for command in commands if command in doc]
+
+    def test_the_question_selects_nothing(self) -> None:
+        offer = self._offer()
+        assert "Nothing is selected." in offer
+        assert "Silence, a dismissal or an unclear answer changes nothing" in offer
+        assert "Never after a partial, failed or abandoned run." in offer
+        assert "`already_offered`: say nothing about automation, and end." in offer
+        assert "When `merge_policy.warning` is not null, show it word for word." in (
+            offer
+        )
+
+    def test_automate_wording_excepts_plan(self) -> None:
+        assert (
+            "every stage you leave out gets a stop, except `plan`, which has no queue"
+            " stop to add" in self._offer().replace("> ", "")
+        )
+        shown = CliRunner().invoke(main, ["guided", "preview", "--help"]).output
+        assert (
+            "Every stage not named gets one, except plan, which has no queue stop."
+            in _flat(shown)
+        )
+
+    def test_the_apply_stop_hands_the_command_over(self) -> None:
+        offer = self._offer()
+        stop = offer[offer.index("**STOP `automate-apply`.**") :]
+        assert "Only when `preview` reports `preview`." in stop
+        assert "every `still_stops` entry and every note" in stop
+        assert "print `apply_command` exactly as `preview` gave it" in stop
+        assert "run it in their own terminal, and end the run. Do not run it." in stop
+
+    def test_a_merged_pr_gets_no_offer(self) -> None:
+        assert (
+            "If the person has already merged the PR, say so, end the run and offer"
+            " nothing: a run is recorded as complete only while its PR is open."
+            in self._finalize()
+        )
+        assert (
+            "When it is merged and `recorded.finalize` is null, also say that the run"
+            " was not recorded as complete"
+            in _flat(_sections()["Start here, every time"])
+        )
+
+    def test_no_ci_is_explained(self) -> None:
+        finalize = self._finalize()
+        assert "a repository without CI gets no automation offer after a PR run" in (
+            finalize
+        )
+        assert "A local result is not affected." in finalize
+
+    def test_pending_checks_keep_the_offer(self) -> None:
+        again = "run `cw guided offer <ticket-id> -c <client>` again"
+        for text in (self._finalize(), self._offer()):
+            assert "offer is not used up" in text
+            assert again in text
+
+    def test_both_results_lead_to_the_offer(self) -> None:
+        link = "go to [Offer automation](#offer-automation)"
+        assert link in self._finalize()
+        assert link in _flat(_sections()["Local result"])
 
 
 class TestOverrides:

@@ -21,9 +21,7 @@ from click.testing import CliRunner
 from cw.cli import main
 from tests._shared.git_repos import _clean_git_env
 from tests._shared.guard_fences import substitute_fence_placeholders
-from tests._shared.workflow_text import _bash_fences, _skill
-from tests._tool_fakes import RecordingShim
-from tests.test_cli_guided import (
+from tests._shared.guided_run import (
     BRANCH,
     CLIENT,
     TICKET,
@@ -31,6 +29,8 @@ from tests.test_cli_guided import (
     GuidedRun,
     build_guided_run,
 )
+from tests._shared.workflow_text import _bash_fences, _skill
+from tests._tool_fakes import RecordingShim
 
 if TYPE_CHECKING:
     from collections.abc import Callable

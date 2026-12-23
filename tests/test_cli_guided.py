@@ -7,9 +7,9 @@ ticket worktree, a bare origin and a stateful fake ``gh``.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 from click.testing import CliRunner
@@ -19,9 +19,21 @@ from cw.cli import main
 from cw.config import dev_queue_file
 from cw.exceptions import CwError
 from cw.gh import AGENT_COMMENT_MARKER
-from tests._clients_yaml import ClientSpec, write_clients_yaml
-from tests._shared.git_repos import add_bare_origin, git_in
-from tests._tool_fakes import StatefulGhCli
+from tests._shared.git_repos import git_in
+from tests._shared.guided_run import (
+    BRANCH,
+    CLIENT,
+    NO_CHECKS,
+    NOT_GREEN,
+    NOT_GREEN_IDS,
+    TICKET,
+    TRAILER,
+    UNREADABLE_CHECKS,
+    GuidedRun,
+    build_guided_run,
+    checks_payload,
+    error_text,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -29,82 +41,7 @@ if TYPE_CHECKING:
 
     from click.testing import Result
 
-CLIENT = "acme"
-TICKET = "123"
-BRANCH = f"dev/{TICKET}"
-TRAILER = "Auto-Dev-Stage: impl-complete"
-
-
-@dataclass
-class GuidedRun:
-    """A client repository, its ticket worktree and the fake ``gh``."""
-
-    repo: Path
-    worktree: Path
-    gh: StatefulGhCli
-
-    def invoke(self, *args: str) -> Result:
-        """``cw guided <verb> 123 -c acme <rest>`` in process."""
-        verb, *rest = args
-        return CliRunner().invoke(main, ["guided", verb, TICKET, "-c", CLIENT, *rest])
-
-    def ok(self, *args: str) -> dict[str, Any]:
-        result = self.invoke(*args)
-        assert result.exit_code == 0, result.output
-        payload: dict[str, Any] = json.loads(result.stdout)
-        return payload
-
-    def status(self) -> dict[str, Any]:
-        return self.ok("status")
-
-    def commit(self, message: str = "work") -> str:
-        git_in(self.worktree, "commit", "--allow-empty", "-m", message)
-        return self.head()
-
-    def head(self) -> str:
-        return git_in(self.worktree, "rev-parse", "HEAD")
-
-    def origin_tip(self) -> str:
-        """The branch tip in the bare origin itself, or ``""``."""
-        out = git_in(self.repo, "ls-remote", "origin", f"refs/heads/{BRANCH}")
-        return out.split()[0] if out else ""
-
-    def write_cw(self, name: str, text: str = "x\n") -> Path:
-        path = self.worktree / ".cw" / name
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        return path
-
-    def through_plan(self) -> None:
-        self.ok("record", "--phase", "intake", "--result", "pr")
-        self.write_cw("plan.md")
-        self.ok("record", "--phase", "plan")
-
-    def through_implement(self) -> None:
-        self.through_plan()
-        self.commit(f"feat: x\n\n{TRAILER}")
-        self.ok("push")
-        self.ok("record", "--phase", "implement")
-
-    def through_review(self) -> None:
-        self.through_implement()
-        self.ok("record", "--phase", "review")
-
-
-def build_guided_run(
-    make_git_repo: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> GuidedRun:
-    """The client repo, its bare origin and a linked worktree on the branch."""
-    repo = make_git_repo("ws")
-    add_bare_origin(repo)
-    git_in(repo, "remote", "set-head", "origin", "main")
-    worktree = tmp_path / "ticket-wt"
-    git_in(repo, "worktree", "add", "-b", BRANCH, str(worktree))
-    write_clients_yaml(ClientSpec(CLIENT, workspace_path=repo))
-    monkeypatch.chdir(worktree)
-    gh = StatefulGhCli()
-    gh.install(monkeypatch)
-    return GuidedRun(repo, worktree, gh)
+    from tests._tool_fakes import GhReply
 
 
 @pytest.fixture
@@ -153,6 +90,7 @@ class TestStatusNext:
                 "plan": None,
                 "implement": None,
                 "review": None,
+                "finalize": None,
             },
             "result": None,
             "unreviewed_commits": 0,
@@ -385,6 +323,123 @@ class TestRecord:
         monkeypatch.chdir(run.repo)
         _refused(run.invoke(*args), f"run this from the worktree on {BRANCH}")
         assert run.origin_tip() == ""
+
+
+_NO_OFFER = "only an open pull request completes a run, so there is no automation offer"
+
+
+class TestRecordFinalize:
+    """The finalize record is what makes a PR run complete (#4424)."""
+
+    def _record(self, run: GuidedRun) -> Result:
+        return run.invoke("record", "--phase", "finalize")
+
+    def _refusal(self, run: GuidedRun) -> str:
+        message = error_text(self._record(run))
+        assert run.status()["recorded"]["finalize"] is None
+        return message
+
+    def test_records_an_open_unarmed_green_pr(self, run: GuidedRun) -> None:
+        run.through_finalize()
+        assert run.status()["recorded"]["finalize"] == run.head()
+        # A recorded finalize changes no resume decision.
+        assert run.status()["next"] == "finalize_open_pr"
+
+    def test_the_state_lock_is_not_listed(self, run: GuidedRun) -> None:
+        run.through_plan()
+        assert (run.worktree / ".cw" / "guided-state.lock").exists()
+        assert run.status()["cw_files"] == ["guided-state.json", "plan.md"]
+
+    def test_a_lock_that_cannot_be_made_is_reported(self, run: GuidedRun) -> None:
+        cw_dir = run.worktree / ".cw"
+        shutil.rmtree(cw_dir, ignore_errors=True)
+        cw_dir.write_text("in the way")
+        result = run.invoke("record", "--phase", "plan")
+        assert error_text(result) == f"could not create {cw_dir}: File exists"
+
+    @pytest.mark.parametrize("local", [True, False])
+    def test_refused_without_a_pr_result(self, run: GuidedRun, local: bool) -> None:
+        if local:
+            run.through_local_review()
+        assert self._refusal(run) == (
+            "finalize is recorded only for a run that ends in a pull request"
+        )
+        assert run.gh.calls == [
+            call for call in run.gh.calls if call[1:3] != ["pr", "checks"]
+        ]
+
+    def test_refused_without_a_pr(self, run: GuidedRun) -> None:
+        run.through_review()
+        assert self._refusal(run) == f"there is no pull request for {BRANCH}"
+
+    @pytest.mark.parametrize("state", ["CLOSED", "MERGED"])
+    def test_refused_for_a_finished_pr(self, run: GuidedRun, state: str) -> None:
+        run.through_review()
+        url = run.gh.add_pr(7, BRANCH, run.head(), state=state)
+        assert self._refusal(run) == f"{url} is {state.lower()}; {_NO_OFFER}"
+
+    def test_finalize_record_refused_for_merged_pr(self, run: GuidedRun) -> None:
+        """The merged PR is named even when its branch is deleted and pruned."""
+        run.through_review()
+        url = run.gh.add_pr(7, BRANCH, run.head(), state="MERGED")
+        git_in(run.repo, "push", "origin", "--delete", BRANCH)
+        git_in(run.repo, "fetch", "--prune", "origin")
+        assert self._refusal(run) == f"{url} is merged; {_NO_OFFER}"
+
+    def test_refused_for_an_armed_pr(self, run: GuidedRun) -> None:
+        run.through_review()
+        url = run.gh.add_pr(7, BRANCH, run.head())
+        run.gh.prs[0]["autoMergeRequest"] = {}
+        assert self._refusal(run) == f"auto-merge is armed on {url}"
+
+    def test_refused_when_the_pr_is_at_another_commit(self, run: GuidedRun) -> None:
+        run.through_review()
+        reviewed = run.head()
+        url = run.gh.add_pr(7, BRANCH, reviewed)
+        tip = run.commit("late")
+        assert self._refusal(run) == f"{url} is at {reviewed}, not the local tip {tip}"
+
+    def test_refused_when_the_commit_is_not_on_origin(self, run: GuidedRun) -> None:
+        run.through_review()
+        run.gh.add_pr(7, BRANCH, run.commit("late"))
+        assert "cw guided push" in self._refusal(run)
+
+    def test_unreadable_and_unreported_checks_differ(self, run: GuidedRun) -> None:
+        run.through_review()
+        url = run.gh.add_pr(7, BRANCH, run.head())
+        run.gh.checks = UNREADABLE_CHECKS
+        assert self._refusal(run) == (
+            f"could not read the required checks of {url} with gh"
+        )
+        run.gh.checks = NO_CHECKS
+        message = self._refusal(run)
+        assert message == (
+            f"no required checks were reported for the PR head of {url}, so cw cannot"
+            " tell whether the run was clean; a repository without CI gets no"
+            " automation offer after a pull request run"
+        )
+        assert "gh" not in message.replace(url, "").split()
+
+    @pytest.mark.parametrize(("reply", "sentences"), NOT_GREEN, ids=NOT_GREEN_IDS)
+    def test_finalize_record_requires_green_required_checks(
+        self, run: GuidedRun, reply: GhReply, sentences: list[str]
+    ) -> None:
+        run.through_review()
+        run.gh.add_pr(7, BRANCH, run.head())
+        run.gh.checks = reply
+        expected = ". ".join(sentences)
+        if "still pending" in expected:
+            expected += (
+                ". The offer is not used up: once every required check has finished"
+                f" green, run cw guided record {TICKET} -c {CLIENT} --phase finalize,"
+                f" then cw guided offer {TICKET} -c {CLIENT} again."
+            )
+
+        assert self._refusal(run) == expected
+
+        run.gh.checks = checks_payload("pass", "skipping", "pass")
+        assert self._record(run).exit_code == 0
+        assert run.ok("offer")["status"] == "offered"
 
 
 class TestPush:

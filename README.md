@@ -173,7 +173,7 @@ For a wave of tickets, the `/cw-fanout` skill wraps this whole table — pre-fli
 
 **Operator signoff gate** (RFC 0007 Phase 3): configure `--signoff operator` on `cw dev-queue add`, a lane, or the global default to force a ship checkpoint a ticket can't clear on its own — a gate the human explicitly opts into, so clearing it stays theirs (ADR-0020). A gated ticket parks as `AWAITING_OPERATOR_SIGNOFF` at the REVIEW→FINALIZE boundary; `cw dev-queue approve` clears it forward (large-tier tickets need it twice — once for the ordinary review gate, once for signoff), and `cw dev-queue requeue --stage <earlier> --regress` sends it backward instead.
 
-**Proactive finalize hold** (RFC 0011 A3): configure `--hold-finalize` on `cw dev-queue add`, `finalize_gate: manual` on a lane, or `default_finalize_gate: manual` globally to stop a ticket before an *unattended* finalize. A held ticket parks as `BLOCKED_ON_USER` with disposition `finalize_gate_held` at the REVIEW→FINALIZE boundary, wins outright over the signoff gate when both are armed, and is released only by an operator-initiated `cw dev-queue approve` (a gate the human opted into, so releasing it stays theirs) — an automatic gate-recipe approve declines and emits `gate.auto_approve_held` instead. `cw dev-queue drain` deliberately does not batch-release it.
+**Proactive finalize hold** (RFC 0011 A3): configure `--hold-finalize` on `cw dev-queue add`, `finalize_gate: manual` on a lane or a client, or `default_finalize_gate: manual` globally to stop a ticket before an *unattended* finalize. A held ticket parks as `BLOCKED_ON_USER` with disposition `finalize_gate_held` at the REVIEW→FINALIZE boundary, wins outright over the signoff gate when both are armed, and is released only by an operator-initiated `cw dev-queue approve` (a gate the human opted into, so releasing it stays theirs) — an automatic gate-recipe approve declines and emits `gate.auto_approve_held` instead. `cw dev-queue drain` deliberately does not batch-release it.
 
 ### Orchestrator
 
@@ -265,7 +265,7 @@ These are invoked inside a Claude Code session and form the daily operational to
 | Command | When to use |
 |---------|-------------|
 | `/auto-dev <ticket-id>` | Full automated pipeline: intake → plan → impl → review → PR. Main driver for individual tickets in interactive mode. |
-| `/guided-issue <ticket-id>` | The same five phases by hand: it stops for your go before each side effect and needs no dispatcher. Use it for a first run. It has not yet been exercised live. |
+| `/guided-issue <ticket-id>` | The same five phases by hand: it stops for your go before each side effect and needs no dispatcher. Use it for a first run. After a complete run it offers once to automate stages for that client. It has not yet been exercised live. |
 | `/auto-dev --headless` | Same pipeline, no interactive prompts. This is what `cw dev-queue run` dispatches workers to run. |
 | `/harden-ticket <id>` | Pre-flight sweep: resolves technical ambiguities, escalates product forks, posts **Pre-flight Resolutions** comment. Run before every non-trivial dispatch. |
 

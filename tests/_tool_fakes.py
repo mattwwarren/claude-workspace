@@ -1200,16 +1200,21 @@ class StatefulGhCli(FakeGhCli):
 
     ``issue view --json comments`` returns :attr:`thread`, ``issue comment``
     appends to it, ``pr list --head`` filters :attr:`prs` by ``headRefName`` and
-    ``pr view <url>`` returns that PR. A scripted :meth:`reply` wins over the
-    state, so a test can make one call fail.
+    ``pr view <url>`` returns that PR. ``pr checks`` returns :attr:`checks`, by
+    default a captured list of green required checks. A scripted :meth:`reply`
+    wins over the state, so a test can make one call fail.
     """
 
     REPO_URL = "https://github.com/acme/repo"
+    GREEN_CHECKS = Path(__file__).with_name("fixtures") / (
+        "gh_pr_checks_required_2986_green.json"
+    )
 
     def __init__(self) -> None:
         super().__init__()
         self.thread: list[dict[str, object]] = []
         self.prs: list[dict[str, object]] = []
+        self.checks = GhReply(0, self.GREEN_CHECKS.read_text(encoding="utf-8"), "")
 
     def add_pr(self, number: int, branch: str, head: str, state: str = "OPEN") -> str:
         """Add an unarmed PR into ``main``, newest first; return its URL."""
@@ -1241,6 +1246,8 @@ class StatefulGhCli(FakeGhCli):
             return scripted
         verb = tuple(args[:2])
         stdout: str | None = None
+        if verb == ("pr", "checks"):
+            return _ScriptedReply(verb, self.checks, None)
         if verb == ("issue", "view"):
             stdout = json.dumps({"comments": self.thread})
         elif verb == ("issue", "comment"):
