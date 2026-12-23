@@ -410,6 +410,9 @@ class TestReviewDebt:
         stop = debt.index("**STOP `debt-file`.** Before every issue.")
         assert stop < debt.index("gh issue create")
         assert "One go files one issue. Stop again for the next one." in _flat(debt)
+        # The other-tracker path has no command fence, so this sentence is its gate.
+        gate = "use the tracker's own tool behind the same `debt-file` stop"
+        assert gate in _flat(debt)
 
     def test_filing_follows_the_sweep_and_needs_no_row(self) -> None:
         debt = _flat(self._debt())
