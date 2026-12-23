@@ -3643,8 +3643,9 @@ create path, and Step 4c.6 on the open-PR reuse path, before arming auto-merge.
 A repo whose CI already runs those same gates (often sharded across runners, so
 faster than a local single-process run) can declare that. Headless finalize then
 trusts CI at the PR's head instead of running the gate locally: on the create
-path it opens the PR unarmed and parks (`awaiting_ci_evidence`), and on the
-requeued reuse pass it skips the gate once its mapped checks are green:
+path it opens the PR unarmed. It arms auto-merge once every mapped check is green
+at the PR head, or at once when GitHub itself requires the check on the base
+branch; otherwise it waits for a while and then parks (`awaiting_ci_evidence`):
 
 ```yaml
 # .claude/project-config.yaml
@@ -3685,9 +3686,38 @@ Everything else is `skip: false`, with `outcome` saying what finalize does next:
 - `outcome: pending` (`check-missing`, or `check-not-success` with a check that
   is `queued`, `in_progress` or a pending commit status) and `outcome: red` (a
   check that concluded `failure`, `timed_out` or `startup_failure`, or a commit
-  status `failure` or `error`): headless finalize parks these as
-  `awaiting_ci_evidence`: the gate is never run locally and never arms
-  auto-merge.
+  status `failure` or `error`): the gate is never run locally and never arms
+  auto-merge by itself. Headless finalize parks red as `awaiting_ci_evidence`.
+  Pending arms only when the check is proven required (below); otherwise
+  finalize waits, then parks.
+
+**Checks required on the base branch.** `ci-reuse-plan` treats a pending or
+missing check as covered when GitHub is proven to hold the merge for it. Either
+source is proof, and names must match exactly:
+
+- a ruleset that applies to `<base>` requires the check, and the ruleset's
+  `current_user_can_bypass` is `never` for the user finalize runs as;
+- classic branch protection requires it with `enforcement_level: everyone`
+  (administrators included).
+
+A gate is covered only when all of its checks are required. A check you can
+bypass does not count, and a list that cannot be read counts as "not required",
+so finalize waits instead of arming on a guess. GitHub accepts `skipped` and
+`neutral` as passing a required check. A mapped check already known to be
+skipped or neutral is never covered, but one that becomes skipped after the arm
+lets GitHub merge.
+
+**The wait.** For a pending or missing check that is not proven required,
+headless claude finalize listens for the PR's check events with `gh event
+listen` (a gh preview feature, `github.com` only) in slices of at most 240
+seconds, for at most 30 minutes in all. It re-reads the checks after every slice;
+an event alone never arms. When the time is up, or the listener is unavailable,
+it parks. Codex finalize never waits: its create path arms only when every
+deferred gate is covered by required checks, and parks otherwise.
+
+**Head binding.** The evidence counts for one exact commit, the one passed to
+the arm. If HEAD moves first, finalize evaluates again. The binding ends with
+the arm: a later push by someone with write access stays armed.
 
 **Create path.** `prep_pr_state.py ci-deferral --base <b>` (no PR needed) prints
 `{"deferred": [{"gate", "checks"}], "local": [...], "reason": ...}` from the
@@ -3696,16 +3726,19 @@ base branch's committed map and the detected gates. In a headless run,
 skips each deferred gate (friction `create_path_gate_ci_deferred: <gate> via
 <checks>`), runs the rest, and opens the PR unarmed: the arm seam
 (`check-automerge-allowed`, `arm-automerge`) refuses while the hold is in force.
-Finalize Step 4c then parks `awaiting_ci_evidence` (flavor `deferred`). With no
+Finalize Step 4d item 2c then arms, waits or parks `awaiting_ci_evidence`
+(flavor `deferred`). With no
 map, no entry, an unreadable or malformed config, a stale script or any helper
 failure, every gate runs locally and the hold is cleared.
 
 **Reuse pass.** After the park, `cw dev-queue requeue <T> -c <C>` re-enters Step
 4c.6, which makes one call, `prep_pr_state.py ci-reuse-plan --pr <N> --base
-<b>`, and decides for all gates at once: `park` (a pending, missing or red
-mapped check, or the base branch declares `ci_evidence` but PyYAML is unavailable (`hold_error`, `cause: pyyaml-unavailable`): park `awaiting_ci_evidence` again, run nothing locally, arm
-nothing), `skip` (every mapped check green at the PR's live head: the gate is
-skipped, friction `reuse_path_gate_ci_covered: <gate> via <checks>`) and `run`
+<b>`, and decides for all gates at once: `park` (a red mapped check, a pending
+or missing one that is not proven required, or the base branch declares `ci_evidence` but PyYAML is unavailable (`hold_error`, `cause: pyyaml-unavailable`): run nothing locally and arm
+nothing while it stands), `skip` (every mapped check green at the PR's live head,
+friction `reuse_path_gate_ci_covered: <gate> via <checks>`, or covered by
+required checks and not finished, `pending: true` on the entry and friction
+`reuse_path_gate_ci_required: <gate> via <checks>`; the gate is skipped) and `run`
 (everything else runs locally). A non-zero exit or unparseable output runs
 every gate locally (friction `ci_evidence_unavailable: ci-reuse-plan <cause>`).
 Interactive finalize keeps the per-gate `gate-ci-evidence` call and never parks;
@@ -3714,12 +3747,18 @@ it only releases a hold on the passing path.
 **The hold.** It lives in the worktree's git dir (never in `git status`), is
 evaluated by ancestry so it survives later commits on the branch (Step 7
 autofix, fix loops, Step 8 remaining changes, the changelog gate), fails closed
-when it cannot be evaluated, and is loosened only by the green reuse pass (which
-releases it before Step 4d), an empty-array `ci-hold set` from the next headless
+when it cannot be evaluated, and is loosened only by finalize right before it
+arms (Step 4d item 2c; an interactive or uncovered pass releases it at the end of
+Step 4c.6), an empty-array `ci-hold set` from the next headless
 Step 7, or by hand: `"$FINALIZE" ci-hold release --repo-path <worktree>`.
 
+`pr.auto_merge: false` declared only on the base branch, and a `no-arm` marker,
+are read after the release. Finalize can therefore wait first and be refused the
+arm afterwards; nothing merges.
+
 **A mapped check that never reports** (renamed, or skipped by a path filter)
-parks every requeue, because there is no timer fallback (ADR-0014). Correct or
+leaves an armed PR open when the check is required: make it report, or correct
+the required-checks list. When it is not required it parks every requeue, because there is no timer fallback (ADR-0014). Correct or
 remove its `quality_gates.ci_evidence` entry on the base branch (the map is read
 from the worktree's `origin/<base>` ref, so it must have fetched the change), or
 run the gate by hand and merge the PR yourself, then `cw dev-queue remove`
