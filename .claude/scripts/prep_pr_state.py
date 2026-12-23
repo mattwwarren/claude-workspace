@@ -1369,10 +1369,9 @@ def _dict_value(value: object, key: str) -> Any | None:
 
 
 def _context_names(value: object) -> set[str]:
-    """Check names in a list of ``{"context": name}`` objects or bare names."""
-    if not isinstance(value, list):
-        return set()
-    names = [_dict_value(v, "context") if isinstance(v, dict) else v for v in value]
+    """Check names in a list of ``{"context": name}`` objects."""
+    entries = value if isinstance(value, list) else []
+    names = [_dict_value(entry, "context") for entry in entries]
     return {name for name in names if isinstance(name, str)}
 
 
@@ -1421,7 +1420,9 @@ def _protection_required(slug: str, branch: str) -> set[str]:
     checks = _dict_value(_dict_value(summary, "protection"), GH_REQUIRED_CHECKS)
     if _dict_value(checks, "enforcement_level") != GH_ENFORCED_FOR_EVERYONE:
         return set()
-    return _context_names(_dict_value(checks, "contexts")) | _context_names(
+    contexts = _dict_value(checks, "contexts")
+    bare = contexts if isinstance(contexts, list) else []
+    return {name for name in bare if isinstance(name, str)} | _context_names(
         _dict_value(checks, "checks")
     )
 
