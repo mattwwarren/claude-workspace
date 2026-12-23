@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.134.0] - 2026-12-23
+
 ### Added
 
 - `/guided-issue TICKET` works one ticket through intake, plan, implementation, review and finalize in your own Claude Code session, with a stop before each side effect and no dispatcher. `cw guided status|record|push|comment` decide where it resumes and skip a push or comment that already happened. It has not been run live yet (#4422).
