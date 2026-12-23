@@ -1,0 +1,130 @@
+name: macOS Weekly Report
+
+# Handles each completed attempt of macos-weekly.yml (#4553):
+#   - passed: comments on the open tracking issues; a person closes them.
+#   - no hosted runner acquired the job (#4496): re-runs it, up to MAX_ATTEMPTS
+#     run attempts in total (#4521), then files a stall issue.
+#   - anything else: files a failure issue.
+# An open issue of the same kind gets a comment instead of a duplicate.
+#
+# A stalled job ends `cancelled` with no runner and no steps, and its run
+# concludes `failure`. The weekly run cannot do this itself: the re-run
+# endpoints refuse while the run is in progress.
+#
+# `workflow_run` runs from the default branch with `actions: write` and
+# `issues: write`. It never checks out or executes repository code.
+#
+# The concurrency group is on the job, so that a run the job `if` skips does not
+# enter it. A group keeps one running and one pending job: if three or more
+# qualifying attempts complete close together, the middle ones go unreported.
+
+on:
+  workflow_run:
+    workflows: [macOS Weekly]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  report:
+    if: >
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Two concurrent reports could both find no open issue and both create one.
+    concurrency:
+      group: macos-weekly-report
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      issues: write
+    steps:
+      - id: report
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          JOB_NAME: test (macos-latest, 3.13)
+          MAX_ATTEMPTS: "5"
+          FAILURE_MARKER: <!-- macos-weekly-failure -->
+          STALL_MARKER: <!-- macos-weekly-stall -->
+        run: |
+          set -euo pipefail
+
+          # A missing value fails here, before any call.
+          : "$REPO" "$RUN_ID" "$RUN_ATTEMPT" "$RUN_CONCLUSION" "$JOB_NAME" \
+            "$MAX_ATTEMPTS" "$FAILURE_MARKER" "$STALL_MARKER"
+
+          attempt="attempt $RUN_ATTEMPT of [this run](https://github.com/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT)"
+
+          say() {
+            echo "$1" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          }
+
+          # open_issues MARKER: numbers of the open issues this workflow filed.
+          # `--jq` emits numbers because `--paginate` filters page by page.
+          open_issues() {
+            MARKER="$1" gh api -X GET "repos/$REPO/issues" \
+              -f state=open -f creator="github-actions[bot]" -f per_page=100 --paginate \
+              --jq '.[] | select(.pull_request == null and .user.login == "github-actions[bot]" and ((.body // "") | contains(env.MARKER))) | .number'
+          }
+
+          comment() {
+            gh api -X POST "repos/$REPO/issues/$1/comments" -f body="$2" >/dev/null
+          }
+
+          # file_report MARKER TITLE BODY. The marker ends the issue body: a line
+          # starting with `<!--` renders as raw HTML.
+          file_report() {
+            local issues
+            say "$3"
+            issues=$(open_issues "$1")
+            if [ -n "$issues" ]; then
+              comment "${issues%%$'\n'*}" "$3"
+            else
+              gh api -X POST "repos/$REPO/issues" -f title="$2" -f body="$3 $1" \
+                -f "labels[]=infra" -f "labels[]=debt" >/dev/null
+            fi
+          }
+
+          record=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name == env.JOB_NAME)] | if length == 0 then "fail 0 missing" else .[0] | (if .conclusion == "success" then "pass" elif .conclusion == "cancelled" and (.runner_name // "") == "" and (.steps | length) == 0 then "stall" else "fail" end) + " \(.id) \(.conclusion)" end')
+          read -r kind id conclusion <<<"$record"
+
+          case "$kind" in
+            pass)
+              body="\`$JOB_NAME\` passed on $attempt. Close this issue if nothing is left to do."
+              for marker in "$FAILURE_MARKER" "$STALL_MARKER"; do
+                issues=$(open_issues "$marker")
+                for number in $issues; do
+                  comment "$number" "$body"
+                done
+              done
+              ;;
+            stall)
+              status=0
+              # A run that did not conclude `failure` was cancelled by someone.
+              if [ "$RUN_CONCLUSION" = failure ] && [ "$RUN_ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
+                if gh api -X POST "repos/$REPO/actions/jobs/$id/rerun"; then
+                  say "Re-ran stalled job $id of run $RUN_ID."
+                  exit 0
+                fi
+                echo "::error::Could not re-run job $id; run: gh run rerun --job $id"
+                status=1
+              fi
+              file_report "$STALL_MARKER" \
+                "ci(macos): weekly macOS test got no runner (stall, not a test failure)" \
+                "\`$JOB_NAME\` got no hosted runner on $attempt. No test ran. It was not re-run automatically; re-run it with \`gh run rerun --job $id\`."
+              exit "$status"
+              ;;
+            *)
+              file_report "$FAILURE_MARKER" \
+                "ci(macos): weekly macOS test failed" \
+                "\`$JOB_NAME\` did not pass on $attempt (job conclusion: \`$conclusion\`)."
+              ;;
+          esac

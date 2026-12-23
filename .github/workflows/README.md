@@ -2,8 +2,9 @@
 
 | Workflow | Schedule | Runner | Purpose |
 |---|---|---|---|
-| `ci.yml` | Push / PR | ubuntu + macOS | Lint, type check, workflow lint (actionlint), unit tests, integration tests, diff coverage, and on PRs a merge-time CHANGELOG freeze re-check against the latest base (#3190). On Ubuntu the unit tests run as 4 parallel shards with the integration tests on shard 1, and `test (ubuntu-latest, 3.13)` combines their coverage and fails unless `test-gates` and every shard succeeded |
-| `ci-stall-retry.yml` | CI workflow_run completed | ubuntu | Re-runs a macOS job that was cancelled with no runner and no steps (no hosted runner acquired it) on a failed PR run, unless a newer run exists: up to 4 retries (5 attempts in total), then one PR comment and a failed run (#4496, #4521) |
+| `ci.yml` | Push / PR | ubuntu | Lint, type check, workflow lint (actionlint), unit tests, integration tests, diff coverage, and on PRs a merge-time CHANGELOG freeze re-check against the latest base (#3190). On Ubuntu the unit tests run as 4 parallel shards with the integration tests on shard 1, and `test (ubuntu-latest, 3.13)` combines their coverage and fails unless `test-gates` and every shard succeeded |
+| `macos-weekly.yml` | Weekly, Sunday 07:23 UTC / Manual (`workflow_dispatch`) | macOS | Runs the `platform_sensitive` smoke tests listed in `tests/macos-smoke.txt`; pull requests run no macOS job (#4553) |
+| `macos-weekly-report.yml` | macOS Weekly workflow_run completed, default branch only | ubuntu | Re-runs a macOS job that no hosted runner acquired (cancelled, no runner, no steps), up to 5 attempts in total (#4496, #4521). Files one tracking issue for a stall past that bound and a separate one for a failure, and comments on the open issue instead of filing a duplicate. A pass comments on the open issues; a person closes them (#4553) |
 | `nightly-native.yml` | Manual (`workflow_dispatch`) | ubuntu | Full test suite (incl. integration) + native daemon smoke tests |
 | `nightly-codex.yml` | Manual (`workflow_dispatch`) | ubuntu | Live `codex exec` CLI contract suite (requires `OPENAI_CI_KEY`) |
 | `release.yml` | Tag push | ubuntu | Creates a GitHub Release via `softprops/action-gh-release` (fixed install-instructions body) and closes `dispatch-drift` issues on any `v*` tag push; no PyPI publish step exists — this is the manual-tag path (`release-tag.yml` is the automated release path and creates its own release directly, so this rarely fires against a fresh tag) |
@@ -21,6 +22,9 @@ gh workflow run nightly-native.yml
 
 # Trigger the codex contract nightly
 gh workflow run nightly-codex.yml
+
+# Trigger the macOS smoke tests
+gh workflow run macos-weekly.yml
 
 # Watch the run
 gh run watch
