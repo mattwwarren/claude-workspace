@@ -54,7 +54,9 @@ from cw.gh import (
     read_required_checks,
 )
 from cw.models.branch import resolve_feature_branch
+from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH
 from cw.redact_post_text import git_toplevel, redaction_anchors, resolve_home
+from cw.review_adjudication import DEFERRED_FINDINGS_RELATIVE_PATH
 from cw.stage_verification.impl_resume import IMPL_COMPLETE_STAGE
 from cw.tracker_post import (
     PostStatus,
@@ -86,7 +88,12 @@ _TRAILER_FORMAT = "--format=%(trailers:key=Auto-Dev-Stage,valueonly)"
 _PR_OPEN = "OPEN"
 
 #: ``.cw/`` files a later run in the same directory would pick up as its own.
-_CARRIED_FILES = (_STATE_FILE, _PLAN_FILE, "plan-draft.md", "deferred-findings.md")
+_CARRIED_FILES = (
+    _STATE_FILE,
+    _PLAN_FILE,
+    PLAN_DRAFT_RELATIVE_PATH.name,
+    DEFERRED_FINDINGS_RELATIVE_PATH.name,
+)
 _NAMED_CHANGES = 5
 
 _FINALIZE = "finalize"
