@@ -245,7 +245,8 @@ _IDLE_WAIT_SECONDS = 5.0
 class StuckScanWorker:
     """Runs :class:`PendingStuckScanner` scans on one dedicated daemon thread.
 
-    The thread starts on the first accepted :meth:`submit` and lives for the
+    The thread starts on the first accepted :meth:`submit` and lives until
+    :meth:`stop`, which only tests call: in production it lasts for the
     process. At most one scan is in flight: :meth:`submit` while one is
     running (or handed over) is refused, so a slow scan is skipped, never
     queued behind itself. A scan failure, or a failing *deliver*, is logged
@@ -262,7 +263,7 @@ class StuckScanWorker:
         self._lock = threading.Lock()
         self._idle = threading.Event()
         self._idle.set()
-        self._jobs: queue.Queue[tuple[float, datetime]] = queue.Queue(maxsize=1)
+        self._jobs: queue.Queue[tuple[float, datetime] | None] = queue.Queue(maxsize=1)
         self._thread: threading.Thread | None = None
 
     def submit(self, at: float, now: datetime) -> bool:
@@ -286,9 +287,27 @@ class StuckScanWorker:
         """
         return self._idle.wait(timeout)
 
+    def stop(self, timeout: float = _IDLE_WAIT_SECONDS) -> bool:
+        """Join the thread; False when a scan or the thread outlived *timeout*."""
+        if not self._idle.wait(timeout):
+            return False
+        with self._lock:
+            thread = self._thread
+            if thread is None:
+                return True
+            self._jobs.put(None)
+            thread.join(timeout)
+            if thread.is_alive():
+                return False
+            self._thread = None
+        return True
+
     def _loop(self) -> None:
         while True:
-            at, now = self._jobs.get()
+            job = self._jobs.get()
+            if job is None:
+                return
+            at, now = job
             try:
                 self._run(at, now)
             finally:
