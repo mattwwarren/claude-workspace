@@ -365,9 +365,10 @@ checks (ticket open, no open PR, not already queued, `cw doctor` healthy, review
 present) and prints one JSON object; it exits 1 when a hard check failed. `-c` is required.
 
 **One ticket by hand, with no dispatcher.** In a Claude Code session, `/guided-issue <ticket>`
-runs intake, plan, implementation, review and finalize in order. It stops before each side
-effect, and one answer releases one stop. It ends in an open PR with auto-merge off, or in a
-reviewed local branch. After an interruption, run it again: `cw guided status <ticket> -c
+runs intake, plan, implementation, review and finalize in order. It stops only before
+something leaves the machine, changes host setup or needs your decision; other steps run and
+are reported. One answer releases one stop. It ends in an open PR with auto-merge off, or in
+a reviewed local branch. After an interruption, run it again: `cw guided status <ticket> -c
 <client>` names the phase it resumes at, and `cw guided push` and `cw guided comment` do
 nothing when the push or comment already happened. To let cw arm that branch later, run
 `prep_pr_finalize.py no-arm release` yourself. Live behavior is untested until the rehearsal
@@ -395,7 +396,7 @@ setting.
 
 **Skills** (ship with the repo; each wraps a whole operator motion):
 - `guided-issue` — work one ticket through the five phases by hand, stopping before each
-  side effect (above).
+  outward effect, host change and decision (above).
 - `harden-ticket` — pre-flight a ticket before dispatch (above).
 - `sprint-buildout` — turn a hardened RFC into filed GitHub tickets (drives `cw sprint plan|apply`).
 - `cw-fanout` — enqueue a batch, start the loop, and monitor the whole wave to terminal.
