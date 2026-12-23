@@ -151,8 +151,8 @@ If the command does not exist, cw is too old: stop. If it exits non-zero for any
 other reason, show the message and stop: run neither `git switch` nor
 `git worktree add`.
 
-When `holder` is null: Switch only when `allowed` is true. Switch this directory
-at once.
+When `holder` is null, switch this directory at once. Switch only when `allowed`
+is true.
 
 ```bash
 git switch --no-track --no-overwrite-ignore -c <branch-name> origin/<base>
@@ -161,10 +161,10 @@ git switch --no-track --no-overwrite-ignore -c <branch-name> origin/<base>
 When `branch_exists` is true, run `git switch --no-overwrite-ignore <branch-name>`
 instead. If git refuses because a file would be overwritten, show the message and
 stop: do not move or delete the file. Then rerun
-`cw guided status <ticket-id> -c <client>` if the client is registered,
+`cw guided status <ticket-id> -c <client>` if the client is registered. Then
 report the directory, the old branch or detached commit, the new branch, and that
-the old branch is kept, and
-continue in this session. Do not ask for a new one. Warn the person:
+the old branch is kept, and continue in this session. Do not ask for a new one.
+Warn the person:
 
 > Claude Code may remove a worktree it created when you exit, and ignored `.cw/`
 > files do not count as work. Keep the worktree if asked; a clean, unnamed session
