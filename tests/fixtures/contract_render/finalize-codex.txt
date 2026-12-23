@@ -447,7 +447,7 @@ The resolution this step applies obeys one CHANGELOG rule. When resolving a CHAN
 
 ### Step 4c.6: Reuse-Path Quality Gates (open-PR reuse path only)
 
-**Scope.** Runs only when the Pre-Stage Detector Guard reused an OPEN PR (`PR exists and is OPEN`). A run that created its PR through Step 4c skips this step, because `/prep-pr` Step 7 already ran every gate it did not defer to CI; a deferred gate is decided by Step 4d item 2c in the same run, and if that parks `awaiting_ci_evidence` it is decided by this step on the requeue. Why it exists (#2974): the reuse path skips `/prep-pr`, and an adopted PR (RFC 0016) always takes the reuse path. Headless also skips Stage 5, so nothing else watches the branch's gates before auto-merge is armed.
+**Scope.** Runs only when the Pre-Stage Detector Guard reused an OPEN PR (`PR exists and is OPEN`). A run that created its PR through Step 4c skips this step, because `/prep-pr` Step 7 already ran every gate it did not defer to CI; a deferred gate is decided by Step 4d item 2c in the same run, and if that parks `awaiting_ci_evidence` it is decided by this step on the requeue. Why it exists: the reuse path skips `/prep-pr`, and an adopted PR (RFC 0016) always takes the reuse path. Headless also skips Stage 5, so nothing else watches the branch's gates before auto-merge is armed.
 
 **Mandatory enforcement.** These quality gates are mandatory for every OPEN-PR reuse path. A failing gate is never reduced to a shadow or log-only result.
 

@@ -604,7 +604,7 @@ def test_step4c_disposition_cross_references_the_refusal() -> None:
 
 def test_step4d_merge_freeze_refusal_paragraph() -> None:
     section = _flat(_step4d_enable_automerge_section())
-    start = section.index("**Merge-freeze refusal (#3190).**")
+    start = section.index("**Merge-freeze refusal.**")
     paragraph = section[start : section.index("**Classifier-denied arm (#2625).**")]
 
     assert section.index("Carry its JSON into the sentinel.") < start
@@ -666,12 +666,12 @@ class TestConflictingPrRefusal3861:
     def test_step4c_self_heal_routes_non_default_pr_conflicting_to_4d(self) -> None:
         content = _cmd("auto-dev-finalize.md")
         assert "begins with `pr_conflicting:`" in content
-        assert "Conflicting-PR refusal (#3861)." in content
+        assert "Conflicting-PR refusal." in content
         assert "a default base keeps the generic sentinel" in content
 
     def test_step4d_conflicting_pr_refusal_paragraph_clauses(self) -> None:
         content = _cmd("auto-dev-finalize.md")
-        start = content.index("**Conflicting-PR refusal (#3861).**")
+        start = content.index("**Conflicting-PR refusal.**")
         end = content.index("**Classifier-denied arm (#2625).**", start)
         section = content[start:end]
         assert "`pr_conflicting:`" in section
@@ -689,7 +689,7 @@ class TestConflictingPrRefusal3861:
 
     def test_step4d_conflicting_pr_refusal_sits_after_merge_freeze(self) -> None:
         content = _cmd("auto-dev-finalize.md")
-        freeze = content.index("**Merge-freeze refusal (#3190).**")
-        conflict = content.index("**Conflicting-PR refusal (#3861).**", freeze)
+        freeze = content.index("**Merge-freeze refusal.**")
+        conflict = content.index("**Conflicting-PR refusal.**", freeze)
         classifier = content.index("**Classifier-denied arm (#2625).**", freeze)
         assert freeze < conflict < classifier

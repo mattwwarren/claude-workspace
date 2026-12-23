@@ -281,8 +281,8 @@ class TestHeadBinding:
 
     def test_both_re_arm_paths_return_to_item_2c_first(self) -> None:
         for lead in (
-            "**Merge-freeze refusal (#3190).**",
-            "**Conflicting-PR refusal (#3861).**",
+            "**Merge-freeze refusal.**",
+            "**Conflicting-PR refusal.**",
         ):
             moved = _paragraph(_arm_item(), lead)
             moved = moved[moved.index("`moved`: push plainly") :]
