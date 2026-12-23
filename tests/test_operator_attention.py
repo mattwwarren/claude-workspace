@@ -450,13 +450,16 @@ def _gate_queue_read(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
     return release
 
 
-def test_worker_stop_joins_the_thread() -> None:
+def test_worker_stop_joins_the_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    crashes: list[object] = []
+    monkeypatch.setattr(threading, "excepthook", crashes.append)
     worker = _idle_worker()
     assert worker.submit(0.0, _NOW)
 
     assert worker.stop()
 
     assert _scan_threads() == []
+    assert crashes == []
 
 
 def test_worker_stop_before_first_submit_returns_true() -> None:
@@ -475,6 +478,9 @@ def test_worker_stop_reports_a_scan_that_outlives_the_timeout(
     release.set()
     assert worker.stop()
     assert _scan_threads() == []
+    # The refused stop left no sentinel behind: the worker is still usable.
+    assert worker.submit(1.0, _NOW)
+    assert worker.stop()
 
 
 def test_worker_stop_reports_a_thread_that_outlives_the_join(
