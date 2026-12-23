@@ -13,9 +13,12 @@ from cw import setup_record
 from cw._lock_guard import held_locks
 from cw.atomic import atomic_write_bytes
 from cw.config import clients_file, clients_lock, init_client, load_clients
+from cw.dev_queue import save_dev_queue
 from cw.exceptions import CLIENTS_LOCK_NAME, CwError
+from cw.models import DevQueueStore, QueueItemStatus
 from cw.setup_record import (
     MergeDefaultSetup,
+    automation_record_path,
     record_after,
     record_before,
     record_install,
@@ -23,6 +26,7 @@ from cw.setup_record import (
     remove_client_setup,
 )
 from tests._shared.git_repos import git_in
+from tests._shared.session_seeding import _make_ticket_task
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -487,6 +491,40 @@ def test_no_record_removes_only_the_registry_entry(client: Path) -> None:
     }
     assert load_clients() == {}
     assert client.exists()
+
+
+def _automation_record(name: str) -> Path:
+    path = automation_record_path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+    return path
+
+
+def test_unregistering_deletes_the_automation_record(client: Path) -> None:
+    del client
+    record = _automation_record("one")
+    remove_client_setup("one", dry_run=True)
+    assert record.exists()
+    remove_client_setup("one")
+    assert not record.exists()
+
+
+def test_a_client_that_stays_keeps_its_automation_record(client: Path) -> None:
+    _edit("one", client / "a.md", "setup")
+    record = _automation_record("one")
+    remove_client_setup("one")
+    assert "one" in load_clients()
+    assert record.exists()
+
+
+def test_a_finished_row_still_refuses_a_removal(client: Path) -> None:
+    del client
+    row = _make_ticket_task(
+        ticket_id="T-9", client="one", status=QueueItemStatus.COMPLETED
+    )
+    save_dev_queue(DevQueueStore(tasks=[row]))
+    with pytest.raises(CwError, match="still has dev-queue rows: T-9"):
+        remove_client_setup("one")
 
 
 def test_shared_repo_and_shared_grant_are_kept(

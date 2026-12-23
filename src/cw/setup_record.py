@@ -110,6 +110,11 @@ def record_path(name: str) -> Path:
     return config_dir() / "setup-records" / f"{name}.json"
 
 
+def automation_record_path(name: str) -> Path:
+    """The undo record of :mod:`cw.guided_automation`, which imports this module."""
+    return config_dir() / "automation-records" / f"{name}.json"
+
+
 def _load(name: str) -> SetupRecord | None:
     path = record_path(name)
     data = _read(path)
@@ -626,4 +631,6 @@ def remove_client_setup(name: str, *, dry_run: bool = False) -> list[UndoStep]:
         # setup. Without it, a second run would unregister that client.
         if record is None or str(clients_file()) in record.entries:
             record_path(name).unlink(missing_ok=True)
+        if name not in load_clients():
+            automation_record_path(name).unlink(missing_ok=True)
     return steps

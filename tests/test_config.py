@@ -2829,6 +2829,9 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     # `cw lane set` / `cw config lane set` (#2697): only the worker guard and
     # key/value parsing precede the lock; the audit event follows it.
     ("cw/cli/lane_set.py", "lane_set"): 1,
+    # `cw guided apply|undo` (#4424): a person runs them; only reads precede the
+    # three locks, and the audit events follow them. No loop reaches them.
+    ("cw/guided_automation.py", "_write_locks"): 3,
     # `cw review settle`'s row write (#2701). It runs after the settle's audit
     # events by design (events-before-effect, ADR-0016 invariant 10); a timeout
     # leaves those events with no effect, which is documented accepted noise,
