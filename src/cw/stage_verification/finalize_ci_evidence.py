@@ -2,13 +2,17 @@
 
 When the base branch's committed ``quality_gates.ci_evidence`` maps a detected
 gate to CI checks, the create path does not run that gate before the PR exists
-(it is deferred and the stage parks ``awaiting_ci_evidence`` once the PR is
-created, unarmed) and the reuse path skips it only when every mapped check is
-green at the PR head. The decision is made once, by ``prep_pr_state.py``'s
-``ci-deferral`` and ``ci-reuse-plan``; this module shells that script and
-consumes its JSON, re-implementing no aggregation (R4). It never imports the
-script. Any failure to get a usable answer is "unavailable": the gates run
-locally and a ``ci_evidence_unavailable:`` friction token says why (fail closed).
+(it is deferred; once the PR is created the stage arms only when every deferred
+gate's checks are required on the base branch with no bypass, and otherwise
+parks ``awaiting_ci_evidence``, unarmed) and the reuse path skips it only when
+every mapped check is green at the PR head or required that way (#4539). Codex
+never waits for a check. A skip holds for the head it was read at, so a later
+head is read again before the arm (:func:`recheck_moved_head`). Each decision is
+made by ``prep_pr_state.py``'s ``ci-deferral`` and ``ci-reuse-plan``; this module
+shells that script and consumes its JSON, re-implementing no aggregation (R4).
+It never imports the script. Any failure to get a usable answer is
+"unavailable": the gates run locally and a ``ci_evidence_unavailable:`` friction
+token says why (fail closed).
 
 Codex never writes a CI-evidence hold (cw decides arming in Python), but a
 Claude-created hold on the same worktree would make the shared arm seam ship
@@ -41,6 +45,9 @@ BlockFlavor = Literal["deferred", "pending", "red", "hold_error"]
 UNAVAILABLE_PREFIX: Final = "ci_evidence_unavailable: "
 CREATE_DEFERRED_PREFIX: Final = "create_path_gate_ci_deferred: "
 REUSE_COVERED_PREFIX: Final = "reuse_path_gate_ci_covered: "
+#: A gate not run because GitHub itself holds the merge for its checks (#4539).
+REUSE_REQUIRED_PREFIX: Final = "reuse_path_gate_ci_required: "
+CREATE_REQUIRED_PREFIX: Final = "create_path_gate_ci_required: "
 CI_DEFERRAL_COMMAND: Final = "ci-deferral"
 CI_REUSE_PLAN_COMMAND: Final = "ci-reuse-plan"
 CI_HOLD_COMMAND: Final = "ci-hold"
@@ -72,10 +79,16 @@ class CiContext:
 
 @dataclass(frozen=True)
 class DeferredGate:
-    """A gate mapped to CI checks: *checks* are its mapped check names."""
+    """A gate mapped to CI checks: *checks* are its mapped check names.
+
+    ``ci-reuse-plan`` alone sets the flags: *required* when every check is proven
+    required on the base branch, *pending* when they are not all green yet.
+    """
 
     gate: str
     checks: tuple[str, ...]
+    required: bool = False
+    pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,10 +106,15 @@ class ReusePark:
 
 @dataclass(frozen=True)
 class ReusePlan:
-    """The reuse decision: a park, or the gates to skip (and what to log)."""
+    """The reuse decision: a park, or the gates to skip (and what to log).
+
+    *required_names* are the skipped gates whose checks are all proven required
+    on the base branch, green or not.
+    """
 
     park: ReusePark | None = None
     skip_names: frozenset[str] = frozenset()
+    required_names: frozenset[str] = frozenset()
     friction: tuple[str, ...] = ()
 
 
@@ -177,12 +195,20 @@ def _gate_entries(raw: object, what: str) -> tuple[DeferredGate, ...]:
         raise _UnavailableError(msg)
     entries: list[DeferredGate] = []
     for item in raw:
-        gate = item.get("gate") if isinstance(item, dict) else None
-        checks = _names(item.get("checks")) if isinstance(item, dict) else None
+        fields = item if isinstance(item, dict) else {}
+        gate = fields.get("gate")
+        checks = _names(fields.get("checks"))
         if not isinstance(gate, str) or checks is None:
             msg = f"output has a malformed {what} entry"
             raise _UnavailableError(msg)
-        entries.append(DeferredGate(gate, checks))
+        entries.append(
+            DeferredGate(
+                gate,
+                checks,
+                required=fields.get("required") is True,
+                pending=fields.get("pending") is True,
+            )
+        )
     return tuple(entries)
 
 
@@ -270,7 +296,15 @@ def _reuse_plan(script: Path, worktree: Path, ctx: CiContext) -> ReusePlan:
         return ReusePlan(park=park)
     return ReusePlan(
         skip_names=frozenset(entry.gate for entry in skipped),
-        friction=_covered(skipped, REUSE_COVERED_PREFIX),
+        required_names=frozenset(entry.gate for entry in skipped if entry.required),
+        friction=tuple(
+            line
+            for entry in skipped
+            for line in _covered(
+                (entry,),
+                REUSE_REQUIRED_PREFIX if entry.pending else REUSE_COVERED_PREFIX,
+            )
+        ),
     )
 
 
@@ -284,6 +318,49 @@ def consult_reuse(script: Path, worktree: Path, ctx: CiContext) -> ReusePlan:
         return _reuse_plan(script, worktree, ctx)
     except _UnavailableError as exc:
         return ReusePlan(friction=(_unavailable(CI_REUSE_PLAN_COMMAND, exc.cause),))
+
+
+def release_if_required(
+    script: Path | None,
+    worktree: Path,
+    ctx: CiContext,
+    deferred: tuple[DeferredGate, ...],
+) -> list[str] | None:
+    """Friction lines when the create path may release the hold and arm, else ``None``.
+
+    Only when every *deferred* gate is proven required on the base branch:
+    GitHub then holds the merge until its checks report. A green check that is
+    not required is not enough, and a park or an unavailable plan has no
+    ``required_names``, so it proves nothing. The caller does the release.
+    """
+    if script is None:
+        return None
+    plan = consult_reuse(script, worktree, ctx)
+    if not plan.required_names.issuperset(gate.gate for gate in deferred):
+        return None
+    return list(_covered(deferred, CREATE_REQUIRED_PREFIX))
+
+
+def recheck_moved_head(
+    script: Path | None, worktree: Path, ctx: CiContext, skipped: frozenset[str]
+) -> tuple[FinalizeBlock | None, tuple[str, ...]]:
+    """``(park, friction)`` for the gates *skipped* at a head HEAD has left.
+
+    ``None`` as the park means the arm may go on: ``ci-reuse-plan`` read at
+    ``ctx.head`` still skips every one of them (green there, or required on the
+    base branch) and parks nothing. Anything else, an unavailable plan included,
+    parks. No gate runs and nothing waits.
+    """
+    plan = consult_reuse(script, worktree, ctx) if script is not None else ReusePlan()
+    if plan.park is None and plan.skip_names >= skipped:
+        return None, plan.friction
+    block = awaiting_ci_evidence_block(
+        plan.park.flavor if plan.park is not None else "pending",
+        ctx,
+        park=plan.park,
+        cause=", ".join(sorted(skipped)),
+    )
+    return block, plan.friction
 
 
 # -- the park ------------------------------------------------------------------
@@ -321,6 +398,12 @@ def _details(
         return (
             f"ci_evidence_hold_error: {lead}: {CI_HOLD_COMMAND} "
             f"{CI_HOLD_RELEASE_ACTION} failed ({cause}). {_NOT_ARMED}."
+        )
+    if flavor == "pending" and park is None and cause:
+        return (
+            f"ci_evidence_pending: {lead}: gate(s) {cause} skipped on CI evidence at "
+            "an earlier head and not shown green or required at this one; "
+            f"{_NOT_ARMED} and {_NOT_RUN}."
         )
     if park is None:
         msg = f"a {flavor} park needs its ReusePark"
@@ -400,7 +483,7 @@ def _hold_release(script: Path, worktree: Path) -> str | None:
 def release_ci_hold(
     worktree: Path, pr_info: dict[str, object], *, head: str | None = None
 ) -> FinalizeBlock | None:
-    """Release a CI-evidence hold before a reuse pass arms, or the ``hold_error`` block.
+    """Release a CI-evidence hold before a pass arms, or the ``hold_error`` block.
 
     Resolved through the arm seam's own probe (``_probe_arm_script``). A script
     without ``ci-hold`` cannot hold anything: skipped. A missing script, a

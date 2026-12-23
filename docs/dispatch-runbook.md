@@ -5121,10 +5121,17 @@ row regresses to impl as before), and `gate-pass record` would report
 `quality_gates.ci_evidence` (a gate name mapped to the CI check(s) that prove
 it, committed on the base branch), and the finalize stage is waiting on CI, not
 failed. On the create path, a headless `/prep-pr` Step 7 deferred a mapped gate
-instead of running it, opened the PR unarmed (a per-worktree `ci-hold`), and
-finalize parked. On the reuse pass (Step 4c.6), `ci-reuse-plan` found a mapped
-check pending, missing or red at the PR head, or the base branch declares `ci_evidence` but PyYAML is unavailable. Either way the PR exists, cw did
-not arm auto-merge, and the gate was not run locally. The row parks
+instead of running it and opened the PR unarmed (a per-worktree `ci-hold`). On
+both the create path and the reuse pass, finalize then asks `ci-reuse-plan`. A
+mapped check that is required on the base branch with no bypass (#4539) does not
+on its own park the row while it is pending, missing or green: cw arms and
+GitHub holds the merge. For any other mapped check, claude finalize waits up to
+30 minutes for green at the PR head (`gh event listen`, a gh preview feature;
+where it is unavailable the row parks after one failed attempt). Codex finalize
+does not wait. The row parks when a mapped check is red, when the wait ends with
+no green, when no arm could happen, or when the base branch declares `ci_evidence` but PyYAML is unavailable. The wait holds the lane slot for up to 30 minutes and counts against host and lane admission.
+When the row parks, the PR exists, cw did not arm auto-merge, and the gate was
+not run locally. The row parks
 `BLOCKED_ON_USER` at finalize with `blocker.reason: "awaiting_ci_evidence"` and
 disposition `awaiting_ci_evidence`; it is never regressed to impl and charges no
 attempt. `pr_url` is stamped. The flavor is the `blocker.details` prefix (Who:
@@ -5133,7 +5140,8 @@ orchestrator):
 1. `ci_evidence_deferred:` or `ci_evidence_pending:` (a mapped check is
    `missing`, `queued`, `in_progress` or `pending`): once the mapped checks have
    finished, run `cw dev-queue requeue <T> -c <C>`. The requeue re-enters Step
-   4c.6, which arms only if every mapped check is green at the PR head.
+   4c.6, and finalize arms only if every mapped check is green at the PR head or
+   required on the base branch.
 2. `ci_evidence_red:` (a mapped check concluded `failure`, `timed_out` or
    similar; the details carry its url): this is a CI failure, not a gate
    failure. Follow the `ci_failing` parked-row route: `cw dev-queue requeue <T>
@@ -5147,8 +5155,8 @@ orchestrator):
    `quality_gates.ci_evidence` entry on the base branch); a requeue alone
    re-parks until then, and the parked row holds its lane slot meanwhile. Then
    `cw dev-queue requeue <T> -c <C>`.
-4. A mapped check that never reports (renamed or path-filtered) parks every
-   requeue, because there is no timer fallback (ADR-0014). Correct or remove its
+4. A mapped check that never reports (renamed or path-filtered) and is not
+   required on the base branch parks every requeue, because there is no timer fallback (ADR-0014). Correct or remove its
    `quality_gates.ci_evidence` entry on the base branch (the map is read from
    the worktree's `origin/<base>` ref, so it must have fetched the change), or
    run the gate by hand and merge the PR yourself, then `cw dev-queue remove
@@ -5161,9 +5169,13 @@ orchestrator):
    main checkout it keeps the PR unarmed, but it also reserves the merge for a
    human. To undo the hold by hand, run `"$FINALIZE" ci-hold release --repo-path <worktree>`.
 
+A required check that never reports gives no park: the row ships with an armed PR
+that stays open. Make the check report on the PR head, or correct the
+required-checks list on the base branch.
+
 The hold stays in force across any later commit on the branch (Step 7 autofix,
 fix loops, Step 8 remaining changes, the changelog gate) and is released only
-by the green reuse pass, `ci-hold release`, or an empty-array `ci-hold set` from
+by finalize right before it arms, `ci-hold release`, or an empty-array `ci-hold set` from
 the next headless Step 7.
 
 **Deferring an engine MUST_FIX (RFC 0017, #3039).** A repo review engine

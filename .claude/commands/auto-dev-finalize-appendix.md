@@ -700,9 +700,13 @@ rows and is not regress-eligible either.
 <!-- el: finalize.sentinel-awaiting-ci-evidence -->
 ## Step 4c / 4c.6 CI-evidence park: the `awaiting_ci_evidence` sentinel (#3618)
 
-Reached from two places in the core doc, both headless: the Step 4c
-create-path check (a deferred gate left a CI-evidence hold on the worktree) and
-Step 4c.6 (the reuse pass found a mapped check pending, missing or red, or the base branch declares `ci_evidence` but PyYAML is unavailable, or the pass could not read or release the hold). The PR exists, cw did not arm auto-merge,
+Reached from three places in the core doc, all headless: the Step 4c
+create-path check (the CI-evidence hold is corrupt, could not be evaluated or
+names no gate, or its status could not be read), Step 4c.6 (the reuse pass found
+a mapped check red, or the base branch declares `ci_evidence` but PyYAML is unavailable, or the pass could not release the hold) and Step 4d item 2c, the
+CI-evidence arm gate (a mapped check red; or one pending or missing, not proven
+required on the base branch, and still so when the bounded wait ended or could
+not run; or no arm could happen; or the hold could not be released). The PR exists, cw did not arm auto-merge,
 and no mapped gate was run locally. The decision is `prep_pr_state.py`'s
 (`ci-deferral`, `ci-reuse-plan`); the hold is `prep_pr_finalize.py`'s
 (`ci-hold`); this section only builds the sentinel.
@@ -760,19 +764,19 @@ and no mapped gate was run locally. The decision is `prep_pr_state.py`'s
 `blocker.message`, `blocker.recovery_hint` and `blocker.retry_eligible` differ.
 Every `details` string is copied verbatim:
 
-- `deferred` (Step 4c create-path check; several deferred gates are joined with
+- `deferred` (the create path: Step 4c's check or Step 4d item 2c; several deferred gates are joined with
   `; gate <g2> mapped to check(s) <checks2>`, and `unknown` stands for a
   `corrupt` marker). `details`: `ci_evidence_deferred: PR #<n> (<url>) at head
   <sha>: gate <g> mapped to check(s) <checks> deferred to CI and not run
   locally[; gate <g2> mapped to check(s) <checks2> ...]. cw did not arm
   auto-merge.` `retry_eligible: true`. `message` and `recovery_hint` as in the
   template.
-- `pending` (Step 4c.6, `park.flavor`; `<check_state>` is `missing`, `queued`,
+- `pending` (the reuse path: Step 4d item 2c, from `park.flavor`; `<check_state>` is `missing`, `queued`,
   `in_progress` or `pending`). `details`: `ci_evidence_pending: PR #<n> (<url>)
   at head <sha>: gate <g> mapped to check <c> is <check_state>; cw did not arm
   auto-merge and did not run the gate locally.` `retry_eligible: true`.
   `message` and `recovery_hint` as for `deferred`.
-- `red` (Step 4c.6; `<check_state>` is the lower-cased `conclusion` or commit
+- `red` (Step 4c.6, or Step 4d item 2c on either path; `<check_state>` is the lower-cased `conclusion` or commit
   status `state`, and the url is `park.failed_url`). `details`:
   `ci_evidence_red: PR #<n> (<url>) at head <sha>: gate <g> mapped to check <c>
   concluded <check_state> (<failed_url or "no url">). This is a failing CI
@@ -784,7 +788,7 @@ Every `details` string is copied verbatim:
   -c <client> --stage impl --regress, adding --review-feedback-file <file> when
   you hold head-pinned evidence of the failure.` `retry_eligible` is `false`
   for `red` (a hint only; routing never reads it).
-- `hold_error` (either place: `ci-hold status` or `ci-hold release` failed, or Step 4c.6's `ci-reuse-plan` returned `park.flavor: hold_error`).
+- `hold_error` (any of the three: `ci-hold status` or `ci-hold release` failed, or Step 4c.6's `ci-reuse-plan` returned `park.flavor: hold_error`).
   `details`: `ci_evidence_hold_error: PR #<n> (<url>) at head <sha>: ci-hold
   <status|release> failed (<cause>). cw did not arm auto-merge.`
   `retry_eligible: true`. `message`: `the CI-evidence hold could not be read or
@@ -815,9 +819,10 @@ call, the rest from "Resolve carried-through context"). Emit with
 `printf '%s' "$JSON" | cw result emit -` and frame it per the Stage 4+5
 Completion section, as above.
 
-**Escapes for a stuck park.** A mapped check that never reports (renamed or
-path-filtered) parks every requeue, because there is no timer fallback
-(ADR-0014). Either correct or remove its `quality_gates.ci_evidence` entry on
+**Escapes for a stuck park.** A mapped check that is not required on the base
+branch and never reports (renamed or path-filtered) parks every requeue once the
+bounded wait ends, because there is no timer fallback (ADR-0014). A required one
+does not park: the PR is armed and stays open until the check reports. Either correct or remove its `quality_gates.ci_evidence` entry on
 the base branch (the map is read from the worktree's `origin/<base>` ref, so it
 must have fetched the change), or run the gate by hand and merge the PR
 yourself under the rule below, then `cw dev-queue remove` the row.

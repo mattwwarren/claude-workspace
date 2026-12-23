@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Headless finalize no longer parks `awaiting_ci_evidence` just because a gate mapped in `quality_gates.ci_evidence` is waiting on CI. If the check is required on the base branch and you cannot bypass it, finalize arms auto-merge and GitHub holds the merge. For any other mapped check, Claude finalize waits up to 30 minutes for green at the PR head (`gh event listen`, a gh preview) and then arms or parks as before. Codex finalize does not wait, and if HEAD moves before it arms it reads the checks again and parks unless each skipped gate is still green or required. A red check still parks. Repos without a `ci_evidence` map see no change (#4539).
 - CI runs the Ubuntu unit tests as four parallel shards and combines their coverage. The required check `test (ubuntu-latest, 3.13)` keeps its name, coverage floors and patch gate, and fails unless every shard and the new `test-gates` job succeeded (#4540).
 
 ### Fixed

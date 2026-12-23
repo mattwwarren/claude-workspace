@@ -34,7 +34,11 @@ from cw.stage_verification.finalize_result import (
     FinalizeBlock,
     with_review_monitor_exclusion,
 )
-from tests._codex_review_helpers import install_home_prep_pr_state, merge_view
+from tests._codex_review_helpers import (
+    install_home_prep_pr_state,
+    merge_view,
+    moving_changelog_sync,
+)
 from tests._git_sandbox import run as git_run
 from tests._shared.base_branch_builders import ROW_BASE, push_epic_base
 from tests._shared.git_repos import (
@@ -527,19 +531,6 @@ _FREEZE_REFUSAL = f"{FREEZE_PREFIX} the release-cut freeze holds this PR"
 _UNION_REFUSAL = f"{PR_CONFLICTING_PREFIX} GitHub reports the PR conflicting"
 
 
-def _moving_sync(calls: list[tuple[str, dict[str, Any]]]) -> Callable[..., Any]:
-    """A changelog sync that really moves HEAD with one commit per call."""
-
-    def _sync(worktree: Path, base: str, **kwargs: Any) -> ChangelogSync:
-        calls.append((base, kwargs))
-        name = f"moved-{len(calls)}.txt"
-        commit_tracked_file(worktree, name)
-        head = git_in(worktree, "rev-parse", "HEAD")
-        return ChangelogSync(SyncState.MOVED, None, head, None, (), (), "")
-
-    return _sync
-
-
 def _arm_calls(h: Harness) -> list[list[str]]:
     return [argv for argv in h.arm.calls() if argv[0] == "arm-automerge"]
 
@@ -548,7 +539,7 @@ def _assert_a_freeze_refusal_is_repaired(h: Harness, arm_names: list[str]) -> No
     """Refuse the first arm with a freeze, run, and assert the whole repair."""
     h.arm = stub_prep_pr_finalize(Path.home(), arm_refusals=(_FREEZE_REFUSAL,))
     calls: list[tuple[str, dict[str, Any]]] = []
-    h.monkeypatch.setattr(repair, "sync_changelog", _moving_sync(calls))
+    h.monkeypatch.setattr(repair, "sync_changelog", moving_changelog_sync(calls))
     _publish_rescripts(h, module=repair)
     old_head = h.local_head()
 
@@ -637,7 +628,7 @@ def test_a_second_freeze_refusal_blocks_after_one_sync(
         Path.home(), arm_refusals=(_FREEZE_REFUSAL, _FREEZE_REFUSAL)
     )
     calls: list[tuple[str, dict[str, Any]]] = []
-    h.monkeypatch.setattr(repair, "sync_changelog", _moving_sync(calls))
+    h.monkeypatch.setattr(repair, "sync_changelog", moving_changelog_sync(calls))
     _publish_rescripts(h, module=repair)
 
     result = h.run()
@@ -656,7 +647,7 @@ def test_a_conflicting_arm_refusal_is_union_synced_and_re_armed(
     push_epic_base(h.worktree)
     h.arm = stub_prep_pr_finalize(Path.home(), arm_refusals=(_UNION_REFUSAL,))
     calls: list[tuple[str, dict[str, Any]]] = []
-    h.monkeypatch.setattr(repair, "sync_changelog", _moving_sync(calls))
+    h.monkeypatch.setattr(repair, "sync_changelog", moving_changelog_sync(calls))
     _publish_rescripts(h, module=repair)
 
     result = h.run()
@@ -722,7 +713,7 @@ def test_a_run_that_already_merged_for_a_conflict_does_not_union_sync_again(
         lambda *_a, **_k: MergeabilityOutcome(None, [], h.head),
     )
     calls: list[tuple[str, dict[str, Any]]] = []
-    h.monkeypatch.setattr(repair, "sync_changelog", _moving_sync(calls))
+    h.monkeypatch.setattr(repair, "sync_changelog", moving_changelog_sync(calls))
 
     result = h.run()
 
@@ -742,7 +733,7 @@ def test_each_repair_runs_once_in_one_run(
         Path.home(), arm_refusals=(_FREEZE_REFUSAL, _UNION_REFUSAL)
     )
     calls: list[tuple[str, dict[str, Any]]] = []
-    h.monkeypatch.setattr(repair, "sync_changelog", _moving_sync(calls))
+    h.monkeypatch.setattr(repair, "sync_changelog", moving_changelog_sync(calls))
     _publish_rescripts(h, module=repair)
 
     result = h.run()
@@ -762,7 +753,7 @@ def test_a_re_fence_park_stops_before_the_re_arm(
     h.set_cw("review check-approval", [recorded, recorded, _PARK_MISSING])
     h.arm = stub_prep_pr_finalize(Path.home(), arm_refusals=(_FREEZE_REFUSAL,))
     calls: list[tuple[str, dict[str, Any]]] = []
-    h.monkeypatch.setattr(repair, "sync_changelog", _moving_sync(calls))
+    h.monkeypatch.setattr(repair, "sync_changelog", moving_changelog_sync(calls))
     _publish_rescripts(h, module=repair)
 
     result = h.run()

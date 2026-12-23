@@ -107,6 +107,7 @@ from cw.stage_verification.finalize_ci_evidence import (
     awaiting_ci_evidence_block,
     ci_pr_info,
     release_ci_hold,
+    release_if_required,
 )
 from cw.stage_verification.finalize_gates import (
     check_branch,
@@ -175,6 +176,10 @@ class _State:
     override_section: str | None = None
     friction: list[str] = field(default_factory=list)
     deferred: tuple[DeferredGate, ...] = ()
+    ci_script: Path | None = None
+    # The gates skipped on CI evidence, and the head that evidence was read at.
+    ci_skipped: frozenset[str] = frozenset()
+    ci_head: str = ""
     # A pre-arm conflict merge spent the union repair for this run (#3939).
     conflict_merged: bool = False
 
@@ -401,6 +406,9 @@ def _gates(
     )
     state.friction.extend(gated.friction)
     state.deferred = gated.deferred
+    state.ci_script = gated.ci_script
+    state.ci_skipped = gated.ci_skipped
+    state.ci_head = state.head
     return gated.block
 
 
@@ -450,6 +458,22 @@ def _create_prelude(run: _Run, state: _State) -> Payload | None:
     return run.blocked(block, state, STAGE4B_PR_CREATE) if block is not None else None
 
 
+def _deferred_park(run: _Run, state: _State, bound: BoundPr) -> FinalizeBlock | None:
+    """Settle the gates CI owns on a fresh PR; ``None`` means it may be armed.
+
+    Armed only when GitHub itself holds the merge for every deferred gate: its
+    checks are required on the base branch with no bypass (#4539). Anything
+    else parks at once; codex never waits for a check.
+    """
+    ctx = _ci_context(run, state, bound)
+    friction = release_if_required(state.ci_script, run.worktree, ctx, state.deferred)
+    if friction is None:
+        return awaiting_ci_evidence_block("deferred", ctx, deferred=state.deferred)
+    state.friction.extend(friction)
+    # A hold left by a claude create on this worktree must not strand the arm.
+    return release_ci_hold(run.worktree, ci_pr_info(ctx), head=state.head)
+
+
 def _create(run: _Run, state: _State, scratch: Path) -> Payload:
     """The no-PR path: prelude, the turn, ``gh pr create`` and the bind."""
     stopped = _create_prelude(run, state)
@@ -478,11 +502,9 @@ def _create(run: _Run, state: _State, scratch: Path) -> Payload:
     if isinstance(bound, FinalizeBlock):
         return run.blocked(bound, state, STAGE5_POST_CREATE)
     if state.deferred:
-        # Mapped gates belong to CI: the PR exists but is never armed here.
-        parked = awaiting_ci_evidence_block(
-            "deferred", _ci_context(run, state, bound), deferred=state.deferred
-        )
-        return run.blocked(parked, state, STAGE5_POST_CREATE)
+        parked = _deferred_park(run, state, bound)
+        if parked is not None:
+            return run.blocked(parked, state, STAGE5_POST_CREATE)
     return _arm_and_ship(run, state, bound, scratch, created=True)
 
 
