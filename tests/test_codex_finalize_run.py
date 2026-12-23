@@ -42,6 +42,8 @@ from cw.models import (
 from cw.models.client import ReviewConfig
 from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
+from cw.stage_verification import finalize_changelog_repair as repair
+from cw.stage_verification.finalize_arm import FREEZE_PREFIX
 from cw.stage_verification.finalize_changelog_repair import MergeabilityOutcome
 from cw.stage_verification.finalize_ci_evidence import CiContext
 from cw.stage_verification.finalize_result import (
@@ -55,13 +57,14 @@ from tests._backend_mcp_helpers import codex_tracker_client, stage_mcp_config
 from tests._codex_review_helpers import (
     fresh_finalize_repo,
     install_home_prep_pr_state,
+    moving_changelog_sync,
     seed_codex_finalize_run,
 )
 from tests._shared.base_branch_builders import ROW_BASE, push_epic_base
 from tests._shared.bindings_builders import bindings_linear_mcp
 from tests._shared.cli_preflight import _write_tracker_config
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
-from tests._shared.git_repos import git_in
+from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.outbox_builders import entries_for
 from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._shared.ticket_context import make_snapshot
@@ -2579,6 +2582,120 @@ def test_a_pending_park_never_calls_the_hold_release(
     h.gates.reuse_plan(park=_park_plan("pending", "queued"))
     h.run()
     assert "ci-hold" not in _arm_names(h)
+
+
+# --- a head that moves after the CI-evidence consult (#4539) ---------------------
+
+_LINT = (("lint", ("ci-lint",)),)
+
+
+def _refuse_then_move(h: Harness, after: Callable[[], None]) -> None:
+    """Freeze-refuse the first arm; the repair commits and pushes a new head."""
+    h.arm = stub_prep_pr_finalize(
+        Path.home(), arm_refusals=(f"{FREEZE_PREFIX} a release was cut",)
+    )
+    real_push = repair.push_ahead
+
+    def _push(worktree: Path, *, branch: str, head_sha: str) -> object:
+        block = real_push(worktree, branch=branch, head_sha=head_sha)
+        h.head = head_sha
+        _set_head(h)
+        return block
+
+    h.monkeypatch.setattr(repair, "sync_changelog", moving_changelog_sync([], after))
+    h.monkeypatch.setattr(repair, "push_ahead", _push)
+
+
+def _arm_count(h: Harness) -> int:
+    return _arm_names(h).count("arm-automerge")
+
+
+@pytest.mark.parametrize(
+    ("answer", "lead"),
+    [
+        ({"park": _park_plan("pending", "missing")}, "ci_evidence_pending: PR #"),
+        ({"park": _park_plan("red", "failure")}, "ci_evidence_red: PR #"),
+        ({}, "ci_evidence_pending: PR #"),
+        (None, "ci_evidence_pending: PR #"),
+    ],
+    ids=["pending", "red", "no-longer-skipped", "unavailable"],
+)
+def test_a_skip_on_green_is_not_re_armed_on_a_moved_head_without_proof(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    answer: dict[str, Any] | None,
+    lead: str,
+) -> None:
+    h = _reuse_harness(harness, tmp_path, "lint")
+    h.gates.reuse_plan(skip=_LINT)
+
+    def _moved() -> None:
+        if answer is None:
+            h.gates.set(reuse_plan_exit=2)
+        else:
+            h.gates.reuse_plan(**answer)
+
+    _refuse_then_move(h, _moved)
+    result, payload = _run_handing(h)
+    _assert_block(result, "awaiting_ci_evidence", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.details.startswith(lead)
+    assert _arm_count(h) == 1
+    assert payload["pr_info"]["auto_merge"] is False
+    assert _gates_ran(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{"skip": _LINT}, {"required": _LINT, "pending": ("lint",)}],
+    ids=["green-at-the-new-head", "required"],
+)
+def test_a_skip_still_proven_on_a_moved_head_is_re_armed(
+    harness: Callable[..., Harness], tmp_path: Path, answer: dict[str, Any]
+) -> None:
+    h = _reuse_harness(harness, tmp_path, "lint")
+    h.gates.reuse_plan(**answer)
+    _refuse_then_move(h, lambda: None)
+    old_head = h.head
+    result = h.run()
+    assert result.status == "shipped"
+    assert _arm_count(h) == 2
+    assert h.head != old_head
+    assert h.arm.calls()[-1][-2:] == ["--head-sha", h.head]
+    assert h.gates.calls().count("ci-reuse-plan --pr 7 --base main") == 2
+
+
+def test_a_pre_arm_merge_is_re_read_before_the_first_arm(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    h = _reuse_harness(harness, tmp_path, "lint")
+    h.gates.reuse_plan(skip=_LINT)
+
+    def _merged(worktree: Path, *_a: Any, **_k: Any) -> MergeabilityOutcome:
+        commit_tracked_file(worktree, "union.txt")
+        h.gates.reuse_plan(park=_park_plan("pending", "missing"))
+        return MergeabilityOutcome(None, [], git_in(worktree, "rev-parse", "HEAD"))
+
+    h.monkeypatch.setattr(
+        "cw.codex_finalize._ship.check_mergeability_repairing", _merged
+    )
+    result = h.run()
+    _assert_block(result, "awaiting_ci_evidence", stage="stage5_post_create")
+    assert _arm_count(h) == 0
+
+
+def test_a_create_on_required_checks_re_arms_a_moved_head_without_re_reading(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    h = harness(gates=_logged_gate(tmp_path, "lint"))
+    h.gates.defer(*_LINT)
+    h.gates.reuse_plan(required=_LINT, pending=("lint",))
+    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    _refuse_then_move(h, lambda: None)
+    result = h.run()
+    assert result.status == "shipped"
+    assert _arm_count(h) == 2
+    assert h.gates.calls().count("ci-reuse-plan --pr 7 --base main") == 1
 
 
 # --- the row's base: RFC 0020 S3b (#3840) ---------------------------------------

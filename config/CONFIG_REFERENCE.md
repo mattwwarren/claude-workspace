@@ -3716,8 +3716,12 @@ it parks. Codex finalize never waits: its create path arms only when every
 deferred gate is covered by required checks, and parks otherwise.
 
 **Head binding.** The evidence counts for one exact commit, the one passed to
-the arm. If HEAD moves first, finalize evaluates again. The binding ends with
-the arm: a later push by someone with write access stays armed.
+the arm. If HEAD moves first, finalize evaluates again: claude finalize waits or
+parks as above, and codex finalize, when its reuse path skipped a gate, reads
+`ci-reuse-plan` once at the new head and parks unless every skipped gate is
+still green or required there. Codex's create path arms only on required checks,
+which hold on any head, so it does not read again. The binding ends with the
+arm: a later push by someone with write access stays armed.
 
 **Create path.** `prep_pr_state.py ci-deferral --base <b>` (no PR needed) prints
 `{"deferred": [{"gate", "checks"}], "local": [...], "reason": ...}` from the

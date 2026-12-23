@@ -6,11 +6,13 @@ gate to CI checks, the create path does not run that gate before the PR exists
 gate's checks are required on the base branch with no bypass, and otherwise
 parks ``awaiting_ci_evidence``, unarmed) and the reuse path skips it only when
 every mapped check is green at the PR head or required that way (#4539). Codex
-never waits for a check. The decision is made once, by ``prep_pr_state.py``'s
-``ci-deferral`` and ``ci-reuse-plan``; this module shells that script and
-consumes its JSON, re-implementing no aggregation (R4). It never imports the
-script. Any failure to get a usable answer is "unavailable": the gates run
-locally and a ``ci_evidence_unavailable:`` friction token says why (fail closed).
+never waits for a check. A skip holds for the head it was read at, so a later
+head is read again before the arm (:func:`recheck_moved_head`). Each decision is
+made by ``prep_pr_state.py``'s ``ci-deferral`` and ``ci-reuse-plan``; this module
+shells that script and consumes its JSON, re-implementing no aggregation (R4).
+It never imports the script. Any failure to get a usable answer is
+"unavailable": the gates run locally and a ``ci_evidence_unavailable:`` friction
+token says why (fail closed).
 
 Codex never writes a CI-evidence hold (cw decides arming in Python), but a
 Claude-created hold on the same worktree would make the shared arm seam ship
@@ -339,6 +341,28 @@ def release_if_required(
     return list(_covered(deferred, CREATE_REQUIRED_PREFIX))
 
 
+def recheck_moved_head(
+    script: Path | None, worktree: Path, ctx: CiContext, skipped: frozenset[str]
+) -> tuple[FinalizeBlock | None, tuple[str, ...]]:
+    """``(park, friction)`` for the gates *skipped* at a head HEAD has left.
+
+    ``None`` as the park means the arm may go on: ``ci-reuse-plan`` read at
+    ``ctx.head`` still skips every one of them (green there, or required on the
+    base branch) and parks nothing. Anything else, an unavailable plan included,
+    parks. No gate runs and nothing waits.
+    """
+    plan = consult_reuse(script, worktree, ctx) if script is not None else ReusePlan()
+    if plan.park is None and plan.skip_names >= skipped:
+        return None, plan.friction
+    block = awaiting_ci_evidence_block(
+        plan.park.flavor if plan.park is not None else "pending",
+        ctx,
+        park=plan.park,
+        cause=", ".join(sorted(skipped)),
+    )
+    return block, plan.friction
+
+
 # -- the park ------------------------------------------------------------------
 
 
@@ -374,6 +398,12 @@ def _details(
         return (
             f"ci_evidence_hold_error: {lead}: {CI_HOLD_COMMAND} "
             f"{CI_HOLD_RELEASE_ACTION} failed ({cause}). {_NOT_ARMED}."
+        )
+    if flavor == "pending" and park is None and cause:
+        return (
+            f"ci_evidence_pending: {lead}: gate(s) {cause} skipped on CI evidence at "
+            "an earlier head and not shown green or required at this one; "
+            f"{_NOT_ARMED} and {_NOT_RUN}."
         )
     if park is None:
         msg = f"a {flavor} park needs its ReusePark"

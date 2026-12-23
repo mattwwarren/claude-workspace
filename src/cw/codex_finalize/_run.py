@@ -177,6 +177,9 @@ class _State:
     friction: list[str] = field(default_factory=list)
     deferred: tuple[DeferredGate, ...] = ()
     ci_script: Path | None = None
+    # The gates skipped on CI evidence, and the head that evidence was read at.
+    ci_skipped: frozenset[str] = frozenset()
+    ci_head: str = ""
     # A pre-arm conflict merge spent the union repair for this run (#3939).
     conflict_merged: bool = False
 
@@ -404,6 +407,8 @@ def _gates(
     state.friction.extend(gated.friction)
     state.deferred = gated.deferred
     state.ci_script = gated.ci_script
+    state.ci_skipped = gated.ci_skipped
+    state.ci_head = state.head
     return gated.block
 
 

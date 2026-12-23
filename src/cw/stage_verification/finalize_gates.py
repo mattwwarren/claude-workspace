@@ -503,6 +503,7 @@ class FinalizeGateRun:
     detected gates to CI checks; once the PR exists the caller arms if every
     one is required on the base branch, else parks. *ci_script* is the
     ``prep_pr_state.py`` that deferred them, for that second consult.
+    *ci_skipped* names the gates the reuse path did not run on CI evidence.
     """
 
     block: FinalizeBlock | None = None
@@ -511,6 +512,7 @@ class FinalizeGateRun:
     failed_gate: str = ""
     failed_output: str = ""
     ci_script: Path | None = None
+    ci_skipped: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -521,6 +523,7 @@ class _CiPlan:
     friction: list[str] = field(default_factory=list)
     deferred: tuple[DeferredGate, ...] = ()
     block: FinalizeBlock | None = None
+    skipped: frozenset[str] = frozenset()
 
 
 def _without(plan: GatePlan, names: frozenset[str]) -> GatePlan:
@@ -557,7 +560,11 @@ def _consult(plan: GatePlan, worktree: Path, path: str, ci: CiContext) -> _CiPla
     if reuse.park is not None:
         block = awaiting_ci_evidence_block(reuse.park.flavor, ci, park=reuse.park)
         return _CiPlan(plan, block=block)
-    return _CiPlan(_without(plan, reuse.skip_names), list(reuse.friction))
+    return _CiPlan(
+        _without(plan, reuse.skip_names),
+        list(reuse.friction),
+        skipped=reuse.skip_names,
+    )
 
 
 def _nothing_to_run(
@@ -575,6 +582,7 @@ def _nothing_to_run(
         [*ci_plan.friction, *tail],
         ci_plan.deferred,
         ci_script=ci_plan.plan.script,
+        ci_skipped=ci_plan.skipped,
     )
 
 
@@ -706,6 +714,7 @@ def run_finalize_quality_gates(
             [*ci_plan.friction, f"{label}passed"],
             ci_plan.deferred,
             ci_script=ci_plan.plan.script,
+            ci_skipped=ci_plan.skipped,
         )
     block = _red_block(
         worktree, failure, path=path, ci_plan=ci_plan, scope=scope, ci=ci

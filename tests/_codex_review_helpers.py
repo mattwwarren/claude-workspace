@@ -20,6 +20,7 @@ import pytest
 
 from cw.auto_dev_result import Review
 from cw.blocked_result import make_blocked
+from cw.changelog_sync import ChangelogSync, SyncState
 from cw.codex_fix_loop.cycle_restore import REF_ROOT, preserve_and_reset
 from cw.codex_fix_loop.duplicate_reader import check_duplicate_reader
 from cw.codex_fix_loop.provenance import (
@@ -1170,6 +1171,26 @@ class PrepPrStateStub:
         if not self.calls_path.exists():
             return []
         return self.calls_path.read_text(encoding="utf-8").splitlines()
+
+
+def moving_changelog_sync(
+    calls: list[tuple[str, dict[str, Any]]],
+    after: Callable[[], None] | None = None,
+) -> Callable[..., ChangelogSync]:
+    """A changelog sync that really moves HEAD with one commit per call.
+
+    *after* runs once the commit exists, to re-script what the new head shows.
+    """
+
+    def _sync(worktree: Path, base: str, **kwargs: Any) -> ChangelogSync:
+        calls.append((base, kwargs))
+        commit_tracked_file(worktree, f"moved-{len(calls)}.txt")
+        head = git_in(worktree, "rev-parse", "HEAD")
+        if after is not None:
+            after()
+        return ChangelogSync(SyncState.MOVED, None, head, None, (), (), "")
+
+    return _sync
 
 
 def install_home_prep_pr_state(
