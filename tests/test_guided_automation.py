@@ -331,6 +331,17 @@ clients:
         assert not orchestrator_config_file().exists()
 
 
+@pytest.mark.parametrize("content", [None, b"\xff\xfe"], ids=["absent", "not-text"])
+def test_an_unreadable_file_is_named(content: bytes | None) -> None:
+    _client()
+    if content is None:
+        clients_file().unlink()
+    else:
+        clients_file().write_bytes(content)
+    with pytest.raises(CwError, match=f"could not read {clients_file()}: "):
+        automation.propose(CLIENT, ALL)
+
+
 class TestUnenforceable:
     @pytest.mark.parametrize(
         ("stages", "selected", "key", "reason"),
