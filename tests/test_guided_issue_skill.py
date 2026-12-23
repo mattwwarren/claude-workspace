@@ -42,6 +42,7 @@ _HEADING = re.compile(r"^#+ ", re.MULTILINE)
 # Every command the skill's fences may contain, by whether it needs a stop.
 _SIDE_EFFECTS = (
     "git fetch origin",
+    "git switch ",
     "git worktree add ",
     "printf ",
     "cw init ",
@@ -55,6 +56,7 @@ _SIDE_EFFECTS = (
 )
 _NO_STOP = (
     "cw guided status ",
+    "cw guided switch-check ",
     "cw guided record ",
     "cw guided offer ",
     "cw guided preview ",
@@ -79,6 +81,7 @@ _NO_STOP = (
 # Every side-effect fence in document order, with the stop that releases it.
 _FENCE_STOPS = [
     ("git fetch origin", "intake-start"),
+    ("git switch", "worktree"),
     ("git worktree add", "worktree"),
     ("printf", "exclude"),
     ("cw init", "client"),
@@ -197,8 +200,12 @@ class TestShape:
             if any(_needs_stop(line) for line in commands):
                 assert len(commands) == 1, commands
                 stops = _STOP.findall(lead)
-                assert stops, commands
                 prefix = next(p for p in _SIDE_EFFECTS if commands[0].startswith(p))
+                # The one shared stop: the person gets a switch or a new worktree.
+                if not stops and prefix == "git worktree add ":
+                    assert used[-1:] == [("git switch", "worktree")], commands
+                    stops = ["worktree"]
+                assert stops, commands
                 used.append((prefix.strip(), stops[-1]))
         # Explicit, so a fence cannot borrow a stop that has no fence of its own.
         assert used == _FENCE_STOPS
@@ -221,6 +228,78 @@ class TestShape:
     )
     def test_no_fence_dispatches_or_merges(self, banned: str) -> None:
         assert not [f for f in _bash_fences(_doc()) if banned in f]
+
+
+class TestWhereItRuns:
+    """A clean harness worktree is switched in place, with no relaunch (#4534)."""
+
+    def _where(self) -> str:
+        intake = _sections()["1. Intake"]
+        return intake.split("### Where it runs\n")[1].split("\n### ")[0]
+
+    def test_the_switch_preview_names_both_branches(self) -> None:
+        assert (
+            "for a switch: the directory, the old branch or detached commit, the new"
+            " branch, and that the old branch is kept" in _flat(self._where())
+        )
+
+    def test_the_check_is_rerun_after_the_go_and_before_the_switch(self) -> None:
+        where = self._where()
+        stop = where.index("**STOP `worktree`.**")
+        switch = where.index("\ngit switch --no-track --no-overwrite-ignore -c")
+        between = _flat(where[stop:switch])
+        assert "After the go, rerun the command above." in between
+        assert (
+            "Switch only when `allowed` is still true and `current`, `branch_exists`"
+            " and `holder` are unchanged. Otherwise show the new result and stop"
+            " again." in between
+        )
+
+    def test_a_switch_keeps_this_session(self) -> None:
+        where = _flat(self._where())
+        assert "continue in this session. Do not ask for a new one." in where
+        assert (
+            "When `branch_exists` is true, run `git switch --no-overwrite-ignore"
+            " <branch-name>` instead." in where
+        )
+        assert (
+            "If git refuses because a file would be overwritten, show the message"
+            " and stop: do not move or delete the file." in where
+        )
+
+    def test_the_fallback_gives_every_reason_and_says_why(self) -> None:
+        where = _flat(self._where().replace("> ", ""))
+        assert (
+            "This directory cannot be switched to `<branch-name>`: <every entry of"
+            " `reasons`>. A new worktree is needed, and this session cannot move into"
+            " it." in where
+        )
+
+    def test_a_held_branch_is_neither_created_nor_switched(self) -> None:
+        where = _flat(self._where())
+        assert "When `holder` is set, neither create nor switch." in where
+        assert (
+            "If the reason says the main checkout holds the branch, ask the person to"
+            " switch the main checkout to another branch first" in where
+        )
+        assert "Otherwise ask the person to open a session at `holder`" in where
+
+    def test_a_failed_check_runs_neither_command(self) -> None:
+        assert (
+            "If it exits non-zero for any other reason, show the message and stop:"
+            " run neither `git switch` nor `git worktree add`." in _flat(self._where())
+        )
+
+    def test_a_new_worktree_is_not_joined_to_a_cd(self) -> None:
+        fences = [f for f in _bash_fences(_doc()) if "git worktree add" in f]
+        assert fences
+        assert not [f for f in fences if "cd " in f or "&&" in f]
+        assert "Never join it to a `cd` into the new worktree" in _flat(self._where())
+
+    def test_the_person_is_warned_the_worktree_may_be_removed(self) -> None:
+        where = _flat(self._where().replace("> ", ""))
+        assert "Claude Code may remove a worktree it created when you exit" in where
+        assert "a resumed run starts again at Intake" in where
 
 
 class TestExcludeFence:
