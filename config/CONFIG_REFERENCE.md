@@ -2940,8 +2940,8 @@ where each value came from, and any that cannot apply. The JSON shape:
 A lane's `stops` has the same shape as the client's (shortened to `{}` above).
 The client-level `stops` are those of a lane that sets nothing. `source` is
 `lane`, `client`, `global` or `default`; `impl` and `review` never report
-`global`, and the finalize keys never report `client`. `declared` is `false` for
-the implicit `default` lane of a client with no `lanes`. Each warning has a
+`global`; `signoff` never reports `client`, while `finalize_gate` can. `declared`
+is `false` for the implicit `default` lane of a client with no `lanes`. Each warning has a
 `code` (`stop_unenforceable_absent`, `stop_unenforceable_first` or
 `finalize_stop_without_review`) and a `message`.
 
