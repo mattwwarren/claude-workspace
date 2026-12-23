@@ -80,8 +80,8 @@ under "Current state and enforcement".
   declared.
 - The `.claude/commands/auto-dev*.md` commands: they may pause and explain
   within a phase, and must not claim to enforce a queue stop.
-- The offer that B3 (#4424) adds, and the setup surfaces that write the same
-  settings.
+- `src/cw/cli/guided_offer.py` and `src/cw/guided_automation.py`: the offer
+  (#4424), its preview, and the writer that a person runs.
 
 ## Current state and enforcement
 
@@ -106,10 +106,11 @@ Part of this holds today:
 - In a headless worker context the three commands release nothing, so a worker
   cannot use them to pass a stop (#4423).
 
-This gap is open:
-
-- The offer after a guided run does not exist. B3 (#4424) owns the offer, the
-  preview and dismissal.
+- After a complete `/guided-issue` run, cw offers once to automate stages
+  (#4424). A PR run is complete only when its required checks finished green.
+  `cw guided preview` shows the settings diff. `cw guided apply` saves exactly
+  that diff, and a dispatch worker cannot run it. That the session leaves
+  `apply` and `undo` to the person is a rule of the skill, not enforced by cw.
 
 Enforcement:
 
@@ -119,6 +120,11 @@ Enforcement:
   stops before implementation and review.
 - `tests/test_dispatch_stage_stops.py::TestOneReleaseOneStop` pins one-time
   approvals across retries, restarts and recovery (#4423).
+- `tests/test_cli_guided_offer.py` pins that a partial, failed or abandoned run
+  gets no offer, that the offer is claimed once, and that dismissing it leaves
+  `clients.yaml` unchanged (#4424).
+  `tests/test_dispatch_stage_stops.py::TestAutomatedPlanAndReview` pins that the
+  next ticket meets the saved stops.
 - `tests/test_dev_queue_direct_entry.py` pins the direct-entry rule for an
   operator and a worker. `tests/test_stage_stops.py` also pins that only a CLI
   command can say a person asked.

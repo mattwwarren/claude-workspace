@@ -11,6 +11,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `/guided-issue TICKET` works one ticket through intake, plan, implementation, review and finalize in your own Claude Code session, with a stop before each side effect and no dispatcher. `cw guided status|record|push|comment` decide where it resumes and skip a push or comment that already happened. It has not been run live yet (#4422).
 - `cw review adjudicate --no-debt-filing` stamps the verdict and writes `--deferred-findings-out` but files no review debt, whatever the session context says. `/guided-issue` uses it (#4422).
 - `prep_pr_finalize.py no-arm set|status|release` withholds auto-merge for one branch. `/guided-issue` sets it; only you release it (#4422).
+- After a complete `/guided-issue` run, cw offers once to automate stages for that client: `cw guided offer|preview|apply|undo`. You run `apply` and `undo` yourself (#4424).
+- New client key `finalize_gate: manual` in `clients.yaml`. An older cw rejects a `clients.yaml` that contains it; remove it before downgrading (#4424).
 
 ### Changed
 

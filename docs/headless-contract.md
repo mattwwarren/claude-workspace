@@ -769,12 +769,13 @@ RFC 0011 A1 `awaiting_operator` hold.
 **Status landed:** `BLOCKED_ON_USER` (NOT `AWAITING_OPERATOR_SIGNOFF` — see
 below for why the two gates are different things).
 
-**Resolution (3-tier precedence, highest first)** via `resolve_hold_finalize`,
-exactly mirroring `resolve_signoff`:
+**Resolution (4-tier precedence, highest first)** via `resolve_hold_finalize`,
+which mirrors `resolve_signoff` and adds the client tier (#4424):
 
 1. **Per-ticket** — `TicketTask.hold_finalize` (`cw dev-queue add --hold-finalize`).
 2. **Per-lane** — `LaneConfig.finalize_gate` on the ticket's declared lane.
-3. **Global default** — `OrchestratorConfig.default_finalize_gate` (`"auto"` or `"manual"`).
+3. **Per-client** — `ClientConfig.finalize_gate`.
+4. **Global default** — `OrchestratorConfig.default_finalize_gate` (`"auto"` or `"manual"`).
 
 **Where the hold fires:** the same three REVIEW→FINALIZE checkpoints the
 signoff gate covers, and only those — a small-tier `review_pending_approval`

@@ -139,6 +139,8 @@ For a repository where CW has verified the PR will wait for human merge, show th
 
 List the stages the person just tried, with none selected by default. Let them select individual stages, select all or keep the current settings. For a repository without a PR workflow, describe where work stops and how to inspect the changes instead. If the merge policy is unknown, flag it before offering to automate publication.
 
+`/guided-issue` now makes this offer with `cw guided offer` and `cw guided preview` (#4424). The person saves the previewed change with `cw guided apply` and restores it with `cw guided undo`; the session runs neither. A PR run is offered only when its required checks finished green.
+
 Preview the client’s configuration diff before saving. Apply only the selected changes to future tickets. Keep merge permissions, required checks and other clients unchanged. Show how to restore guided operation.
 
 Test that declining or dismissing the offer leaves configuration untouched. Accept automation for planning and review only, then verify the next issue still pauses before implementation and finalize and leaves the PR open.
