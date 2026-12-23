@@ -617,10 +617,23 @@ class TestOverrides:
     def test_plan_resume_reuses_the_plan_file(self) -> None:
         start = _flat(_sections()["Start here, every time"])
         assert (
-            "When `cw_files` already contains `plan.md`, do not rerun planning: run"
-            " Steps 1e and 1f of the plan phase doc on the file, then go to the"
+            "When `cw_files` already contains `plan.md`, do not rerun planning: do"
+            " **review and write** from [Plan](#2-plan) on the file, then go to the"
             " `plan-comment` stop, then record." in start
         )
+        # The sequence is stated once, in Plan; resume only refers to it.
+        assert "1e" not in start
+
+    def test_review_and_write_is_stated_once(self) -> None:
+        plan = _flat(_sections()["2. Plan"])
+        assert (
+            "**Review and write** means: run Steps 1e and 1f, then from Step 1g run"
+            " only the tier re-verification and the write of `.cw/plan.md`. The"
+            " written file carries the signoff markers. Do this before every"
+            " `plan-comment` stop." in plan
+        )
+        assert "Do not ask at Checkpoint 1. Do **review and write**" in plan
+        assert _flat(_doc()).count("Steps 1e and 1f") == 1
 
     def test_a_resumed_plan_is_reviewed_before_the_stop(self) -> None:
         start = _flat(_sections()["Start here, every time"])
@@ -649,8 +662,8 @@ class TestOverrides:
         assert (
             'On "adjust", first remove both the `plan-spec-reviewed` and'
             " `plan-soundness-reviewed` marker lines from `.cw/plan.md`. Then"
-            " re-plan, run Steps 1e and 1f again, rewrite `.cw/plan.md`, and only"
-            " then show this stop again." in plan
+            " re-plan, do **review and write** again, and only then show this stop"
+            " again." in plan
         )
 
     def test_plan_and_review_need_no_row(self) -> None:
