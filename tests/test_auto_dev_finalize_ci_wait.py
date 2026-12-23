@@ -107,6 +107,33 @@ class TestPlacement:
         assert "empty `<EVIDENCE_SHA>`" in text
 
 
+class TestRestoredHold:
+    def _rule(self) -> str:
+        return _part("**Restore the hold before any stop.**", "**Can the arm happen?**")
+
+    def test_the_rule_precedes_every_park_and_stop(self) -> None:
+        assert "If this run already released the hold" in self._rule()
+        assert "every item 2c park or stop below first sets it again" in self._rule()
+
+    def test_the_rule_names_each_stop(self) -> None:
+        rule = self._rule()
+        for token in (
+            "`red` and `hold_error` parks",
+            "unusable-plan and missing-marker-gate parks",
+            "cannot-arm parks",
+            "a gate that fails or is not run",
+            "unexpected-seam BLOCK",
+            "park after a failure or an expiry",
+        ):
+            assert token in rule, token
+
+    def test_the_hold_is_set_with_the_gates_and_a_failure_still_parks(self) -> None:
+        rule = self._rule()
+        assert "ci-hold set --base <base> --gates-json '<gates>'" in rule
+        assert "ci_evidence_unavailable: ci-hold set <cause>" in rule
+        assert "park or stop anyway, because nothing is armed" in rule
+
+
 class TestNoArmPossible:
     def test_the_seam_decides_and_a_live_hold_does_not_count_against_it(self) -> None:
         text = _cannot_arm()
@@ -233,9 +260,6 @@ class TestWait:
             " (live head <sha>)"
         ) in text
         assert "(ci-reuse-plan unusable)" in text
-
-    def test_a_park_after_a_release_sets_the_hold_again(self) -> None:
-        assert "ci-hold set --base <base> --gates-json '<gates>'" in _park()
 
     def test_friction_names_the_wait_and_the_required_gates(self) -> None:
         text = _norm(_item()[_item().index("**Friction.**") :])
