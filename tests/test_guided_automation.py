@@ -282,6 +282,26 @@ clients:
         assert clients_file().read_text() == kept
         assert _entry("beta") == beta
 
+    def test_a_comment_below_a_clients_first_key_survives(self) -> None:
+        _write(
+            f"clients:\n  {CLIENT}:\n    impl_gate: manual\n"
+            "    # about the workspace\n    workspace_path: /x  # inline\n"
+            "    review_gate: manual\n    finalize_gate: manual\n"
+        )
+
+        _apply("implement")
+
+        assert clients_file().read_text() == (
+            f"clients:\n  {CLIENT}:\n"
+            "    # about the workspace\n    workspace_path: /x  # inline\n"
+            "    review_gate: manual\n    finalize_gate: manual\n"
+        )
+        assert _entry() == {
+            "workspace_path": "/x",
+            "review_gate": "manual",
+            "finalize_gate": "manual",
+        }
+
     def test_an_added_key_stays_above_the_next_clients_comment(self) -> None:
         _write(
             f"clients:\n  {CLIENT}:\n    workspace_path: /x\n\n  # about beta\n"

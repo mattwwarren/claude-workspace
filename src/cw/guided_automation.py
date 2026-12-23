@@ -295,7 +295,7 @@ def _wanted(
     return changes
 
 
-def _set_key(entry: CommentedMap, key: str, value: _Stop) -> None:
+def _set_key(entry: CommentedMap, key: str, value: _Stop, *, lane_item: bool) -> None:
     if value is not None and key in entry:
         entry[key] = value
     elif value is not None:
@@ -305,7 +305,7 @@ def _set_key(entry: CommentedMap, key: str, value: _Stop) -> None:
             entry[first], (dict, list)
         )
         entry.insert(int(plain), key, value)
-    elif entry.fa.flow_style() or key == next(iter(entry)):
+    elif entry.fa.flow_style() or (lane_item and key == next(iter(entry))):
         del entry[key]  # shares its line with a brace or a dash
     else:
         entry[key] = _DROPPED
@@ -320,7 +320,7 @@ def _edited(text: str, path: Path, name: str, changes: Iterable[Change]) -> str:
         entry = client
         if change.lane is not None:
             entry = next(e for e in client["lanes"] if e["name"] == change.lane)
-        _set_key(entry, change.key, change.after)
+        _set_key(entry, change.key, change.after, lane_item=change.lane is not None)
     return _DROPPED_LINE.sub("", render_clients_doc(rt, doc))
 
 
