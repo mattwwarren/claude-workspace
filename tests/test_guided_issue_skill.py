@@ -1,8 +1,9 @@
 """Text pins for the ``/guided-issue`` skill and the phase docs it relies on.
 
-These pin the instructions: phase order, a stop before each side effect, one
-answer per stop and the overrides. They do not show that a model obeys them.
-The detection fences of the phase docs are run in bash against a sandbox.
+These pin the instructions: phase order, a stop before each outward effect, host
+change and decision, one answer per stop and the overrides. They do not show that
+a model obeys them. The detection fences of the phase docs are run in bash against
+a sandbox.
 """
 
 from __future__ import annotations
@@ -39,20 +40,24 @@ _STOP = re.compile(r"^\*\*STOP `([a-z-]+)`\.\*\*", re.MULTILINE)
 _FENCE = re.compile(r"^```bash\n(.*?)^```$", re.MULTILINE | re.DOTALL)
 _HEADING = re.compile(r"^#+ ", re.MULTILINE)
 
-# Every command the skill's fences may contain, by whether it needs a stop.
-_SIDE_EFFECTS = (
+# Every command the skill's fences may contain, by whether it needs a stop: these
+# leave the machine or change host setup.
+_STOPPED = (
+    "cw init ",
+    "cw guided push ",
+    "cw guided comment ",
+    "gh label create ",
+    "gh issue create ",
+)
+# These write only local state or run bookkeeping, so they run without a stop.
+_LOCAL = (
     "git fetch origin",
     "git switch ",
     "git worktree add ",
     "printf ",
-    "cw init ",
     "cw worktree setup ",
     "cw ticket snapshot ",
-    "cw guided push ",
-    "cw guided comment ",
     "<finalize-script> no-arm set ",
-    "gh label create ",
-    "gh issue create ",
 )
 _NO_STOP = (
     "cw guided status ",
@@ -78,21 +83,13 @@ _NO_STOP = (
     "<finalize-script> no-arm status ",
 )
 
-# Every side-effect fence in document order, with the stop that releases it.
+# Every stopped fence in document order, with the stop that releases it.
 _FENCE_STOPS = [
-    ("git fetch origin", "intake-start"),
-    ("git switch", "worktree"),
-    ("git worktree add", "worktree"),
-    ("printf", "exclude"),
     ("cw init", "client"),
-    ("cw worktree setup", "worktree-setup"),
-    ("cw ticket snapshot", "snapshot"),
-    ("<finalize-script> no-arm set", "no-arm"),
     ("cw guided comment", "plan-comment"),
     ("cw guided push", "implement-push"),
     ("cw guided push", "review-push"),
     ("cw guided comment", "review-comment"),
-    ("<finalize-script> no-arm set", "finalize-no-arm"),
     ("gh label create", "debt-label"),
     ("gh issue create", "debt-file"),
     ("cw guided push", "finalize-push"),
@@ -100,23 +97,25 @@ _FENCE_STOPS = [
     ("cw guided push", "ci-push"),
 ]
 
+# Every local fence in document order; none may vanish or gain a stop.
+_LOCAL_FENCES = [
+    "git fetch origin",
+    "git switch",
+    "git worktree add",
+    "printf",
+    "cw worktree setup",
+    "cw ticket snapshot",
+    "<finalize-script> no-arm set",
+    "<finalize-script> no-arm set",
+]
+
 # Stop names in document order, by phase.
 _STOPS = {
-    "1. Intake": [
-        "intake-start",
-        "worktree",
-        "exclude",
-        "client",
-        "worktree-setup",
-        "snapshot",
-        "no-arm",
-    ],
-    "2. Plan": ["plan-start", "plan-comment"],
-    "3. Implement": ["implement-start", "implement-push"],
-    "4. Review": ["review-start", "review-fix", "review-push", "review-comment"],
+    "1. Intake": ["client"],
+    "2. Plan": ["plan-comment"],
+    "3. Implement": ["implement-push"],
+    "4. Review": ["review-push", "fix-cap", "review-comment"],
     "5. Finalize": [
-        "finalize-start",
-        "finalize-no-arm",
         "review-debt",
         "debt-label",
         "debt-file",
@@ -129,6 +128,38 @@ _STOPS = {
     ],
     "Offer automation": ["automate-apply"],
 }
+
+# Why each stop exists: the three reasons a run may stop.
+_OUTWARD_STOPS = {
+    "plan-comment",
+    "implement-push",
+    "review-push",
+    "review-comment",
+    "debt-label",
+    "debt-file",
+    "finalize-push",
+    "pr-create",
+    "pr-body",
+    "monitor",
+    "pr-link",
+    "ci-push",
+}
+_HOST_STOPS = {"client", "automate-apply"}
+_DECISION_STOPS = {"review-debt", "fix-cap"}
+_REMOVED_STOPS = (
+    "intake-start",
+    "worktree",
+    "exclude",
+    "worktree-setup",
+    "snapshot",
+    "no-arm",
+    "plan-start",
+    "implement-start",
+    "review-start",
+    "review-fix",
+    "finalize-start",
+    "finalize-no-arm",
+)
 
 
 _ADJUDICATE = (
@@ -151,13 +182,28 @@ def _sections() -> dict[str, str]:
 
 
 def _needs_stop(command: str) -> bool:
-    """Whether one fence line has a side effect; an unlisted command fails."""
+    """Whether one fence line needs a stop; an unlisted command fails."""
     if "--comments-json" in command:
         return False
-    if command.startswith(_SIDE_EFFECTS):
+    if command.startswith(_STOPPED):
         return True
-    assert command.startswith(_NO_STOP), f"classify this command: {command}"
+    assert command.startswith(_LOCAL + _NO_STOP), f"classify this command: {command}"
     return False
+
+
+def _fences_with_lead() -> list[tuple[str, list[str]]]:
+    """Each fence's text before it (from the last heading) and its command lines."""
+    doc = _doc()
+    found: list[tuple[str, list[str]]] = []
+    previous_end = 0
+    for match in _FENCE.finditer(doc):
+        lead = doc[previous_end : match.start()]
+        previous_end = match.end()
+        headings = list(_HEADING.finditer(lead))
+        if headings:
+            lead = lead[headings[-1].start() :]
+        found.append((lead, match.group(1).strip().splitlines()))
+    return found
 
 
 class TestShape:
@@ -166,7 +212,10 @@ class TestShape:
         meta = yaml.safe_load(frontmatter)
         assert meta["name"] == "guided-issue"
         assert meta["argument-hint"] == "<ticket-id>"
-        assert "stopping for your go before each side effect" in meta["description"]
+        assert (
+            "stopping for your go before anything leaves this machine, changes host"
+            " setup or needs your decision" in meta["description"]
+        )
 
     def test_phase_order_and_docs(self) -> None:
         numbered = [title for title in _sections() if title[0].isdigit()]
@@ -186,29 +235,36 @@ class TestShape:
         found = _STOP.findall(_doc())
         assert len(found) == len(set(found)) == sum(map(len, _STOPS.values()))
 
-    def test_every_side_effect_fence_has_its_own_stop_just_before_it(self) -> None:
-        doc = _doc()
+    def test_every_stopped_fence_has_its_own_stop_just_before_it(self) -> None:
         used: list[tuple[str, str]] = []
-        previous_end = 0
-        for match in _FENCE.finditer(doc):
-            lead = doc[previous_end : match.start()]
-            previous_end = match.end()
-            headings = list(_HEADING.finditer(lead))
-            if headings:
-                lead = lead[headings[-1].start() :]
-            commands = match.group(1).strip().splitlines()
+        for lead, commands in _fences_with_lead():
             if any(_needs_stop(line) for line in commands):
                 assert len(commands) == 1, commands
                 stops = _STOP.findall(lead)
-                prefix = next(p for p in _SIDE_EFFECTS if commands[0].startswith(p))
-                # The one shared stop: the person gets a switch or a new worktree.
-                if not stops and prefix == "git worktree add ":
-                    assert used[-1:] == [("git switch", "worktree")], commands
-                    stops = ["worktree"]
+                prefix = next(p for p in _STOPPED if commands[0].startswith(p))
                 assert stops, commands
                 used.append((prefix.strip(), stops[-1]))
         # Explicit, so a fence cannot borrow a stop that has no fence of its own.
         assert used == _FENCE_STOPS
+
+    def test_no_stop_precedes_a_local_fence(self) -> None:
+        local: list[str] = []
+        for lead, commands in _fences_with_lead():
+            matched = [p for p in _LOCAL if commands[0].startswith(p)]
+            if matched:
+                assert _STOP.findall(lead) == [], commands
+                local.append(matched[0].strip())
+        assert local == _LOCAL_FENCES
+
+    def test_every_stop_is_outward_host_or_decision(self) -> None:
+        reasons = _OUTWARD_STOPS | _HOST_STOPS | _DECISION_STOPS
+        assert set(_STOP.findall(_doc())) == reasons
+
+    def test_removed_stops_are_gone(self) -> None:
+        flat = _flat(_doc())
+        for name in _REMOVED_STOPS:
+            assert name not in _STOP.findall(_doc())
+            assert f"`{name}` stop" not in flat, name
 
     def test_every_phase_records_after_its_last_required_stop(self) -> None:
         for title, phase in (
@@ -237,23 +293,18 @@ class TestWhereItRuns:
         intake = _sections()["1. Intake"]
         return intake.split("### Where it runs\n")[1].split("\n### ")[0]
 
-    def test_the_switch_preview_names_both_branches(self) -> None:
+    def test_the_switch_report_names_both_branches(self) -> None:
         assert (
-            "for a switch: the directory, the old branch or detached commit, the new"
-            " branch, and that the old branch is kept" in _flat(self._where())
+            "report the directory, the old branch or detached commit, the new branch,"
+            " and that the old branch is kept" in _flat(self._where())
         )
 
-    def test_the_check_is_rerun_after_the_go_and_before_the_switch(self) -> None:
+    def test_the_directory_is_checked_before_the_switch(self) -> None:
         where = self._where()
-        stop = where.index("**STOP `worktree`.**")
+        check = where.index("cw guided switch-check")
         switch = where.index("\ngit switch --no-track --no-overwrite-ignore -c")
-        between = _flat(where[stop:switch])
-        assert "After the go, rerun the command above." in between
-        assert (
-            "Switch only when `allowed` is still true and `current`, `branch_exists`"
-            " and `holder` are unchanged. Otherwise show the new result and stop"
-            " again." in between
-        )
+        assert check < switch
+        assert "Switch only when `allowed` is true." in _flat(where[check:switch])
 
     def test_a_switch_keeps_this_session(self) -> None:
         where = _flat(self._where())
@@ -322,8 +373,40 @@ class TestRules:
         rules = _flat(_sections()["Rules"])
         assert "**One answer releases exactly one stop.**" in rules
         assert "Anything other than a clear go means stop." in rules
-        assert "**A stop precedes every side effect.**" in rules
+        assert (
+            "**A stop precedes anything that leaves this machine, changes host setup"
+            " or needs your decision.**" in rules
+        )
         assert "**Each remote write has its own stop:**" in rules
+
+    def test_a_step_with_no_stop_or_question_is_reported(self) -> None:
+        rules = _flat(_sections()["Rules"])
+        assert "**Report, do not ask.**" in rules
+        assert (
+            "A step with no STOP, and with no phase-doc question left after the list"
+            " below, runs at once." in rules
+        )
+        assert "one line says what ran, the result and what is next" in rules
+        for title in _STOPS:
+            if title[0].isdigit():
+                assert "**Report:**" in _sections()[title], title
+
+    def test_overridden_prompts_are_listed(self) -> None:
+        rules = _flat(_sections()["Rules"])
+        listed = rules[rules.index("**Phase-doc prompts this skill replaces.**") :]
+        for prompt in (
+            "Checkpoint 1, plan approval",
+            "Checkpoint 2, large-scope implementation approval",
+            "Interactive-only adjudication gates",
+            "Step 3b ask before the fix agent",
+            "Step 3b ask before the push",
+            "Step 3b.5 cycle-5 question",
+            'Step 4b ship summary, "Create PR"',
+            "Step 4d step 2a, unfiled deferrals",
+            '`/prep-pr` "Commit them now"',
+        ):
+            assert prompt in listed, prompt
+        assert "Every other question in a phase doc" not in _flat(_doc())
 
     def test_agents_never_write_remotely(self) -> None:
         assert (
@@ -356,6 +439,94 @@ class TestRules:
         flat = _flat(start)
         assert "When `impl_trailer` is true the implementation agent" in flat
         assert "Never spawn it again." in flat
+
+
+class TestPreviews:
+    """What a removed stop showed is now shown at the stop guarding the effect."""
+
+    def _block(self, title: str, stop: str) -> str:
+        section = _sections()[title]
+        block = section[section.index(f"**STOP `{stop}`.**") :]
+        return _flat(block.split("\n\n")[0])
+
+    def test_the_implement_push_shows_the_agents_work(self) -> None:
+        preview = self._block("3. Implement", "implement-push")
+        for shown in (
+            "what the implementation agent was given",
+            "the diff stat",
+            "the test output",
+        ):
+            assert shown in preview
+
+    def test_the_plan_comment_shows_the_plan_and_its_bounds(self) -> None:
+        preview = self._block("2. Plan", "plan-comment")
+        for shown in (
+            "`.cw/plan.md`",
+            "the files in scope",
+            "the forbidden areas",
+            "the acceptance test",
+        ):
+            assert shown in preview
+
+    def test_the_review_push_shows_findings_and_decisions(self) -> None:
+        preview = self._block("4. Review", "review-push")
+        assert "the findings they fix" in preview
+        assert "those rejected or deferred with reasons" in preview
+
+    def test_the_pr_create_preview_points_at_the_pr_body_stop(self) -> None:
+        preview = self._block("5. Finalize", "pr-create")
+        assert (
+            "the section is not in this body yet and is added next at the `pr-body`"
+            " stop" in preview
+        )
+
+    def test_the_publish_question_explains_the_marker_and_waits(self) -> None:
+        intake = _sections()["1. Intake"]
+        publish = _flat(intake.split("### Publish, or keep the result local\n")[1])
+        question = publish[: publish.index("no-arm set")]
+        assert "a no-arm marker" in question
+        assert "end the turn and wait" in question
+
+    def test_finalize_requires_the_marker_before_a_push(self) -> None:
+        finalize = _sections()["5. Finalize"]
+        before = _flat(finalize[: finalize.index("cw guided push")])
+        assert 'require `"marked": true` before any push or PR' in before
+
+    def test_the_fix_cap_is_a_decision_stop(self) -> None:
+        block = self._block("4. Review", "fix-cap")
+        for said in (
+            "the cap of five fix cycles",
+            "the finding",
+            "what the five cycles already tried",
+            "another cycle",
+            "end the run",
+            "without a clear go",
+            "report the finding",
+            "do not record Review",
+        ):
+            assert said in block, said
+        for banned in ("skip ticket", "abort pipeline"):
+            assert banned not in _flat(_doc())
+
+    def test_a_hygiene_fix_stops_only_for_remote_writes(self) -> None:
+        intake = _flat(_sections()["1. Intake"])
+        assert "The agent run and local commits of a fix take no stop." in intake
+        assert (
+            "Each remote write inside a fix takes its own stop: every push and every"
+            " reply comment." in intake
+        )
+        assert "Each fix the person picks in Step H2" not in intake
+
+    def test_the_armed_check_reads_the_pushed_branch(self) -> None:
+        rules = _flat(_sections()["Rules"])
+        command = "`gh pr view <pushed-branch> --json autoMergeRequest`"
+        assert command in rules
+        assert "`<branch-name>` for this ticket" in rules
+        assert "that PR's `headRefName` for a fix to another PR" in rules
+        assert "Before every push while a PR exists" not in rules
+        intake = _flat(_sections()["1. Intake"])
+        assert command in intake
+        assert "`headRefName`" in intake
 
 
 class TestOfferAutomation:
@@ -524,11 +695,11 @@ class TestOverrides:
     def test_every_push_with_a_pr_checks_for_arming(self) -> None:
         sections = _sections()
         rules = _flat(sections["Rules"])
-        assert "Before every push while a PR exists" in rules
-        assert "`gh pr view <branch-name> --json autoMergeRequest`" in rules
+        assert "Before every push to a branch that has a PR" in rules
+        assert "`gh pr view <pushed-branch> --json autoMergeRequest`" in rules
         assert "after the go" in rules
-        assert "turn auto-merge off themselves on the PR page" in rules
-        assert "Push nothing until it is null." in rules
+        assert "turn auto-merge off themselves on that PR's page" in rules
+        assert "Push nothing to that branch until it is null." in rules
         finalize = _flat(sections["5. Finalize"])
         ci_push = finalize[finalize.index("**STOP `ci-push`.**") :]
         check = ci_push.index("`gh pr view <branch-name> --json autoMergeRequest`")
