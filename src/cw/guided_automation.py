@@ -21,6 +21,7 @@ import contextlib
 import difflib
 import hashlib
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, TypedDict
 
@@ -76,7 +77,7 @@ _NO_WRAP = 10_000
 # ruamel hangs the comment lines below a key on that key, so deleting the key
 # would delete the next entry's comment with it.
 _DROPPED = "cw-dropped-key"
-_DROPPED_LINE = re.compile(rf"^ *\w+: {_DROPPED}(?: .*)?\n", re.MULTILINE)
+_DROPPED_LINE = re.compile(rf"(?P<dash> *- +)? *\w+: {_DROPPED}(?: .*)?$")
 
 _NOTE_REQUEUE = (
     "A failed or cancelled ticket picks up these settings if it is requeued later."
@@ -295,7 +296,7 @@ def _wanted(
     return changes
 
 
-def _set_key(entry: CommentedMap, key: str, value: _Stop, *, lane_item: bool) -> None:
+def _set_key(entry: CommentedMap, key: str, value: _Stop) -> None:
     if value is not None and key in entry:
         entry[key] = value
     elif value is not None:
@@ -305,10 +306,31 @@ def _set_key(entry: CommentedMap, key: str, value: _Stop, *, lane_item: bool) ->
             entry[first], (dict, list)
         )
         entry.insert(int(plain), key, value)
-    elif entry.fa.flow_style() or (lane_item and key == next(iter(entry))):
-        del entry[key]  # shares its line with a brace or a dash
+    elif entry.fa.flow_style():
+        del entry[key]  # has no line of its own
     else:
         entry[key] = _DROPPED
+
+
+def _drop_marked(text: str) -> str:
+    """*text* without its marked lines; a list dash moves to the next key."""
+    kept: list[str] = []
+    dash = ""
+    for line in text.splitlines(keepends=True):
+        marked = _DROPPED_LINE.match(line.rstrip("\n"))
+        if marked:
+            dash = dash or marked["dash"] or ""
+        elif dash and line.strip() and not line.lstrip().startswith("#"):
+            kept.append(dash + line.lstrip(" "))
+            dash = ""
+        else:
+            kept.append(line)
+    return "".join(kept)
+
+
+def _comment_lines(text: str) -> Counter[str]:
+    """The lines of *text* that hold only a comment."""
+    return Counter(s for s in map(str.strip, text.splitlines()) if s.startswith("#"))
 
 
 def _edited(text: str, path: Path, name: str, changes: Iterable[Change]) -> str:
@@ -320,8 +342,8 @@ def _edited(text: str, path: Path, name: str, changes: Iterable[Change]) -> str:
         entry = client
         if change.lane is not None:
             entry = next(e for e in client["lanes"] if e["name"] == change.lane)
-        _set_key(entry, change.key, change.after, lane_item=change.lane is not None)
-    return _DROPPED_LINE.sub("", render_clients_doc(rt, doc))
+        _set_key(entry, change.key, change.after)
+    return _drop_marked(render_clients_doc(rt, doc))
 
 
 def _expected(client: ClientConfig, changes: Iterable[Change]) -> ClientConfig:
@@ -344,6 +366,7 @@ def _edit(
 
     A YAML alias or merge key can make one line belong to several entries. The
     edited text is parsed as cw loads it and compared with the intended result.
+    A lost comment line refuses too: ruamel drops those inside a flow mapping.
     """
     if not changes:
         return old, clients[name]
@@ -357,14 +380,16 @@ def _edit(
         n: c.model_dump() for n, c in wanted.items()
     }:
         raise _unsafe_edit(path)
+    if _comment_lines(old.decode()) - _comment_lines(text):
+        raise _unsafe_edit(path)
     return text.encode(), edited[name]
 
 
 def _unsafe_edit(path: Path) -> CwError:
     return CwError(
         f"cw cannot change only these keys in {path}: a YAML alias, merge key or"
-        " duplicate key ties them to other settings; edit it by hand. Nothing was"
-        " changed."
+        " duplicate key ties them to other settings, or a comment would be lost; edit"
+        " it by hand. Nothing was changed."
     )
 
 

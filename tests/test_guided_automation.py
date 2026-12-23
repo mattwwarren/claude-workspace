@@ -208,6 +208,34 @@ class TestLanes:
         _apply(*ALL)
         assert _entry()["lanes"] == [{"name": "a"}]
 
+    @pytest.mark.parametrize(
+        "stops",
+        [("impl_gate",), ("impl_gate", "review_gate")],
+        ids=["one", "two"],
+    )
+    def test_a_comment_below_a_lanes_first_stops_survives(
+        self, stops: tuple[str, ...]
+    ) -> None:
+        head = f"clients:\n  {CLIENT}:\n    workspace_path: /ws\n    lanes:\n"
+        tail = "    finalize_gate: manual\n"
+        first, *rest = (f"{key}: manual\n" for key in stops)
+        _write(
+            f"{head}    - {first}"
+            + "".join(f"      {line}" for line in rest)
+            + f"      # about this lane\n      name: a\n{tail}"
+        )
+
+        _apply("implement", "review")
+
+        assert clients_file().read_text() == (
+            f"{head}      # about this lane\n    - name: a\n{tail}"
+        )
+
+        automation.undo(CLIENT)
+
+        assert "      # about this lane\n" in clients_file().read_text()
+        assert _entry()["lanes"] == [{"name": "a", **dict.fromkeys(stops, "manual")}]
+
 
 class TestStillStops:
     def test_signoff_and_the_global_defaults_are_listed(self) -> None:
@@ -323,8 +351,10 @@ clients:
             f"base: &b\n  impl_gate: manual\nclients:\n  {CLIENT}:\n    <<: *b\n"
             "    workspace_path: /x\n",
             f"clients:\n  {CLIENT}:\n    workspace_path: /x\n    workspace_path: /y\n",
+            f"clients:\n  {CLIENT}: {{impl_gate: manual,\n    # why\n"
+            "    workspace_path: /x}\n",
         ],
-        ids=["aliased-client", "merge-key", "duplicate-key"],
+        ids=["aliased-client", "merge-key", "duplicate-key", "commented-flow"],
     )
     def test_an_edit_that_would_change_more_is_refused(self, text: str) -> None:
         _write(text)
