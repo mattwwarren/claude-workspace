@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `/guided-issue TICKET` works one ticket through intake, plan, implementation, review and finalize in your own Claude Code session, with a stop before each side effect and no dispatcher. `cw guided status|record|push|comment` decide where it resumes and skip a push or comment that already happened. It has not been run live yet (#4422).
+- `cw review adjudicate --no-debt-filing` stamps the verdict and writes `--deferred-findings-out` but files no review debt, whatever the session context says. `/guided-issue` uses it (#4422).
+- `prep_pr_finalize.py no-arm set|status|release` withholds auto-merge for one branch. `/guided-issue` sets it; only you release it (#4422).
+
 ### Changed
 
 - `cw dev-queue requeue --stage`, `add --stage` and `add --adopt-pr` now check operator stops: `impl_gate`, `review_gate`, `finalize_gate`, `signoff` and `scope_hint: large`. Your command releases only the stop before the stage it names, and refuses if it would also jump an earlier one. For example, `add --stage finalize` refuses on a lane with `review_gate: manual`. Inside a dispatch worker, any stop in the way refuses the command, so a worker can no longer requeue a `scope_hint: large` ticket to `finalize`. Nothing changes for a ticket with none of these stops (#4423).
@@ -19,9 +25,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `impl_gate: manual` and `review_gate: manual`, on a client or a lane, stop a ticket before implementation or before review until a person runs `cw dev-queue approve` on it. Each approve releases one stop. Both are off by default, and an older cw rejects a `clients.yaml` that contains them. A stop the lane's pipeline cannot apply parks the ticket `stage_stop_unenforceable` before a worker starts (#4420).
 - `cw config stops [-c CLIENT] [--json]` shows each lane's effective stops, their source, and any that cannot apply. `cw dev-queue move` warns when the new lane has fewer stops (#4420).
 - `cw spawn` refuses an `/auto-dev` prompt for a client with `impl_gate` or `review_gate` set, because one session runs every stage. The refusal is new and only reachable through these two keys; `finalize_gate`, `signoff` and their global defaults do not trigger it (#4420).
-- `/guided-issue TICKET` works one ticket through intake, plan, implementation, review and finalize in your own Claude Code session, with a stop before each side effect and no dispatcher. `cw guided status|record|push|comment` decide where it resumes and skip a push or comment that already happened. It has not been run live yet (#4422).
-- `cw review adjudicate --no-debt-filing` stamps the verdict and writes `--deferred-findings-out` but files no review debt, whatever the session context says. `/guided-issue` uses it (#4422).
-- `prep_pr_finalize.py no-arm set|status|release` withholds auto-merge for one branch. `/guided-issue` sets it; only you release it (#4422).
 - Isolation reviewers now run a client's `worktree_setup` commands in their own worktree with `cw worktree setup`, so they can run the project's tests. The same setting covers both sites, following the decision on #4389 to have one provisioning design. A failed setup leaves a read-only coverage note, and `cw doctor` warns after two in a row (#4389).
 
 ### Changed
