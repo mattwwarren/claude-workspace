@@ -77,10 +77,16 @@ class CiContext:
 
 @dataclass(frozen=True)
 class DeferredGate:
-    """A gate mapped to CI checks: *checks* are its mapped check names."""
+    """A gate mapped to CI checks: *checks* are its mapped check names.
+
+    ``ci-reuse-plan`` alone sets the flags: *required* when every check is proven
+    required on the base branch, *pending* when they are not all green yet.
+    """
 
     gate: str
     checks: tuple[str, ...]
+    required: bool = False
+    pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -187,19 +193,21 @@ def _gate_entries(raw: object, what: str) -> tuple[DeferredGate, ...]:
         raise _UnavailableError(msg)
     entries: list[DeferredGate] = []
     for item in raw:
-        gate = item.get("gate") if isinstance(item, dict) else None
-        checks = _names(item.get("checks")) if isinstance(item, dict) else None
+        fields = item if isinstance(item, dict) else {}
+        gate = fields.get("gate")
+        checks = _names(fields.get("checks"))
         if not isinstance(gate, str) or checks is None:
             msg = f"output has a malformed {what} entry"
             raise _UnavailableError(msg)
-        entries.append(DeferredGate(gate, checks))
+        entries.append(
+            DeferredGate(
+                gate,
+                checks,
+                required=fields.get("required") is True,
+                pending=fields.get("pending") is True,
+            )
+        )
     return tuple(entries)
-
-
-def _flagged(raw: object, flag: str) -> frozenset[str]:
-    """The gates of *raw* (already checked by :func:`_gate_entries`) with *flag*."""
-    entries = raw if isinstance(raw, list) else []
-    return frozenset(entry["gate"] for entry in entries if entry.get(flag) is True)
 
 
 def _covered(entries: tuple[DeferredGate, ...], prefix: str) -> tuple[str, ...]:
@@ -280,24 +288,19 @@ def _reuse_plan(script: Path, worktree: Path, ctx: CiContext) -> ReusePlan:
     if "park" not in data:
         msg = "output has no park key"
         raise _UnavailableError(msg)
-    raw_skip = data.get("skip")
-    skipped = _gate_entries(raw_skip, "skip")
-    required = _flagged(raw_skip, "required")
-    pending = _flagged(raw_skip, "pending")
+    skipped = _gate_entries(data.get("skip"), "skip")
     park = _parse_park(data["park"])
     if park is not None:
         return ReusePlan(park=park)
     return ReusePlan(
         skip_names=frozenset(entry.gate for entry in skipped),
-        required_names=required,
+        required_names=frozenset(entry.gate for entry in skipped if entry.required),
         friction=tuple(
             line
             for entry in skipped
             for line in _covered(
                 (entry,),
-                REUSE_REQUIRED_PREFIX
-                if entry.gate in pending
-                else REUSE_COVERED_PREFIX,
+                REUSE_REQUIRED_PREFIX if entry.pending else REUSE_COVERED_PREFIX,
             )
         ),
     )
