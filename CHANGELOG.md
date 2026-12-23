@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - `/guided-issue` now stops only before something leaves the machine, changes host setup or needs your decision, and reports other steps in one line (#4535). Removed stops: `intake-start`, `worktree`, `exclude`, `worktree-setup`, `snapshot`, `no-arm`, `plan-start`, `implement-start`, `review-start`, `review-fix`, `finalize-start`, `finalize-no-arm`. Added stop: `fix-cap`, asked when a blocking finding survives five fix cycles. A hygiene-sweep fix now checks auto-merge on the branch it pushes. Recorded runs resume unchanged.
+- CI runs the Ubuntu unit tests as four parallel shards and combines their coverage. The required check `test (ubuntu-latest, 3.13)` keeps its name, coverage floors and patch gate, and fails unless every shard and the new `test-gates` job succeeded (#4540).
 
 ### Fixed
 

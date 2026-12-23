@@ -16,7 +16,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import cw.dispatch.loop as loop_mod
 from cw.config import load_effective_config
 from cw.dev_queue import add_ticket, load_dev_queue
 from cw.dispatch import DispatchTickResult, run_dispatch_loop
@@ -25,7 +24,10 @@ from cw.dispatch.loop_lifecycle import (
     idle_wait,
     loop_exit_payload,
 )
+from cw.dispatch.tick import dispatch_tick
+from cw.dispatch_loop_identity import process_code_identity
 from cw.dispatch_reexec import SUPERVISOR_PID_ENV, ReexecControl, sighup_reexec
+from cw.events import record_event
 from cw.exceptions import VersionDriftError
 from cw.models import OrchestratorEventType, QueueItemStatus, TicketTask
 from cw.native_daemon import FakeNativeDaemonClient
@@ -38,7 +40,10 @@ if TYPE_CHECKING:
 
     from cw.models import ClientConfig
 
-pytestmark = pytest.mark.platform_sensitive
+pytestmark = [
+    pytest.mark.platform_sensitive,
+    pytest.mark.usefixtures("no_loop_identity_probe"),
+]
 
 _PKG = "claude-workspace"
 
@@ -70,7 +75,6 @@ class _SignallingDaemon(FakeNativeDaemonClient):
 
 def _capture_exit_events(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     payloads: list[object] = []
-    real = loop_mod.record_event
 
     def _capture(
         etype: OrchestratorEventType,
@@ -80,7 +84,7 @@ def _capture_exit_events(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     ) -> object:
         if etype is OrchestratorEventType.DISPATCH_LOOP_EXITED:
             payloads.append(payload)
-        return real(etype, payload, correlation_id=correlation_id)
+        return record_event(etype, payload, correlation_id=correlation_id)
 
     monkeypatch.setattr("cw.dispatch.loop.record_event", _capture)
     return payloads
@@ -89,7 +93,7 @@ def _capture_exit_events(monkeypatch: pytest.MonkeyPatch) -> list[object]:
 def _count_ticks(monkeypatch: pytest.MonkeyPatch, *, real: bool) -> MagicMock:
     """Wrap ``dispatch_tick`` so a test can count ticks; *real* runs the tick."""
     counter = (
-        MagicMock(wraps=loop_mod.dispatch_tick)
+        MagicMock(wraps=dispatch_tick)
         if real
         else MagicMock(return_value=DispatchTickResult(spawned=0))
     )
@@ -199,6 +203,33 @@ def test_sighup_during_sleep_exits_within_one_slice(
     assert ticks.call_count == 1
     assert sum(slept) <= 1.0
     assert control.requested is True
+
+
+def test_loop_launches_no_child_when_the_identity_memo_is_cold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sleep-recording tests hold whichever test ran before them (#4540).
+
+    ``process_code_identity`` is memoized per process, so only the first loop
+    of a process forks ``git rev-parse``. ``subprocess`` polls that child with
+    the process-wide ``time.sleep`` those tests record, so an order that left
+    the memo cold failed them. Any other child on the loop's path would too.
+    """
+    process_code_identity.cache_clear()
+    launched: list[object] = []
+
+    def _refuse(args: object, *_args: object, **_kwargs: object) -> None:
+        launched.append(args)
+        raise FileNotFoundError
+
+    monkeypatch.setattr("subprocess.Popen", _refuse)
+    _count_ticks(monkeypatch, real=False)
+    control = ReexecControl()
+    control.requested = True
+
+    run_dispatch_loop(reexec=control)
+
+    assert launched == []
 
 
 def test_flag_set_before_first_tick_still_finishes_one_tick_then_exits(
