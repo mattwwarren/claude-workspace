@@ -12,7 +12,8 @@ Subcommands:
   gate-pass     — Record a gate pass at HEAD, or check whether one still applies
   gate-ci-evidence — Whether green CI at a PR's live head proves a gate (opt-in)
   ci-deferral   — Which detected gates the base branch maps to CI checks (create path)
-  ci-reuse-plan — Per detected gate: skip (CI green), park (CI pending/red) or run
+  ci-reuse-plan — Per detected gate: skip (CI green, or required on the base
+                  branch and unfinished), park (CI pending/red) or run
   gate-run      — Run a detected gate by name; a host_slot gate first takes the
                   host-wide slot (exit 75 with CW_GATE_SLOT_BUSY: not run, re-issue)
 """
@@ -33,6 +34,7 @@ from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -1116,6 +1118,9 @@ def gate_pass_record(name: str, base: str) -> dict[str, Any]:
 GATE_CI_EVIDENCE_CONFIG_KEY = "ci_evidence"
 GH_CALL_TIMEOUT_SECONDS = 60
 GH_API_PAGE_SIZE = 100
+GH_REQUIRED_CHECKS = "required_status_checks"
+GH_BYPASS_NEVER = "never"
+GH_ENFORCED_FOR_EVERYONE = "everyone"
 CI_CHECK_SUCCESS = "success"
 CI_CHECK_COMPLETED = "completed"
 CI_PR_OPEN = "open"
@@ -1138,6 +1143,8 @@ _CI_OUTCOME_RANK = {
     CI_OUTCOME_PENDING: 2,
     CI_OUTCOME_RED: 3,
 }
+# The outcomes a check required on the base branch can cover (#4539).
+_CI_COVERABLE_OUTCOMES = frozenset({CI_OUTCOME_GREEN, CI_OUTCOME_PENDING})
 
 
 def _ci_evidence_entry(key: object, value: object) -> list[str] | None:
@@ -1286,6 +1293,7 @@ def _gh_json(args: list[str]) -> Any | None:
             capture_output=True,
             text=True,
             check=True,
+            env=_git_env(),
             timeout=GH_CALL_TIMEOUT_SECONDS,
         )
         return json.loads(result.stdout)
@@ -1355,6 +1363,83 @@ def _check_entries(
     return entries
 
 
+def _dict_value(value: object, key: str) -> Any | None:
+    """``value[key]`` when *value* is a dict holding it, else None."""
+    return value.get(key) if isinstance(value, dict) else None
+
+
+def _context_names(value: object) -> set[str]:
+    """Check names in a list of ``{"context": name}`` objects or bare names."""
+    if not isinstance(value, list):
+        return set()
+    names = [_dict_value(v, "context") if isinstance(v, dict) else v for v in value]
+    return {name for name in names if isinstance(name, str)}
+
+
+def _ruleset_required(slug: str, branch: str) -> set[str]:
+    """Checks required on *branch* by rulesets this user can never bypass.
+
+    The branch rules name the checks; only the ruleset detail says who can
+    bypass them, so one that cannot be read proves nothing.
+    """
+    rules = _gh_json(
+        [
+            "api",
+            "-X",
+            "GET",
+            f"repos/{slug}/rules/branches/{branch}",
+            "-f",
+            f"per_page={GH_API_PAGE_SIZE}",
+        ]
+    )
+    by_ruleset: dict[int, set[str]] = {}
+    for rule in rules if isinstance(rules, list) else []:
+        ruleset_id = _dict_value(rule, "ruleset_id")
+        if _dict_value(rule, "type") == GH_REQUIRED_CHECKS and isinstance(
+            ruleset_id, int
+        ):
+            by_ruleset.setdefault(ruleset_id, set()).update(
+                _context_names(
+                    _dict_value(_dict_value(rule, "parameters"), GH_REQUIRED_CHECKS)
+                )
+            )
+    required: set[str] = set()
+    for ruleset_id, names in by_ruleset.items():
+        detail = _gh_json(["api", "-X", "GET", f"repos/{slug}/rulesets/{ruleset_id}"])
+        if _dict_value(detail, "current_user_can_bypass") == GH_BYPASS_NEVER:
+            required |= names
+    return required
+
+
+def _protection_required(slug: str, branch: str) -> set[str]:
+    """Checks classic protection of *branch* enforces for everyone, admins included.
+
+    Read from the branch's protection summary: the full protection endpoint
+    needs admin rights.
+    """
+    summary = _gh_json(["api", "-X", "GET", f"repos/{slug}/branches/{branch}"])
+    checks = _dict_value(_dict_value(summary, "protection"), GH_REQUIRED_CHECKS)
+    if _dict_value(checks, "enforcement_level") != GH_ENFORCED_FOR_EVERYONE:
+        return set()
+    return _context_names(_dict_value(checks, "contexts")) | _context_names(
+        _dict_value(checks, "checks")
+    )
+
+
+def _required_on_base(repo: str | None, base: str) -> frozenset[str]:
+    """Check names proven required on *base* with no bypass for this user (#4539).
+
+    GitHub enforces rulesets and classic protection together, so either one is
+    proof. Anything unreadable or oddly shaped contributes nothing: the caller
+    then treats the check as not required.
+    """
+    slug = repo or "{owner}/{repo}"
+    branch = quote(base, safe="")
+    return frozenset(
+        _ruleset_required(slug, branch) | _protection_required(slug, branch)
+    )
+
+
 def _lower(value: object) -> str:
     """*value* lower-cased if a string else ``""`` (GraphQL is upper, REST lower)."""
     return value.lower() if isinstance(value, str) else ""
@@ -1422,14 +1507,19 @@ def _decide_checks(repo: str | None, head: str, checks: list[str]) -> dict[str, 
     Every check is queried; the worst one decides (red > pending, including a
     check with no entry yet > local > green). GitHub being unable to say about
     any check fails closed at once with ``ci-signal-unavailable``.
+    ``inconclusive`` is set when any entry classified ``local`` (skipped,
+    neutral, cancelled), even if a pending or red one decided.
     """
+    inconclusive = False
     decided: _CheckVerdict | None = None
     decided_check = ""
     for check in checks:
         entries = _check_entries(repo, head, check)
         if entries is None:
             return {"reason": "ci-signal-unavailable", "failed_check": check}
-        verdict = _worst([_classify_entry(e) for e in entries])
+        classified = [_classify_entry(e) for e in entries]
+        inconclusive |= any(v.outcome == CI_OUTCOME_LOCAL for v in classified)
+        verdict = _worst(classified)
         if decided is None or (
             _CI_OUTCOME_RANK[verdict.outcome] > _CI_OUTCOME_RANK[decided.outcome]
         ):
@@ -1448,6 +1538,8 @@ def _decide_checks(repo: str | None, head: str, checks: list[str]) -> dict[str, 
     # A ``local`` verdict carries no state or url, so these are None for it.
     fields["check_state"] = decided.state
     fields["failed_url"] = decided.url
+    if inconclusive:
+        fields["inconclusive"] = True
     return fields
 
 
@@ -1580,30 +1672,63 @@ def _reuse_park(verdicts: list[dict[str, Any]]) -> dict[str, Any] | None:
     return None
 
 
-def ci_reuse_plan(pr: int, repo: str | None, base: str) -> dict[str, Any]:
-    """Per detected gate: skip (mapped checks green at the live head), park or run.
+def _is_covered(verdict: Mapping[str, Any], required: frozenset[str]) -> bool:
+    """Whether GitHub itself holds the merge for this gate's checks (#4539).
 
-    A mapped check that is pending, missing or red parks the whole run, and so
-    does a base branch that declares ``ci_evidence`` when PyYAML is unavailable
-    (``hold_error``, cause ``pyyaml-unavailable``); ``skip`` and ``run`` are
-    then empty. Otherwise every gate whose checks are all green is in ``skip``
-    and every other gate is in ``run``: a consumer runs any gate not named in
-    ``skip`` locally.
+    Every check must be *required*, and the gate green or pending. A check
+    already known skipped or neutral satisfies GitHub without having run, so an
+    ``inconclusive`` gate is never covered.
+    """
+    return (
+        verdict["outcome"] in _CI_COVERABLE_OUTCOMES
+        and not verdict.get("inconclusive")
+        and required.issuperset(verdict["checks"])
+    )
+
+
+def _skip_entry(verdict: Mapping[str, Any], *, covered: bool) -> dict[str, Any]:
+    """One ``skip`` entry; ``required`` and ``pending`` appear only when true."""
+    entry = {"gate": verdict["gate"], "checks": verdict["checks"]}
+    if covered:
+        entry["required"] = True
+    if verdict["outcome"] == CI_OUTCOME_PENDING:
+        entry["pending"] = True
+    return entry
+
+
+def ci_reuse_plan(pr: int, repo: str | None, base: str) -> dict[str, Any]:
+    """Per detected gate: skip (green, or required on *base*), park or run.
+
+    A red mapped check parks the whole run, and so does a pending or missing
+    one unless every check of its gate is proven required on *base*
+    (``_required_on_base``): GitHub then holds the merge until it reports. A
+    base branch that declares ``ci_evidence`` when PyYAML is unavailable parks
+    too (``hold_error``, cause ``pyyaml-unavailable``). ``skip`` and ``run``
+    are empty on a park. Otherwise ``skip`` holds every gate that is green or
+    covered that way (``required: true`` when proven required, ``pending:
+    true`` when not green yet) and ``run`` every other gate: a consumer runs
+    any gate not named in ``skip`` locally.
     """
     if _ci_evidence_unreadable(base):
         return {"park": _pyyaml_park(), "skip": [], "run": []}
     verdicts = [gate_ci_evidence(n, pr, repo, base) for n in _gate_names()]
-    park = _reuse_park(verdicts)
+    required: frozenset[str] = frozenset()
+    if any(v["outcome"] in _CI_COVERABLE_OUTCOMES for v in verdicts):
+        required = _required_on_base(repo, base)
+    covered = {v["gate"] for v in verdicts if _is_covered(v, required)}
+    park = _reuse_park([v for v in verdicts if v["gate"] not in covered])
     if park is not None:
         return {"park": park, "skip": [], "run": []}
     return {
         "park": None,
         "skip": [
-            {"gate": v["gate"], "checks": v["checks"]}
+            _skip_entry(v, covered=v["gate"] in covered)
             for v in verdicts
-            if v["outcome"] == CI_OUTCOME_GREEN
+            if v["outcome"] in _CI_COVERABLE_OUTCOMES
         ],
-        "run": [v["gate"] for v in verdicts if v["outcome"] != CI_OUTCOME_GREEN],
+        "run": [
+            v["gate"] for v in verdicts if v["outcome"] not in _CI_COVERABLE_OUTCOMES
+        ],
     }
 
 
@@ -1915,9 +2040,11 @@ def _add_ci_evidence_parsers(
         "ci-reuse-plan",
         help=(
             "For every detected gate decide skip (mapped checks green at the"
-            " PR's live head), park (a mapped check is pending, missing or"
-            " red, or the base config declares ci_evidence without PyYAML) or"
-            " run locally; one JSON object, exit 0"
+            " PR's live head, or all required on the base branch with no bypass"
+            " and still pending or missing), park (a mapped check is red, or"
+            " pending or missing and not proven required, or the base config"
+            " declares ci_evidence without PyYAML) or run locally; one JSON"
+            " object, exit 0"
         ),
     )
     reuse_parser.add_argument(
