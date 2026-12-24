@@ -10,6 +10,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The macOS smoke tests run weekly and on manual dispatch instead of on every pull request. A runner stall is retried up to five attempts in total; a stall past that or a test failure opens or updates its own tracking issue (#4553).
 
+### Fixed
+
+- PLAN advisory station runs keep the park on both lanes when a ledger call fails, and on codex when a station's write was restored; the park comment and `friction_highlights` record it. A failed `plan-ledger context` no longer blocks the claude-native plan stage (#4397).
+
 ## [1.135.0] - 2026-12-23
 
 ### Changed

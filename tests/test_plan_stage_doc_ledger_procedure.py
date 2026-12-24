@@ -17,6 +17,7 @@ from cw.plan_review import Disposition
 from tests._shared.workflow_text import _cmd
 
 _DOC = "auto-dev-plan.md"
+_APPENDIX = "auto-dev-plan-appendix.md"
 _STEP_1F2 = "**Step 1f.2 — Spawn the stale/missing stations:**"
 _STEP_1F3 = "**Step 1f.3 — Gating:**"
 _STEP_1F4 = "**Step 1f.4 — Plan revision"
@@ -203,7 +204,8 @@ def test_the_error_kind_rule_matches_codex() -> None:
         "`plan_unsound` gives `plan_revision_failed` when the verdict's "
         "`revisions_used` is above 0" in rule
     )
-    assert "a non-zero exit of `context`, `record` or `revise`" in rule
+    assert "a non-zero exit of `record` or `revise` exits" in rule
+    assert "`context`" not in rule
     assert "no valid plan exits `plan_unreviewable` with `plan_revision_failed`" in rule
     assert "`plan-ledger` never emits stage events." in rule
     for kind in (
@@ -214,6 +216,64 @@ def test_the_error_kind_rule_matches_codex() -> None:
         "plan_unreviewable",
     ):
         assert f"`{kind}`" in section
+
+
+def _line(text: str, anchor: str) -> str:
+    start = text.index(anchor)
+    return text[start : text.index("\n", start)]
+
+
+def test_a_failed_context_still_spawns_the_reviewer() -> None:
+    """#4397 R3, R5: on an advisory or a binding run, ``record`` decides."""
+    rule = _line(
+        _step_1f3(), "- A `context` failure at the Plan Reviewer spawn never exits"
+    )
+    for phrase in (
+        "`plan_unreviewable`",
+        "a non-zero exit, or a `plan ledger error class:` line on stderr",
+        "`plan_ledger_context_unavailable: <class>` to `friction_highlights`",
+        "still spawn the Plan Reviewer",
+        "let `record` decide",
+    ):
+        assert phrase in rule
+
+
+def test_a_failed_advisory_record_never_blocks() -> None:
+    """#4397 R1, R2: noted in the park comment and in the friction."""
+    rule = _line(_step_1f3(), "- On the advisory run, a non-zero exit of `record`")
+    for phrase in (
+        "does not exit `plan_unreviewable` or change the exit status",
+        "`plan_ledger_not_recorded: <class>` to `friction_highlights`",
+        "or `unknown` with no such line",
+        "`### Advisory run failures` before `### Approval requested`",
+        "`plan_ledger_context_unavailable:`",
+        "`plan reviewer advisory output unusable:`",
+    ):
+        assert phrase in rule
+
+
+def test_an_unavailable_ledger_is_never_no_open_items() -> None:
+    """#4397: Step 1c.0 reads a decision park's open ids from ``context``."""
+    rule = _line(_cmd(_APPENDIX), "**Park ordinal and item ids.**")
+    for phrase in (
+        "A non-zero exit of that `context`",
+        "`plan ledger error class:` line on its stderr",
+        "never that there are no open items",
+        "exit `plan_unreviewable`",
+    ):
+        assert phrase in rule
+
+
+def test_the_consolidated_park_lists_failures_before_the_approval() -> None:
+    step = _line(
+        _cmd(_APPENDIX),
+        "3. Post ONE comment under the `## Pending Verification Scan` header",
+    )
+    assert (
+        step.index("### Advisory plan-review findings")
+        < step.index("### Advisory run failures")
+        < step.index("### Approval requested")
+    )
 
 
 @pytest.mark.parametrize("action", [d.value for d in Disposition])
