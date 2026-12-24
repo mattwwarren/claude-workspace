@@ -11,14 +11,22 @@ claude-native plan stage (Steps 1f.2 to 1f.4 and 1g of ``auto-dev-plan.md``):
 
 Exit 0 prints one document on stdout. Any ``CwError`` (no row, an untrusted
 or unwritable ledger, a refusal, an invalid input file) exits 1 with the
-message on stderr and nothing on stdout. ``record``, ``revise`` and ``close``
-write the ledger, so they refuse while the dispatch loop is unsafe. Plan Reviewer
+message on stderr and nothing on stdout. ``context`` and ``record`` also print
+``plan ledger error class: <ClassName>`` on stderr, for an ``OSError`` too, and
+the parent puts that class in its friction token (#4397). A ``context`` that
+cannot read the ledger prints the quote verdicts and the output instructions
+without the ledger block, reports the class line and exits 0: the reviewer
+still runs, and ``record`` decides what the failure means.
+
+``record``, ``revise`` and ``close`` write the ledger, so they refuse while
+the dispatch loop is unsafe. Plan Reviewer
 ``record`` and ``revise`` emit `plan.ledger_recorded` best effort after commit. An
 event failure never fails a ledger write.
 """
 
 from __future__ import annotations
 
+import functools
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -32,6 +40,7 @@ from cw.config import get_client, load_effective_config
 from cw.dev_queue import resolve_client
 from cw.dev_queue.plan_station_evidence import reviewer_final_message
 from cw.exceptions import CwError
+from cw.plan_ledger import LedgerError
 from cw.plan_review import QuoteVerdicts, RevisionDisputes, SoundnessInput
 from cw.plan_review._service import (
     close_round,
@@ -40,11 +49,14 @@ from cw.plan_review._service import (
     record_soundness,
     resolve_reviewer_output,
     revise_round,
+    unledgered_context_text,
 )
 from cw.session_retention import find_session_by_id
 from cw.ticket_snapshot._record import current_row
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pydantic import BaseModel
 
     from cw.models import ClientConfig
@@ -52,6 +64,29 @@ if TYPE_CHECKING:
 _STATION_REVIEWER = "plan-reviewer"
 _STATION_SOUNDNESS = "soundness"
 _SUBJECT = "plan ledger"
+
+
+def _echo_error_class(exc: Exception) -> None:
+    """The stderr line the plan stage reads the failure's class from."""
+    click.echo(f"plan ledger error class: {type(exc).__name__}", err=True)
+
+
+def _report_error_class[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+    """Name a failure's class on stderr, then fail as ``handle_errors`` does.
+
+    Also covers an ``OSError`` (a ``--comment-out`` that cannot be written),
+    which ``handle_errors`` lets through as a traceback.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            return fn(*args, **kwargs)
+        except (CwError, OSError) as exc:
+            _echo_error_class(exc)
+            raise click.ClickException(str(exc)) from exc
+
+    return wrapper
 
 
 def _read(path: str, option: str) -> str:
@@ -141,13 +176,23 @@ _QUOTES = click.option(
 @_PLAN
 @_QUOTES
 @handle_errors
+@_report_error_class
 def context_command(
     ticket: str, client: str | None, plan_path: str, quote_verdicts: str | None
 ) -> None:
-    """Print the ledger block, the quote verdicts and the output instructions."""
+    """Print the ledger block, the quote verdicts and the output instructions.
+
+    With an unreadable ledger, the last two only, and the error class on stderr.
+    """
     cfg = _client(ticket, client)
     verdicts = _parsed(QuoteVerdicts, quote_verdicts, "--quote-verdicts")
-    click.echo(context_text(cfg, ticket, _read(plan_path, "--plan"), verdicts))
+    plan_text = _read(plan_path, "--plan")
+    try:
+        text = context_text(cfg, ticket, plan_text, verdicts)
+    except (LedgerError, OSError) as exc:
+        _echo_error_class(exc)
+        text = unledgered_context_text(verdicts)
+    click.echo(text)
 
 
 @plan_ledger.command(name="record")
@@ -175,6 +220,7 @@ def context_command(
     "--comment-out", default=None, help="Write the verdict's comment here, if any."
 )
 @handle_errors
+@_report_error_class
 def record_command(
     ticket: str,
     client: str | None,

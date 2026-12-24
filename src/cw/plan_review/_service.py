@@ -27,7 +27,6 @@ from cw.plan_fingerprint import (
 from cw.plan_ledger import (
     FindingStatusReport,
     LedgerError,
-    LedgerUntrustedError,
     ParkDirective,
     PlanLedger,
     ReviewedFinding,
@@ -56,6 +55,7 @@ from cw.plan_review._decisions import (
     source_times,
 )
 from cw.plan_review._friction import (
+    ADVISORY_UNUSABLE_PREFIX,
     PLAN_DECISION_UNATTRIBUTED_PREFIX,
     PLAN_LEDGER_NOT_RECORDED_PREFIX,
     PLAN_STATUS_IGNORED_PREFIX,
@@ -194,10 +194,21 @@ def context_text(
     sections = [
         view.reviewer_context(ledger, _body(plan_text), _resolutions(task)),
         _decision_park_section(ledger),
-        _verdicts_block(quote_verdicts),
-        PLAN_REVIEWER_CLAUDE_OUTPUT_INSTRUCTIONS,
+        unledgered_context_text(quote_verdicts),
     ]
     return "\n\n".join(section for section in sections if section)
+
+
+def unledgered_context_text(quote_verdicts: QuoteVerdicts | None) -> str:
+    """:func:`context_text` without the ledger's part: verdicts, instructions.
+
+    What the reviewer still needs when the ledger cannot be read (#4397): with
+    no output instructions, ``record`` could not parse its answer.
+    """
+    return (
+        f"{_verdicts_block(quote_verdicts)}\n\n"
+        f"{PLAN_REVIEWER_CLAUDE_OUTPUT_INSTRUCTIONS}"
+    )
 
 
 def resolve_reviewer_output(
@@ -221,10 +232,6 @@ def resolve_reviewer_output(
 
 def _count(client: ClientConfig, ticket_id: str) -> int:
     return current_ledger(client, ticket_id).revisions_used
-
-
-#: Friction prefix for an advisory run's unusable reviewer output.
-ADVISORY_UNUSABLE_PREFIX = "plan reviewer advisory output unusable: reason="
 
 
 def _unusable(
@@ -515,7 +522,8 @@ def record_review(
     decision park, stores the park, in the review's one ledger commit. An
     unusable reviewer message records nothing and resets the count on its
     own. *advisory* records with ``binding=False`` and never resets or parks;
-    its write failure is a friction token, a binding one raises.
+    its ledger failure, an untrusted ledger included, is a friction token
+    (#4397), a binding one raises.
     """
     document, friction, unusable, details = _parsed(message, source)
     if document is None or unusable is not None:
@@ -546,8 +554,6 @@ def record_review(
             park_comment=park_comment,
             advisory=advisory,
         )
-    except LedgerUntrustedError:
-        raise
     except (CwError, OSError) as exc:
         if not advisory:
             raise
@@ -716,4 +722,5 @@ __all__ = [
     "record_soundness",
     "resolve_reviewer_output",
     "revise_round",
+    "unledgered_context_text",
 ]

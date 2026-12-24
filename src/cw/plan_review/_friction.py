@@ -20,6 +20,16 @@ if TYPE_CHECKING:
 #: ``plan_ledger_not_recorded: <exception class>``. On an advisory run or a
 #: lineage close the stage goes on; a binding review blocks (#4254).
 PLAN_LEDGER_NOT_RECORDED_PREFIX: Final = "plan_ledger_not_recorded: "
+#: The Plan Reviewer ran without the ledger's context, which could not be read
+#: (#4397): ``plan_ledger_context_unavailable: <exception class>``. The record
+#: step decides what the failure means.
+PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX: Final = "plan_ledger_context_unavailable: "
+#: An advisory run's unusable reviewer output, ``reason=`` a ``VerdictReason``
+#: (``reviewer_output_unparseable`` or ``reviewer_not_ok``).
+ADVISORY_UNUSABLE_PREFIX: Final = "plan reviewer advisory output unusable: reason="
+#: A codex advisory station wrote to the worktree and the read-only guard
+#: restored it (#4397): ``plan_station_write_restored: <role>``.
+PLAN_STATION_WRITE_RESTORED_PREFIX: Final = "plan_station_write_restored: "
 #: A MUST_FIX the delta basis downgraded (#4254), distinct from P2's rule
 #: downgrade: ``plan delta downgrade: Plan Reviewer <id> reason=<reason>
 #: MUST_FIX->SHOULD_FIX``.
@@ -70,12 +80,15 @@ def unparsed_output_token(source: str) -> str:
 
 
 __all__ = [
+    "ADVISORY_UNUSABLE_PREFIX",
     "PLAN_DECISION_UNATTRIBUTED_PREFIX",
     "PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX",
     "PLAN_DISPUTE_IGNORED_PREFIX",
+    "PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX",
     "PLAN_LEDGER_NOT_RECORDED_PREFIX",
     "PLAN_REVIEWER_OUTPUT_UNPARSED_PREFIX",
     "PLAN_RULE_DOWNGRADE_FRICTION_PREFIX",
+    "PLAN_STATION_WRITE_RESTORED_PREFIX",
     "PLAN_STATUS_IGNORED_PREFIX",
     "downgrade_token",
     "unparsed_output_token",
