@@ -124,6 +124,7 @@ def render_park_comment(
     note: str | None = None,
     open_findings: Sequence[str] = (),
     decision_ordinal: int | None = None,
+    advisory_failures: Sequence[str] = (),
 ) -> str:
     """The consolidated park comment for a park exit.
 
@@ -132,8 +133,10 @@ def render_park_comment(
     stub-blocked round's ``### Round blocked`` explanation, #3464), ``### How
     to answer`` (when an item is open), the advisory station findings (when
     any), the findings still open on the plan findings ledger (when any,
-    #4254), ``### Approval requested`` (Large tier, never on a decision park)
-    and the draft. It never prints the pre-flight resolutions marker literal.
+    #4254), what failed during the advisory run without blocking it (when
+    anything did, #4397), ``### Approval requested`` (Large tier, never on a
+    decision park) and the draft. It never prints the pre-flight resolutions
+    marker literal.
     """
     sections = [PARK_HEADER, _scan_items(result)]
     if decision_ordinal is not None:
@@ -154,6 +157,8 @@ def render_park_comment(
         sections.append(
             "### Findings still open on the ledger\n\n" + "\n".join(open_findings)
         )
+    if advisory_failures:
+        sections.append("### Advisory run failures\n\n" + "\n".join(advisory_failures))
     if decision_ordinal is None and result.scope.tier == SCOPE_TIER_LARGE:
         sections.append(
             _approval_requested(

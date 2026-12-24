@@ -345,6 +345,31 @@ class TestParkComment:
             advisory_findings=[],
         )
         assert "Findings still open on the ledger" not in text
+        assert "Advisory run failures" not in text
+
+    def test_a_park_comment_lists_advisory_failures_before_the_approval(
+        self, tmp_path: Path
+    ) -> None:
+        """#4397 R2."""
+        result = _result(tmp_path, tier="large", status="plan_pending_approval")
+        failures = ["- plan_ledger_not_recorded: OSError", "- second"]
+        text = render_park_comment(
+            ticket_id=_TICKET,
+            client_name="acme",
+            result=result,
+            draft_body="DRAFT",
+            approved_fingerprint=None,
+            advisory_findings=["- Plan Reviewer [SHOULD_FIX] tighten it"],
+            open_findings=["- PF-1-b [SHOULD_FIX gap] Second"],
+            advisory_failures=failures,
+        )
+        section = "### Advisory run failures\n\n" + "\n".join(failures) + "\n\n"
+        assert section in text
+        assert (
+            text.index("### Findings still open on the ledger")
+            < text.index(section)
+            < text.index("### Approval requested")
+        )
 
     def test_approval_park_without_items(self, tmp_path: Path) -> None:
         result = _result(tmp_path, tier="large", status="plan_pending_approval")

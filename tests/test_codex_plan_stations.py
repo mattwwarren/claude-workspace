@@ -33,6 +33,7 @@ from cw.codex_plan._stations import (
     STATION_BLOCK_REASONS,
     STATION_OUTPUT_INSTRUCTIONS,
     StationBlock,
+    _reviewer_record,
     build_station_prompt,
     run_plan_stations,
     stamp_markers,
@@ -51,10 +52,11 @@ from cw.dev_queue.lifecycle import (
     _PLAN_SPEC_MARKER,
     _plan_body_signoff_ok,
 )
+from cw.exceptions import CwError
 from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.models.usage import UsageStage
 from cw.plan_ledger import FindingStatusReport
-from cw.plan_review import PLAN_RULE_DOWNGRADE_FRICTION_PREFIX
+from cw.plan_review import PLAN_RULE_DOWNGRADE_FRICTION_PREFIX, VerdictReason
 from cw.plan_review._plan_assess import assess_finding
 from cw.plan_review._plan_rules import (
     ABSENCE_RULE_IDS,
@@ -68,11 +70,13 @@ from cw.plan_review._plan_schema import (
     parse_plan_reviewer_output,
 )
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
+from cw.read_only_guard import _verify as guard_verify
 from tests._codex_review_helpers import (
     TEST_OWNER,
     _finding_payload,
     _populate_global_agents_dir,
     guard_repo,
+    switch_branch_write,
 )
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.workflow_text import _REPO_ROOT, _section_between
@@ -117,6 +121,29 @@ def _runner(reviewer: CodexRunResult, soundness: CodexRunResult) -> ScriptedCode
 
 def _clean(role: str) -> CodexRunResult:
     return station_findings_doc(role)
+
+
+def _stray(repo: Path) -> None:
+    (repo / "stray.txt").write_text("wrote\n", encoding="utf-8")
+
+
+def _writing_reviewer(
+    write: Callable[[], None], reply: CodexRunResult | None = None
+) -> ScriptedCodexRunner:
+    """A Plan Reviewer turn that writes, then a clean Soundness station."""
+
+    def _reviewer(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+        write()
+        return reply or _clean(PLAN_REVIEWER)
+
+    return (
+        ScriptedCodexRunner()
+        .add(
+            stdin_contains(f"You are the {PLAN_SOUNDNESS_REVIEWER}"),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        .add(stdin_contains(f"You are the {PLAN_REVIEWER}"), _reviewer)
+    )
 
 
 class TestVerdicts:
@@ -255,34 +282,126 @@ class TestVerdicts:
         assert outcome.block.reason == "codex_error"
         assert outcome.block.retry_eligible is False
 
-    @pytest.mark.parametrize("binding", [True, False])
-    def test_a_station_that_writes_blocks_even_when_advisory(
-        self, tmp_path: Path, binding: bool
-    ) -> None:
-        """#4249: a guard refusal stops the loop and is never only advisory."""
+    def test_a_station_that_writes_blocks_a_binding_run(self, tmp_path: Path) -> None:
+        """#4249: a guard refusal stops a binding run, restored or not."""
         repo = guard_repo(tmp_path)
+        runner = _writing_reviewer(lambda: _stray(repo))
 
-        def _writes(_argv: list[str], _stdin: str | None) -> CodexRunResult:
-            (repo / "stray.txt").write_text("wrote\n", encoding="utf-8")
-            return _clean(PLAN_REVIEWER)
-
-        runner = (
-            ScriptedCodexRunner()
-            .add(
-                stdin_contains(f"You are the {PLAN_SOUNDNESS_REVIEWER}"),
-                _clean(PLAN_SOUNDNESS_REVIEWER),
-            )
-            .add(stdin_contains(f"You are the {PLAN_REVIEWER}"), _writes)
-        )
-
-        outcome = _stations(runner, tmp_path, binding=binding)
+        outcome = _stations(runner, tmp_path)
 
         assert outcome.block is not None
         assert outcome.block.reason == READ_ONLY_ROLE_WROTE
         assert outcome.block.retry_eligible is False
         assert "stray.txt" in outcome.block.details
+        assert outcome.restored_roles == ()
         assert len(runner.calls) == 1
         assert not (repo / "stray.txt").exists()
+
+    def test_a_restored_advisory_write_runs_the_next_station(
+        self, tmp_path: Path
+    ) -> None:
+        """#4397 R7: a verified restore keeps the park; its output is discarded."""
+        repo = guard_repo(tmp_path)
+        runner = _writing_reviewer(
+            lambda: _stray(repo),
+            station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+        )
+
+        outcome = _stations(runner, tmp_path, binding=False)
+
+        assert outcome.block is None
+        assert outcome.restored_roles == (PLAN_REVIEWER,)
+        assert outcome.reviewer_findings == ()
+        assert outcome.unusable is None
+        (line,) = outcome.findings
+        assert line.startswith(f"- role={PLAN_REVIEWER};")
+        assert "stray.txt" in line
+        assert len(runner.calls) == 2
+        assert not (repo / "stray.txt").exists()
+
+    @pytest.mark.parametrize("binding", [True, False])
+    def test_a_non_restorable_write_blocks_and_stops(
+        self, tmp_path: Path, binding: bool
+    ) -> None:
+        repo = guard_repo(tmp_path)
+        runner = _writing_reviewer(lambda: switch_branch_write(repo))
+
+        outcome = _stations(runner, tmp_path, binding=binding)
+
+        assert outcome.block is not None
+        assert outcome.block.reason == READ_ONLY_ROLE_WROTE
+        assert outcome.block.restored is False
+        assert outcome.restored_roles == ()
+        assert len(runner.calls) == 1
+
+    def test_a_failed_before_snapshot_keeps_the_advisory_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No turn launches, so nothing was written and nothing blocks."""
+
+        def _boom(*_a: object, **_k: object) -> object:
+            msg = "git gone"
+            raise CwError(msg)
+
+        repo = guard_repo(tmp_path)
+        monkeypatch.setattr(guard_verify, "take_snapshot", _boom)
+        runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
+
+        outcome = _stations(runner, repo, binding=False)
+
+        assert outcome.block is None
+        assert outcome.restored_roles == ()
+        assert outcome.unusable is None
+        assert len(outcome.findings) == 2
+        assert all("codex_error" in line for line in outcome.findings)
+        assert runner.calls == []
+
+    @pytest.mark.parametrize(
+        ("reply", "unusable"),
+        [
+            (
+                CodexRunResult(
+                    returncode=0, stdout="", stderr="", output_file_content="prose"
+                ),
+                VerdictReason.REVIEWER_OUTPUT_UNPARSEABLE,
+            ),
+            (
+                station_findings_doc(PLAN_REVIEWER, status="degraded", detail="x"),
+                VerdictReason.REVIEWER_NOT_OK,
+            ),
+            (
+                station_findings_doc(PLAN_SOUNDNESS_REVIEWER),
+                VerdictReason.REVIEWER_NOT_OK,
+            ),
+            (
+                station_findings_doc(PLAN_REVIEWER, severity="BOGUS"),
+                VerdictReason.REVIEWER_NOT_OK,
+            ),
+            (CodexRunResult(returncode=2, stdout="", stderr="boom"), None),
+            (usage_limit_result(), None),
+            (station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"), None),
+        ],
+        ids=[
+            "unparseable",
+            "degraded",
+            "wrong-role",
+            "rejected-item",
+            "crash",
+            "usage-limit",
+            "ok",
+        ],
+    )
+    def test_the_reviewer_output_is_classified_as_unusable(
+        self, tmp_path: Path, reply: CodexRunResult, unusable: VerdictReason | None
+    ) -> None:
+        runner = _runner(reply, _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _stations(runner, tmp_path, binding=False)
+        assert outcome.unusable is unusable
+        assert outcome.block is None
+        assert len(runner.calls) == 2
+
+    def test_no_document_and_no_failure_is_not_ok(self) -> None:
+        assert _reviewer_record([], [], []).unusable is VerdictReason.REVIEWER_NOT_OK
 
     def test_advisory_runs_both_and_never_blocks(self, tmp_path: Path) -> None:
         runner = _runner(
@@ -1514,13 +1633,24 @@ class TestReviewerGate:
         assert _gated_stations(runner, tmp_path, gate).clean
         assert len(calls) == 1
 
-    @pytest.mark.parametrize("binding", [True, False])
-    def test_a_gate_block_stops_the_loop(self, tmp_path: Path, binding: bool) -> None:
+    def test_a_gate_block_stops_a_binding_run(self, tmp_path: Path) -> None:
         verdict = _gate_block(PLAN_UNREVIEWABLE_BLOCKER_REASON)
         runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
-        outcome = _gated_stations(runner, tmp_path, lambda _o: verdict, binding=binding)
+        outcome = _gated_stations(runner, tmp_path, lambda _o: verdict)
         assert outcome.block == verdict
         assert len(runner.calls) == 1
+
+    @pytest.mark.parametrize("reason", [PLAN_UNREVIEWABLE_BLOCKER_REASON, CODEX_ERROR])
+    def test_a_gate_block_never_stops_an_advisory_run(
+        self, tmp_path: Path, reason: str
+    ) -> None:
+        """#4397: only a write that was not restored stops an advisory run."""
+        verdict = _gate_block(reason)
+        runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _gated_stations(runner, tmp_path, lambda _o: verdict, binding=False)
+        assert outcome.block is None
+        assert outcome.findings == (f"- gate says {reason}",)
+        assert len(runner.calls) == 2
 
     def test_the_gate_sees_statuses_and_causes(self, tmp_path: Path) -> None:
         seen: list[StationsOutcome] = []
@@ -1540,32 +1670,28 @@ class TestReviewerGate:
         assert view.statuses == (FindingStatusReport("PF-1", "resolved", None),)
         assert view.causes == ("changed it",)
 
-    @pytest.mark.parametrize("binding", [True, False])
-    def test_a_structural_block_wins_over_a_gate_verdict(
-        self, tmp_path: Path, binding: bool
-    ) -> None:
+    def test_a_structural_block_wins_over_a_gate_verdict(self, tmp_path: Path) -> None:
         degraded = station_findings_doc(
             PLAN_REVIEWER, status="degraded", detail="could not read"
         )
         runner = _runner(degraded, _clean(PLAN_SOUNDNESS_REVIEWER))
         verdict = _gate_block(PLAN_REVIEW_DEADLOCK_BLOCKER_REASON)
-        outcome = _gated_stations(runner, tmp_path, lambda _o: verdict, binding=binding)
+        outcome = _gated_stations(runner, tmp_path, lambda _o: verdict)
         assert outcome.block is not None
         assert outcome.block.reason == PLAN_UNREVIEWABLE_BLOCKER_REASON
         assert "returned status degraded" in outcome.block.details
         assert len(runner.calls) == 1
 
-    @pytest.mark.parametrize("binding", [True, False])
     def test_a_gate_codex_error_wins_over_a_structural_block(
-        self, tmp_path: Path, binding: bool
+        self, tmp_path: Path
     ) -> None:
-        """An advisory run keeps an untrusted-ledger block instead of losing it."""
+        """A binding run keeps an untrusted-ledger block instead of losing it."""
         degraded = station_findings_doc(
             PLAN_REVIEWER, status="degraded", detail="could not read"
         )
         runner = _runner(degraded, _clean(PLAN_SOUNDNESS_REVIEWER))
         error = _gate_block(CODEX_ERROR)
-        outcome = _gated_stations(runner, tmp_path, lambda _o: error, binding=binding)
+        outcome = _gated_stations(runner, tmp_path, lambda _o: error)
         assert outcome.block == error
         assert len(runner.calls) == 1
 

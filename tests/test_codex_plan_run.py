@@ -47,8 +47,11 @@ from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
 from cw.plan_ledger import PlanLedger, read_ledger
 from cw.plan_review import (
+    ADVISORY_UNUSABLE_PREFIX,
+    PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX,
     PLAN_LEDGER_NOT_RECORDED_PREFIX,
     PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_STATION_WRITE_RESTORED_PREFIX,
 )
 from cw.plan_review._plan_rules import PLAN_RULE_LIST_VERSION
 from cw.stage_verification.posted_text import WITHHELD
@@ -58,7 +61,11 @@ from tests._backend_mcp_helpers import (
     codex_tracker_client,
     stage_mcp_config,
 )
-from tests._codex_review_helpers import exclude_cw_dir, seed_codex_stage_run
+from tests._codex_review_helpers import (
+    exclude_cw_dir,
+    seed_codex_stage_run,
+    switch_branch_write,
+)
 from tests._shared.bindings_builders import LINEAR_RENAMED_TOOLS, bindings_linear_mcp
 from tests._shared.cli_preflight import (
     _write_project_config_yaml,
@@ -1455,18 +1462,69 @@ def test_a_plan_turn_that_writes_blocks_and_is_restored(
     assert payload["role"] == "codex-plan"
 
 
-def test_an_advisory_station_that_writes_blocks_the_park_and_posts_nothing(
+_PARK_TURN: dict[str, Any] = {
+    "status": "ambiguities_pending_resolution",
+    "ambiguities": [{"question": "Blue or red?"}],
+    "next_actions": ["user_resolve_ambiguities"],
+}
+_FAILURES_HEADER = "### Advisory run failures\n\n"
+_RESTORED_TOKEN = f"{PLAN_STATION_WRITE_RESTORED_PREFIX}{PLAN_REVIEWER}"
+
+
+def _switching(repo: Path, reply: CodexRunResult) -> Callable[..., CodexRunResult]:
+    """A station whose write the guard cannot restore."""
+
+    def _reply(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+        switch_branch_write(repo)
+        return reply
+
+    return _reply
+
+
+def park_text(h: Harness) -> str:
+    """The one park comment the run enqueued."""
+    (entry,) = h.entries()
+    assert entry.entry.marker.startswith("park-")
+    return "".join(entry.parts)
+
+
+def failure_lines(text: str) -> list[str]:
+    """The ``### Advisory run failures`` lines of a park comment."""
+    return text.split(_FAILURES_HEADER, 1)[1].split("\n\n", 1)[0].splitlines()
+
+
+def test_an_advisory_station_write_that_is_restored_keeps_the_park(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4397 R7: restored, so the park posts and records the reverted write."""
+    h = harness()
+    add_stations(
+        add_turn(h.runner, **_PARK_TURN),
+        reviewer=_writing(h.worktree, station_findings_doc(PLAN_REVIEWER)),
+    )
+
+    result = h.run()
+
+    assert result.status == "ambiguities_pending_resolution"
+    assert result.friction_highlights.count(_RESTORED_TOKEN) == 1
+    text = park_text(h)
+    (line,) = failure_lines(text)
+    assert line.startswith(f"- {_RESTORED_TOKEN}")
+    assert "`cw event tail --type read_only_role.refused`" in line
+    assert "stray.txt" in text
+    assert not (h.worktree / "stray.txt").exists()
+    [(payload, correlation)] = _refusal_events()
+    assert correlation == TICKET
+    assert payload["role"] == PLAN_REVIEWER
+
+
+def test_an_advisory_station_write_that_is_not_restored_blocks_the_park(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
-    add_turn(
-        h.runner,
-        status="ambiguities_pending_resolution",
-        ambiguities=[{"question": "Blue or red?"}],
-        next_actions=["user_resolve_ambiguities"],
-    )
     add_stations(
-        h.runner, reviewer=_writing(h.worktree, station_findings_doc(PLAN_REVIEWER))
+        add_turn(h.runner, **_PARK_TURN),
+        reviewer=_switching(h.worktree, station_findings_doc(PLAN_REVIEWER)),
     )
 
     result = h.run()
@@ -1474,20 +1532,36 @@ def test_an_advisory_station_that_writes_blocks_the_park_and_posts_nothing(
     assert result.status == "blocked"
     assert result.blocker is not None
     assert result.blocker.reason == "read_only_role_wrote"
+    assert result.blocker.retry_eligible is False
+    assert _RESTORED_TOKEN not in result.friction_highlights
     assert h.entries() == []
     [(payload, correlation)] = _refusal_events()
     assert correlation == TICKET
     assert payload["role"] == PLAN_REVIEWER
 
 
+def test_a_restored_write_is_still_recorded_when_soundness_then_blocks(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner, **_PARK_TURN),
+        reviewer=_writing(h.worktree, station_findings_doc(PLAN_REVIEWER)),
+        soundness=_switching(h.worktree, station_findings_doc(PLAN_SOUNDNESS_REVIEWER)),
+    )
+
+    result = h.run()
+
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "read_only_role_wrote"
+    assert result.friction_highlights.count(_RESTORED_TOKEN) == 1
+    assert h.entries() == []
+
+
 # --- findings ledger (#4245) -------------------------------------------------
 
 _UNTRUSTED_DIGEST = "a" * 64
-_PARK_TURN: dict[str, Any] = {
-    "status": "ambiguities_pending_resolution",
-    "ambiguities": [{"question": "Blue or red?"}],
-    "next_actions": ["user_resolve_ambiguities"],
-}
 _STUB_PLAN = SMALL_PLAN + f"\n## Deferred Premises\n\n- X holds — {DEFERRED_STUB}\n"
 
 
@@ -1612,15 +1686,39 @@ def test_a_binding_must_fix_run_records_its_findings(
 
 
 @pytest.mark.parametrize(
-    "turn",
-    [{}, _PARK_TURN, {"plan": _STUB_PLAN}],
-    ids=["complete", "park", "stub-blocked"],
+    ("turn", "status", "reason"),
+    [
+        (_PARK_TURN, "ambiguities_pending_resolution", None),
+        ({"plan": _STUB_PLAN}, "blocked", "deferred_stub_unresolved"),
+    ],
+    ids=["park", "stub-blocked"],
 )
-def test_an_untrusted_ledger_fails_closed(
-    harness: Callable[..., Harness], turn: dict[str, Any]
+def test_an_untrusted_ledger_keeps_an_advisory_park(
+    harness: Callable[..., Harness],
+    turn: dict[str, Any],
+    status: str,
+    reason: str | None,
 ) -> None:
+    """#4397 R1, R2: noted in the park comment and in the friction."""
     h = harness(task_updates={"plan_ledger_digest": _UNTRUSTED_DIGEST})
     add_stations(add_turn(h.runner, **turn))
+    result = h.run()
+    assert result.status == status
+    assert (result.blocker.reason if result.blocker else None) == reason
+    tokens = [
+        f"{PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX}LedgerUntrustedError",
+        f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}LedgerUntrustedError",
+    ]
+    assert [t for t in result.friction_highlights if t in tokens] == tokens
+    assert failure_lines(park_text(h)) == [f"- {token}" for token in tokens]
+    assert _ledger_row().plan_ledger_digest == _UNTRUSTED_DIGEST
+
+
+def test_an_untrusted_ledger_blocks_a_completing_run(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates={"plan_ledger_digest": _UNTRUSTED_DIGEST})
+    add_stations(add_turn(h.runner))
     result = h.run()
     assert result.status == "blocked"
     assert result.blocker is not None
@@ -1696,7 +1794,48 @@ def test_a_failed_advisory_ledger_write_is_a_friction_token(
     add_stations(add_turn(h.runner, **_PARK_TURN))
     result = h.run()
     assert result.status == "ambiguities_pending_resolution"
-    assert _not_recorded(result) == [f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}OSError"]
+    token = f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}OSError"
+    assert _not_recorded(result) == [token]
+    assert failure_lines(park_text(h)) == [f"- {token}"]
+
+
+_UNPARSEABLE = CodexRunResult(
+    returncode=0, stdout="", stderr="", output_file_content="prose"
+)
+
+
+def test_an_unusable_advisory_review_is_recorded_like_the_claude_lane(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4397 R4."""
+    h = harness()
+    add_stations(add_turn(h.runner, **_PARK_TURN), reviewer=_UNPARSEABLE)
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    token = f"{ADVISORY_UNUSABLE_PREFIX}reviewer_output_unparseable"
+    assert result.friction_highlights.count(token) == 1
+    assert failure_lines(park_text(h)) == [f"- {token}"]
+
+
+def test_an_unusable_binding_review_has_no_advisory_token(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(add_turn(h.runner), reviewer=_UNPARSEABLE)
+    result = h.run()
+    assert result.status == "blocked"
+    assert not [
+        t for t in result.friction_highlights if t.startswith(ADVISORY_UNUSABLE_PREFIX)
+    ]
+
+
+def test_a_park_with_no_failure_has_no_failures_section(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(add_turn(h.runner, **_PARK_TURN))
+    h.run()
+    assert "Advisory run failures" not in park_text(h)
 
 
 @freeze_time(NOW)

@@ -60,7 +60,10 @@ from cw.plan_fingerprint import (
     parse_leading_block,
     render_leading_block,
 )
-from cw.plan_review import PLAN_RULE_DOWNGRADE_FRICTION_PREFIX
+from cw.plan_review import (
+    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_STATION_WRITE_RESTORED_PREFIX,
+)
 from cw.ticket_snapshot import SnapshotContext, write_snapshot
 from tests._backend_mcp_helpers import codex_tracker_client
 from tests._review_convergence_helpers import codex_audit_fixture
@@ -84,10 +87,13 @@ from tests.test_codex_plan_run import (
     PLAN_TURN,
     TICKET,
     Harness,
+    _switching,
     _writing,
     add_stations,
     add_turn,
+    failure_lines,
     harness,
+    park_text,
     stage_events,
 )
 
@@ -417,7 +423,27 @@ def test_the_round_cap_blocks_unconverged_through_the_consolidated_park(
     assert _book(h).scan_round == 2
 
 
-def test_a_capped_round_whose_station_writes_blocks_and_posts_nothing(
+def test_a_capped_round_keeps_its_park_when_a_station_write_is_restored(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4397 R7: the round-cap block and its park comment both stand."""
+    h = harness()
+    _seed(h, LeadingBlock(scan_round=2, last_evaluated=_NONE_FP, applied="none"))
+    _snap(h)
+    add_stations(
+        add_turn(h.runner, BODY, tier="large", **_PARK_TURN),
+        reviewer=_writing(h.worktree, station_findings_doc("Plan Reviewer")),
+    )
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "ambiguity_scan_unconverged"
+    token = f"{PLAN_STATION_WRITE_RESTORED_PREFIX}Plan Reviewer"
+    assert result.friction_highlights.count(token) == 1
+    (line,) = failure_lines(park_text(h))
+    assert line.startswith(f"- {token}")
+
+
+def test_a_capped_round_whose_station_write_is_not_restored_posts_nothing(
     harness: Callable[..., Harness],
 ) -> None:
     """#4249: the consolidated park checks the advisory run for a guard refusal."""
@@ -426,7 +452,7 @@ def test_a_capped_round_whose_station_writes_blocks_and_posts_nothing(
     _snap(h)
     add_stations(
         add_turn(h.runner, BODY, tier="large", **_PARK_TURN),
-        reviewer=_writing(h.worktree, station_findings_doc("Plan Reviewer")),
+        reviewer=_switching(h.worktree, station_findings_doc("Plan Reviewer")),
     )
     result = h.run()
     assert result.status == "blocked"
