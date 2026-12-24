@@ -14,12 +14,11 @@ Finally it pins the coverage wiring (#2249): the unit run measures both
 `src/cw` and `.claude/scripts`, each tree has its own floor (never one blended
 figure), and CI, the pre-push hook and CLAUDE.md gate 10 agree on both.
 
-It also pins the platform split: the full gate suite runs on Linux only, and
-the `test-macos` job runs a serial portability smoke suite without coverage
-on pull requests only. A new PR push
-cancels the PR's in-flight run. Runs on `main` get one concurrency group per
-commit (#4349): a shared group would let a newer merge cancel a pending run,
-and Release Tag tags only a commit whose CI run succeeded.
+It also pins that every job here runs on Linux: the macOS portability smoke suite
+runs weekly in `macos-weekly.yml` (#4553, `tests/test_macos_weekly_workflow.py`).
+A new PR push cancels the PR's in-flight run. Runs on `main` get one concurrency
+group per commit (#4349): a shared group would let a newer merge cancel a pending
+run, and Release Tag tags only a commit whose CI run succeeded.
 
 The unit shards write coverage data only and `test` writes the XML report
 (#4349, #4540). The floors step prints the one coverage table per source tree,
@@ -90,18 +89,12 @@ FLOORS_STEP_NAME = "Coverage floors (per source tree)"
 UBUNTU = "ubuntu-latest"
 # The required status check in the `main` ruleset.
 UBUNTU_CHECK_NAME = "test (ubuntu-latest, 3.13)"
-MACOS_JOB_ID = "test-macos"
-MACOS_RUNNER = "macos-latest"
-# The check name the old macOS matrix leg reported; branch protection requires it.
-MACOS_CHECK_NAME = "test (macos-latest, 3.13)"
-PLATFORM_MARKER = "platform_sensitive"
 PYPROJECT = ROOT / "pyproject.toml"
 PR_ONLY_IF = "github.event_name == 'pull_request'"
 CONCURRENCY_GROUP = (
     "ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}"
 )
 CANCEL_PR_ONLY = "${{ github.event_name == 'pull_request' }}"
-TESTS_DIR = ROOT / "tests"
 STEP_SCRIPT_TIMEOUT_SECONDS = 30
 PATCH_STEP_NAME = "Patch coverage (diff-cover vs origin/main)"
 CLAUDE_MD = ROOT / "CLAUDE.md"
@@ -223,10 +216,11 @@ def test_every_ci_job_has_a_bounded_timeout() -> None:
         ("ci.yml", GATES_JOB_ID),
         ("ci.yml", UNIT_JOB_ID),
         ("ci.yml", "test"),
-        ("ci.yml", MACOS_JOB_ID),
         ("ci.yml", "package-smoke"),
+        ("macos-weekly.yml", "test-macos"),
+        ("macos-weekly-report.yml", "report"),
     }
-    assert required <= seen, f"required ci.yml jobs missing: {sorted(required - seen)}"
+    assert required <= seen, f"required jobs missing: {sorted(required - seen)}"
     assert not violations, (
         "jobs without an integer timeout-minutes in "
         f"1..{MAX_JOB_TIMEOUT_MINUTES}: {violations}"
@@ -603,7 +597,7 @@ def test_diff_cover_resolves_scripts_tree_path_from_two_source_xml(
 
 
 # ---------------------------------------------------------------------------
-# Platform split: full suite on Linux, a platform_sensitive subset on macOS
+# Every CI job runs on Linux; macOS runs weekly in macos-weekly.yml (#4553)
 # ---------------------------------------------------------------------------
 
 
@@ -628,54 +622,20 @@ def _run_step_script(
     )
 
 
-def _macos_pytest_argv() -> list[str]:
-    """The single `uv run pytest` invocation of the macOS job."""
-    runs = [
-        shlex.split(step["run"])
-        for step in _job(MACOS_JOB_ID)["steps"]
-        if "pytest" in str(step.get("run", ""))
-    ]
-    assert len(runs) == 1, runs
-    return runs[0]
-
-
-def test_full_suite_jobs_run_on_ubuntu_only() -> None:
-    """The 10x-billed macOS runner must not re-run the platform-independent
-    gates. The required `test (ubuntu-latest, 3.13)` check is a plain job with
-    an explicit name, not a matrix leg that a new entry could rename."""
-    for job_id in UBUNTU_JOB_IDS:
-        assert _job(job_id)["runs-on"] == UBUNTU, job_id
+def test_every_ci_job_runs_on_ubuntu() -> None:
+    """A pull request waits on no macOS runner. The required
+    `test (ubuntu-latest, 3.13)` check is a plain job with an explicit name, not
+    a matrix leg that a new entry could rename."""
+    jobs = _load_workflow(CI_WORKFLOW)["jobs"]
+    assert {job_id: job["runs-on"] for job_id, job in jobs.items()} == dict.fromkeys(
+        (*UBUNTU_JOB_IDS, PACKAGE_SMOKE_JOB_ID), UBUNTU
+    )
     assert "strategy" not in _job(JOB_ID)
     assert _job(JOB_ID)["name"] == UBUNTU_CHECK_NAME
 
 
-def test_macos_job_runs_only_the_platform_subset_without_coverage() -> None:
-    job = _job(MACOS_JOB_ID)
-    assert job["runs-on"] == MACOS_RUNNER
-    assert job["name"] == MACOS_CHECK_NAME
-    assert _macos_pytest_argv() == [
-        "uv",
-        "run",
-        "pytest",
-        "@tests/macos-smoke.txt",
-        "--tb=short",
-        "-m",
-        PLATFORM_MARKER,
-    ]
-
-
-def test_macos_smoke_list_selects_individual_tests() -> None:
-    # A directory or module would pull whole suites back onto the runner.
-    nodes = (TESTS_DIR / "macos-smoke.txt").read_text(encoding="utf-8").splitlines()
-    assert nodes
-    for node in nodes:
-        assert re.fullmatch(r"tests/test_\w+\.py::(?:\w+::)*test_\w+", node), node
-
-
-def test_macos_job_runs_on_pull_requests_only() -> None:
-    """The squash merge's push to `main` carries code the PR already ran here."""
-    assert _job(MACOS_JOB_ID)["if"] == PR_ONLY_IF
-    # The Linux jobs still run on `main`: they are the only check of the merged
+def test_linux_jobs_run_on_main_and_test_always_reports() -> None:
+    # The Linux jobs also run on `main`: they are the only check of the merged
     # result when the branch was behind `main` at merge time.
     for job_id in (GATES_JOB_ID, UNIT_JOB_ID):
         assert "if" not in _job(job_id), job_id
@@ -716,33 +676,6 @@ def test_integration_step_is_not_verbose() -> None:
     ]
     assert verbose == []
     assert argv[argv.index("-m") + 1] == "integration"
-
-
-def test_macos_job_installs_from_the_locked_lockfile() -> None:
-    """With no `uv lock --check` in this job, `--locked` is what stops a stale
-    lock from being silently re-resolved on the macOS runner."""
-    syncs = [
-        str(step["run"])
-        for step in _job(MACOS_JOB_ID)["steps"]
-        if str(step.get("run", "")).startswith("uv sync")
-    ]
-    assert len(syncs) == 1, syncs
-    assert "--locked" in syncs[0].split()
-    assert "--extra" in syncs[0].split()
-
-
-def test_platform_marker_is_registered_and_applied() -> None:
-    """An unregistered marker only warns, and an unapplied one selects nothing,
-    so the macOS job would pass green having run no platform tests."""
-    pytest_config = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
-    markers: list[str] = pytest_config["tool"]["pytest"]["ini_options"]["markers"]
-    assert any(m.startswith(f"{PLATFORM_MARKER}:") for m in markers), markers
-    marked = [
-        path.name
-        for path in TESTS_DIR.glob("test_*.py")
-        if f"pytest.mark.{PLATFORM_MARKER}" in path.read_text(encoding="utf-8")
-    ]
-    assert marked, f"no test file carries pytest.mark.{PLATFORM_MARKER}"
 
 
 # ---------------------------------------------------------------------------
@@ -791,12 +724,6 @@ def test_existing_freeze_step_keeps_require_tags_without_merge_into() -> None:
 
     assert REQUIRE_TAGS in tokens
     assert "--merge-into" not in tokens
-
-
-def test_macos_job_has_no_merge_freeze_step() -> None:
-    names = [s.get("name") for s in _job(MACOS_JOB_ID)["steps"]]
-
-    assert MERGE_FREEZE_STEP_NAME not in names
 
 
 # ---------------------------------------------------------------------------
@@ -900,7 +827,7 @@ def test_test_job_needs_every_ubuntu_job() -> None:
     """A future Ubuntu job must not be left out of the required check's `needs`."""
     needs = set(_job(JOB_ID)["needs"])
     all_job_ids = set(_load_workflow(CI_WORKFLOW)["jobs"])
-    assert needs == all_job_ids - {JOB_ID, MACOS_JOB_ID, PACKAGE_SMOKE_JOB_ID}
+    assert needs == all_job_ids - {JOB_ID, PACKAGE_SMOKE_JOB_ID}
     assert needs == {GATES_JOB_ID, UNIT_JOB_ID}
 
 
@@ -996,7 +923,6 @@ def test_shard_flags_appear_only_in_the_unit_step() -> None:
     runs = {
         INTEGRATION_STEP_NAME: _step(INTEGRATION_STEP_NAME, UNIT_JOB_ID)["run"],
         PARTITION_STEP_NAME: _step(PARTITION_STEP_NAME)["run"],
-        MACOS_JOB_ID: shlex.join(_macos_pytest_argv()),
     }
     for label, run in runs.items():
         # A substring match covers both `--flag value` and `--flag=value`.

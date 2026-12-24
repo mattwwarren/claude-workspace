@@ -113,10 +113,11 @@ that has no local equivalent in this list. CI runs gates 1 to 9 in the
 node id (#4327, #4540), and gate 11 on shard 1. The `test (ubuntu-latest, 3.13)`
 job combines the shard coverage, applies the floors and gate 12, and fails
 unless `test-gates` and every shard succeeded. Every gate above runs on Linux only;
-the PR-only `test-macos` job runs a serial smoke suite. Mark real OS tests
-`platform_sensitive`. Add an individual pytest node ID to `tests/macos-smoke.txt`
-only for a distinct portability risk such as flock, fork, the process table
-or BSD shell behaviour. Keep edge-case matrices on Linux.)
+the weekly `macOS Weekly` workflow runs a serial smoke suite, and pull requests
+run no macOS job. Mark real OS tests `platform_sensitive`. Add an individual
+pytest node ID to `tests/macos-smoke.txt` only for a distinct portability risk
+such as flock, fork, the process table or BSD shell behaviour. Keep edge-case
+matrices on Linux.)
 
 Gate 1 must run **standalone and first**, exactly as in CI. `uv run` locks-and-
 syncs implicitly, so any later gate silently repairs a stale `uv.lock` on disk —

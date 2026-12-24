@@ -249,33 +249,6 @@ jobs:
             echo "::warning title=CHANGELOG merge-time freeze skipped::git fetch origin ${BASE_REF} failed; the check was not run"
           fi
 
-  # Pass individual node IDs so pytest never collects the full tree on
-  # macOS. One process is enough for the portability smoke tests. Linux
-  # runs the complete unit and integration suites.
-  # `name` keeps the check name the old matrix leg reported, which branch
-  # protection requires.
-  # ci-stall-retry.yml matches this job by name to retry a runner stall (#4496):
-  # rename it there too.
-  test-macos:
-    name: test (macos-latest, 3.13)
-    if: github.event_name == 'pull_request'
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-
-      - name: Set up Python 3.13
-        run: uv python install 3.13
-
-      - name: Install dependencies
-        run: uv sync --locked --dev --extra mcp
-
-      - name: Test (macOS portability smoke)
-        run: uv run pytest @tests/macos-smoke.txt --tb=short -m platform_sensitive
-
   package-smoke:
     runs-on: ubuntu-latest
     # Observed green runs: 11-15 s (#1937)
