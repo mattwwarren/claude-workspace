@@ -295,6 +295,10 @@ class TestRestored:
         assert "restored" not in failure.model_dump()
         assert "restored" not in failure.model_dump_json()
 
+    def test_a_failure_is_not_restored_unless_the_guard_says_so(self) -> None:
+        failure = ReviewerRunFailure(role=_ROLE, reason=READ_ONLY_ROLE_WROTE)
+        assert failure.restored is False
+
 
 class TestDetails:
     def test_details_cap_paths_and_carry_no_content(

@@ -19,6 +19,7 @@ from cw.auto_dev_result.schema._vocab import (
     PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
     PLAN_UNREVIEWABLE_BLOCKER_REASON,
 )
+from cw.codex_plan._exits import _advisory_stations
 from cw.codex_plan._ledger_review import (
     advisory_failure_lines,
     ledger_verdict,
@@ -720,6 +721,22 @@ def test_a_failed_context_read_is_a_token_and_still_reviews(
     reviewed = StationsOutcome(None, plan_reviewed=True)
     assert gate(reviewed) is None
     assert run.ledger_friction == [token]
+
+
+def test_the_park_lists_only_the_advisory_runs_own_failures(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4397: a binding round before the park keeps its token out of the list."""
+    run = _run(harness())
+    earlier = f"{PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX}OSError"
+    run.ledger_friction.append(earlier)
+    restored = StationsOutcome(None, restored_roles=(PLAN_REVIEWER,))
+    with patch("cw.codex_plan._exits._run_stations", return_value=restored):
+        _, failures = _advisory_stations(run, PLAN)
+    token = f"{PLAN_STATION_WRITE_RESTORED_PREFIX}{PLAN_REVIEWER}"
+    assert run.ledger_friction == [earlier, token]
+    (line,) = failures
+    assert line.startswith(f"- {token}")
 
 
 def test_an_unusable_advisory_review_is_a_token_before_the_early_return(
