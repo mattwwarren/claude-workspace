@@ -84,18 +84,28 @@ class ReadOnlyTurnRefusedError(CwError):
     ``reason`` is the blocker reason (``codex_error`` or
     ``read_only_role_wrote``), ``details`` the blocker details, ``role`` the
     guarded role, and ``diff`` what changed (``None`` with no after-state).
+    ``restored`` (#4397) is True only when the write was reset, the git state
+    was read back equal to the before-state, and no authoritative artifact
+    changed.
     """
 
-    __slots__ = ("details", "diff", "reason", "role")
+    __slots__ = ("details", "diff", "reason", "restored", "role")
 
     def __init__(
-        self, reason: str, details: str, *, role: str, diff: SnapshotDiff | None = None
+        self,
+        reason: str,
+        details: str,
+        *,
+        role: str,
+        diff: SnapshotDiff | None = None,
+        restored: bool = False,
     ) -> None:
         super().__init__(f"{reason}: {details}")
         self.reason = reason
         self.details = details
         self.role = role
         self.diff = diff
+        self.restored = restored
 
     @property
     def snapshot_failed(self) -> bool:
@@ -246,6 +256,9 @@ class ReadOnlyTurnGuard:
             format_details(self.role, diff.head_before, diff.head_after, paths),
             role=self.role,
             diff=diff,
+            # The restore's own check reads git state only, and a reset never
+            # touches a gitignored ``.cw/`` artifact.
+            restored=outcome.restored and after.artifacts == before.artifacts,
         )
 
 

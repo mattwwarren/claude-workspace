@@ -414,7 +414,9 @@ def _guard_refusal(
     _log.warning("codex review role refused: role=%s reason=%s", role, exc.reason)
     return (
         None,
-        ReviewerRunFailure(role=role, reason=exc.reason, detail=exc.details),
+        ReviewerRunFailure(
+            role=role, reason=exc.reason, detail=exc.details, restored=exc.restored
+        ),
         _parse_codex_audit_events("", duration_seconds=duration),
         [],
     )
