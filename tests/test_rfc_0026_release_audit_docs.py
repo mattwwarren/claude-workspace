@@ -147,6 +147,8 @@ def _adr_test_problems(twin: dict[str, Any]) -> Iterator[str]:
                 yield f"{label}: neither a full mutation record nor a gap row"
             elif entry["before"]["failed"] or not entry["before"]["passed"]:
                 yield f"{label}: the test did not pass before the mutation"
+            elif not entry["after"]["failed"]:
+                yield f"{label}: the test did not fail under the mutation"
             continue
         if any(shown):
             yield f"{label}: both a mutation record and a gap row"
@@ -475,6 +477,10 @@ _RELEASE_CASES: dict[str, tuple[_Mutation, str]] = {
     "adr test that never ran": (
         _entry("adr_tests", before=_NO_RUN),
         "adr_tests[0]: the test did not pass before the mutation",
+    ),
+    "adr test that never failed": (
+        _entry("adr_tests", after={"passed": 1, "failed": 0}),
+        "adr_tests[0]: the test did not fail under the mutation",
     ),
     "adr test and gap row": (
         _entry("adr_tests", 3, node="tests/test_seam.py::test_seam"),
