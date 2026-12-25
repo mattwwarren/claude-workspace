@@ -304,13 +304,18 @@ def _clear_link(run: _Run, asset: BundleAsset, dest: Path) -> bool:
     return True
 
 
+def _edit_reason(run: _Run, asset: BundleAsset) -> str:
+    """Why a differing file cw did not write is refused: edited, or never cw's."""
+    owned = asset.entry in run.owned or asset.relpath in run.old_files
+    return REASON_EDITED if owned else REASON_FOREIGN
+
+
 def _clear_file(run: _Run, asset: BundleAsset, current: bytes) -> bool:
     """Make way for a write over a differing regular file; False when refused."""
     if _cw_wrote(run, asset.relpath, current):
         return True
     if not run.force:
-        owned = asset.entry in run.owned or asset.relpath in run.old_files
-        run.refuse(asset.relpath, REASON_EDITED if owned else REASON_FOREIGN)
+        run.refuse(asset.relpath, _edit_reason(run, asset))
         run.keep_old_file(asset.relpath)
         return False
     _backup(run, asset.relpath, move=False)
@@ -429,6 +434,11 @@ def _remove_empty_dirs(top: Path, *, include_top: bool) -> None:
             path.rmdir()
 
 
+def _orphan_modified(run: _Run, relpath: str, target: Path) -> bool:
+    """True when the orphan at *target* is not the plain file cw last wrote."""
+    return not (target.is_file() and _cw_wrote(run, relpath, target.read_bytes()))
+
+
 def _prune_file(run: _Run, relpath: str, *, entry: bool) -> None:
     """Prune one orphan file; *entry* marks a manifest entry (else a receipt file)."""
     target = run.home / relpath
@@ -439,7 +449,7 @@ def _prune_file(run: _Run, relpath: str, *, entry: bool) -> None:
             target.unlink()
             run.record(Action(ActionKind.PRUNED, relpath))
         return
-    if not (target.is_file() and _cw_wrote(run, relpath, target.read_bytes())):
+    if _orphan_modified(run, relpath, target):
         if not run.force:
             run.refuse(relpath, REASON_ORPHAN_EDITED)
             run.keep_old_file(relpath)
@@ -498,15 +508,24 @@ def _under(relpath: str, entries: Iterable[str]) -> bool:
     return any(relpath == e or relpath.startswith(f"{e}/") for e in entries)
 
 
-def _prune(run: _Run, bundle: SkillsBundle) -> None:
+def _orphans(run: _Run, bundle: SkillsBundle) -> tuple[list[str], list[str]]:
+    """Manifest entries, then receipt-only files, that *bundle* no longer ships."""
     shipped_entries = {asset.entry for asset in bundle.assets}
     shipped_files = {asset.relpath for asset in bundle.assets}
-    orphans = [e for e in run.owned_order if e not in shipped_entries]
-    for entry in orphans:
+    entries = [e for e in run.owned_order if e not in shipped_entries]
+    files = [
+        relpath
+        for relpath in sorted(run.old_files)
+        if relpath not in shipped_files and not _under(relpath, entries)
+    ]
+    return entries, files
+
+
+def _prune(run: _Run, bundle: SkillsBundle) -> None:
+    entries, files = _orphans(run, bundle)
+    for entry in entries:
         _prune_entry(run, entry)
-    for relpath in sorted(run.old_files):
-        if relpath in shipped_files or _under(relpath, orphans):
-            continue
+    for relpath in files:
         _prune_file(run, relpath, entry=False)
 
 
