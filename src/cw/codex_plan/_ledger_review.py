@@ -7,12 +7,16 @@ The codex PLAN stations call this module around the Plan Reviewer:
   resolutions).
 - :func:`reviewer_gate` records the reviewer's outcome (binding or advisory)
   and returns the ledger's verdict: invalid statuses, a deadlock, open
-  blocking gaps or open decisions. A binding write failure blocks
-  ``codex_error``; an advisory one is a friction token only. Before a valid
+  blocking gaps or open decisions. A binding ledger failure blocks
+  ``codex_error``; an advisory one, an untrusted ledger included, is a
+  friction token only (#4397), as is an advisory reviewer whose output was
+  unusable. Before a valid
   binding review is recorded, a ``resolved`` on a decision this dispatch
   did not attribute an answer to is recorded ``open`` instead (#4256).
 - :func:`record_revision_disputes` records one revise turn's disputes and the
   ids it was asked to fix.
+- :func:`advisory_failure_lines` renders an advisory run's failure tokens for
+  the park comment.
 
 It never imports ``cw.codex_plan._exits``: the exits and the round loop both
 sit above it. Logs carry ids and exception classes only, never finding text.
@@ -21,7 +25,7 @@ sit above it. Logs carry ids and exception classes only, never finding text.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from cw.auto_dev_result.schema._vocab import (
     PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
@@ -45,8 +49,11 @@ from cw.plan_ledger import (
     status_errors,
 )
 from cw.plan_review import (
+    ADVISORY_UNUSABLE_PREFIX,
     PLAN_DECISION_UNATTRIBUTED_PREFIX,
+    PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX,
     PLAN_LEDGER_NOT_RECORDED_PREFIX,
+    PLAN_STATION_WRITE_RESTORED_PREFIX,
     PLAN_STATUS_IGNORED_PREFIX,
     kept_disputes,
 )
@@ -87,12 +94,22 @@ def resolve_command(run: _Run) -> str:
 def reviewer_context(run: _Run, plan_text: str) -> str:
     """The Plan Reviewer's ledger block; ``""`` on a clean first pass.
 
-    An unreadable ledger also gives ``""``: the record step decides what an
-    untrusted ledger means.
+    An unreadable ledger also gives ``""``, on either kind of run, and records
+    a friction token (#4397): the reviewer still runs, and the record step
+    decides what the failure means.
     """
     try:
         ledger = current_ledger(run.client, run.task.ticket_id)
-    except (LedgerError, OSError):
+    except (LedgerError, OSError) as exc:
+        _log.warning(
+            "plan ledger context unavailable ticket_id=%s client=%s error=%s",
+            run.task.ticket_id,
+            run.client.name,
+            type(exc).__name__,
+        )
+        run.ledger_friction.append(
+            f"{PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX}{type(exc).__name__}"
+        )
         return ""
     return view.reviewer_context(ledger, plan_text, row_resolutions(run))
 
@@ -107,6 +124,39 @@ def open_finding_lines(run: _Run, *, exclude: Collection[str] = ()) -> list[str]
     except (LedgerError, OSError):
         return []
     return view.open_finding_lines(ledger, exclude=exclude)
+
+
+#: The tokens a park comment lists under ``### Advisory run failures`` (#4397).
+_ADVISORY_FAILURE_PREFIXES: Final = (
+    PLAN_LEDGER_NOT_RECORDED_PREFIX,
+    PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX,
+    ADVISORY_UNUSABLE_PREFIX,
+    PLAN_STATION_WRITE_RESTORED_PREFIX,
+)
+#: What the operator does about a reverted write. The guard cannot tell the
+#: station's write from an edit someone else made during the turn.
+_RECOVER_WRITE: Final = (
+    " (the write was reverted, along with any other edit made during the turn;"
+    " run `cw event tail --type read_only_role.refused` for the pinned ref and"
+    " recover anything worth keeping from it)"
+)
+
+
+def advisory_failure_lines(tokens: Sequence[str]) -> list[str]:
+    """The park comment's failure lines for one advisory run's friction *tokens*.
+
+    Every other token of the run (a delta downgrade, for one) is left out.
+    """
+    return [
+        f"- {token}"
+        + (
+            _RECOVER_WRITE
+            if token.startswith(PLAN_STATION_WRITE_RESTORED_PREFIX)
+            else ""
+        )
+        for token in tokens
+        if token.startswith(_ADVISORY_FAILURE_PREFIXES)
+    ]
 
 
 def _record(
@@ -206,12 +256,16 @@ def _untrusted_block(run: _Run, exc: LedgerUntrustedError) -> StationBlock:
 def _recorded(
     run: _Run, plan_text: str, stations: StationsOutcome, *, binding: bool
 ) -> tuple[PlanLedger, tuple[str, ...]] | StationBlock | None:
-    """Record the review; the ledger and status errors, or the failure's block."""
+    """Record the review; the ledger and status errors, or the failure's block.
+
+    Any failure of an advisory record, an untrusted ledger included, is a
+    friction token and ``None``: it keeps the park (#4397).
+    """
     try:
         before, after, errors = _record(run, plan_text, stations, binding=binding)
-    except LedgerUntrustedError as exc:
-        return _untrusted_block(run, exc)
     except (CwError, OSError) as exc:
+        if binding and isinstance(exc, LedgerUntrustedError):
+            return _untrusted_block(run, exc)
         not_recorded(run, exc)
         if not binding:
             return None
@@ -230,6 +284,10 @@ def _recorded(
 def _judge(
     run: _Run, stations: StationsOutcome, plan_text: str, *, binding: bool
 ) -> StationBlock | None:
+    if not binding and stations.unusable is not None:
+        run.ledger_friction.append(
+            f"{ADVISORY_UNUSABLE_PREFIX}{stations.unusable.value}"
+        )
     if not stations.reviewer_findings and not stations.plan_reviewed:
         return None
     recorded = _recorded(run, plan_text, stations, binding=binding)
@@ -280,6 +338,7 @@ def record_revision_disputes(
 
 
 __all__ = [
+    "advisory_failure_lines",
     "ledger_verdict",
     "not_recorded",
     "open_finding_lines",

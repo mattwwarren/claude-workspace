@@ -2895,6 +2895,13 @@ turn; when the write was attributable it pinned it, recorded one
 `read_only_role.refused` event, and reset the worktree to its before-state.
 The row is `BLOCKED_ON_USER`, not retry-eligible.
 
+On an advisory codex plan station run (a park), a write that was verifiably
+restored does not cause this block (#4397): the park keeps its own reason and
+comment, that station's output is discarded, and
+`plan_station_write_restored: <role>` appears in `friction_highlights` and
+under `### Advisory run failures`. Steps 1 and 2 still apply, because the
+reverted write can include an edit someone else made during the turn.
+
 1. Read the refusal. A detached lane job has no terminal, so the ref is only in
    the WARNING log and the event:
 
@@ -5410,14 +5417,18 @@ document; cw, outside the turn, does everything else:
   the stations records the Plan Reviewer's findings (never Plan Soundness's)
   in `state_dir()/plan_ledgers/<client>/<ticket>/<sha256>.json`; the row's
   `plan_ledger_digest` names the current file. A file that is missing,
-  tampered with or unreadable blocks the stage `codex_error` with details
-  `plan ledger untrusted: <missing|mismatch|invalid|too_new>`
-  (`retry_eligible: false`), before any park comment, revision turn or
-  `.cw/plan.md` write; requeueing hits the same block. A write that is
-  refused (over a size or count cap) or fails (disk error, lock timeout, the
-  row moved underneath it) on an advisory review never blocks: the previous
-  ledger and digest stay, nothing is truncated, and the result carries
-  `plan_ledger_not_recorded: <error class>`. Since #4254, the same failure on
+  tampered with or unreadable blocks a binding review `codex_error` with
+  details `plan ledger untrusted: <missing|mismatch|invalid|too_new>`
+  (`retry_eligible: false`), before any revision turn or `.cw/plan.md` write;
+  requeueing hits the same block. On an advisory review (a park) no ledger
+  failure blocks, on either lane (#4397): an untrusted file, or a write that
+  is refused (over a size or count cap) or fails (disk error, lock timeout,
+  the row moved underneath it), leaves the previous ledger and digest in
+  place, truncates nothing, and puts `plan_ledger_not_recorded: <error class>`
+  in `friction_highlights` and under `### Advisory run failures` in the park
+  comment. A ledger that cannot be read before the Plan Reviewer runs adds
+  `plan_ledger_context_unavailable: <error class>` on either kind of review,
+  and the reviewer still runs. Since #4254, the same failure on
   a binding review (the Plan Reviewer review that gates the plan, including
   the one after each revision) blocks `codex_error`, `retry_eligible: false`,
   details `plan ledger not recorded: <error class>`, with no `.cw/plan.md`
@@ -5438,7 +5449,11 @@ document; cw, outside the turn, does everything else:
     or `resolved`), and `reopened` with a cause for a resolved id a change
     broke again. A missing, duplicate or unknown status, or `open` on a
     resolved id, blocks `plan_unreviewable` with `Plan Reviewer returned
-    invalid statuses: ...` and no revision. A single `resolved` on an already
+    invalid statuses: ...` and no revision. After a transient
+    `plan-ledger context` failure with open findings, `record` can block
+    `plan_unreviewable` for invalid statuses; the
+    `plan_ledger_context_unavailable: <class>` token in `friction_highlights`
+    shows the cause. A single `resolved` on an already
     resolved id is ignored and adds the friction token `plan status ignored:
     Plan Reviewer <id> reason=already_resolved`.
   - **Disputes.** The reviser may return `disputes: [{id, evidence}]` for a

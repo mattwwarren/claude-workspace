@@ -21,6 +21,7 @@ from cw.plan_ledger import (
     FindingKind,
     FindingStatus,
     LedgerError,
+    LedgerUntrustedError,
     PlanLedger,
     current_ledger,
     open_obligations,
@@ -30,6 +31,7 @@ from cw.plan_ledger import (
 from cw.plan_ledger import _record as ledger_record
 from cw.plan_ledger import _review as ledger_review
 from cw.plan_review import (
+    ADVISORY_UNUSABLE_PREFIX,
     PLAN_DECISION_UNATTRIBUTED_PREFIX,
     PLAN_DISPUTE_IGNORED_PREFIX,
     PLAN_LEDGER_NOT_RECORDED_PREFIX,
@@ -440,7 +442,7 @@ def test_an_unusable_advisory_review_never_blocks_or_resets(
     assert verdict.action is Disposition.PROCEED
     assert verdict.reason is VerdictReason.ADVISORY
     assert verdict.revisions_used == 0
-    assert any(t.startswith(service.ADVISORY_UNUSABLE_PREFIX) for t in verdict.friction)
+    assert any(t.startswith(ADVISORY_UNUSABLE_PREFIX) for t in verdict.friction)
     assert commits == []
     assert _stored().revisions_used == 1
 
@@ -464,6 +466,21 @@ def test_an_advisory_write_failure_is_a_friction_token(
     verdict = _record(client, _message(_binding_gap()), advisory=True)
     assert verdict.friction == [f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}LedgerError"]
     with pytest.raises(LedgerError, match="store refused"):
+        _record(client, _message(_binding_gap()))
+
+
+def test_an_untrusted_ledger_keeps_the_advisory_run_and_stops_the_binding_one(
+    client: ClientConfig,
+) -> None:
+    """#4397 R1: untrusted is a failure like any other on the advisory run."""
+    seed_queue([make_task(plan_ledger_digest="a" * 64)])
+    verdict = _record(client, _message(_binding_gap()), advisory=True)
+    assert verdict.action is Disposition.PROCEED
+    assert verdict.reason is VerdictReason.ADVISORY
+    assert verdict.friction == [
+        f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}LedgerUntrustedError"
+    ]
+    with pytest.raises(LedgerUntrustedError):
         _record(client, _message(_binding_gap()))
 
 
@@ -823,6 +840,18 @@ def test_context_carries_the_ledger_the_verdicts_and_the_instructions(
     assert service.VERDICTS_UNAVAILABLE in service.context_text(
         client, ACME_TICKET, PLAN_B, None
     )
+
+
+def test_the_unledgered_context_is_the_verdicts_and_the_instructions() -> None:
+    """#4397 R8: everything the reviewer needs except the ledger block."""
+    none = service.unledgered_context_text(
+        QuoteVerdicts(quotes_checked=1, unmatched=[])
+    )
+    assert none == (
+        f"## Mechanical ticket-quote verdicts\n\n{service.VERDICTS_NONE}\n\n"
+        f"{PLAN_REVIEWER_CLAUDE_OUTPUT_INSTRUCTIONS}"
+    )
+    assert service.VERDICTS_UNAVAILABLE in service.unledgered_context_text(None)
 
 
 def _resolve_stored(finding_id: str) -> None:

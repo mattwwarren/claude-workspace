@@ -320,7 +320,10 @@ authoritative `.cw/` artifacts and every ignore source; ignored caches are not
 a change. A refusal outranks the turn's own result. An attributable write is
 pinned under `refs/cw/read-only-role-writes/`, audited by one
 `read_only_role.refused` event and only then reset; anything else is preserved
-and the stage stops (`read_only_role_wrote`). The tracker courier runs in
+and the stage stops (`read_only_role_wrote`). One exception (#4397): an
+advisory codex plan station whose write was verifiably restored (the git state
+and the `.cw/` artifacts read back equal) keeps the park, which lists the
+write; its output is discarded. The tracker courier runs in
 a scratch directory under a git-free scratch guard. Codex reviewers inherit
 the developer's Codex settings and run directly without a filesystem probe.
 On an unchanged checkout one before and one after snapshot suffice. Recovery

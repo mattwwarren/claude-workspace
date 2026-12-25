@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from cw.codex_plan._ledger_review import (
+    advisory_failure_lines,
     not_recorded,
     open_finding_lines,
     reviewer_context,
@@ -50,6 +51,7 @@ from cw.models import OrchestratorEventType, Stage
 from cw.plan_decisions import parse_plan_decisions
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
 from cw.plan_ledger import complete_lineage
+from cw.plan_review import PLAN_STATION_WRITE_RESTORED_PREFIX
 from cw.stage_verification.plan_gates import (
     CODEX_PLAN_ARTIFACT_MISSING,
     check_artifact,
@@ -160,8 +162,9 @@ def _run_stations(run: _Run, plan_text: str, *, binding: bool) -> StationsOutcom
     """Both stations over *plan_text*, guarded as the run's ticket (#4249).
 
     The Plan Reviewer is ledgered (#4245, #4254): it reads the ledger's
-    context and its outcome goes through the ledger gate, so an untrusted
-    ledger or a failed binding write comes back as a ``codex_error`` block.
+    context and its outcome goes through the ledger gate, so on a binding run
+    an untrusted ledger or a failed write comes back as a ``codex_error``
+    block; on an advisory run either is a friction token (#4397).
     """
     return run_plan_stations(
         runner=run.runner,
@@ -182,7 +185,8 @@ def _advisory_refusal(
 ) -> _Exit | None:
     """The blocked exit for an advisory run the read-only guard refused.
 
-    An advisory outcome blocks only on a guard refusal (#4249): the exit is
+    An advisory outcome blocks only on a station write the guard did not
+    verifiably restore (#4249, #4397): the exit is
     blocked with the guard's reason and details, non-retryable, and posts no
     park comment.
     """
@@ -231,10 +235,21 @@ def _close_ledger(run: _Run) -> None:
 
 def _advisory_stations(
     run: _Run, plan_text: str, prior: StationsOutcome | None = None
-) -> StationsOutcome:
-    """The advisory stations, ledgered before *prior*'s records are carried."""
+) -> tuple[StationsOutcome, list[str]]:
+    """The advisory stations and the park comment's failure lines (#4397).
+
+    Ledgered before *prior*'s records are carried. The lines cover only the
+    tokens this run added. A restored station write is recorded here, before
+    the caller checks for a refusal, so a later station's block keeps it.
+    """
+    before = len(run.ledger_friction)
     stations = _run_stations(run, plan_text, binding=False)
-    return stations if prior is None else stations.carrying(prior)
+    run.ledger_friction.extend(
+        f"{PLAN_STATION_WRITE_RESTORED_PREFIX}{role}"
+        for role in stations.restored_roles
+    )
+    failures = advisory_failure_lines(run.ledger_friction[before:])
+    return (stations if prior is None else stations.carrying(prior)), failures
 
 
 def _park(
@@ -254,7 +269,7 @@ def _park(
     # Read before the advisory run: these are the ids its reviewer is told
     # not to restate (#4254).
     open_findings = open_finding_lines(run)
-    stations = _advisory_stations(run, plan_text, prior)
+    stations, failures = _advisory_stations(run, plan_text, prior)
     refused = _advisory_refusal(run, stations, draft_fingerprint)
     if refused is not None:
         return refused
@@ -267,6 +282,7 @@ def _park(
         advisory_findings=stations.findings,
         mismatch=check.mismatch is not None,
         open_findings=open_findings,
+        advisory_failures=failures,
     )
     exit_ = _Exit(result, comment, run.worktree / PLAN_DRAFT_RELATIVE_PATH, "park")
     return _with_station_record(exit_, stations)
@@ -291,7 +307,7 @@ def _consolidated_block(
     draft_fingerprint = _write_draft_best_effort(run, plan_text)
     parked = _bound(run, check.result, bind_draft=draft_fingerprint is not None)
     open_findings = open_finding_lines(run)
-    stations = _advisory_stations(run, plan_text)
+    stations, failures = _advisory_stations(run, plan_text)
     refused = _advisory_refusal(run, stations, draft_fingerprint)
     if refused is not None:
         return refused
@@ -305,6 +321,7 @@ def _consolidated_block(
         mismatch=check.mismatch is not None,
         note=note,
         open_findings=open_findings,
+        advisory_failures=failures,
     )
     exit_ = run.blocked(
         STAGE_SCAN_COMPLETE,

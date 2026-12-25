@@ -19,7 +19,9 @@ from cw.auto_dev_result.schema._vocab import (
     PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
     PLAN_UNREVIEWABLE_BLOCKER_REASON,
 )
+from cw.codex_plan._exits import _advisory_stations
 from cw.codex_plan._ledger_review import (
+    advisory_failure_lines,
     ledger_verdict,
     not_recorded,
     open_finding_lines,
@@ -56,12 +58,16 @@ from cw.plan_ledger import (
 )
 from cw.plan_ledger import _review as ledger_review
 from cw.plan_review import (
+    ADVISORY_UNUSABLE_PREFIX,
     OPEN_DECISIONS_HEADER,
     PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX,
     PLAN_DISPUTE_IGNORED_PREFIX,
+    PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX,
     PLAN_LEDGER_NOT_RECORDED_PREFIX,
     PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_STATION_WRITE_RESTORED_PREFIX,
     PLAN_STATUS_IGNORED_PREFIX,
+    VerdictReason,
 )
 from cw.usage_flow import MUST_FIX_LINE_PREFIX, OPEN_DECISIONS_DETAILS_HEADER
 from tests._codex_review_helpers import TEST_OWNER
@@ -669,17 +675,102 @@ def test_an_advisory_write_failure_is_only_a_friction_token(
     assert run.ledger_friction == [f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}OSError"]
 
 
-@pytest.mark.parametrize("binding", [True, False])
-def test_an_untrusted_ledger_blocks_codex_error_on_either_kind_of_run(
-    harness: Callable[..., Harness], binding: bool
+def test_an_untrusted_ledger_blocks_codex_error_on_a_binding_run(
+    harness: Callable[..., Harness],
 ) -> None:
     h = harness(task_updates={"plan_ledger_digest": "a" * 64})
-    outcome, runner, _ = _review(h, reviewer_reply(), binding=binding)
+    outcome, runner, run = _review(h, reviewer_reply())
     block = _block(outcome)
     assert block.reason == CODEX_ERROR
     assert block.details == "plan ledger untrusted: missing"
     assert block.retry_eligible is False
     assert len(runner.calls) == 1
+    # The context read failed first; the record step decided (#4397 R5).
+    assert run.ledger_friction == [
+        f"{PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX}LedgerUntrustedError"
+    ]
+
+
+def test_an_untrusted_ledger_is_only_friction_on_an_advisory_run(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4397 R1: every failed advisory-run ledger call keeps the park."""
+    h = harness(task_updates={"plan_ledger_digest": "a" * 64})
+    outcome, runner, run = _review(h, reviewer_reply(), binding=False)
+    assert outcome.block is None
+    assert len(runner.calls) == 2
+    assert run.ledger_friction == [
+        f"{PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX}LedgerUntrustedError",
+        f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}LedgerUntrustedError",
+    ]
+
+
+@pytest.mark.parametrize("binding", [True, False])
+def test_a_failed_context_read_is_a_token_and_still_reviews(
+    harness: Callable[..., Harness], binding: bool
+) -> None:
+    """#4397 R3, R5: a transient read failure never stops the reviewer."""
+    run = _run(_seeded(harness, _preset()))
+    with patch(
+        "cw.codex_plan._ledger_review.current_ledger", side_effect=OSError("gone")
+    ):
+        assert reviewer_context(run, PLAN) == ""
+    token = f"{PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX}OSError"
+    assert run.ledger_friction == [token]
+    gate = reviewer_gate(run, PLAN, binding=binding)
+    reviewed = StationsOutcome(None, plan_reviewed=True)
+    assert gate(reviewed) is None
+    assert run.ledger_friction == [token]
+
+
+def test_the_park_lists_only_the_advisory_runs_own_failures(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4397: a binding round before the park keeps its token out of the list."""
+    run = _run(harness())
+    earlier = f"{PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX}OSError"
+    run.ledger_friction.append(earlier)
+    restored = StationsOutcome(None, restored_roles=(PLAN_REVIEWER,))
+    with patch("cw.codex_plan._exits._run_stations", return_value=restored):
+        _, failures = _advisory_stations(run, PLAN)
+    token = f"{PLAN_STATION_WRITE_RESTORED_PREFIX}{PLAN_REVIEWER}"
+    assert run.ledger_friction == [earlier, token]
+    (line,) = failures
+    assert line.startswith(f"- {token}")
+
+
+def test_an_unusable_advisory_review_is_a_token_before_the_early_return(
+    harness: Callable[..., Harness],
+) -> None:
+    run = _run(harness())
+    unusable = StationsOutcome(None, unusable=VerdictReason.REVIEWER_NOT_OK)
+    assert reviewer_gate(run, PLAN, binding=False)(unusable) is None
+    assert run.ledger_friction == [f"{ADVISORY_UNUSABLE_PREFIX}reviewer_not_ok"]
+
+
+def test_an_unusable_binding_review_adds_no_token(
+    harness: Callable[..., Harness],
+) -> None:
+    run = _run(harness())
+    unusable = StationsOutcome(None, unusable=VerdictReason.REVIEWER_NOT_OK)
+    assert reviewer_gate(run, PLAN, binding=True)(unusable) is None
+    assert run.ledger_friction == []
+
+
+def test_the_park_lines_keep_only_the_failure_tokens() -> None:
+    kept = [
+        f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}OSError",
+        f"{PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX}OSError",
+        f"{ADVISORY_UNUSABLE_PREFIX}reviewer_not_ok",
+        f"{PLAN_STATION_WRITE_RESTORED_PREFIX}{PLAN_REVIEWER}",
+    ]
+    dropped = f"{PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX}{PLAN_REVIEWER} PF-1"
+    tokens = [token for each in kept for token in (dropped, each)]
+    lines = advisory_failure_lines(tokens)
+    assert lines[:3] == [f"- {token}" for token in kept[:3]]
+    (restored,) = lines[3:]
+    assert restored.startswith(f"- {kept[3]}")
+    assert "`cw event tail --type read_only_role.refused`" in restored
 
 
 def test_the_delta_downgrade_token_differs_from_the_rule_downgrade_token(

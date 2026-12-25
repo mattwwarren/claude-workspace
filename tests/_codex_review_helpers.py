@@ -83,6 +83,15 @@ def guard_repo(tmp_path: Path, name: str = "wt") -> Path:
     return repo
 
 
+def switch_branch_write(repo: Path) -> None:
+    """A role write the read-only guard cannot restore: a branch change (#4397).
+
+    A write to a plain file is attributable and restored, so a test of the
+    not-restored path uses this one.
+    """
+    git_in(repo, "checkout", "-q", "-B", "stray-branch")
+
+
 # The redacted observed `gh issue view 2633 --json comments` payload (#2633).
 _OBSERVED_COMMENTS_FIXTURE = (
     Path(__file__).parent / "fixtures" / "gh_issue_comments_2633.json"

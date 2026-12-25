@@ -26,6 +26,7 @@ from cw.read_only_guard import (
     _verify,
 )
 from cw.read_only_guard._verify import format_details
+from cw.review_findings import ReviewerRunFailure
 from tests._shared.git_repos import commit_tracked_file
 
 if TYPE_CHECKING:
@@ -206,6 +207,97 @@ class TestVerify:
 
         _guarded(repo, _cache)
         assert events == []
+
+
+def _stray(repo: Path) -> None:
+    (repo / "stray.txt").write_text("x\n", encoding="utf-8")
+
+
+def _refused(repo: Path, turn: Callable[[], object]) -> ReadOnlyTurnRefusedError:
+    with pytest.raises(ReadOnlyTurnRefusedError) as info:
+        _guarded(repo, turn)
+    return info.value
+
+
+class TestRestored:
+    """#4397 R7: ``restored`` is True only for a verified, complete restore."""
+
+    def test_a_restored_write_says_so(self, repo: Path, events: list[Any]) -> None:
+        refused = _refused(repo, lambda: _stray(repo))
+        assert refused.restored is True
+        assert not (repo / "stray.txt").exists()
+        assert events[0][1]["reset_requested"] is True
+
+    def test_a_pre_dirty_tree_is_not_restored(
+        self, repo: Path, events: list[Any]
+    ) -> None:
+        (repo / "a.py").write_text("x = 2\n", encoding="utf-8")
+        assert _refused(repo, lambda: _stray(repo)).restored is False
+        assert events[0][1]["why_not"] == "before_dirty"
+
+    def test_an_unreadable_after_state_is_not_restored(
+        self, repo: Path, events: list[Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        guard = _OWNER.guard(repo, _ROLE)
+        guard.before()
+
+        def _boom(*_a: object, **_k: object) -> object:
+            msg = "git gone"
+            raise CwError(msg)
+
+        monkeypatch.setattr(_verify, "take_snapshot", _boom)
+        with pytest.raises(ReadOnlyTurnRefusedError) as info:
+            guard.verify()
+        assert info.value.restored is False
+
+    def test_a_failed_restore_step_is_not_restored(
+        self, repo: Path, events: list[Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            _restore, "_reset", lambda *_a: (None, _restore.STEP_CHECKOUT)
+        )
+        assert _refused(repo, lambda: _stray(repo)).restored is False
+        assert (repo / "stray.txt").exists()
+
+    def test_a_failed_audit_is_not_restored(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _boom(*_a: object, **_k: object) -> None:
+            msg = "inbox locked"
+            raise OSError(msg)
+
+        monkeypatch.setattr(_restore, "record_event", _boom)
+        assert _refused(repo, lambda: _stray(repo)).restored is False
+        assert (repo / "stray.txt").exists()
+
+    def test_a_changed_ignored_artifact_beside_a_restored_write_is_not_restored(
+        self, repo: Path, events: list[Any]
+    ) -> None:
+        """The git state comes back but ``.cw/plan.md`` keeps the turn's edit."""
+        plan = repo / ".cw" / "plan.md"
+        plan.parent.mkdir()
+        plan.write_text("# plan\n", encoding="utf-8")
+
+        def _both() -> None:
+            (repo / "a.py").write_text("x = 9\n", encoding="utf-8")
+            plan.write_text("# rewritten\n", encoding="utf-8")
+
+        assert _refused(repo, _both).restored is False
+        assert (repo / "a.py").read_text(encoding="utf-8") == "x = 1\n"
+        assert plan.read_text(encoding="utf-8") == "# rewritten\n"
+        assert events[0][1]["reset_requested"] is True
+
+    def test_the_failure_record_never_serializes_restored(self) -> None:
+        failure = ReviewerRunFailure(
+            role=_ROLE, reason=READ_ONLY_ROLE_WROTE, restored=True
+        )
+        assert failure.restored is True
+        assert "restored" not in failure.model_dump()
+        assert "restored" not in failure.model_dump_json()
+
+    def test_a_failure_is_not_restored_unless_the_guard_says_so(self) -> None:
+        failure = ReviewerRunFailure(role=_ROLE, reason=READ_ONLY_ROLE_WROTE)
+        assert failure.restored is False
 
 
 class TestDetails:

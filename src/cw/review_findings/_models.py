@@ -684,6 +684,9 @@ class ReviewerRunFailure(BaseModel):
     # rejection reported, and the ``shard i/n`` of a sharded round. Additive
     # and default-empty like the tally above.
     detail: str = ""
+    # #4397: a read-only guard refusal whose write was verifiably restored.
+    # In-process only: never serialized.
+    restored: bool = Field(default=False, exclude=True)
 
 
 class StrippedEscalation(BaseModel):

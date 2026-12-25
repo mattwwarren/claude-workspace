@@ -21,8 +21,12 @@ advisory, and their findings ride in the park comment.
 From #4254 the Plan Reviewer is ledgered: the caller passes the ledger's
 context (inserted before the output instructions) and a reviewer gate, which
 records the review and returns the ledger's verdict in place of the severity
-block. A structural block still wins over a ledger verdict, a ledger
-``codex_error`` wins over both, and any gate block stops the loop.
+block. A structural block still wins over a ledger verdict and a ledger
+``codex_error`` wins over both.
+
+Only one thing stops an advisory run (#4397): a station write the read-only
+guard could not verifiably restore. A restored one discards that turn's output,
+is listed with the findings and lets the next station run.
 """
 
 from __future__ import annotations
@@ -49,6 +53,7 @@ from cw.codex_plan._soundness_waiver import waivable_documents
 from cw.codex_review import (
     CODEX_ERROR,
     CODEX_MODEL_CAPACITY,
+    CODEX_REVIEW_UNPARSEABLE,
     CODEX_USAGE_LIMIT,
     PLAN_REVIEWER_ROLE,
     PLAN_SOUNDNESS_REVIEWER_ROLE,
@@ -73,6 +78,7 @@ from cw.plan_review._plan_schema import (
     PlanStationDocument,
     parse_plan_reviewer_output,
 )
+from cw.plan_review._verdict import VerdictReason
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 
 if TYPE_CHECKING:
@@ -150,6 +156,9 @@ class StationBlock:
     (never in *must_fix*, so the reviser is never asked to fix one), and
     *ledger*, the stored ledger it was judged on (RFC 0024 P8), from which
     the round loop takes :func:`cw.plan_review.next_action`.
+
+    ``restored`` marks a read-only guard refusal whose write was verifiably
+    reverted (#4397), which an advisory run survives.
     """
 
     reason: str
@@ -161,6 +170,7 @@ class StationBlock:
     asked_ids: tuple[str, ...] = ()
     decision_section: str = ""
     ledger: PlanLedger | None = None
+    restored: bool = False
 
 
 @dataclass(frozen=True)
@@ -192,6 +202,11 @@ class StationsOutcome:
     #: its cause (#4254).
     statuses: tuple[FindingStatusReport, ...] = ()
     causes: tuple[str | None, ...] = ()
+    #: Why the Plan Reviewer's returned output cannot be used (#4397); ``None``
+    #: when it can, or when the turn returned no output at all.
+    unusable: VerdictReason | None = None
+    #: The advisory stations whose write the read-only guard restored (#4397).
+    restored_roles: tuple[str, ...] = ()
 
     @property
     def clean(self) -> bool:
@@ -255,9 +270,14 @@ def _format_finding(role: str, finding: Finding) -> str:
 
 def _failure_block(failure: ReviewerRunFailure) -> StationBlock:
     if failure.reason == READ_ONLY_ROLE_WROTE:
-        # The guard's own details (role, HEAD change, paths), never retryable,
-        # and returned by the station loop even on an advisory run (#4249).
-        return StationBlock(READ_ONLY_ROLE_WROTE, failure.detail, retry_eligible=False)
+        # The guard's own details (role, HEAD change, paths), never retryable;
+        # unless restored, it blocks even an advisory run (#4249, #4397).
+        return StationBlock(
+            READ_ONLY_ROLE_WROTE,
+            failure.detail,
+            retry_eligible=False,
+            restored=failure.restored,
+        )
     detail = f" ({failure.detail})" if failure.detail else ""
     details = f"{failure.role} station failed: {failure.reason}{detail}"
     if failure.reason in _RETRYABLE_FAILURES:
@@ -273,6 +293,7 @@ class _ReviewerRecord:
     reviewed: bool = False
     statuses: tuple[FindingStatusReport, ...] = ()
     causes: tuple[str | None, ...] = ()
+    unusable: VerdictReason | None = None
 
 
 def _ledger_values(
@@ -302,18 +323,27 @@ def _reviewer_record(
     Empty on a failure, a document count other than one, or a document of
     another role; otherwise its findings, statuses and causes, reviewed only
     when its status is ``ok`` and no item was rejected.
+
+    ``unusable`` classifies output that was returned but cannot be used, by the
+    claude lane's two reasons (#4397). A turn that returned none (a crash, a
+    timeout, a provider limit, a guard refusal) has no reason.
     """
-    if failures or len(documents) != 1:
-        return _ReviewerRecord()
+    if failures:
+        unparseable = failures[0].reason == CODEX_REVIEW_UNPARSEABLE
+        return _ReviewerRecord(
+            unusable=VerdictReason.REVIEWER_OUTPUT_UNPARSEABLE if unparseable else None
+        )
+    if len(documents) != 1 or documents[0].reviewer_role != PLAN_REVIEWER:
+        return _ReviewerRecord(unusable=VerdictReason.REVIEWER_NOT_OK)
     document = documents[0]
-    if document.reviewer_role != PLAN_REVIEWER:
-        return _ReviewerRecord()
+    reviewed = document.status == "ok" and not rejected
     statuses, causes = _ledger_values(document)
     return _ReviewerRecord(
         tuple(document.findings),
-        document.status == "ok" and not rejected,
+        reviewed,
         statuses,
         causes,
+        unusable=None if reviewed else VerdictReason.REVIEWER_NOT_OK,
     )
 
 
@@ -381,6 +411,7 @@ class _Tally:
     records: list[SpecRecord] = field(default_factory=list)
     reviewer: _ReviewerRecord = field(default_factory=_ReviewerRecord)
     waived_documents: list[str] = field(default_factory=list)
+    restored_roles: list[str] = field(default_factory=list)
 
     def outcome(self, block: StationBlock | None) -> StationsOutcome:
         return StationsOutcome(
@@ -393,24 +424,23 @@ class _Tally:
             waived_documents=tuple(self.waived_documents),
             statuses=self.reviewer.statuses,
             causes=self.reviewer.causes,
+            unusable=self.reviewer.unusable,
+            restored_roles=tuple(self.restored_roles),
         )
 
 
 def _gated(
     tally: _Tally, block: StationBlock | None, gate: ReviewerGate
-) -> tuple[StationBlock | None, bool]:
-    """The reviewer's block after the ledger gate, and whether the loop stops.
+) -> StationBlock | None:
+    """The reviewer's block after the ledger gate.
 
     The gate sees the reviewer-only outcome. Its block applies when there is
-    no structural block or it is a ``codex_error``; any gate block stops the
-    loop, so an advisory run never loses an untrusted-ledger block.
+    no structural block or it is a ``codex_error``.
     """
     verdict = gate(tally.outcome(block))
-    if verdict is None:
-        return block, False
-    if block is None or verdict.reason == CODEX_ERROR:
-        return verdict, True
-    return block, True
+    if verdict is not None and (block is None or verdict.reason == CODEX_ERROR):
+        return verdict
+    return block
 
 
 def _run_station(
@@ -494,10 +524,10 @@ def run_plan_stations(
 
     *binding* (a completing exit): the first non-clean station returns its
     block and later stations do not run. Advisory (a park exit): every station
-    runs and only its findings are kept; the outcome blocks only on a station
-    the read-only guard refused (*owner*, #4249), which stops the loop on
-    either kind of run. *reviewer_context* and *reviewer_gate* ledger the
-    Plan Reviewer (#4254); a gate block stops the loop on either kind of run.
+    runs and only its findings are kept; the outcome blocks, and the loop
+    stops, only on a station write the read-only guard (*owner*, #4249) did
+    not verifiably restore (#4397). *reviewer_context* and *reviewer_gate*
+    ledger the Plan Reviewer (#4254).
     """
     fallback = _load_agent_spec_fallback_gate(worktree)
     tally = _Tally()
@@ -534,14 +564,16 @@ def run_plan_stations(
             severity_gate=gate is None,
         )
         tally.findings.extend(lines)
-        stop = False
         if gate is not None:
-            block, stop = _gated(tally, block, gate)
-        if block is not None and (
-            stop or binding or block.reason == READ_ONLY_ROLE_WROTE
-        ):
+            block = _gated(tally, block, gate)
+        if block is None:
+            continue
+        unrestored = block.reason == READ_ONLY_ROLE_WROTE and not block.restored
+        if binding or unrestored:
             return tally.outcome(block)
-        if block is not None and not binding and not block.restates_findings:
+        if block.restored:
+            tally.restored_roles.append(role)
+        if not block.restates_findings:
             tally.findings.append(f"- {block.details}")
     return tally.outcome(None)
 

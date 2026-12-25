@@ -30,6 +30,7 @@ from cw.plan_review import (
     ReviseReceipt,
     render_rule_list,
 )
+from cw.plan_review import _service as service
 from cw.plan_review._instructions import PLAN_REVIEWER_CLAUDE_OUTPUT_INSTRUCTIONS
 from cw.plan_review._service import VERDICTS_NONE, VERDICTS_UNAVAILABLE
 from cw.usage_flow import MUST_FIX_LINE_PREFIX
@@ -273,6 +274,93 @@ def test_an_unreadable_input_file_exits_one(runner: CliRunner, tmp_path: Path) -
     result = _run(runner, "context", "--plan", str(tmp_path / "absent.md"))
     assert result.exit_code == 1
     assert "Cannot read --plan file" in result.stderr
+
+
+# --- the error class line (#4397 R6, R8) --------------------------------------------
+
+
+def _class_lines(result: Result) -> list[str]:
+    prefix = "plan ledger error class: "
+    assert prefix not in result.stdout
+    return [
+        line.removeprefix(prefix)
+        for line in result.stderr.splitlines()
+        if line.startswith(prefix)
+    ]
+
+
+@pytest.mark.parametrize("sub", ["context", "record"])
+def test_a_failed_command_names_its_error_class(
+    runner: CliRunner, tmp_path: Path, sub: str
+) -> None:
+    _seed(tmp_path)
+    result = _run(runner, sub, "--plan", str(tmp_path / "absent.md"))
+    assert result.exit_code == 1
+    assert _class_lines(result) == ["CwError"]
+    assert "Error: Cannot read --plan file" in result.stderr
+    assert result.stdout == ""
+
+
+def test_an_unwritable_comment_file_is_an_error_class_not_a_traceback(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    _seed(tmp_path)
+    result = _run(
+        runner,
+        "record",
+        "--plan",
+        _file(tmp_path, "p.md", PLAN_A),
+        "--reviewer-output",
+        _file(tmp_path, "r.json", _message(_binding_gap())),
+        "--comment-out",
+        str(tmp_path / "absent" / "out.md"),
+    )
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert _class_lines(result) == ["FileNotFoundError"]
+    assert "Traceback" not in result.stderr
+    assert result.stdout == ""
+
+
+def test_an_untrusted_ledger_fails_a_binding_record_with_its_class(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    _seed(tmp_path, plan_ledger_digest="a" * 64)
+    result = _run(
+        runner,
+        "record",
+        "--plan",
+        _file(tmp_path, "p.md", PLAN_A),
+        "--reviewer-output",
+        _file(tmp_path, "r.json", _message()),
+    )
+    assert result.exit_code == 1
+    assert _class_lines(result) == ["LedgerUntrustedError"]
+
+
+def test_context_on_an_untrusted_ledger_still_prints_the_instructions(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    """The reviewer needs its output rules whatever the ledger says."""
+    _seed(tmp_path, plan_ledger_digest="a" * 64)
+    result = _run(runner, "context", "--plan", _file(tmp_path, "p.md", PLAN_A))
+    assert result.exit_code == 0, result.output
+    assert result.stdout == service.unledgered_context_text(None) + "\n"
+    assert _class_lines(result) == ["LedgerUntrustedError"]
+
+
+def test_context_on_a_read_fault_still_prints_the_instructions(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _fault(*_args: object) -> None:
+        msg = "disk gone"
+        raise OSError(msg)
+
+    _seed(tmp_path)
+    monkeypatch.setattr(service, "current_ledger", _fault)
+    result = _run(runner, "context", "--plan", _file(tmp_path, "p.md", PLAN_A))
+    assert result.exit_code == 0, result.output
+    assert _class_lines(result) == ["OSError"]
 
 
 # --- context ----------------------------------------------------------------------
