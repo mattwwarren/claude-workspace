@@ -550,7 +550,8 @@ dev_queue.json schema_version 2
 `install.sh` at v1.0.0 runs `uv tool install --from <path> --force claude-workspace`, and
 uv 0.14.0 accepted it. With the `[mcp]` extra, uv refuses: ``provided with `--from`
 conflicts with install request``. `docs/INSTALL.md` said that uv had removed the flag, and
-is corrected. Session rows were written with v1.0.0's own models.
+is corrected. A comment in `scripts/install.sh` still says it. Session rows were written
+with v1.0.0's own models.
 
 ### E18: upgrade from v1.0.0
 
