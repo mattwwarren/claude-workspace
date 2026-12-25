@@ -61,7 +61,10 @@ _BLOCK_PARTS = {
     "no exit code": re.compile(r"^exit: \d+", re.MULTILINE),
     "no output": re.compile(r"^```text\n(?!```)", re.MULTILINE),
 }
-_STUB_TOOL = re.compile(r"a4-stub|^stub log:", re.MULTILINE)
+# These call claude or gh, which the rehearsal only ever stubbed.
+_STUB_TOOL = re.compile(
+    r"a4-stub|^cw (?:doctor|guided status|dev-queue run)\b", re.MULTILINE
+)
 _STUB_LABEL = re.compile(r"^stubbed: (?:claude|gh)\b", re.MULTILINE)
 
 
@@ -203,7 +206,8 @@ _BLOCK = (
         ("exit: 0", "it passed", ["no exit code"]),
         ("cw 1.136.0\n", "", ["no output"]),
         ("cw 1.136.0\n", "0.0.0 (a4-stub)\n", ["unlabelled stub"]),
-        ("exit: 0", "stubbed: claude\nexit: 0\nstub log: --bg", []),
+        ("cw --version", "cw guided status 1 -c x", ["unlabelled stub"]),
+        ("exit: 0\n\n```text\n", "stubbed: gh\nexit: 0\n\n```text\na4-stub\n", []),
     ],
 )
 def test_block_rules(old: str, new: str, problems: list[str]) -> None:
@@ -231,3 +235,17 @@ def test_recommendation_rules(
     section: str, outcomes: list[str], problems: list[str]
 ) -> None:
     assert _recommendation_problems(section, outcomes) == problems
+
+
+def test_table_rejects_other_columns() -> None:
+    text = "\n## T\n| B | A |\n|---|---|\n| 1 | 2 |\n"
+    assert _table(text, "T", ["B", "A"]) == [{"B": "1", "A": "2"}]
+    with pytest.raises(AssertionError):
+        _table(text, "T", ["A", "B"])
+
+
+def test_evidence_ids_are_unique() -> None:
+    text = "\n## Evidence\n### E1: a\nx\n### E2: b\ny\n"
+    assert _evidence(text) == {"E1": "x\n", "E2": "y\n"}
+    with pytest.raises(AssertionError, match="duplicate evidence id"):
+        _evidence(text.replace("E2", "E1"))

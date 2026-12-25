@@ -757,7 +757,8 @@ check_changelog_frozen: OK — merging HEAD into origin/main leaves every releas
 This branch forked just before v1.135.0 with entries already under `[Unreleased]`, and
 `origin/main` was at v1.136.0. The failure in #4070 did not appear. The hook was a
 hand-written script that runs the repository's freeze check. The real `pre-commit`
-framework was not installed, and the hook line is from a repeat run with logging added, so this does not show that #4070 is fixed.
+framework was not installed, and the hook line is from a repeat run with logging added, so
+this does not show that #4070 is fixed.
 
 ## Unresolved blockers
 
