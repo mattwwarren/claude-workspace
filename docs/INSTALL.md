@@ -145,6 +145,15 @@ If you opt into the pre-push `diff-cover` hook, the push can lose its ssh connec
 
 ### Upgrading
 
+If you upgrade from a release older than v1.132.0, your session state is from before
+schema v22. Read [Upgrading session state from before v22](dispatch-runbook.md#upgrading-session-state-from-before-v22)
+before you run the commands below, because it starts by stopping every writer. After the
+upgrade, `cw migrate-sessions` lists the legacy interactive sessions to retire without
+changing anything, and `cw migrate-sessions --confirm <digest>` retires them. While such
+rows remain, cw warns `State v22 dropped N legacy USER sessions` and refuses to save the
+session state. If there are none, the preview prints
+`No legacy interactive sessions to retire.`
+
 ```bash
 # From GitHub (latest)
 uv tool install --force "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git"
@@ -180,12 +189,62 @@ the risk. Before you start, read the downgrade warnings in the
    - Below 1.134, remove `finalize_gate` where it is set directly on a client. The same
      key on a lane still loads in 1.133.
    - Below 1.133, also remove `impl_gate`, `review_gate` and `worktree_setup`.
-4. Install the earlier release and its skills:
+4. Install the earlier release:
 
    ```bash
    uv tool install --force "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@${CW_TAG:?Set CW_TAG to the earlier release tag}"
+   ```
+
+   Then install its skills. For v1.122.0 or later, run:
+
+   ```bash
    cw skills install
    ```
+
+   Below v1.122.0 there is no `cw skills install`, and the command above did not change
+   `~/.claude/`. Use that release's `scripts/install-skills.sh` instead. First move aside
+   what the newer cw installed, because the old script can leave newer files in place,
+   delete them without a backup, or write through links into another checkout. This moves
+   only the paths listed in cw's manifest, along with the manifest and the receipt:
+
+   ```bash
+   (
+     set -eu
+     cd ~/.claude
+     saved="$HOME/.claude/.cw-rollback-$(date +%Y%m%dT%H%M%S)"
+     mkdir "$saved"
+     if [ -f .cw-skills-manifest ]; then
+       while IFS= read -r entry; do
+         [ -e "$entry" ] || [ -L "$entry" ] || continue
+         mkdir -p "$saved/$(dirname "$entry")"
+         mv "$entry" "$saved/$entry"
+       done < .cw-skills-manifest
+       mv .cw-skills-manifest "$saved/"
+     fi
+     if [ -f .cw-skills-receipt.json ]; then mv .cw-skills-receipt.json "$saved/"; fi
+     echo "moved cw's files to $saved"
+   )
+   ```
+
+   The old script can still overwrite or delete a command, skill or agent of your own that
+   has the same name as one it ships, and the block above does not move those. Copy
+   `~/.claude/commands`, `~/.claude/skills` and `~/.claude/agents` somewhere safe first.
+
+   Then clone the earlier release and run its script:
+
+   ```bash
+   git clone --branch "${CW_TAG:?Set CW_TAG to the earlier release tag}" https://github.com/mattwwarren/claude-workspace.git "$HOME/cw-$CW_TAG"
+   "$HOME/cw-$CW_TAG/scripts/install-skills.sh"
+   ```
+
+   If the script refuses to overwrite a modified agent, save that file first, then run the
+   script again with `--force`.
+
+   Keep that clone: from v1.25.0 the script links into it instead of copying. It installs
+   only what that release's script covered; v1.0.0 installs slash commands only. Do not
+   run `scripts/install.sh`, which also reinstalls cw. When you upgrade again,
+   `cw skills install` may refuse copies the old script wrote; `--force` saves each one
+   and replaces it.
 
 5. Below 1.133, check the merge setting and the repository's protection again. Those
    versions do not apply `pr.auto_merge: false` from the pull request's base branch the way
