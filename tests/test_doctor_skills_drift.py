@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from cw.doctor import skills_drift
+from cw.doctor._shared import CheckResult
 from cw.doctor.skills_drift import _CHECK_NAME, _check_skills_commands_drift
 from cw.skills_bundle import SkillsBundle, load_bundle
 from cw.skills_install import install_skills
@@ -962,7 +963,7 @@ class TestReleaseInstallSkills:
         monkeypatch.setattr(
             skills_drift,
             "_resolve_cw_source_path",
-            lambda: skills_drift.CheckResult(_CHECK_NAME, ok=True, detail="x"),
+            lambda: CheckResult(_CHECK_NAME, ok=True, detail="x"),
         )
 
         result = _check_skills_commands_drift()
