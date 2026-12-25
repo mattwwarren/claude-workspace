@@ -92,8 +92,9 @@ Observed in this run, at command level only:
 - An upgrade from v1.132.1 to v1.136.0, with no state migration.
 - A rollback from v1.136.0 to v1.133.0 or v1.132.1.
 
-Not shown: any harness (Claude Code, Codex or OpenCode), macOS, or an upgrade from another
-1.x release. For the harnesses, the
+Not shown: any harness (Claude Code, Codex or OpenCode), macOS, an upgrade from another
+1.x release, or relaxing the stops with `cw guided offer`, `preview`, `apply` and `undo`.
+For the harnesses, the
 [B4 matrix](rfc-0026-b4-operator-delivery-2026-12.md#operator-exit-matrix) is unchanged,
 and every live cell in it is still `untested`.
 
@@ -910,6 +911,12 @@ repository.
    `mature` still has work queued. Confirm that no tick starts a worker for `demo`.
 6. **shipped-pr-freeze-repair:** ship a pull request with a CHANGELOG entry, cut a release
    under it, and record what a tick does.
+7. **relax-the-stops (not run, no matrix cell):** after a complete guided run, from the
+   ticket's worktree, run `cw guided offer 123 -c demo`, then
+   `cw guided preview 123 -c demo --keep` and confirm that `clients.yaml` is unchanged. Run
+   `cw guided preview 123 -c demo --all`. A person then runs the printed
+   `cw guided apply` command, and `cw guided undo 123 -c demo`. The worker run had no
+   complete guided run: its one `offer` and one bare `preview` both exited with an error.
 
 ## Acceptance
 
