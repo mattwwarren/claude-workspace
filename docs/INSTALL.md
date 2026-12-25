@@ -165,19 +165,29 @@ allows arming auto-merge, so add `pr.auto_merge: false` where a person should me
 
 ### Roll back to an older version
 
-1. Stop dispatch. Finish or cancel every ticket that a stop is holding.
-2. Edit `~/.config/cw/clients.yaml`, because an older cw rejects keys it does not know:
+An older cw is not guaranteed to read the session and queue state that a newer one wrote.
+It can fail to load it, or drop fields when it saves. The further back you go, the higher
+the risk. Before you start, read the downgrade warnings in the
+[CHANGELOG](../CHANGELOG.md) for every release newer than your target.
+
+1. Stop dispatch. Finish or cancel every ticket that a stop is holding, and every running
+   ticket. `cw dev-queue tasks --status running` must list no task on any client. Then
+   stop every process that writes cw's state, including `cw dev-queue serve` and a
+   supervisor, and confirm that each one exited.
+2. Back up the state directory, `~/.local/share/cw`, or `$XDG_DATA_HOME/cw` if you set
+   that variable.
+3. Edit `~/.config/cw/clients.yaml`, because an older cw rejects keys it does not know:
    - Below 1.134, remove `finalize_gate` where it is set directly on a client. The same
      key on a lane still loads in 1.133.
    - Below 1.133, also remove `impl_gate`, `review_gate` and `worktree_setup`.
-3. Install the earlier release and its skills:
+4. Install the earlier release and its skills:
 
    ```bash
    uv tool install --force "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@${CW_TAG:?Set CW_TAG to the earlier release tag}"
    cw skills install
    ```
 
-4. Below 1.133, check the merge setting and the repository's protection again. Those
+5. Below 1.133, check the merge setting and the repository's protection again. Those
    versions do not apply `pr.auto_merge: false` from the pull request's base branch the way
    1.133 does.
 
