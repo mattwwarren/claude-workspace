@@ -353,4 +353,11 @@ Run the cited tests:
 uv run pytest $(python3 -c "import json; t = json.load(open('docs/rfc-0026-a5-conformance-audit-2026-12.json')); print(*sorted({n['node'] for r in t['rows'] for n in r['tests']} | {e['node'] for e in t['adr_tests'] if e['node']}))") -n logical -q
 ```
 
+Before merge, confirm that nothing cited has moved on main. The second command must print nothing. If it names a file, check the rows that cite it again:
+
+```bash
+git fetch origin main
+git diff --name-only dc50fdfa7b9393b1c5de092b130509a905ed76b2..origin/main -- $(python3 -c "import json; t = json.load(open('docs/rfc-0026-a5-conformance-audit-2026-12.json')); print(*sorted({c['path'] for r in t['rows'] for c in r['enforcement']} | {n['node'].split('::')[0] for r in t['rows'] for n in r['tests']} | {m['path'] for r in t['rows'] for m in r.get('module_assessments', [])}))") docs/adr ARCHITECTURE.md
+```
+
 On a later tree, pass `at_audited_commit=False` to `live_problems`. The `method` list in the twin has the full set of commands.
