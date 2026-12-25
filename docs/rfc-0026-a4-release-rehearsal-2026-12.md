@@ -915,8 +915,7 @@ repository.
    ticket's worktree, run `cw guided offer 123 -c demo`, then
    `cw guided preview 123 -c demo --keep` and confirm that `clients.yaml` is unchanged. Run
    `cw guided preview 123 -c demo --all`. A person then runs the printed
-   `cw guided apply` command, and `cw guided undo 123 -c demo`. The worker run had no
-   complete guided run: its one `offer` and one bare `preview` both exited with an error.
+   `cw guided apply` command, and `cw guided undo 123 -c demo`.
 
 ## Acceptance
 
