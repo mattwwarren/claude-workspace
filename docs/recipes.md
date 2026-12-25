@@ -428,7 +428,7 @@ auto-merge (#2924). Keep `pr.auto_merge: false` in a repository where a person m
 
 **An older cw rejects some of these keys.** Versions below 1.134 reject `finalize_gate` set
 directly on a client, though not on a lane as above. Versions below 1.133 also reject
-`impl_gate` and `review_gate`. Before you go back, follow
+`impl_gate`, `review_gate` and the client key `worktree_setup`. Before you go back, follow
 [Roll back to an older version](INSTALL.md#roll-back-to-an-older-version).
 
 ## Harness differences

@@ -169,7 +169,7 @@ allows arming auto-merge, so add `pr.auto_merge: false` where a person should me
 2. Edit `~/.config/cw/clients.yaml`, because an older cw rejects keys it does not know:
    - Below 1.134, remove `finalize_gate` where it is set directly on a client. The same
      key on a lane still loads in 1.133.
-   - Below 1.133, also remove `impl_gate` and `review_gate`.
+   - Below 1.133, also remove `impl_gate`, `review_gate` and `worktree_setup`.
 3. Install the earlier release and its skills:
 
    ```bash
