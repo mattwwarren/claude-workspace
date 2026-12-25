@@ -803,6 +803,30 @@ def test_smoke_step_fails_when_the_producer_fails(
     assert result.returncode != 0, result.stderr
 
 
+DOCS_CHECK_STEP_NAME = "Smoke test - operator docs match the installed wheel"
+
+
+def test_operator_docs_check_runs_with_the_wheels_interpreter() -> None:
+    """After the wheel install, before install.sh replaces that install (#4425)."""
+    steps = _job(PACKAGE_SMOKE_JOB_ID)["steps"]
+    names = [step.get("name") for step in steps]
+    position = names.index(DOCS_CHECK_STEP_NAME)
+    install_sh = next(
+        index
+        for index, step in enumerate(steps)
+        if "scripts/install.sh" in step.get("run", "")
+    )
+
+    assert names.index("Install wheel into clean env") < position < install_sh
+    assert steps[position]["run"].split() == [
+        '"$(uv',
+        "tool",
+        'dir)/claude-workspace/bin/python"',
+        "scripts/inventory_cw_usage.py",
+        "check",
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Unit suite sharded across four runners, combined in `test` (#4327, #4540)
 # ---------------------------------------------------------------------------

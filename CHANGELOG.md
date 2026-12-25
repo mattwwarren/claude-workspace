@@ -9,6 +9,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - The macOS smoke tests run weekly and on manual dispatch instead of on every pull request. A runner stall is retried up to five attempts in total; a stall past that or a test failure opens or updates its own tracking issue (#4553).
+- The README now starts from three tasks: work one issue, work a queue, or keep a dispatcher running. New [recipes](docs/recipes.md) give the files, commands, expected output, stop, recovery and rollback for each. The command tables moved to a new [command reference](docs/command-reference.md) (#4425, #4023).
+- CI checks the commands, options, links and examples in the operator docs against the installed wheel. Run the same check with `uv run python scripts/inventory_cw_usage.py check` (#4425).
+
+### Fixed
+
+- `cw init` and `scripts/install.sh` no longer suggest `cw start`, which was removed. They point to `/guided-issue` (#4425).
+- The guides and packaged commands no longer name commands or options that do not exist, such as `cw plan approve`, `cw usage flow`, `cw reconcile --apply`, `cw daemon` and `record-round --kind` (#4425).
 
 ## [1.135.0] - 2026-12-23
 

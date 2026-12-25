@@ -1319,8 +1319,8 @@ class TestReleaseCutException:
         for sentence in _RESIDUAL:
             assert (sentence in runbook, sentence in playbook) == (True, True)
 
-    def test_readme_and_workflow_readme_rows(self) -> None:
-        readme = _read("README.md")
+    def test_command_reference_and_workflow_readme_rows(self) -> None:
+        reference = _read("docs/command-reference.md")
         assert (
             "| `cw worktree changelog-sync --base <b>` | After a release cut, merge"
             " `origin/<b>` into HEAD and re-home the branch's CHANGELOG bullets under"
@@ -1328,8 +1328,8 @@ class TestReleaseCutException:
             " refused for a rebuild refusal, a branch that already contains"
             " `origin/<b>`, an in-progress merge or a dirty tree: read `state`) / 3"
             " (unavailable); never fetches |"
-        ) in readme
-        assert readme.index("`cw worktree merge-probe") < readme.index(
+        ) in reference
+        assert reference.index("`cw worktree merge-probe") < reference.index(
             "`cw worktree changelog-sync --base <b>`"
         )
         workflows = _flat(_read(".github/workflows/README.md"))
@@ -1375,17 +1375,17 @@ class TestUnionConflictDocs3861:
         ) in runbook
         assert "has already been tried once" not in runbook
 
-    def test_readme_sibling_row_follows_the_pinned_row(self) -> None:
-        readme = _read("README.md")
+    def test_command_reference_sibling_row_follows_the_pinned_row(self) -> None:
+        reference = _read("docs/command-reference.md")
         pinned = "| `cw worktree changelog-sync --base <b>` | After a release cut"
         sibling = (
             "| `cw worktree changelog-sync --base <b> --union-conflict` | Opt-in,"
             " non-default base only"
         )
-        assert pinned in readme
-        assert sibling in readme
-        assert readme.index(pinned) < readme.index(sibling)
-        assert "`disposition` is `default_branch_base`" in readme
+        assert pinned in reference
+        assert sibling in reference
+        assert reference.index(pinned) < reference.index(sibling)
+        assert "`disposition` is `default_branch_base`" in reference
 
     def test_adr_header_and_amendment_section(self) -> None:
         adr = _read(_ADR_0022)
