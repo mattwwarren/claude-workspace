@@ -146,6 +146,15 @@ If you opt into the pre-push `diff-cover` hook, the push can lose its ssh connec
 
 ### Upgrading
 
+If you upgrade from a release older than v1.132.0, your session state is from before
+schema v22. Read [Upgrading session state from before v22](dispatch-runbook.md#upgrading-session-state-from-before-v22)
+before you run the commands below, because it starts by stopping every writer. After the
+upgrade, `cw migrate-sessions` lists the legacy interactive sessions to retire without
+changing anything, and `cw migrate-sessions --confirm <digest>` retires them. While such
+rows remain, cw warns `State v22 dropped N legacy USER sessions` and refuses to save the
+session state. If there are none, the preview prints
+`No legacy interactive sessions to retire.`
+
 ```bash
 # From GitHub (latest)
 uv tool install --force "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git"
@@ -158,6 +167,10 @@ git pull
 ```
 
 `uv tool install --force` and `uv tool upgrade` update only the CLI. After a GitHub upgrade, run `cw skills install` to refresh `~/.claude/` from the new release.
+
+**If `cw skills install` refuses files.** It exits 1 and prints `refused <path>: <reason>` for each. Everything else was installed, but the refused paths still hold the old copies. Look at them first. To replace them, run `cw skills install --force`, which saves each current copy under `~/.claude/.cw-skills-backups/<UTC stamp>/`. Copy any edits you want to keep back from there. `--force` does not override `parent directory is a symlink`: remove the link and run the command again.
+
+**Upgrading an install that has no manifest (v1.0.0).** The v1.0.0 `scripts/install-skills.sh` copied the commands and recorded nothing, so `cw skills install` refuses each changed one as `not installed by cw` (ten commands). `--force` replaces them. Four v1.0.0 files in `~/.claude/commands/` remain: `pull-and-execute.md`, `queue-debt.md` and `queue-plan.md` are no longer shipped, and `ship-it.md` is now project-scoped and never installed globally. No manifest lists them, so neither the installer (with or without `--force`) nor `cw doctor` changes or reports them. A checkout upgrade (`./scripts/install.sh`) leaves them too. Delete the ones you did not write or want to keep.
 
 An upgrade keeps an explicit `pr.auto_merge` setting. A repository with no such key still
 allows arming auto-merge, so add `pr.auto_merge: false` where a person should merge.
@@ -181,12 +194,62 @@ the risk. Before you start, read the downgrade warnings in the
    - Below 1.134, remove `finalize_gate` where it is set directly on a client. The same
      key on a lane still loads in 1.133.
    - Below 1.133, also remove `impl_gate`, `review_gate` and `worktree_setup`.
-4. Install the earlier release and its skills:
+4. Install the earlier release:
 
    ```bash
    uv tool install --force "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@${CW_TAG:?Set CW_TAG to the earlier release tag}"
+   ```
+
+   Then install its skills. For v1.122.0 or later, run:
+
+   ```bash
    cw skills install
    ```
+
+   Below v1.122.0 there is no `cw skills install`, and the command above did not change
+   `~/.claude/`. Use that release's `scripts/install-skills.sh` instead. First move aside
+   what the newer cw installed, because the old script can leave newer files in place,
+   delete them without a backup, or write through links into another checkout. This moves
+   only the paths listed in cw's manifest, along with the manifest and the receipt:
+
+   ```bash
+   (
+     set -eu
+     cd ~/.claude
+     saved="$HOME/.claude/.cw-rollback-$(date +%Y%m%dT%H%M%S)"
+     mkdir "$saved"
+     if [ -f .cw-skills-manifest ]; then
+       while IFS= read -r entry; do
+         [ -e "$entry" ] || [ -L "$entry" ] || continue
+         mkdir -p "$saved/$(dirname "$entry")"
+         mv "$entry" "$saved/$entry"
+       done < .cw-skills-manifest
+       mv .cw-skills-manifest "$saved/"
+     fi
+     if [ -f .cw-skills-receipt.json ]; then mv .cw-skills-receipt.json "$saved/"; fi
+     echo "moved cw's files to $saved"
+   )
+   ```
+
+   The old script can still overwrite or delete a command, skill or agent of your own that
+   has the same name as one it ships, and the block above does not move those. Copy
+   `~/.claude/commands`, `~/.claude/skills` and `~/.claude/agents` somewhere safe first.
+
+   Then clone the earlier release and run its script:
+
+   ```bash
+   git clone --branch "${CW_TAG:?Set CW_TAG to the earlier release tag}" https://github.com/mattwwarren/claude-workspace.git "$HOME/cw-$CW_TAG"
+   "$HOME/cw-$CW_TAG/scripts/install-skills.sh"
+   ```
+
+   If the script refuses to overwrite a modified agent, save that file first, then run the
+   script again with `--force`.
+
+   Keep that clone: from v1.25.0 the script links into it instead of copying. It installs
+   only what that release's script covered; v1.0.0 installs slash commands only. Do not
+   run `scripts/install.sh`, which also reinstalls cw. When you upgrade again,
+   `cw skills install` may refuse copies the old script wrote; `--force` saves each one
+   and replaces it.
 
 5. Below 1.133, check the merge setting and the repository's protection again. Those
    versions do not apply `pr.auto_merge: false` from the pull request's base branch the way
@@ -333,7 +396,7 @@ What each line of `cw doctor` means.
 - `[OK] claude-version` — `claude` binary found and responsive.
 - `[OK/WARN/FAIL] codex-capability` — probes `codex --version`. A missing binary is `[FAIL]` only when a configured lane routes to Codex: a pipeline stage whose executor `backend` is `codex`, or, under `review.convergence: clean`, a confirm round that resolves to `codex` (`review.confirm_backend: codex`, or unset on a claude-native REVIEW lane). Otherwise it reads `[OK]`: no lane stage needs Codex. This check does not cover the outbox drain, which still needs `codex` when `bindings.tickets` posts through a codex MCP server. An installed `codex` whose version check fails or times out is `[WARN]`, routed or not. To fix a `[FAIL]`, run `npm install -g @openai/codex` or move the named lanes off Codex.
 - `[WARN] daemon-reachable` — the Claude native daemon has not been started yet; this resolves automatically when `cw` first spawns a worker session.
-- `[OK/WARN] skills-commands-drift` — on a local checkout, repo-tracked `.claude/skills`/`.claude/commands`/`.claude/scripts` files compared against `~/.claude`; `[WARN]` means at least one tracked file is missing, content differs, or its `~/.claude` counterpart is a symlink pointing somewhere other than this checkout. A `differ` on `.claude/scripts/prep_pr_state.py` is the #2090 shape: a stale copy of a cw-owned script at `~/.claude/scripts/` — re-run `scripts/install-skills.sh`. On a git or registry install there is no checkout, so the check compares every file packaged in the installed cw (commands, agents, skills and scripts) byte for byte with `~/.claude/`, names links into a checkout whose version differs from the installed cw, and names files from an earlier `cw skills install` that cw no longer ships. `[WARN]` names what differs and ends `Run: cw skills install`; `[OK]` reads `<N> of <N> shipped files match installed cw <version>`.
+- `[OK/WARN] skills-commands-drift` — on a local checkout, repo-tracked `.claude/skills`/`.claude/commands`/`.claude/scripts` files compared against `~/.claude`; `[WARN]` means at least one tracked file is missing, content differs, or its `~/.claude` counterpart is a symlink pointing somewhere other than this checkout. A `differ` on `.claude/scripts/prep_pr_state.py` is the #2090 shape: a stale copy of a cw-owned script at `~/.claude/scripts/` — re-run `scripts/install-skills.sh`. On a git or registry install there is no checkout, so the check compares every file packaged in the installed cw (commands, agents, skills and scripts) byte for byte with `~/.claude/`, names links into a checkout whose version differs from the installed cw, and names files from an earlier `cw skills install` that cw no longer ships. `[WARN]` names what differs and ends `Run: cw skills install`, or `Run: cw skills install --force` with the refused files and the reason when a plain install would refuse a drifting file; a refusal under a symlinked parent directory is called out separately, because `--force` does not override it. `[OK]` reads `<N> of <N> shipped files match installed cw <version>`.
 - `[OK/WARN] cw-deps-drift` — for an editable install, compares the installed version of each package declared in `[project.optional-dependencies]` (`mcp`, `starlette`, `uvicorn`) against the pin in the source tree's `uv.lock`. `[WARN]` names each package that differs (`mcp 1.27.1 installed != 2.1.1 locked (extra mcp)`) and the fix, `uv tool install --reinstall -e '<source path>[mcp]'` (the command lists every extra still in use, since the reinstall replaces the tool environment). An extra whose packages are not installed is skipped, as is a registry install or an unreadable `pyproject.toml`/`uv.lock`; only drift warns.
 - `[OK/WARN] agent-spec-drift/<client>` — per-client reviewer agent-spec resolution (repo-local / global fallback / absent); `[WARN]` names any reviewer role with no usable spec.
 - `[OK/WARN] dispatch-loop-code` — compares the code identity (package version and checkout commit) that the running `cw dev-queue serve` loop recorded at start with the current checkout; `[WARN]` means the loop predates the checkout, so restart `cw dev-queue serve` (a `serve --supervised` loop is restarted by its supervisor at the next idle tick once the new code passes its import check; if the warning persists, read the supervisor's stderr). No lock holder recorded, or a loop that started before this check existed (identity unknown), is `[OK]`. The check compares the checkout HEAD only, does not see a `serve --force` loop (it records nothing), and silence is not proof the loop is current.

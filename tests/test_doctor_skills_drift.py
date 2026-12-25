@@ -14,11 +14,12 @@ from pathlib import Path
 import pytest
 
 from cw.doctor import skills_drift
+from cw.doctor._shared import CheckResult
 from cw.doctor.skills_drift import _CHECK_NAME, _check_skills_commands_drift
 from cw.skills_bundle import SkillsBundle, load_bundle
 from cw.skills_install import install_skills
 from tests._shared.cli_preflight import _patch_cw_dist, _patch_cw_dist_not_found
-from tests._skills_bundle_helpers import make_data_dir
+from tests._skills_bundle_helpers import make_checkout_install, make_data_dir
 
 
 def _mk_proc(stdout: str = "", returncode: int = 0) -> subprocess.CompletedProcess[str]:
@@ -493,6 +494,11 @@ _DOC_NAMES = (
     "prep-pr.md",
 )
 _REMEDY = ". Run: cw skills install"
+_FORCE_TAIL = (
+    "--force overwrites or removes them after backing each current copy up. "
+    "Run: cw skills install --force"
+)
+_PARENT_LINK = "parent directory is a symlink; remove the link and re-run"
 _SKILL = {"SKILL.md": "SKILL x\n"}
 
 
@@ -628,7 +634,8 @@ class TestReleaseInstallSkills:
         assert result.warn is True
         assert result.detail == (
             "1 of 4 shipped files differ from the copy in installed cw 1.97.0 "
-            f"(commands/auto-dev-plan.md){_REMEDY}"
+            "(commands/auto-dev-plan.md). Plain cw skills install refuses 1 path(s) "
+            f"(commands/auto-dev-plan.md: not installed by cw); {_FORCE_TAIL}"
         )
 
     def test_directory_at_shipped_path_warns_without_raising(
@@ -646,7 +653,7 @@ class TestReleaseInstallSkills:
 
         assert result.ok is True
         assert result.warn is True
-        assert "commands/auto-dev-plan.md" in result.detail
+        assert "commands/auto-dev-plan.md: a directory is in the way" in result.detail
 
     def test_unreadable_counterpart_warns_without_raising(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -676,7 +683,9 @@ class TestReleaseInstallSkills:
     ) -> None:
         claude_home = tmp_path / ".claude"
         checkout = _make_checkout(tmp_path, "1.95.0")
-        _link_docs(claude_home, checkout, _DOC_NAMES)
+        make_checkout_install(
+            claude_home, checkout, tuple(f"commands/{name}" for name in _DOC_NAMES)
+        )
         _wire_release(monkeypatch, claude_home, _release_bundle(tmp_path))
 
         result = _check_skills_commands_drift()
@@ -689,13 +698,29 @@ class TestReleaseInstallSkills:
             f"commands/auto-dev-plan.md@1.95.0, +1 more){_REMEDY}"
         )
 
+    def test_unowned_link_into_older_checkout_names_force(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """No manifest records the link, so a plain install refuses it."""
+        claude_home = tmp_path / ".claude"
+        _link_docs(claude_home, _make_checkout(tmp_path, "1.95.0"), ("prep-pr.md",))
+        _wire_release(
+            monkeypatch, claude_home, _release_bundle(tmp_path, ("prep-pr.md",))
+        )
+
+        result = _check_skills_commands_drift()
+
+        assert "(commands/prep-pr.md@1.95.0)" in result.detail
+        assert result.detail.endswith(
+            f"(commands/prep-pr.md: symlink cw did not create); {_FORCE_TAIL}"
+        )
+
     def test_skill_dir_link_into_older_checkout_warns(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         claude_home = tmp_path / ".claude"
         checkout = _make_checkout(tmp_path, "1.95.0")
-        (claude_home / "skills").mkdir(parents=True)
-        (claude_home / "skills" / "x").symlink_to(checkout / ".claude/skills/x")
+        make_checkout_install(claude_home, checkout, ("skills/x",))
         _wire_release(
             monkeypatch, claude_home, _release_bundle(tmp_path, (), skill=True)
         )
@@ -721,7 +746,8 @@ class TestReleaseInstallSkills:
 
         assert result.detail == (
             f"1 of 1 shipped files missing from {claude_home} "
-            f"(commands/prep-pr.md){_REMEDY}"
+            "(commands/prep-pr.md). Plain cw skills install refuses 1 path(s) "
+            f"(commands/prep-pr.md: symlink cw did not create); {_FORCE_TAIL}"
         )
 
     def test_stale_receipt_files_warn(
@@ -751,8 +777,158 @@ class TestReleaseInstallSkills:
 
         assert result.warn is True
         assert result.detail == (
-            f"1 files from cw 1.90.0 are no longer shipped (commands/old.md){_REMEDY}"
+            "1 files from cw 1.90.0 are no longer shipped (commands/old.md). "
+            "Plain cw skills install refuses 1 path(s) (commands/old.md: "
+            f"no longer shipped but edited since cw wrote it); {_FORCE_TAIL}"
         )
+
+    def test_manifestless_older_copies_name_force(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The v1.0.0 shape: differing copies and no manifest (#4564)."""
+        claude_home = tmp_path / ".claude"
+        for name in _DOC_NAMES:
+            _write(claude_home / "commands" / name, "V1\n")
+        _wire_release(monkeypatch, claude_home, _release_bundle(tmp_path))
+
+        result = _check_skills_commands_drift()
+
+        assert result.warn is True
+        assert result.detail.endswith(
+            "Plain cw skills install refuses 4 path(s) "
+            "(commands/auto-dev-finalize.md: not installed by cw, "
+            "commands/auto-dev-impl.md: not installed by cw, "
+            f"commands/auto-dev-plan.md: not installed by cw, +1 more); {_FORCE_TAIL}"
+        )
+
+    def test_hand_edit_names_force(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        claude_home = tmp_path / ".claude"
+        bundle = _release_bundle(tmp_path)
+        install_skills(claude_home, bundle, cw_version="1.97.0", force=False)
+        _write(claude_home / "commands" / "prep-pr.md", "MINE\n")
+        _wire_release(monkeypatch, claude_home, bundle)
+
+        result = _check_skills_commands_drift()
+
+        assert "commands/prep-pr.md: edited since cw wrote it" in result.detail
+        assert result.detail.endswith(_FORCE_TAIL)
+
+    def test_unmodified_older_copy_keeps_plain_remedy(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        claude_home = tmp_path / ".claude"
+        older = _release_bundle(tmp_path / "older")
+        install_skills(claude_home, older, cw_version="1.96.0", force=False)
+        newer = _release_bundle(tmp_path / "newer")
+        for asset in newer.assets:
+            asset.source.write_text("NEW\n", encoding="utf-8")
+        _wire_release(monkeypatch, claude_home, newer)
+
+        result = _check_skills_commands_drift()
+
+        assert "4 of 4 shipped files differ" in result.detail
+        assert result.detail.endswith(_REMEDY)
+        assert "refuses" not in result.detail
+
+    def test_unowned_skill_directory_refusal_covers_its_files(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The installer refuses the entry; the drift names a file below it."""
+        claude_home = tmp_path / ".claude"
+        _write(claude_home / "skills/x/SKILL.md", "THEIRS\n")
+        _wire_release(
+            monkeypatch, claude_home, _release_bundle(tmp_path, (), skill=True)
+        )
+
+        result = _check_skills_commands_drift()
+
+        assert "(skills/x: not installed by cw)" in result.detail
+        assert result.detail.endswith(_FORCE_TAIL)
+
+    @staticmethod
+    def _parent_link_home(root: Path) -> tuple[Path, SkillsBundle]:
+        """A home whose ``scripts/utils`` is a link, missing one shipped script."""
+        data = make_data_dir(
+            root / "data",
+            commands={"prep-pr.md": "DOC\n"},
+            agents={},
+            skills={},
+            scripts={"utils/paths.py": "# paths\n"},
+        )
+        bundle = load_bundle(data)
+        assert bundle is not None
+        claude_home = root / ".claude"
+        _write(claude_home / "commands/prep-pr.md", "DOC\n")
+        (root / "utils").mkdir()
+        (claude_home / "scripts").mkdir()
+        (claude_home / "scripts/utils").symlink_to(root / "utils")
+        return claude_home, bundle
+
+    def test_parent_link_refusal_does_not_offer_force(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        claude_home, bundle = self._parent_link_home(tmp_path)
+        _wire_release(monkeypatch, claude_home, bundle)
+
+        result = _check_skills_commands_drift()
+
+        assert result.detail.endswith(
+            ". --force does not override 1 refusal(s) "
+            f"(scripts/utils/paths.py: {_PARENT_LINK}){_REMEDY}"
+        )
+
+    def test_parent_link_and_foreign_refusals_are_both_named(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        claude_home, bundle = self._parent_link_home(tmp_path)
+        _write(claude_home / "commands/prep-pr.md", "THEIRS\n")
+        _wire_release(monkeypatch, claude_home, bundle)
+
+        result = _check_skills_commands_drift()
+
+        assert result.detail.endswith(
+            ". --force does not override 1 refusal(s) "
+            f"(scripts/utils/paths.py: {_PARENT_LINK}). "
+            "Plain cw skills install refuses 1 path(s) "
+            f"(commands/prep-pr.md: not installed by cw); {_FORCE_TAIL}"
+        )
+
+    def test_refusal_on_a_path_that_does_not_drift_keeps_plain_remedy(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        claude_home = tmp_path / ".claude"
+        bundle = _release_bundle(tmp_path)
+        _copy_docs(claude_home, bundle)
+        linked = claude_home / "commands" / "prep-pr.md"
+        linked.rename(tmp_path / "prep-pr.md")
+        linked.symlink_to(tmp_path / "prep-pr.md")
+        (claude_home / "commands" / "auto-dev-plan.md").unlink()
+        _wire_release(monkeypatch, claude_home, bundle)
+
+        result = _check_skills_commands_drift()
+
+        assert result.detail == (
+            f"1 of 4 shipped files missing from {claude_home} "
+            f"(commands/auto-dev-plan.md){_REMEDY}"
+        )
+
+    def test_unreadable_manifest_falls_back_to_plain_remedy(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        claude_home = tmp_path / ".claude"
+        _write(claude_home / "commands" / "prep-pr.md", "THEIRS\n")
+        (claude_home / ".cw-skills-manifest").write_bytes(b"\xff\xfe\n")
+        _wire_release(
+            monkeypatch, claude_home, _release_bundle(tmp_path, ("prep-pr.md",))
+        )
+
+        result = _check_skills_commands_drift()
+
+        assert result.ok is True
+        assert result.warn is True
+        assert result.detail.endswith(f"(commands/prep-pr.md){_REMEDY}")
 
     def test_no_bundle_cannot_verify(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -804,7 +980,7 @@ class TestReleaseInstallSkills:
         monkeypatch.setattr(
             skills_drift,
             "_resolve_cw_source_path",
-            lambda: skills_drift.CheckResult(_CHECK_NAME, ok=True, detail="x"),
+            lambda: CheckResult(_CHECK_NAME, ok=True, detail="x"),
         )
 
         result = _check_skills_commands_drift()
