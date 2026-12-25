@@ -26,6 +26,9 @@ Differences from following the pages literally:
 - The upgrade fixture was built three times. The first two had mistakes in the rehearsal
   scripts: a hand edit on a file that cw does not ship, and a wrong probe argument. Only
   the third is reported.
+- Both rollbacks were run a second time, because the first pass to v1.133.0 skipped
+  `cw skills install`. The home was reset from the step 2 backup. E20 and E21 report the
+  second run.
 
 ## Isolation
 
@@ -119,11 +122,15 @@ Not covered: running or parked tickets, and live worktrees.
 `docs/INSTALL.md`, "Roll back to an older version", checked against three targets:
 
 - **v1.133.0:** rejects a client-level `finalize_gate`, as documented. After its removal
-  the file loads and the lane-level key still applies.
+  the file loads and the lane-level key still applies. `cw skills install` then installed
+  that release's files and refused the two hand-edited commands. It also removed the
+  `guided-issue` skill, which v1.133.0 does not install (E20).
 - **v1.132.1:** also rejects `impl_gate`, `review_gate` and `worktree_setup`, as
-  documented. After their removal, a repeat of the whole pre-upgrade snapshot matched, apart
-  from the ticket added in between. The base-branch merge setting stops applying again,
-  which step 5 warns about.
+  documented. After their removal, the user files, the installed commands and the merge
+  probes matched the pre-upgrade copies. The queue rows differed by the ticket added in
+  between, and the state files by that ticket, two queue backups and the event inbox. The
+  lane listing differed only in the age of the pause (E21). The base-branch merge setting
+  stops applying again, which step 5 warns about.
 - **v1.0.0:** `cw skills install` does not exist, so step 4 stops there. This version
   loaded the newer queue without an error, then dropped fields when it saved. The page
   warns about that.
@@ -131,7 +138,8 @@ Not covered: running or parked tickets, and live worktrees.
 ## Evidence
 
 The stamp names the version that ran. Outputs are shortened to the lines that matter.
-Install commands show the release tag as `${CW_TAG}`; it was the version in the stamp.
+Install commands show the release tag as `${CW_TAG}`; unless the block sets it, it was
+the version in the stamp.
 
 ### E1: every cw path is inside the rehearsal directory
 
@@ -520,7 +528,8 @@ r-nofile (no file)          true       true       true       true
 r-basefalse (base only)     true       false      false      true
 ```
 
-This table is assembled from the four probe runs. `check-merge-allowed` does not exist in
+This table is assembled from four probe runs: before and after the upgrade, then in E20 and
+E21. `check-merge-allowed` does not exist in
 v1.132.1. On v1.136.0 it answered `true`, `false`, `true` and `true` for the first four, and
 `false` for the last when given a pull request number.
 
@@ -616,45 +625,88 @@ procedure is in the dispatch runbook, and the "Upgrading" section does not link 
 
 run 2026-12-25, cw v1.133.0
 
+stubbed: gh
 ```sh
 cw dev-queue tasks --status running
+# reset the home to the first run's step 2 backup, then return to the candidate
+cp -a $RH/backup/up/cw/. $RH/homes/up/.local/share/cw/
+cp -a $RH/backup/up/clients.yaml $RH/homes/up/.config/cw/clients.yaml
+export CW_TAG=v1.136.0
 uv tool install --force "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@${CW_TAG}"
+cw skills install
+# steps 1 and 2
+uv tool install --force "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@${CW_TAG}"
+mkdir -p $RH/backup/up-r2
+cp -a $RH/homes/up/.local/share/cw $RH/backup/up-r2/cw
+cp -a $RH/homes/up/.config/cw/clients.yaml $RH/backup/up-r2/clients.yaml
+# step 4, then step 3 after the rejection is seen
+export CW_TAG=v1.133.0
 cw config show
-# remove finalize_gate from the client
-cw config show
+python3 $RH/drop_keys.py $RH/homes/up/.config/cw/clients.yaml finalize_gate
+cw config show >/dev/null
 cw config stops -c r-false
 ```
+cw skills install
+# repeat the snapshot, including both merge probes, and compare
+diff pre-upgrade/raw-rows.txt r2-133/raw-rows.txt
+diff pre-upgrade/probes.txt r2-133/probes.txt
+diff pre-upgrade/user-files.txt r2-133/user-files.txt
 
-exit: 0, 0, 1, 0, 0
+exit: 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1
 
 ```text
 No tasks found.
+cw 1.136.0 -> $RH/homes/up/.claude: 21 written, 77 unchanged, 0 pruned, 2 refused
 Error: $RH/homes/up/.config/cw/clients.yaml: invalid config for client 'r-false': 1 validation error for ClientConfig
 finalize_gate
   Extra inputs are not permitted
   lane slow
+removed:     finalize_gate: manual
     before finalize: finalize_gate=manual (lane), signoff=operator (lane)
+refused commands/post-review.md: edited since cw wrote it
+refused commands/setup.md: edited since cw wrote it
+pruned skills/guided-issue
+cw 1.133.0 -> $RH/homes/up/.claude: 12 written, 85 unchanged, 1 pruned, 2 refused
+> ticket_id=105 client=r-true status=pending priority=0 lane=default stage=plan signoff=None hold_finalize=None
+< r-true merge: exit=2
+> r-true merge: true exit=0
+< r-false merge: exit=2
+> r-false merge: false exit=1
+< r-basefalse automerge: true exit=0
+< r-basefalse merge(pr): exit=2
+> r-basefalse automerge: false exit=1
+> r-basefalse merge(pr): false exit=1
+< 7ebfe953b6bebec0d475be25d9749ceddd260a1c072dd49c78f5506c22cdd311  homes/up/.config/cw/clients.yaml
+> 1c4f78334ec82f761faad844c4887a21c20d7820f7c73018850feb376224b943  homes/up/.config/cw/clients.yaml
 ```
 
-The first command ran on v1.136.0, before the state directory and `clients.yaml` were
-copied. Queue rows matched the pre-upgrade snapshot plus ticket 105.
+The exit 1 from each `cw skills install` is the documented refusal. `pre-upgrade` was taken
+on v1.132.1, which has no `check-merge-allowed`, so those probes now answer. The
+`clients.yaml` difference is expected: the three keys that v1.133.0 knows are still there.
+`drop_keys.py` removes the named client-level keys and their nested lines.
 
 ### E21: roll back to v1.132.1
 
 run 2026-12-25, cw v1.132.1
 
+stubbed: gh
 ```sh
 cw config show
-# remove impl_gate, review_gate and worktree_setup from the client
-cw config show
+export CW_TAG=v1.132.1
+uv tool install --force "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@${CW_TAG}"
+python3 $RH/drop_keys.py $RH/homes/up/.config/cw/clients.yaml worktree_setup review_gate impl_gate
+cw config show >/dev/null
 cw skills install
-diff pre-upgrade/user-files.txt rolled-1.132.1/user-files.txt
-diff pre-upgrade/commands.txt rolled-1.132.1/commands.txt
-diff pre-upgrade/probes.txt rolled-1.132.1/probes.txt
-diff pre-upgrade/raw-rows.txt rolled-1.132.1/raw-rows.txt
+diff pre-upgrade/user-files.txt r2-132/user-files.txt
+diff pre-upgrade/commands.txt r2-132/commands.txt
+diff pre-upgrade/probes.txt r2-132/probes.txt
+diff pre-upgrade/raw-rows.txt r2-132/raw-rows.txt
+diff pre-upgrade/lanes.txt r2-132/lanes.txt
+diff pre-upgrade/state-files.txt r2-132/state-files.txt
+diff post-write/state-files.txt r2-132/state-files.txt
 ```
 
-exit: 1, 0, 1, 0, 0, 0, 1
+exit: 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1
 
 ```text
 Error: $RH/homes/up/.config/cw/clients.yaml: invalid config for client 'r-false': 3 validation errors for ClientConfig
@@ -663,9 +715,27 @@ review_gate
 impl_gate
 cw 1.132.1 -> $RH/homes/up/.claude: 14 written, 82 unchanged, 1 pruned, 2 refused
 > ticket_id=105 client=r-true status=pending priority=0 lane=default stage=plan signoff=None hold_finalize=None
+<   paused since 2026-12-25T12:46:14Z (0m ago) by operator
+>   paused since 2026-12-25T12:46:14Z (37m ago) by operator
+4c4
+< a6c994600fe8d034721b4e659a412cf69d06b30fa98a599ba8f322a2447c530d  homes/up/.local/share/cw/dev_queue.json
+---
+> 19af8e8e7ba9a11be6114534d8e42021ba196fbbb73b502b3547a7bfe102f918  homes/up/.local/share/cw/dev_queue.json
+8a9,10
+> a6c994600fe8d034721b4e659a412cf69d06b30fa98a599ba8f322a2447c530d  homes/up/.local/share/cw/dev_queue.json.bak-1798202783577606390
+> 19af8e8e7ba9a11be6114534d8e42021ba196fbbb73b502b3547a7bfe102f918  homes/up/.local/share/cw/dev_queue.json.bak-1798202917563353240
+10c12
+< 54aaa27bd9740b2bc2deb1e7007b8d8c05fa26822ed5fb6f235a481c102cc3a0  homes/up/.local/share/cw/events/inbox.jsonl
+---
+> 827d9a59c4a0be6ce0ab12a298e78f2dba149350ef01765f5af00858e9fd6c1f  homes/up/.local/share/cw/events/inbox.jsonl
+9a10
+> 19af8e8e7ba9a11be6114534d8e42021ba196fbbb73b502b3547a7bfe102f918  homes/up/.local/share/cw/dev_queue.json.bak-1798202917563353240
 ```
 
-The two refusals are again the hand-edited commands. The lane pause also survived.
+The two refusals are again the hand-edited commands. `post-write` is the snapshot taken after
+ticket 105 was added on v1.136.0. Against it, the only difference in the state files is one
+more queue backup. That file is not in the step 2 backup: it was left by the first run, and
+copying a backup over a directory does not delete files.
 
 ### E22: roll back to v1.0.0
 
