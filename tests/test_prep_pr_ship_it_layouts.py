@@ -23,8 +23,12 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 ROOT = Path(__file__).parent.parent
 PREP_PR_PATH = ROOT / ".claude" / "commands" / "prep-pr.md"
@@ -70,7 +74,7 @@ def _setup_probe() -> str:
 # Every place the supported-layout list is written down. A layout added to the
 # probe but not to these copies leaves a user or operator being pointed at an
 # incomplete set of locations.
-LAYOUT_LIST_COPIES = {
+LAYOUT_LIST_COPIES: dict[str, Callable[[], str]] = {
     "prep-pr probe fence": _prep_pr_probe,
     "prep-pr STOP message": lambda: _paragraph_at(
         PREP_PR_PATH, "This project has no ship-it"
