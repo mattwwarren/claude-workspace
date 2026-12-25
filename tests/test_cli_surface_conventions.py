@@ -41,11 +41,8 @@ from tests._shared.cli_preflight import walk_click_tree
 _CLIENT_SHORT_EXEMPT: dict[tuple[str, ...], str] = {}
 
 # ``cw ...`` help and runtime mentions that intentionally name something that is
-# not a command. Every mention must otherwise resolve.
-# ``cw start``: the ``cw init`` next-step hint (cli/maintenance.py) still names
-# the command RFC 0013 A1 removed. Its replacement is the deferred A3 item
-# (#2131), and tests pin the hint text. Delete this entry when A3 lands.
-_MENTION_EXEMPT: set[str] = {"cw start"}
+# not a command. Every mention must otherwise resolve. Empty today.
+_MENTION_EXEMPT: set[str] = set()
 
 _MIN_COMMAND_COUNT = 40
 _MIN_RUNTIME_FILES = 100

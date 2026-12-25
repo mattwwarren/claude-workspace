@@ -553,7 +553,10 @@ def _print_init_next_steps(name: str, *, no_onboarding: bool) -> None:
     click.echo("Next steps:")
     if no_onboarding:
         click.echo(f"  cw init {name} --onboard-only  # Add onboarding (optional)")
-    click.echo(f"  cw start {name}              # Start a session")
+    click.echo(
+        "  cw skills install            "
+        "# Then run /guided-issue <ticket-id> in Claude Code"
+    )
     click.echo("  cw config                    # View configuration")
 
 
