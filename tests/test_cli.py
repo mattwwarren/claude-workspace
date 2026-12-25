@@ -7564,7 +7564,8 @@ class TestInitCli:
         assert "cw init my-repo --onboard-only" in result.output
         for added in (".mcp.json", "Bash(cw:*)", "SessionStart hook", "CLAUDE.md"):
             assert added in result.output
-        assert "cw start my-repo" in result.output
+        assert "cw skills install" in result.output
+        assert "cw start" not in result.output
 
     def test_init_with_branch(
         self,
@@ -7816,7 +7817,8 @@ class TestInitCli:
         mock_allow.assert_called_once()
         mock_hook.assert_called_once_with(repo, on_write=ANY)
         mock_md.assert_called_once_with(repo, on_write=ANY)
-        assert "cw start my-repo" in result.output
+        assert "cw skills install" in result.output
+        assert "cw start" not in result.output
         assert "Onboarding skipped" not in result.output
 
 

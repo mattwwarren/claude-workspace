@@ -318,6 +318,10 @@ jobs:
           report="$(HOME="$smoke_home" cw doctor --json || true)"
           echo "$report" | jq -e '.checks[] | select(.name == "skills-commands-drift") | .ok and (.warn | not)'
 
+      - name: Smoke test - operator docs match the installed wheel
+        run: |
+          "$(uv tool dir)/claude-workspace/bin/python" scripts/inventory_cw_usage.py check
+
       - name: Smoke test - scripts/install.sh (local-clone install)
         run: |
           ./scripts/install.sh

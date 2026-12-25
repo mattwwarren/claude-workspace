@@ -44,9 +44,9 @@ _MERGE_SITES = [
     ("docs/dispatch-runbook.md", "- `merge_gate_blocked` / `stale_dispatch`:"),
     ("docs/dispatch-runbook.md", "4. A mapped check that never reports"),
     ("config/CONFIG_REFERENCE.md", "**A mapped check that never reports**"),
-    ("README.md", "| `review_pending_approval` |"),
-    ("README.md", "| `merge_gate_blocked` |"),
-    ("README.md", "| `stale_dispatch` |"),
+    ("docs/command-reference.md", "| `review_pending_approval` |"),
+    ("docs/command-reference.md", "| `merge_gate_blocked` |"),
+    ("docs/command-reference.md", "| `stale_dispatch` |"),
 ]
 
 #: Documents whose ``gh pr merge --auto`` recipes now go through the seam.
@@ -59,6 +59,7 @@ _ARM_DOCS = [
     "docs/session-disposition.md",
     "src/cw/data/GUIDE.md",
     "README.md",
+    "docs/command-reference.md",
 ]
 
 

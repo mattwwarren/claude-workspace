@@ -23,14 +23,18 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 ROOT = Path(__file__).parent.parent
 PREP_PR_PATH = ROOT / ".claude" / "commands" / "prep-pr.md"
 SETUP_PATH = ROOT / ".claude" / "commands" / "setup.md"
 FINALIZE_APPENDIX_PATH = ROOT / ".claude" / "commands" / "auto-dev-finalize-appendix.md"
-README_PATH = ROOT / "README.md"
+COMMAND_REFERENCE_PATH = ROOT / "docs" / "command-reference.md"
 FENCE = "```bash"
 
 CANDIDATE_PATHS = (
@@ -70,7 +74,7 @@ def _setup_probe() -> str:
 # Every place the supported-layout list is written down. A layout added to the
 # probe but not to these copies leaves a user or operator being pointed at an
 # incomplete set of locations.
-LAYOUT_LIST_COPIES = {
+LAYOUT_LIST_COPIES: dict[str, Callable[[], str]] = {
     "prep-pr probe fence": _prep_pr_probe,
     "prep-pr STOP message": lambda: _paragraph_at(
         PREP_PR_PATH, "This project has no ship-it"
@@ -86,8 +90,8 @@ LAYOUT_LIST_COPIES = {
         SETUP_PATH, "This repo has no ship-it"
     ),
     "setup Step 6 intro": lambda: _paragraph_at(SETUP_PATH, "It may be a command"),
-    "README command table row": lambda: _paragraph_at(
-        README_PATH, "| `/ship-it` | Final gate check"
+    "command reference table row": lambda: _paragraph_at(
+        COMMAND_REFERENCE_PATH, "| `/ship-it` | Final gate check"
     ),
 }
 

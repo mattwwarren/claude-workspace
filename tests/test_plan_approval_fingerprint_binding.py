@@ -32,7 +32,7 @@ _PLAN_APPROVED_MARKER_NAME = "auto-dev-plan-approved"
 # it. `.claude/commands/` prose is read through conftest's `_cmd`; the rest
 # are repo-root paths.
 _MARKER_DOCS = (
-    "README.md",
+    "docs/command-reference.md",
     "docs/dispatch-runbook.md",
     "docs/session-disposition.md",
     ".claude/commands/auto-dev.md",

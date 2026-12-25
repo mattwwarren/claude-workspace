@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from scripts import probe_harness_audit as probe
+from scripts.inventory_cw_usage import heading_anchors
 
 from tests._shared.git_repos import git_in
 
@@ -142,16 +143,8 @@ def test_untested_cells_say_so_and_name_the_command() -> None:
             assert re.fullmatch(r"\d+\.\d+\.\d+", row["Version"]), row
 
 
-def _anchor(heading: str) -> str:
-    """The anchor GitHub gives *heading*."""
-    return re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
-
-
 def test_fixture_cell_links_resolve_to_headings() -> None:
-    # Drop fenced blocks first: a shell comment there is not a heading.
-    prose = re.sub(r"^```.*?^```$", "", _text(), flags=re.MULTILINE | re.DOTALL)
-    headings = re.findall(r"^#{1,6} (.+)$", prose, re.MULTILINE)
-    anchors = {_anchor(heading) for heading in headings}
+    anchors = heading_anchors(_text())
     for row in _matrix():
         for target in re.findall(r"\]\(#([^)]*)\)", row["Fixture"]):
             assert target in anchors, row

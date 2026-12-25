@@ -1,21 +1,31 @@
 # Session Disposition Contract
 
-How to read a `cw` session's outcome correctly. The four gotchas in this
-document each caused a wrong disposition: the first three during the
-2026-06-10/11 sprint, the fourth while triaging a fix-loop park (#1729).
+How to read a `cw` session's outcome correctly. Read the recorded result first
+(§1). The four gotchas in §2 apply when no result was recorded and you have to
+read the transcript yourself. Each one has caused a wrong disposition before.
 
 ---
 
 ## 1. Authoritative source of truth
 
-The terminal `AUTO_DEV_RESULT` sentinel in the session transcript is the
-authoritative outcome. Do not rely on:
+`session.last_result` is the authoritative outcome. A worker's result is
+validated before it is written there, and cw's own consumers read that field
+([ARCHITECTURE.md §5](../ARCHITECTURE.md#5-result-publishing--events)). Read it
+with either command:
 
-- `Session.last_result` — lags reconcile.
-- Queue task status — lags reconcile.
-- Daemon roster presence — cannot distinguish finished from stalled.
+```bash
+cw session result <session>
+cw dev-queue wait <TICKET-ID> -c <client> --timeout 30
+```
 
-Read the sentinel via `_parse_sentinel_from_transcript`
+Do not rely on:
+
+- Queue task status. It can lag the recorded result until a dispatch tick routes it.
+- Daemon roster presence. It cannot distinguish finished from stalled.
+
+**When no result is recorded**, the terminal `AUTO_DEV_RESULT` sentinel in the
+session transcript is the salvage source. The rest of this section and §2 are
+about reading it. Read it via `_parse_sentinel_from_transcript`
 (`src/cw/cli/_sentinels.py`), which uses `extract_block` + `parse_stdout`
 from `cw.auto_dev_result`. Never apply a raw-text regex to the transcript
 file.
@@ -34,6 +44,8 @@ different session's transcript in a reused worktree.
 ---
 
 ## 2. The four gotchas
+
+These apply when no result is recorded (transcript salvage).
 
 ### Gotcha 1 — Fixture/example blocks ≠ the terminal emit
 
@@ -133,7 +145,7 @@ escalated to only for a genuine product/scope fork or a gate they opted into (`s
 
 | Status | Action |
 |---|---|
-| `shipped` | Done. PR live with auto-merge enabled. |
+| `shipped` | Done. PR live, with auto-merge armed only where the repository permits it. |
 | `stage_complete` | No action — one pipeline stage (HARDEN/PLAN/IMPL/REVIEW) finished cleanly; dispatch auto-advances to the next stage. Not a terminal outcome. |
 | `no_op` | Done. Ticket already satisfied; the orchestrator closes it as completed, citing the merged PR/commit that satisfies it. |
 | `ambiguities_pending_resolution` | The orchestrator resolves the ambiguities posted on the issue from the ticket's sources of truth (a genuine product/scope fork goes to the human), then re-dispatches. |
@@ -316,7 +328,8 @@ an unlocatable/unparseable transcript.
 
 **Verify true state:**
 
-1. Read the transcript sentinel directly (§1 above).
+1. Read the recorded result, or the transcript sentinel when none is recorded
+   (§1 above).
 2. Check the PR or issue for completion evidence.
 3. If the work is already done, the orchestrator cleans up:
    ```bash
@@ -473,27 +486,30 @@ into the worktree's `.claude/cw-context.json` (schema v5):
 "agent_spawn_stamp": { "unresolved_count": 0, "last_stamped_at": null }
 ```
 
-A `PreToolUse` hook (`cw agent-spawn-pre`) increments `unresolved_count` before
-a sub-agent spawn starts; a `PostToolUse` hook (`cw agent-spawn-post`)
-decrements it when the spawn returns. Both are matched on
-`spawn_hooks._AGENT_TOOL_MATCHER`. If the worker dies between the two, the count stays
-above zero **on disk, in its own worktree** — durable state, not an inference.
+A `PreToolUse` hook (`cw agent-spawn-pre`, matched on
+`spawn_hooks._AGENT_TOOL_MATCHER`) increments `unresolved_count` before a
+sub-agent spawn starts. At the end of each turn the Stop hook (`cw signal-stop`)
+sets the count to the number of entries in its payload's `background_tasks`
+list, which is Claude Code's own record of what is still running, and sets it to
+zero when that list is empty (`src/cw/cli/stop_hook/agent_stamp.py`). If the
+worker dies before a Stop with nothing running, the count stays above zero
+**on disk, in its own worktree** — durable state, not an inference.
 The phantom sweep reads it via `reconcile._shared._read_unresolved_subagent_spawn`
 during candidate classification and stamps
 `_UNRESOLVED_SUBAGENT_SPAWN_REASON` instead of `PHANTOM_SURFACE` /
 `dirty_worktree`.
 
 It is a **counter, not a flag**: Claude Code can dispatch several sub-agent
-`tool_use` blocks in one assistant turn, so two Pre hooks can fire before either
-Post does, and a boolean would lose the second spawn. Decrements floor at zero,
-so a Post with no matching Pre (a reused worktree, a hook wired mid-flight)
-cannot swallow the next real crash.
+`tool_use` blocks in one assistant turn, so two Pre hooks can fire before the
+turn ends, and a boolean would lose the second spawn. The Stop hook sets the
+count rather than subtracting from it, so a missed Pre (a reused worktree, a
+hook wired mid-flight) cannot drive it below zero and hide the next real crash.
 
 **Matcher name.** The subagent tool reports `tool_name: "Agent"` — captured
 empirically from a live hook payload, *not* taken from the prose, which calls it
 the `Task` tool. The matcher is an anchored alternation over both names: the
 alternation is version robustness, and the anchor keeps unrelated names like
-`TaskStop` from pairing a spurious increment with a spurious decrement.
+`TaskStop` from adding a spurious increment.
 
 **Fail-open, in one direction only.** A missing worktree, a missing or pre-v5
 context, malformed JSON, a non-dict payload, a wrong-typed count, or any other

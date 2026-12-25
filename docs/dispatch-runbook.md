@@ -7,9 +7,24 @@ contract the monitoring step reads, see
 `AUTO_DEV_RESULT` schema and event taxonomy, see
 [`docs/headless-contract.md`](headless-contract.md).
 
-> **This runbook is for cw developers** (the dispatch internals). For the operator-facing
-> how-to — driving a sprint with cw from any repo — run **`cw guide`** (a version-matched
-> guide bundled with the tool).
+## Before you start
+
+This page is the detailed reference for a session that runs the queue. If you are
+setting up, start with a recipe:
+
+- [One issue](recipes.md#one-issue-guided), with no dispatcher.
+- [A managed queue](recipes.md#managed-queue-agent-issued-ticks), one tick at a time.
+- [A connected dispatcher](recipes.md#connected-dispatcher) that keeps running.
+
+`cw guide` prints a shorter guide that matches your installed version.
+
+| To | Read |
+|---|---|
+| Stop new work, or stop the dispatcher | [Self-healing dispatch](#self-healing-dispatch-cw-dev-queue-serve) and [Supervised re-exec](#supervised-re-exec-serve---supervised-3726) |
+| Recover after your session ended | [When the operating session exits](#when-the-operating-session-exits) |
+| Recover a stopped or failed ticket | [Handle gates by sentinel status](#5-handle-gates-by-sentinel-status) and [Which verb for which park](#which-verb-for-which-park-2692) |
+| Clean up a finished ticket | [Cleanup after terminal](#6-cleanup-after-terminal-ordering-matters) |
+| Roll back a setup or a cw version | [Recipes](recipes.md) and [Roll back to an older version](INSTALL.md#roll-back-to-an-older-version) |
 
 ### Upgrading session state from before v22
 
@@ -42,9 +57,9 @@ WARN: main behind origin, ticket skipped
 
 A **pure-behind** local `main` is auto-fast-forwarded by the gate itself
 (`--auto-ff`, on by default on both `run` and `serve`; pass `--no-auto-ff`
-to restore the legacy block-only behavior). The gate blocks indefinitely —
-until the orchestrator reconciles it — on the other freshness states: dirty checkout,
-`ahead`/`diverged`, detached or non-main HEAD (see §9). To fix:
+to restore the legacy block-only behavior). In every other state the gate blocks
+until the orchestrator fixes the checkout: a dirty checkout, `ahead`/`diverged`, or a
+detached or non-main HEAD (see §9). To fix:
 
 ```bash
 git -C <client-repo> pull --ff-only
@@ -55,11 +70,11 @@ shot (untracked files are ignored — `ff-only` never rewrites the working
 tree). It still refuses a repo whose checkout has uncommitted **tracked**
 changes or is not on the default branch.
 
-A persistently gated client is no longer fully silent: after
+cw reports a client that stays blocked. After
 `freshness_block_attention_threshold` (default 5) consecutive blocked ticks,
 a `session.needs_attention` event fires with `paused_status:
-freshness_block_escalated` (#974) — visible on `cw event tail` and the
-operator channel.
+freshness_block_escalated`. It appears in `cw event tail` and on the operator
+channel.
 
 **In-tick fetches are bounded (#2910).** Every read-only `git fetch` the tick
 runs (the freshness gate's, the claim path's through `create_worktree`, and
@@ -512,43 +527,40 @@ cw dev-queue run --max-parallel <n>
 
 The default concurrency cap is `OrchestratorConfig.default_ceiling`
 (default: `1`). Per-client overrides live in `per_client_ceiling` in
-`orchestrator.yaml`; `max_parallel_clients` additionally limits how many
-clients are eligible per tick (default: no limit). The legacy
-`default_max_parallel` / `per_client_max_parallel` keys are deprecated
-aliases that still load with a one-time warning. `per_client_ceiling` is the
-worker ceiling: an orchestrator started by `cw orchestrator-start` after
-#3789 is registered and uses no slot. An orchestrator that predates it or was
-launched by hand still counts until it is restarted via
-`cw orchestrator-start`; until then, raising `per_client_ceiling` by one
-remains the workaround.
+`orchestrator.yaml`. `max_parallel_clients` also limits how many clients are
+eligible per tick (default: no limit). The legacy `default_max_parallel` and
+`per_client_max_parallel` keys are deprecated aliases. They still load, with a
+one-time warning.
 
-`OrchestratorConfig.host_session_budget` (#1444, default: `null` = off) adds
-a further, fleet-wide ceiling: the total number of DAEMON sessions running
-concurrently across every client on the host, folded into the per-client
-admission math ahead of the per-client cap. A client gated by it (rather
-than its own `per_client_ceiling`) gets `skip_reason=host_capacity_gated`
-in its `dispatch.tick` event — distinguishable from `cap_full` (that
-client's own ceiling) via `cw event tail --type dispatch.tick`. Excess
-PENDING work is never killed or rejected by this gate; it simply waits for
-a later tick once budget frees up. A stalled session parked
-BLOCKED_ON_USER / AWAITING_OPERATOR_SIGNOFF by reconcile does not count
-against the budget, so an unresolved "ghost" session cannot permanently
-strand a slot.
+`per_client_ceiling` counts workers. An orchestrator started by
+`cw orchestrator-start` is registered and uses no slot. One that was launched by
+hand uses a slot until you restart it with `cw orchestrator-start`. Until then,
+raise `per_client_ceiling` by one.
 
-`OrchestratorConfig.disk_pressure_gate_enabled` (#1887, default: `true`)
-adds a claim-time preflight probe of each client's worktree-base mount:
-when free space drops below `disk_pressure_min_free_gb` (default `5.0`
-GB), that client is held PENDING for the tick with
-`skip_reason=disk_pressure_gate` instead of risking a session spawning
-onto an already-filling disk. The mount holding the shared `~/.cw/tmp`
-fallback dir is also probed when it differs from the client's worktree-base
-mount (#2682); pressure there holds every client PENDING, and
-`disk_pressure_gate_enabled: false` bypasses it too.
+`OrchestratorConfig.host_session_budget` (default: `null` = off) adds a limit for
+the whole host: the total number of DAEMON sessions running at once across every
+client. It applies before the per-client cap.
+
+- A client held by it gets `skip_reason=host_capacity_gated` in its
+  `dispatch.tick` event. A client at its own ceiling gets `cap_full`. Read both with
+  `cw event tail --type dispatch.tick`.
+- The limit never kills or rejects PENDING work. That work waits for a later tick.
+- A stalled session that reconcile parked as BLOCKED_ON_USER or
+  AWAITING_OPERATOR_SIGNOFF does not count, so it cannot hold a slot forever.
+
+`OrchestratorConfig.disk_pressure_gate_enabled` (default: `true`) checks the disk
+that holds each client's worktrees before a claim. When free space drops below
+`disk_pressure_min_free_gb` (default `5.0` GB), that client stays PENDING for the
+tick with `skip_reason=disk_pressure_gate`. The disk that holds the shared
+`~/.cw/tmp` fallback directory is checked too when it is a different one. Pressure
+there holds every client PENDING. `disk_pressure_gate_enabled: false` turns off
+both checks.
 
 To dispatch in a planned order rather than raw priority, produce a
 DispatchPlan first: `cw dev-queue plan -c <client>` spawns a one-shot
 planner session and persists the plan; `run --use-plan` (also on `serve`)
-then respects its ordering when claiming tasks.
+then respects its ordering when claiming tasks. The planner session runs an
+`/orchestrate-plan` command that cw does not package, so supply your own.
 
 ### Self-healing dispatch (`cw dev-queue serve`)
 
@@ -761,7 +773,7 @@ enqueue ticket A → dispatch → wait for terminal → enqueue ticket B → dis
 
 ### Double-spawn-at-cap
 
-`run --once` claims all pending tasks up to `per_client_max_parallel` in one
+`run --once` claims all pending tasks up to `per_client_ceiling` in one
 tick. If you enqueue N tickets and run once with `--max-parallel N`, all N
 spawn simultaneously. To strictly sequence, do not pre-enqueue the next
 ticket; wait for the prior task to reach a terminal state before adding the
@@ -1157,7 +1169,7 @@ directly (see §6 in [`session-disposition.md`](session-disposition.md)).
 
 | Sentinel status | Action |
 |---|---|
-| `shipped` | Done. PR is live with auto-merge enabled; CI wait is orchestrator concern. |
+| `shipped` | Done. PR is live with auto-merge armed only where the repository permits it; CI wait is orchestrator concern. |
 | `stage_complete` | No action — ordinary staged advance (one of HARDEN/PLAN/IMPL/REVIEW finished cleanly); dispatch auto-advances the ticket to the next stage. Seeing it parked is abnormal — see §6/§7 recovery. |
 | `no_op` | Done. Ticket already satisfied; the orchestrator closes it as completed with a citation (`/cw-followup`). |
 | `ambiguities_pending_resolution` | The orchestrator resolves the ambiguities against the ticket's sources of truth (a genuine product/scope fork is batched into one question for the human), writes the answers to a decisions file, and runs `cw dev-queue resolve <T> -c <client> --file <decisions.md>` from the orchestrator session: it records them on the row as binding resolutions and requeues at the plan stage. Posting the printed relay block, or passing `--post` to queue it as a ticket comment through the outbox on any tracker, is an optional mirror. Fallback: post a `Pre-flight Resolutions` comment on the issue, then `cw dev-queue requeue`. |
@@ -1840,7 +1852,7 @@ is not seen, and an `IDLE` session with no matching row behaves as before.
 
 **What it does not do.** It does not transition the dev-queue row. The row
 stays `BLOCKED_ON_USER`; releasing it is still the separate, explicit action
-it always was (`cw dev-queue requeue`, `cw plan approve`, etc.).
+it always was (`cw dev-queue requeue`, `cw dev-queue approve`, etc.).
 
 **The live case it cannot handle yet.** A session that is genuinely live and
 mid-task (`RUNNING` row, `ACTIVE` session) cannot be woken — there is no way
@@ -5525,8 +5537,8 @@ document; cw, outside the turn, does everything else:
     already show it.
   - **Decision lines.** A deadlock block still lists the open decisions
     under `Plan Reviewer open decisions:`, ending with the `resolve` command.
-    Decision lines read `- Plan Reviewer (decision) [...] <id> ...`, so `cw
-    usage flow` counts the `- Plan Reviewer [MUST_FIX] ` gap lines under all
+    Decision lines read `- Plan Reviewer (decision) [...] <id> ...`, so
+    `cw usage-report --flow` counts the `- Plan Reviewer [MUST_FIX] ` gap lines under all
     three plan-review reasons (`plan_unreviewable`, `plan_review_unconverged`,
     `plan_review_deadlock`) and never a decision line.
   - **`cw dev-queue approve`.** A PLAN row whose ledger is pending (an open

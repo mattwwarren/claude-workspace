@@ -715,6 +715,182 @@ class TestDocsScan:
         assert report["files_scanned"]["readme"] == 1
 
 
+_CLEAN_PAGE = "# Page\n"
+
+
+def _check(repo: Path, root: click.Command, page: str, text: str) -> dict[str, Any]:
+    """``check_report`` for a repo whose other pages are clean."""
+    for rel in (*inv.STRICT_PAGES, *inv.LINKED_PAGES):
+        _write(repo / rel, _CLEAN_PAGE)
+    _write(repo / page, text)
+    return inv.check_report(repo, root, _BUNDLE)
+
+
+def _found(report: dict[str, Any]) -> dict[str, list[Any]]:
+    return {kind: found for kind, found in report.items() if found}
+
+
+class TestCheck:
+    def test_clean_pages_have_no_finding(
+        self, tmp_path: Path, root: click.Group
+    ) -> None:
+        report = _check(tmp_path, root, "README.md", "# T\n`cw status --json`\n")
+        assert set(report) == {
+            "missing_pages",
+            "broken_links",
+            "unknown_commands",
+            "unknown_options",
+            "unpackaged",
+            "bad_examples",
+        }
+        assert _found(report) == {}
+
+    @pytest.mark.parametrize("page", ["docs/recipes.md", "ARCHITECTURE.md"])
+    def test_a_missing_page_is_reported(
+        self, tmp_path: Path, root: click.Group, page: str
+    ) -> None:
+        _check(tmp_path, root, "README.md", _CLEAN_PAGE)
+        (tmp_path / page).unlink()
+        report = inv.check_report(tmp_path, root, _BUNDLE)
+        assert _found(report) == {"missing_pages": [page]}
+
+    @pytest.mark.parametrize("page", ["docs/recipes.md", "docs/operator-channel.md"])
+    @pytest.mark.parametrize(
+        "target",
+        ["gone.md", "INSTALL.md#gone", "#gone", "../README.md#page-1", "#in-a-fence"],
+    )
+    def test_a_broken_link_is_reported(
+        self, tmp_path: Path, root: click.Group, page: str, target: str
+    ) -> None:
+        text = f"# T\n```\n# In a fence\n```\n[`x`]({target})\n"
+        report = _check(tmp_path, root, page, text)
+        assert _found(report) == {
+            "broken_links": [{"ref": target, "file": page, "line": 5}]
+        }
+
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "INSTALL.md",
+            "INSTALL.md#page",
+            "../README.md#page",
+            "#a-b_c-x-1",
+            "#same",
+            "#same-1",
+            "https://x.test/y.md#z",
+            "../config/a.json#L3",
+        ],
+    )
+    def test_a_good_link_is_not_reported(
+        self, tmp_path: Path, root: click.Group, target: str
+    ) -> None:
+        _write(tmp_path / "config/a.json", "{}")
+        text = f"# T\n## A-b_c (`x`, #1)\n## Same\n## Same\n[x]({target})\n"
+        assert _found(_check(tmp_path, root, "docs/recipes.md", text)) == {}
+
+    def test_a_link_in_code_is_not_a_link(
+        self, tmp_path: Path, root: click.Group
+    ) -> None:
+        text = "# T\n`[x](gone.md)`\n```\n[x](gone.md)\n```\n"
+        assert _found(_check(tmp_path, root, "README.md", text)) == {}
+
+    @pytest.mark.parametrize("page", ["docs/INSTALL.md", "docs/dispatch-runbook.md"])
+    def test_unknown_commands_and_options_on_both_page_sets(
+        self, tmp_path: Path, root: click.Group, page: str
+    ) -> None:
+        report = _check(tmp_path, root, page, "`cw start` `cw status --nope`\n")
+        assert _found(report) == {
+            "unknown_commands": [{"ref": "cw start", "file": page, "line": 1}],
+            "unknown_options": [{"ref": "cw status --nope", "file": page, "line": 1}],
+        }
+
+    def test_allowlisted_prose_is_not_a_command(
+        self, tmp_path: Path, root: click.Group
+    ) -> None:
+        page = "config/CONFIG_REFERENCE.md"
+        text = "`x` cw never fails: `the cw deployment`, `cw does it`\n"
+        assert _found(_check(tmp_path, root, page, text)) == {}
+
+    def test_unpackaged_names_are_checked_on_strict_pages_only(
+        self, tmp_path: Path, root: click.Group
+    ) -> None:
+        text = "`/nope` `/ship-it` `/review` `~/.claude/scripts/gone.py`\n"
+        page = "docs/command-reference.md"
+        report = _check(tmp_path, root, page, text)
+        assert _found(report) == {
+            "unpackaged": [
+                {"ref": "/nope", "file": page, "line": 1},
+                {"ref": "scripts/gone.py", "file": page, "line": 1},
+            ]
+        }
+        linked = _check(tmp_path / "b", root, "docs/operator-channel.md", text)
+        assert _found(linked) == {}
+
+    @pytest.mark.parametrize(
+        ("language", "body", "error"),
+        [
+            ("yaml", "clients:\n  demo:\n    bogus: 1", "bogus"),
+            ("yaml", "per_client_ceiling:\n  demo: many", "per_client_ceiling"),
+            ("yaml", "per_client_ceiling:\n  demo: 1\nother: 1", "unrecognized shape"),
+            ("yaml", "- a", "unrecognized shape"),
+            ("yaml", "a: [", "not valid YAML"),
+            ("yaml", "pr:\n  auto_merge: never", "pr.auto_merge is not a boolean"),
+            ("yaml", "pr: false", "pr.auto_merge is not a boolean"),
+            ("json", "<<<X\n{}", "not valid JSON"),
+            (
+                "json",
+                '{"mcpServers": {"q": {"command": "cw", "args": ["gone", "x"]}}}',
+                "cw gone",
+            ),
+            (
+                "json",
+                '{"mcpServers": {"q": {"command": "cw", '
+                '"args": ["queue-channel", "proxy", "--client-idd=demo"]}}}',
+                "unknown option cw queue-channel proxy --client-idd",
+            ),
+        ],
+    )
+    def test_a_bad_example_is_reported(
+        self,
+        tmp_path: Path,
+        root: click.Group,
+        language: str,
+        body: str,
+        error: str,
+    ) -> None:
+        text = f"# T\n\n```{language}\n{body}\n```\n"
+        found = _found(_check(tmp_path, root, "docs/recipes.md", text))
+        assert list(found) == ["bad_examples"]
+        (example,) = found["bad_examples"]
+        assert (example["file"], example["line"]) == ("docs/recipes.md", 4)
+        assert error in example["ref"]
+        linked = _check(tmp_path / "b", root, "docs/operator-channel.md", text)
+        assert _found(linked) == {}
+
+    @pytest.mark.parametrize(
+        ("language", "body"),
+        [
+            ("yaml", "clients:\n  demo:\n    workspace_path: /path/to/demo"),
+            ("yaml", "per_client_ceiling:\n  demo: 1"),
+            ("yaml", "  pr:\n    auto_merge: false"),
+            (
+                "json",
+                '{"mcpServers": {"q": {"command": "cw", '
+                '"args": ["queue-channel", "proxy", "--client-id", "demo"]}, '
+                '"r": {"command": "other", "args": ["gone"]}}}',
+            ),
+            ("json", '["any", "json"]'),
+            ("text", "a: ["),
+            ("", "a: ["),
+        ],
+    )
+    def test_a_good_example_is_not_reported(
+        self, tmp_path: Path, root: click.Group, language: str, body: str
+    ) -> None:
+        text = f"# T\n\n```{language}\n{body}\n```\n"
+        assert _found(_check(tmp_path, root, "docs/recipes.md", text)) == {}
+
+
 def _callers(repo: Path, root: click.Command) -> dict[str, Any]:
     return inv.callers_report(repo, root)
 
@@ -959,6 +1135,20 @@ class TestCli:
         out = capsys.readouterr().out
         assert json.loads(out)["cw_version"]
         assert str(tmp_path) not in out
+
+    @pytest.mark.parametrize(
+        ("text", "code"), [("`cw doctor`\n", 0), ("`cw start`\n", 1)]
+    )
+    def test_check_exits_1_on_any_finding(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str, code: int
+    ) -> None:
+        for rel in (*inv.STRICT_PAGES, *inv.LINKED_PAGES):
+            _write(tmp_path / rel, _CLEAN_PAGE)
+        _write(tmp_path / "README.md", text)
+        assert inv.main(["check", "--repo", str(tmp_path)]) == code
+        out = json.loads(capsys.readouterr().out)
+        assert len(out["unknown_commands"]) == code
+        assert out["cw_version"]
 
     @pytest.mark.parametrize(
         ("location", "expected"),

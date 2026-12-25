@@ -3,6 +3,7 @@
 Run with the installed tool's interpreter, so that references are compared with
 the installed command tree (``uv run python`` measures the source tree):
 
+    <cw-venv>/bin/python scripts/inventory_cw_usage.py check
     <cw-venv>/bin/python scripts/inventory_cw_usage.py docs
     <cw-venv>/bin/python scripts/inventory_cw_usage.py callers
     <cw-venv>/bin/python scripts/inventory_cw_usage.py usage \
@@ -11,6 +12,8 @@ the installed command tree (``uv run python`` measures the source tree):
 Read-only and offline: no process is started and no network is touched. Each
 subcommand prints one JSON object.
 
+* ``check``: broken links, unknown commands and options, and examples cw would
+  refuse, on the operator pages. The only subcommand that exits 1 on a finding.
 * ``docs``: ``cw`` commands, long options, slash commands and script paths that
   the README, the files it links, the packaged docs and the other top-level docs
   name but the command tree or the bundle does not have.
@@ -19,9 +22,9 @@ subcommand prints one JSON object.
   known command names, packaged skill names, times and counts are printed. Any
   other word is counted as ``(unrecognized)`` and never shown.
 
-Every hit is a candidate for a hand check, not a verdict: the markdown and
-source scans are pattern matches. Transcript formats are internal to Claude Code
-and codex, as observed in December 2026.
+Outside ``check``, every hit is a candidate for a hand check, not a verdict: the
+markdown and source scans are pattern matches. Transcript formats are internal to
+Claude Code and codex, as observed in December 2026.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ import json
 import re
 import shlex
 import sys
+import textwrap
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -39,6 +43,8 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 import click
+import yaml
+from pydantic import ValidationError
 
 import cw
 from cw.cli import main as cw_main
@@ -50,10 +56,13 @@ from cw.cli._shell_scan import (
     nested_scripts,
     without_redirects,
 )
+from cw.config import parse_clients_text
+from cw.exceptions import CwError
+from cw.models import OrchestratorConfig
 from cw.skills_bundle import is_project_scoped, load_bundle, read_exclusions
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
 RETIRED: Final = ("start", "bg", "resume", "done", "watch")
 ROOT_LABEL: Final = "(root)"
@@ -401,28 +410,49 @@ def mentions(text: str) -> Iterator[Mention]:
         yield Mention(tuple(words), tuple(options))
 
 
+@dataclass(frozen=True)
+class Fence:
+    """One fenced block: its language, and the line its first line is on."""
+
+    line: int
+    language: str
+    lines: list[str] = field(default_factory=list)
+
+
+def split_fences(markdown: str) -> tuple[str, list[Fence]]:
+    """The prose with every fenced line blanked, and the fenced blocks."""
+    prose: list[str] = []
+    fences: list[Fence] = []
+    fence: str | None = None
+    for number, line in enumerate(markdown.split("\n"), start=1):
+        marker = _FENCE.match(line)
+        prose.append("" if fence or marker else line)
+        if marker and fence in (None, marker[1]):
+            if fence is None:
+                language = line[marker.end() :].strip(" `~")
+                fences.append(Fence(number + 1, language))
+            fence = None if fence else marker[1]
+        elif fence:
+            fences[-1].lines.append(line)
+    return "\n".join(prose), fences
+
+
 def code_spans(markdown: str) -> Iterator[tuple[int, str]]:
     """``(line, text)`` of each fenced line and inline code span.
 
     A fenced line that ends in a backslash is joined with the next one.
     """
-    prose: list[str] = []
-    fence: str | None = None
-    pending: tuple[int, str] | None = None
-    for number, line in enumerate(markdown.split("\n"), start=1):
-        marker = _FENCE.match(line)
-        prose.append("" if fence or marker else line)
-        if marker and fence in (None, marker[1]):
-            fence = None if fence else marker[1]
-        elif fence:
+    prose, fences = split_fences(markdown)
+    for fence in fences:
+        pending: tuple[int, str] | None = None
+        for number, line in enumerate(fence.lines, start=fence.line):
             start, text = pending or (number, "")
             pending = (start, text + line + "\n")
             if not line.endswith("\\"):
                 yield pending
                 pending = None
-    joined = "\n".join(prose)
-    for match in _SPAN.finditer(joined):
-        yield joined.count("\n", 0, match.start()) + 1, " ".join(match[2].split())
+    for match in _SPAN.finditer(prose):
+        yield prose.count("\n", 0, match.start()) + 1, " ".join(match[2].split())
 
 
 # --- docs -------------------------------------------------------------------
@@ -531,6 +561,166 @@ def docs_report(repo: Path, root: click.Command, bundle: Bundle) -> dict[str, ob
         "broken_readme_links": broken,
         **findings,
     }
+
+
+# --- check ------------------------------------------------------------------
+
+# Pages a new operator follows: links, commands, packaged names and examples.
+STRICT_PAGES: Final = (
+    "README.md",
+    "docs/recipes.md",
+    "docs/command-reference.md",
+    "docs/INSTALL.md",
+)
+# Reference pages they link: links and commands only.
+LINKED_PAGES: Final = (
+    "docs/dispatch-runbook.md",
+    "config/CONFIG_REFERENCE.md",
+    "docs/session-disposition.md",
+    "docs/operator-channel.md",
+    "docs/headless-contract.md",
+    "ARCHITECTURE.md",
+)
+# Exact references that are right as written. Never add a real stale command.
+_ACCEPTED: Final = frozenset(
+    {
+        # "cw" as the subject of a sentence, between two code spans
+        "cw can",
+        "cw deployment",
+        "cw does",
+        "cw forwards",
+        "cw itself",
+        "cw never",
+        # the text says that this option was removed
+        "cw dev-queue add --timeout",
+        # an option of the group's sub-commands, written `converge ... --loop-backend`
+        "cw review converge --loop-backend",
+        "/ship-it",  # each repository supplies its own
+        "/orchestrate-plan",  # the operator supplies it; the page says so
+        "/proc",  # a path
+        "scripts/utils",  # a directory of packaged scripts
+    }
+)
+_LINK_TARGET = re.compile(r"\]\(([^)\s]+)[^)]*\)")
+_HEADING = re.compile(r"^#{1,6} (.+)$", re.MULTILINE)
+_UNRECOGNIZED_SHAPE: Final = "unrecognized shape"
+
+
+def heading_anchor(heading: str) -> str:
+    """The anchor GitHub gives the first *heading* with this text."""
+    return re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+
+
+def heading_anchors(markdown: str) -> set[str]:
+    """Every heading anchor in *markdown*; a repeated one gets ``-1``, ``-2``."""
+    seen: Counter[str] = Counter()
+    anchors: set[str] = set()
+    for heading in _HEADING.findall(split_fences(markdown)[0]):
+        anchor = heading_anchor(heading)
+        anchors.add(f"{anchor}-{seen[anchor]}" if seen[anchor] else anchor)
+        seen[anchor] += 1
+    return anchors
+
+
+def _broken_links(page: Path, markdown: str) -> Iterator[tuple[int, str]]:
+    """``(line, target)`` of each local link that misses its file or heading."""
+    prose = _SPAN.sub(lambda m: re.sub(r"[^\n]", "x", m[0]), split_fences(markdown)[0])
+    for match in _LINK_TARGET.finditer(prose):
+        path, _, anchor = match[1].partition("#")
+        if "://" in path:
+            continue
+        linked = page.parent / path if path else page
+        if not linked.exists() or (
+            anchor
+            and linked.suffix == ".md"
+            and anchor not in heading_anchors(_read(linked))
+        ):
+            yield prose.count("\n", 0, match.start()) + 1, match[1]
+
+
+def _yaml_error(text: str) -> str | None:
+    """Why cw would refuse this YAML example, read with cw's own validators."""
+    try:
+        data = yaml.safe_load(text)
+        if not isinstance(data, dict):
+            return _UNRECOGNIZED_SHAPE
+        if "clients" in data:
+            parse_clients_text(text, Path("clients.yaml"))
+        elif data.keys() <= OrchestratorConfig.model_fields.keys():
+            OrchestratorConfig.model_validate(data)
+        elif "pr" not in data:
+            return _UNRECOGNIZED_SHAPE
+        elif not isinstance(data["pr"], dict) or not isinstance(
+            data["pr"].get("auto_merge"), bool
+        ):
+            return "pr.auto_merge is not a boolean"
+    except yaml.YAMLError:
+        return "not valid YAML"
+    except (CwError, ValidationError) as exc:
+        return str(exc)
+    return None
+
+
+def _json_error(text: str, root: click.Command) -> str | None:
+    """Why this JSON example is wrong: its syntax, or a ``cw`` server argv."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return "not valid JSON"
+    for command, *args in _json_servers(data):
+        if command != "cw":
+            continue
+        found = resolve(root, args)
+        if found.unknown is not None:
+            return " ".join(("unknown command cw", *found.path, found.unknown))
+        known = _option_names(found.command)
+        for arg in args:
+            option = arg.partition("=")[0]
+            if option.startswith("--") and option not in known:
+                return " ".join(("unknown option cw", *found.path, option))
+    return None
+
+
+def _example_error(fence: Fence, root: click.Command) -> str | None:
+    text = textwrap.dedent("\n".join(fence.lines))
+    if fence.language == "yaml":
+        return _yaml_error(text)
+    return _json_error(text, root) if fence.language == "json" else None
+
+
+def check_report(
+    repo: Path, root: click.Command, bundle: Bundle
+) -> dict[str, list[object]]:
+    """What the operator pages get wrong; every list is empty when they are right."""
+    report: dict[str, list[object]] = {
+        "missing_pages": [],
+        "broken_links": [],
+        "unknown_commands": [],
+        "unknown_options": [],
+        "unpackaged": [],
+        "bad_examples": [],
+    }
+    for rel in (*STRICT_PAGES, *LINKED_PAGES):
+        page, strict = repo / rel, rel in STRICT_PAGES
+        if not page.is_file():
+            report["missing_pages"].append(rel)
+            continue
+        markdown = _read(page)
+        found = [("broken_links", *link) for link in _broken_links(page, markdown)]
+        for line, text in sorted(code_spans(markdown)):
+            for kind, ref in _text_findings(text, root, bundle):
+                packaging = kind not in report
+                if ref in _ACCEPTED or (packaging and not strict):
+                    continue
+                found.append(("unpackaged" if packaging else kind, line, ref))
+        found += [
+            ("bad_examples", fence.line, error)
+            for fence in (split_fences(markdown)[1] if strict else ())
+            if (error := _example_error(fence, root))
+        ]
+        for kind, line, ref in found:
+            report[kind].append({"ref": ref, "file": rel, "line": line})
+    return report
 
 
 # --- callers ----------------------------------------------------------------
@@ -1227,7 +1417,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="report", required=True)
     repo_default = argparse.SUPPRESS
-    for name in ("docs", "callers"):
+    for name in ("check", "docs", "callers"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo", type=Path, default=repo_default)
     usage = commands.add_parser("usage")
@@ -1238,26 +1428,28 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Print the requested report as one JSON object."""
+    """Print the requested report as one JSON object; ``check`` can fail."""
     args = build_parser().parse_args(argv)
     repo = args.repo.resolve()
     bundle = read_bundle(repo)
-    reports: dict[str, Callable[[], dict[str, object]]] = {
+    reports: dict[str, Callable[[], Mapping[str, object]]] = {
+        "check": lambda: check_report(repo, cw_main, bundle),
         "docs": lambda: docs_report(repo, cw_main, bundle),
         "callers": lambda: callers_report(repo, cw_main),
         "usage": lambda: usage_report(
             args.home.expanduser(), cw_main, bundle, Window(args.since, args.until)
         ),
     }
+    found = reports[args.report]()
     installed = "site-packages" in Path(cw.__file__).parts
     report = {
         "cw_version": cw.__version__,
         "command_tree": "installed" if installed else "source tree",
         "bundle": bundle.source,
-        **reports[args.report](),
+        **found,
     }
     sys.stdout.write(json.dumps(report, indent=2) + "\n")
-    return 0
+    return int(args.report == "check" and any(found.values()))
 
 
 if __name__ == "__main__":

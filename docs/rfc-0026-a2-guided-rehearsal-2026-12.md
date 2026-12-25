@@ -3,10 +3,10 @@
 This is the procedure for rehearsing `/guided-issue` live, and the place that says
 what has not been shown yet. It belongs to #4422.
 
-**Status: not run.** Every result cell below reads `not run`. The implementing
-worker could not rehearse it: a headless worker has no person to answer a stop.
-#4422 stays open until an operating session records the results on it, and A3 and
-A4 must not treat A2 as complete before then.
+**Status: partly run.** Partly run on v1.135.0: reached PR creation in one session
+(#4422). Merge and resume are not shown. Per-step cells stay `not run` until
+recorded step by step. A2 is not complete until those per-step results are
+recorded, and A4 must not treat it as complete before then.
 
 For #4422's acceptance, "show proposed side effects before each phase" is read as "before
 each outward side effect" (#4535).

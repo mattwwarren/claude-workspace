@@ -308,6 +308,6 @@ plan stage. Keying the skip on the writing session re-fetches on requeue while
 keeping the within-session fetch-once optimization.
 
 `.cw/context.json` is distinct from `.claude/cw-context.json` (written by
-`cw dispatch`; `session_id` and `ticket_id` only). Per-stage files read
-`.cw/context.json` for full ticket orientation; the `TICKET`
+`cw dev-queue run`; `session_id` and `ticket_id` only). Per-stage files read
+`.cw/context.json` for ticket orientation; the `TICKET`
 bootstrap reads `.claude/cw-context.json`.
