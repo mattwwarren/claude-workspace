@@ -842,6 +842,12 @@ class TestCheck:
                 '{"mcpServers": {"q": {"command": "cw", "args": ["gone", "x"]}}}',
                 "cw gone",
             ),
+            (
+                "json",
+                '{"mcpServers": {"q": {"command": "cw", '
+                '"args": ["queue-channel", "proxy", "--client-idd=demo"]}}}',
+                "unknown option cw queue-channel proxy --client-idd",
+            ),
         ],
     )
     def test_a_bad_example_is_reported(

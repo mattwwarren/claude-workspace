@@ -662,14 +662,22 @@ def _yaml_error(text: str) -> str | None:
 
 
 def _json_error(text: str, root: click.Command) -> str | None:
-    """Why this JSON example is wrong: its syntax, or a ``cw`` server command."""
+    """Why this JSON example is wrong: its syntax, or a ``cw`` server argv."""
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
         return "not valid JSON"
     for command, *args in _json_servers(data):
-        if command == "cw" and (found := resolve(root, args)).unknown is not None:
-            return " ".join(("unknown command cw", *found.path, str(found.unknown)))
+        if command != "cw":
+            continue
+        found = resolve(root, args)
+        if found.unknown is not None:
+            return " ".join(("unknown command cw", *found.path, found.unknown))
+        known = _option_names(found.command)
+        for arg in args:
+            option = arg.partition("=")[0]
+            if option.startswith("--") and option not in known:
+                return " ".join(("unknown option cw", *found.path, option))
     return None
 
 
