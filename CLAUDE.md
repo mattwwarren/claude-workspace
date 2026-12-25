@@ -329,8 +329,8 @@ _CW_COMPLETE=fish_source cw | source
 Run `cw completion <shell>` to see the activation snippet.
 
 Completions provide:
-- Client names for `start`
-- Session names for `resume` (filters out completed sessions)
+- Client names for client options
+- Session names for `peek` (filters out completed sessions)
 
 ## Common Workflows
 

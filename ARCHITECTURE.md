@@ -81,7 +81,7 @@ the daemon surface; no reconcile act removes a worktree, ADR-0014). The act phas
 `reap_policy` that defaults to `signal_only`: detection emits a distress event
 and routes the owning task to `BLOCKED_ON_USER`, but performs no destructive
 mutation until an authority — the lane's long-lived `ORCHESTRATE` session, or
-an explicit operator command (`cw doctor --reap`, `cw reconcile --apply`; per
+an explicit operator command (`cw doctor --reap`; per
 ADR-0020 the orchestrator session counts as the operator) — authorizes it. Automatic reaping (`reap_policy: auto`) is opt-in per lane, not
 the default. The daemon stops that are not gated (including the merged-PR,
 routed-sentinel and foreign-result completions and the leaked-worker sweep) act
@@ -505,7 +505,7 @@ principle, grounded in the same source document.
 1. Destructive reap under `signal_only` with no authority sign-off —
    force-removing a worktree, stopping a daemon, or reverting
    RUNNING→PENDING without a `reap_policy: auto` lane or an explicit
-   operator command (`cw doctor --reap`, `cw reconcile --apply`; the
+   operator command (`cw doctor --reap`; the
    orchestrator session counts, per ADR-0020) behind it.
    — Source: `docs/adr/0006-reaping-is-gated-by-an-authority.md`
 2. A second `session.last_result =` write path outside the RFC 0012 door —

@@ -1578,7 +1578,7 @@ def engine_confirm_verdict(
 def engine_confirm_payload(
     verdict: ReviewVerdict, *, backend: str = "codex"
 ) -> dict[str, object]:
-    """The ``record-round --kind confirm`` verdict payload for *verdict*."""
+    """The ``record-round`` payload (``kind: confirm``) for *verdict*."""
     return {
         "kind": "confirm",
         "backend": backend,

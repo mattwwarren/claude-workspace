@@ -154,7 +154,7 @@ The rows below define the deterministic headless action for every interactive ga
 | S3 action list non-empty after 5 fix cycles | EXIT `blocked` with `blocker.reason: "review_blocked"` (also posts blocking findings as a tracker comment, #1815) |
 | S3 non-deferrable plan-deviation finding survives fix loop or judged beyond its scope | EXIT `blocked` with `blocker.reason: "plan_deviation"` (routes to BLOCKED_ON_USER; not finalize; also posts the blocking findings that caused the exit as a tracker comment, #1817) |
 | S3 accepted MUST_FIX finding whose remedy is outside the diff (`no_diff_anchor`) | EXIT `blocked` with `blocker.reason: "review_operator_actionable"` (routes to BLOCKED_ON_USER; not finalize; posts the operator checklist as a tracker comment, #1817) |
-| S3 clean-mode `record-round --kind confirm` decides `stop_confirm_must_fix` (the confirm round after a repo review engine pass raised a new MUST_FIX or a never-deferrable coverage/acceptance SHOULD_FIX, RFC 0017 I3, #3042) | EXIT `blocked` with `blocker.reason: "review_confirm_must_fix"` (routes to BLOCKED_ON_USER; not finalize; posts the stop identities as a `## Blocking Review Findings` tracker comment; released by `cw dev-queue approve --override-must-fix` then `cw dev-queue requeue --stage finalize`, or `requeue --stage impl --regress` for a real defect) |
+| S3 clean-mode `record-round` (payload `kind: confirm`) decides `stop_confirm_must_fix` (the confirm round after a repo review engine pass raised a new MUST_FIX or a never-deferrable coverage/acceptance SHOULD_FIX, RFC 0017 I3, #3042) | EXIT `blocked` with `blocker.reason: "review_confirm_must_fix"` (routes to BLOCKED_ON_USER; not finalize; posts the stop identities as a `## Blocking Review Findings` tracker comment; released by `cw dev-queue approve --override-must-fix` then `cw dev-queue requeue --stage finalize`, or `requeue --stage impl --regress` for a real defect) |
 | S3 clean-mode review (`review.convergence: clean`) stops on `no_progress` or `oscillation` (`cw review converge record-round` decision `stop_not_converging`) | EXIT `blocked` with `blocker.reason: "review_not_converging"`, `retry_eligible: false` (posts the convergence history comment, then `cw signal-park`; routes to BLOCKED_ON_USER; released per stop in the stop-release table of `auto-dev-review-appendix.md`) |
 | S3 clean-mode confirmation round cannot run because its backend is down (`cw review confirm` exit 3, decision `stop_confirm_unavailable`) | EXIT `blocked` with `blocker.reason: "confirm_backend_unavailable"`, `retry_eligible: true` (uncharged `awaiting_operator_availability` park; posts no comment). A content-level confirm failure on a healthy backend, an interrupted or stale confirmation job, and the fourth same-cause backend failure are `agent_block`, not this row |
 | S3 fix-loop cycle 3+ OR scope growth at any cycle | Append to `friction_highlights`, set `health.fix_loop_escalated: true`, continue |
@@ -1540,7 +1540,7 @@ A spawned agent that crashes, OOMs or dies returns an error or no result to the 
 
 - A spawn that returns an error or nothing is a BLOCK with `blocker.reason: "agent_block"` and `blocker.details: "agent returned no result: <error>"`.
 - Never terminate or abandon a running agent because time passed. A long run is not a dead one: an impl agent polling a gate job is working.
-- A hang is surfaced by cw's liveness signals (`session.needs_attention`, the transcript idle gap) and by `cw queue-peek`, which the operator or orchestrator reads before stopping anything.
+- A hang is surfaced by cw's liveness signals (`session.needs_attention`, the transcript idle gap) and by `cw queue peek`, which the operator or orchestrator reads before stopping anything.
 
 **Headless:** EXIT `blocked` with `agent_block`.
 
@@ -1789,7 +1789,7 @@ Optional keys (some `reason` values require them):
 <!-- el: orch.sentinel-worktree-path-and-branch -->
 **`worktree_path`** and **`branch`** — these are two distinct namespaces; do NOT conflate them.
 
-- `worktree_path` — the cw *session* worktree created by dispatch (format: `~/.cw/wt/<hash>/auto-dev-<ticket>`). This is the directory the orchestrator Claude session runs in. `cw dispatch` creates it under the `auto-dev/<ticket>` label.
+- `worktree_path` — the cw *session* worktree created by dispatch (format: `~/.cw/wt/<hash>/auto-dev-<ticket>`). This is the directory the orchestrator Claude session runs in. `cw dev-queue run` creates it under the `auto-dev/<ticket>` label.
 - `branch` — the *feature* branch the Stage 2 impl agent pushed to `origin` (format: `dev/<ticket-id>`). The impl agent works on an internal `agent-<hash>` local branch and pushes via `git push origin HEAD:refs/heads/dev/<ticket-id>`.
 
 A `worktree_path` ending in `dev-proj-1234-fix-login` is wrong — that pattern names a feature branch, not a session worktree.

@@ -371,8 +371,9 @@ are reported. One answer releases one stop. It ends in an open PR with auto-merg
 a reviewed local branch. After an interruption, run it again: `cw guided status <ticket> -c
 <client>` names the phase it resumes at, and `cw guided push` and `cw guided comment` do
 nothing when the push or comment already happened. To let cw arm that branch later, run
-`prep_pr_finalize.py no-arm release` yourself. Live behavior is untested until the rehearsal
-in `docs/rfc-0026-a2-guided-rehearsal-2026-12.md` is recorded.
+`prep_pr_finalize.py no-arm release` yourself. The path has been run live on v1.135.0 up to PR
+creation, in one session; the merge and a resumed run have not been shown
+(`docs/rfc-0026-a2-guided-rehearsal-2026-12.md`).
 
 The run happens in a linked worktree on the ticket's branch. A session already in a clean
 worktree with no commits of its own, such as one `claude -w` made, is switched to that branch

@@ -270,7 +270,7 @@ def test_core_orders_check_voided_before_suppress_before_record_round() -> None:
     assert (
         confirm.index("check-voided")
         < confirm.index("converge suppress")
-        < confirm.index("converge record-round --kind confirm")
+        < confirm.index("converge record-round` (payload `kind: confirm`)")
     )
 
 
@@ -327,7 +327,7 @@ def test_confirm_exit_zero_is_not_a_clean_signal() -> None:
     bullet = _bullet(_confirm_section(), "0**")
     assert "NEVER that it is clean" in bullet
     assert bullet.index("result_blocker_reason") < bullet.index(
-        "record-round --kind confirm"
+        "record-round` (payload `kind: confirm`)"
     )
     for reason in (
         "codex_must_fix_findings",
