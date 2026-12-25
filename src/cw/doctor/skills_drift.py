@@ -17,18 +17,21 @@ into one non-fatal ``CheckResult``. Detection only — no sync.
 A git or registry install has no checkout. There the check compares every file
 of the wheel's packaged skills bundle (``cw.skills_bundle.load_bundle``) with
 ``~/.claude``, names links into a checkout of another version and receipt files
-cw no longer ships, and points at ``cw skills install`` (#4111). Leaf module —
-no cross-``doctor`` dependencies beyond the install classifier.
+cw no longer ships, and points at ``cw skills install`` (#4111). When a plain
+install would refuse one of the drifting files, the remedy says which and why,
+and names ``--force`` where that overrides the refusal (#4564). Leaf module — no
+cross-``doctor`` dependencies beyond the install classifier.
 """
 
 from __future__ import annotations
 
 import importlib.metadata
+import logging
 import os
 import subprocess as _sp
 import tomllib
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from cw._git import run_git
@@ -39,12 +42,15 @@ from cw.doctor.versions import (
     _InstallKind,
     _resolve_cw_source_path,
 )
+from cw.exceptions import CwError
 from cw.skills_bundle import is_project_scoped, load_bundle, read_exclusions
-from cw.skills_install import read_receipt
+from cw.skills_install import REASON_PARENT_LINK, preview_refusals, read_receipt
 
 if TYPE_CHECKING:
     from cw.doctor.versions import CwInstall
     from cw.skills_bundle import SkillsBundle
+
+logger = logging.getLogger(__name__)
 
 
 class _DriftCategory(StrEnum):
@@ -83,7 +89,7 @@ _GIT_TIMEOUT = 10
 # checkout's pyproject.toml (#3579). Bounded so a stray link cannot walk to /.
 _CHECKOUT_WALK_DEPTH = 6
 
-# Remedy appended to every release-install finding.
+# Remedy for release-install drift that a plain install does not refuse.
 _RELEASE_REMEDY = "Run: cw skills install"
 
 # Tracked root -> repo-relative path of the installer's exclusion list for it.
@@ -319,9 +325,12 @@ def _skip(detail: str) -> CheckResult:
     return CheckResult(_CHECK_NAME, ok=True, warn=False, detail=detail)
 
 
-def _shipped_findings(version: str, bundle: SkillsBundle) -> list[str]:
+def _shipped_findings(
+    version: str, bundle: SkillsBundle
+) -> tuple[list[str], list[str]]:
     """Classify every shipped file into missing, differs or version-mismatched.
 
+    Returns the findings and the relpaths of the drifting files.
     A file inside a linked skill directory is not itself a link, so the
     checkout-version probe is handed the entry link when there is one.
     """
@@ -329,6 +338,7 @@ def _shipped_findings(version: str, bundle: SkillsBundle) -> list[str]:
     missing: list[str] = []
     differs: list[str] = []
     mismatch: list[str] = []
+    mismatched_relpaths: list[str] = []
     for asset in bundle.assets:
         counterpart = _CLAUDE_HOME / asset.relpath
         category = _classify_release_doc(asset.source, counterpart)
@@ -343,6 +353,7 @@ def _shipped_findings(version: str, bundle: SkillsBundle) -> list[str]:
             )
             if linked is not None and linked != version:
                 mismatch.append(f"{asset.relpath}@{linked}")
+                mismatched_relpaths.append(asset.relpath)
     findings: list[str] = []
     if missing:
         findings.append(
@@ -359,14 +370,17 @@ def _shipped_findings(version: str, bundle: SkillsBundle) -> list[str]:
             f"{len(mismatch)} of {total} shipped files link into a checkout whose "
             f"version differs from installed cw {version} ({_examples(mismatch)})"
         )
-    return findings
+    return findings, [*missing, *differs, *mismatched_relpaths]
 
 
-def _stale_finding(bundle: SkillsBundle) -> str | None:
-    """Name receipt files cw wrote that it no longer ships and that still exist."""
+def _stale_finding(bundle: SkillsBundle) -> tuple[str | None, list[str]]:
+    """Name receipt files cw wrote that it no longer ships and that still exist.
+
+    Returns the finding, or None, and the relpaths of those files.
+    """
     receipt = read_receipt(_CLAUDE_HOME)
     if receipt is None:
-        return None
+        return None, []
     shipped = {asset.relpath for asset in bundle.assets}
     stale = [
         relpath
@@ -374,11 +388,48 @@ def _stale_finding(bundle: SkillsBundle) -> str | None:
         if relpath not in shipped and os.path.lexists(_CLAUDE_HOME / relpath)
     ]
     if not stale:
-        return None
-    return (
+        return None, []
+    finding = (
         f"{len(stale)} files from cw {receipt.cw_version} are no longer shipped "
         f"({_examples(stale)})"
     )
+    return finding, stale
+
+
+def _release_remedy(bundle: SkillsBundle, drifting: list[str]) -> str:
+    """Return the command that clears *drifting*, naming what a plain run refuses.
+
+    A refusal counts only when it covers a drifting file: the file itself, or
+    the skill directory above it. The check stays advisory, so a preview that
+    cannot read ``~/.claude`` falls back to the plain remedy.
+    """
+    try:
+        refusals = preview_refusals(_CLAUDE_HOME, bundle)
+    except (OSError, CwError) as exc:
+        logger.debug("skills drift: cannot preview install refusals: %s", exc)
+        return _RELEASE_REMEDY
+    forceable: list[str] = []
+    not_forceable: list[str] = []
+    for refusal in refusals:
+        if not any(PurePosixPath(d).is_relative_to(refusal.path) for d in drifting):
+            continue
+        group = not_forceable if refusal.reason == REASON_PARENT_LINK else forceable
+        group.append(f"{refusal.path}: {refusal.reason}")
+    sentences: list[str] = []
+    if not_forceable:
+        sentences.append(
+            f"--force does not override {len(not_forceable)} refusal(s) "
+            f"({_examples(not_forceable)})."
+        )
+    if forceable:
+        sentences.append(
+            f"Plain cw skills install refuses {len(forceable)} path(s) "
+            f"({_examples(forceable)}); --force overwrites or removes them after "
+            f"backing each current copy up. {_RELEASE_REMEDY} --force"
+        )
+    else:
+        sentences.append(_RELEASE_REMEDY)
+    return " ".join(sentences)
 
 
 def _check_release_install_skills(install: CwInstall) -> CheckResult:
@@ -386,8 +437,9 @@ def _check_release_install_skills(install: CwInstall) -> CheckResult:
 
     Every file of the packaged bundle is compared by bytes (a link into a
     checkout is followed); links into a checkout of another version and stale
-    receipt files are named. Findings warn and name ``cw skills install``;
-    nothing is synced (#3579, #4111).
+    receipt files are named. Findings warn and name ``cw skills install``, with
+    ``--force`` and the reason when a plain run would refuse a drifting file;
+    nothing is synced (#3579, #4111, #4564).
     """
     if install.kind is _InstallKind.MALFORMED:
         return _skip("malformed direct_url.json; skipping source check")
@@ -408,16 +460,17 @@ def _check_release_install_skills(install: CwInstall) -> CheckResult:
             ),
         )
 
-    findings = _shipped_findings(version, bundle)
-    stale = _stale_finding(bundle)
+    findings, drifting = _shipped_findings(version, bundle)
+    stale, stale_relpaths = _stale_finding(bundle)
     if stale is not None:
         findings.append(stale)
     if not findings:
         total = len(bundle.assets)
         return _skip(f"{total} of {total} shipped files match installed cw {version}")
+    remedy = _release_remedy(bundle, [*drifting, *stale_relpaths])
     return CheckResult(
         _CHECK_NAME,
         ok=True,
         warn=True,
-        detail=f"{'; '.join(findings)}. {_RELEASE_REMEDY}",
+        detail=f"{'; '.join(findings)}. {remedy}",
     )
