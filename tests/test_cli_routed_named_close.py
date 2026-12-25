@@ -1040,7 +1040,7 @@ def cli_daemon(monkeypatch: pytest.MonkeyPatch) -> FakeNativeDaemonClient:
     def _run_doctor(**_kwargs: object) -> DoctorReport:
         return report
 
-    monkeypatch.setattr("cw.cli.maintenance.run_doctor", _run_doctor)
+    monkeypatch.setattr("cw.cli.maintenance._doctor.run_doctor", _run_doctor)
     monkeypatch.setattr(
         "cw.cli.routed_named_close.get_native_daemon_client", lambda: daemon
     )

@@ -235,7 +235,9 @@ def test_warning_does_not_change_exit_code(monkeypatch: pytest.MonkeyPatch) -> N
     report = DoctorReport(version="0.0.0", checks=[check])
     assert report.ok is True
     assert report.clean is False
-    monkeypatch.setattr("cw.cli.maintenance.run_doctor", lambda **_kwargs: report)
+    monkeypatch.setattr(
+        "cw.cli.maintenance._doctor.run_doctor", lambda **_kwargs: report
+    )
 
     result = CliRunner().invoke(main, ["doctor"])
 

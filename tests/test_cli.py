@@ -400,7 +400,7 @@ class TestUpgradeWorkers:
             returncode=0, stdout="Respawned 3 workers\n", stderr=""
         )
         with patch(
-            "cw.cli.maintenance.subprocess.run", return_value=completed
+            "cw.cli.maintenance._upgrade_workers.subprocess.run", return_value=completed
         ) as mock_run:
             result = runner.invoke(main, ["upgrade-workers"])
             mock_run.assert_called_once_with(
@@ -415,7 +415,9 @@ class TestUpgradeWorkers:
     def test_subprocess_nonzero_propagates_exit_code(self) -> None:
         runner = CliRunner()
         completed = SimpleNamespace(returncode=2, stdout="", stderr="boom\n")
-        with patch("cw.cli.maintenance.subprocess.run", return_value=completed):
+        with patch(
+            "cw.cli.maintenance._upgrade_workers.subprocess.run", return_value=completed
+        ):
             result = runner.invoke(main, ["upgrade-workers"])
             assert result.exit_code == 2
             assert "boom" in result.output
@@ -423,7 +425,7 @@ class TestUpgradeWorkers:
     def test_claude_not_on_path(self) -> None:
         runner = CliRunner()
         with patch(
-            "cw.cli.maintenance.subprocess.run",
+            "cw.cli.maintenance._upgrade_workers.subprocess.run",
             side_effect=FileNotFoundError(2, "No such file or directory", "claude"),
         ):
             result = runner.invoke(main, ["upgrade-workers"])
@@ -7679,10 +7681,16 @@ class TestInitCli:
         repo = make_git_repo("my-repo")
 
         with (
-            patch("cw.cli.maintenance.register_mcp_servers") as mock_mcp,
-            patch("cw.cli.maintenance.install_cw_allowlist") as mock_allow,
-            patch("cw.cli.maintenance.install_sessionstart_hook") as mock_hook,
-            patch("cw.cli.maintenance.install_claude_md_snippet") as mock_md,
+            patch("cw.cli.maintenance._client_setup.register_mcp_servers") as mock_mcp,
+            patch(
+                "cw.cli.maintenance._client_setup.install_cw_allowlist"
+            ) as mock_allow,
+            patch(
+                "cw.cli.maintenance._client_setup.install_sessionstart_hook"
+            ) as mock_hook,
+            patch(
+                "cw.cli.maintenance._client_setup.install_claude_md_snippet"
+            ) as mock_md,
         ):
             runner = CliRunner()
             result = runner.invoke(
@@ -7714,11 +7722,17 @@ class TestInitCli:
         assert result.exit_code == 0, f"Setup failed: {result.output}"
 
         with (
-            patch("cw.cli.maintenance.register_mcp_servers") as mock_mcp,
-            patch("cw.cli.maintenance.install_cw_allowlist") as mock_allow,
-            patch("cw.cli.maintenance.install_sessionstart_hook") as mock_hook,
-            patch("cw.cli.maintenance.install_claude_md_snippet") as mock_md,
-            patch("cw.cli.maintenance.init_client") as mock_init,
+            patch("cw.cli.maintenance._client_setup.register_mcp_servers") as mock_mcp,
+            patch(
+                "cw.cli.maintenance._client_setup.install_cw_allowlist"
+            ) as mock_allow,
+            patch(
+                "cw.cli.maintenance._client_setup.install_sessionstart_hook"
+            ) as mock_hook,
+            patch(
+                "cw.cli.maintenance._client_setup.install_claude_md_snippet"
+            ) as mock_md,
+            patch("cw.cli.maintenance._client_setup.init_client") as mock_init,
         ):
             result = runner.invoke(
                 main,
@@ -7801,10 +7815,18 @@ class TestInitCli:
         mock_hook = MagicMock()
         mock_md = MagicMock()
 
-        monkeypatch.setattr("cw.cli.maintenance.register_mcp_servers", mock_mcp)
-        monkeypatch.setattr("cw.cli.maintenance.install_cw_allowlist", mock_allow)
-        monkeypatch.setattr("cw.cli.maintenance.install_sessionstart_hook", mock_hook)
-        monkeypatch.setattr("cw.cli.maintenance.install_claude_md_snippet", mock_md)
+        monkeypatch.setattr(
+            "cw.cli.maintenance._client_setup.register_mcp_servers", mock_mcp
+        )
+        monkeypatch.setattr(
+            "cw.cli.maintenance._client_setup.install_cw_allowlist", mock_allow
+        )
+        monkeypatch.setattr(
+            "cw.cli.maintenance._client_setup.install_sessionstart_hook", mock_hook
+        )
+        monkeypatch.setattr(
+            "cw.cli.maintenance._client_setup.install_claude_md_snippet", mock_md
+        )
 
         runner = CliRunner()
         result = runner.invoke(
@@ -16801,7 +16823,7 @@ class TestBoardCommand:
 
     def test_board_invokes_run_board(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """board command delegates to run_board."""
-        from cw.cli import maintenance as cli_module
+        from cw.cli.maintenance import _board as cli_module
 
         called: list[dict[str, object]] = []
         monkeypatch.setattr(cli_module, "run_board", lambda **kw: called.append(kw))

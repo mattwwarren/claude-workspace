@@ -161,7 +161,7 @@ class TestDoctorCli:
     ) -> None:
         # Simulate a failing check by stubbing run_doctor to return a failing report.
         monkeypatch.setattr(
-            "cw.cli.maintenance.run_doctor",
+            "cw.cli.maintenance._doctor.run_doctor",
             lambda **_kwargs: DoctorReport(
                 version="0.0.0",
                 checks=[CheckResult("check-fail", ok=False, detail="broken")],
@@ -261,7 +261,9 @@ def test_cw_doctor_cli_reap_timeout_reports_failing_check(
 ) -> None:
     """A reported reap timeout renders in the full report and exits 1 (#2504)."""
     report = DoctorReport(version="0.0.0", checks=[_WEDGE_REAP_FAILURE])
-    monkeypatch.setattr("cw.cli.maintenance.run_doctor", lambda **_kwargs: report)
+    monkeypatch.setattr(
+        "cw.cli.maintenance._doctor.run_doctor", lambda **_kwargs: report
+    )
 
     args = ["doctor", "--reap", *(["--json"] if as_json else [])]
     result = CliRunner().invoke(main, args)
@@ -3042,7 +3044,7 @@ class TestDoctorJsonMode:
             state_file="/tmp/x.json",
         )
         monkeypatch.setattr(
-            "cw.cli.maintenance.run_doctor",
+            "cw.cli.maintenance._doctor.run_doctor",
             lambda **_kw: __import__(
                 "cw.doctor", fromlist=["DoctorReport"]
             ).DoctorReport(
@@ -3099,7 +3101,7 @@ class TestDoctorJsonMode:
         from cw.cli import main
 
         monkeypatch.setattr(
-            "cw.cli.maintenance.run_doctor",
+            "cw.cli.maintenance._doctor.run_doctor",
             lambda **_kw: __import__(
                 "cw.doctor", fromlist=["DoctorReport"]
             ).DoctorReport(
