@@ -267,8 +267,9 @@ To route a finished result without claiming new work, follow
 
 ### Rollback
 
-1. Stop the ticket with `cw dev-queue cancel 123 -c demo`, or delete its row with
-   `cw dev-queue remove 123 -c demo --all`.
+1. Stop the ticket with `cw dev-queue cancel 123 -c demo`. To delete its queue row
+   afterwards, run `cw dev-queue remove 123 -c demo --all`. `remove` alone does not stop
+   a running worker.
 2. Resume any lane you paused: `cw lane resume demo default`.
 3. Clear a runtime override: `cw config concurrency clear ceiling -c demo`.
 4. Restore the previous `orchestrator.yaml`.
