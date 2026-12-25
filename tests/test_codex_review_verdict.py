@@ -3483,10 +3483,8 @@ class TestRenderReviewConfigNote:
 
         assert (
             "**REVIEW CONFIGURATION UNAVAILABLE** — neither `origin/main` nor `main` "
-            "resolves in this worktree, so `.claude/review-extras.md`, "
-            "`.claude/review-policy.md` and the sensitive-files manifests were "
-            "treated as absent: no repository review configuration was applied to "
-            "this review.\n"
+            "resolves in this worktree, so CW applied no repository review "
+            "configuration. Global reviewer specifications may still be used.\n"
         ) in body
 
     def test_modified_names_every_path_the_ref_and_the_short_sha(self) -> None:

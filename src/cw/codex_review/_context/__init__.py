@@ -1,19 +1,12 @@
 """Reviewer role selection and prompt-context assembly for the codex-review package.
 
-Every reviewer input — the authoritative agent spec, plan/ticket context,
-project rubrics, per-reviewer policy, and sensitive-file hits — is read here by
-``cw`` and inlined into each role's materialized prompt. For most inputs the
-source is the worktree and nothing else: inlining from the repo is what makes a
-review pass reproducible and independent of where ``.claude/*`` happens to live.
+The shared review pass builds role prompts from the worktree's plan, ticket
+and diff plus configuration pinned to the trusted default branch. This
+includes project rubrics, reviewer policy, sensitive-file manifests, built-in
+reviewer specifications and their fallback policy, the Quality Gates section
+of ``CLAUDE.md``, and Ruff lint settings (#3038, #3069).
 
-The repository's own review configuration is the other exception (#3038):
-``review-extras.md``, ``review-policy.md`` and the sensitive-files manifests are
-read from the default branch's pinned commit (``_default_branch_config``), not
-the reviewed branch's working tree, so a branch cannot weaken its own review.
-
-The agent specification is the one documented exception (#1773). It is still
-repo-local by default and read from the worktree first, but a repo whose
-``.claude/agents/<role>.md`` is missing or blank falls back to the operator's
+A missing or blank reviewer spec at that commit falls back to the operator's
 own ``~/.claude/agents/<role>.md`` rather than silently running the reviewer
 with an empty ``## Agent Specification`` section. That fallback is gateable
 per-repo via ``[tool.cw.codex_review].agent_spec_global_fallback`` in

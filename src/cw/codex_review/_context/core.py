@@ -15,7 +15,8 @@ thread at all: :func:`_prepare_review_pass` renders them from the row's
 ``operator_constraints`` (``cw review constrain``) on every tracker.
 
 The other deliberate exception is the repository's own review configuration
-(``review-extras.md``, ``review-policy.md``, the sensitive-files manifests):
+(rubrics, policy, sensitive-file manifests, reviewer specifications,
+fallback policy, quality gates, and Ruff settings).
 :func:`_prepare_review_pass` resolves it once from the default branch, not the
 reviewed branch's working tree, so a branch cannot weaken the review of itself
 (#3038); see :mod:`~cw.codex_review._context._default_branch_config`.
@@ -549,8 +550,7 @@ def _prepare_review_pass(
     instructions.
 
     ``config_branch`` (#3038) is the REAL default-branch name the repository's
-    review configuration (``review-extras.md``, ``review-policy.md``, the
-    sensitive-files manifests) is read from, as ``origin/<config_branch>`` else
+    review configuration is read from, as ``origin/<config_branch>`` else
     the local ``<config_branch>``; the worktree copy is never read. It is
     separate from ``base_branch`` (the diff base, RFC 0020 S3a) because the
     Claude confirm round hands ``base_branch`` a pinned diff-base sha, which is
@@ -611,8 +611,8 @@ def _prepare_review_pass(
     finding_dispositions, refused_dispositions = (
         _merge_and_persist_finding_dispositions(task, snapshot, snapshots)
     )
-    ruff_lint_config = _load_ruff_lint_config(worktree)
-    quality_gates_text = _load_claude_md_quality_gates(worktree)
+    ruff_lint_config = _load_ruff_lint_config(config_source)
+    quality_gates_text = _load_claude_md_quality_gates(config_source)
     lint_grounding = _render_lint_grounding_block(
         ruff_config=ruff_lint_config,
         quality_gates_text=quality_gates_text,
@@ -621,7 +621,7 @@ def _prepare_review_pass(
         bool(sensitive_hits) or categories.python or categories.frontend
     )
     roles, agent_specs, agent_spec_status = resolve_roster(
-        worktree,
+        config_source,
         engine_roster,
         scope_tier=scope_tier,
         categories=categories,

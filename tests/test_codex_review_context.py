@@ -2253,22 +2253,18 @@ class TestPrepareReviewPass:
         """#1773: every selected role carries a resolved spec status, and a
         repo whose ``.claude/agents/`` copy exists reports ``source="repo"``."""
         repo = make_git_repo("wt-prepare-agent-spec")
+        for filename in _REVIEWER_ROLE_AGENT_FILES.values():
+            _write(
+                repo / ".claude" / "agents" / filename,
+                f"SPEC FOR {filename}\n",
+            )
+        git_in(repo, "add", ".claude/agents")
+        git_in(repo, "commit", "-m", "add reviewer specs")
         git_in(repo, "checkout", "-b", "feature")
         (repo / "mod.py").write_text("def broken():\n    pass\n", encoding="utf-8")
         git_in(repo, "add", "mod.py")
         git_in(repo, "commit", "-m", "add mod.py")
 
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-        )
-        for role in prepared.roles:
-            _write(
-                repo / ".claude" / "agents" / _REVIEWER_ROLE_AGENT_FILES[role],
-                f"SPEC FOR {role}\n",
-            )
         prepared = _prepare_review_pass(
             _task(),
             repo,
@@ -2281,7 +2277,10 @@ class TestPrepareReviewPass:
         assert all(s.source == "repo" for s in prepared.agent_spec_status)
         assert all(s.empty is False for s in prepared.agent_spec_status)
         for role in prepared.roles:
-            assert f"SPEC FOR {role}" in prepared.prompts_by_role[role]
+            assert (
+                f"SPEC FOR {_REVIEWER_ROLE_AGENT_FILES[role]}"
+                in prepared.prompts_by_role[role]
+            )
 
     def test_no_agents_dir_at_all_fails_open_and_marks_every_role_unspecified(
         self, make_git_repo: Callable[[str], Path]
