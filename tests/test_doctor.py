@@ -73,7 +73,9 @@ def _stub_claude_version_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     # runners; neutralise it the same way so healthy-path report.ok holds.
     monkeypatch.setattr(
         "cw.doctor.core._check_codex_capability",
-        lambda: CheckResult("codex-capability", ok=True, detail="0.144.5 (stubbed)"),
+        lambda _clients: CheckResult(
+            "codex-capability", ok=True, detail="0.144.5 (stubbed)"
+        ),
     )
 
 

@@ -57,7 +57,8 @@ re-exports. Submodules:
 - ``agent_spec_drift`` — per-client reviewer agent-spec resolution (repo /
   global fallback / absent) drift detection.
 - ``codex_capability`` — codex CLI presence and version via the shared probe
-  (#1238).
+  (#1238); a missing binary FAILs only when a configured lane routes to codex
+  (#4566).
 - ``codex_fix_loop`` — per-lane effective codex fix-loop state and its source
   (lane vs global default) for lanes with a codex review executor (#2542).
 - ``capabilities`` — per-(client, lane, backend) declared capabilities and

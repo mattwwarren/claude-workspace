@@ -479,7 +479,7 @@ def run_doctor(
     report.checks.append(_check_cw_deps_drift())
     report.checks.append(_check_skills_commands_drift())
     report.checks.append(_check_user_level_stop_hook())
-    report.checks.append(_check_codex_capability())
+    report.checks.append(_check_codex_capability(_clients))
     report.checks.append(_check_daemon_reachable())
     report.checks.append(_check_ssh_key_loaded())
     report.checks.extend(_check_loop_health())
