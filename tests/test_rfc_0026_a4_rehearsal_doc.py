@@ -61,11 +61,14 @@ _BLOCK_PARTS = {
     "no exit code": re.compile(r"^exit: \d+", re.MULTILINE),
     "no output": re.compile(r"^```text\n(?!```)", re.MULTILINE),
 }
-# These call claude or gh, which the rehearsal only ever stubbed.
+# These reach claude or gh. A block says which was stubbed, or "none" for a run
+# against the real tools, which cannot show a stub's output.
 _STUB_TOOL = re.compile(
-    r"a4-stub|^cw (?:doctor|guided status|dev-queue run)\b", re.MULTILINE
+    r"^cw (?:doctor|guided (?:status|undo)|dev-queue run)\b"
+    r"|prep_pr_finalize\.py check-(?:automerge|merge)-allowed\b",
+    re.MULTILINE,
 )
-_STUB_LABEL = re.compile(r"^stubbed: (?:claude|gh)\b", re.MULTILINE)
+_STUB_LABEL = re.compile(r"^stubbed: (claude|gh|none)\b", re.MULTILINE)
 
 
 def _text() -> str:
@@ -95,7 +98,11 @@ def _evidence(text: str) -> dict[str, str]:
 def _block_problems(block: str) -> list[str]:
     """What an evidence block lacks."""
     problems = [name for name, part in _BLOCK_PARTS.items() if not part.search(block)]
-    if _STUB_TOOL.search(block) and not _STUB_LABEL.search(block):
+    label = _STUB_LABEL.search(block)
+    stub_output = "a4-stub" in block
+    if (stub_output and (not label or label[1] == "none")) or (
+        _STUB_TOOL.search(block) and not label
+    ):
         problems.append("unlabelled stub")
     return problems
 
@@ -208,6 +215,27 @@ _BLOCK = (
         ("cw 1.136.0\n", "0.0.0 (a4-stub)\n", ["unlabelled stub"]),
         ("cw --version", "cw guided status 1 -c x", ["unlabelled stub"]),
         ("exit: 0\n\n```text\n", "stubbed: gh\nexit: 0\n\n```text\na4-stub\n", []),
+        (
+            "exit: 0\n\n```text\n",
+            "stubbed: none\nexit: 0\n\n```text\na4-stub\n",
+            ["unlabelled stub"],
+        ),
+        (
+            "cw --version\n```\n\n",
+            "cw dev-queue run --once -c demo\n```\n\nstubbed: none\n",
+            [],
+        ),
+        ("cw --version", "cw guided undo 1 -c x", ["unlabelled stub"]),
+        (
+            "cw --version",
+            "prep_pr_finalize.py check-automerge-allowed --repo-path r",
+            ["unlabelled stub"],
+        ),
+        (
+            "cw --version",
+            "python3 ~/prep_pr_finalize.py check-merge-allowed --no-pr",
+            ["unlabelled stub"],
+        ),
     ],
 )
 def test_block_rules(old: str, new: str, problems: list[str]) -> None:
