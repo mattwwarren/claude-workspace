@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.136.0] - 2026-12-25
+
 ### Changed
 
 - The macOS smoke tests run weekly and on manual dispatch instead of on every pull request. A runner stall is retried up to five attempts in total; a stall past that or a test failure opens or updates its own tracking issue (#4553).
