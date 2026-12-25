@@ -13,6 +13,7 @@ import contextlib
 import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -25,10 +26,15 @@ from cw.merge_probe import GitFailedError, MergeTreeResult, probe_default_merge
 from tests import _changelog_cut_helpers, _git_sandbox
 from tests._changelog_cut_helpers import (
     CL_BASE,
+    CL_BASE_EMPTY,
     CL_BRANCH,
+    CL_BRANCH_FROM_EMPTY,
+    CL_BRANCH_NO_SUBSECTION,
     CL_EXPECTED,
+    CL_EXPECTED_CHANGED_ONLY,
     CL_EXPECTED_POPULATED,
     CL_MAIN,
+    CL_MAIN_CHANGED_ONLY,
     CL_MAIN_POPULATED,
     GAMMA,
     RELEASED_1_0_0,
@@ -46,6 +52,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
 _TESTS = Path(__file__).resolve().parent
+_REAL_GATE = _TESTS.parent / ".claude" / "scripts" / "check_changelog_frozen.py"
 # The pre-commit hook helper sleeps this long holding the commit's stdout.
 _HOOK_HELPER_SECONDS = 60
 _MOVED = frozenset(
@@ -1016,6 +1023,212 @@ class TestUnionConflict:
         assert "simulated merge failure" in result.detail
         assert _state(clone) == before
         assert not _merge_head(clone)
+
+
+def _freeze_check(repo: Path) -> int:
+    """The real freeze script's exit code for merging HEAD into ``origin/main``."""
+    return subprocess.run(
+        [
+            sys.executable,
+            str(_REAL_GATE),
+            "--changelog",
+            str(repo / "CHANGELOG.md"),
+            "--merge-into",
+            "origin/main",
+            "--json",
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).returncode
+
+
+def _empty_base_repo(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    *,
+    branch_changelog: str = CL_BRANCH_FROM_EMPTY,
+    main_changelog: str = CL_MAIN_CHANGED_ONLY,
+) -> ReleaseMovedRepo:
+    """A branch forked while ``[Unreleased]`` was empty (#4563)."""
+    return cut_straddle_repo(
+        tmp_path,
+        make_git_repo,
+        base_changelog=CL_BASE_EMPTY,
+        branch_changelog=branch_changelog,
+        main_changelog=main_changelog,
+    )
+
+
+class TestFreezeCheckMergeOrder:
+    """#4563: the freeze check merges HEAD into the base, the reverse of a
+    ``git merge`` in the worktree, and the union driver orders lines by side.
+    """
+
+    def test_a_branch_from_an_empty_unreleased_is_moved(
+        self, tmp_path: Path, make_git_repo: Callable[..., Path]
+    ) -> None:
+        clone = _empty_base_repo(tmp_path, make_git_repo).clone
+        assert _freeze_check(clone) == 1
+
+        result = sync_changelog(clone, "main")
+
+        assert (result.state, result.disposition) == ("moved", None)
+        assert result.inserted == (GAMMA,)
+        committed = _committed_changelog(clone).decode("utf-8")
+        assert committed == CL_EXPECTED_CHANGED_ONLY
+        assert _freeze_check(clone) == 0
+        assert sync_changelog(clone, "main").state == "clean"
+
+    @pytest.mark.parametrize(
+        ("changelogs", "check_exit", "state", "disposition"),
+        [
+            pytest.param(
+                (CL_BASE_EMPTY, CL_BRANCH_FROM_EMPTY, CL_MAIN_CHANGED_ONLY),
+                1,
+                "moved",
+                None,
+                id="empty-base-changed-only",
+            ),
+            pytest.param(
+                (CL_BASE_EMPTY, CL_BRANCH_FROM_EMPTY, CL_MAIN),
+                1,
+                "moved",
+                None,
+                id="empty-base-main",
+            ),
+            pytest.param(
+                (CL_BASE_EMPTY, CL_BRANCH_FROM_EMPTY, CL_MAIN_POPULATED),
+                1,
+                "moved",
+                None,
+                id="empty-base-main-populated",
+            ),
+            pytest.param(
+                (CL_BASE, CL_BRANCH, CL_MAIN),
+                1,
+                "moved",
+                None,
+                id="populated-base",
+            ),
+            pytest.param(
+                (CL_BASE_EMPTY, CL_BRANCH_NO_SUBSECTION, CL_MAIN_CHANGED_ONLY),
+                1,
+                "refused",
+                "changelog_ambiguous",
+                id="no-subsection",
+            ),
+            pytest.param(
+                (CL_BASE_EMPTY, CL_BASE_EMPTY, CL_MAIN_CHANGED_ONLY),
+                0,
+                "clean",
+                None,
+                id="no-changelog-change",
+            ),
+        ],
+    )
+    def test_a_failing_freeze_check_is_never_clean(
+        self,
+        tmp_path: Path,
+        make_git_repo: Callable[..., Path],
+        changelogs: tuple[str, str, str],
+        check_exit: int,
+        state: str,
+        disposition: str | None,
+    ) -> None:
+        base, branch, main = changelogs
+        clone = cut_straddle_repo(
+            tmp_path,
+            make_git_repo,
+            base_changelog=base,
+            branch_changelog=branch,
+            main_changelog=main,
+        ).clone
+        before_exit = _freeze_check(clone)
+
+        result = sync_changelog(clone, "main")
+
+        assert (before_exit, result.state, result.disposition) == (
+            check_exit,
+            state,
+            disposition,
+        )
+        assert before_exit != 1 or result.state != "clean"
+        assert result.state != "moved" or _freeze_check(clone) == 0
+
+    def test_an_unavailable_freeze_order_probe_writes_nothing(
+        self,
+        tmp_path: Path,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        clone = _empty_base_repo(tmp_path, make_git_repo).clone
+        real = changelog_sync.merge_tree
+
+        def _no_freeze_order(
+            worktree: Path, ours: str, theirs: str, *, timeout: float
+        ) -> MergeTreeResult:
+            if ours != "HEAD":
+                return MergeTreeResult("unavailable", None, (), "no freeze order")
+            return real(worktree, ours, theirs, timeout=timeout)
+
+        monkeypatch.setattr(changelog_sync, "merge_tree", _no_freeze_order)
+        before = _state(clone)
+
+        result = sync_changelog(clone, "main")
+
+        assert (result.state, result.detail) == ("unavailable", "no freeze order")
+        assert _state(clone) == before
+
+    def test_both_merge_orders_are_probed(
+        self, straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = changelog_sync.merge_tree
+        orders: list[tuple[str, str]] = []
+
+        def _spy(
+            worktree: Path, ours: str, theirs: str, *, timeout: float
+        ) -> MergeTreeResult:
+            orders.append((ours, theirs))
+            return real(worktree, ours, theirs, timeout=timeout)
+
+        monkeypatch.setattr(changelog_sync, "merge_tree", _spy)
+
+        sync_changelog(straddle.clone, "main")
+
+        assert orders == [
+            ("HEAD", straddle.main_sha),
+            (straddle.main_sha, "HEAD"),
+        ]
+
+    @pytest.mark.parametrize(
+        "branch_changelog",
+        [
+            pytest.param(CL_BRANCH_FROM_EMPTY, id="subsection"),
+            pytest.param(CL_BRANCH_NO_SUBSECTION, id="no-subsection"),
+        ],
+    )
+    def test_union_conflict_keeps_the_plain_merge(
+        self,
+        tmp_path: Path,
+        make_git_repo: Callable[..., Path],
+        branch_changelog: str,
+    ) -> None:
+        clone = _empty_base_repo(
+            tmp_path, make_git_repo, branch_changelog=branch_changelog
+        ).clone
+        assert _freeze_check(clone) == 1
+
+        result = sync_changelog(
+            clone, "main", union_conflict=True, default_branch="trunk"
+        )
+
+        assert (result.state, result.inserted) == ("moved", ())
+        assert _git_sandbox.git(clone, "log", "-1", "--format=%s") == (
+            changelog_sync.UNION_COMMIT_MESSAGE
+        )
+        assert _freeze_check(clone) == 0
 
 
 class TestAnswerRedactsBeforeCut:
