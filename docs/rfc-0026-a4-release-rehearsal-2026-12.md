@@ -625,10 +625,9 @@ procedure is in the dispatch runbook, and the "Upgrading" section does not link 
 ### E20: roll back to v1.133.0
 
 run 2026-12-25, cw v1.133.0
-
 stubbed: gh
+
 ```sh
-cw dev-queue tasks --status running
 # reset the home to the first run's step 2 backup, then return to the candidate
 cp -a $RH/backup/up/cw/. $RH/homes/up/.local/share/cw/
 cp -a $RH/backup/up/clients.yaml $RH/homes/up/.config/cw/clients.yaml
@@ -636,33 +635,34 @@ export CW_TAG=v1.136.0
 uv tool install --force "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@${CW_TAG}"
 cw skills install
 # steps 1 and 2
-uv tool install --force "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@${CW_TAG}"
+cw dev-queue tasks --status running
 mkdir -p $RH/backup/up-r2
 cp -a $RH/homes/up/.local/share/cw $RH/backup/up-r2/cw
 cp -a $RH/homes/up/.config/cw/clients.yaml $RH/backup/up-r2/clients.yaml
 # step 4, then step 3 after the rejection is seen
 export CW_TAG=v1.133.0
+uv tool install --force "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@${CW_TAG}"
 cw config show
 python3 $RH/drop_keys.py $RH/homes/up/.config/cw/clients.yaml finalize_gate
 cw config show >/dev/null
 cw config stops -c r-false
-```
 cw skills install
 # repeat the snapshot, including both merge probes, and compare
 diff pre-upgrade/raw-rows.txt r2-133/raw-rows.txt
 diff pre-upgrade/probes.txt r2-133/probes.txt
 diff pre-upgrade/user-files.txt r2-133/user-files.txt
+```
 
 exit: 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1
 
 ```text
-No tasks found.
 cw 1.136.0 -> $RH/homes/up/.claude: 21 written, 77 unchanged, 0 pruned, 2 refused
+No tasks found.
 Error: $RH/homes/up/.config/cw/clients.yaml: invalid config for client 'r-false': 1 validation error for ClientConfig
 finalize_gate
   Extra inputs are not permitted
-  lane slow
 removed:     finalize_gate: manual
+  lane slow
     before finalize: finalize_gate=manual (lane), signoff=operator (lane)
 refused commands/post-review.md: edited since cw wrote it
 refused commands/setup.md: edited since cw wrote it
@@ -689,12 +689,12 @@ on v1.132.1, which has no `check-merge-allowed`, so those probes now answer. The
 ### E21: roll back to v1.132.1
 
 run 2026-12-25, cw v1.132.1
-
 stubbed: gh
+
 ```sh
-cw config show
 export CW_TAG=v1.132.1
 uv tool install --force "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@${CW_TAG}"
+cw config show
 python3 $RH/drop_keys.py $RH/homes/up/.config/cw/clients.yaml worktree_setup review_gate impl_gate
 cw config show >/dev/null
 cw skills install
@@ -846,7 +846,6 @@ hand-written script that runs the repository's freeze check. The real `pre-commi
 framework was not installed, and the hook line is from a repeat run with logging added, so
 this does not show that #4070 is fixed.
 
-## Unresolved blockers
 ### E26: uv refuses `--from` with the mcp extra
 
 run 2026-12-25, cw v1.136.0
@@ -865,6 +864,7 @@ v1.136.0
 uv 0.14.0 (x86_64-unknown-linux-gnu)
 ```
 
+## Unresolved blockers
 
 These keep the recommendation at no-go:
 
