@@ -104,6 +104,22 @@ def test_install_doc_lists_the_capability_row_and_the_retired_names() -> None:
 @pytest.mark.parametrize(
     "needle",
     [
+        "`[OK/WARN/FAIL] codex-capability`",
+        "A missing binary is `[FAIL]` only when a configured lane routes to Codex",
+        "unset on a claude-native REVIEW lane",
+        "This check does not cover the outbox drain",
+        "[OK] codex-capability — codex binary not found; not required: no"
+        " configured lane routes to Codex",
+    ],
+)
+def test_install_doc_says_when_codex_capability_fails(needle: str) -> None:
+    """#4566: a missing codex binary fails only when a lane routes to Codex."""
+    assert _norm(needle) in _text(_INSTALL)
+
+
+@pytest.mark.parametrize(
+    "needle",
+    [
         '`"binding_unreachable"`, `"binding_unbound"`, `"binding_tool_missing"`',
         '`need` (`"tickets"`',
         "; missing_tools=<a,b>",

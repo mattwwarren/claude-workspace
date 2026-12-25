@@ -57,7 +57,7 @@ def _doctor_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     )
     monkeypatch.setattr(
         "cw.doctor.core._check_codex_capability",
-        lambda: CheckResult("codex-capability", ok=True, detail="stubbed"),
+        lambda _clients: CheckResult("codex-capability", ok=True, detail="stubbed"),
     )
     stub_daemon_roster(tmp_path, monkeypatch)
 

@@ -9,6 +9,7 @@ former ``cw/executor.py`` module exposed so import sites stay stable:
 - ``opencode`` — OpencodeExecutor.
 - ``codex``    — CodexExecutor.
 - ``_resolve`` — backend/lane resolution (imports all three executors).
+- ``_codex_routes`` — which steps of a lane run on codex (#4566).
 - ``_preflight`` — the call into the generic stage pre-flight
                  (``cw.stage_preflight``) the opencode and codex
                  pre-flights share (RFC 0019 H2).
@@ -17,6 +18,7 @@ Patch a name where its bare-name lookup happens (e.g.
 ``cw.executor.codex.shutil``), not on this package.
 """
 
+from cw.executor._codex_routes import codex_routed_steps
 from cw.executor._resolve import (
     _lane_pipeline,
     finalize_in_pipeline,
@@ -59,6 +61,7 @@ __all__ = [
     "_opencode_preflight",
     "_persist_runtime_error_diagnostics",
     "codex_capability_diagnosis",
+    "codex_routed_steps",
     "finalize_in_pipeline",
     "pipeline_position",
     "post_launch_recovery_guidance",

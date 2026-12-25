@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - PLAN advisory station runs keep the park on both lanes when a ledger call fails, and on codex when a station's write was restored; the park comment and `friction_highlights` record it. A failed `plan-ledger context` no longer blocks the claude-native plan stage (#4397).
+- `cw doctor` no longer fails on a missing `codex` binary unless a configured lane routes to Codex. The failure now names the lanes and stages that need it (#4566).
 - `cw doctor` no longer repeats a `cw skills install` that would be refused: `skills-commands-drift` names the refused files and the reason, and says when `--force` is needed or does not help. "Upgrading" in `docs/INSTALL.md` covers refusals and the four files a v1.0.0 install leaves behind (#4564).
 - `cw worktree changelog-sync` no longer reports `clean` for a branch that the CHANGELOG freeze check rejects, such as one forked while `[Unreleased]` was empty (#4563).
 - `docs/INSTALL.md`: "Upgrading" links the session-state procedure for releases older than v1.132.0, and "Roll back to an older version" says that `cw skills install` needs v1.122.0 or later and how to install skills below it (#4565).
