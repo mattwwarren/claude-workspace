@@ -48,6 +48,7 @@ Expected output for a healthy setup:
 ```
   [OK]   bypass-disclaimer — accepted
   [OK]   claude-version — 2.1.150 (Claude Code)
+  [OK]   codex-capability — codex binary not found; not required: no configured lane routes to Codex
   [WARN] daemon-reachable — roster.json not found at ... — daemon not started?
 ```
 
@@ -330,6 +331,7 @@ What each line of `cw doctor` means.
 
 - `bypass-disclaimer` reports the current setting. A warning indicates a settings file that cw could not read or parse.
 - `[OK] claude-version` — `claude` binary found and responsive.
+- `[OK/WARN/FAIL] codex-capability` — probes `codex --version`. A missing binary is `[FAIL]` only when a configured lane routes to Codex: a pipeline stage whose executor `backend` is `codex`, or, under `review.convergence: clean`, a confirm round that resolves to `codex` (`review.confirm_backend: codex`, or unset on a claude-native REVIEW lane). Otherwise it reads `[OK]`: no lane stage needs Codex. This check does not cover the outbox drain, which still needs `codex` when `bindings.tickets` posts through a codex MCP server. An installed `codex` whose version check fails or times out is `[WARN]`, routed or not. To fix a `[FAIL]`, run `npm install -g @openai/codex` or move the named lanes off Codex.
 - `[WARN] daemon-reachable` — the Claude native daemon has not been started yet; this resolves automatically when `cw` first spawns a worker session.
 - `[OK/WARN] skills-commands-drift` — on a local checkout, repo-tracked `.claude/skills`/`.claude/commands`/`.claude/scripts` files compared against `~/.claude`; `[WARN]` means at least one tracked file is missing, content differs, or its `~/.claude` counterpart is a symlink pointing somewhere other than this checkout. A `differ` on `.claude/scripts/prep_pr_state.py` is the #2090 shape: a stale copy of a cw-owned script at `~/.claude/scripts/` — re-run `scripts/install-skills.sh`. On a git or registry install there is no checkout, so the check compares every file packaged in the installed cw (commands, agents, skills and scripts) byte for byte with `~/.claude/`, names links into a checkout whose version differs from the installed cw, and names files from an earlier `cw skills install` that cw no longer ships. `[WARN]` names what differs and ends `Run: cw skills install`; `[OK]` reads `<N> of <N> shipped files match installed cw <version>`.
 - `[OK/WARN] cw-deps-drift` — for an editable install, compares the installed version of each package declared in `[project.optional-dependencies]` (`mcp`, `starlette`, `uvicorn`) against the pin in the source tree's `uv.lock`. `[WARN]` names each package that differs (`mcp 1.27.1 installed != 2.1.1 locked (extra mcp)`) and the fix, `uv tool install --reinstall -e '<source path>[mcp]'` (the command lists every extra still in use, since the reinstall replaces the tool environment). An extra whose packages are not installed is skipped, as is a registry install or an unreadable `pyproject.toml`/`uv.lock`; only drift warns.
