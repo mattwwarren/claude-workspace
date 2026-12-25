@@ -1519,7 +1519,7 @@
     "git diff 7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- ARCHITECTURE.md docs/adr (which law changed)",
     "Each enforcement line S4 cited was mapped through a line diff of the file from 7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4, then the symbol was read on the new line",
     "A static import walk over src from each path_areas module to each enforcement module; the shortest path is in applies_basis. A row keeps its S4 areas, and gains one where a module added to path_areas imports an enforcement module directly",
-    "uv run pytest <every node in rows[].tests, adr_tests[].node and decision_trace evidence> -n logical -q",
+    "uv run pytest <every test node named anywhere in this file: rows[].tests, adr_tests[].node, decision_trace evidence, defects_rechecked[].tests and the class the B2 condition cites> -n logical -q",
     "One reverted mutation at a time, running the tests that must fail before and with it; git status --porcelain was empty after the last one",
     "A temporary pytest plugin over the unit suite that recorded each save_state call and whether the sessions lock was held",
     "A temporary probe of `cw spawn complete` under the real SUBPROCESS_UNDER_SESSIONS_ALLOWLIST",
