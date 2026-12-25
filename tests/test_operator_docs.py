@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,6 +25,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _README = _REPO_ROOT / "README.md"
 _RECIPES = _REPO_ROOT / "docs" / "recipes.md"
 _REHEARSAL = _REPO_ROOT / "docs" / "rfc-0026-a2-guided-rehearsal-2026-12.md"
+_INSTALL = _REPO_ROOT / "docs" / "INSTALL.md"
 
 _README_OUTLINE = [
     "## Choose what you want to do",
@@ -229,3 +232,80 @@ def test_documented_commands_print_the_documented_lines(
     )
     check("lane pause demo default")
     check("lane resume demo default")
+
+
+def _between(text: str, start: str, end: str) -> str:
+    return text[text.index(start) : text.index(end)]
+
+
+def _rollback() -> str:
+    return _between(
+        _read(_INSTALL), "### Roll back to an older version", "## Post-Install Setup"
+    )
+
+
+def _run_move_aside(tmp_path: Path) -> subprocess.CompletedProcess[bytes]:
+    """Run the documented move-aside block with *tmp_path* as HOME and cwd."""
+    (block,) = [b for b in _fences(_rollback(), "bash") if ".cw-skills-manifest" in b]
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"]}
+    return subprocess.run(["bash", "-c", block], env=env, cwd=tmp_path, check=False)
+
+
+def test_upgrading_links_the_session_state_procedure() -> None:
+    section = _between(
+        _read(_INSTALL), "### Upgrading", "### Roll back to an older version"
+    )
+    assert "(dispatch-runbook.md#upgrading-session-state-from-before-v22)" in section
+    assert "older than v1.132.0" in _flat(section)
+
+
+def test_rollback_names_the_skills_install_floor() -> None:
+    section = _flat(_rollback())
+    assert "v1.122.0 or later" in section
+    assert "scripts/install-skills.sh" in section
+
+
+def test_rollback_move_aside_takes_only_what_cw_owns(tmp_path: Path) -> None:
+    home = tmp_path / ".claude"
+    (home / "commands").mkdir(parents=True)
+    (home / "skills" / "owned").mkdir(parents=True)
+    (home / "commands" / "owned.md").write_text("new")
+    (home / "commands" / "mine.md").write_text("mine")
+    (home / "commands" / "linked.md").symlink_to(tmp_path / "gone")
+    (home / ".cw-skills-manifest").write_text(
+        "commands/owned.md\ncommands/linked.md\nskills/owned\ncommands/absent.md\n"
+    )
+    (home / ".cw-skills-receipt.json").write_text("{}")
+
+    assert _run_move_aside(tmp_path).returncode == 0
+
+    (saved,) = home.glob(".cw-rollback-*")
+    assert (saved / "commands" / "owned.md").read_text() == "new"
+    assert (saved / "commands" / "linked.md").is_symlink()
+    assert (saved / "skills" / "owned").is_dir()
+    assert (saved / ".cw-skills-manifest").is_file()
+    assert (saved / ".cw-skills-receipt.json").is_file()
+    assert not (home / "commands" / "owned.md").exists()
+    assert (home / "commands" / "mine.md").read_text() == "mine"
+
+
+def test_rollback_move_aside_accepts_no_manifest_or_receipt(tmp_path: Path) -> None:
+    home = tmp_path / ".claude"
+    home.mkdir()
+    (home / "mine.md").write_text("mine")
+
+    assert _run_move_aside(tmp_path).returncode == 0
+
+    (saved,) = home.glob(".cw-rollback-*")
+    assert list(saved.iterdir()) == []
+    assert (home / "mine.md").read_text() == "mine"
+
+
+def test_rollback_move_aside_stops_without_a_claude_dir(tmp_path: Path) -> None:
+    """A failed ``cd`` must not let the block run against the current directory."""
+    receipt = tmp_path / ".cw-skills-receipt.json"
+    receipt.write_text("{}")
+
+    assert _run_move_aside(tmp_path).returncode != 0
+
+    assert receipt.is_file()

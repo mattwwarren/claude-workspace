@@ -573,7 +573,6 @@ def test_check_included_in_run_doctor_after_cw_deps(
     for name in (
         "_check_bypass_disclaimer",
         "_check_claude_version",
-        "_check_codex_capability",
         "_check_daemon_reachable",
         "_check_ssh_key_loaded",
     ):

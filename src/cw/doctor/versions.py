@@ -1,10 +1,9 @@
 """Version, dependency, disclaimer, and daemon-reachability checks for cw doctor.
 
 Split out of ``cw.doctor.core`` (#1314, part 2). Holds the bypass-permissions
-disclaimer check, the claude-binary version check, the codex-capability probe
-mapping, the installed-vs-source cw version + dependency drift checks, and the
-native-daemon roster reachability check. Leaf module — no cross-``doctor``
-dependencies.
+disclaimer check, the claude-binary version check, the installed-vs-source cw
+version + dependency drift checks, and the native-daemon roster reachability
+check. Leaf module — no cross-``doctor`` dependencies.
 """
 
 from __future__ import annotations
@@ -22,12 +21,6 @@ from pathlib import Path
 
 from cw.claude_settings import SettingsReadFailure, read_settings
 from cw.doctor._shared import CheckResult
-from cw.executor import (
-    CODEX_NOT_FOUND,
-    CODEX_VERSION_PROBE_TIMEOUT,
-    CODEX_VERSION_UNKNOWN,
-    codex_capability_diagnosis,
-)
 from cw.native_daemon import _ROSTER_PATH
 from cw.ssh import check_ssh_key_available
 
@@ -176,48 +169,6 @@ def _check_claude_version() -> CheckResult:
         )
 
     return CheckResult("claude-version", ok=True, detail=version_line)
-
-
-def _check_codex_capability() -> CheckResult:
-    """Report codex CLI capability via the shared probe (#1238).
-
-    Thin mapping over ``cw.executor.codex_capability_diagnosis`` — no subprocess
-    logic here. Binary absent → FAIL with an install hint; ``--version`` timed
-    out → WARN naming a slow/hung binary and the requeue recovery (#2908);
-    present but ``--version`` otherwise unconfirmed → WARN with a remediation
-    hint (these diagnoses also drive dispatch's pre-spawn capability gate to
-    park codex-backed tasks, so the WARN needs an actionable next step, not
-    just the raw failure detail); capable → OK with the version line as the diagnostics
-    record (the ``detail`` field itself is the persisted diagnostic).
-    """
-    probe = codex_capability_diagnosis()
-    if probe.diagnosis == CODEX_NOT_FOUND:
-        return CheckResult(
-            "codex-capability",
-            ok=False,
-            detail=f"{probe.detail} — install via npm install -g @openai/codex",
-        )
-    if probe.diagnosis == CODEX_VERSION_PROBE_TIMEOUT:
-        return CheckResult(
-            "codex-capability",
-            ok=True,
-            warn=True,
-            detail=(
-                f"{probe.detail} — `codex --version` is slow or hung "
-                "(shell wrapper? load?); time it manually, then "
-                "`cw dev-queue requeue` any ticket parked as "
-                f"{CODEX_VERSION_PROBE_TIMEOUT}"
-            ),
-        )
-    if probe.diagnosis == CODEX_VERSION_UNKNOWN:
-        return CheckResult(
-            "codex-capability",
-            ok=True,
-            warn=True,
-            detail=f"{probe.detail} — re-run `codex --version` to diagnose"
-            " (PATH, permissions, network)",
-        )
-    return CheckResult("codex-capability", ok=True, warn=False, detail=probe.detail)
 
 
 class _InstallKind(StrEnum):
