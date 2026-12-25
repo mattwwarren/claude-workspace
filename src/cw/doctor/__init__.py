@@ -56,6 +56,8 @@ re-exports. Submodules:
   version and stale receipt files, and names ``cw skills install`` (#4111).
 - ``agent_spec_drift`` — per-client reviewer agent-spec resolution (repo /
   global fallback / absent) drift detection.
+- ``codex_capability`` — codex CLI presence and version via the shared probe
+  (#1238).
 - ``codex_fix_loop`` — per-lane effective codex fix-loop state and its source
   (lane vs global default) for lanes with a codex review executor (#2542).
 - ``capabilities`` — per-(client, lane, backend) declared capabilities and
@@ -109,6 +111,7 @@ from cw.doctor._shared import CheckResult, DoctorReport, ReapScope, WedgeFinding
 from cw.doctor.agent_spec_drift import _check_agent_spec_drift
 from cw.doctor.bindings import _check_bindings
 from cw.doctor.capabilities import _check_base_backend, _check_harness_capabilities
+from cw.doctor.codex_capability import _check_codex_capability
 from cw.doctor.codex_fix_loop import _check_codex_fix_loop
 from cw.doctor.commit_hook import _check_commit_hook, _check_hook_install_python
 from cw.doctor.config_checks import (
@@ -160,7 +163,6 @@ from cw.doctor.versions import (
     _CW_REINSTALL_CMD,
     _CW_VERSION_CHECK_NAME,
     _check_claude_version,
-    _check_codex_capability,
     _check_cw_deps,
     _check_cw_deps_drift,
     _check_cw_version,

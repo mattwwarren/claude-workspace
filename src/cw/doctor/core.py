@@ -30,6 +30,7 @@ from cw.doctor._shared import (
 from cw.doctor.agent_spec_drift import _check_agent_spec_drift
 from cw.doctor.bindings import _check_bindings
 from cw.doctor.capabilities import _check_base_backend, _check_harness_capabilities
+from cw.doctor.codex_capability import _check_codex_capability
 from cw.doctor.codex_fix_loop import _check_codex_fix_loop
 from cw.doctor.commit_hook import _check_commit_hook, _check_hook_install_python
 from cw.doctor.config_checks import (
@@ -81,7 +82,6 @@ from cw.doctor.user_level_hooks import _check_user_level_stop_hook
 from cw.doctor.versions import (
     _check_bypass_disclaimer,
     _check_claude_version,
-    _check_codex_capability,
     _check_cw_deps,
     _check_cw_deps_drift,
     _check_cw_version,
