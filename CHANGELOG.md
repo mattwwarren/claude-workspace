@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- PLAN advisory station runs keep the park on both lanes when a ledger call fails, and on codex when a station's write was restored; the park comment and `friction_highlights` record it. A failed `plan-ledger context` no longer blocks the claude-native plan stage (#4397).
+
 ## [1.136.0] - 2026-12-25
 
 ### Changed
@@ -18,10 +22,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `cw init` and `scripts/install.sh` no longer suggest `cw start`, which was removed. They point to `/guided-issue` (#4425).
 - The guides and packaged commands no longer name commands or options that do not exist, such as `cw plan approve`, `cw usage flow`, `cw reconcile --apply`, `cw daemon` and `record-round --kind` (#4425).
-
-### Fixed
-
-- PLAN advisory station runs keep the park on both lanes when a ledger call fails, and on codex when a station's write was restored; the park comment and `friction_highlights` record it. A failed `plan-ledger context` no longer blocks the claude-native plan stage (#4397).
 
 ## [1.135.0] - 2026-12-23
 
