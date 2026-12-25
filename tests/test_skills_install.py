@@ -484,6 +484,16 @@ class TestPreviewRefusals:
 
         _assert_preview_matches_install(home, bundle, [])
 
+    def test_owned_orphan_link_with_live_target(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        checkout = tmp_path / "checkout"
+        (checkout / ".claude/commands").mkdir(parents=True)
+        (checkout / ".claude/commands/gone.md").write_text("# gone\n")
+        make_checkout_install(home, checkout, ("commands/gone.md",))
+
+        _assert_preview_matches_install(home, bundle, [])
+
     def test_unowned_differing_skill_dir(
         self, home: Path, bundle: SkillsBundle
     ) -> None:

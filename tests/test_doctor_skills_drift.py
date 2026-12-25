@@ -698,6 +698,23 @@ class TestReleaseInstallSkills:
             f"commands/auto-dev-plan.md@1.95.0, +1 more){_REMEDY}"
         )
 
+    def test_unowned_link_into_older_checkout_names_force(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """No manifest records the link, so a plain install refuses it."""
+        claude_home = tmp_path / ".claude"
+        _link_docs(claude_home, _make_checkout(tmp_path, "1.95.0"), ("prep-pr.md",))
+        _wire_release(
+            monkeypatch, claude_home, _release_bundle(tmp_path, ("prep-pr.md",))
+        )
+
+        result = _check_skills_commands_drift()
+
+        assert "(commands/prep-pr.md@1.95.0)" in result.detail
+        assert result.detail.endswith(
+            f"(commands/prep-pr.md: symlink cw did not create); {_FORCE_TAIL}"
+        )
+
     def test_skill_dir_link_into_older_checkout_warns(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
