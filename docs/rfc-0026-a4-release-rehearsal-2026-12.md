@@ -29,6 +29,9 @@ Differences from following the pages literally:
 - Both rollbacks were run a second time, because the first pass to v1.133.0 skipped
   `cw skills install`. The home was reset from the step 2 backup. E20 and E21 report the
   second run.
+- The upgrade did not write the client-level `finalize_gate`, `impl_gate`, `review_gate`
+  and `worktree_setup` keys that the older versions reject. The rehearsal added them to the
+  fixture by hand after the upgrade and before the step 2 backup (E20).
 
 ## Isolation
 
@@ -626,6 +629,13 @@ procedure is in the dispatch runbook, and the "Upgrading" section does not link 
 
 run 2026-12-25, cw v1.133.0
 stubbed: gh
+
+The upgrade did not write the four keys that E20 and E21 see rejected. After the upgrade and
+before the first run's step 2 backup, the rehearsal added them by hand, with a helper
+script, to client `r-false` in the fixture's `clients.yaml`: `finalize_gate: manual`,
+`impl_gate: manual`, `review_gate: manual` and `worktree_setup` with the one entry
+`["true"]`. That run's log does not show the command that added them or any output from it,
+so neither was recorded. The values match the rejections in that log.
 
 ```sh
 # reset the home to the first run's step 2 backup, then return to the candidate
