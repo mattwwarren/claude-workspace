@@ -17,6 +17,9 @@ one (refused unless ``--force``, which backs the current copy up first under
 Nothing outside the manifest, the receipt and the bundle's own paths is ever
 touched, and nothing is written or deleted through a symlinked directory below
 a top-level root.
+
+``preview_refusals`` reports, without writing anything, what an install without
+``--force`` would refuse; ``cw doctor`` uses it to name the right remedy (#4564).
 """
 
 from __future__ import annotations
@@ -577,3 +580,96 @@ def install_skills(
         report.count(ActionKind.REFUSED),
     )
     return report
+
+
+def _file_refusal(run: _Run, asset: BundleAsset) -> str | None:
+    """Why ``_install_file`` would refuse *asset* without ``--force``, or None."""
+    dest = run.home / asset.relpath
+    if _linked_parent(run.home, asset.relpath):
+        return REASON_PARENT_LINK
+    if dest.is_symlink():
+        return None if asset.entry in run.owned else REASON_FOREIGN_LINK
+    if dest.is_dir():
+        return REASON_DIR
+    if dest.is_file():
+        current = dest.read_bytes()
+        same = current == asset.source.read_bytes()
+        if not same and not _cw_wrote(run, asset.relpath, current):
+            return _edit_reason(run, asset)
+    return None
+
+
+def _preview_files(run: _Run, assets: list[BundleAsset]) -> None:
+    for asset in assets:
+        reason = _file_refusal(run, asset)
+        if reason is not None:
+            run.refuse(asset.relpath, reason)
+
+
+def _preview_skill(run: _Run, entry: str, assets: list[BundleAsset]) -> None:
+    """Record what ``_install_skill`` would refuse."""
+    dest = run.home / entry
+    owned = entry in run.owned
+    if dest.is_symlink():
+        if not owned:
+            run.refuse(entry, REASON_FOREIGN_LINK)
+    elif not dest.exists():
+        return
+    elif dest.is_dir() and (owned or _identical_dir(run, assets)):
+        _preview_files(run, assets)
+    else:
+        run.refuse(entry, REASON_FOREIGN)
+
+
+def _skill_dir_modified(run: _Run, target: Path) -> bool:
+    """True when pruning would leave anything in the orphan skill at *target*.
+
+    ``rglob`` does not descend into links, so a link is itself a leftover.
+    """
+    for path in target.rglob("*"):
+        if _BYTECODE_DIR in path.relative_to(target).parts[:-1]:
+            continue
+        if path.is_symlink():
+            return True
+        relpath = path.relative_to(run.home).as_posix()
+        if not path.is_dir() and _orphan_modified(run, relpath, path):
+            return True
+    return False
+
+
+def _preview_orphan(run: _Run, relpath: str, *, entry: bool) -> None:
+    """Record whether pruning would refuse *relpath*; *entry* as in ``_prune_file``."""
+    target = run.home / relpath
+    if _linked_parent(run.home, relpath) or target.is_symlink() or not target.exists():
+        return
+    if entry and target.is_dir() and relpath.startswith(_SKILLS_PREFIX):
+        modified = _skill_dir_modified(run, target)
+    else:
+        modified = _orphan_modified(run, relpath, target)
+    if modified:
+        run.refuse(relpath, REASON_ORPHAN_EDITED)
+
+
+def preview_refusals(claude_home: Path, bundle: SkillsBundle) -> tuple[Action, ...]:
+    """Return what ``install_skills(..., force=False)`` would refuse; write nothing.
+
+    Raises ``CwError`` for an unreadable manifest and ``OSError`` for a file that
+    cannot be read.
+    """
+    run = _Run(
+        home=claude_home,
+        force=False,
+        owned_order=_read_manifest(claude_home),
+        old_files=_receipt_files(claude_home),
+    )
+    for entry, assets in _group_by_entry(bundle.assets).items():
+        if entry.startswith(_SKILLS_PREFIX):
+            _preview_skill(run, entry, assets)
+        else:
+            _preview_files(run, assets)
+    entries, files = _orphans(run, bundle)
+    for entry in entries:
+        _preview_orphan(run, entry, entry=True)
+    for relpath in files:
+        _preview_orphan(run, relpath, entry=False)
+    return tuple(run.actions)

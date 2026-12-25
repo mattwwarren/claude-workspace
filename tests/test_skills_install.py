@@ -15,6 +15,7 @@ from cw import skills_install
 from cw.exceptions import CwError
 from cw.skills_bundle import SkillsBundle, load_bundle
 from cw.skills_install import (
+    REASON_DIR,
     REASON_EDITED,
     REASON_FOREIGN,
     REASON_FOREIGN_LINK,
@@ -23,6 +24,7 @@ from cw.skills_install import (
     ActionKind,
     InstallReport,
     install_skills,
+    preview_refusals,
     read_receipt,
 )
 from tests._skills_bundle_helpers import (
@@ -361,6 +363,324 @@ class TestRefusals:
 
         assert report.count(ActionKind.REFUSED) == 0
         assert (global_commands / "auto-dev.md").read_text() == "# auto-dev\n"
+
+
+def _tree_state(home: Path) -> dict[str, tuple[int, int]]:
+    """Mode and mtime of every path, links and empty directories included."""
+    return {
+        str(p.relative_to(home)): (p.lstat().st_mode, p.lstat().st_mtime_ns)
+        for p in home.rglob("*")
+    }
+
+
+def _assert_preview_matches_install(
+    home: Path, bundle: SkillsBundle, expected: list[tuple[str, str]]
+) -> None:
+    """The preview writes nothing and names exactly what a plain install refuses."""
+    before = (snapshot_tree(home), _tree_state(home))
+
+    preview = preview_refusals(home, bundle)
+
+    assert (snapshot_tree(home), _tree_state(home)) == before
+    assert all(a.kind is ActionKind.REFUSED for a in preview)
+    previewed = sorted((a.path, a.reason or "") for a in preview)
+    refused = sorted(
+        (a.path, a.reason or "")
+        for a in _install(home, bundle).actions
+        if a.kind is ActionKind.REFUSED
+    )
+    assert previewed == refused
+    assert previewed == sorted(expected)
+
+
+class TestPreviewRefusals:
+    """Parity of ``preview_refusals`` with a real unforced install (#4564)."""
+
+    def test_empty_home(self, home: Path, bundle: SkillsBundle) -> None:
+        assert preview_refusals(home, bundle) == ()
+        assert list(home.iterdir()) == []
+
+        _assert_preview_matches_install(home, bundle, [])
+
+    def test_clean_reinstall_with_wrong_mode(
+        self, home: Path, bundle: SkillsBundle
+    ) -> None:
+        _install(home, bundle)
+        (home / "scripts/prep_pr_state.py").chmod(0o600)
+
+        _assert_preview_matches_install(home, bundle, [])
+
+    def test_unmodified_older_copy(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        _install(home, bundle)
+        newer = _bundle(
+            tmp_path / "data2",
+            commands={**_COMMANDS, "auto-dev.md": "# v2\n"},
+            skills={"cw-fanout": {"SKILL.md": "# v2\n", "scripts/run.sh": "v2\n"}},
+        )
+
+        _assert_preview_matches_install(home, newer, [])
+
+    def test_manifestless_differing_command(
+        self, home: Path, bundle: SkillsBundle
+    ) -> None:
+        (home / "commands").mkdir()
+        (home / "commands/auto-dev.md").write_text("# v1.0.0\n")
+        (home / "commands/review.md").write_text(_COMMANDS["review.md"])
+
+        _assert_preview_matches_install(
+            home, bundle, [("commands/auto-dev.md", REASON_FOREIGN)]
+        )
+
+    def test_edited_command(self, home: Path, bundle: SkillsBundle) -> None:
+        _install(home, bundle)
+        (home / "commands/auto-dev.md").write_text("# mine\n")
+
+        _assert_preview_matches_install(
+            home, bundle, [("commands/auto-dev.md", REASON_EDITED)]
+        )
+
+    def test_edited_file_in_owned_skill(self, home: Path, bundle: SkillsBundle) -> None:
+        _install(home, bundle)
+        (home / "skills/cw-fanout/SKILL.md").write_text("# mine\n")
+
+        _assert_preview_matches_install(
+            home, bundle, [("skills/cw-fanout/SKILL.md", REASON_EDITED)]
+        )
+
+    def test_directory_at_command_path(self, home: Path, bundle: SkillsBundle) -> None:
+        (home / "commands/review.md").mkdir(parents=True)
+
+        _assert_preview_matches_install(
+            home, bundle, [("commands/review.md", REASON_DIR)]
+        )
+
+    def test_unowned_links(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        (home / "commands").mkdir()
+        (home / "commands/review.md").symlink_to(tmp_path / "gone.md")
+        (home / "skills").mkdir()
+        (home / "skills/cw-fanout").symlink_to(tmp_path / "gone-skill")
+
+        _assert_preview_matches_install(
+            home,
+            bundle,
+            [
+                ("commands/review.md", REASON_FOREIGN_LINK),
+                ("skills/cw-fanout", REASON_FOREIGN_LINK),
+            ],
+        )
+
+    def test_owned_checkout_links(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        make_checkout_install(
+            home,
+            tmp_path / "checkout",
+            ("commands/auto-dev.md", "commands/gone.md", "skills/cw-fanout"),
+        )
+
+        _assert_preview_matches_install(home, bundle, [])
+
+    def test_unowned_differing_skill_dir(
+        self, home: Path, bundle: SkillsBundle
+    ) -> None:
+        skill = home / "skills/cw-fanout"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("# theirs\n")
+
+        _assert_preview_matches_install(
+            home, bundle, [("skills/cw-fanout", REASON_FOREIGN)]
+        )
+
+    def test_unowned_identical_skill_dir(
+        self, home: Path, bundle: SkillsBundle
+    ) -> None:
+        for name, text in _SKILLS["cw-fanout"].items():
+            path = home / "skills/cw-fanout" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+        _assert_preview_matches_install(home, bundle, [])
+
+    def test_linked_subdirectory(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        utils = tmp_path / "global-utils"
+        utils.mkdir()
+        (home / "scripts").mkdir()
+        (home / "scripts/utils").symlink_to(utils)
+
+        _assert_preview_matches_install(
+            home, bundle, [("scripts/utils/runtime_paths.py", REASON_PARENT_LINK)]
+        )
+
+    def test_edited_orphans(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        _install(home, bundle)
+        (home / "commands/review.md").write_text("# edited\n")
+        (home / "skills/cw-fanout/SKILL.md").write_text("# edited\n")
+        smaller = _bundle(
+            tmp_path / "data2", commands={"auto-dev.md": "# auto-dev\n"}, skills={}
+        )
+
+        _assert_preview_matches_install(
+            home,
+            smaller,
+            [
+                ("commands/review.md", REASON_ORPHAN_EDITED),
+                ("skills/cw-fanout", REASON_ORPHAN_EDITED),
+            ],
+        )
+
+    def test_unrecorded_file_in_orphan_skill(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        _install(home, bundle)
+        (home / "skills/cw-fanout/notes.md").write_text("# mine\n")
+
+        _assert_preview_matches_install(
+            home,
+            _bundle(tmp_path / "data2", skills={}),
+            [("skills/cw-fanout", REASON_ORPHAN_EDITED)],
+        )
+
+    def test_linked_subdirectory_in_orphan_skill(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        _install(home, bundle)
+        scripts = home / "skills/cw-fanout/scripts"
+        scripts.rename(tmp_path / "elsewhere-scripts")
+        scripts.symlink_to(tmp_path / "elsewhere-scripts")
+
+        _assert_preview_matches_install(
+            home,
+            _bundle(tmp_path / "data2", skills={}),
+            [("skills/cw-fanout", REASON_ORPHAN_EDITED)],
+        )
+
+    def test_recorded_file_replaced_by_link_in_orphan_skill(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        _install(home, bundle)
+        doc = home / "skills/cw-fanout/SKILL.md"
+        doc.rename(tmp_path / "SKILL.md")
+        doc.symlink_to(tmp_path / "SKILL.md")
+
+        _assert_preview_matches_install(
+            home,
+            _bundle(tmp_path / "data2", skills={}),
+            [("skills/cw-fanout", REASON_ORPHAN_EDITED)],
+        )
+
+    def test_unmodified_orphans(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        _install(home, bundle)
+        cache = home / "skills/cw-fanout/scripts/__pycache__"
+        cache.mkdir()
+        (cache / "x.pyc").write_bytes(b"\0")
+        (home / "skills/cw-fanout/empty").mkdir()
+        smaller = _bundle(
+            tmp_path / "data2", commands={"auto-dev.md": "# auto-dev\n"}, skills={}
+        )
+
+        _assert_preview_matches_install(home, smaller, [])
+
+    def test_absent_orphan(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        _install(home, bundle)
+        (home / "commands/review.md").unlink()
+        smaller = _bundle(tmp_path / "data2", commands={"auto-dev.md": "# auto-dev\n"})
+
+        _assert_preview_matches_install(home, smaller, [])
+
+    def test_edited_orphan_below_a_linked_directory(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        _install(home, bundle)
+        utils = home / "scripts/utils"
+        utils.rename(tmp_path / "utils")
+        (tmp_path / "utils/runtime_paths.py").write_text("# edited\n")
+        utils.symlink_to(tmp_path / "utils")
+
+        _assert_preview_matches_install(
+            home, _bundle(tmp_path / "data2", scripts={}), []
+        )
+
+    @pytest.mark.parametrize(
+        ("edited", "expected"),
+        [
+            (True, [("skills/cw-fanout/old.sh", REASON_ORPHAN_EDITED)]),
+            (False, []),
+        ],
+    )
+    def test_receipt_only_file_in_shipped_skill(
+        self,
+        home: Path,
+        bundle: SkillsBundle,
+        tmp_path: Path,
+        edited: bool,
+        expected: list[tuple[str, str]],
+    ) -> None:
+        older = _bundle(
+            tmp_path / "data0",
+            skills={"cw-fanout": {**_SKILLS["cw-fanout"], "old.sh": "# old\n"}},
+        )
+        _install(home, older)
+        if edited:
+            (home / "skills/cw-fanout/old.sh").write_text("# mine\n")
+
+        _assert_preview_matches_install(home, bundle, expected)
+
+    def test_receipt_only_file_replaced_by_empty_directory(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        older = _bundle(
+            tmp_path / "data0",
+            skills={"cw-fanout": {**_SKILLS["cw-fanout"], "old.sh": "# old\n"}},
+        )
+        _install(home, older)
+        (home / "skills/cw-fanout/old.sh").unlink()
+        (home / "skills/cw-fanout/old.sh").mkdir()
+
+        _assert_preview_matches_install(
+            home, bundle, [("skills/cw-fanout/old.sh", REASON_ORPHAN_EDITED)]
+        )
+
+    @pytest.mark.parametrize(
+        ("edited", "expected"),
+        [(True, [("commands/old.md", REASON_ORPHAN_EDITED)]), (False, [])],
+    )
+    def test_receipt_only_command_without_manifest(
+        self,
+        home: Path,
+        bundle: SkillsBundle,
+        tmp_path: Path,
+        edited: bool,
+        expected: list[tuple[str, str]],
+    ) -> None:
+        _install(
+            home, _bundle(tmp_path / "data0", commands={**_COMMANDS, "old.md": "old\n"})
+        )
+        (home / ".cw-skills-manifest").unlink()
+        if edited:
+            (home / "commands/old.md").write_text("# mine\n")
+
+        _assert_preview_matches_install(home, bundle, expected)
+
+    def test_agent_matching_only_the_baseline(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        _install(home, bundle)
+        (home / ".cw-skills-receipt.json").unlink()
+        newer = _bundle(tmp_path / "data2", agents={"code-reviewer.md": "# v2\n"})
+
+        _assert_preview_matches_install(home, newer, [])
 
 
 class TestForeignSurvive:
