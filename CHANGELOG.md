@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - PLAN advisory station runs keep the park on both lanes when a ledger call fails, and on codex when a station's write was restored; the park comment and `friction_highlights` record it. A failed `plan-ledger context` no longer blocks the claude-native plan stage (#4397).
+- `cw worktree changelog-sync` no longer reports `clean` for a branch that the CHANGELOG freeze check rejects, such as one forked while `[Unreleased]` was empty (#4563).
 
 ## [1.136.0] - 2026-12-25
 

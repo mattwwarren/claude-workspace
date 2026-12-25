@@ -333,8 +333,8 @@ def worktree_changelog_sync(worktree: Path, base: str, union_conflict: bool) -> 
     released section. This merges origin/<base> into HEAD (--no-ff, one merge
     commit) with CHANGELOG.md rebuilt as origin/<base>'s text plus this branch's
     own [Unreleased] bullets, then you push plainly (never a rebase or
-    force-push). It changes nothing when merging origin/<base> would leave every
-    released section as origin/<base> has it.
+    force-push). It changes nothing when merging origin/<base> and HEAD, in
+    either order, would leave every released section as origin/<base> has it.
 
     Never fetches: run `git fetch origin <base>` first, or a stale origin/<base>
     reads as clean. Prints JSON with base, base_sha, head_sha, state (clean,
