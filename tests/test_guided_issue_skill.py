@@ -369,6 +369,23 @@ class TestExcludeFence:
 
 
 class TestRules:
+    def test_base_comes_from_cw_guided(self) -> None:
+        rules = _flat(_sections()["Rules"])
+        placeholders = rules[rules.index("Placeholders:") :]
+        assert (
+            "`<base>` is, once the client is registered, the `base` that"
+            " `cw guided status` or `switch-check` prints." in placeholders
+        )
+        assert (
+            "Do not read it from `origin/HEAD` or `.claude/cw-context.json`"
+            in placeholders
+        )
+        assert (
+            "At the `client` stop, before any client is registered, `<base>` is the"
+            " branch `origin/HEAD` points to; when that is unset, ask the person which"
+            " branch it is. Show it in that stop's preview." in placeholders
+        )
+
     def test_one_answer_releases_one_stop(self) -> None:
         rules = _flat(_sections()["Rules"])
         assert "**One answer releases exactly one stop.**" in rules
