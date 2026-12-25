@@ -1,10 +1,8 @@
 """Codex CLI capability check for cw doctor (#1238, #4566).
 
 Maps the shared ``codex --version`` probe onto one ``codex-capability`` result.
-A missing binary fails only when a configured lane routes to Codex: a live
-stage whose executor backend is ``codex``, or a clean-mode confirm round that
-resolves to ``codex``. The outbox courier (``cw.outbox_drain``) is a
-client-level posting path, not a lane route, and is not counted.
+A missing binary fails only when a configured lane routes to Codex, as
+``cw.executor.codex_routed_steps`` decides it.
 
 Leaf module -- no cross-``doctor`` dependencies.
 """
@@ -19,27 +17,12 @@ from cw.executor import (
     CODEX_VERSION_PROBE_TIMEOUT,
     CODEX_VERSION_UNKNOWN,
     codex_capability_diagnosis,
-    resolve_executor_config,
-    resolve_pipeline_stages,
+    codex_routed_steps,
 )
-from cw.models import CODEX_BACKEND, Stage, TicketTask
-from cw.review_convergence import clean_mode_supported, resolve_confirm_backend
+from cw.models import Stage, TicketTask
 
 if TYPE_CHECKING:
     from cw.models import ClientConfig
-
-_CONFIRM_ROUTE = "review confirm"
-
-
-def _confirms_on_codex(
-    task: TicketTask, client: ClientConfig, stages: list[Stage]
-) -> bool:
-    """True when the lane's clean-mode confirm round resolves to codex."""
-    if not client.review.is_clean or Stage.REVIEW not in stages:
-        return False
-    loop = resolve_executor_config(Stage.REVIEW, task, client).backend
-    confirm = resolve_confirm_backend(client.review.confirm_backend, loop)
-    return clean_mode_supported(loop) and confirm.name == CODEX_BACKEND
 
 
 def _codex_routes(clients: dict[str, ClientConfig]) -> list[str]:
@@ -51,16 +34,9 @@ def _codex_routes(clients: dict[str, ClientConfig]) -> list[str]:
             task = TicketTask(
                 ticket_id="", client=name, lane=lane.name, stage=Stage.REVIEW
             )
-            stages = resolve_pipeline_stages(task, client)
-            uses = [
-                stage.value
-                for stage in stages
-                if resolve_executor_config(stage, task, client).backend == CODEX_BACKEND
-            ]
-            if _confirms_on_codex(task, client, stages):
-                uses.append(_CONFIRM_ROUTE)
-            if uses:
-                routes.append(f"{name}/{lane.name} ({', '.join(uses)})")
+            steps = codex_routed_steps(task, client)
+            if steps:
+                routes.append(f"{name}/{lane.name} ({', '.join(steps)})")
     return routes
 
 
