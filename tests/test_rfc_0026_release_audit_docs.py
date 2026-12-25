@@ -50,41 +50,112 @@ _FAIL = "fail"
 _OK_WITH_GAPS = "pass-with-accepted-gaps"
 _OK = "pass"
 
-_ENTRY_KEYS = {
+_CLAUSE_STATUSES = {"proven", "partial", "unproven"}
+_ROW_FIELDS = {"baseline_verdict", "change", "law_changed"}
+
+
+# --- The shape of every value the re-audit adds ---
+
+type _Check = Callable[[object], bool]
+
+
+def _is_str(value: object) -> bool:
+    return isinstance(value, str)
+
+
+def _is_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _is_int(value: object) -> bool:
+    return type(value) is int
+
+
+def _is_bool(value: object) -> bool:
+    return type(value) is bool
+
+
+def _is_sha(value: object) -> bool:
+    return isinstance(value, str) and bool(_SHA_RE.fullmatch(value))
+
+
+def _or_none(check: _Check) -> _Check:
+    return lambda value: value is None or check(value)
+
+
+def _list_of(check: _Check) -> _Check:
+    return lambda value: isinstance(value, list) and all(map(check, value))
+
+
+def _record(**fields: _Check) -> _Check:
+    """Return a check for a dict with exactly these keys, each value passing."""
+    return lambda value: (
+        isinstance(value, dict)
+        and set(value) == set(fields)
+        and all(check(value[key]) for key, check in fields.items())
+    )
+
+
+def _one_of(*allowed: object) -> _Check:
+    """Return a vocabulary check that also rejects an equal value of another type."""
+    return lambda value: type(value) in {str, int} and value in allowed
+
+
+_RUN = _or_none(_record(passed=_is_int, failed=_is_int))
+
+# Fields whose value must have a given type or nested key set.
+_ENTRY_TYPES: dict[str, dict[str, _Check]] = {
     "adr_tests": {
-        "adr",
-        "invariant",
-        "node",
-        "mutation",
-        "before",
-        "after",
-        "gap_row",
+        "invariant": _or_none(_is_int),
+        "node": _or_none(_is_str),
+        "mutation": _or_none(_is_str),
+        "before": _RUN,
+        "after": _RUN,
+        "gap_row": _or_none(_is_str),
     },
     "antipattern_checks": {
-        "item",
-        "command",
-        "hits",
-        "dispositions",
-        "result",
-        "reason",
+        "item": _is_int,
+        "command": _or_none(_is_str),
+        "hits": _or_none(_is_int),
+        "dispositions": _list_of(_record(sites=_is_str, note=_is_str)),
+        "reason": _or_none(_is_str),
     },
-    "decision_trace": {"decision", "clauses"},
-    "defects_rechecked": {"issue", "pr", "sha", "tests", "reverted", "result"},
-    "live_evidence_not_run": {"doc", "cell", "ticket", "status"},
+    "decision_trace": {
+        "decision": _is_str,
+        "clauses": _list_of(
+            _record(text=_is_text, evidence=_list_of(_is_str), status=_is_str)
+        ),
+    },
+    "defects_rechecked": {
+        "issue": _is_int,
+        "pr": _is_int,
+        "sha": _is_sha,
+        "tests": _list_of(_is_str),
+        "reverted": _is_str,
+    },
+    "live_evidence_not_run": {
+        "doc": _is_str,
+        "cell": _is_str,
+        "ticket": _or_none(_is_int),
+    },
     "open_blocking_gaps": {
-        "ticket",
-        "rows",
-        "why_blocks",
-        "closing",
-        "accepted_by_operator",
+        "ticket": _is_int,
+        "rows": _list_of(_is_str),
+        "why_blocks": _is_str,
+        "closing": _is_str,
+        "accepted_by_operator": _is_bool,
     },
 }
-_ENTRY_VALUES = {
-    ("antipattern_checks", "result"): {"clear", "violation", "not_applicable"},
-    ("defects_rechecked", "result"): {"held", "not_held"},
-    ("live_evidence_not_run", "status"): {"untested", "partial"},
+# Fields whose value must come from a closed set.
+_ENTRY_VALUES: dict[str, dict[str, _Check]] = {
+    "adr_tests": {"adr": _one_of(*_RELEASE_ADRS)},
+    "antipattern_checks": {
+        "result": _one_of("clear", "violation", "not_applicable"),
+    },
+    "defects_rechecked": {"result": _one_of("held", "not_held")},
+    "live_evidence_not_run": {"status": _one_of("untested", "partial")},
 }
-_CLAUSE_STATUSES = {"proven", "partial", "unproven"}
+_IS_VERDICT = _one_of(_FAIL, _OK_WITH_GAPS, _OK)
 
 
 # --- The release rules, over the twin and its baseline ---
@@ -119,17 +190,35 @@ def _change_problems(twin: dict[str, Any], baseline: dict[str, Any]) -> Iterator
             yield f"{row['id']}: law_changed is not a bool"
 
 
+def _entry_problems(key: str, entries: object) -> Iterator[str]:
+    if not isinstance(entries, list):
+        yield f"{key} is not a list"
+        return
+    types, values = _ENTRY_TYPES[key], _ENTRY_VALUES.get(key, {})
+    for index, entry in enumerate(entries):
+        label = f"{key}[{index}]"
+        if not isinstance(entry, dict) or set(entry) != set(types) | set(values):
+            yield f"{label}: fields differ"
+            continue
+        for field, check in types.items():
+            if not check(entry[field]):
+                yield f"{label}: {field} is malformed"
+        for field, check in values.items():
+            if not check(entry[field]):
+                yield f"{label}: {field} outside the vocabulary"
+
+
 def _shape_problems(twin: dict[str, Any]) -> Iterator[str]:
-    if not _SHA_RE.fullmatch(twin["baseline_commit"]):
+    """Check what the other rules read, so none of them can raise on it."""
+    if not _is_sha(twin.get("baseline_commit")):
         yield "baseline_commit is not a 40-hex sha"
-    for key, fields in _ENTRY_KEYS.items():
-        for index, entry in enumerate(twin[key]):
-            if set(entry) != fields:
-                yield f"{key}[{index}]: fields differ"
-    for (key, field), allowed in _ENTRY_VALUES.items():
-        for index, entry in enumerate(twin[key]):
-            if entry.get(field) not in allowed:
-                yield f"{key}[{index}]: {field} outside the vocabulary"
+    if not _IS_VERDICT(twin.get("verdict")):
+        yield "verdict outside the vocabulary"
+    for row in twin["rows"]:
+        if not set(row) >= _ROW_FIELDS:
+            yield f"{row['id']}: re-audit fields are missing"
+    for key in _ENTRY_TYPES:
+        yield from _entry_problems(key, twin.get(key))
 
 
 def _adr_test_problems(twin: dict[str, Any]) -> Iterator[str]:
@@ -150,7 +239,7 @@ def _adr_test_problems(twin: dict[str, Any]) -> Iterator[str]:
             elif not entry["after"]["failed"]:
                 yield f"{label}: the test did not fail under the mutation"
             continue
-        if any(shown):
+        if any(value is not None for value in shown):
             yield f"{label}: both a mutation record and a gap row"
         row = rows.get(entry["gap_row"])
         if row is None or _row_adr(row) != entry["adr"] or row["verdict"] == "conforms":
@@ -395,6 +484,27 @@ def _clause(**fields: object) -> _Mutation:
     return lambda twin: twin["decision_trace"][0]["clauses"][0].update(fields)
 
 
+def _malformed(key: str, field: str, value: object) -> tuple[_Mutation, str]:
+    return _entry(key, **{field: value}), f"{key}[0]: {field} is malformed"
+
+
+def _malformed_gap(field: str, value: object) -> tuple[_Mutation, str]:
+    mutate, problem = _malformed("open_blocking_gaps", field, value)
+
+    def blocked(twin: dict[str, Any]) -> None:
+        _block(twin, accepted=False)
+        mutate(twin)
+
+    return blocked, problem
+
+
+def _bad_clause(value: object) -> tuple[_Mutation, str]:
+    return _malformed("decision_trace", "clauses", [value])
+
+
+_CLAUSE = {"text": "one", "evidence": ["a test"], "status": "proven"}
+
+
 _NO_RUN = {"passed": 0, "failed": 0}
 
 _RELEASE_CASES: dict[str, tuple[_Mutation, str]] = {
@@ -486,6 +596,10 @@ _RELEASE_CASES: dict[str, tuple[_Mutation, str]] = {
         _entry("adr_tests", 3, node="tests/test_seam.py::test_seam"),
         "adr_tests[3]: both a mutation record and a gap row",
     ),
+    "empty node beside a gap row": (
+        _entry("adr_tests", 3, node=""),
+        "adr_tests[3]: both a mutation record and a gap row",
+    ),
     "gap row unknown": (
         _entry("adr_tests", 3, gap_row="ADR-0028.9"),
         "adr_tests[3]: gap_row is not an open row of that ADR",
@@ -557,6 +671,74 @@ _RELEASE_CASES: dict[str, tuple[_Mutation, str]] = {
 }
 
 
+_SHAPE_CASES: dict[str, tuple[_Mutation, str]] = {
+    "baseline_commit not a string": (
+        lambda t: t.update(baseline_commit=None),
+        "baseline_commit is not a 40-hex sha",
+    ),
+    "verdict unknown": (
+        lambda t: t.update(verdict="maybe"),
+        "verdict outside the vocabulary",
+    ),
+    "row without its re-audit fields": (
+        lambda t: _by_id(t, "ADR-0000").pop("change"),
+        "ADR-0000: re-audit fields are missing",
+    ),
+    "list key missing": (
+        lambda t: t.pop("adr_tests"),
+        "adr_tests is not a list",
+    ),
+    "entry not a dict": (
+        lambda t: t["adr_tests"].insert(0, None),
+        "adr_tests[0]: fields differ",
+    ),
+    "adr not a 2.0 ADR": (
+        _entry("adr_tests", adr=99),
+        "adr_tests[0]: adr outside the vocabulary",
+    ),
+    "vocabulary value of another type": (
+        _entry("adr_tests", adr=26.0),
+        "adr_tests[0]: adr outside the vocabulary",
+    ),
+    "invariant": _malformed("adr_tests", "invariant", "1"),
+    "node": _malformed("adr_tests", "node", 1),
+    "mutation": _malformed("adr_tests", "mutation", ["x"]),
+    "before": _malformed("adr_tests", "before", {"passed": 1}),
+    "after": _malformed("adr_tests", "after", {"passed": 0, "failed": "1"}),
+    "gap_row": _malformed("adr_tests", "gap_row", 3),
+    "item": _malformed("antipattern_checks", "item", "1"),
+    "command": _malformed("antipattern_checks", "command", 1),
+    "hits": _malformed("antipattern_checks", "hits", "1"),
+    "disposition empty": _malformed("antipattern_checks", "dispositions", [{}]),
+    "disposition sites": _malformed(
+        "antipattern_checks", "dispositions", [{"sites": 1, "note": "read"}]
+    ),
+    "disposition note": _malformed(
+        "antipattern_checks", "dispositions", [{"sites": "src", "note": None}]
+    ),
+    "reason": _malformed("antipattern_checks", "reason", 1),
+    "decision": _malformed("decision_trace", "decision", 1),
+    "clause with no text key": _bad_clause({"evidence": [], "status": "proven"}),
+    "clause with blank text": _bad_clause(_CLAUSE | {"text": " "}),
+    "clause evidence not a list": _bad_clause(_CLAUSE | {"evidence": "a test"}),
+    "clause evidence not strings": _bad_clause(_CLAUSE | {"evidence": [1]}),
+    "clause status not a string": _bad_clause(_CLAUSE | {"status": []}),
+    "issue": _malformed("defects_rechecked", "issue", "1"),
+    "pr": _malformed("defects_rechecked", "pr", None),
+    "sha": _malformed("defects_rechecked", "sha", "main"),
+    "tests": _malformed("defects_rechecked", "tests", "tests/test_seam.py"),
+    "reverted": _malformed("defects_rechecked", "reverted", 1),
+    "doc": _malformed("live_evidence_not_run", "doc", None),
+    "cell": _malformed("live_evidence_not_run", "cell", 1),
+    "live ticket": _malformed("live_evidence_not_run", "ticket", "4422"),
+    "gap ticket": _malformed_gap("ticket", "5"),
+    "gap rows": _malformed_gap("rows", "ADR-0002"),
+    "why_blocks": _malformed_gap("why_blocks", 1),
+    "closing": _malformed_gap("closing", None),
+    "accepted_by_operator": _malformed_gap("accepted_by_operator", "no"),
+}
+
+
 def _blocked(**fields: object) -> _Mutation:
     def mutate(twin: dict[str, Any]) -> None:
         _block(twin, accepted=False)
@@ -593,9 +775,9 @@ class TestReleaseProblems:
     def test_a_passing_twin_has_none(self) -> None:
         assert release_problems(_passing_twin(), _baseline()) == []
 
-    @pytest.mark.parametrize("case", [*_RELEASE_CASES, *_BLOCKED_CASES])
+    @pytest.mark.parametrize("case", [*_RELEASE_CASES, *_BLOCKED_CASES, *_SHAPE_CASES])
     def test_each_rule_reports(self, case: str) -> None:
-        mutate, problem = (_RELEASE_CASES | _BLOCKED_CASES)[case]
+        mutate, problem = (_RELEASE_CASES | _BLOCKED_CASES | _SHAPE_CASES)[case]
         twin = _passing_twin()
         mutate(twin)
 
