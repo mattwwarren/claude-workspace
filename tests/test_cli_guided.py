@@ -57,6 +57,23 @@ def _refused(result: Result, text: str) -> None:
     assert text in result.stderr
 
 
+def _declare_base(run: GuidedRun, branch: str) -> None:
+    """Register the client with an explicit ``default_branch``."""
+    write_clients_yaml(
+        ClientSpec(CLIENT, workspace_path=run.repo, default_branch=branch)
+    )
+
+
+def _unset_origin_head(repo: Path) -> None:
+    git_in(repo, "remote", "set-head", "origin", "--delete")
+
+
+def _origin_head(repo: Path) -> str:
+    """``origin/HEAD``'s target, or ``""`` when it is unset."""
+    ref = "refs/remotes/origin/HEAD"
+    return git_in(repo, "for-each-ref", "--format=%(symref)", ref)
+
+
 class TestStatusNext:
     def test_no_linked_worktree(
         self, run: GuidedRun, monkeypatch: pytest.MonkeyPatch
@@ -282,6 +299,36 @@ class TestStatusFailures:
         result = CliRunner().invoke(main, ["guided", "status", TICKET, "-c", "nope"])
         assert result.exit_code == 1
         assert "nope" in result.stderr
+
+
+class TestBaseBranch:
+    """``origin/HEAD``, else the client's declared ``default_branch`` (#4567)."""
+
+    def test_unset_origin_head_uses_the_declared_branch(self, run: GuidedRun) -> None:
+        git_in(run.repo, "push", "origin", "main:trunk")
+        _declare_base(run, "trunk")
+        _unset_origin_head(run.repo)
+        assert run.status()["base"] == "trunk"
+        assert _origin_head(run.repo) == ""
+
+    def test_origin_head_wins_over_the_declared_branch(self, run: GuidedRun) -> None:
+        git_in(run.repo, "push", "origin", "main:trunk")
+        _declare_base(run, "trunk")
+        assert run.status()["base"] == "main"
+
+    def test_a_declared_branch_absent_from_origin_is_refused(
+        self, run: GuidedRun
+    ) -> None:
+        _declare_base(run, "trunk")
+        _unset_origin_head(run.repo)
+        _refused(run.invoke("status"), "git remote set-head origin --auto")
+
+    def test_record_works_without_origin_head(self, run: GuidedRun) -> None:
+        _declare_base(run, "main")
+        _unset_origin_head(run.repo)
+        run.through_review()
+        assert run.status()["next"] == "finalize"
+        assert _origin_head(run.repo) == ""
 
 
 class TestRecord:
@@ -698,6 +745,18 @@ class TestSwitchCheck:
     def test_without_origin_head(self, harness: GuidedRun) -> None:
         git_in(harness.repo, "remote", "set-head", "origin", "--delete")
         _refused(harness.invoke("switch-check"), "origin/HEAD is not set")
+
+    def test_without_origin_head_a_client_names_the_base(
+        self, harness: GuidedRun
+    ) -> None:
+        git_in(harness.repo, "push", "origin", "main:trunk")
+        _declare_base(harness, "trunk")
+        _unset_origin_head(harness.repo)
+        assert harness.ok("switch-check")["base"] == "trunk"
+        # Without -c there is no client to name the base.
+        result = CliRunner().invoke(main, ["guided", "switch-check", TICKET])
+        _refused(result, "origin/HEAD is not set")
+        assert _origin_head(harness.repo) == ""
 
     def test_a_client_of_another_repository(
         self, harness: GuidedRun, make_git_repo: Callable[..., Path]

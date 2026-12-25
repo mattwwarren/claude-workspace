@@ -92,7 +92,14 @@ asking them.
 
 Placeholders: `<client>` is the cw client registered for this repository,
 `<branch-name>` is `<prefix>/<ticket-id>` (the client's `feature_branch_prefix`,
-default `dev`), and `<base>` is the repository's default branch.
+default `dev`).
+
+`<base>` is, once the client is registered, the `base` that `cw guided status` or
+`switch-check` prints. Use it wherever a phase doc names `<base>` or the default
+branch. Do not read it from `origin/HEAD` or `.claude/cw-context.json`; in a shell
+fence that does, substitute `<base>`. At the `client` stop, before any client is
+registered, `<base>` is the branch `origin/HEAD` points to; when that is unset,
+ask the person which branch it is. Show it in that stop's preview.
 
 ## Start here, every time
 
