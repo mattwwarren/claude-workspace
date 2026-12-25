@@ -56,15 +56,15 @@ class _ScopedHarness:
         self.report = DoctorReport(
             version="test", checks=[CheckResult("stub", ok=True, detail="stub")]
         )
-        monkeypatch.setattr("cw.cli.maintenance.run_doctor", self._run_doctor)
+        monkeypatch.setattr("cw.cli.maintenance._doctor.run_doctor", self._run_doctor)
         monkeypatch.setattr(
-            "cw.cli.maintenance._reap_session_by_selector", self._selector
+            "cw.cli.maintenance._doctor._reap_session_by_selector", self._selector
         )
         monkeypatch.setattr(
-            "cw.cli.maintenance.reap_routed_result_findings", self._routed
+            "cw.cli.maintenance._doctor.reap_routed_result_findings", self._routed
         )
         monkeypatch.setattr(
-            "cw.cli.maintenance.close_named_routed_result_sessions", self._named
+            "cw.cli.maintenance._doctor.close_named_routed_result_sessions", self._named
         )
 
     def _run_doctor(self, **kwargs: object) -> DoctorReport:

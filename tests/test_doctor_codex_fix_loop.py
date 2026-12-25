@@ -10,10 +10,8 @@ from click.testing import CliRunner
 from pydantic import ValidationError
 
 from cw.cli import main
-from cw.codex_background import (
-    CodexFixLoopResolution,
-    _resolve_codex_fix_loop_enabled,
-)
+from cw.codex_background import CodexFixLoopResolution
+from cw.codex_lane_config import _resolve_codex_fix_loop_enabled
 from cw.config import orchestrator_config_file
 from cw.doctor._shared import CheckResult, DoctorReport
 from cw.doctor.codex_fix_loop import _check_codex_fix_loop
@@ -235,7 +233,9 @@ def test_warning_does_not_change_exit_code(monkeypatch: pytest.MonkeyPatch) -> N
     report = DoctorReport(version="0.0.0", checks=[check])
     assert report.ok is True
     assert report.clean is False
-    monkeypatch.setattr("cw.cli.maintenance.run_doctor", lambda **_kwargs: report)
+    monkeypatch.setattr(
+        "cw.cli.maintenance._doctor.run_doctor", lambda **_kwargs: report
+    )
 
     result = CliRunner().invoke(main, ["doctor"])
 

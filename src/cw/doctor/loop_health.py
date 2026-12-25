@@ -298,7 +298,7 @@ def _reap_session_by_selector(
     is client-precise (#2928): it matches the session's own ``(client, ticket)``.
     """
     # Why (#2491): *bounded* is the caller's choice. The operator entry points
-    # (`cw doctor --reap <SESSION>` in cli/maintenance.py and
+    # (`cw doctor --reap <SESSION>` in cli/maintenance/_doctor.py and
     # doctor/wedge/reap.py::_reap_daemon_sessions) pass bounded=True so a wedged
     # holder surfaces as an error instead of a hang. The `cw orchestrate run
     # --lane` poll loop (cli/orchestrate.py::_drain_reap_proposals) keeps the

@@ -2756,9 +2756,9 @@ _CHILD_READY_TIMEOUT_S = 10.0
 # (``_consume_pending_bounded``) is preceded only by a lock-free event read,
 # and its LockTimeoutError is caught so the verb proceeds.
 _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
-    ("cw/cli/maintenance.py", "doctor"): 1,  # `cw doctor --reap <SESSION>`
+    ("cw/cli/maintenance/_doctor.py", "doctor"): 1,  # `cw doctor --reap <SESSION>`
     # `cw init` -> init_client (#2501); only git and gh reads precede it
-    ("cw/cli/maintenance.py", "_add_client"): 1,
+    ("cw/cli/maintenance/_client_setup.py", "_add_client"): 1,
     ("cw/cli/spawn.py", "_spawn_close_impl"): 1,  # `cw spawn close`
     # `cw spawn complete`: sessions_lock + nested dev_queue_lock (#2501)
     ("cw/cli/spawn.py", "_spawn_complete_impl"): 2,
