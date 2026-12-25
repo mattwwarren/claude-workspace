@@ -329,7 +329,7 @@ Eight `src` modules are over 1000 lines. The count only chose what to read.
 
 Things the audit had to rely on that no document states, or that documents state wrongly:
 
-- The rule that a helper may call save_state when its caller holds sessions_lock is written only in the mutate_state docstring. ADR-0005 and §7.8 allow only mutate_state.
+- ADR-0019 ("What this means for callers") and the mutate_state docstring allow save_state under a held sessions_lock. ADR-0005 and §7.8 name only mutate_state, so those texts have drifted apart.
 - ADR-0019's exceptions table lists #2545, #2557 and #2563 to #2566. All six are closed and none is in SUBPROCESS_UNDER_SESSIONS_ALLOWLIST. The table's last three rows match the allowlist.
 - ADR-0001's invariants name two retired statuses. No document says which of them apply to BLOCKED_ON_USER.
 - The set of sites allowed to emit session.completed besides the Stop hook is not written down in one place.
