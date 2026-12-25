@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - PLAN advisory station runs keep the park on both lanes when a ledger call fails, and on codex when a station's write was restored; the park comment and `friction_highlights` record it. A failed `plan-ledger context` no longer blocks the claude-native plan stage (#4397).
+- `cw doctor` no longer fails on a missing `codex` binary unless a configured lane routes to Codex. The failure now names the lanes and stages that need it (#4566).
 
 ## [1.136.0] - 2026-12-25
 
