@@ -557,9 +557,9 @@ dev_queue.json schema_version 2
 ```
 
 `install.sh` at v1.0.0 runs `uv tool install --from <path> --force claude-workspace`, and
-uv 0.14.0 accepted it. With the `[mcp]` extra, uv refuses: ``provided with `--from`
-conflicts with install request``. `docs/INSTALL.md` said that uv had removed the flag, and
-is corrected. A comment in `scripts/install.sh` still says it. Session rows were written
+uv 0.14.0 accepted it. With the `[mcp]` extra, uv refuses (E26). `docs/INSTALL.md` said
+that uv had removed the flag, and is corrected. A comment in `scripts/install.sh` still
+says it. Session rows were written
 with v1.0.0's own models.
 
 ### E18: upgrade from v1.0.0
@@ -782,7 +782,21 @@ exit: 0 (each command)
 
 The drift came from the documented clone install (E4) and was not forced. The workaround in
 #4368, a constraints file exported from the lock, cleared it: `3 optional-extra package(s)
-match uv.lock`. It is not in the published docs.
+match uv.lock`. It is not in the published docs. It ran from the clone:
+
+```sh
+uv export --quiet --frozen --extra mcp --no-dev --no-emit-project --no-hashes -o $RH/tmp/constraints.txt
+uv tool install --reinstall -c $RH/tmp/constraints.txt --editable '$RH/src/clone[mcp]' 2>&1 | tail -1
+cw doctor | grep cw-deps-drift
+git status --short
+```
+
+exit: 0 (each command)
+
+```text
+Installed 1 executable: cw
+  [OK] cw-deps-drift — 3 optional-extra package(s) match uv.lock
+```
 
 ### E24: the freeze check's printed fix does nothing
 
@@ -832,6 +846,24 @@ framework was not installed, and the hook line is from a repeat run with logging
 this does not show that #4070 is fixed.
 
 ## Unresolved blockers
+### E26: uv refuses `--from` with the mcp extra
+
+run 2026-12-25, cw v1.136.0
+
+```sh
+uv tool install --from $RH/src/clone --force 'claude-workspace[mcp]'
+git -C $RH/src/clone describe --tags
+uv --version
+```
+
+exit: 2, 0, 0
+
+```text
+error: Package requirement (`$RH/src/clone`) provided with `--from` conflicts with install request (`claude-workspace[mcp]`)
+v1.136.0
+uv 0.14.0 (x86_64-unknown-linux-gnu)
+```
+
 
 These keep the recommendation at no-go:
 
