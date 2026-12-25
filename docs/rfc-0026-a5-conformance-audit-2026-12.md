@@ -353,11 +353,11 @@ Run the cited tests. The command takes every test node named anywhere in the twi
 uv run pytest $(python3 -c "import re; s = open('docs/rfc-0026-a5-conformance-audit-2026-12.json').read(); print(*sorted(set(re.findall(r'tests/[\w/.-]+::[\w:]+', s))))") -n logical -q
 ```
 
-Before merge, confirm that nothing cited has moved on main. The second command must print nothing. If it names a file, check the rows, decision clauses or defects that cite it again:
+Before merge, confirm that nothing cited has moved on main. The second command must print nothing. It covers every repository file named anywhere in the twin, by its full path or by the end of it, plus `docs/adr` and `ARCHITECTURE.md`. It leaves out the three files this PR adds. If it names a file, check everything in the twin that cites that file, whether a row, its evidence, an anti-pattern disposition, a decision clause, a defect or any other entry:
 
 ```bash
 git fetch origin main
-git diff --name-only dc50fdfa7b9393b1c5de092b130509a905ed76b2..origin/main -- $(python3 -c "import json, os, re; s = open('docs/rfc-0026-a5-conformance-audit-2026-12.json').read(); t = json.loads(s); cited = json.dumps([t['decision_trace'], t['defects_rechecked']]); print(*sorted({c['path'] for r in t['rows'] for c in r['enforcement']} | {m['path'] for r in t['rows'] for m in r.get('module_assessments', [])} | {n.split('::')[0] for n in re.findall(r'tests/[\w/.-]+::[\w:]+', s)} | {p for p in re.findall(r'[\w./-]+\.(?:py|md|json|yaml|toml|sh)', cited) if os.path.isfile(p)}))") docs/adr ARCHITECTURE.md
+git diff --name-only dc50fdfa7b9393b1c5de092b130509a905ed76b2..origin/main -- $(python3 -c "import re, subprocess; s = open('docs/rfc-0026-a5-conformance-audit-2026-12.json').read(); names = set(re.findall(r'[\w./-]+\.(?:py|md|json|yaml|yml|toml|sh)', s)); tracked = subprocess.check_output(['git', 'ls-files'], text=True).splitlines(); added = {'docs/rfc-0026-a5-conformance-audit-2026-12.json', 'docs/rfc-0026-a5-conformance-audit-2026-12.md', 'tests/test_rfc_0026_release_audit_docs.py'}; print(*sorted({p for p in tracked for n in names if p == n or (n not in tracked and p.endswith('/' + n))} - added))") docs/adr ARCHITECTURE.md
 ```
 
 On a later tree, pass `at_audited_commit=False` to `live_problems`. The `method` list in the twin has the full set of commands.
