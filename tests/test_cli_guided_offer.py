@@ -257,6 +257,16 @@ class TestLocalResult:
         assert (payload["status"], payload["result"]) == ("offered", "local")
         assert run.gh.calls == []
 
+    def test_local_offer_without_origin_head(self, run: GuidedRun) -> None:
+        write_clients_yaml(
+            ClientSpec(CLIENT, workspace_path=run.repo, default_branch="main")
+        )
+        git_in(run.repo, "remote", "set-head", "origin", "--delete")
+        run.through_local_review()
+        payload = run.ok("offer")
+        assert payload["status"] == "offered"
+        assert payload["handoff"]["base"] == "main"
+
     def test_local_offer_requires_reviewed_tip_on_origin(self, run: GuidedRun) -> None:
         run.through_local_review()
         moved = f"the reviewed commit of {BRANCH} is not its current tip locally and on"

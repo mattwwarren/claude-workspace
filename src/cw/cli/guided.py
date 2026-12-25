@@ -53,7 +53,7 @@ from cw.gh import (
     is_agent_authored,
     read_required_checks,
 )
-from cw.models.branch import resolve_feature_branch
+from cw.models.branch import resolve_base_branch, resolve_feature_branch
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH
 from cw.redact_post_text import git_toplevel, redaction_anchors, resolve_home
 from cw.review_adjudication import DEFERRED_FINDINGS_RELATIVE_PATH
@@ -141,6 +141,7 @@ class _Target(NamedTuple):
     repo: Path
     branch: str
     worktree: Path | None
+    cfg: ClientConfig
 
 
 class _Checkout(NamedTuple):
@@ -210,7 +211,7 @@ def _linked_worktree(repo: Path, branch: str) -> Path | None:
 def _target(ticket: str, cfg: ClientConfig) -> _Target:
     repo = _git_dir(cfg)
     branch = resolve_feature_branch(_ticket_id(ticket), cfg)
-    return _Target(repo, branch, _linked_worktree(repo, branch))
+    return _Target(repo, branch, _linked_worktree(repo, branch), cfg)
 
 
 def _own_worktree(target: _Target) -> Path:
@@ -227,8 +228,8 @@ def _own_worktree(target: _Target) -> Path:
     return worktree
 
 
-def _default_branch(repo: Path) -> str:
-    """The repository default branch, read from ``origin/HEAD``."""
+def _default_branch(repo: Path, cfg: ClientConfig | None) -> str:
+    """``origin/HEAD``'s branch, else the client's declared ``default_branch``."""
     ref = _git(
         repo,
         "symbolic-ref",
@@ -237,13 +238,19 @@ def _default_branch(repo: Path) -> str:
         "refs/remotes/origin/HEAD",
         ok=(0, 1),
     )
-    if not ref:
-        msg = (
-            "origin/HEAD is not set, so the base branch is unknown; run"
-            " `git remote set-head origin --auto`"
-        )
-        raise CwError(msg)
-    return ref.removeprefix(_ORIGIN)
+    if ref:
+        return ref.removeprefix(_ORIGIN)
+    # The model's own "main" is a guess the person never made, so an omitted
+    # key does not count.
+    if cfg is not None and "default_branch" in cfg.model_fields_set:
+        declared = resolve_base_branch(cfg)
+        if _ref_sha(repo, f"refs/remotes/{_ORIGIN}{declared}"):
+            return declared
+    msg = (
+        "origin/HEAD is not set, so the base branch is unknown; run"
+        " `git remote set-head origin --auto`"
+    )
+    raise CwError(msg)
 
 
 def _ref_sha(repo: Path, ref: str) -> str | None:
@@ -252,9 +259,9 @@ def _ref_sha(repo: Path, ref: str) -> str | None:
 
 
 def _tips(target: _Target) -> _Tips:
-    repo, branch, _ = target
+    repo, branch, _, cfg = target
     return _Tips(
-        base=_default_branch(repo),
+        base=_default_branch(repo, cfg),
         local=_ref_sha(repo, f"refs/heads/{branch}"),
         origin=_ref_sha(repo, f"refs/remotes/{_ORIGIN}{branch}"),
     )
@@ -452,7 +459,7 @@ def _next_phase(
 
 
 def _status(target: _Target, *, read_pr: bool) -> dict[str, object]:
-    repo, branch, worktree = target
+    repo, branch, worktree, _ = target
     tips = _tips(target)
     state = GuidedState() if worktree is None else _load_state(worktree)
     files = _cw_files(worktree)
@@ -532,7 +539,7 @@ def _switch_check(ticket: str, cfg: ClientConfig | None) -> dict[str, object]:
         raise CwError(msg)
     here = paths.index(toplevel)
     branch = resolve_feature_branch(_ticket_id(ticket), cfg)
-    base = _default_branch(repo)
+    base = _default_branch(repo, cfg)
     holder: Path | None = None
     held: str | None = None
     for index, checkout in enumerate(checkouts):
