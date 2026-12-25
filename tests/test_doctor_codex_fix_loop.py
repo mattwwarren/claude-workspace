@@ -10,10 +10,8 @@ from click.testing import CliRunner
 from pydantic import ValidationError
 
 from cw.cli import main
-from cw.codex_background import (
-    CodexFixLoopResolution,
-    _resolve_codex_fix_loop_enabled,
-)
+from cw.codex_background import CodexFixLoopResolution
+from cw.codex_lane_config import _resolve_codex_fix_loop_enabled
 from cw.config import orchestrator_config_file
 from cw.doctor._shared import CheckResult, DoctorReport
 from cw.doctor.codex_fix_loop import _check_codex_fix_loop
