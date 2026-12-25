@@ -294,10 +294,7 @@ def _plan_move(
     *trees* holds one merged tree per merge order, the HEAD-first one first.
     """
     main = _show_changelog(worktree, base_sha, timeout)
-    merged = [
-        None if main is None else _show_changelog(worktree, tree, timeout)
-        for tree in trees
-    ]
+    merged = [_show_changelog(worktree, tree, timeout) for tree in trees]
     per_order = [
         () if main is None or text is None else released_sections_changed(main, text)
         for text in merged

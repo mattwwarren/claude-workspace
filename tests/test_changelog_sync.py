@@ -268,6 +268,8 @@ def test_up_to_date_misfiled_is_refused(straddle: ReleaseMovedRepo) -> None:
         "changelog_released_section_touched",
     )
     assert result.inserted == ()
+    # Both merge orders flag it; the version is named once.
+    assert "released section(s) 1.1.0;" in result.detail
     assert _state(clone) == before
 
 
