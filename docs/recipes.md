@@ -112,6 +112,11 @@ phase is recorded:
 
 `next` names the phase to run. It is `worktree` when the ticket has no worktree yet.
 
+`base` comes from `origin/HEAD`. When that is unset (for example after `git init` and
+`git remote add`), cw uses the client's `default_branch` if `clients.yaml` sets it and
+origin has that branch. Otherwise run `git remote set-head origin --auto`. Without
+`-c`, `switch-check` reads only `origin/HEAD`.
+
 ### Stop
 
 Answer anything other than a clear go, or close the session. Nothing continues in the
