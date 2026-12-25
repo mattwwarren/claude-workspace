@@ -7,12 +7,13 @@ appended lower in a subsection does not touch those lines, so the PR stays
 ``MERGEABLE`` and the bullet lands inside the freshly released section.
 
 :func:`sync_changelog` fixes the branch before that merge happens. When
-merging ``origin/<base>`` into HEAD would change a released section, it merges
-``origin/<base>`` (``--no-ff``, one merge commit) with ``CHANGELOG.md``
-replaced by :func:`cw.changelog_rebuild.rebuild_changelog`'s result: main's
-text plus the branch's own ``[Unreleased]`` bullets. It has to be a merge,
-not a plain commit on the old merge-base: the merge makes main an ancestor,
-so the squash diff is just the bullets under ``[Unreleased]``.
+merging ``origin/<base>`` and HEAD, in either merge order, would change a
+released section, it merges ``origin/<base>`` (``--no-ff``, one merge commit)
+with ``CHANGELOG.md`` replaced by
+:func:`cw.changelog_rebuild.rebuild_changelog`'s result: main's text plus the
+branch's own ``[Unreleased]`` bullets. It has to be a merge, not a plain commit
+on the old merge-base: the merge makes main an ancestor, so the squash diff is
+just the bullets under ``[Unreleased]``.
 
 With ``union_conflict`` (#3861) a second trigger applies to a non-default
 base: when HEAD and ``origin/<base>`` both added ``CHANGELOG.md`` bullets, GitHub
@@ -283,22 +284,30 @@ def _plan_move(
     base: str,
     base_sha: str,
     head: str,
-    tree: str,
+    trees: list[str],
     timeout: float,
     *,
     union_conflict: bool,
 ) -> ChangelogSync | _Move:
-    """Steps 3-5: compare, check ancestry, rebuild. May raise for the caller."""
+    """Steps 3-5: compare, check ancestry, rebuild. May raise for the caller.
+
+    *trees* holds one merged tree per merge order, the HEAD-first one first.
+    """
     main = _show_changelog(worktree, base_sha, timeout)
-    merged = _show_changelog(worktree, tree, timeout)
-    changed = (
-        released_sections_changed(main, merged)
-        if main is not None and merged is not None
-        else ()
-    )
+    merged = [
+        None if main is None else _show_changelog(worktree, tree, timeout)
+        for tree in trees
+    ]
+    per_order = [
+        () if main is None or text is None else released_sections_changed(main, text)
+        for text in merged
+    ]
+    # A plain merge writes the HEAD-first text, so when that keeps every released
+    # section it repairs the branch without a rebuild that might refuse (#4563).
+    if union_conflict and not per_order[0]:
+        return _plan_union(worktree, base_sha, head, main, timeout)
+    changed = tuple(dict.fromkeys(v for versions in per_order for v in versions))
     if main is None or not changed:
-        if union_conflict:
-            return _plan_union(worktree, base_sha, head, main, timeout)
         return _answer(SyncState.CLEAN, base_sha, head)
     if already_merged(worktree, base_sha, timeout):
         return _answer(
@@ -331,27 +340,32 @@ def _settle(
     union_conflict: bool,
 ) -> ChangelogSync | _Move:
     """Steps 2-5 once ``origin/<base>`` and HEAD resolved."""
-    found = merge_tree(worktree, "HEAD", base_sha, timeout=timeout)
-    if found.status == "unavailable":
-        return _answer(SyncState.UNAVAILABLE, base_sha, head, detail=found.detail)
-    if found.status == "conflict" or found.tree is None:
-        return _answer(
-            SyncState.CONFLICT,
-            base_sha,
-            head,
-            conflicted_files=found.conflicted_files,
-            detail=(
-                f"merging origin/{base} conflicts; this is not a misplaced-hunk"
-                " case: take finalize Step 4c.5's conflict path"
-            ),
-        )
+    trees: list[str] = []
+    # The union driver orders lines by side: the freeze check merges HEAD into the
+    # base, while a `git merge` in the worktree merges the base into HEAD (#4563).
+    for ours, theirs in (("HEAD", base_sha), (base_sha, "HEAD")):
+        found = merge_tree(worktree, ours, theirs, timeout=timeout)
+        if found.status == "unavailable":
+            return _answer(SyncState.UNAVAILABLE, base_sha, head, detail=found.detail)
+        if found.status == "conflict" or found.tree is None:
+            return _answer(
+                SyncState.CONFLICT,
+                base_sha,
+                head,
+                conflicted_files=found.conflicted_files,
+                detail=(
+                    f"merging origin/{base} conflicts; this is not a misplaced-hunk"
+                    " case: take finalize Step 4c.5's conflict path"
+                ),
+            )
+        trees.append(found.tree)
     try:
         return _plan_move(
             worktree,
             base,
             base_sha,
             head,
-            found.tree,
+            trees,
             timeout,
             union_conflict=union_conflict,
         )
@@ -549,8 +563,9 @@ def sync_changelog(
 ) -> ChangelogSync:
     """Merge ``origin/<base>`` with a rebuilt CHANGELOG when a cut misfiled it.
 
-    ``clean`` when merging ``origin/<base>`` keeps every released section as
-    ``origin/<base>`` has it (or either side lacks a ``CHANGELOG.md``);
+    ``clean`` when merging ``origin/<base>`` and HEAD, in either merge order,
+    keeps every released section as ``origin/<base>`` has it (or either side
+    lacks a ``CHANGELOG.md``);
     ``moved`` after one merge commit; ``conflict`` when ``origin/<base>``
     does not merge cleanly; ``refused`` for a rebuild refusal, a branch that
     already contains ``origin/<base>``, an in-progress merge, uncommitted

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from cw import changelog_sync, merge_probe
+from cw import _git, changelog_sync, merge_probe
 from cw.changelog_sync import DISPOSITION_DIRTY_WORKTREE, sync_changelog
 from cw.merge_probe import GitFailedError, MergeTreeResult, probe_default_merge
 from tests import _changelog_cut_helpers, _git_sandbox
@@ -117,7 +117,7 @@ def _hooked_fake(
     *respond* returns a result, raises, or returns ``None`` to run real git.
     The merge and the commit are the only calls routed here (#4269).
     """
-    real = changelog_sync.run_git_unbounded
+    real = _git.run_git_unbounded
     calls: list[list[str]] = []
 
     def _fake(
@@ -336,7 +336,7 @@ def test_mixed_line_endings_are_refused_not_normalised(
 def test_a_non_utf8_changelog_is_refused(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.run_git
+    real = _git.run_git
 
     def _latin1(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
         if argv[0] == "show" and kwargs.get("text") is False:
@@ -428,7 +428,7 @@ def test_a_failed_commit_redacts_a_token_straddling_the_merge_probe_cut(
 def test_a_failed_abort_is_named_in_the_detail(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
+    real = merge_probe.git_bounded
 
     def _unlaunchable_commit(
         argv: list[str],
@@ -459,7 +459,7 @@ def test_a_failed_abort_is_named_in_the_detail(
 def test_unreadable_merge_state_and_failed_abort_names_both(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
+    real = merge_probe.git_bounded
     probes: list[list[str]] = []
 
     def _fake(
@@ -492,7 +492,7 @@ def test_unreadable_merge_state_and_failed_abort_names_both(
 def test_a_merge_failure_that_leaves_no_merge_head_skips_the_abort(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
+    real = merge_probe.git_bounded
     calls: list[list[str]] = []
 
     def _record(
@@ -565,7 +565,7 @@ def test_a_blob_read_timeout_is_unavailable(
 def test_an_ancestry_error_is_unavailable(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
+    real = merge_probe.git_bounded
 
     def _broken_merge_base(
         worktree: Path, argv: list[str], timeout: float
@@ -641,7 +641,7 @@ def _git_bounded_failing(
     monkeypatch: pytest.MonkeyPatch, fails: Callable[[list[str]], bool]
 ) -> None:
     """Make ``changelog_sync.git_bounded`` exit 128 for argv *fails* matches."""
-    real = changelog_sync.git_bounded
+    real = merge_probe.git_bounded
 
     def _fake(
         worktree: Path, argv: list[str], timeout: float
@@ -698,7 +698,7 @@ def test_a_blob_read_oserror_is_unavailable(
 def test_an_unreadable_merge_state_still_aborts(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
+    real = merge_probe.git_bounded
 
     def _fake(
         worktree: Path, argv: list[str], timeout: float
@@ -722,7 +722,7 @@ def test_an_unreadable_merge_state_still_aborts(
 def test_merge_and_commit_are_unbounded_while_probes_stay_bounded(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
+    real = merge_probe.git_bounded
     bounded: list[list[str]] = []
 
     def _record(
@@ -1164,7 +1164,7 @@ class TestFreezeCheckMergeOrder:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         clone = _empty_base_repo(tmp_path, make_git_repo).clone
-        real = changelog_sync.merge_tree
+        real = merge_probe.merge_tree
 
         def _no_freeze_order(
             worktree: Path, ours: str, theirs: str, *, timeout: float
@@ -1184,7 +1184,7 @@ class TestFreezeCheckMergeOrder:
     def test_both_merge_orders_are_probed(
         self, straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        real = changelog_sync.merge_tree
+        real = merge_probe.merge_tree
         orders: list[tuple[str, str]] = []
 
         def _spy(
