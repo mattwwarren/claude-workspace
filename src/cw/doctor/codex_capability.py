@@ -24,6 +24,8 @@ from cw.models import Stage, TicketTask
 if TYPE_CHECKING:
     from cw.models import ClientConfig
 
+_CHECK_NAME = "codex-capability"
+
 
 def _codex_routes(clients: dict[str, ClientConfig]) -> list[str]:
     """Each lane that runs on codex, as ``client/lane (stage, ...)``."""
@@ -47,12 +49,12 @@ def _missing_binary_result(
     routes = _codex_routes(clients)
     if not routes:
         return CheckResult(
-            "codex-capability",
+            _CHECK_NAME,
             ok=True,
             detail=f"{probe_detail}; not required: no configured lane routes to Codex",
         )
     return CheckResult(
-        "codex-capability",
+        _CHECK_NAME,
         ok=False,
         detail=(
             f"{probe_detail} — required by {', '.join(routes)};"
@@ -79,7 +81,7 @@ def _check_codex_capability(clients: dict[str, ClientConfig]) -> CheckResult:
         return _missing_binary_result(probe.detail, clients)
     if probe.diagnosis == CODEX_VERSION_PROBE_TIMEOUT:
         return CheckResult(
-            "codex-capability",
+            _CHECK_NAME,
             ok=True,
             warn=True,
             detail=(
@@ -91,10 +93,10 @@ def _check_codex_capability(clients: dict[str, ClientConfig]) -> CheckResult:
         )
     if probe.diagnosis == CODEX_VERSION_UNKNOWN:
         return CheckResult(
-            "codex-capability",
+            _CHECK_NAME,
             ok=True,
             warn=True,
             detail=f"{probe.detail} — re-run `codex --version` to diagnose"
             " (PATH, permissions, network)",
         )
-    return CheckResult("codex-capability", ok=True, warn=False, detail=probe.detail)
+    return CheckResult(_CHECK_NAME, ok=True, warn=False, detail=probe.detail)
