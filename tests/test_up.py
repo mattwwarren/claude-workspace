@@ -272,11 +272,11 @@ def test_tend_never_raises_dispatch_serve_error(
     )
     rig.start()
     rig.tend_for(1000)
-    assert [payload["channel"] for _, payload in rig.events] == [
-        "queue-channel",
-        "pr-channel",
+    # The refused spawn is seen in the poll that tried it, so pr gives up first.
+    assert [payload for _, payload in rig.events] == [
+        _down_payload("pr-channel", child_returncode=None),
+        _down_payload("queue-channel"),
     ]
-    assert rig.events[1][1] == _down_payload("pr-channel", child_returncode=None)
 
 
 def test_spawn_failure_while_tending_backs_off_and_recovers(
