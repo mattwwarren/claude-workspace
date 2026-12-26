@@ -568,6 +568,7 @@ def docs_report(repo: Path, root: click.Command, bundle: Bundle) -> dict[str, ob
 # Pages a new operator follows: links, commands, packaged names and examples.
 STRICT_PAGES: Final = (
     "README.md",
+    "docs/work-one-issue.md",
     "docs/recipes.md",
     "docs/command-reference.md",
     "docs/INSTALL.md",
@@ -580,6 +581,9 @@ LINKED_PAGES: Final = (
     "docs/operator-channel.md",
     "docs/headless-contract.md",
     "ARCHITECTURE.md",
+    "docs/README.md",
+    "docs/how-cw-splits-a-ticket.md",
+    "CONTRIBUTING.md",
 )
 # Exact references that are right as written. Never add a real stale command.
 _ACCEPTED: Final = frozenset(
