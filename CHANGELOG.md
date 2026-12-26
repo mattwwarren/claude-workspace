@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The README is now a short landing page. The one-issue walkthrough moved to [Work one issue](docs/work-one-issue.md) and the stage explanation to [How cw splits a ticket](docs/how-cw-splits-a-ticket.md). A new [docs index](docs/README.md) lists every page by audience, and [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, gates and pull requests (#4583).
+
 ## [1.136.1] - 2026-12-25
 
 ### Fixed
