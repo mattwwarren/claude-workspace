@@ -1062,7 +1062,9 @@ def test_operator_sighup_to_supervisor_bounces_companions(
 
 
 def test_companion_restart_failure_still_forwards_sighup(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     harness, companions = _with_companions(
         monkeypatch, [_stale_child(), _Script(exit_after=5)]
@@ -1073,6 +1075,9 @@ def test_companion_restart_failure_still_forwards_sighup(
         "supervisor: restarting the channel servers failed (RuntimeError: boom);"
         " continuing with the dispatch restart"
     ) in _stderr_lines(capsys)
+    (record,) = [r for r in caplog.records if r.name == "cw.dispatch_supervisor"]
+    assert record.exc_info is not None
+    assert record.exc_info[1] is companions.restart_error
     assert harness.children[0].signals == [signal.SIGHUP]
     assert len(harness.children) == 2
     assert harness.events == []
@@ -1212,6 +1217,25 @@ def test_spawn_labeled_prefixes_stdout_and_stderr(
     captured = capsys.readouterr()
     assert captured.out == f"[talker] hello {seen}\n[talker] no newline\n"
     assert captured.err == "[talker] oops\n"
+
+
+def test_join_pumps_waits_for_a_slow_pump_but_not_for_a_stuck_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release = threading.Event()
+    slow = threading.Thread(target=release.wait, args=(0.2,), name="pump-slow-stdout")
+    slow.start()
+    sup._join_pumps()
+    assert not slow.is_alive()
+    monkeypatch.setattr(sup, "_PUMP_JOIN_SECONDS", 0.01)
+    stuck = threading.Thread(target=release.wait, args=(60,), name="pump-stuck-stdout")
+    stuck.start()
+    try:
+        sup._join_pumps()
+        assert stuck.is_alive()
+    finally:
+        release.set()
+        stuck.join(10)
 
 
 @pytest.mark.platform_sensitive

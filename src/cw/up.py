@@ -218,7 +218,6 @@ class Channels:
         for channel in self._channels:
             channel.child = None
             channel.failures = 0
-            channel.next_start_at = now
             channel.down = False
             try:
                 self._start(channel, now)

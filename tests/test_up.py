@@ -235,8 +235,11 @@ def test_channel_that_exhausts_budget_is_reported_and_left_stopped(
             _down_payload("queue-channel"),
         )
     ]
-    down = [line for line in _stderr_lines(capsys) if "NOT running" in line]
-    assert down == [
+    lines = _stderr_lines(capsys)
+    # Two retries were announced; the third exit announces none.
+    queue_exits = [ln for ln in lines if "queue-channel" in ln and "exited" in ln]
+    assert len(queue_exits) == 2
+    assert [line for line in lines if "NOT running" in line] == [
         "cw up: queue-channel is NOT running: it failed to stay up (last exit"
         " status 1); not restarting it. Dispatch keeps running. It is tried again"
         " on the next code-change restart whose channel import check passes, or"
@@ -395,8 +398,11 @@ def test_restart_spawn_failure_marks_that_channel_down_and_continues(
             reason="spawn_failed",
         )
     ]
-    assert len(rig.of("queue-channel")) == 1
     assert rig.of("pr-channel")[-1].alive
+    # The old, already reaped child is forgotten: it is not a new failure.
+    rig.tend_for(100)
+    assert len(rig.of("queue-channel")) == 1
+    assert len(rig.events) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -500,6 +506,20 @@ def test_refuses_when_channel_port_bound(monkeypatch: pytest.MonkeyPatch) -> Non
         f"queue-channel already running: 127.0.0.1:{port} is in use — stop it first"
     )
     up.preflight([_spec_on(port)])
+
+
+@pytest.mark.platform_sensitive
+def test_port_in_use_ignores_a_recently_closed_server() -> None:
+    """A TIME_WAIT connection left by a stopped server is not a running one."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+            served, _ = listener.accept()
+            served.close()
+            assert client.recv(1) == b""
+    assert up.port_in_use("127.0.0.1", port) is False
 
 
 def test_port_in_use_ignores_other_bind_errors() -> None:
