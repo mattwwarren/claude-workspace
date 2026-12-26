@@ -1,7 +1,7 @@
 """Tests for cw.dispatch_supervisor: the ``serve --supervised`` parent (#3726).
 
 The child process, the import probe and the loop assessment are faked by the
-private ``_FakeChild`` / ``_Harness`` helpers below; the clock is the shared
+shared ``FakeChild`` and the private ``_Harness`` below; the clock is the shared
 ``_FakeClock`` installed as ``cw.dispatch_supervisor.time``, so every poll,
 backoff and stall window is a pure function of the scripted children. Tests
 that raise a real signal or spawn a real process carry ``platform_sensitive``
@@ -22,7 +22,7 @@ import signal
 import subprocess
 import sys
 import time as real_time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pytest
@@ -47,6 +47,7 @@ from tests._loop_identity_helpers import (
     patch_checkout_identity,
     sighup_disposition,
 )
+from tests._shared.fake_children import ChildScript, FakeChild
 from tests._shared.lock_helpers import _FakeClock
 
 if TYPE_CHECKING:
@@ -68,89 +69,12 @@ def _no_supervisor_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @dataclass
-class _Script:
-    """How one fake child behaves; times are seconds after its spawn."""
+class _Script(ChildScript):
+    """A dispatch child: adds what the loop assessment reads."""
 
-    exit_after: float | None = None
-    code: int = 0
-    on_sighup: int | None = REEXEC_EXIT_CODE
-    hup_delay: float = 0.0
-    on_sigint: int | None = 0
     stale: bool = False
     current: CodeIdentity = _IDENT_B
     register_after: float = 0.0
-    hold_lock: bool = False
-
-
-@dataclass
-class _FakeChild:
-    pid: int
-    clock: _FakeClock
-    script: _Script
-    argv: list[str]
-    env: dict[str, str]
-    spawned_at: float = 0.0
-    exit_at: float | None = None
-    exit_code: int = 0
-    returncode: int | None = None
-    signals: list[int] = field(default_factory=list)
-    signal_times: list[float] = field(default_factory=list)
-    killed: bool = False
-    lock: contextlib.ExitStack = field(default_factory=contextlib.ExitStack)
-
-    def __post_init__(self) -> None:
-        self.spawned_at = self.clock.now
-        if self.script.exit_after is not None:
-            self.exit_at = self.spawned_at + self.script.exit_after
-            self.exit_code = self.script.code
-        if self.script.hold_lock:
-            self.lock.enter_context(dispatch_loop_lock())
-
-    def _finish(self, code: int) -> int:
-        self.returncode = code
-        self.lock.close()
-        return code
-
-    def poll(self) -> int | None:
-        due = self.exit_at is not None and self.clock.now >= self.exit_at
-        if self.returncode is None and due:
-            return self._finish(self.exit_code)
-        return self.returncode
-
-    def wait(self, timeout: float | None = None) -> int:
-        if self.returncode is not None:
-            return self.returncode
-        if self.exit_at is not None and (
-            timeout is None or self.exit_at <= self.clock.now + timeout
-        ):
-            self.clock.now = max(self.clock.now, self.exit_at)
-            return self._finish(self.exit_code)
-        assert timeout is not None, "wait() without a timeout on a live child"
-        self.clock.now += timeout
-        raise subprocess.TimeoutExpired(cmd="fake-child", timeout=timeout)
-
-    def send_signal(self, sig: int) -> None:
-        self.signals.append(sig)
-        self.signal_times.append(self.clock.now)
-        exit_code = {
-            signal.SIGHUP: self.script.on_sighup,
-            signal.SIGINT: self.script.on_sigint,
-        }.get(signal.Signals(sig))
-        if exit_code is None:
-            return
-        delay = self.script.hup_delay if sig == signal.SIGHUP else 0.0
-        at = self.clock.now + delay
-        if self.exit_at is None or at < self.exit_at:
-            self.exit_at = at
-            self.exit_code = exit_code
-
-    def kill(self) -> None:
-        self.killed = True
-        self._finish(-signal.SIGKILL)
-
-    @property
-    def alive(self) -> bool:
-        return self.returncode is None
 
 
 class _Harness:
@@ -164,7 +88,7 @@ class _Harness:
         probe_results: list[tuple[bool, str]] | None = None,
     ) -> None:
         self.scripts = scripts
-        self.children: list[_FakeChild] = []
+        self.children: list[FakeChild[_Script]] = []
         self.probes: list[float] = []
         self.probe_results = list(probe_results or [])
         self.events: list[tuple[OrchestratorEventType, dict[str, object], float]] = []
@@ -177,9 +101,12 @@ class _Harness:
         monkeypatch.setattr("cw.dispatch_supervisor.assess_dispatch_loop", self.assess)
         monkeypatch.setattr("cw.dispatch_supervisor.record_event", self.record)
 
-    def spawn(self, argv: list[str], env: dict[str, str]) -> _FakeChild:
+    def spawn(
+        self, argv: list[str], env: dict[str, str], label: str | None = None
+    ) -> FakeChild[_Script]:
         script = self.scripts[len(self.children)]
-        child = _FakeChild(1000 + len(self.children), self.clock, script, argv, env)
+        pid = 1000 + len(self.children)
+        child = FakeChild(pid, self.clock, script, argv, env, label=label)
         self.children.append(child)
         return child
 
@@ -1070,7 +997,9 @@ def _bounded_real_children(
     children: list[sup._Child] = []
     real_deadline = real_time.monotonic() + deadline_seconds
 
-    def _checked_spawn(argv: list[str], env: dict[str, str]) -> sup._Child:
+    def _checked_spawn(
+        argv: list[str], env: dict[str, str], label: str | None = None
+    ) -> sup._Child:
         if argv != expected_argv:
             msg = f"unexpected child argv: {argv!r}"
             raise AssertionError(msg)
@@ -1100,7 +1029,9 @@ def test_bounded_children_rejects_an_unexpected_argv_before_spawning(
 ) -> None:
     launched: list[list[str]] = []
 
-    def _record(argv: list[str], env: dict[str, str]) -> sup._Child:
+    def _record(
+        argv: list[str], env: dict[str, str], label: str | None = None
+    ) -> sup._Child:
         launched.append(argv)
         msg = "the real spawn must not run"
         raise RuntimeError(msg)

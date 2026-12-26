@@ -69,4 +69,6 @@ Concern -> module:
   ``memory_stream`` fixture): ``memory_streams`` (plugin)
 - codex usage-limit turn results over the hand-authored stream fixture
   (``usage_limit_result``, ``USAGE_LIMIT_MESSAGE``): ``codex_limit_streams``
+- scripted child processes for the supervisor and ``cw up`` tests
+  (``ChildScript``, ``FakeChild``): ``fake_children``
 """
