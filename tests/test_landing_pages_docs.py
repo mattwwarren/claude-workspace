@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import re
-from pathlib import Path
+import subprocess
+from pathlib import Path, PurePosixPath
 
 import pytest
 from scripts import inventory_cw_usage as inv
@@ -38,13 +39,33 @@ def _linked(text: str) -> set[str]:
     return {os.path.normpath(target) for target in _LINK.findall(text)}
 
 
-def _docs_files() -> set[str]:
-    """Every file under ``docs/`` except the index, relative to ``docs/``."""
+def _tracked_docs(listing: str) -> set[str]:
+    """Each path in ``git ls-files -z -- docs`` output, relative to ``docs/``."""
     return {
-        path.relative_to(_DOCS).as_posix()
-        for path in _DOCS.rglob("*")
-        if path.is_file()
-    } - {"README.md"}
+        PurePosixPath(entry).relative_to("docs").as_posix()
+        for entry in listing.split("\0")
+        if entry
+    }
+
+
+# The static raw-git scan exempts a launch only inside a function that carries
+# the marker, so the helper carries it as well as each test that calls it.
+@pytest.mark.raw_git_allowed  # reads this checkout's index, outside the sandbox
+def _docs_files() -> set[str]:
+    """Every file git tracks under ``docs/`` except the index, relative to it.
+
+    The filesystem is not the source: an ignored or untracked local file
+    (``docs/handoffs/``, a ``.DS_Store``, an editor swap file) is not a page.
+    """
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--", "docs"],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert listed.returncode == 0, listed.stderr
+    return _tracked_docs(listed.stdout) - {"README.md"}
 
 
 def _commands(blocks: list[str]) -> list[str]:
@@ -79,6 +100,26 @@ def test_commands_drops_only_blank_and_comment_lines() -> None:
     ]
 
 
+def test_tracked_docs_reads_a_nul_separated_listing() -> None:
+    listing = "docs/README.md\0docs/adr/0001-x.md\0docs/a b.json\0"
+    assert _tracked_docs(listing) == {"README.md", "adr/0001-x.md", "a b.json"}
+    assert _tracked_docs("") == set()
+
+
+@pytest.mark.raw_git_allowed  # reads this checkout's index, outside the sandbox
+def test_docs_files_holds_tracked_files_only() -> None:
+    files = _docs_files()
+    # Local-only files are not pages: ``.gitignore`` names ``docs/handoffs/``,
+    # and a dotfile such as ``.DS_Store`` or an editor swap file is untracked.
+    assert [rel for rel in files if rel.startswith("handoffs/")] == []
+    assert [
+        rel for rel in files if any(part.startswith(".") for part in Path(rel).parts)
+    ] == []
+    assert "README.md" not in files
+    assert "dispatch-runbook.md" in files
+
+
+@pytest.mark.raw_git_allowed  # reads this checkout's index, outside the sandbox
 def test_docs_index_lists_every_file_under_docs() -> None:
     listed = _linked(read_doc(_INDEX))
     # Floor: the scan cannot pass vacuously.
@@ -115,6 +156,7 @@ def test_records_group_says_it_is_history() -> None:
     assert "These pages are history, not instructions." in flatten(group)
 
 
+@pytest.mark.raw_git_allowed  # reads this checkout's index, outside the sandbox
 def test_dated_records_are_in_the_records_group() -> None:
     records = {
         rel
