@@ -61,8 +61,8 @@ Long-running ``cw`` launches (#3981)
 -----------------------------------
 
 The same guard also refuses a launch of a ``cw`` command that never ends on
-its own: ``dev-queue serve``, a channel ``serve``/``proxy``, ``event tail
---follow`` and the like (:data:`CW_RUNS_UNTIL_STOPPED`, :data:`CW_STREAMS_WITH`).
+its own: ``dev-queue serve``, ``up``, a channel ``serve``/``proxy``, ``event
+tail --follow`` and the like (:data:`CW_RUNS_UNTIL_STOPPED`, :data:`CW_STREAMS_WITH`).
 The rule scans the whole argv for a ``-m cw`` pair, not only the program, so
 the ``nohup`` trampoline form (``py -c TRAMPOLINE py -m cw ...``) is caught too.
 A ``cw`` entry point (``argv[0]`` named ``cw``) is refused only outside the
@@ -314,6 +314,7 @@ CW_RUNS_UNTIL_STOPPED: Mapping[tuple[str, ...], frozenset[str]] = {
     ("queue-channel", "serve"): frozenset(),
     ("queue-channel", "proxy"): frozenset(),
     ("operator-channel", "proxy"): frozenset(),
+    ("up",): frozenset(),
 }
 
 # Commands that end on their own unless given one of these flags (a stream).
