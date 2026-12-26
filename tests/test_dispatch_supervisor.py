@@ -95,12 +95,16 @@ class _Harness:
         self.events: list[tuple[OrchestratorEventType, dict[str, object], float]] = []
         self.hooks: list[Callable[[_Harness], None]] = []
         self.current_override: CodeIdentity | None = None
+        self.checkout_reads = 0
         self.clock = _FakeClock(on_sleep=self.on_tick)
         monkeypatch.setattr("cw.dispatch_supervisor.time", self.clock)
         monkeypatch.setattr("cw.dispatch_supervisor._spawn_child", self.spawn)
         monkeypatch.setattr("cw.dispatch_supervisor.probe_install", self.probe)
         monkeypatch.setattr("cw.dispatch_supervisor.assess_dispatch_loop", self.assess)
         monkeypatch.setattr("cw.dispatch_supervisor.record_event", self.record)
+        monkeypatch.setattr(
+            "cw.dispatch_supervisor.checkout_code_identity", self.checkout
+        )
 
     def spawn(
         self, argv: list[str], env: dict[str, str], label: str | None = None
@@ -127,6 +131,11 @@ class _Harness:
         current = self.current_override or child.script.current
         status = LoopStatus.STALE if child.script.stale else LoopStatus.MATCH
         return LoopAssessment(status, child.pid, _IDENT_A, current)
+
+    def checkout(self) -> CodeIdentity:
+        """The checkout identity now: what `assess` reports as ``current``."""
+        self.checkout_reads += 1
+        return self.current_override or self.children[-1].script.current
 
     def record(
         self,
@@ -944,6 +953,26 @@ def test_no_companions_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     assert harness.children[0].signal_times == [60.0]
 
 
+def test_no_companions_never_reads_the_checkout_for_a_bounce(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`serve --supervised`: a forwarded restart, an unprompted exit 75 and a
+    settled failed start all pass without one extra checkout read."""
+    harness = _Harness(
+        monkeypatch,
+        [
+            _stale_child(),
+            _Script(exit_after=100, code=REEXEC_EXIT_CODE),
+            _Script(exit_after=5, code=REEXEC_EXIT_CODE),
+            _Script(exit_after=100),
+        ],
+    )
+    harness.run()
+    assert len(harness.children) == 4
+    assert harness.other_sleeps() == [5.0]
+    assert harness.checkout_reads == 0
+
+
 def test_companions_started_before_child_and_stopped_after(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1097,6 +1126,110 @@ def test_healthy_replacement_exit_75_bounces_companions_again(
     )
     harness.run(companions=companions)
     assert companions.restarts == [(100.0, []), (200.0, [])]
+
+
+def _move_checkout(identity: CodeIdentity) -> Callable[[_Harness], None]:
+    def _action(harness: _Harness) -> None:
+        harness.current_override = identity
+
+    return _action
+
+
+def _restart_calls(companions: _FakeCompanions) -> list[tuple[str, int]]:
+    return [call for call in companions.calls if call[0] == "restart"]
+
+
+def test_checkout_moving_during_a_forwarded_restart_bounces_companions_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The child takes 30s to finish its tick after the SIGHUP, and the checkout
+    moves in that window: the replacement loads the newer code, so the channels,
+    bounced for the older one, are bounced again before it starts."""
+    harness, companions = _with_companions(
+        monkeypatch, [_stale_child(hup_delay=30), _Script(exit_after=5)]
+    )
+    harness.hooks.append(_once_at(70, _move_checkout(_IDENT_C)))
+    harness.run(companions=companions)
+    assert harness.children[0].signal_times == [60.0]
+    assert companions.restarts == [(60.0, []), (90.0, [signal.SIGHUP])]
+    # Both bounces precede the replacement's spawn.
+    assert _restart_calls(companions) == [("restart", 1), ("restart", 1)]
+    assert len(harness.children) == 2
+
+
+def test_forwarded_restart_on_an_unmoved_checkout_bounces_companions_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness, companions = _with_companions(
+        monkeypatch, [_stale_child(hup_delay=30), _Script(exit_after=5)]
+    )
+    harness.run(companions=companions)
+    assert harness.children[0].returncode == REEXEC_EXIT_CODE
+    assert companions.restarts == [(60.0, [])]
+    assert len(harness.children) == 2
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGTERM])
+def test_stop_during_the_second_bounce_of_a_forwarded_restart_spawns_no_new_child(
+    monkeypatch: pytest.MonkeyPatch, stop_signal: signal.Signals
+) -> None:
+    harness, companions = _with_companions(
+        monkeypatch, [_stale_child(hup_delay=30), _Script(exit_after=5)]
+    )
+
+    def _stop_in_second(h: _Harness) -> None:
+        if len(companions.restarts) == 2:
+            signal.raise_signal(stop_signal)
+
+    harness.hooks.append(_once_at(70, _move_checkout(_IDENT_C)))
+    companions.during_restart = _stop_in_second
+    harness.run(companions=companions)
+    assert len(companions.restarts) == 2
+    assert len(harness.children) == 1
+    assert companions.names()[-2:] == ["restart", "stop"]
+
+
+def test_second_drift_in_a_fast_loop_bounces_companions_once_it_settles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second install lands right after a re-exec: the replacement exits 75
+    at 5s, a failed start that bounces nothing. Once the next child has run a
+    healthy minute the channels are caught up, exactly once."""
+    harness, companions = _with_companions(
+        monkeypatch,
+        [
+            _Script(exit_after=100, code=REEXEC_EXIT_CODE),
+            _Script(exit_after=5, code=REEXEC_EXIT_CODE),
+            _Script(exit_after=400),
+        ],
+    )
+    harness.hooks.append(_once_at(102, _move_checkout(_IDENT_C)))
+    harness.run(companions=companions)
+    assert [child.spawned_at for child in harness.children] == [0.0, 100.0, 110.0]
+    assert harness.other_sleeps() == [5.0]
+    first, second = companions.restarts
+    assert first == (100.0, [])
+    # Not during the fast loop: the third child had run its healthy minute.
+    healthy_at = 110.0 + sup._SERVE_HEALTHY_RUN_SECONDS
+    assert healthy_at <= second[0] < healthy_at + sup._DRIFT_POLL_SECONDS
+    assert _restart_calls(companions) == [("restart", 1), ("restart", 3)]
+
+
+def test_settled_fast_loop_on_an_unmoved_checkout_bounces_nothing_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness, companions = _with_companions(
+        monkeypatch,
+        [
+            _Script(exit_after=100, code=REEXEC_EXIT_CODE),
+            _Script(exit_after=5, code=REEXEC_EXIT_CODE),
+            _Script(exit_after=400),
+        ],
+    )
+    harness.run(companions=companions)
+    assert len(harness.children) == 3
+    assert companions.restarts == [(100.0, [])]
 
 
 @pytest.mark.platform_sensitive

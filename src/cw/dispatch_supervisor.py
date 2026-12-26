@@ -27,8 +27,12 @@ channel servers, started before the first dispatch child, tended on each poll
 and stopped on every way out. Three things bounce them: the supervisor's STALE
 decision and an operator SIGHUP, just before the dispatch child gets its SIGHUP,
 and the dispatch child's own exit 75 (version drift), before its replacement
-starts. A replacement that exits 75 again within a minute is a failed start and
-bounces nothing. A failed bounce is reported and the dispatch restart goes
+starts. The supervisor remembers the checkout identity of the last bounce. A
+forwarded restart whose child exits after the checkout moved again bounces them
+once more, before the replacement starts. A replacement that exits 75 again
+within a minute is a failed start and bounces nothing during that loop; once a
+replacement has run a healthy minute they are bounced once if the checkout moved
+since the last bounce. A failed bounce is reported and the dispatch restart goes
 ahead. Only the dispatch child can stop the supervisor.
 """
 
@@ -47,7 +51,12 @@ from typing import TYPE_CHECKING, NoReturn, Protocol
 
 import click
 
-from cw.dispatch_loop_identity import LoopStatus, assess_dispatch_loop, label_of
+from cw.dispatch_loop_identity import (
+    LoopStatus,
+    assess_dispatch_loop,
+    checkout_code_identity,
+    label_of,
+)
 from cw.dispatch_reexec import (
     REEXEC_EXIT_CODE,
     SUPERVISOR_PID_ENV,
@@ -329,6 +338,10 @@ class _Supervisor:
         self._forward_label = ""
         self._stall_reported = False
         self._next_drift_at = 0.0
+        # The checkout identity at the companions' last bounce, and whether a
+        # failed start left a comparison against it owed (see _settle_owed_bounce).
+        self._bounced_for: CodeIdentity | None = None
+        self._bounce_owed = False
         self.stopping = False
         self.terminate = False
         self.operator_hup = False
@@ -426,15 +439,15 @@ class _Supervisor:
             self._failures = 0
         requested = healthy or forwarded or not self._after_reexec
         if returncode == REEXEC_EXIT_CODE and requested:
-            if not forwarded:
-                # The child re-execs itself (version drift): the companions are
-                # on the old code too. A forwarded restart has bounced them
-                # already; a replacement that exits 75 again at once is a failed
-                # start below, so a fast loop never bounces them twice.
-                self._bounce_companions(time.monotonic())
-                if self.stopping:
-                    # A Ctrl-C during the bounce never reaches a later child.
-                    return False
+            # The child re-execs itself (version drift): the companions are on
+            # the old code too, so they are bounced. A forwarded restart has
+            # bounced them already, and is bounced again only when the checkout
+            # moved since. A replacement that exits 75 again at once is a
+            # failed start below, so a fast loop never bounces them twice.
+            self._catch_up_companions(None, force=not forwarded)
+            if self.stopping:
+                # A Ctrl-C during the bounce never reaches a later child.
+                return False
             self._start_child(after_reexec=True)
             return True
         if healthy or not self._after_reexec:
@@ -451,6 +464,10 @@ class _Supervisor:
         during the back-off (nothing is spawned).
         """
         self._failures += 1
+        # The code may have moved again under this loop. Nothing is bounced
+        # until a replacement has settled (_settle_owed_bounce), so a fast
+        # loop never bounces the companions on each exit.
+        self._bounce_owed = True
         if self._failures >= _START_FAILURE_LIMIT:
             self._stop_loudly(
                 _GAVE_UP_LINE.format(failures=self._failures, status=returncode),
@@ -523,6 +540,9 @@ class _Supervisor:
             self._probe_then_forward(assessment)
         elif self._auto_restart_due(assessment, now):
             self._probe_then_forward(assessment)
+        elif assessment.status is not LoopStatus.STALE:
+            # A STALE child is left to the forwarded restart, which bounces.
+            self._settle_owed_bounce(assessment, now)
 
     def _auto_restart_due(self, assessment: LoopAssessment, now: float) -> bool:
         if assessment.status is not LoopStatus.STALE:
@@ -571,17 +591,52 @@ class _Supervisor:
         self._memo = target
         self._memo_noted = False
         self._forward_label = label_of(target)
-        self._bounce_companions(now)
+        self._bounce_companions(now, target)
         self._child.send_signal(signal.SIGHUP)
         # Read again: the bounce can take a while, and the stall window is the
         # dispatch child's own.
         self._forwarded_at = time.monotonic()
         self._stall_reported = False
 
-    def _bounce_companions(self, now: float) -> None:
-        """Restart the companions; a failure must not cost the dispatch restart."""
+    def _catch_up_companions(
+        self, current: CodeIdentity | None, *, force: bool
+    ) -> None:
+        """Bounce the companions when the checkout moved since their last bounce.
+
+        *current* is the checkout identity now, read here when not given.
+        *force* bounces them whatever it says: a child that exits 75 unprompted
+        (a SIGHUP sent to it directly, say) need not have changed the identity.
+        """
         if self._companions is None:
             return
+        if current is None:
+            current = checkout_code_identity()
+        if force or current != self._bounced_for:
+            self._bounce_companions(time.monotonic(), current)
+
+    def _settle_owed_bounce(self, assessment: LoopAssessment, now: float) -> None:
+        """After a failed-start loop, catch the companions up, once.
+
+        Waits until the replacement has run a healthy minute, so a fast exit-75
+        loop bounces nothing however many times it turns.
+        """
+        if not self._bounce_owed:
+            return
+        if now - self._started_at < _SERVE_HEALTHY_RUN_SECONDS:
+            return
+        self._bounce_owed = False
+        self._catch_up_companions(assessment.current, force=False)
+
+    def _bounce_companions(self, now: float, target: CodeIdentity | None) -> None:
+        """Restart the companions; a failure must not cost the dispatch restart.
+
+        *target* is the checkout identity they are bounced for. It is recorded
+        before the restart, so a change that lands during it reads as newer.
+        """
+        if self._companions is None:
+            return
+        self._bounced_for = target
+        self._bounce_owed = False
         try:
             self._companions.restart(now)
         except Exception as exc:
