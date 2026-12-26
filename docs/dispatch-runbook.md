@@ -21,6 +21,7 @@ setting up, start with a recipe:
 | To | Read |
 |---|---|
 | Stop new work, or stop the dispatcher | [Self-healing dispatch](#self-healing-dispatch-cw-dev-queue-serve) and [Supervised re-exec](#supervised-re-exec-serve---supervised-3726) |
+| Run the dispatcher and both channel servers | [Running everything: `cw up`](#running-everything-cw-up-4358) |
 | Recover after your session ended | [When the operating session exits](#when-the-operating-session-exits) |
 | Recover a stopped or failed ticket | [Handle gates by sentinel status](#5-handle-gates-by-sentinel-status) and [Which verb for which park](#which-verb-for-which-park-2692) |
 | Clean up a finished ticket | [Cleanup after terminal](#6-cleanup-after-terminal-ordering-matters) |
@@ -612,7 +613,8 @@ Restart behaviour:
 A plain `serve` loop keeps the code it imported. When the checkout moves on,
 `cw doctor` (`dispatch-loop-code`) and the row-writing commands report it
 STALE until someone restarts it. `--supervised` hands that restart to a small
-parent process:
+parent process. [`cw up`](#running-everything-cw-up-4358) runs the same parent together with
+the channel servers; use the command below for the dispatch loop alone:
 
 ```bash
 # Run under tmux or nohup (see "Terminals" below)
@@ -699,7 +701,80 @@ Not covered:
   `cw.dispatch_supervisor` or the lock-record format, stop and restart the
   `--supervised` command by hand.
 - A child whose supervisor was killed keeps its SIGHUP handler: SIGHUP then
-  makes it exit 75 and nothing restarts it. Start `serve --supervised` again.
+  makes it exit 75 and nothing restarts it. Start `cw up` or
+  `serve --supervised` again.
+
+#### Running everything: `cw up` (#4358)
+
+`cw up` is the normal way to run the servers. One foreground command starts the
+supervised dispatch loop, `cw queue-channel serve` and `cw pr-channel serve`:
+
+```bash
+# Run under tmux or nohup (see "Terminals" above)
+cw up --auto-ff
+cw up -c my-client --max-parallel 2
+```
+
+It takes the `cw dev-queue serve` options except `--force` and `--supervised`,
+and passes them to the dispatch loop. The channel servers inherit the environment
+of `cw up`, so set `CW_PR_EVENTS_HMAC_SECRET` there. They run on their default
+addresses (`127.0.0.1:8789` and `127.0.0.1:8788`); if you need another port or
+host, or the unsigned opt-in, start those servers by hand instead of using `cw up`.
+
+Every line a server prints is prefixed with its name, padded to one width:
+`[dispatch     ]`, `[queue-channel]`, `[pr-channel   ]`. `cw up` prints each channel
+server's pid when it starts it: `cw up: queue-channel started (pid 4242,
+127.0.0.1:8789)`.
+
+`cw up` refuses to start, before it starts anything, when a dispatch loop is
+running or when either channel port is in use. The message names the one it found.
+
+Restart matrix:
+
+- **Dispatch loop:** exactly as under `serve --supervised` above. It is the only
+  server whose failure stops `cw up`; the channel servers are then stopped too.
+- **A channel server exits:** it is restarted at once if it had run for 60s,
+  otherwise after 5s and then 10s.
+- **A channel server fails fast three times in a row:** it is not restarted again.
+  `cw up` prints `cw up: <channel> is NOT running: ...`, records a
+  `dispatch.channel_down` event, and keeps running with the dispatch loop. A host
+  without the `[mcp]` extra gets this for both channels.
+- **Checkout moved, or `kill -HUP <cw up pid>`:** the dispatch import probe runs
+  first. If it passes, a second probe imports the two channel server modules. If
+  that passes too, the channel servers are stopped (SIGINT, then SIGKILL after 15s)
+  and started from the new code, and the dispatch child then gets its SIGHUP. If
+  only the channel probe fails, only the channel restart is skipped, with a
+  `cw up: not restarting the channel servers ...` line.
+- **A channel that is NOT running** is tried again only by a restart whose channel
+  probe passes (a new checkout, or `kill -HUP <cw up pid>`), or when you restart
+  `cw up`. It is never retried on a timer.
+
+Stopping:
+
+- **Ctrl-C** in the terminal reaches every server through the process group. `cw up`
+  exits when the dispatch loop has, and stops any channel server still alive.
+- **`kill -TERM <cw up pid>`** stops the dispatch loop (SIGINT, then SIGKILL after
+  120s) and then the channel servers.
+- **`kill -INT <cw up pid>` from another shell** is not forwarded to any server, as
+  with `--supervised`. Use `kill -TERM`.
+
+Recovering after `cw up` was killed with SIGKILL: its servers can stay up and keep
+the dispatch lock and the ports, so the next `cw up` refuses to start.
+
+1. Find the pids. The refusal names the dispatch loop's pid. The channel pids are in
+   the `started (pid ...)` lines; if those are gone, list them with
+   `lsof -nP -iTCP:8789 -sTCP:LISTEN` and `lsof -nP -iTCP:8788 -sTCP:LISTEN`.
+2. Stop each one with `kill <pid>`. Do not use `pkill`: it also matches other
+   worktrees' processes.
+3. Run `cw up` again.
+
+Not covered:
+
+- The code of `cw up` and its supervisor is not re-executed. After an upgrade that
+  changes `cw.up` or `cw.dispatch_supervisor`, stop and restart `cw up` by hand.
+- `cw doctor` checks the code identity of the dispatch loop only, not of the channel
+  servers.
+- Under `nohup`, `kill -HUP` is ignored, as for `--supervised`.
 
 ### When the operating session exits
 
@@ -710,9 +785,9 @@ What happens to queued work depends on how the loop was started:
 - **`run` or `serve` as a child of the session**: it claims work until its process
   dies. The [support matrix](rfc-0026-b4-operator-delivery-2026-12.md#operator-exit-matrix)
   shows which harnesses have been tested. Use ticks until both exits have passed.
-- **`serve --supervised` under tmux or `nohup`**: it outlives the session and keeps
+- **`cw up` or `serve --supervised` under tmux or `nohup`**: it outlives the session and keeps
   claiming work. Stop it yourself if you want no new work.
-- **`serve --supervised` in a plain terminal**: closing the window can start one
+- **`cw up` or `serve --supervised` in a plain terminal**: closing the window can start one
   more child before the supervisor stops, and that child may claim a pending
   ticket. This is inferred from the restart rules above and has not been tested.
 

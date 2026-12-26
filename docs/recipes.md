@@ -315,17 +315,21 @@ ceiling of 1. In the repository's `.mcp.json`, add the entries from
 }
 ```
 
-Set `CW_PR_EVENTS_HMAC_SECRET` in the environment of `cw pr-channel serve`. Without it,
+Set `CW_PR_EVENTS_HMAC_SECRET` in the environment of `cw up`. Without it,
 the server answers unsigned posts with 401. [PR channel](pr-channel.md) describes the
 sender.
 
-Run each of these in its own tmux window:
+Run the dispatcher and both servers in one tmux window:
 
 ```bash
-cw queue-channel serve
-cw pr-channel serve
-cw dev-queue serve --supervised -c demo
+cw up -c demo
 ```
+
+To run them separately, for example with a server on another port, use one window for
+each of `cw queue-channel serve`, `cw pr-channel serve` and
+`cw dev-queue serve --supervised -c demo`. The
+[runbook](dispatch-runbook.md#running-everything-cw-up-4358) describes what `cw up`
+restarts and when it refuses to start.
 
 A supervisor scoped with `-c <client>` blocks ticks for another client on the same state
 directory; drop `-c` to serve more than one queued client.
@@ -338,10 +342,10 @@ independent tickets have gone through and you have checked the machine's capacit
 
 ### Expected output
 
-The dispatcher prints the same line for each tick:
+The dispatcher prints the same line for each tick, prefixed with the server's name:
 
 ```text
-demo: spawned=1 cap_full=0 lane_cap_blocked=0
+[dispatch     ] demo: spawned=1 cap_full=0 lane_cap_blocked=0
 ```
 
 `cw doctor` reports `dispatch-loop-code` as OK when the loop runs the installed code.
@@ -370,25 +374,27 @@ limits of each path.
 
 ### Stop
 
-Press Ctrl-C in the supervisor's window, or run `kill -TERM <supervisor pid>`. Then
-confirm that the process has exited. By design the supervisor outlives your session under
-tmux or `nohup`, so closing the session does not stop new work.
+Press Ctrl-C in the `cw up` window, or run `kill -TERM <cw up pid>`. Both stop the
+dispatcher and the two servers. Then confirm that the process has exited. By design
+`cw up` outlives your session under tmux or `nohup`, so closing the session does not
+stop new work.
 
-Workers that are already running are not part of the supervisor. Check them with
+Workers that are already running are not part of `cw up`. Check them with
 `cw dev-queue tasks -c demo`.
 
 ### Recovery
 
-1. Start `cw dev-queue serve --supervised -c demo` again.
+1. Start `cw up -c demo` again. If it refuses because a server is already running, follow
+   [the runbook's recovery steps](dispatch-runbook.md#running-everything-cw-up-4358).
 2. Run `cw doctor`.
 3. Read the queue and pull request state again, as above.
 
-`kill -HUP <supervisor pid>` asks a running supervisor to restart its loop after the
-current tick. A supervisor started with `nohup` ignores that signal.
+`kill -HUP <cw up pid>` asks a running `cw up` to restart both servers now and its
+dispatch loop after the current tick. One started with `nohup` ignores that signal.
 
 ### Rollback
 
-1. Stop the supervisor and confirm that it exited. Then stop both servers.
+1. Stop `cw up` and confirm that it exited.
 2. Inspect active work with `cw dev-queue tasks -c demo`.
 3. Remove the three entries from `.mcp.json`, and disconnect the sender of PR events.
 4. Restore the previous ceiling.
