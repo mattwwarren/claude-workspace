@@ -74,9 +74,13 @@ def up(
 
     Starts ``cw dev-queue serve --supervised``, ``cw queue-channel serve`` and
     ``cw pr-channel serve`` together, prefixes each one's output with its name,
-    restarts a server that exits, and moves all three onto newly installed code
-    when the checkout changes. It refuses to start if one of them is already
-    running. Ctrl-C or SIGTERM stops everything.
+    and restarts a server that exits. It refuses to start if one of them is
+    already running. Ctrl-C or SIGTERM stops everything.
+
+    All three move onto newly installed code when the supervisor finds the
+    dispatch loop stale (the checkout changed), when you send SIGHUP to
+    ``cw up``, or when the dispatch loop exits 75 by itself (the installed
+    version changed).
 
     The channel servers use their default addresses. See the dispatch runbook.
     """

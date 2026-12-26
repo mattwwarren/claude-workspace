@@ -9,6 +9,8 @@ A channel server matters less than dispatch. One that exits is restarted with
 the supervisor's back-off; one that keeps failing is reported (a stderr line
 and a ``dispatch.channel_down`` event) and left stopped while dispatch runs on.
 Only a restart onto new code, or ``cw up`` itself starting again, retries it.
+The supervisor asks for that restart on its STALE decision, on an operator
+SIGHUP, and when the dispatch child exits 75 on its own.
 """
 
 from __future__ import annotations

@@ -739,15 +739,23 @@ Restart matrix:
   `cw up` prints `cw up: <channel> is NOT running: ...`, records a
   `dispatch.channel_down` event, and keeps running with the dispatch loop. A host
   without the `[mcp]` extra gets this for both channels.
-- **Checkout moved, or `kill -HUP <cw up pid>`:** the dispatch import probe runs
-  first. If it passes, a second probe imports the two channel server modules. If
-  that passes too, the channel servers are stopped (SIGINT, then SIGKILL after 15s)
-  and started from the new code, and the dispatch child then gets its SIGHUP. If
-  only the channel probe fails, only the channel restart is skipped, with a
-  `cw up: not restarting the channel servers ...` line.
-- **A channel that is NOT running** is tried again only by a restart whose channel
-  probe passes (a new checkout, or `kill -HUP <cw up pid>`), or when you restart
-  `cw up`. It is never retried on a timer.
+- **Moving the channel servers onto new code** has three triggers: the supervisor
+  finds the dispatch loop STALE (the checkout moved), you send
+  `kill -HUP <cw up pid>`, or the dispatch child exits 75 on its own (version
+  drift, or a SIGHUP sent to the child itself).
+  - For the first two, the dispatch import probe runs first and must pass. The
+    channel servers are restarted, and the dispatch child then gets its SIGHUP.
+  - For the third, the dispatch child has already exited. The channel servers are
+    restarted before its replacement starts. A replacement that exits 75 again
+    within 60s is a failed start of the dispatch loop: it is retried after 5s and
+    10s, as above, and does not restart the channel servers again.
+  - Each time, a separate probe first imports the two channel server modules. If it
+    passes, the channel servers are stopped (SIGINT, then SIGKILL after 15s) and
+    started from the new code. If it fails, only the channel restart is skipped,
+    with a `cw up: not restarting the channel servers ...` line.
+- **A channel that is NOT running** is tried again only by one of those three
+  restarts when its channel probe passes, or when you restart `cw up`. It is never
+  retried on a timer.
 
 Stopping:
 
