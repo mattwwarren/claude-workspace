@@ -39,135 +39,45 @@ shell completion and troubleshooting.
 
 ## Work one issue
 
-This example uses a repository called `demo` and issue `123`. Both are example names.
-
-**1. Register the repository.**
-
-```bash
-cw init demo --path /path/to/demo --branch main --no-auto-merge --no-onboarding
-```
-
-The output includes these two lines:
-
-```text
-Added client 'demo' to configuration.
-  wrote /path/to/demo/.claude/project-config.yaml: pr.auto_merge: false (a human merges)
-```
-
-cw never overwrites a merge setting that is already there:
-
-- `unchanged:` means the repository already has an explicit setting, and cw kept it.
-- `unset:` means the repository has a config file with no `pr.auto_merge` key. cw may
-  still arm auto-merge there. Add `pr.auto_merge: false` yourself if a person should merge.
-
-**2. Start the run.** Open Claude Code in the repository and enter:
-
-```text
-/guided-issue 123
-```
-
-The run goes through five phases. It stops before anything leaves your machine, changes
-host setup or needs your decision. Each answer releases one stop.
-
-| Phase | What you are asked | What to inspect |
-|---|---|---|
-| Intake | Whether the run ends in a pull request or a local result | The issue, base branch and branch name |
-| Plan | Whether to accept the plan and post it to the issue | Files in scope and the acceptance test |
-| Implement | Whether to push the branch | The commits, the diff and the test output |
-| Review | Whether to push fixes, and which deferred findings to file | The findings and what changed |
-| Finalize | Whether to create the pull request | Its title, body and base |
-
-To publish, the repository needs its own `/ship-it` command. Without one, the run ends in
-a reviewed local branch. `/setup` can add one.
-
-**3. Check the result.** You have an open pull request with auto-merge off. Read the diff
-and merge it yourself.
-
-**Stop at any time** by answering anything other than a clear go, or by closing the
-session. To resume, ask where the run stands and then enter `/guided-issue 123` again:
-
-```bash
-cw guided status 123 -c demo
-```
-
-To undo the setup or abandon the run, see
-[Rollback](docs/recipes.md#rollback).
+[Work one issue](docs/work-one-issue.md) walks through a first run: register a repository,
+start `/guided-issue`, answer its stops, and check, stop or undo the run.
 
 **What has been tested:** this path has been run live on v1.135.0 up to PR creation, in one
 session. The merge and a resumed run have not been shown.
 
-## How cw splits a ticket
+## Documentation
 
-When a dispatcher works a ticket, each stage runs in its own session:
+The [docs index](docs/README.md) lists every page. These are the ones to start with.
 
-```text
-/harden-ticket <id>      optional, before dispatch: settle open questions on the ticket
+### Use cw
 
-clients.yaml -> pipeline.stages + pipeline.executors   (per client; a lane can override)
-
-ticket -> [PLAN] -> [IMPL] -> [REVIEW] -> [FINALIZE]
-
-  each box = one fresh, short-lived session with its own model and backend
-             (claude-native | codex | opencode), in the same worktree for the ticket
-             OpenCode has no FINALIZE stage
-
-result -> PR open; auto-merge armed only where the repository permits it
-          (new setups: off; an existing setup with no `pr.auto_merge` key still allows it)
-```
-
-Stages share no conversation. They hand over through:
-
-1. **Ticket comments:** the plan, decisions and findings. This is the lasting record.
-2. **`.cw/` in the worktree:** working detail that git ignores. It is safe to lose.
-3. **The stage result:** JSON that cw validates against a schema.
-
-**How a ticket advances.** The stage writes its result, and cw validates and records it
-when the session stops. The ticket then goes back to PENDING at the next stage, and the
-next dispatch tick claims it like any other ticket, within the lane's limits.
-
-**Gates.** A stage can park the ticket instead of advancing it, for example on an open
-question, a plan approval or a review approval. The operator session answers. It asks a
-person only about product or scope choices, and about the stops that person turned on.
-
-**Why split:**
-
-- Each stage starts with fresh context.
-- Each stage can use a different model.
-- A stage can be run again without repeating the others.
-- Gates sit between stages.
-- The board shows every lane by stage.
-- Scheduling needs no knowledge of stages.
-
-Guided mode is different: it runs its five phases in one session. Intake is one of those
-phases, but it is not a dispatch stage.
-
-`/auto-dev` numbers its own steps Stage 0 to Stage 5. Those are not the dispatch stages
-above.
-
-```text
-Stage 0: Intake          ← fetch ticket, resolve tracker, origin sync check
-Stage 1: Plan            ← draft or validate plan, ambiguity scan, spec+soundness review
-Stage 2: Implement       ← spawn impl agent in worktree, push branch
-Stage 3: Review          ← spawn review agents, adjudicate findings, fix loop (≤5 cycles)
-Stage 4: PR Creation     ← merge gate check, create PR, arm auto-merge where permitted
-Stage 5: CI Wait         ← skipped headless (orchestrator concern)
-```
-
-## Reference
-
-- [Recipes](docs/recipes.md): files, commands, expected output, stop, recovery and
-  rollback for each path
-- [Command reference](docs/command-reference.md): every command, skill and ticket status
 - [Installing cw](docs/INSTALL.md): install, upgrade, roll back and troubleshoot
+- [Work one issue](docs/work-one-issue.md): the guided path, step by step
+- [Recipes](docs/recipes.md): files, commands, recovery and rollback for each path
+- [Command reference](docs/command-reference.md): every command, skill and ticket status
+- `cw guide`: the operator guide for your installed version
+
+### Run a queue
+
 - [Dispatch runbook](docs/dispatch-runbook.md): running a queue in detail
-- [Configuration reference](config/CONFIG_REFERENCE.md): every setting
-- [Session disposition](docs/session-disposition.md): reading how a session ended
 - [Operator channel](docs/operator-channel.md) and [PR channel](docs/pr-channel.md):
   notifications for an operator session
-- [Headless contract](docs/headless-contract.md) and [events](docs/events.md): the result
-  schema and the event bus
+- [Configuration reference](config/CONFIG_REFERENCE.md): every setting
+- [Session disposition](docs/session-disposition.md): reading how a session ended
+
+### Develop and release cw
+
+- [Contributing](CONTRIBUTING.md): from a checkout to a pull request
 - [Architecture](ARCHITECTURE.md) and [decision records](docs/adr/README.md)
-- `cw guide`: the operator guide for your installed version
+- [How cw splits a ticket](docs/how-cw-splits-a-ticket.md): stages, handover and gates
+
+### Agent-facing contracts
+
+[Files written for agents](docs/README.md#agent-facing-contracts). You do not need them.
+
+### Records
+
+[Audits, rehearsals and old plans](docs/README.md#records): history, not instructions.
 
 ## License
 
