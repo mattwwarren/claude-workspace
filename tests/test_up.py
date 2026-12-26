@@ -510,8 +510,12 @@ def test_refuses_when_channel_port_bound(monkeypatch: pytest.MonkeyPatch) -> Non
 
 @pytest.mark.platform_sensitive
 def test_port_in_use_ignores_a_recently_closed_server() -> None:
-    """A TIME_WAIT connection left by a stopped server is not a running one."""
+    """A TIME_WAIT connection left by a stopped server is not a running one.
+
+    The listener sets SO_REUSEADDR, as uvicorn does; Linux needs it on both.
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]
