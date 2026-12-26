@@ -59,6 +59,8 @@ _ARM_DOCS = [
     "docs/session-disposition.md",
     "src/cw/data/GUIDE.md",
     "README.md",
+    "docs/work-one-issue.md",
+    "docs/how-cw-splits-a-ticket.md",
     "docs/command-reference.md",
 ]
 

@@ -26,15 +26,29 @@ _README = _REPO_ROOT / "README.md"
 _RECIPES = _REPO_ROOT / "docs" / "recipes.md"
 _REHEARSAL = _REPO_ROOT / "docs" / "rfc-0026-a2-guided-rehearsal-2026-12.md"
 _INSTALL = _REPO_ROOT / "docs" / "INSTALL.md"
+# Split out of the README (#4583).
+_WALKTHROUGH = _REPO_ROOT / "docs" / "work-one-issue.md"
+_SPLIT = _REPO_ROOT / "docs" / "how-cw-splits-a-ticket.md"
+_MOVED = [_WALKTHROUGH, _SPLIT]
+_DOCS_INDEX = _REPO_ROOT / "docs" / "README.md"
+_CONTRIBUTING = _REPO_ROOT / "CONTRIBUTING.md"
 
 _README_OUTLINE = [
     "## Choose what you want to do",
     "## Install",
     "## Work one issue",
-    "## How cw splits a ticket",
-    "## Reference",
+    "## Documentation",
     "## License",
 ]
+_README_GROUPS = [
+    "### Use cw",
+    "### Run a queue",
+    "### Develop and release cw",
+    "### Agent-facing contracts",
+    "### Records",
+]
+# Half of the 175 lines the README had before #4583.
+_README_MAX_LINES = 87
 _GUIDED = "## One issue (guided)"
 _QUEUE = "## Managed queue (agent-issued ticks)"
 _CONNECTED = "## Connected dispatcher"
@@ -100,6 +114,21 @@ def test_readme_follows_the_outline() -> None:
     assert _headings(_read(_README), 2) == _README_OUTLINE
 
 
+def test_readme_is_a_landing_page() -> None:
+    text = _read(_README)
+    assert len(text.splitlines()) <= _README_MAX_LINES
+    for target in (
+        "docs/README.md",
+        "docs/work-one-issue.md",
+        "docs/how-cw-splits-a-ticket.md",
+        "CONTRIBUTING.md",
+    ):
+        assert f"]({target})" in text
+    assert "## How cw splits a ticket" not in text
+    assert "Stage 0: Intake" not in text
+    assert _headings(_section(text, "## Documentation"), 3) == _README_GROUPS
+
+
 def test_readme_leaves_command_tables_to_the_reference() -> None:
     assert "| Command |" not in _read(_README)
 
@@ -121,7 +150,9 @@ def test_queue_path_leaves_worker_permissions_to_the_user() -> None:
     assert "--onboard-only" not in section
 
 
-@pytest.mark.parametrize("path", [_README, _RECIPES], ids=lambda path: path.name)
+@pytest.mark.parametrize(
+    "path", [_README, _WALKTHROUGH, _RECIPES], ids=lambda path: path.name
+)
 def test_guided_claim_stops_at_pr_creation(path: Path) -> None:
     assert (
         "run live on v1.135.0 up to PR creation, in one session. "
@@ -161,16 +192,17 @@ def test_opt_in_claim_needs_the_existing_setup_exception() -> None:
     )
     assert _unqualified_opt_in(bad) == [_flat(bad)]
     assert _unqualified_opt_in(good) == []
-    for path in (_README, _RECIPES):
-        assert _unqualified_opt_in(_read(path)) == [], path.name
+    for path in (_README, _RECIPES, *_MOVED, _DOCS_INDEX, _CONTRIBUTING):
+        assert _unqualified_opt_in(_read(path)) == [], path
 
 
-def test_readme_diagram_shows_the_dispatched_stages_and_the_merge_rule() -> None:
-    readme = _read(_README)
-    diagram = next(body for body in _fences(readme, "text") if "[PLAN]" in body)
+def test_ticket_split_diagram_shows_the_dispatched_stages_and_the_merge_rule() -> None:
+    split = _read(_SPLIT)
+    diagram = next(body for body in _fences(split, "text") if "[PLAN]" in body)
     assert "[PLAN] -> [IMPL] -> [REVIEW] -> [FINALIZE]" in diagram
     assert _flat(diagram).endswith(_DIAGRAM_END)
-    assert "HARDEN" not in readme
+    for path in (_README, *_MOVED):
+        assert "HARDEN" not in _read(path), path
 
 
 def test_guided_status_example_matches_the_command(
@@ -195,7 +227,7 @@ def test_documented_commands_print_the_documented_lines(
 ) -> None:
     repo = make_git_repo("demo")
     recipes = _read(_RECIPES).replace("/path/to/demo", str(repo))
-    readme = _read(_README).replace("/path/to/demo", str(repo))
+    walkthrough = _read(_WALKTHROUGH).replace("/path/to/demo", str(repo))
 
     def check(command: str, *lines: str) -> None:
         """*command* is documented, exits 0 and prints each documented line."""
@@ -212,8 +244,8 @@ def test_documented_commands_print_the_documented_lines(
         "pr.auto_merge: false (a human merges)"
     )
     check(init, "Added client 'demo' to configuration.", merge)
-    assert f"cw {init}" in readme
-    assert merge in readme
+    assert f"cw {init}" in walkthrough
+    assert merge in walkthrough
 
     check("dev-queue add 123 -c demo", "Enqueued 123 -> demo (priority=0)")
     check(

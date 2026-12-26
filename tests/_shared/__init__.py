@@ -69,4 +69,7 @@ Concern -> module:
   ``memory_stream`` fixture): ``memory_streams`` (plugin)
 - codex usage-limit turn results over the hand-authored stream fixture
   (``usage_limit_result``, ``USAGE_LIMIT_MESSAGE``): ``codex_limit_streams``
+- Markdown doc readers: UTF-8 file read, whitespace flattener, heading lister
+  and ``##`` section extractor (``read_doc``, ``flatten``, ``headings``,
+  ``section``): ``doc_text``
 """

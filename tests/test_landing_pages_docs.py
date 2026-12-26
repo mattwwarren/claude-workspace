@@ -1,0 +1,170 @@
+"""Pin the docs index, the pages split out of the README and CONTRIBUTING (#4583)."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+import pytest
+from scripts import inventory_cw_usage as inv
+from scripts.probe_harness_audit import scan_private
+
+from tests._shared.doc_text import flatten, headings, read_doc, section
+from tests._shared.workflow_text import _bash_fences
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_DOCS = _REPO_ROOT / "docs"
+_INDEX = _DOCS / "README.md"
+_CONTRIBUTING = _REPO_ROOT / "CONTRIBUTING.md"
+
+_AGENT_GROUP = "## Agent-facing contracts"
+_RECORDS_GROUP = "## Records"
+_GROUPS = [
+    "## Use cw",
+    "## Run a queue",
+    "## Develop and release cw",
+    _AGENT_GROUP,
+    _RECORDS_GROUP,
+]
+_LINK = re.compile(r"\]\(([^)\s#]+)")
+_DATED_NAME = re.compile(r"\d{4}-\d{2}")
+_RECORD_DIRS = {"spikes", "superpowers"}
+_MIN_RECORDS = 20
+
+
+def _linked(text: str) -> set[str]:
+    """Each link target in *text*, normalized, without its anchor."""
+    return {os.path.normpath(target) for target in _LINK.findall(text)}
+
+
+def _docs_files() -> set[str]:
+    """Every file under ``docs/`` except the index, relative to ``docs/``."""
+    return {
+        path.relative_to(_DOCS).as_posix()
+        for path in _DOCS.rglob("*")
+        if path.is_file()
+    } - {"README.md"}
+
+
+def test_docs_index_lists_every_file_under_docs() -> None:
+    listed = _linked(read_doc(_INDEX))
+    # Floor: the scan cannot pass vacuously.
+    assert {
+        "dispatch-runbook.md",
+        "adr/0028-one-dispatcher-per-state-directory.md",
+        "spikes/claude-bg-wakeup-drop-findings.md",
+    } <= _docs_files()
+    assert sorted(_docs_files() - listed) == []
+
+
+def test_docs_index_groups_are_the_five_audiences_in_order() -> None:
+    assert headings(read_doc(_INDEX), 2) == _GROUPS
+
+
+def test_agent_group_says_who_it_is_for() -> None:
+    group = section(read_doc(_INDEX), _AGENT_GROUP)
+    assert (
+        "These files are written for agents. A person does not need them."
+    ) in flatten(group)
+    for target in (
+        "../CLAUDE.md",
+        "../AGENTS.md",
+        "headless-contract.md",
+        "event-channel-wire-contract.md",
+        "../.claude/skills/",
+        "../.claude/commands/",
+    ):
+        assert f"]({target})" in group
+
+
+def test_records_group_says_it_is_history() -> None:
+    group = section(read_doc(_INDEX), _RECORDS_GROUP)
+    assert "These pages are history, not instructions." in flatten(group)
+
+
+def test_dated_records_are_in_the_records_group() -> None:
+    records = {
+        rel
+        for rel in _docs_files()
+        if _DATED_NAME.search(Path(rel).name) or Path(rel).parts[0] in _RECORD_DIRS
+    }
+    # Floor: the scan cannot pass vacuously.
+    assert len(records) >= _MIN_RECORDS
+    listed = _linked(section(read_doc(_INDEX), _RECORDS_GROUP))
+    assert sorted(records - listed) == []
+
+
+def test_contributing_reaches_a_passing_test_run() -> None:
+    text = read_doc(_CONTRIBUTING)
+    gates = read_doc(_REPO_ROOT / "CLAUDE.md")
+    blocks = _bash_fences(text)
+    assert blocks
+    commands = [
+        line
+        for line in "\n".join(blocks).splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    assert [line for line in commands if line not in gates] == []
+    for command in (
+        "uv sync --locked --dev --extra mcp",
+        "uv run pre-commit install --hook-type pre-commit",
+        "uv run ruff check src/ tests/",
+        "uv run ruff format --check src/ tests/",
+        "uv run mypy --strict src/",
+        "uv run --extra mcp pytest tests/ -n logical -m 'not integration'",
+    ):
+        assert command in commands
+
+
+def test_contributing_points_at_the_owning_pages() -> None:
+    text = read_doc(_CONTRIBUTING)
+    for target in (
+        "CLAUDE.md#quality-gates",
+        "AGENTS.md",
+        "docs/INSTALL.md#for-development",
+    ):
+        assert f"]({target})" in text
+    # A pointer to the docs index only: no internal dispatch behavior.
+    assert "dispatch-runbook" not in text
+
+
+def test_new_pages_are_in_the_operator_docs_check() -> None:
+    assert "docs/work-one-issue.md" in inv.STRICT_PAGES
+    assert {
+        "docs/how-cw-splits-a-ticket.md",
+        "docs/README.md",
+        "CONTRIBUTING.md",
+    } <= set(inv.LINKED_PAGES)
+
+
+@pytest.mark.parametrize(
+    "relpath",
+    [
+        "README.md",
+        "docs/README.md",
+        "docs/work-one-issue.md",
+        "docs/how-cw-splits-a-ticket.md",
+        "CONTRIBUTING.md",
+    ],
+)
+def test_new_pages_hold_no_private_data(relpath: str) -> None:
+    assert scan_private(read_doc(_REPO_ROOT / relpath)) == []
+
+
+@pytest.mark.parametrize(
+    ("relpath", "phrases"),
+    [
+        (
+            "work-one-issue.md",
+            ("**1. Register the repository.**", "cw guided status 123 -c demo"),
+        ),
+        ("how-cw-splits-a-ticket.md", ("Stage 5: CI Wait",)),
+    ],
+)
+def test_moved_sections_left_the_readme_whole(
+    relpath: str, phrases: tuple[str, ...]
+) -> None:
+    text = read_doc(_DOCS / relpath)
+    for phrase in phrases:
+        assert phrase in text
