@@ -752,6 +752,7 @@ class TestBlockedCwCommand:
             ([sys.executable, "-m", "cw", "orchestrate", "watch"], "orchestrate watch"),
             ([sys.executable, "-m", "cw", "board"], "board"),
             ([sys.executable, "-m", "cw", "pr-channel", "serve"], "pr-channel serve"),
+            ([sys.executable, "-m", "cw", "up"], "up"),
             ([sys.executable, "-m", "cw", "pr-channel", "proxy"], "pr-channel proxy"),
             (
                 [sys.executable, "-m", "cw", "queue-channel", "serve"],

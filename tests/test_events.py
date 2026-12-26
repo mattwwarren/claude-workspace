@@ -5215,6 +5215,31 @@ def test_dispatch_restart_stalled_event_round_trips_and_is_cli_recordable(
     assert etype not in _DEFAULT_OPERATOR_EVENT_TYPES
 
 
+def test_dispatch_channel_down_event_round_trips_and_is_cli_recordable(
+    tmp_events_dir: Path,
+) -> None:
+    """#4358: a channel server ``cw up`` stopped restarting; non-paging."""
+    from cw.cli.queues import _VALID_EVENT_TYPES
+    from cw.models.orchestrator_config.operator_forward import (
+        _DEFAULT_OPERATOR_EVENT_TYPES,
+    )
+
+    etype = OrchestratorEventType.DISPATCH_CHANNEL_DOWN
+    assert etype.value == "dispatch.channel_down"
+    payload = {
+        "channel": "queue-channel",
+        "child_returncode": 1,
+        "failed_starts": 3,
+        "reason": "restart_budget_exhausted",
+    }
+    ev = events_record_event(etype, payload)
+    restored = OrchestratorEvent.model_validate_json(ev.model_dump_json())
+    assert restored.type is etype
+    assert restored.payload == payload
+    assert "dispatch.channel_down" in _VALID_EVENT_TYPES
+    assert etype not in _DEFAULT_OPERATOR_EVENT_TYPES
+
+
 # ---------------------------------------------------------------------------
 # #4039: a lost named-consumer cursor is replaced after one replay
 # ---------------------------------------------------------------------------
