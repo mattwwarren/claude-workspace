@@ -47,6 +47,38 @@ def _docs_files() -> set[str]:
     } - {"README.md"}
 
 
+def _commands(blocks: list[str]) -> list[str]:
+    """Each line of *blocks* that is not blank or a comment."""
+    return [
+        line
+        for line in "\n".join(blocks).splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+
+
+def test_doc_text_skips_fenced_headings_and_ends_at_the_next_section() -> None:
+    page = (
+        "# Page\n\n## One\n\nfirst\n  line\n\n"
+        "```bash\n## no\n```\n### Sub\n\n## Two\nx\n"
+    )
+    assert headings(page, 2) == ["## One", "## Two"]
+    body = section(page, "## One")
+    assert "first line" in flatten(body)
+    assert "## Two" not in body
+
+
+def test_doc_text_section_refuses_a_missing_heading() -> None:
+    with pytest.raises(AssertionError, match="no section '## Gone'"):
+        section("# Page\n\n## One\n\nbody\n", "## Gone")
+
+
+def test_commands_drops_only_blank_and_comment_lines() -> None:
+    assert _commands(["# note\nuv sync\n", "uv run # kept"]) == [
+        "uv sync",
+        "uv run # kept",
+    ]
+
+
 def test_docs_index_lists_every_file_under_docs() -> None:
     listed = _linked(read_doc(_INDEX))
     # Floor: the scan cannot pass vacuously.
@@ -91,6 +123,7 @@ def test_dated_records_are_in_the_records_group() -> None:
     }
     # Floor: the scan cannot pass vacuously.
     assert len(records) >= _MIN_RECORDS
+    assert "spikes/claude-bg-wakeup-drop-findings.md" in records
     listed = _linked(section(read_doc(_INDEX), _RECORDS_GROUP))
     assert sorted(records - listed) == []
 
@@ -100,11 +133,7 @@ def test_contributing_reaches_a_passing_test_run() -> None:
     gates = read_doc(_REPO_ROOT / "CLAUDE.md")
     blocks = _bash_fences(text)
     assert blocks
-    commands = [
-        line
-        for line in "\n".join(blocks).splitlines()
-        if line.strip() and not line.startswith("#")
-    ]
+    commands = _commands(blocks)
     assert [line for line in commands if line not in gates] == []
     for command in (
         "uv sync --locked --dev --extra mcp",
