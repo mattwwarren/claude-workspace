@@ -21,15 +21,23 @@ forces that exit.
 The supervisor never takes the dispatch-loop lock: it waits for each child to
 exit before starting the next. Its own code is not re-executed; a change to
 this module needs a manual restart of the ``--supervised`` command.
+
+``cw up`` (:mod:`cw.up`, #4358) runs the same supervisor with *companions*: the
+channel servers, started before the first dispatch child, tended on each poll
+and stopped on every way out. A restart bounces them just before the dispatch
+child gets its SIGHUP; a failed bounce is reported and the dispatch restart
+goes ahead. Only the dispatch child can stop the supervisor.
 """
 
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NoReturn, Protocol
@@ -53,10 +61,13 @@ from cw.exceptions import DispatchServeError
 from cw.models import OrchestratorEventType
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from types import FrameType
+    from typing import IO, TextIO
 
     from cw.dispatch_loop_identity import CodeIdentity, LoopAssessment
+
+logger = logging.getLogger(__name__)
 
 # Child poll cadence, and how often the loop's code identity is assessed.
 _POLL_SECONDS = 1.0
@@ -76,6 +87,10 @@ _RESTART_STALL_SECONDS = 600.0
 _MIN_RESTART_INTERVAL_SECONDS = _SERVE_HEALTHY_RUN_SECONDS
 # The bounded detail kept from a failed probe's stderr.
 _PROBE_DETAIL_MAX = 200
+# How long the exit waits for each labeled output pump to print what is left.
+_PUMP_JOIN_SECONDS = 1.0
+_PUMP_THREAD_PREFIX = "pump-"
+_PUMP_LOCK = threading.Lock()
 
 _PROBE_CODE = "import cw.cli.dev_queue.run, cw.dispatch_serve"
 # Spawned through when the supervisor's own SIGHUP is ignored (nohup): an
@@ -116,6 +131,10 @@ _SAME_CHECKOUT_LINE = (
     " automatic restart; not restarting again for this checkout. Send SIGHUP"
     " to the supervisor (pid {supervisor_pid}) to force one"
 )
+_BOUNCE_FAILED_LINE = (
+    "supervisor: restarting the channel servers failed ({error}); continuing"
+    " with the dispatch restart"
+)
 
 
 @dataclass(frozen=True)
@@ -144,6 +163,21 @@ class _Child(Protocol):
     def send_signal(self, sig: int) -> None: ...
 
     def kill(self) -> None: ...
+
+
+type SpawnChild = Callable[[list[str], dict[str, str], str | None], _Child]
+
+
+class Companions(Protocol):
+    """Lower-criticality processes that live and die with the supervisor."""
+
+    def start(self, spawn: SpawnChild, env: dict[str, str], now: float) -> None: ...
+
+    def tend(self, now: float) -> None: ...
+
+    def restart(self, now: float) -> None: ...
+
+    def stop(self) -> None: ...
 
 
 def build_child_argv(options: ServeOptions, *, reset_sighup: bool) -> list[str]:
@@ -176,9 +210,18 @@ def probe_install(timeout: float) -> tuple[bool, str]:
     Returns ``(True, "")`` on success, else ``(False, detail)`` where detail
     is the exit status and the last stderr line (the exception), bounded.
     """
+    return _run_probe(_PROBE_CODE, timeout)
+
+
+def probe_modules(modules: Sequence[str], timeout: float) -> tuple[bool, str]:
+    """Import *modules* in a fresh interpreter; same result as `probe_install`."""
+    return _run_probe("import " + ", ".join(modules), timeout)
+
+
+def _run_probe(code: str, timeout: float) -> tuple[bool, str]:
     try:
         result = subprocess.run(
-            [sys.executable, "-c", _PROBE_CODE],
+            [sys.executable, "-c", code],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -195,9 +238,53 @@ def probe_install(timeout: float) -> tuple[bool, str]:
     return False, f"exit {result.returncode}: {last[:_PROBE_DETAIL_MAX]}"
 
 
-def _spawn_child(argv: list[str], env: dict[str, str]) -> _Child:
-    """Start the child in the supervisor's process group (Ctrl-C reaches it)."""
-    return subprocess.Popen(argv, env=env)
+def _spawn_child(
+    argv: list[str], env: dict[str, str], label: str | None = None
+) -> _Child:
+    """Start the child in the supervisor's process group (Ctrl-C reaches it).
+
+    With a *label* its stdout and stderr are re-emitted line by line, prefixed.
+    """
+    if label is None:
+        return subprocess.Popen(argv, env=env)
+    child = subprocess.Popen(
+        argv,
+        env={"PYTHONUNBUFFERED": "1", **env},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        bufsize=1,
+    )
+    for name, stream in (("stdout", child.stdout), ("stderr", child.stderr)):
+        threading.Thread(
+            target=_pump,
+            args=(stream, name, label),
+            name=f"{_PUMP_THREAD_PREFIX}{label.strip()}-{name}",
+            daemon=True,
+        ).start()
+    return child
+
+
+def _pump(stream: IO[str], name: str, label: str) -> None:
+    """Copy one child stream to ours, one whole prefixed line at a time."""
+    with stream:
+        for line in stream:
+            text = line.removesuffix("\n")
+            out: TextIO = getattr(sys, name)
+            with _PUMP_LOCK:
+                out.write(f"[{label}] {text}\n")
+                out.flush()
+
+
+def _join_pumps() -> None:
+    """Let the pumps print a dead child's last lines before this process exits.
+
+    Bounded: a grandchild that inherited the pipe can hold it open for good.
+    """
+    for thread in threading.enumerate():
+        if thread.name.startswith(_PUMP_THREAD_PREFIX):
+            thread.join(_PUMP_JOIN_SECONDS)
 
 
 def _signal_name(number: int) -> str:
@@ -216,8 +303,16 @@ class _Supervisor:
 
     _child: _Child
 
-    def __init__(self, argv: list[str]) -> None:
+    def __init__(
+        self,
+        argv: list[str],
+        *,
+        label: str | None = None,
+        companions: Companions | None = None,
+    ) -> None:
         self._argv = argv
+        self._label = label
+        self._companions = companions
         self._env = {**os.environ, SUPERVISOR_PID_ENV: str(os.getpid())}
         self._started_at = 0.0
         self._after_reexec = False
@@ -257,7 +352,20 @@ class _Supervisor:
 
     def run(self) -> None:
         """Supervise until a clean stop; raise when the loop is down for good."""
-        self._start_child(after_reexec=False)
+        try:
+            if self._companions is not None:
+                # The supervisor pid ties a dispatch child to this process; it
+                # means nothing to a companion.
+                env = {k: v for k, v in os.environ.items() if k != SUPERVISOR_PID_ENV}
+                self._companions.start(_spawn_child, env, time.monotonic())
+            self._start_child(after_reexec=False)
+            self._supervise()
+        finally:
+            if self._companions is not None:
+                self._companions.stop()
+            _join_pumps()
+
+    def _supervise(self) -> None:
         while True:
             returncode = self._child.poll()
             if returncode is not None:
@@ -268,6 +376,8 @@ class _Supervisor:
                 self._stop_child()
                 return
             now = time.monotonic()
+            if self._companions is not None and not self.stopping:
+                self._companions.tend(now)
             self._check_stall(now)
             self._check_restart(now)
             time.sleep(_POLL_SECONDS)
@@ -277,7 +387,7 @@ class _Supervisor:
         # landed while no child ran (the failed-start back-off) asked about a
         # child that is gone.
         self.operator_hup = False
-        self._child = _spawn_child(self._argv, self._env)
+        self._child = _spawn_child(self._argv, self._env, self._label)
         self._started_at = time.monotonic()
         self._after_reexec = after_reexec
 
@@ -449,9 +559,23 @@ class _Supervisor:
         self._memo = target
         self._memo_noted = False
         self._forward_label = label_of(target)
+        self._bounce_companions(now)
         self._child.send_signal(signal.SIGHUP)
-        self._forwarded_at = now
+        # Read again: the bounce can take a while, and the stall window is the
+        # dispatch child's own.
+        self._forwarded_at = time.monotonic()
         self._stall_reported = False
+
+    def _bounce_companions(self, now: float) -> None:
+        """Restart the companions; a failure must not cost the dispatch restart."""
+        if self._companions is None:
+            return
+        try:
+            self._companions.restart(now)
+        except Exception as exc:
+            logger.exception("companion restart failed; dispatch restart continues")
+            error = f"{type(exc).__name__}: {exc}"
+            click.echo(_BOUNCE_FAILED_LINE.format(error=error), err=True)
 
 
 def run_supervised_serve(
@@ -463,12 +587,15 @@ def run_supervised_serve(
     auto_ff: bool,
     client: str | None,
     max_restarts: int,
+    label: str | None = None,
+    companions: Companions | None = None,
 ) -> None:
     """Run ``cw dev-queue serve`` as a supervised, re-execable child.
 
     SIGHUP is handled only when it is not inherited as ignored (``nohup``);
     then the child is started through the SIG_DFL trampoline so its own
-    handler still installs.
+    handler still installs. *label* prefixes the child's output; *companions*
+    run for as long as the supervisor does (both are ``cw up``'s).
 
     Raises:
         DispatchServeError: When the child cannot be kept running (killed, a
@@ -484,7 +611,7 @@ def run_supervised_serve(
         max_restarts=max_restarts,
     )
     argv = build_child_argv(options, reset_sighup=sighup_ignored())
-    supervisor = _Supervisor(argv)
+    supervisor = _Supervisor(argv, label=label, companions=companions)
     with handling_signals(
         supervisor.handlers(), respect_ignored=frozenset({signal.SIGHUP})
     ):
