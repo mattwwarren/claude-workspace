@@ -399,7 +399,7 @@ def test_restart_spawn_failure_marks_that_channel_down_and_continues(
         )
     ]
     assert rig.of("pr-channel")[-1].alive
-    # The old, already reaped child is forgotten: it is not a new failure.
+    # The old, already reaped child is not a new failure.
     rig.tend_for(100)
     assert len(rig.of("queue-channel")) == 1
     assert len(rig.events) == 1

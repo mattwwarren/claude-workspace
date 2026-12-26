@@ -216,7 +216,6 @@ class Channels:
 
     def _start_all(self, now: float) -> None:
         for channel in self._channels:
-            channel.child = None
             channel.failures = 0
             channel.down = False
             try:
