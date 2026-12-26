@@ -888,6 +888,7 @@ class _FakeCompanions:
         self.start_error: Exception | None = None
         self.restart_error: Exception | None = None
         self.restart_seconds = 0.0
+        self.during_restart: Callable[[_Harness], None] | None = None
 
     def _note(self, name: str) -> None:
         self.calls.append((name, len(self.harness.children)))
@@ -910,6 +911,8 @@ class _FakeCompanions:
         self._note("restart")
         self.restarts.append((now, list(self.harness.children[-1].signals)))
         self.harness.clock.now += self.restart_seconds
+        if self.during_restart is not None:
+            self.during_restart(self.harness)
         if self.restart_error is not None:
             raise self.restart_error
 
@@ -1046,6 +1049,68 @@ def test_probe_fail_does_not_bounce_companions(
     harness.run(companions=companions)
     assert harness.probes == [60.0]
     assert companions.restarts == []
+
+
+@pytest.mark.parametrize("exit_after", [3, 100])
+def test_unprompted_exit_75_bounces_companions_before_the_replacement(
+    monkeypatch: pytest.MonkeyPatch, exit_after: int
+) -> None:
+    """Version drift: the child re-execs itself and no SIGHUP was forwarded."""
+    harness, companions = _with_companions(
+        monkeypatch,
+        [_Script(exit_after=exit_after, code=REEXEC_EXIT_CODE), _Script(exit_after=5)],
+    )
+    harness.run(companions=companions)
+    assert harness.children[0].signals == []
+    assert len(harness.children) == 2
+    assert companions.restarts == [(float(exit_after), [])]
+    # One dispatch child had been spawned at the bounce: the replacement had not.
+    assert [call for call in companions.calls if call[0] == "restart"] == [
+        ("restart", 1)
+    ]
+
+
+def test_fast_exit_75_storm_bounces_companions_only_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replacement that exits 75 again at once is a failed start: the restart
+    budget and back-off own it, and the channels are left alone."""
+    storm = _Script(exit_after=5, code=REEXEC_EXIT_CODE)
+    harness, companions = _with_companions(monkeypatch, [storm] * 4)
+    with pytest.raises(DispatchServeError):
+        harness.run(companions=companions)
+    assert len(harness.children) == 4
+    assert harness.other_sleeps() == [5.0, 10.0]
+    assert companions.restarts == [(5.0, [])]
+
+
+def test_healthy_replacement_exit_75_bounces_companions_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second drift after a healthy run is a new re-exec, not a storm."""
+    drift = _Script(exit_after=100, code=REEXEC_EXIT_CODE)
+    harness, companions = _with_companions(
+        monkeypatch, [drift, drift, _Script(exit_after=5)]
+    )
+    harness.run(companions=companions)
+    assert companions.restarts == [(100.0, []), (200.0, [])]
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGTERM])
+def test_stop_during_unprompted_bounce_spawns_no_new_child(
+    monkeypatch: pytest.MonkeyPatch, stop_signal: signal.Signals
+) -> None:
+    """A Ctrl-C during the bounce never reaches a child spawned after it."""
+    harness, companions = _with_companions(
+        monkeypatch,
+        [_Script(exit_after=3, code=REEXEC_EXIT_CODE), _Script(exit_after=5)],
+    )
+    companions.during_restart = _raise(stop_signal)
+    harness.run(companions=companions)
+    assert len(harness.children) == 1
+    assert companions.names()[-2:] == ["restart", "stop"]
+    assert harness.events == []
 
 
 @pytest.mark.platform_sensitive

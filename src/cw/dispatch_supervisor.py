@@ -24,9 +24,12 @@ this module needs a manual restart of the ``--supervised`` command.
 
 ``cw up`` (:mod:`cw.up`, #4358) runs the same supervisor with *companions*: the
 channel servers, started before the first dispatch child, tended on each poll
-and stopped on every way out. A restart bounces them just before the dispatch
-child gets its SIGHUP; a failed bounce is reported and the dispatch restart
-goes ahead. Only the dispatch child can stop the supervisor.
+and stopped on every way out. Three things bounce them: the supervisor's STALE
+decision and an operator SIGHUP, just before the dispatch child gets its SIGHUP,
+and the dispatch child's own exit 75 (version drift), before its replacement
+starts. A replacement that exits 75 again within a minute is a failed start and
+bounces nothing. A failed bounce is reported and the dispatch restart goes
+ahead. Only the dispatch child can stop the supervisor.
 """
 
 from __future__ import annotations
@@ -423,6 +426,15 @@ class _Supervisor:
             self._failures = 0
         requested = healthy or forwarded or not self._after_reexec
         if returncode == REEXEC_EXIT_CODE and requested:
+            if not forwarded:
+                # The child re-execs itself (version drift): the companions are
+                # on the old code too. A forwarded restart has bounced them
+                # already; a replacement that exits 75 again at once is a failed
+                # start below, so a fast loop never bounces them twice.
+                self._bounce_companions(time.monotonic())
+                if self.stopping:
+                    # A Ctrl-C during the bounce never reaches a later child.
+                    return False
             self._start_child(after_reexec=True)
             return True
         if healthy or not self._after_reexec:
