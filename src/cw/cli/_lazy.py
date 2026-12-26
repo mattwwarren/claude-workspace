@@ -321,6 +321,11 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "ticket_group",
         "Snapshot a ticket into the digest-keyed store.",
     ),
+    "up": LazyCommand(
+        "cw.cli.up",
+        "up",
+        "Run the dispatch loop and both channel servers in the foreground.",
+    ),
     "upgrade-workers": LazyCommand(
         "cw.cli.maintenance",
         "upgrade_workers",

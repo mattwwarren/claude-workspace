@@ -1,7 +1,7 @@
 """Tests for cw.dispatch_supervisor: the ``serve --supervised`` parent (#3726).
 
 The child process, the import probe and the loop assessment are faked by the
-private ``_FakeChild`` / ``_Harness`` helpers below; the clock is the shared
+shared ``FakeChild`` and the private ``_Harness`` below; the clock is the shared
 ``_FakeClock`` installed as ``cw.dispatch_supervisor.time``, so every poll,
 backoff and stall window is a pure function of the scripted children. Tests
 that raise a real signal or spawn a real process carry ``platform_sensitive``
@@ -21,8 +21,9 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time as real_time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pytest
@@ -47,6 +48,7 @@ from tests._loop_identity_helpers import (
     patch_checkout_identity,
     sighup_disposition,
 )
+from tests._shared.fake_children import ChildScript, FakeChild
 from tests._shared.lock_helpers import _FakeClock
 
 if TYPE_CHECKING:
@@ -68,89 +70,12 @@ def _no_supervisor_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @dataclass
-class _Script:
-    """How one fake child behaves; times are seconds after its spawn."""
+class _Script(ChildScript):
+    """A dispatch child: adds what the loop assessment reads."""
 
-    exit_after: float | None = None
-    code: int = 0
-    on_sighup: int | None = REEXEC_EXIT_CODE
-    hup_delay: float = 0.0
-    on_sigint: int | None = 0
     stale: bool = False
     current: CodeIdentity = _IDENT_B
     register_after: float = 0.0
-    hold_lock: bool = False
-
-
-@dataclass
-class _FakeChild:
-    pid: int
-    clock: _FakeClock
-    script: _Script
-    argv: list[str]
-    env: dict[str, str]
-    spawned_at: float = 0.0
-    exit_at: float | None = None
-    exit_code: int = 0
-    returncode: int | None = None
-    signals: list[int] = field(default_factory=list)
-    signal_times: list[float] = field(default_factory=list)
-    killed: bool = False
-    lock: contextlib.ExitStack = field(default_factory=contextlib.ExitStack)
-
-    def __post_init__(self) -> None:
-        self.spawned_at = self.clock.now
-        if self.script.exit_after is not None:
-            self.exit_at = self.spawned_at + self.script.exit_after
-            self.exit_code = self.script.code
-        if self.script.hold_lock:
-            self.lock.enter_context(dispatch_loop_lock())
-
-    def _finish(self, code: int) -> int:
-        self.returncode = code
-        self.lock.close()
-        return code
-
-    def poll(self) -> int | None:
-        due = self.exit_at is not None and self.clock.now >= self.exit_at
-        if self.returncode is None and due:
-            return self._finish(self.exit_code)
-        return self.returncode
-
-    def wait(self, timeout: float | None = None) -> int:
-        if self.returncode is not None:
-            return self.returncode
-        if self.exit_at is not None and (
-            timeout is None or self.exit_at <= self.clock.now + timeout
-        ):
-            self.clock.now = max(self.clock.now, self.exit_at)
-            return self._finish(self.exit_code)
-        assert timeout is not None, "wait() without a timeout on a live child"
-        self.clock.now += timeout
-        raise subprocess.TimeoutExpired(cmd="fake-child", timeout=timeout)
-
-    def send_signal(self, sig: int) -> None:
-        self.signals.append(sig)
-        self.signal_times.append(self.clock.now)
-        exit_code = {
-            signal.SIGHUP: self.script.on_sighup,
-            signal.SIGINT: self.script.on_sigint,
-        }.get(signal.Signals(sig))
-        if exit_code is None:
-            return
-        delay = self.script.hup_delay if sig == signal.SIGHUP else 0.0
-        at = self.clock.now + delay
-        if self.exit_at is None or at < self.exit_at:
-            self.exit_at = at
-            self.exit_code = exit_code
-
-    def kill(self) -> None:
-        self.killed = True
-        self._finish(-signal.SIGKILL)
-
-    @property
-    def alive(self) -> bool:
-        return self.returncode is None
 
 
 class _Harness:
@@ -164,22 +89,29 @@ class _Harness:
         probe_results: list[tuple[bool, str]] | None = None,
     ) -> None:
         self.scripts = scripts
-        self.children: list[_FakeChild] = []
+        self.children: list[FakeChild[_Script]] = []
         self.probes: list[float] = []
         self.probe_results = list(probe_results or [])
         self.events: list[tuple[OrchestratorEventType, dict[str, object], float]] = []
         self.hooks: list[Callable[[_Harness], None]] = []
         self.current_override: CodeIdentity | None = None
+        self.checkout_reads = 0
         self.clock = _FakeClock(on_sleep=self.on_tick)
         monkeypatch.setattr("cw.dispatch_supervisor.time", self.clock)
         monkeypatch.setattr("cw.dispatch_supervisor._spawn_child", self.spawn)
         monkeypatch.setattr("cw.dispatch_supervisor.probe_install", self.probe)
         monkeypatch.setattr("cw.dispatch_supervisor.assess_dispatch_loop", self.assess)
         monkeypatch.setattr("cw.dispatch_supervisor.record_event", self.record)
+        monkeypatch.setattr(
+            "cw.dispatch_supervisor.checkout_code_identity", self.checkout
+        )
 
-    def spawn(self, argv: list[str], env: dict[str, str]) -> _FakeChild:
+    def spawn(
+        self, argv: list[str], env: dict[str, str], label: str | None = None
+    ) -> FakeChild[_Script]:
         script = self.scripts[len(self.children)]
-        child = _FakeChild(1000 + len(self.children), self.clock, script, argv, env)
+        pid = 1000 + len(self.children)
+        child = FakeChild(pid, self.clock, script, argv, env, label=label)
         self.children.append(child)
         return child
 
@@ -200,6 +132,11 @@ class _Harness:
         status = LoopStatus.STALE if child.script.stale else LoopStatus.MATCH
         return LoopAssessment(status, child.pid, _IDENT_A, current)
 
+    def checkout(self) -> CodeIdentity:
+        """The checkout identity now: what `assess` reports as ``current``."""
+        self.checkout_reads += 1
+        return self.current_override or self.children[-1].script.current
+
     def record(
         self,
         etype: OrchestratorEventType,
@@ -213,7 +150,7 @@ class _Harness:
         for hook in list(self.hooks):
             hook(self)
 
-    def run(self, disposition: int = signal.SIG_DFL) -> None:
+    def run(self, disposition: int = signal.SIG_DFL, **extra: object) -> None:
         with sighup_disposition(disposition):
             run_supervised_serve(
                 max_parallel=None,
@@ -223,6 +160,7 @@ class _Harness:
                 auto_ff=True,
                 client=None,
                 max_restarts=-1,
+                **extra,
             )
 
     def other_sleeps(self) -> list[float]:
@@ -939,8 +877,604 @@ def test_parent_with_sighup_ignored_skips_handler_and_spawns_through_default_tra
 
 
 # ---------------------------------------------------------------------------
+# companion processes (``cw up``, #4358)
+# ---------------------------------------------------------------------------
+
+
+class _FakeCompanions:
+    """Records each call with the harness state at that moment.
+
+    A call is ``(name, dispatch children spawned so far)``.
+    """
+
+    def __init__(self, harness: _Harness) -> None:
+        self.harness = harness
+        self.calls: list[tuple[str, int]] = []
+        self.tended_at: list[float] = []
+        self.restarts: list[tuple[float, list[int]]] = []
+        self.env: dict[str, str] = {}
+        self.owned: list[FakeChild[ChildScript]] = []
+        self.start_error: Exception | None = None
+        self.restart_error: Exception | None = None
+        self.restart_seconds = 0.0
+        self.during_restart: Callable[[_Harness], None] | None = None
+        # Per stop() call: was any dispatch child still running?
+        self.dispatch_alive_at_stop: list[bool] = []
+
+    def _note(self, name: str) -> None:
+        self.calls.append((name, len(self.harness.children)))
+
+    def start(self, _spawn: object, env: dict[str, str], now: float) -> None:
+        self._note("start")
+        assert now == self.harness.clock.now
+        self.env = env
+        self.owned.append(
+            FakeChild(5000, self.harness.clock, ChildScript(), ["channel"], env)
+        )
+        if self.start_error is not None:
+            raise self.start_error
+
+    def tend(self, now: float) -> None:
+        self._note("tend")
+        self.tended_at.append(now)
+
+    def restart(self, now: float) -> None:
+        self._note("restart")
+        self.restarts.append((now, list(self.harness.children[-1].signals)))
+        self.harness.clock.now += self.restart_seconds
+        if self.during_restart is not None:
+            self.during_restart(self.harness)
+        if self.restart_error is not None:
+            raise self.restart_error
+
+    def stop(self) -> None:
+        self._note("stop")
+        self.dispatch_alive_at_stop.append(any(c.alive for c in self.harness.children))
+        for child in self.owned:
+            if child.poll() is None:
+                child.send_signal(signal.SIGINT)
+                child.wait(timeout=1)
+
+    def names(self) -> list[str]:
+        return [name for name, _ in self.calls]
+
+
+def _with_companions(
+    monkeypatch: pytest.MonkeyPatch, scripts: list[_Script], **kwargs: object
+) -> tuple[_Harness, _FakeCompanions]:
+    harness = _Harness(monkeypatch, scripts, **kwargs)
+    return harness, _FakeCompanions(harness)
+
+
+def test_no_companions_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness(monkeypatch, [_stale_child(), _Script(exit_after=5)])
+    harness.run()
+    assert [child.label for child in harness.children] == [None, None]
+    assert harness.children[0].signal_times == [60.0]
+
+
+def test_no_companions_never_reads_the_checkout_for_a_bounce(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`serve --supervised`: a forwarded restart, an unprompted exit 75 and a
+    settled failed start all pass without one extra checkout read."""
+    harness = _Harness(
+        monkeypatch,
+        [
+            _stale_child(),
+            _Script(exit_after=100, code=REEXEC_EXIT_CODE),
+            _Script(exit_after=5, code=REEXEC_EXIT_CODE),
+            _Script(exit_after=100),
+        ],
+    )
+    harness.run()
+    assert len(harness.children) == 4
+    assert harness.other_sleeps() == [5.0]
+    assert harness.checkout_reads == 0
+
+
+def test_companions_started_before_child_and_stopped_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(SUPERVISOR_PID_ENV, "77")
+    monkeypatch.setenv("CW_TEST_4358", "kept")
+    harness, companions = _with_companions(monkeypatch, [_Script(exit_after=3)])
+    harness.run(companions=companions)
+    assert companions.calls == [
+        ("start", 0),
+        ("tend", 1),
+        ("tend", 1),
+        ("tend", 1),
+        ("stop", 1),
+    ]
+    assert companions.tended_at == [0.0, 1.0, 2.0]
+    assert harness.children[0].returncode == 0
+    assert SUPERVISOR_PID_ENV not in companions.env
+    assert companions.env["CW_TEST_4358"] == "kept"
+
+
+def test_companion_start_failure_stops_what_it_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness, companions = _with_companions(monkeypatch, [_Script(exit_after=3)])
+    companions.start_error = OSError("no more processes")
+    with pytest.raises(OSError, match="no more processes"):
+        harness.run(companions=companions)
+    assert companions.names() == ["start", "stop"]
+    assert [child.returncode for child in companions.owned] == [0]
+    assert harness.children == []
+
+
+def test_dispatch_spawn_failure_stops_companions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness, companions = _with_companions(monkeypatch, [])
+
+    def _refuse(*_args: object) -> object:
+        raise OSError(_BOOM_MESSAGE)
+
+    monkeypatch.setattr(sup, "_spawn_child", _refuse)
+    with pytest.raises(OSError, match=_BOOM_MESSAGE):
+        harness.run(companions=companions)
+    assert companions.names() == ["start", "stop"]
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGTERM])
+def test_tend_called_each_poll_and_not_while_stopping(
+    monkeypatch: pytest.MonkeyPatch, stop_signal: signal.Signals
+) -> None:
+    harness, companions = _with_companions(monkeypatch, [_Script(exit_after=10)])
+    harness.hooks.append(_once_at(3, _raise(stop_signal)))
+    harness.run(companions=companions)
+    assert companions.tended_at == [0.0, 1.0, 2.0]
+    assert companions.names()[-1] == "stop"
+    assert companions.names().count("stop") == 1
+
+
+def test_dispatch_give_up_still_stops_companions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness, companions = _with_companions(monkeypatch, [_Script(exit_after=2, code=1)])
+    with pytest.raises(DispatchServeError):
+        harness.run(companions=companions)
+    assert companions.names()[-1] == "stop"
+    assert [child.returncode for child in companions.owned] == [0]
+
+
+def test_probe_pass_bounces_companions_before_sighup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness, companions = _with_companions(
+        monkeypatch, [_stale_child(), _Script(exit_after=5)]
+    )
+    harness.run(companions=companions)
+    assert harness.probes == [60.0]
+    # Channels first: the dispatch child had no signal yet at the bounce.
+    assert companions.restarts == [(60.0, [])]
+    assert harness.children[0].signals == [signal.SIGHUP]
+    assert len(harness.children) == 2
+
+
+def test_stall_clock_starts_when_the_sighup_is_sent_not_when_the_bounce_began(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow channel bounce must not be charged to the dispatch child."""
+    harness, companions = _with_companions(
+        monkeypatch, [_stale_child(on_sighup=None, exit_after=1300)]
+    )
+    companions.restart_seconds = 100.0
+    harness.run(companions=companions)
+    assert harness.children[0].signal_times == [160.0]
+    stalls = [at for etype, _payload, at in harness.events if etype is _STALLED]
+    assert stalls == [760.0]
+
+
+def test_probe_fail_does_not_bounce_companions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness, companions = _with_companions(
+        monkeypatch,
+        [_stale_child(exit_after=75)],
+        probe_results=[(False, "exit 1: ImportError: boom")],
+    )
+    harness.run(companions=companions)
+    assert harness.probes == [60.0]
+    assert companions.restarts == []
+
+
+@pytest.mark.parametrize("exit_after", [3, 100])
+def test_unprompted_exit_75_bounces_companions_before_the_replacement(
+    monkeypatch: pytest.MonkeyPatch, exit_after: int
+) -> None:
+    """Version drift: the child re-execs itself and no SIGHUP was forwarded."""
+    harness, companions = _with_companions(
+        monkeypatch,
+        [_Script(exit_after=exit_after, code=REEXEC_EXIT_CODE), _Script(exit_after=5)],
+    )
+    harness.run(companions=companions)
+    assert harness.children[0].signals == []
+    assert len(harness.children) == 2
+    assert companions.restarts == [(float(exit_after), [])]
+    # One dispatch child had been spawned at the bounce: the replacement had not.
+    assert [call for call in companions.calls if call[0] == "restart"] == [
+        ("restart", 1)
+    ]
+
+
+def test_fast_exit_75_storm_bounces_companions_only_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replacement that exits 75 again at once is a failed start: the restart
+    budget and back-off own it, and the channels are left alone."""
+    storm = _Script(exit_after=5, code=REEXEC_EXIT_CODE)
+    harness, companions = _with_companions(monkeypatch, [storm] * 4)
+    with pytest.raises(DispatchServeError):
+        harness.run(companions=companions)
+    assert len(harness.children) == 4
+    assert harness.other_sleeps() == [5.0, 10.0]
+    assert companions.restarts == [(5.0, [])]
+
+
+def test_healthy_replacement_exit_75_bounces_companions_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second drift after a healthy run is a new re-exec, not a storm."""
+    drift = _Script(exit_after=100, code=REEXEC_EXIT_CODE)
+    harness, companions = _with_companions(
+        monkeypatch, [drift, drift, _Script(exit_after=5)]
+    )
+    harness.run(companions=companions)
+    assert companions.restarts == [(100.0, []), (200.0, [])]
+
+
+def _move_checkout(identity: CodeIdentity) -> Callable[[_Harness], None]:
+    def _action(harness: _Harness) -> None:
+        harness.current_override = identity
+
+    return _action
+
+
+def _restart_calls(companions: _FakeCompanions) -> list[tuple[str, int]]:
+    return [call for call in companions.calls if call[0] == "restart"]
+
+
+def test_checkout_moving_during_a_forwarded_restart_bounces_companions_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The child takes 30s to finish its tick after the SIGHUP, and the checkout
+    moves in that window: the replacement loads the newer code, so the channels,
+    bounced for the older one, are bounced again before it starts."""
+    harness, companions = _with_companions(
+        monkeypatch, [_stale_child(hup_delay=30), _Script(exit_after=5)]
+    )
+    harness.hooks.append(_once_at(70, _move_checkout(_IDENT_C)))
+    harness.run(companions=companions)
+    assert harness.children[0].signal_times == [60.0]
+    assert companions.restarts == [(60.0, []), (90.0, [signal.SIGHUP])]
+    # Both bounces precede the replacement's spawn.
+    assert _restart_calls(companions) == [("restart", 1), ("restart", 1)]
+    assert len(harness.children) == 2
+
+
+def test_forwarded_restart_on_an_unmoved_checkout_bounces_companions_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness, companions = _with_companions(
+        monkeypatch, [_stale_child(hup_delay=30), _Script(exit_after=5)]
+    )
+    harness.run(companions=companions)
+    assert harness.children[0].returncode == REEXEC_EXIT_CODE
+    assert companions.restarts == [(60.0, [])]
+    assert len(harness.children) == 2
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGTERM])
+def test_stop_during_the_second_bounce_of_a_forwarded_restart_spawns_no_new_child(
+    monkeypatch: pytest.MonkeyPatch, stop_signal: signal.Signals
+) -> None:
+    harness, companions = _with_companions(
+        monkeypatch, [_stale_child(hup_delay=30), _Script(exit_after=5)]
+    )
+
+    def _stop_in_second(h: _Harness) -> None:
+        if len(companions.restarts) == 2:
+            signal.raise_signal(stop_signal)
+
+    harness.hooks.append(_once_at(70, _move_checkout(_IDENT_C)))
+    companions.during_restart = _stop_in_second
+    harness.run(companions=companions)
+    assert len(companions.restarts) == 2
+    assert len(harness.children) == 1
+    assert companions.names()[-2:] == ["restart", "stop"]
+
+
+def test_second_drift_in_a_fast_loop_bounces_companions_once_it_settles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second install lands right after a re-exec: the replacement exits 75
+    at 5s, a failed start that bounces nothing. Once the next child has run a
+    healthy minute the channels are caught up, exactly once."""
+    harness, companions = _with_companions(
+        monkeypatch,
+        [
+            _Script(exit_after=100, code=REEXEC_EXIT_CODE),
+            _Script(exit_after=5, code=REEXEC_EXIT_CODE),
+            _Script(exit_after=400),
+        ],
+    )
+    harness.hooks.append(_once_at(102, _move_checkout(_IDENT_C)))
+    harness.run(companions=companions)
+    assert [child.spawned_at for child in harness.children] == [0.0, 100.0, 110.0]
+    assert harness.other_sleeps() == [5.0]
+    first, second = companions.restarts
+    assert first == (100.0, [])
+    # Not during the fast loop: the third child had run its healthy minute.
+    healthy_at = 110.0 + sup._SERVE_HEALTHY_RUN_SECONDS
+    assert healthy_at <= second[0] < healthy_at + sup._DRIFT_POLL_SECONDS
+    assert _restart_calls(companions) == [("restart", 1), ("restart", 3)]
+
+
+def test_settled_fast_loop_on_an_unmoved_checkout_bounces_nothing_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness, companions = _with_companions(
+        monkeypatch,
+        [
+            _Script(exit_after=100, code=REEXEC_EXIT_CODE),
+            _Script(exit_after=5, code=REEXEC_EXIT_CODE),
+            _Script(exit_after=400),
+        ],
+    )
+    harness.run(companions=companions)
+    assert len(harness.children) == 3
+    assert companions.restarts == [(100.0, [])]
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGTERM])
+def test_stop_during_unprompted_bounce_spawns_no_new_child(
+    monkeypatch: pytest.MonkeyPatch, stop_signal: signal.Signals
+) -> None:
+    """A Ctrl-C during the bounce never reaches a child spawned after it."""
+    harness, companions = _with_companions(
+        monkeypatch,
+        [_Script(exit_after=3, code=REEXEC_EXIT_CODE), _Script(exit_after=5)],
+    )
+    companions.during_restart = _raise(stop_signal)
+    harness.run(companions=companions)
+    assert len(harness.children) == 1
+    assert companions.names()[-2:] == ["restart", "stop"]
+    assert harness.events == []
+
+
+@pytest.mark.platform_sensitive
+def test_operator_sighup_to_supervisor_bounces_companions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness, companions = _with_companions(
+        monkeypatch, [_Script(exit_after=500), _Script(exit_after=5)]
+    )
+    harness.hooks.append(_once_at(3, _raise(signal.SIGHUP)))
+    harness.run(companions=companions)
+    assert companions.restarts == [(3.0, [])]
+    assert harness.children[0].signal_times == [3.0]
+
+
+def test_companion_restart_failure_still_forwards_sighup(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    harness, companions = _with_companions(
+        monkeypatch, [_stale_child(), _Script(exit_after=5)]
+    )
+    companions.restart_error = RuntimeError(_BOOM_MESSAGE)
+    harness.run(companions=companions)
+    assert (
+        "supervisor: restarting the channel servers failed (RuntimeError: boom);"
+        " continuing with the dispatch restart"
+    ) in _stderr_lines(capsys)
+    (record,) = [r for r in caplog.records if r.name == "cw.dispatch_supervisor"]
+    assert record.exc_info is not None
+    assert record.exc_info[1] is companions.restart_error
+    assert harness.children[0].signals == [signal.SIGHUP]
+    assert len(harness.children) == 2
+    assert harness.events == []
+
+
+@pytest.mark.platform_sensitive
+def test_sigint_is_not_forwarded_with_companions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lone SIGINT to the supervisor stops no child by itself, as without
+    companions; the terminal's process group is what reaches them."""
+    harness, companions = _with_companions(monkeypatch, [_Script(exit_after=200)])
+    harness.hooks.append(_once_at(5, _raise(signal.SIGINT)))
+    harness.run(companions=companions)
+    assert harness.children[0].signals == []
+    assert harness.clock.now == 200.0
+    assert companions.names()[-1] == "stop"
+
+
+@pytest.mark.platform_sensitive
+def test_terminal_ctrl_c_leaves_no_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness, companions = _with_companions(monkeypatch, [_Script()])
+
+    def _ctrl_c(h: _Harness) -> None:
+        for child in [*h.children, *companions.owned]:
+            child.send_signal(signal.SIGINT)
+        signal.raise_signal(signal.SIGINT)
+
+    harness.hooks.append(_once_at(5, _ctrl_c))
+    harness.run(companions=companions)
+    everyone = [*harness.children, *companions.owned]
+    assert [child.returncode for child in everyone] == [0, 0]
+    assert companions.names().count("stop") == 1
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("on_sigint", [0, None])
+def test_sigterm_stops_dispatch_then_companions_leaves_no_child(
+    monkeypatch: pytest.MonkeyPatch, on_sigint: int | None
+) -> None:
+    harness, companions = _with_companions(monkeypatch, [_Script(on_sigint=on_sigint)])
+    harness.hooks.append(_once_at(5, _raise(signal.SIGTERM)))
+    harness.run(companions=companions)
+    dispatch = harness.children[0]
+    (channel,) = companions.owned
+    assert dispatch.signals == [signal.SIGINT]
+    assert dispatch.killed is (on_sigint is None)
+    assert dispatch.returncode is not None
+    assert channel.returncode == 0
+    # The fake clock can give both signals one timestamp, so order is read from
+    # the dispatch child's state when the companions were told to stop.
+    assert companions.dispatch_alive_at_stop == [False]
+    assert companions.names()[-1] == "stop"
+
+
+def test_label_passed_to_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness(monkeypatch, [_stale_child(), _Script(exit_after=5)])
+    harness.run(label="dispatch")
+    assert [child.label for child in harness.children] == ["dispatch", "dispatch"]
+
+
+# ---------------------------------------------------------------------------
 # real processes
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.platform_sensitive
+def test_probe_modules_passes_and_fails_like_probe_install() -> None:
+    assert sup.probe_modules(["json", "signal"], 120.0) == (True, "")
+    ok, detail = sup.probe_modules(["json", "cw_no_such_module_4358"], 120.0)
+    assert ok is False
+    assert detail.startswith("exit 1: ModuleNotFoundError:")
+    assert "cw_no_such_module_4358" in detail
+
+
+def test_probe_modules_shares_the_runner_with_probe_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codes: list[str] = []
+
+    def _timeout(argv: list[str], **_kwargs: object) -> object:
+        codes.append(argv[-1])
+        raise subprocess.TimeoutExpired(cmd="probe", timeout=7.0)
+
+    monkeypatch.setattr("cw.dispatch_supervisor.subprocess.run", _timeout)
+    monkeypatch.setattr(sup, "_PROBE_CODE", "import dispatch_only")
+    assert probe_install(7.0) == (False, "timed out after 7s")
+    assert sup.probe_modules(["a.b", "c"], 7.0) == (False, "timed out after 7s")
+    assert codes == ["import dispatch_only", "import a.b, c"]
+
+
+def test_spawn_child_without_label_is_plain_popen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    child = object()
+
+    def _popen(*args: object, **kwargs: object) -> object:
+        seen.append((args, kwargs))
+        return child
+
+    monkeypatch.setattr("cw.dispatch_supervisor.subprocess.Popen", _popen)
+    env = {"A": "1"}
+    assert sup._spawn_child(["prog"], env) is child
+    assert seen == [((["prog"],), {"env": env})]
+
+
+def _pump_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name.startswith("pump-")]
+
+
+_TALKER = """
+import os, sys
+print("hello", os.environ["PYTHONUNBUFFERED"])
+print("oops", file=sys.stderr)
+sys.stdout.write("no newline")
+"""
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize(("preset", "seen"), [(None, "1"), ("yes", "yes")])
+def test_spawn_labeled_prefixes_stdout_and_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    preset: str | None,
+    seen: str,
+) -> None:
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+    if preset is not None:
+        env["PYTHONUNBUFFERED"] = preset
+    argv = [sys.executable, "-c", _TALKER]
+    with _bounded_real_children(monkeypatch, argv):
+        child = sup._spawn_child(argv, env, "talker")
+        names = {t.name for t in _pump_threads()}
+        assert child.wait(timeout=60) == 0
+        sup._join_pumps()
+    assert names <= {"pump-talker-stdout", "pump-talker-stderr"}
+    assert _pump_threads() == []
+    captured = capsys.readouterr()
+    assert captured.out == f"[talker] hello {seen}\n[talker] no newline\n"
+    assert captured.err == "[talker] oops\n"
+
+
+def test_join_pumps_waits_for_a_slow_pump_but_not_for_a_stuck_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release = threading.Event()
+    slow = threading.Thread(target=release.wait, args=(0.2,), name="pump-slow-stdout")
+    slow.start()
+    sup._join_pumps()
+    assert not slow.is_alive()
+    monkeypatch.setattr(sup, "_PUMP_JOIN_SECONDS", 0.01)
+    stuck = threading.Thread(target=release.wait, args=(60,), name="pump-stuck-stdout")
+    stuck.start()
+    try:
+        sup._join_pumps()
+        assert stuck.is_alive()
+    finally:
+        release.set()
+        stuck.join(10)
+
+
+@pytest.mark.platform_sensitive
+def test_supervised_run_prints_the_last_child_line_before_it_returns(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The dying child's output is drained, not lost with the daemon threads."""
+    argv = [sys.executable, "-c", "print('last words')"]
+
+    def _argv(_options: ServeOptions, *, reset_sighup: bool) -> list[str]:
+        assert reset_sighup is False
+        return argv
+
+    joined: list[bool] = []
+    real_join = sup._join_pumps
+
+    def _join() -> None:
+        real_join()
+        joined.append(True)
+
+    monkeypatch.setattr(sup, "build_child_argv", _argv)
+    monkeypatch.setattr(sup, "_join_pumps", _join)
+    patch_checkout_identity(monkeypatch)
+    with sighup_disposition(signal.SIG_DFL), _bounded_real_children(monkeypatch, argv):
+        run_supervised_serve(
+            max_parallel=None,
+            use_plan=False,
+            parent=None,
+            quiet=True,
+            auto_ff=True,
+            client=None,
+            max_restarts=-1,
+            label="dispatch",
+        )
+    assert joined == [True]
+    assert capsys.readouterr().out == "[dispatch] last words\n"
 
 
 @pytest.mark.platform_sensitive
@@ -1070,11 +1604,13 @@ def _bounded_real_children(
     children: list[sup._Child] = []
     real_deadline = real_time.monotonic() + deadline_seconds
 
-    def _checked_spawn(argv: list[str], env: dict[str, str]) -> sup._Child:
+    def _checked_spawn(
+        argv: list[str], env: dict[str, str], label: str | None = None
+    ) -> sup._Child:
         if argv != expected_argv:
             msg = f"unexpected child argv: {argv!r}"
             raise AssertionError(msg)
-        child = real_spawn(argv, env)
+        child = real_spawn(argv, env, label)
         children.append(child)
         return child
 
@@ -1100,7 +1636,9 @@ def test_bounded_children_rejects_an_unexpected_argv_before_spawning(
 ) -> None:
     launched: list[list[str]] = []
 
-    def _record(argv: list[str], env: dict[str, str]) -> sup._Child:
+    def _record(
+        argv: list[str], env: dict[str, str], label: str | None = None
+    ) -> sup._Child:
         launched.append(argv)
         msg = "the real spawn must not run"
         raise RuntimeError(msg)

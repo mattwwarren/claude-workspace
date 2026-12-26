@@ -421,6 +421,7 @@ cw dev-queue add <ticket…> -c <client> -s large|small \
 cw dev-queue run --once                          # one dispatch tick (drop --once to loop)
 cw dev-queue serve                               # dispatch loop with auto-restart on crash
 cw dev-queue serve --supervised                  # ...and re-exec onto new code when the checkout moves
+cw up -c <client>                                # the supervised loop plus both channel servers, one command
 cw dev-queue approve <ticket> -c <client>        # clear a plan/review/signoff gate
 cw dev-queue requeue <ticket> -c <client>        # BLOCKED_ON_USER → PENDING (--stage/--regress;
                                                  #   --from-cancelled / --from-failed to recover;
@@ -509,8 +510,8 @@ running.
 
 **Push channels (MCP):** `cw queue-channel serve` (default `127.0.0.1:8789`; also hosts the
 `cw-operator` topic) and `cw pr-channel serve` (default `127.0.0.1:8788`) push events into
-subscribed Claude sessions; wire `cw queue-channel proxy`, `cw pr-channel proxy`, and
-`cw operator-channel proxy` into `.mcp.json` (examples in `config/*.mcp.json.example`).
+subscribed Claude sessions; `cw up` runs both next to the dispatch loop. Wire
+`cw queue-channel proxy`, `cw pr-channel proxy`, and `cw operator-channel proxy` into `.mcp.json` (examples in `config/*.mcp.json.example`).
 `cw orchestrator-start` wires `cw-operator` per session and writes no hook or context
 files. That launch is `claude --bg`, and push delivery in it is unconfirmed (#4031): do not
 rely on its pushes alone; read `cw dev-queue tasks -c <client>`. To attach one session by
