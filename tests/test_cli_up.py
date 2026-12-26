@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 from click.testing import CliRunner
-from cw.cli.up import up
 
 from cw.cli import main
 from cw.cli.dev_queue.run import dev_queue_serve
+from cw.cli.up import up
 from cw.dispatch_supervisor import ServeOptions
 from cw.exceptions import CwError, DispatchServeError
 
