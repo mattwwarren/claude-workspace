@@ -745,10 +745,18 @@ Restart matrix:
   drift, or a SIGHUP sent to the child itself).
   - For the first two, the dispatch import probe runs first and must pass. The
     channel servers are restarted, and the dispatch child then gets its SIGHUP.
+    The child can take minutes to finish its tick. If the checkout moves again
+    before it exits, the channel servers are restarted once more before its
+    replacement starts, so all three load the same code.
   - For the third, the dispatch child has already exited. The channel servers are
-    restarted before its replacement starts. A replacement that exits 75 again
-    within 60s is a failed start of the dispatch loop: it is retried after 5s and
-    10s, as above, and does not restart the channel servers again.
+    restarted before its replacement starts.
+  - A replacement that exits 75 again within 60s is a failed start of the dispatch
+    loop, whichever trigger came first: it is retried after 5s and 10s, as above,
+    and the channel servers are not restarted on any exit of that loop. Once a
+    replacement has run for 60s, `cw up` compares the checkout with the one the
+    channel servers were last restarted for, at its next 10s check, and restarts
+    them once if it moved (a second install during the loop). If it did not move,
+    they are left alone.
   - Each time, a separate probe first imports the two channel server modules. If it
     passes, the channel servers are stopped (SIGINT, then SIGKILL after 15s) and
     started from the new code. If it fails, only the channel restart is skipped,
