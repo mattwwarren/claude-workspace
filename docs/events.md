@@ -609,6 +609,20 @@ line naming the pid. Inspect the child (it writes to the supervisor's
 terminal) or stop it yourself with SIGINT. Fleet-level, not in the
 operator-forward defaults.
 
+### `dispatch.channel_down`
+
+**Emitter:** `cw.up` (`Channels`, the channel servers `cw up` runs)
+**Payload:** `{"channel": "queue-channel" | "pr-channel", "child_returncode": <int | null>, "failed_starts": <int>, "reason": "restart_budget_exhausted" | "spawn_failed"}`
+**Semantics:** Emitted once each time `cw up` stops restarting a channel server:
+after three fast failures in a row (`restart_budget_exhausted`), or when the
+process could not be started at `cw up` start or during a restart onto new code
+(`spawn_failed`). `child_returncode` is null when the last attempt did not start
+a process. It is a signal only: `cw up` and the dispatch loop keep running, and
+nothing retries the channel on a timer. The next restart onto new code whose
+channel import check passes, or `kill -HUP <cw up pid>`, tries it again.
+`cw up` also prints a `cw up: <channel> is NOT running` line on stderr.
+Fleet-level, not in the operator-forward defaults.
+
 ### `codex_fix.cycle_preserved`
 
 **Emitter:** `cw.codex_fix_loop.cycle_restore` (`preserve_and_reset`)

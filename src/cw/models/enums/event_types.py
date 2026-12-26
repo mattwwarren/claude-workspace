@@ -43,6 +43,12 @@ class OrchestratorEventType(StrEnum):
     # Emitted at most once per forwarded SIGHUP. Payload: child_pid,
     # stalled_seconds, checkout. Fleet-level, not a page.
     DISPATCH_RESTART_STALLED = "dispatch.restart_stalled"
+    # #4358 -- `cw up` stopped restarting one of its channel servers. Signal
+    # only: `cw up` and the dispatch loop keep running. Emitted once per
+    # give-up. Payload: channel, child_returncode (null when the server could
+    # not be started), failed_starts, reason ("restart_budget_exhausted" or
+    # "spawn_failed"). Fleet-level, not a page.
+    DISPATCH_CHANNEL_DOWN = "dispatch.channel_down"
     # #2965 -- audit record emitted by the dispatch loop's automatic session
     # prune once per run that archived or deleted at least one session. Payload:
     # archived_count, deleted_count, kept_count, cutoff (ISO-8601), age_days,
