@@ -889,6 +889,8 @@ class _FakeCompanions:
         self.restart_error: Exception | None = None
         self.restart_seconds = 0.0
         self.during_restart: Callable[[_Harness], None] | None = None
+        # Per stop() call: was any dispatch child still running?
+        self.dispatch_alive_at_stop: list[bool] = []
 
     def _note(self, name: str) -> None:
         self.calls.append((name, len(self.harness.children)))
@@ -918,6 +920,7 @@ class _FakeCompanions:
 
     def stop(self) -> None:
         self._note("stop")
+        self.dispatch_alive_at_stop.append(any(c.alive for c in self.harness.children))
         for child in self.owned:
             if child.poll() is None:
                 child.send_signal(signal.SIGINT)
@@ -1192,7 +1195,9 @@ def test_sigterm_stops_dispatch_then_companions_leaves_no_child(
     assert dispatch.killed is (on_sigint is None)
     assert dispatch.returncode is not None
     assert channel.returncode == 0
-    assert channel.signal_times[0] >= dispatch.signal_times[0]
+    # The fake clock can give both signals one timestamp, so order is read from
+    # the dispatch child's state when the companions were told to stop.
+    assert companions.dispatch_alive_at_stop == [False]
     assert companions.names()[-1] == "stop"
 
 
