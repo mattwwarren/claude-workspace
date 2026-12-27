@@ -54,7 +54,7 @@ How it was checked:
 - **Carried forward, not run again:** the two `sessions_lock` probes. No `save_state` call and no lock was added since.
 - Every enforcement line was found again in the current file. Two had moved since the first audit, both in `src/cw/dispatch_supervisor.py`. The citation check prints an empty list.
 - Applicability was worked out again for the changed module lists. No row gained or lost an area.
-- The tracker was read at 2026-12-27T15:40:32Z, 2026-12-27T15:46:36Z and 2026-12-27T15:50:18Z: the four acceptance comments, the state of every ticket named here, and the open tickets of milestone 31. The reads agree. None of the open milestone tickets is a break of an audit row.
+- The tracker was read at 2026-12-27T15:40:32Z, 2026-12-27T15:46:36Z and 2026-12-27T15:50:18Z: the four acceptance comments, the state of every ticket named here, and the open tickets of milestone 31. The reads agree, and so does a fourth read before merge at 2026-12-27T17:18:20Z. None of the open milestone tickets is a break of an audit row.
 
 ## Scope
 

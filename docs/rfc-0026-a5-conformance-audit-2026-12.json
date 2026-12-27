@@ -1603,7 +1603,7 @@
     "git diff dc50fdfa7b9393b1c5de092b130509a905ed76b2..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 (what changed since the first A5 audit), with src/cw/up.py, src/cw/cli/up.py and src/cw/cli/maintenance/ read in full and src/cw/dispatch_supervisor.py read as a diff",
     "In src/cw/guided_automation.py made apply save nothing: test_the_next_ticket_stops_before_implement_and_finalize, 1 passed before, 1 failed with it. Reverted",
     "uv run pytest tests/test_up.py tests/test_cli_up.py tests/test_dispatch_supervisor.py tests/test_cli_maintenance_package.py tests/test_landing_pages_docs.py tests/test_operator_docs.py tests/test_setup_checklist_docs.py -n logical -q (229 passed)",
-    "Tracker state, read only: the acceptance comments on #4449, #4421, #4422 and #4426, the state of every ticket named here and the open list of milestone 31, read at 2026-12-27T15:40:32Z, 2026-12-27T15:46:36Z, 2026-12-27T15:50:18Z and equal each time"
+    "Tracker state, read only: the acceptance comments on #4449, #4421, #4422 and #4426, the state of every ticket named here and the open list of milestone 31, read at 2026-12-27T15:40:32Z, 2026-12-27T15:46:36Z, 2026-12-27T15:50:18Z and equal each time, then read again before merge at 2026-12-27T17:18:20Z and equal"
   ],
   "not_law": [
     {
