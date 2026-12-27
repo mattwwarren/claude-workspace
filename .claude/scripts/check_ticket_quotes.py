@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cw-script-version: 1
+# cw-script-version: 2
 """Gate script: verify quotes a plan attributes to the ticket (#1502).
 
 Usage (from ``/auto-dev-plan``, Step 1f.2a, before each Plan Reviewer spawn):
@@ -16,7 +16,11 @@ corpus. It never fact-checks prose and never reads ``.cw/context.json``.
 
 ``--corpus`` is JSON ``{"title": str, "body": str, "comments": [{"body": str}]}``;
 ``description`` is accepted in place of ``body`` (the Linear shape). Extra keys
-are ignored. Quote sources: the title, the body, every comment that passes the
+are ignored. Two optional keys carry what sessions reported posting (#4598):
+``claimed_comment_ids`` (list of str) names comments, by ``id`` or ``url``, that
+are not quote sources; ``claim_hold`` (bool) means an id could not be matched to a
+comment yet, so no verdict is given (exit 2). Quote sources: the title, the body,
+every unclaimed comment that passes the
 provenance filter below, and the ``--resolutions`` text (binding resolutions,
 including ``queue_metadata.operator_resolutions``).
 
@@ -69,7 +73,8 @@ Exit codes:
     0  no unmatched quote (including a plan with no quotes at all)
     1  at least one unmatched quote
     2  usage or input error: missing option, unreadable or non-UTF-8 file,
-       malformed JSON, wrong types, or an empty corpus. Does NOT block: same
+       malformed JSON, wrong types, an empty corpus, or a claim hold. Does NOT
+       block: same
        fail-open convention as ``check_premise_evidence.py``.
 
 The JSON verdict is written to stdout on exits 0 and 1:
@@ -536,6 +541,35 @@ def _optional_text(data: dict[str, object], key: str) -> str:
     raise CorpusError(message)
 
 
+def _claimed_ids(data: dict[str, object]) -> frozenset[str]:
+    """The ids and URLs sessions reported posting; refuses an unresolved hold."""
+    hold = data.get("claim_hold", False)
+    if not isinstance(hold, bool):
+        message = "corpus field claim_hold must be a boolean"
+        raise CorpusError(message)
+    if hold:
+        # Why no verdict: leaving every comment out would report a real quote as
+        # unmatched, and keeping them all could accept a session's own comment.
+        message = "a reported comment id is unresolved, so quotes cannot be checked"
+        raise CorpusError(message)
+    claimed = data.get("claimed_comment_ids", [])
+    if not isinstance(claimed, list):
+        message = "corpus field claimed_comment_ids must be a list of strings"
+        raise CorpusError(message)
+    ids = frozenset(item for item in claimed if isinstance(item, str))
+    if any(not isinstance(item, str) for item in claimed):
+        message = "corpus field claimed_comment_ids must be a list of strings"
+        raise CorpusError(message)
+    return ids
+
+
+def _is_claimed(comment: dict[str, object], claimed: frozenset[str]) -> bool:
+    return any(
+        isinstance(value := comment.get(key), str) and value in claimed
+        for key in ("id", "url")
+    )
+
+
 def _comment_bodies(data: dict[str, object]) -> list[str]:
     comments = data.get("comments")
     if comments is None:
@@ -543,6 +577,7 @@ def _comment_bodies(data: dict[str, object]) -> list[str]:
     if not isinstance(comments, list):
         message = "corpus field comments must be a list"
         raise CorpusError(message)
+    claimed = _claimed_ids(data)
     bodies: list[str] = []
     for comment in comments:
         if not isinstance(comment, dict):
@@ -557,7 +592,8 @@ def _comment_bodies(data: dict[str, object]) -> list[str]:
         if not isinstance(body, str):
             message = "each corpus comment body must be a string"
             raise CorpusError(message)
-        bodies.append(body)
+        if not _is_claimed(comment, claimed):
+            bodies.append(body)
     return bodies
 
 

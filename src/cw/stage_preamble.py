@@ -41,6 +41,18 @@ HOST_KILL_RULE: Final = (
     "another worktree's test run. Signal the pid of what you started instead."
 )
 
+# #4598: a session posts under the operator's identity, so a comment it neither
+# marks nor reports reads as an operator decision. Rides the preamble and the
+# opencode FINALIZE prompt, which does not open with it.
+COMMENT_PROVENANCE_RULE: Final = (
+    "Any comment you post yourself must end with the line "
+    "`<!-- cw-agent-authored -->`, on its own line after a blank line. Post it "
+    "before you emit your result, and report the id your tracker tool returned "
+    "in `posted_comment_ids` (on GitHub the comment's `node_id`, or the URL if "
+    "that is all you got). If a post fails, say why in `post_failure_reason` "
+    "and carry on: a failed post never blocks a stage."
+)
+
 
 def _stage_preamble(stage_value: str, ticket_id: str) -> str:
     return (
@@ -52,6 +64,7 @@ def _stage_preamble(stage_value: str, ticket_id: str) -> str:
         f"{GIT_STASH_RULE} "
         f"{PROCESS_WAIT_RULE} "
         f"{HOST_KILL_RULE} "
+        f"{COMMENT_PROVENANCE_RULE} "
         "If a required input or tool is missing, "
         "stop and emit an honest blocked sentinel instead of improvising "
         "around it.\n\n"

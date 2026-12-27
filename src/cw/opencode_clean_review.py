@@ -393,7 +393,9 @@ review.final_round_clean_sha):
   "ambiguities": [],
   "blocker": null,
   "prior_pr_warnings": [],
-  "next_actions": []
+  "next_actions": [],
+  "posted_comment_ids": [],
+  "post_failure_reason": null
 }
 AUTO_DEV_RESULT>>>
 """

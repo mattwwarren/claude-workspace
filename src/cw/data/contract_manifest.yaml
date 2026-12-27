@@ -64,12 +64,12 @@ elements:
     cells:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/outbox_producer.py, symbol: enqueue_prose}, note: "every part the drain posts carries the agent marker: the producer enqueues with operator_authored=false and the drain appends it through outbox_drain._post_part / post_parts, byte-identical to cw post-comment --emit-only parts; the prompt side: the injected ticket text labels every agent-marker, pipeline-header, plan-of-record or self-disclosing comment [agent analysis: not an operator decision] (codex_plan._prompt._comment_text) and the plan addendum item 10 states the rule for comments the turn reads itself"}
-      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "the opencode prompt posts without the cw-agent-authored marker (S3 does not add it)"}
+      opencode: {disposition: implemented, ref: {kind: code, path: src/cw/stage_preamble.py, symbol: COMMENT_PROVENANCE_RULE}, note: "every opencode stage prompt carries the rule: mark the comment, report its id"}
   orch.marker-cw-agent-authored:
     cells:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/outbox_producer.py, symbol: enqueue_prose}, note: "the drain appends the agent marker to every part of an agent-authored entry; producers enqueue with operator_authored=false so the marker is always added; survival on Linear is verified by the O2b courier, not here"}
-      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "the opencode prompt posts without the cw-agent-authored marker (S3 does not add it)"}
+      opencode: {disposition: implemented, ref: {kind: code, path: src/cw/stage_preamble.py, symbol: COMMENT_PROVENANCE_RULE}, note: "every opencode stage prompt carries the rule: mark the comment, report its id"}
   orch.operator-authority-delta:
     cells:
       claude-native: {disposition: implemented}

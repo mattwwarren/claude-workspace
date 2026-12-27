@@ -68,7 +68,7 @@ def test_appendix_names_script_candidate_loop_and_minimum_version() -> None:
     assert "$HOME/.claude/scripts/check_ticket_quotes.py" in section
     assert "candidate loop" in section
     assert "strict marker parsing" in section
-    assert "minimum `cw-script-version` 1" in section
+    assert "minimum `cw-script-version` 2" in section
     assert "advisory" in section
 
 

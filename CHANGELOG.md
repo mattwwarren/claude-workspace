@@ -9,10 +9,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - `cw up` runs the supervised dispatch loop, `cw queue-channel serve` and `cw pr-channel serve` in one foreground command. It prefixes each server's output, restarts a server that exits, and moves all three onto new code when the checkout or the installed version changes, or on `kill -HUP <cw up pid>`. A channel server that keeps failing is reported (`dispatch.channel_down`) and left stopped while dispatch runs on (#4358).
+- A stage session can report the tracker comments it posted in `posted_comment_ids`, and a failed post in `post_failure_reason`. cw keeps the ids on the ticket and records `ticket.claimed_comment_unmarked` when a reported comment has no agent marker (#4598).
+- `cw post-comment` prints each posted comment's node `id` next to its `url` (#4598).
 
 ### Changed
 
 - The README is now a short landing page. The one-issue walkthrough moved to [Work one issue](docs/work-one-issue.md) and the stage explanation to [How cw splits a ticket](docs/how-cw-splits-a-ticket.md). A new [docs index](docs/README.md) lists every page by audience, and [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, gates and pull requests (#4583).
+- A comment that a session reported posting no longer grants anything: it cannot approve a plan, supply resolutions or settle an item, even without the agent marker. It still counts as an objection. While a reported GitHub id cannot be matched to a comment, no comment on that ticket grants anything; `cw dev-queue approve` and `cw dev-queue resolve` still work (#4598).
 
 ## [1.136.1] - 2026-12-25
 

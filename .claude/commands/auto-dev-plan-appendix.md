@@ -206,15 +206,28 @@ Fires from the trigger stub in `.claude/commands/auto-dev-plan.md` Step 1f.2: be
 - `github-issues`: resolve the intended repository as `$TARGET_REPO` from the active tracker configuration, verify it is the target `<owner>/<repo>`, then run `(cd "$SESSION_WT" && gh issue view <n> --repo "$TARGET_REPO" --json title,body,comments > "$SESSION_WT/.cw/ticket-quote-corpus.json")` in the foreground. The explicit `--repo` prevents ambient-repository selection; accept the corpus only after the command succeeds for that verified repository. The live fetch is redirected to the file mechanically, with no model transcription (precedent: `auto-dev-impl.md` redirects `touched-files.txt` into `$SESSION_WT/.cw/` the same way).
 - `linear`: write `{"title": ..., "body": <the issue description>, "comments": [{"id": ..., "body": ...}]}` with the Write tool from the live results of the `tickets` role's get-issue and list-comments operations. `description` is accepted in place of `body`.
 
+**Comments a session reported posting.** After either recipe, add the claims to the corpus. `mine` is the JSON list of ids or URLs this session got back from its own posts (`[]` when none). On `linear`, leave out the `claim_hold` line and the comma before it: the hold applies to GitHub only.
+
+```bash
+CTX="$SESSION_WT/.claude/cw-context.json"; [[ -f "$CTX" ]] || CTX=/dev/null
+jq --slurpfile ctx "$CTX" --argjson mine '[]' '. + {
+  claimed_comment_ids: (($ctx[0].queue_metadata.posted_comment_ids // []) + $mine),
+  claim_hold: ($ctx[0].queue_metadata.posted_comment_hold // false)
+}' "$SESSION_WT/.cw/ticket-quote-corpus.json" > "$SESSION_WT/.cw/ticket-quote-corpus-claims.json" \
+  && command mv -f "$SESSION_WT/.cw/ticket-quote-corpus-claims.json" "$SESSION_WT/.cw/ticket-quote-corpus.json"
+```
+
+The script leaves out a comment whose `id` or `url` is listed. While `claim_hold` is true it cannot tell which comment a claim names, so it exits 2 and the check is `unavailable`: neither a match nor a mismatch would be reliable.
+
 **Residual gap (linear only).** For `linear`, the corpus is written by the orchestrator through the Write tool, which is LLM transcription, the same trust class this ticket removes: a mistranscribed corpus could match a fabricated quote or miss a real one. The `github-issues` path is a mechanical redirect and has no such gap. This gap is accepted and stated here, not closed; do not claim the linear verdict is mechanically sourced.
 
-**Run.** `python3 "$script" --plan "$SESSION_WT/.cw/ticket-quote-plan.md" --corpus "$SESSION_WT/.cw/ticket-quote-corpus.json" [--resolutions "$SESSION_WT/.cw/ticket-quote-resolutions.txt"]`. Resolve the script from `$SESSION_WT/.claude/scripts/check_ticket_quotes.py`, then `$HOME/.claude/scripts/check_ticket_quotes.py`, using the candidate loop (the `for candidate in` loop of `auto-dev-impl.md`'s Step 2.5 gate 2 call site) and the strict marker parsing of `auto-dev-impl.md`'s "Existence is not enough" subsection, minimum `cw-script-version` 1. Stated deviation: that subsection STOPS with a `HEADLESS BLOCK` on a found-but-stale candidate; this check is advisory, so a found candidate with a missing, malformed or below-minimum marker is skipped, not a `HEADLESS BLOCK`, and no new `blocker.reason` is introduced. The skip appends `check_ticket_quotes: script stale, skipped` to `friction_highlights`; if no candidate exists at all, append `check_ticket_quotes: script absent, skipped` instead. Either way the Plan Reviewer input is `unavailable`.
+**Run.** `python3 "$script" --plan "$SESSION_WT/.cw/ticket-quote-plan.md" --corpus "$SESSION_WT/.cw/ticket-quote-corpus.json" [--resolutions "$SESSION_WT/.cw/ticket-quote-resolutions.txt"]`. Resolve the script from `$SESSION_WT/.claude/scripts/check_ticket_quotes.py`, then `$HOME/.claude/scripts/check_ticket_quotes.py`, using the candidate loop (the `for candidate in` loop of `auto-dev-impl.md`'s Step 2.5 gate 2 call site) and the strict marker parsing of `auto-dev-impl.md`'s "Existence is not enough" subsection, minimum `cw-script-version` 2. Stated deviation: that subsection STOPS with a `HEADLESS BLOCK` on a found-but-stale candidate; this check is advisory, so a found candidate with a missing, malformed or below-minimum marker is skipped, not a `HEADLESS BLOCK`, and no new `blocker.reason` is introduced. The skip appends `check_ticket_quotes: script stale, skipped` to `friction_highlights`; if no candidate exists at all, append `check_ticket_quotes: script absent, skipped` instead. Either way the Plan Reviewer input is `unavailable`.
 
 **Exit codes.**
 
 - exit 0 — no unmatched quote (a plan with no quotes included): the Plan Reviewer input is `none`.
 - exit 1 — at least one unmatched quote. Stdout is `{"quotes_checked":N,"unmatched":[{"quote","fragment","line","trigger"}]}`. Append `ticket-quote pre-pass: <N> unmatched quote(s)` to `friction_highlights` (`<N>` is a placeholder: substitute the count of `unmatched` entries). Pass the `unmatched` list to the Plan Reviewer as its `Mechanical ticket-quote verdicts` input.
-- exit 2 — usage or parse error (unreadable file, malformed JSON, wrong types, empty corpus). Append `check_ticket_quotes: exit 2 (usage or parse error), skipped` to `friction_highlights`; the Plan Reviewer input is `unavailable`. Fail-open: a verification that did not run is not a failed verification, so exit 2 never blocks.
+- exit 2 — usage or parse error (unreadable file, malformed JSON, wrong types, empty corpus), or `claim_hold` is true. Append `check_ticket_quotes: exit 2 (usage or parse error), skipped` to `friction_highlights`; the Plan Reviewer input is `unavailable`. Fail-open: a verification that did not run is not a failed verification, so exit 2 never blocks.
 
 **Merge into the Plan Reviewer findings.** The orchestrator passes the pre-pass `unmatched` JSON to `cw dev-queue plan-ledger record --quote-verdicts`, and cw records each entry as a binding `Citation` MUST_FIX on the ledger. An interactive run, with no ledger, still merges them into the findings. Every re-spawn after a Step 1f.4 revision re-runs this pre-pass first.
 

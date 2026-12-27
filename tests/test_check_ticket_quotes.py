@@ -966,7 +966,7 @@ def test_cli_exit_2_has_no_stdout_json(tmp_path: Path) -> None:
 
 def test_script_version_header_is_line_two() -> None:
     lines = _SCRIPT.read_text(encoding="utf-8").splitlines()
-    assert lines[1] == "# cw-script-version: 1"
+    assert lines[1] == "# cw-script-version: 2"
 
 
 def test_script_imports_no_cw_and_launches_nothing() -> None:
@@ -996,3 +996,57 @@ def test_provenance_constants_match_their_real_homes() -> None:
     assert _mod._FIXED_HEADERS == PIPELINE_FIXED_HEADERS
     assert _mod._PLAN_SPEC_MARKER == _PLAN_MARKER
     assert _mod._PLAN_SOUNDNESS_MARKER == _PLAN_SOUNDNESS_MARKER
+
+
+# --- reported comments (#4598) ---
+
+_REPORTED = {
+    "id": "IC_kwDORXDxKc8AAAAB5JTa6A",
+    "url": "https://github.com/OWNER/REPO/issues/7#issuecomment-900",
+    "body": "ship the whole thing today",
+}
+
+
+@pytest.mark.parametrize("key", ["id", "url"])
+def test_claimed_comment_is_not_a_quote_source(key: str) -> None:
+    """An id the session posted itself may be a URL, so either form is matched."""
+    other = {"id": "IC_x", "url": "u", "body": "keep the old column name"}
+    data: dict[str, object] = {"title": "T", "comments": [_REPORTED, other]}
+    plan = _field(_REPORTED["body"]) + _field(other["body"])
+    assert _quotes(_mod.evaluate(plan, _mod.build_corpus(data))) == []
+    data["claimed_comment_ids"] = [_REPORTED[key]]
+    verdict = _mod.evaluate(plan, _mod.build_corpus(data))
+    assert _quotes(verdict) == [_REPORTED["body"]]
+
+
+def test_claim_hold_reports_the_check_as_unavailable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No verdict: a genuine quote must not become a finding during a gh outage."""
+    corpus: dict[str, object] = {
+        "title": "T",
+        "comments": [_REPORTED],
+        "claimed_comment_ids": [_REPORTED["url"]],
+        "claim_hold": True,
+    }
+    _, _, args = _cli(tmp_path, _field(_REPORTED["body"]), corpus)
+    assert _mod.main(args) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "unresolved" in captured.err
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("claim_hold", "true"),
+        ("claim_hold", None),
+        ("claimed_comment_ids", "IC_x"),
+        ("claimed_comment_ids", None),
+        ("claimed_comment_ids", [1]),
+    ],
+)
+def test_wrongly_typed_claim_fields_are_a_corpus_error(key: str, value: object) -> None:
+    data = {"title": "T", "comments": [_REPORTED], key: value}
+    with pytest.raises(_mod.CorpusError, match=key):
+        _mod.build_corpus(data)

@@ -582,8 +582,9 @@ client's workspace and repo paths — plus any `--worktree`. The command records
 - `redacted`: true when redaction changed the text.
 - `parts_total`: the planned part count (`0` when refused before planning); on a `partial`
   result it is still the planned count, never the posted count.
-- `posted`: `[{"index": <1-based>, "url": "<comment url>"}]`, oldest first, for every part
-  whose URL `gh` returned, including a part whose read-back then failed (it is public).
+- `posted`: `[{"index": <1-based>, "url": "<comment url>", "id": "<node id>"}]`, oldest
+  first, for every part whose URL `gh` returned, including a part whose read-back then failed
+  (it is public). `id` is `null` when the read-back never found the comment; report the `url`.
 - `out_files`: the absolute `part-<i>.md` paths when `status` is `emitted`, else `null`.
 
 **Exit codes and reasons (closed set).**
@@ -714,6 +715,19 @@ A tracker comment is **agent analysis, never an operator decision**, when any of
   demoted one drops out of the operator-authority delta and constraint selection, so a stage
   that demotes a comment on self-disclosure alone appends a friction line naming the comment.
 
+Two more cases count as agent-marked **for grants only** (approvals, resolutions,
+settlements, answers to park items, and void and disposition blocks where the marker denies
+them):
+
+- A comment whose id or URL is listed in `.claude/cw-context.json`
+  `queue_metadata.posted_comment_ids`, or is one this session got back from a post it made
+  itself after it was spawned (those are not in `queue_metadata`). This covers a pre-flight
+  resolutions comment too. It never stops counting as a constraint or an objection, for
+  staleness, or for the operator-authority delta.
+- When `queue_metadata.posted_comment_hold` is true and the tracker is GitHub, no comment
+  grants an approval, supplies resolutions or settles an item. Void and disposition blocks
+  and constraints are unaffected.
+
 Such a comment can **never** serve as plan-approval evidence (`auto-dev-plan.md` Step 1a's
 Decision branches and Checkpoint 1's resumed-draft Large-scope carve-out), as a Step 1c.0
 settlement answer (`auto-dev-plan-appendix.md`), or as a 4c operator send-back adjudication
@@ -751,7 +765,12 @@ identical body position for GitHub and Linear. This is a hard requirement of eac
 step, not a nicety: an unmarked pipeline comment is indistinguishable from an operator
 decision by construction. Comments posted *through cw* (`cw.gh.post_issue_comment`, and
 `cw post-comment` per the *Tracker post seam* below, including its `--emit-only` part files)
-already carry it and need nothing extra. `/cw-orchestration`'s *Posting tracker comments* bullet applies this to the orchestration skills.
+already carry it and need nothing extra. The rule holds for any comment you post yourself,
+in any stage. Post it before you emit the result, and report the id the tracker tool returned
+in the sentinel's `posted_comment_ids`: on GitHub the comment's `node_id`, or the URL
+if that is all you got; `cw post-comment` prints it as `posted[].id`. If a post fails, say why
+in `post_failure_reason` and carry on, unless the posting step itself names an exit.
+`/cw-orchestration`'s *Posting tracker comments* bullet applies this to the orchestration skills.
 
 <!-- el: orch.operator-authority-delta -->
 ### Operator-authority delta (#2433)
@@ -1650,6 +1669,8 @@ printf '%s' "$SENTINEL_JSON" | cw result emit -
   "blocker": null,
   "prior_pr_warnings": [],
   "next_actions": [],
+  "posted_comment_ids": [],
+  "post_failure_reason": null,
   "plan_draft_fingerprint": null
 }
 AUTO_DEV_RESULT>>>

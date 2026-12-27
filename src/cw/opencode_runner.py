@@ -53,7 +53,7 @@ from cw.opencode_clean_review import (
     REVIEW_CONFIG_INSTRUCTION,
     clean_review_body,
 )
-from cw.stage_preamble import _stage_preamble
+from cw.stage_preamble import COMMENT_PROVENANCE_RULE, _stage_preamble
 from cw.worktree import apply_worker_tmpdir
 
 if TYPE_CHECKING:
@@ -373,7 +373,9 @@ pr null, and scope.lines_actual MUST be null at this stage):
   "ambiguities": [],
   "blocker": null,
   "prior_pr_warnings": [],
-  "next_actions": []
+  "next_actions": [],
+  "posted_comment_ids": [],
+  "post_failure_reason": null
 }
 AUTO_DEV_RESULT>>>
 """
@@ -406,7 +408,9 @@ health.lowest_agent_confidence are REQUIRED non-null at this stage):
   "ambiguities": [],
   "blocker": null,
   "prior_pr_warnings": [],
-  "next_actions": []
+  "next_actions": [],
+  "posted_comment_ids": [],
+  "post_failure_reason": null
 }
 AUTO_DEV_RESULT>>>
 """
@@ -444,7 +448,9 @@ the real ones, recorded before fixing):
   "ambiguities": [],
   "blocker": null,
   "prior_pr_warnings": [],
-  "next_actions": []
+  "next_actions": [],
+  "posted_comment_ids": [],
+  "post_failure_reason": null
 }
 AUTO_DEV_RESULT>>>
 """
@@ -622,8 +628,8 @@ def _finalize_prompt(
         "auto-merge enablement only where check-automerge-allowed permits it "
         "(otherwise leave the PR open), read-back verification. "
         "When complete, set stage_reached to stage4a_merge_gate, "
-        "stage4b_pr_create, or stage5_post_create as appropriate.\n"
-        + _sentinel_rules(session_id)
+        "stage4b_pr_create, or stage5_post_create as appropriate. "
+        f"{COMMENT_PROVENANCE_RULE}\n" + _sentinel_rules(session_id)
     )
 
 

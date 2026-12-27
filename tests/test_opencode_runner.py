@@ -51,6 +51,7 @@ from cw.opencode_runner import (
     synthesize_opencode_result,
 )
 from cw.stage_preamble import (
+    COMMENT_PROVENANCE_RULE,
     GIT_STASH_RULE,
     HOST_KILL_RULE,
     PROCESS_WAIT_RULE,
@@ -1389,9 +1390,13 @@ def test_build_stage_prompt_unsupported_stage_raises(tmp_path: Path) -> None:
 #: ``HOST_KILL_RULE`` after ``PROCESS_WAIT_RULE``, and the blocking prompt gains
 #: ``GATE_JOB_RULE`` after ``REVIEW_SEVERITY_BAR``. Removing both sentences
 #: restores the pre-#3055 digests below.
+#: Re-pinned ON PURPOSE by #4598: the shared preamble gains
+#: ``COMMENT_PROVENANCE_RULE`` after ``HOST_KILL_RULE``, and the sentinel template
+#: gains ``posted_comment_ids`` and ``post_failure_reason``. Removing the sentence
+#: and the two keys restores the pre-#3055 digests below.
 _BLOCKING_REVIEW_PROMPT_SHA256 = {
-    None: "0343ddc0535394306701b84f048c739aa227b6017558249d0f3481c7841fcdea",
-    "abc123": "87a1e7160980d3681cd9d93236c5b20dc2708981bdf626299812abd0c79660f0",
+    None: "8c5fc53cbf2cc9cab34e6039bff186e3dfb565918975ed05b8dd62f85dd89f25",
+    "abc123": "8f41f323200b99e313bd8b2b45813a68cf5238f47f0846aba2cdd3c7df20a0a1",
 }
 _PRE_3055_REVIEW_PROMPT_SHA256 = {
     None: "d6f3195f494af63e2dac66d20acbdf6a9da9bfbbff401153a577a3f2aea56f7a",
@@ -1419,6 +1424,8 @@ def test_review_prompt_differs_from_3038_by_the_tracker_and_stash_lines_only(
         .replace(f"{GIT_STASH_RULE} ", "", 1)
         .replace(f"{REVIEW_SEVERITY_BAR}\n", "", 1)
         .replace(GATE_JOB_RULE, "", 1)
+        .replace(f"{COMMENT_PROVENANCE_RULE} ", "", 1)
+        .replace(',\n  "posted_comment_ids": [],\n  "post_failure_reason": null', "", 1)
     )
     digest = hashlib.sha256(without.encode()).hexdigest()
     assert digest == _PRE_3055_REVIEW_PROMPT_SHA256[session_id]
