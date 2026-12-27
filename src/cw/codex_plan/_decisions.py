@@ -14,6 +14,9 @@ block, then gap revision, then ``plan_review_unconverged``.
   time and the item-to-finding map (:class:`~cw.plan_ledger.DecisionPark`).
 - :func:`reemit_unanswered` re-emits that park on a requeue with no new
   resolution, no unapplied source and no tracker delta, with no model turn.
+  While an unresolved claim holds the ticket's comment grants (#4598), a
+  current ``none`` against an applied comment source is not unapplied, unless
+  a session reported posting the applied comment itself.
 - :func:`note_answered_decisions` attributes this dispatch's accepted
   settlements to the stored park; the ledger gate keeps a reviewer's
   ``resolved`` on a decision only for an attributed one.
@@ -36,7 +39,7 @@ from cw.codex_plan._result import (
     clean_plan_text,
     draft_fingerprint_on_disk,
 )
-from cw.codex_plan._tracker import SOURCE_NONE
+from cw.codex_plan._tracker import COMMENT_SOURCE_PREFIX, SOURCE_NONE
 from cw.codex_review import CODEX_ERROR
 from cw.exceptions import CwError
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH
@@ -52,9 +55,10 @@ from cw.plan_review import (
     decision_items,
     source_times,
 )
+from cw.posted_comments import claimed_ids
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Collection, Sequence
 
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_plan._resume import TrackerState
@@ -138,12 +142,39 @@ def _unapplied_source(applied: str | None, current: str | None) -> bool:
     return not (current == SOURCE_NONE and applied is None)
 
 
+def applied_source_claimed(applied: str | None, claimed: Collection[str]) -> bool:
+    """Whether the applied resolutions source is a comment a session reported."""
+    return (
+        applied is not None
+        and applied.startswith(COMMENT_SOURCE_PREFIX)
+        and applied.removeprefix(COMMENT_SOURCE_PREFIX) in claimed
+    )
+
+
+def _hold_hides_applied(run: _Run, state: TrackerState) -> bool:
+    """Whether only the hold makes the applied comment source look gone (#4598).
+
+    Never for a claimed one: its grant has to be revoked, so the round must go on
+    to the resume gate.
+    """
+    applied = run.book.block.applied
+    return (
+        state.observation.held
+        and state.source.current == SOURCE_NONE
+        and applied is not None
+        and applied.startswith(COMMENT_SOURCE_PREFIX)
+        and not applied_source_claimed(applied, claimed_ids(run.task))
+    )
+
+
 def _quiet(run: _Run, state: TrackerState, park: DecisionPark) -> bool:
     """No tracker delta, no unapplied source, no resolution newer than the park."""
     fresh = state.observation.fingerprint
     if fresh is not None and fresh != run.book.block.last_evaluated:
         return False
-    if _unapplied_source(run.book.block.applied, state.source.current):
+    if _unapplied_source(
+        run.book.block.applied, state.source.current
+    ) and not _hold_hides_applied(run, state):
         return False
     return not any(
         _utc(entry.recorded_at) > park.parked_at
@@ -208,6 +239,7 @@ def note_answered_decisions(
 
 
 __all__ = [
+    "applied_source_claimed",
     "note_answered_decisions",
     "park_exit",
     "reemit_unanswered",

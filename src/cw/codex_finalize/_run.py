@@ -97,6 +97,7 @@ from cw.models import CODEX_BACKEND, OrchestratorEventType
 from cw.models.bindings import Harness
 from cw.models.branch import resolve_base_branch, resolve_feature_branch
 from cw.models.enums import StageIdentifier
+from cw.posted_comments import claim_hold, claimed_ids
 from cw.read_only_guard import FINALIZE_ROLE, ReadOnlyTurnRefusedError, TurnOwner
 from cw.review_adjudication import (
     DEFERRED_FINDINGS_RELATIVE_PATH,
@@ -143,6 +144,7 @@ from cw.stage_verification.finalize_result import (
 )
 from cw.stage_verification.finalize_review_artifacts import adjudication_section
 from cw.ticket_snapshot import snapshot_for_stage
+from cw.ticket_snapshot._refresh import is_github
 from cw.tolerated_paths import tolerated_paths
 from cw.tracker_io import courier_refresher
 
@@ -327,7 +329,15 @@ def _document(
         stage="finalize",
         courier=courier_refresher(run.runner),
     )
-    ticket = ticket_text_from_snapshot(snapshot) if snapshot is not None else None
+    ticket = (
+        ticket_text_from_snapshot(
+            snapshot,
+            claimed_ids=claimed_ids(run.task),
+            held=is_github(run.client) and claim_hold(run.task),
+        )
+        if snapshot is not None
+        else None
+    )
     try:
         prompt = render_finalize_prompt(
             ticket_id=run.task.ticket_id,

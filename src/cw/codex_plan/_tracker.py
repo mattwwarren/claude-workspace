@@ -13,6 +13,12 @@ or a plan of record. ``minimized`` is never consulted.
 Snapshot order is oldest first, as the tracker returned it; "newest" is the
 LAST qualifying comment in that order, never a timestamp max.
 
+Two views of the same comments (#4598). ``comments`` ignores what sessions
+reported posting, so the fingerprint, the newer-comment delta and staleness never
+lose an objection. ``granting_comments`` leaves claimed comments out, and is empty
+while an unresolved claim holds the ticket's comment grants; resolutions and
+settlements read that one.
+
 The functions take the snapshot and the :class:`SnapshotContext` as
 arguments and only classify; the resume gate decides what to do.
 """
@@ -33,7 +39,7 @@ from cw.plan_fingerprint import compute_body_sha, format_last_evaluated
 from cw.ticket_snapshot import Purpose, bound_comments
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
     from cw.models.operator_resolution import OperatorResolution
     from cw.ticket_snapshot import SnapshotContext, TicketSnapshot
@@ -43,6 +49,12 @@ SOURCE_NONE: Final = "none"
 COMMENT_SOURCE_PREFIX: Final = "comment:"
 BODY_SOURCE_PREFIX: Final = "body:"
 ROW_SOURCE_PREFIX: Final = "row:"
+
+#: Friction while an unresolved claim holds the ticket's comment grants (#4598).
+CLAIM_HOLD_FRICTION: Final = (
+    "posted-comment-id-unresolved: comment approvals, resolutions and settlements "
+    "are held until the next successful lookup"
+)
 
 # A markdown ATX heading line (the body section starts at the last one).
 _HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
@@ -82,6 +94,10 @@ class TrackerObservation:
     body: str = ""
     #: The ordered authority stream, oldest first (empty when unobserved).
     authority_stream: tuple[AuthorityComment, ...] = ()
+    #: ``comments`` that may grant: none claimed by a session, none while held.
+    granting_comments: tuple[dict[str, object], ...] = ()
+    #: An unresolved claim holds every comment grant (GitHub rules only).
+    held: bool = False
 
     @property
     def operator_comment(self) -> str:
@@ -101,11 +117,11 @@ class TrackerObservation:
 
     def marker_comment_ids(self) -> list[str]:
         """The ids of the comments carrying the resolutions marker, oldest first."""
-        return [
-            str(comment["id"])
-            for comment in self.comments
-            if RESOLUTIONS_MARKER in _body(comment)
-        ]
+        return _marker_ids(self.comments)
+
+    def granting_marker_comment_ids(self) -> list[str]:
+        """:meth:`marker_comment_ids` of the comments that may grant."""
+        return _marker_ids(self.granting_comments)
 
 
 @dataclass(frozen=True)
@@ -125,6 +141,10 @@ def _body(comment: dict[str, object]) -> str:
     return body if isinstance(body, str) else ""
 
 
+def _marker_ids(comments: Sequence[dict[str, object]]) -> list[str]:
+    return [str(c["id"]) for c in comments if RESOLUTIONS_MARKER in _body(c)]
+
+
 def is_pipeline_authored(body: str) -> bool:
     """A fixed-header pipeline comment or a plan of record (not agent-marked)."""
     return body.lstrip().startswith(PIPELINE_FIXED_HEADERS) or _PLAN_MARKER in body
@@ -136,15 +156,45 @@ def has_pipeline_header(body: str) -> bool:
     return text.startswith(PIPELINE_FIXED_HEADERS)
 
 
-def _authority_stream(
+def _operator_text(
     snapshot: TicketSnapshot, ctx: SnapshotContext
+) -> list[dict[str, object]]:
+    """The bound operator text, claimed comments included.
+
+    Why claims are not passed: this feeds staleness and the newer-comment delta,
+    where dropping a comment would drop an objection.
+    """
+    return bound_comments(
+        snapshot,
+        ctx,
+        Purpose.OPERATOR_TEXT,
+        claimed_ids=frozenset(),
+        claim_hold=False,
+    )
+
+
+def _authority_stream(
+    snapshot: TicketSnapshot,
+    ctx: SnapshotContext,
+    *,
+    claimed_ids: Collection[str],
+    claim_hold: bool,
 ) -> tuple[AuthorityComment, ...]:
-    """The ordered stream: operator comments and pipeline-header comments."""
-    operator_ids = {
-        str(c["id"]) for c in bound_comments(snapshot, ctx, Purpose.OPERATOR_TEXT)
-    }
+    """The ordered stream: operator comments and pipeline-header comments.
+
+    A claimed or held comment stays ``operator`` but is no ``approver``, so it
+    cannot approve and still makes an earlier approval stale.
+    """
+    operator_ids = {str(c["id"]) for c in _operator_text(snapshot, ctx)}
     approver_ids = {
-        str(c["id"]) for c in bound_comments(snapshot, ctx, Purpose.APPROVAL_COMMENT)
+        str(c["id"])
+        for c in bound_comments(
+            snapshot,
+            ctx,
+            Purpose.APPROVAL_COMMENT,
+            claimed_ids=claimed_ids,
+            claim_hold=claim_hold,
+        )
     }
     stream: list[AuthorityComment] = []
     for comment in snapshot.comments:
@@ -171,21 +221,34 @@ def _authority_stream(
 
 
 def observe_tracker(
-    snapshot: TicketSnapshot | None, ctx: SnapshotContext
+    snapshot: TicketSnapshot | None,
+    ctx: SnapshotContext,
+    *,
+    claimed_ids: Collection[str],
+    claim_hold: bool,
 ) -> TrackerObservation:
-    """Classify *snapshot* under *ctx*; unobserved when absent or unreadable."""
+    """Classify *snapshot* under *ctx*; unobserved when absent or unreadable.
+
+    *claimed_ids* and *claim_hold* are the row's ``cw.posted_comments`` values.
+    """
     if snapshot is None or not ctx.comments_readable:
         return TrackerObservation(observed=False)
     comments = tuple(
         comment
-        for comment in bound_comments(snapshot, ctx, Purpose.OPERATOR_TEXT)
+        for comment in _operator_text(snapshot, ctx)
         if not is_pipeline_authored(_body(comment))
     )
+    held = ctx.github and claim_hold
+    granting = () if held else tuple(c for c in comments if c["id"] not in claimed_ids)
     return TrackerObservation(
         observed=True,
         comments=comments,
         body=snapshot.body,
-        authority_stream=_authority_stream(snapshot, ctx),
+        authority_stream=_authority_stream(
+            snapshot, ctx, claimed_ids=claimed_ids, claim_hold=claim_hold
+        ),
+        granting_comments=granting,
+        held=held,
     )
 
 
@@ -239,6 +302,9 @@ def discover_resolutions_source(
     comment echoing the body never trips the multi-marker rule); otherwise
     the newest marker comment wins, with a ``multi-marker`` friction line when
     there is more than one. ``none`` when nothing carries the marker.
+
+    Only a comment that may grant is a source: a claimed one is skipped, and
+    while an unresolved claim holds the ticket none is (#4598).
     """
     row = operator_resolutions_source(resolutions)
     if row is not None:
@@ -250,7 +316,9 @@ def discover_resolutions_source(
     body = body_source(observation.body)
     if body is not None:
         return ResolutionsSource(body)
-    markers = observation.marker_comment_ids()
+    if observation.held:
+        return ResolutionsSource(SOURCE_NONE, (CLAIM_HOLD_FRICTION,))
+    markers = observation.granting_marker_comment_ids()
     if not markers:
         return ResolutionsSource(SOURCE_NONE)
     friction: tuple[str, ...] = ()
@@ -281,6 +349,7 @@ def source_observed(source: str, observation: TrackerObservation) -> bool:
 
 __all__ = [
     "BODY_SOURCE_PREFIX",
+    "CLAIM_HOLD_FRICTION",
     "COMMENT_SOURCE_PREFIX",
     "ROW_SOURCE_PREFIX",
     "SOURCE_NONE",

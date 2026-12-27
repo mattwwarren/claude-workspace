@@ -51,6 +51,7 @@ from cw.exceptions import CwError, LockTimeoutError
 from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import OrchestratorEventType
 from cw.models.operator_resolution import OperatorResolution
+from cw.models.posted_comment import ClaimedComment
 from cw.plan_files import parse_plan_files_modified, parse_plan_lines_estimate
 from cw.plan_fingerprint import (
     LeadingBlock,
@@ -1245,3 +1246,155 @@ def test_a_row_sourced_settlement_stamps_the_row_round(
     add_stations(h.runner)
     result = h.run()
     assert result.resolution_evidence == {"comment_id": "row:1", "items": ["A2"]}
+
+
+# --- reported comments (#4598) -------------------------------------------------
+
+_URL_CLAIM = "https://github.com/OWNER/REPO/issues/42#issuecomment-900"
+_OLD = "2026-11-01T00:00:00Z"
+_NEW = "2026-11-02T00:00:00Z"
+
+
+def _claims(*ids: str) -> list[ClaimedComment]:
+    return [ClaimedComment(comment_id=i, session_id="s-0", stage="plan") for i in ids]
+
+
+def _approved_from(
+    harness: Callable[..., Harness],
+    applied: str,
+    comments: tuple[tuple[str, str, str], ...],
+    *claims: str,
+) -> Harness:
+    """An approved draft revised from *applied*, resumed over *comments*."""
+    h = harness(task_updates={**_approve(), "posted_comments": _claims(*claims)})
+    _seed(h, LeadingBlock(applied=applied))
+    _snap(h, comments)
+    return h
+
+
+def _assert_revoked_without_revision(h: Harness) -> None:
+    assert len(_revoked()) == 1
+    assert _row().plan_approved_at is None
+    assert _revision_calls(h) == []
+    assert _book(h).applied == "none"
+
+
+@freeze_time(_NOW)
+def test_applied_source_later_claimed_revokes_without_revision(
+    harness: Callable[..., Harness],
+) -> None:
+    h = _approved_from(
+        harness, "comment:IC_A", (_marker_comment("IC_A", _OLD),), "IC_A"
+    )
+    add_stations(add_turn(h.runner, BODY, tier="large"))
+    h.run()
+    _assert_revoked_without_revision(h)
+    assert len(h.plan_calls) == 1
+
+
+@freeze_time(_NOW)
+def test_older_marker_after_claimed_applied_source_is_revised_from(
+    harness: Callable[..., Harness],
+) -> None:
+    """The operator's own older resolutions are current again."""
+    comments = (_marker_comment("IC_A", _OLD), _marker_comment("IC_B", _NEW))
+    h = _approved_from(harness, "comment:IC_B", comments, "IC_B")
+    _revision(h)
+    add_stations(add_turn(h.runner, REVISED, tier="large"))
+    h.run()
+    assert len(_revoked()) == 1
+    assert len(_revision_calls(h)) == 1
+    assert _book(h).applied == "comment:IC_A"
+
+
+@freeze_time(_NOW)
+def test_hold_parks_on_new_marker_without_revoking(
+    harness: Callable[..., Harness],
+) -> None:
+    comments = (_marker_comment("IC_A", _OLD), _marker_comment("IC_B", _NEW))
+    h = _approved_from(harness, "comment:IC_A", comments, _URL_CLAIM)
+    before = h.draft_path().read_text(encoding="utf-8")
+    result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is True
+    assert "IC_B" in result.blocker.details
+    assert _URL_CLAIM in result.blocker.details
+    assert any("approval left standing" in f for f in result.friction_highlights)
+    assert h.runner.calls == []
+    assert _revoked() == []
+    assert _row().plan_approved_at is not None
+    assert h.draft_path().read_text(encoding="utf-8") == before
+
+
+@freeze_time(_NOW)
+def test_hold_keeps_already_applied_source(harness: Callable[..., Harness]) -> None:
+    h = _approved_from(
+        harness, "comment:IC_A", (_marker_comment("IC_A", _OLD),), _URL_CLAIM
+    )
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert h.plan_calls == []
+    assert _revision_calls(h) == []
+    assert _revoked() == []
+
+
+@freeze_time(_NOW)
+@pytest.mark.parametrize("newer", [False, True], ids=["alone", "newer-marker"])
+def test_claimed_applied_source_revokes_despite_unresolved_claim(
+    harness: Callable[..., Harness], newer: bool
+) -> None:
+    """A further claim must never skip a revocation."""
+    comments = (_marker_comment("IC_A", _OLD),)
+    if newer:
+        comments += (_marker_comment("IC_B", _NEW),)
+    h = _approved_from(harness, "comment:IC_A", comments, "IC_A", _URL_CLAIM)
+    add_stations(add_turn(h.runner, BODY, tier="large"))
+    result = h.run()
+    _assert_revoked_without_revision(h)
+    assert not any("approval left standing" in f for f in result.friction_highlights)
+
+
+def test_a_failed_claimed_source_checkpoint_fails_closed(
+    harness: Callable[..., Harness],
+) -> None:
+    h = _approved_from(
+        harness, "comment:IC_A", (_marker_comment("IC_A", _OLD),), "IC_A"
+    )
+    with patch(
+        "cw.codex_plan._resume.write_plan_draft", side_effect=OSError("disk full")
+    ):
+        result = h.run()
+    assert result.status == "blocked"
+    assert h.runner.calls == []
+
+
+def test_a_failed_claimed_source_revoke_fails_closed(
+    harness: Callable[..., Harness],
+) -> None:
+    h = _approved_from(
+        harness, "comment:IC_A", (_marker_comment("IC_A", _OLD),), "IC_A"
+    )
+    with patch(
+        "cw.codex_plan._resume.revoke_plan_approval",
+        side_effect=CwError("busy"),
+    ):
+        result = h.run()
+    assert result.status == "blocked"
+    assert h.runner.calls == []
+    assert _row().plan_approved_at is not None
+
+
+@freeze_time(_NOW)
+def test_hold_records_no_applied_source_for_a_first_resume(
+    harness: Callable[..., Harness],
+) -> None:
+    """With no marker comment to judge, a legacy draft bootstraps as usual."""
+    h = harness(task_updates={"posted_comments": _claims(_URL_CLAIM)})
+    _seed(h, LeadingBlock())
+    _snap(h)
+    add_stations(add_turn(h.runner, BODY, tier="large", **_PARK_TURN))
+    h.run()
+    assert _book(h).applied == "none"
+    assert _revision_calls(h) == []

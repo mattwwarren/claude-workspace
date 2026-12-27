@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tomllib
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -28,15 +29,33 @@ from cw.contract_manifest._render import _PLAN_CODEX_ADDENDUM, _STAGE_DOCS
 from cw.gh import _PLAN_MARKER, AGENT_COMMENT_MARKER, PIPELINE_FIXED_HEADERS
 from cw.models import CODEX_BACKEND
 from cw.models.bindings import Harness
+from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
 from tests._shared.bindings_builders import bindings_github_cli
 from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._tool_fakes import FakeGhCli
+
+if TYPE_CHECKING:
+    from cw.ticket_snapshot import TicketSnapshot
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _COMMANDS_ROOT = _REPO_ROOT / ".claude" / "commands"
 
 _TICKET = "4242"
 _BLOCK = render_bindings_block(bindings_github_cli(), Harness.CODEX, ticket_id=_TICKET)
+
+
+def _prefetch(
+    cwd: Path, *, claimed: tuple[str, ...] = (), held: bool = False
+) -> prompt_module.TicketText | None:
+    return prefetch_ticket(_TICKET, cwd=cwd, claimed_ids=frozenset(claimed), held=held)
+
+
+def _snapshot_text(
+    snapshot: TicketSnapshot, *, claimed: tuple[str, ...] = (), held: bool = False
+) -> prompt_module.TicketText:
+    return ticket_text_from_snapshot(
+        snapshot, claimed_ids=frozenset(claimed), held=held
+    )
 
 
 def _render(
@@ -305,7 +324,7 @@ class TestTicketText:
                 "c2", body=f"AGENT NOTE\n{AGENT_COMMENT_MARKER}", author_id="bot"
             ),
         ]
-        text = ticket_text_from_snapshot(make_snapshot_from(comments)).text
+        text = _snapshot_text(make_snapshot_from(comments)).text
         assert text.count(AGENT_ANALYSIS_LABEL) == 1
         assert text.index("AGENT NOTE") < text.index(AGENT_ANALYSIS_LABEL)
         assert text.index("OPERATOR NOTE") < text.index("AGENT NOTE")
@@ -366,7 +385,7 @@ class TestTicketTextFromSnapshot:
             "c1", body="STEERING", author_id="uid-1234", author="Dana Display"
         )
         snapshot = make_snapshot_from([comment], body="THE BODY")
-        text = ticket_text_from_snapshot(snapshot).text
+        text = _snapshot_text(snapshot).text
         assert "THE BODY" in text
         assert "### Comment by Dana Display at 2026-11-18T12:00:00Z" in text
         assert "uid-1234" not in text
@@ -377,7 +396,7 @@ class TestTicketTextFromSnapshot:
             make_comment("c2", body="AGENT NOTE", author_id="bot", agent_authored=True),
             make_comment("c3", body="CONFLICTED", author_id="x", author_conflict=True),
         ]
-        rendered = ticket_text_from_snapshot(make_snapshot_from(comments))
+        rendered = _snapshot_text(make_snapshot_from(comments))
         assert rendered.comments_total == 3
         assert rendered.comments_dropped == 0
         for body in ("OPERATOR NOTE", "AGENT NOTE", "CONFLICTED"):
@@ -389,14 +408,14 @@ class TestTicketTextFromSnapshot:
         comment = make_comment("c1", body="X", author_id=None).model_copy(
             update={"author": None}
         )
-        text = ticket_text_from_snapshot(make_snapshot_from([comment])).text
+        text = _snapshot_text(make_snapshot_from([comment])).text
         assert "### Comment by unknown at" in text
 
     def test_shares_the_cap_with_render_ticket_text(self) -> None:
         big = "z" * (TICKET_TEXT_MAX_CHARS // 2)
         comments = [make_comment(f"c{n}", body=big) for n in range(3)]
         snapshot = make_snapshot_from(comments, body="body")
-        rendered = ticket_text_from_snapshot(snapshot)
+        rendered = _snapshot_text(snapshot)
         assert rendered.comments_dropped >= 1
         assert rendered.comments_total == 3
         assert len(rendered.text) <= TICKET_TEXT_MAX_CHARS
@@ -427,7 +446,7 @@ class TestPrefetch:
             "comments",
             stdout=json.dumps({"comments": comments}),
         )
-        ticket = prefetch_ticket(_TICKET, cwd=tmp_path)
+        ticket = _prefetch(tmp_path)
         assert ticket is not None
         assert "THE BODY" in ticket.text
         assert "OPERATOR SAYS" in ticket.text
@@ -437,11 +456,63 @@ class TestPrefetch:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         FakeGhCli().install(monkeypatch)
-        assert prefetch_ticket(_TICKET, cwd=tmp_path) is None
+        assert _prefetch(tmp_path) is None
 
     def test_comments_failure_is_none(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fake = FakeGhCli().install(monkeypatch)
         fake.reply("issue", "view", _TICKET, "--json", "body", stdout='{"body": "B"}')
-        assert prefetch_ticket(_TICKET, cwd=tmp_path) is None
+        assert _prefetch(tmp_path) is None
+
+
+class TestReportedCommentLabels:
+    """#4598: the ticket text says which comments cannot approve or waive."""
+
+    _CLAIMED = "IC_kwDORXDxKc8AAAAB5JTa6A"
+
+    def _comments(self) -> list[dict[str, object]]:
+        return [
+            {"id": "IC_op", "author": "op", "body": "OPERATOR"},
+            {"id": self._CLAIMED, "author": "op", "body": "REPORTED"},
+            {"id": "IC_ag", "author": "op", "body": f"AGENT\n{AGENT_COMMENT_MARKER}"},
+        ]
+
+    def test_a_claimed_comment_carries_the_claimed_label(self) -> None:
+        text = render_ticket_text(
+            "b", self._comments(), claimed_ids=frozenset({self._CLAIMED, "IC_ag"})
+        ).text
+        assert text.count(CLAIMED_COMMENT_LABEL) == 1
+        assert f"REPORTED\n\n{CLAIMED_COMMENT_LABEL}\n" in text
+        assert text.count(AGENT_ANALYSIS_LABEL) == 1
+
+    def test_a_hold_labels_every_comment_not_already_labelled(self) -> None:
+        text = render_ticket_text(
+            "b", self._comments(), claimed_ids=frozenset({self._CLAIMED}), held=True
+        ).text
+        assert text.count(HELD_COMMENT_LABEL) == 2
+        assert CLAIMED_COMMENT_LABEL not in text
+        assert text.count(AGENT_ANALYSIS_LABEL) == 1
+
+    def test_the_snapshot_text_matches_by_id(self) -> None:
+        snapshot = make_snapshot_from(
+            [make_comment("IC_op"), make_comment(self._CLAIMED, body="REPORTED")]
+        )
+        text = _snapshot_text(snapshot, claimed=(self._CLAIMED,)).text
+        assert f"REPORTED\n\n{CLAIMED_COMMENT_LABEL}\n" in text
+        assert text.count(CLAIMED_COMMENT_LABEL) == 1
+        assert _snapshot_text(snapshot, held=True).text.count(HELD_COMMENT_LABEL) == 2
+
+    def test_the_prefetched_text_carries_the_labels(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake = FakeGhCli().install(monkeypatch)
+        view = ("issue", "view", _TICKET, "--json")
+        fake.reply(*view, "body", stdout='{"body": "B"}')
+        fake.reply(*view, "comments", stdout=json.dumps({"comments": self._comments()}))
+        claimed = _prefetch(tmp_path, claimed=(self._CLAIMED,))
+        assert claimed is not None
+        assert claimed.text.count(CLAIMED_COMMENT_LABEL) == 1
+        held = _prefetch(tmp_path, held=True)
+        assert held is not None
+        assert held.text.count(HELD_COMMENT_LABEL) == 2

@@ -18,6 +18,8 @@ from cw.context_queue_metadata import (
     BRANCH_KEY,
     OPERATOR_RESOLUTIONS_SOURCE_KEY,
     PLAN_RETURN_KEY,
+    POSTED_COMMENT_HOLD_KEY,
+    POSTED_COMMENT_IDS_KEY,
     REVIEW_APPROVAL_KEY,
     SCOPE_RETRY_KEY,
     base_branch_from_context,
@@ -34,6 +36,7 @@ from cw.models import (
     Stage,
 )
 from cw.models.operator_resolution import OPERATOR_RESOLUTIONS_KEY, OperatorResolution
+from cw.models.posted_comment import ClaimedComment
 from cw.models.review_attestation import (
     REVIEW_ATTESTATION_KEY,
     AttestationCounts,
@@ -554,3 +557,38 @@ class TestScopeRetry:
         row = _make_ticket_task(stage=stage, scope_recoveries=[receipt])
 
         assert build_queue_metadata(row)[SCOPE_RETRY_KEY] is None
+
+
+def _claims(*values: str, **settled: bool) -> list[ClaimedComment]:
+    return [
+        ClaimedComment(comment_id=v, session_id="s-0", stage=Stage.PLAN, **settled)
+        for v in values
+    ]
+
+
+class TestPostedComments:
+    """v28 (#4598): each key is present only when it says something."""
+
+    def test_keys_are_absent_without_claims(self) -> None:
+        metadata = build_queue_metadata(_make_ticket_task())
+        assert POSTED_COMMENT_IDS_KEY not in metadata
+        assert POSTED_COMMENT_HOLD_KEY not in metadata
+
+    def test_ids_are_sorted_and_a_resolved_claim_holds_nothing(self) -> None:
+        metadata = build_queue_metadata(
+            _make_ticket_task(posted_comments=_claims("IC_b", "IC_a"))
+        )
+        assert metadata["posted_comment_ids"] == ["IC_a", "IC_b"]
+        assert "posted_comment_hold" not in metadata
+
+    def test_an_unresolved_claim_sets_the_hold(self) -> None:
+        task = _make_ticket_task(posted_comments=_claims("900"))
+        metadata = build_queue_metadata(task)
+        assert metadata["posted_comment_ids"] == ["900"]
+        assert metadata["posted_comment_hold"] is True
+
+    def test_a_released_claim_stays_listed_without_a_hold(self) -> None:
+        released = _claims("900", looked_up=True, no_match=True)
+        metadata = build_queue_metadata(_make_ticket_task(posted_comments=released))
+        assert metadata["posted_comment_ids"] == ["900"]
+        assert "posted_comment_hold" not in metadata

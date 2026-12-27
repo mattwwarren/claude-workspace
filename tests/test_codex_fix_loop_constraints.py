@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from cw.codex_fix_loop._driver import _load_comment_constraints
 from cw.codex_fix_loop.constraints import (
     RESOLUTIONS_MARKER,
     SECTION_HEADING,
@@ -31,9 +32,12 @@ from cw.stage_verification.baseline import cycle_touched_paths
 from cw.stage_verification.fence import LEFT_STAGED_HINT, SETTLE_FINDING_HINT
 from cw.stage_verification.growth import AdditionKind
 from cw.stage_verification.posted_text import WITHHELD
+from cw.ticket_snapshot import SnapshotContext
 from tests._codex_review_helpers import _head_baseline, _observed_comments, _write
 from tests._shared.git_repos import git_in
 from tests._shared.review_builders import _make_constraint
+from tests._shared.session_seeding import _make_ticket_task
+from tests._shared.ticket_context import make_comment, make_snapshot_from
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -890,3 +894,32 @@ class TestDecidedBody:
         assert merged is not None
         assert _breach(repo, merged) is None
         assert _breach(repo, _row_only(_PLAN_NON_GOAL)) is not None
+
+
+@pytest.mark.parametrize("github", [True, False], ids=["github", "mcp"])
+def test_claimed_constraint_still_binds_and_newest_wins(github: bool) -> None:
+    """#4598: a constraint only restricts, so a claim or a hold never drops one."""
+    ctx = SnapshotContext(github=github, operator_login="op", operator_ids=("op",))
+    snapshot = make_snapshot_from(
+        [
+            make_comment(
+                f"IC_{n}",
+                author_id="op",
+                body=f"{RESOLUTIONS_MARKER}\nDo not add `{name}.py`.",
+                created_at=f"2026-11-0{n}T00:00:00Z",
+            )
+            for n, name in ((1, "older"), (2, "newer"))
+        ]
+    )
+    task = _make_ticket_task(
+        posted_comments=[
+            {"comment_id": value, "session_id": "s-0", "stage": "impl"}
+            for value in ("IC_2", "https://github.com/o/r/issues/1#issuecomment-9")
+        ]
+    )
+
+    found = _load_comment_constraints(snapshot, ctx, task, None)
+
+    assert found is not None
+    assert found.comment_id == "IC_2"
+    assert "newer.py" in found.body

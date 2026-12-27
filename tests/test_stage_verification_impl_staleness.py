@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
+from cw.codex_impl._resume import bound_operator_comments
 from cw.models import Stage, TicketTask
 from cw.models.orchestrator_config.constants import HOOK_CONTEXT_RELATIVE_PATH
 from cw.stage_verification.impl_block import IMPL_FAILED
@@ -31,11 +32,12 @@ from cw.stage_verification.impl_staleness import (
     read_regressed_into_stage,
     regress_signal,
 )
+from cw.ticket_snapshot import SnapshotContext
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.scope_grant_builders import install_real_guard_script
 from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._shared.stop_hook_context import _write_hook_context_file
-from tests._shared.ticket_context import make_comment
+from tests._shared.ticket_context import make_comment, make_snapshot_from
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -279,6 +281,15 @@ class TestOperatorCommentsAfter:
         same = make_comment("same", created_at="2026-11-10T12:00:00Z")
         got = operator_comments_after([keep, agent, hidden, older, same], self._HEAD)
         assert got == (keep,)
+
+    def test_claimed_operator_comment_still_counts(self) -> None:
+        """#4598: a reported comment still makes the branch stale, under a hold too."""
+        reported = make_comment("IC_a", created_at=_FAR_FUTURE)
+        bound = bound_operator_comments(
+            make_snapshot_from([reported]), SnapshotContext(github=True)
+        )
+        assert bound is not None
+        assert operator_comments_after(bound, self._HEAD) == (reported,)
 
     def test_handles_z_and_offset_timestamps(self) -> None:
         offset = make_comment("o", created_at="2026-11-10T13:00:01+02:00")

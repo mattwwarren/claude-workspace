@@ -28,6 +28,7 @@ from cw.models.operator_resolution import OPERATOR_RESOLUTIONS_KEY
 from cw.models.review_attestation import REVIEW_ATTESTATION_KEY
 from cw.models.review_feedback import REVIEW_FEEDBACK_KEY
 from cw.models.scope_recovery import awaits_plan_signature, impl_retry
+from cw.posted_comments import claim_hold, claimed_ids
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -63,6 +64,12 @@ MERGE_CONFLICT_KEY = "merge_conflict"
 # ledger could not be read. It reads the ledger store, so the pure serializer
 # never sets it; cw.plan_ledger owns the value.
 PLAN_OBLIGATIONS_KEY = "plan_obligations"
+# #4598: the comment ids sessions of this ticket reported posting. A comment
+# named here grants nothing; it still counts as an objection or a constraint.
+POSTED_COMMENT_IDS_KEY = "posted_comment_ids"
+# #4598: true while one of those ids cannot be matched to a comment yet, so on
+# GitHub no comment grants anything. Both keys are absent when they say nothing.
+POSTED_COMMENT_HOLD_KEY = "posted_comment_hold"
 # Top-level (not queue_metadata) key the worker reads for the branch its work
 # merges into (RFC 0020 A1, #3781). Always a non-empty string; see
 # context_base_branch. It stays out of build_queue_metadata for that reason.
@@ -145,6 +152,8 @@ def operator_resolutions_source(
 def build_queue_metadata(task: TicketTask) -> dict[str, object]:
     """The ``queue_metadata`` dict cw threads from *task*'s row to its worker."""
     return {
+        # v28 (#4598): present only when a session of the ticket reported a post.
+        **_posted_comment_keys(task),
         "scope_hint": task.scope_hint,
         "plan_source": task.plan_source,
         "headless_timeout_override": task.headless_timeout_override,
@@ -222,6 +231,16 @@ def build_queue_metadata(task: TicketTask) -> dict[str, object]:
         # worker rechecks head and base against it before its first write.
         SCOPE_RETRY_KEY: _scope_retry(task),
     }
+
+
+def _posted_comment_keys(task: TicketTask) -> dict[str, object]:
+    """The claims that restrict a worker's reading of the ticket's comments."""
+    keys: dict[str, object] = {}
+    if ids := claimed_ids(task):
+        keys[POSTED_COMMENT_IDS_KEY] = sorted(ids)
+    if claim_hold(task):
+        keys[POSTED_COMMENT_HOLD_KEY] = True
+    return keys
 
 
 def _plan_return(task: TicketTask) -> dict[str, object] | None:

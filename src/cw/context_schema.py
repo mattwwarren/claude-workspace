@@ -162,9 +162,15 @@ from __future__ import annotations
 #     cw.plan_ledger from the row's ledger digest, never persisted on the row;
 #     the key is always present, null on a PLAN or FINALIZE row. A context
 #     below 27 reads as no obligations.
+# v28: added `queue_metadata.posted_comment_ids` and
+#     `queue_metadata.posted_comment_hold` (#4598). The first is the sorted list
+#     of comment ids sessions of this ticket reported posting; the second is true
+#     while one of them cannot be matched to a comment yet. A listed comment, and
+#     on GitHub every comment under a hold, grants nothing. Each key is present
+#     only when it says something. A context below 28 reads as neither.
 # #4331 (no version bump): `review.engine` is `{skill}`; a stale
 #     `guarded_paths` key is ignored.
-CW_CONTEXT_SCHEMA_VERSION = 27
+CW_CONTEXT_SCHEMA_VERSION = 28
 
 # Schema version for ``.cw/context.json`` (the ticket context file, not the
 # ``.claude/cw-context.json`` above). History:

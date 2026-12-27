@@ -96,6 +96,7 @@ from cw.models.bindings import Harness
 from cw.models.branch import resolve_base_branch
 from cw.models.enums import StageIdentifier
 from cw.plan_ledger import PLAN_OBLIGATIONS_UNREADABLE, LedgerUntrustedError
+from cw.posted_comments import claim_hold, claimed_ids
 from cw.stage_verification.baseline import stage_cycle
 from cw.stage_verification.fence import staged_set_breach
 from cw.stage_verification.impl_block import (
@@ -108,6 +109,7 @@ from cw.stage_verification.impl_gates import fence_block, staged_totals
 from cw.stage_verification.impl_plan_pin import pin_plan, restore_plan
 from cw.stage_verification.impl_resume import Disposition
 from cw.stage_verification.posted_text import redact_and_cap
+from cw.ticket_snapshot._refresh import is_github
 from cw.tracker_io import TrackerIoConfigError
 
 if TYPE_CHECKING:
@@ -334,7 +336,11 @@ class _Run:
                 f"no usable ticket snapshot for {self.task.ticket_id}: the row has "
                 "no digest or its stored snapshot failed the trust read",
             )
-        ticket = ticket_text_from_snapshot(snapshot)
+        ticket = ticket_text_from_snapshot(
+            snapshot,
+            claimed_ids=claimed_ids(self.task),
+            held=is_github(self.client) and claim_hold(self.task),
+        )
         try:
             return render_impl_prompt(
                 task=self.task,

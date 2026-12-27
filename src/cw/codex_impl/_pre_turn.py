@@ -14,6 +14,7 @@ from cw.branch_git_facts import GitFacts, git_facts
 from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates
 from cw.codex_impl._resume import bound_operator_comments, resume_note
 from cw.models.branch import resolve_feature_branch
+from cw.posted_comments import claim_hold, claimed_ids
 from cw.pr_hydrate import _resolve_repo_slug
 from cw.scope_grants import carry_scope_grants
 from cw.stage_verification.baseline import (
@@ -48,6 +49,7 @@ from cw.ticket_snapshot._plan import (
     plan_identity_unresolved,
     recover_plan,
 )
+from cw.ticket_snapshot._refresh import is_github
 from cw.tolerated_paths import tolerated_paths
 from cw.tracker_io import courier_refresher
 
@@ -187,7 +189,13 @@ def _resume_note(run: _Run, reentry: ReentryPlan | None, facts: GitFacts) -> str
     files = repair_allowed_files(
         run.worktree, fork_point=facts["fork_point"], approved=()
     )
-    return resume_note(reentry, facts, files or ())
+    return resume_note(
+        reentry,
+        facts,
+        files or (),
+        claimed_ids=claimed_ids(run.task),
+        held=is_github(run.client) and claim_hold(run.task),
+    )
 
 
 def _probe(run: _Run, reentry: ReentryPlan | None) -> ProbeOutcome:

@@ -24,6 +24,15 @@ on both rule sets: a comment binds only when its ``author_id`` is non-blank, is 
 ``operator_ids`` (casefolded), is not ``author_conflict``-flagged or agent-authored,
 and has a non-blank body, so on GitHub too a drive-by commenter cannot approve.
 
+A comment a session reported posting (``cw.posted_comments``, #4598) grants
+nothing, whoever its author is: a claimed id never binds as an approval on either
+rule set, nor for voided and settle text off GitHub (GitHub binds those from every
+comment, marked or not). An unresolved claim on GitHub could name any comment, so
+while one is held no approval comment binds. Operator text, constraints and the
+plan of record ignore claims: those reads also carry objections, and a claim must
+never remove one. Readers that grant from operator text subtract the ids
+themselves.
+
 Snapshot order is oldest first, as the tracker returned it (the stdin
 document is documented oldest-first). On MCP, "newest" means the LAST
 qualifying comment in that order, never a string ``max`` over ``created_at``.
@@ -45,7 +54,7 @@ from cw.operator_identity import resolve_operator_login
 from cw.ticket_snapshot._refresh import is_github, read_for_stage, snapshot_for_stage
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
     from pathlib import Path
 
     from cw.models import ClientConfig, TicketTask
@@ -183,19 +192,34 @@ def _mcp_binds(
     return purpose is not Purpose.OPERATOR_TEXT or bool(comment.body.strip())
 
 
+def _claims_deny(purpose: Purpose, ctx: SnapshotContext) -> bool:
+    """Whether a claimed id is refused for *purpose* under *ctx*'s rules."""
+    return purpose is Purpose.APPROVAL_COMMENT or (
+        purpose is Purpose.VOIDED_AND_SETTLE and not ctx.github
+    )
+
+
 def bound_comments(
     snapshot: TicketSnapshot | None,
     ctx: SnapshotContext,
     purpose: Purpose,
     *,
+    claimed_ids: Collection[str],
+    claim_hold: bool,
     gh_login: str | None = None,
 ) -> list[dict[str, object]]:
     """The comments of *snapshot* that may bind for *purpose*, oldest first.
+
+    *claimed_ids* and *claim_hold* are the row's ``cw.posted_comments`` values.
+    Both are required, so no reader can forget them; they change the approval
+    and the off-GitHub voided purposes only (see the module docstring).
 
     *gh_login* is the current gh identity, consulted only for the GitHub
     approved-plan rule. A None snapshot binds nothing.
     """
     if snapshot is None:
+        return []
+    if purpose is Purpose.APPROVAL_COMMENT and ctx.github and claim_hold:
         return []
     if purpose is Purpose.APPROVAL_COMMENT:
         kept = [c for c in snapshot.comments if _approval_binds(c, ctx)]
@@ -203,6 +227,8 @@ def bound_comments(
         kept = [c for c in snapshot.comments if _github_binds(c, purpose, gh_login)]
     else:
         kept = [c for c in snapshot.comments if _mcp_binds(c, purpose, ctx)]
+    if _claims_deny(purpose, ctx):
+        kept = [c for c in kept if c.id not in claimed_ids]
     return [_legacy(comment) for comment in kept]
 
 
@@ -218,6 +244,15 @@ def approved_plan_text(
     fetching. ``gh_login`` is supplied by callers that already have the
     current GitHub identity; MCP binding never needs it.
     """
-    comments = bound_comments(snapshot, ctx, Purpose.APPROVED_PLAN, gh_login=gh_login)
+    # Why: a plan of record is posted by a session, so it binds whoever reports
+    # having posted it; claims do not apply.
+    comments = bound_comments(
+        snapshot,
+        ctx,
+        Purpose.APPROVED_PLAN,
+        claimed_ids=frozenset(),
+        claim_hold=False,
+        gh_login=gh_login,
+    )
     body = comments[-1]["body"] if comments else None
     return body if isinstance(body, str) else None

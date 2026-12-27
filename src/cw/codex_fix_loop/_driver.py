@@ -491,7 +491,15 @@ def _load_comment_constraints(
     # Off GitHub the evaluator already kept only operator-id comments, so the
     # selector skips its login compare there.
     comment = select_constraint_comment(
-        bound_comments(snapshot, ctx, Purpose.CONSTRAINTS),
+        # Why no claims: a constraint only restricts, so it binds whoever
+        # reported posting it, and the newest one still wins (#4598).
+        bound_comments(
+            snapshot,
+            ctx,
+            Purpose.CONSTRAINTS,
+            claimed_ids=frozenset(),
+            claim_hold=False,
+        ),
         operator_login=ctx.operator_login,
         ticket_text=ticket_text,
         prefiltered=not ctx.github,

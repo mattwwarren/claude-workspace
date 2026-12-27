@@ -5435,18 +5435,18 @@ class TestCwContextWorkspacePath:
         assert "workspace_path" in context
         assert context["workspace_path"] is None
 
-    def test_schema_version_is_27(
+    def test_schema_version_is_28(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         make_git_repo: Callable[[str], Path],
     ) -> None:
-        """cw-context.json schema_version is current (27 after the derived
-        ``queue_metadata.plan_obligations`` key, #4255)."""
+        """cw-context.json schema_version is current (28 after the
+        ``queue_metadata`` reported-comment keys, #4598)."""
         from cw.context_schema import CW_CONTEXT_SCHEMA_VERSION
         from cw.spawn import spawn_create_impl
 
-        assert CW_CONTEXT_SCHEMA_VERSION == 27
+        assert CW_CONTEXT_SCHEMA_VERSION == 28
 
         client = _make_client(tmp_path, name="schema-v2-client")
         daemon = FakeNativeDaemonClient()
@@ -5461,7 +5461,7 @@ class TestCwContextWorkspacePath:
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
-        assert context["schema_version"] == 27
+        assert context["schema_version"] == 28
         assert context["bindings_block"].count(BINDINGS_BEGIN) == 1
 
 

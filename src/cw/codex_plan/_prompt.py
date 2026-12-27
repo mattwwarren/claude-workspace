@@ -35,8 +35,11 @@ from cw.gh import (
 )
 from cw.models import CODEX_BACKEND
 from cw.openai_strict_schema import to_openai_strict_schema
+from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from cw.codex_plan._result import ResumeDraft
     from cw.ticket_snapshot import TicketSnapshot
 
@@ -137,19 +140,29 @@ def _section(name: str, body: str) -> str:
 AGENT_ANALYSIS_LABEL: Final = "[agent analysis: not an operator decision]"
 
 
-def _comment_text(comment: dict[str, Any]) -> str:
+def _provenance_label(
+    comment: dict[str, Any], text: str, claimed_ids: Collection[str], held: bool
+) -> str | None:
+    """cw's label for one comment, None for one that may be operator text."""
+    if is_agent_authored(text) or is_pipeline_authored(text):
+        return AGENT_ANALYSIS_LABEL
+    if held:
+        return HELD_COMMENT_LABEL
+    return CLAIMED_COMMENT_LABEL if comment.get("id") in claimed_ids else None
+
+
+def _comment_text(
+    comment: dict[str, Any], claimed_ids: Collection[str], held: bool
+) -> str:
     author = comment.get("author")
     login = author.get("login") if isinstance(author, dict) else author
     created = comment.get("createdAt") or comment.get("created_at") or "unknown"
     body = comment.get("body")
     text = body if isinstance(body, str) else ""
-    label = (
-        f"\n{AGENT_ANALYSIS_LABEL}\n"
-        if is_agent_authored(text) or is_pipeline_authored(text)
-        else ""
-    )
+    label = _provenance_label(comment, text, claimed_ids, held)
+    suffix = f"\n{label}\n" if label is not None else ""
     return (
-        f"### Comment by {login or 'unknown'} at {created}\n\n{text.rstrip()}\n{label}"
+        f"### Comment by {login or 'unknown'} at {created}\n\n{text.rstrip()}\n{suffix}"
     )
 
 
@@ -164,7 +177,12 @@ def _assemble_ticket_text(head: str, rendered: list[str], dropped: int) -> str:
 
 
 def render_ticket_text(
-    body: str, comments: list[dict[str, Any]], *, cap: int = TICKET_TEXT_MAX_CHARS
+    body: str,
+    comments: list[dict[str, Any]],
+    *,
+    claimed_ids: Collection[str] = frozenset(),
+    held: bool = False,
+    cap: int = TICKET_TEXT_MAX_CHARS,
 ) -> TicketText:
     """Render *body* and *comments* (oldest first), capped at *cap* characters.
 
@@ -173,13 +191,15 @@ def render_ticket_text(
     provenance rule reads as agent analysis (an agent marker, a pipeline fixed
     header, a plan of record or a self-disclosure) is followed by
     :data:`AGENT_ANALYSIS_LABEL`, so the turn never takes it for an operator
-    decision (#3465). Oldest
-    comments are dropped first until the text fits; a body that alone exceeds
+    decision (#3465). Any other comment a session reported posting
+    (*claimed_ids*), and every other comment while an unresolved claim holds the
+    ticket (*held*), carries the ``cw.posted_comments`` label instead (#4598).
+    Oldest comments are dropped first until the text fits; a body that alone exceeds
     the cap is truncated with a note. A *cap* smaller than the fixed framing
     (about a hundred characters) cannot be honored and yields the framing.
     """
     head = f"## Ticket body\n\n{body.rstrip()}\n"
-    rendered = [_comment_text(c) for c in comments]
+    rendered = [_comment_text(c, claimed_ids, held) for c in comments]
     dropped = 0
     text = _assemble_ticket_text(head, rendered, dropped)
     while rendered and len(text) > cap:
@@ -195,21 +215,27 @@ def render_ticket_text(
     return TicketText(text=text, comments_total=len(comments), comments_dropped=dropped)
 
 
-def ticket_text_from_snapshot(snapshot: TicketSnapshot) -> TicketText:
+def ticket_text_from_snapshot(
+    snapshot: TicketSnapshot, *, claimed_ids: Collection[str], held: bool
+) -> TicketText:
     """Render a stored snapshot as the prompt's ticket text (RFC 0019 T2).
 
     Every comment, oldest first, under its display ``author`` (never
     ``author_id``); agent-authored ones are kept verbatim, as the live fetch
-    did. Same cap as :func:`render_ticket_text`.
+    did. Same cap and claim labels as :func:`render_ticket_text`.
     """
     comments: list[dict[str, Any]] = [
-        {"author": c.author, "created_at": c.created_at, "body": c.body}
+        {"id": c.id, "author": c.author, "created_at": c.created_at, "body": c.body}
         for c in snapshot.comments
     ]
-    return render_ticket_text(snapshot.body, comments)
+    return render_ticket_text(
+        snapshot.body, comments, claimed_ids=claimed_ids, held=held
+    )
 
 
-def prefetch_ticket(ticket_id: str, *, cwd: Path) -> TicketText | None:
+def prefetch_ticket(
+    ticket_id: str, *, cwd: Path, claimed_ids: Collection[str], held: bool
+) -> TicketText | None:
     """Fetch the GitHub ticket body and comments via ``gh``; ``None`` on failure."""
     body = fetch_issue_body(ticket_id, FETCH_COMMENTS_TIMEOUT, cwd=cwd)
     if body is None:
@@ -217,7 +243,7 @@ def prefetch_ticket(ticket_id: str, *, cwd: Path) -> TicketText | None:
     comments = fetch_issue_comments(ticket_id, FETCH_COMMENTS_TIMEOUT, cwd=cwd)
     if comments is None:
         return None
-    return render_ticket_text(body, comments)
+    return render_ticket_text(body, comments, claimed_ids=claimed_ids, held=held)
 
 
 def render_plan_prompt(

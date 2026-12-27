@@ -29,7 +29,7 @@ from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._ticket_view_helpers import make_task
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Collection, Sequence
     from pathlib import Path
 
     from cw.ticket_snapshot import SnapshotComment, TicketSnapshot
@@ -52,6 +52,26 @@ def _github(*operator_ids: str) -> SnapshotContext:
     return SnapshotContext(operator_ids=tuple(operator_ids), github=True)
 
 
+def _bound(
+    snapshot: TicketSnapshot | None,
+    ctx: SnapshotContext,
+    purpose: Purpose,
+    *,
+    claimed: Collection[str] = (),
+    hold: bool = False,
+    gh_login: str | None = None,
+) -> list[dict[str, object]]:
+    """``bound_comments`` with no reported comment unless the test names one."""
+    return bound_comments(
+        snapshot,
+        ctx,
+        purpose,
+        claimed_ids=frozenset(claimed),
+        claim_hold=hold,
+        gh_login=gh_login,
+    )
+
+
 def _ids(rows: Sequence[dict[str, object]]) -> list[object]:
     return [row["id"] for row in rows]
 
@@ -70,7 +90,7 @@ def test_operator_text_github_any_author_ignores_operator_ids() -> None:
     )
     # operator_ids is non-empty and matches nobody; GitHub ignores it entirely.
     for ctx in (_github(), _github("someone-else")):
-        rows = bound_comments(snapshot, ctx, Purpose.OPERATOR_TEXT)
+        rows = _bound(snapshot, ctx, Purpose.OPERATOR_TEXT)
         assert _ids(rows) == ["op", "other", "anon"]
 
 
@@ -86,13 +106,13 @@ def test_operator_text_mcp_binds_only_operator_ids() -> None:
         make_comment("empty", author_id="U-1", body=""),
         make_comment("blank", author_id="U-1", body="  \n"),
     )
-    rows = bound_comments(snapshot, _mcp("U-1"), Purpose.OPERATOR_TEXT)
+    rows = _bound(snapshot, _mcp("U-1"), Purpose.OPERATOR_TEXT)
     assert _ids(rows) == ["exact", "folded"]
 
 
 def test_operator_ids_are_casefolded_at_evaluation_not_only_the_comment() -> None:
     snapshot = _snapshot(make_comment("c", author_id="u-1"))
-    rows = bound_comments(snapshot, _mcp("U-1"), Purpose.OPERATOR_TEXT)
+    rows = _bound(snapshot, _mcp("U-1"), Purpose.OPERATOR_TEXT)
     assert _ids(rows) == ["c"]
 
 
@@ -106,7 +126,7 @@ def test_voided_dispositions_github_all_bodies() -> None:
         make_comment("stranger", author_id="stranger"),
         make_comment("empty", body=""),
     )
-    rows = bound_comments(snapshot, _github(), Purpose.VOIDED_AND_SETTLE)
+    rows = _bound(snapshot, _github(), Purpose.VOIDED_AND_SETTLE)
     assert _ids(rows) == ["op", "agent", "stranger", "empty"]
 
 
@@ -121,7 +141,7 @@ def test_voided_dispositions_mcp_bound_only() -> None:
         make_comment("stranger", author_id="U-2"),
         make_comment("empty", author_id="U-1", body=""),
     )
-    rows = bound_comments(snapshot, _mcp("U-1"), Purpose.VOIDED_AND_SETTLE)
+    rows = _bound(snapshot, _mcp("U-1"), Purpose.VOIDED_AND_SETTLE)
     # Same predicate as B2; an empty body is a valid settle/voided carrier.
     assert _ids(rows) == ["op", "folded", "empty"]
 
@@ -132,7 +152,7 @@ def test_voided_dispositions_mcp_bound_only() -> None:
 def _constraint(
     snapshot: TicketSnapshot, ctx: SnapshotContext, login: str | None
 ) -> str | None:
-    rows = bound_comments(snapshot, ctx, Purpose.CONSTRAINTS)
+    rows = _bound(snapshot, ctx, Purpose.CONSTRAINTS)
     chosen = select_constraint_comment(
         rows, operator_login=login, ticket_text=None, prefiltered=not ctx.github
     )
@@ -236,10 +256,10 @@ def test_plan_github_trusts_gh_login_ignores_agent_marker() -> None:
         make_comment("anon", body=PLAN_BODY, author_id=None),
     )
     ctx = _github("ignored")
-    rows = bound_comments(snapshot, ctx, Purpose.APPROVED_PLAN, gh_login="gh-login")
+    rows = _bound(snapshot, ctx, Purpose.APPROVED_PLAN, gh_login="gh-login")
     assert _ids(rows) == ["first", "agent"]
     # No resolved gh login: nothing binds.
-    assert bound_comments(snapshot, ctx, Purpose.APPROVED_PLAN) == []
+    assert _bound(snapshot, ctx, Purpose.APPROVED_PLAN) == []
 
 
 def test_plan_mcp_agent_marker_ignored_operator_id_required() -> None:
@@ -250,7 +270,7 @@ def test_plan_mcp_agent_marker_ignored_operator_id_required() -> None:
         make_comment("no-marker", body="not a plan", author_id="U-1"),
         make_comment("anon", body=PLAN_BODY, author_id=None),
     )
-    rows = bound_comments(snapshot, _mcp("U-1"), Purpose.APPROVED_PLAN)
+    rows = _bound(snapshot, _mcp("U-1"), Purpose.APPROVED_PLAN)
     assert _ids(rows) == ["plain", "agent"]
 
 
@@ -272,7 +292,7 @@ def test_null_or_blank_author_id_never_binds(
 ) -> None:
     snapshot = _snapshot(make_comment("c", body=body, author_id=author_id))
     # A blank id never matches even an operator_ids entry that is also blank-ish.
-    assert bound_comments(snapshot, _mcp("U-1", " "), purpose) == []
+    assert _bound(snapshot, _mcp("U-1", " "), purpose) == []
 
 
 @pytest.mark.parametrize("purpose", ALL_PURPOSES)
@@ -281,7 +301,7 @@ def test_empty_operator_ids_binds_nothing_on_mcp(purpose: Purpose) -> None:
         make_comment("a", body=PLAN_BODY + RESOLUTIONS_BODY, author_id="U-1"),
         make_comment("b", body=PLAN_BODY + RESOLUTIONS_BODY, author_id="operator"),
     )
-    assert bound_comments(snapshot, _mcp(), purpose) == []
+    assert _bound(snapshot, _mcp(), purpose) == []
 
 
 @pytest.mark.parametrize("purpose", ALL_PURPOSES)
@@ -291,7 +311,7 @@ def test_author_conflict_is_untrusted_all_purposes(purpose: Purpose) -> None:
         make_comment("flagged", body=body, author_id="U-1", author_conflict=True),
         make_comment("clean", body=body, author_id="U-1"),
     )
-    rows = bound_comments(snapshot, _mcp("U-1"), purpose)
+    rows = _bound(snapshot, _mcp("U-1"), purpose)
     assert _ids(rows) == ["clean"]
 
 
@@ -313,7 +333,7 @@ def test_approval_comment_binds_only_an_operator_identity(
         make_comment("blank", author_id=OPERATOR, body="  \n\t "),
         make_comment("conflict", author_id=OPERATOR, author_conflict=True),
     )
-    rows = bound_comments(snapshot, ctx_for(OPERATOR), Purpose.APPROVAL_COMMENT)
+    rows = _bound(snapshot, ctx_for(OPERATOR), Purpose.APPROVAL_COMMENT)
     assert _ids(rows) == ["op", "casefold"]
 
 
@@ -322,16 +342,16 @@ def test_approval_comment_binds_nothing_without_operator_ids(
     ctx_for: Callable[..., SnapshotContext],
 ) -> None:
     snapshot = _snapshot(make_comment("op", author_id=OPERATOR))
-    assert bound_comments(snapshot, ctx_for(), Purpose.APPROVAL_COMMENT) == []
-    assert bound_comments(snapshot, ctx_for("someone"), Purpose.APPROVAL_COMMENT) == []
+    assert _bound(snapshot, ctx_for(), Purpose.APPROVAL_COMMENT) == []
+    assert _bound(snapshot, ctx_for("someone"), Purpose.APPROVAL_COMMENT) == []
 
 
 def test_the_github_operator_text_rule_does_not_decide_an_approval() -> None:
     """GitHub binds a stranger's text for OPERATOR_TEXT, never for an approval."""
     snapshot = _snapshot(make_comment("stranger", author_id="stranger"))
     ctx = _github(OPERATOR)
-    assert _ids(bound_comments(snapshot, ctx, Purpose.OPERATOR_TEXT)) == ["stranger"]
-    assert bound_comments(snapshot, ctx, Purpose.APPROVAL_COMMENT) == []
+    assert _ids(_bound(snapshot, ctx, Purpose.OPERATOR_TEXT)) == ["stranger"]
+    assert _bound(snapshot, ctx, Purpose.APPROVAL_COMMENT) == []
 
 
 # --- B13: legacy dict shape and casefold scope ---
@@ -348,7 +368,7 @@ def test_legacy_dict_shape_and_casefold_only_on_mcp() -> None:
         ),
         make_comment("c2", body="anon", author_id=None, author=None),
     )
-    mcp_rows = bound_comments(snapshot, _mcp("user-id"), Purpose.VOIDED_AND_SETTLE)
+    mcp_rows = _bound(snapshot, _mcp("user-id"), Purpose.VOIDED_AND_SETTLE)
     assert mcp_rows == [
         {
             "id": "c1",
@@ -357,26 +377,23 @@ def test_legacy_dict_shape_and_casefold_only_on_mcp() -> None:
             "createdAt": "2026-11-18T12:00:00Z",
         }
     ]
-    github_rows = bound_comments(snapshot, _github(), Purpose.VOIDED_AND_SETTLE)
+    github_rows = _bound(snapshot, _github(), Purpose.VOIDED_AND_SETTLE)
     assert github_rows[1]["author"] is None
     assert github_rows[0]["author"] == {"login": "Display Name"}
     # GitHub plan compare is exact: only the identical-case login binds.
     plan = _snapshot(make_comment("p", body=PLAN_BODY, author_id="Gh-Login"))
-    assert (
-        bound_comments(plan, _github(), Purpose.APPROVED_PLAN, gh_login="gh-login")
-        == []
-    )
+    assert _bound(plan, _github(), Purpose.APPROVED_PLAN, gh_login="gh-login") == []
     assert _ids(
-        bound_comments(plan, _github(), Purpose.APPROVED_PLAN, gh_login="Gh-Login")
+        _bound(plan, _github(), Purpose.APPROVED_PLAN, gh_login="Gh-Login")
     ) == ["p"]
     # MCP casefolds: the same case difference binds on an operator id.
-    assert _ids(bound_comments(plan, _mcp("gh-login"), Purpose.APPROVED_PLAN)) == ["p"]
+    assert _ids(_bound(plan, _mcp("gh-login"), Purpose.APPROVED_PLAN)) == ["p"]
 
 
 def test_none_snapshot_binds_nothing() -> None:
     for purpose in ALL_PURPOSES:
-        assert bound_comments(None, _github(), purpose, gh_login="x") == []
-        assert bound_comments(None, _mcp("U-1"), purpose) == []
+        assert _bound(None, _github(), purpose, gh_login="x") == []
+        assert _bound(None, _mcp("U-1"), purpose) == []
 
 
 # --- SnapshotContext defaults ---
@@ -392,7 +409,7 @@ def test_default_snapshot_context_is_fail_closed() -> None:
     assert ctx.comments_readable is False
     snapshot = _snapshot(make_comment("c", author_id="operator"))
     for purpose in ALL_PURPOSES:
-        assert bound_comments(snapshot, ctx, purpose) == []
+        assert _bound(snapshot, ctx, purpose) == []
 
 
 @pytest.mark.parametrize(
@@ -558,3 +575,84 @@ def test_a_non_refreshing_context_ignores_the_courier(tmp_path: Path) -> None:
     assert ctx.resolve is read_for_stage
     assert ctx.resolve(make_task(), "review") is None
     assert calls == []
+
+
+# --- reported comments (#4598) ---
+
+_CLAIMED = "IC_kwDORXDxKc8AAAAB5JTa6A"
+
+
+@pytest.mark.parametrize("ctx", [_github(OPERATOR), _mcp(OPERATOR)], ids=["gh", "mcp"])
+@pytest.mark.parametrize("purpose", ALL_PURPOSES)
+def test_empty_claims_leave_every_purpose_unchanged(
+    purpose: Purpose, ctx: SnapshotContext
+) -> None:
+    """A claim on another ticket's comment is no claim here either."""
+    snapshot = _snapshot(
+        make_comment("op"),
+        make_comment("plan", body=PLAN_BODY),
+        make_comment("res", body=RESOLUTIONS_BODY),
+        make_comment("agent", agent_authored=True),
+        make_comment("stranger", author_id="stranger"),
+    )
+    assert _bound(snapshot, ctx, purpose, claimed=["elsewhere"]) == _bound(
+        snapshot, ctx, purpose
+    )
+
+
+@pytest.mark.parametrize("ctx", [_github(OPERATOR), _mcp(OPERATOR)], ids=["gh", "mcp"])
+def test_claimed_id_denies_approval_both_trackers(ctx: SnapshotContext) -> None:
+    snapshot = _snapshot(make_comment(_CLAIMED), make_comment("op"))
+    rows = _bound(snapshot, ctx, Purpose.APPROVAL_COMMENT, claimed=[_CLAIMED])
+    assert _ids(rows) == ["op"]
+
+
+def test_claimed_id_denies_voided_off_github() -> None:
+    snapshot = _snapshot(make_comment(_CLAIMED), make_comment("op"))
+    rows = _bound(
+        snapshot, _mcp(OPERATOR), Purpose.VOIDED_AND_SETTLE, claimed=[_CLAIMED]
+    )
+    assert _ids(rows) == ["op"]
+
+
+def test_claimed_void_and_disposition_bind_on_github() -> None:
+    """A marked comment's void block binds on GitHub, so a claimed one's does too."""
+    snapshot = _snapshot(make_comment(_CLAIMED))
+    rows = _bound(
+        snapshot, _github(OPERATOR), Purpose.VOIDED_AND_SETTLE, claimed=[_CLAIMED]
+    )
+    assert _ids(rows) == [_CLAIMED]
+
+
+@pytest.mark.parametrize("ctx", [_github(OPERATOR), _mcp(OPERATOR)], ids=["gh", "mcp"])
+@pytest.mark.parametrize("hold", [False, True])
+def test_claimed_plan_of_record_binds(ctx: SnapshotContext, hold: bool) -> None:
+    snapshot = _snapshot(make_comment(_CLAIMED, body=PLAN_BODY))
+    rows = _bound(
+        snapshot,
+        ctx,
+        Purpose.APPROVED_PLAN,
+        claimed=[_CLAIMED],
+        hold=hold,
+        gh_login=OPERATOR,
+    )
+    assert _ids(rows) == [_CLAIMED]
+
+
+@pytest.mark.parametrize("ctx", [_github(OPERATOR), _mcp(OPERATOR)], ids=["gh", "mcp"])
+@pytest.mark.parametrize("purpose", [Purpose.OPERATOR_TEXT, Purpose.CONSTRAINTS])
+def test_claimed_objection_and_constraint_still_bind(
+    purpose: Purpose, ctx: SnapshotContext
+) -> None:
+    snapshot = _snapshot(make_comment(_CLAIMED, body=RESOLUTIONS_BODY))
+    rows = _bound(snapshot, ctx, purpose, claimed=[_CLAIMED], hold=True)
+    assert _ids(rows) == [_CLAIMED]
+
+
+def test_hold_denies_approval_github_only() -> None:
+    snapshot = _snapshot(make_comment("op"))
+    purpose = Purpose.APPROVAL_COMMENT
+    assert _bound(snapshot, _github(OPERATOR), purpose, hold=True) == []
+    assert _ids(_bound(snapshot, _mcp(OPERATOR), purpose, hold=True)) == ["op"]
+    voided = _bound(snapshot, _github(OPERATOR), Purpose.VOIDED_AND_SETTLE, hold=True)
+    assert _ids(voided) == ["op"]
