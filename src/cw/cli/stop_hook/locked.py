@@ -82,8 +82,8 @@ def _peek_session_for_stop(cw_session_id: str) -> Session | None:
 
     ``save_state`` writes atomically, so the read is never torn (#2566). A
     failed read is logged at WARNING, never raised. Used by the pre-lock
-    sentinel step and by the #4034 session lookup at the pre-lock
-    ``background_tasks`` return.
+    sentinel step and by ``signal_stop``'s own snapshot, which serves the
+    #4595 foreign-hook check and the #4034 pre-lock early-return records.
     """
     try:
         return next((s for s in load_state().sessions if s.id == cw_session_id), None)
@@ -95,6 +95,20 @@ def _peek_session_for_stop(cw_session_id: str) -> Session | None:
             exc_info=True,
         )
         return None
+
+
+def _is_foreign_hook(session: Session, claude_session_id: object) -> bool:
+    """True when this Claude Stop hook cannot belong to *session*.
+
+    Two cases: the hook's Claude UUID does not start with the session's
+    ``surface_ref`` (#285), or the session is a local executor's (it has a
+    liveness handle), which is not a Claude worker at all (#4595).
+    """
+    return session.local_liveness is not None or (
+        isinstance(claude_session_id, str)
+        and session.surface_ref is not None
+        and not claude_session_id.startswith(session.surface_ref)
+    )
 
 
 def _prepare_sentinel_before_lock(
@@ -286,11 +300,13 @@ def _resolve_stop_under_lock(
         # apply that sentinel to the new session's task, reverting it to PENDING.
         # Fix: drop any DAEMON-origin hook whose Claude UUID doesn't match this
         # session's surface_ref (the 8-char prefix stored at spawn time).
-        if (
-            isinstance(claude_session_id, str)
-            and session.surface_ref is not None
-            and not claude_session_id.startswith(session.surface_ref)
-        ):
+        #
+        # #4595: a session with a local liveness handle (codex, opencode) is not
+        # a Claude worker, so a Claude Stop hook in its worktree (a `claude -p`
+        # reviewer loading a leftover settings.local.json) never belongs to it.
+        # signal_stop applies the same check before its pre-lock effects; this
+        # one is authoritative.
+        if _is_foreign_hook(session, claude_session_id):
             return _StopSkipped(StopEarlyReturn.STALE_CLAUDE_SESSION, session)
 
         # Issue #176 Layer 1: headless backstop.
