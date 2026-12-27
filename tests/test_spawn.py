@@ -1247,8 +1247,8 @@ def _entry_hooks(entry: dict[str, object]) -> list[dict[str, object]]:
 class TestHookSettingsTemplate:
     """The settings.local.json template wires both hooks (#940 R5 + #147)."""
 
-    def test_template_has_pretooluse_guard_and_preserves_stop(self) -> None:
-        """PreToolUse/Bash/cw guard-cwd is present; Stop/cw signal-stop preserved."""
+    def test_template_has_stop_hook(self) -> None:
+        """Stop/cw signal-stop is present."""
         from cw.spawn_hooks import _build_hook_settings
 
         built = _build_hook_settings(_FAKE_CONTEXT_PATH)
@@ -1259,93 +1259,22 @@ class TestHookSettingsTemplate:
             for entry in stop_entries
         )
 
-        pretooluse_entries = _hook_entries(built, "PreToolUse")
-        assert any(
-            entry.get("matcher") == "Bash"
-            and _entry_hooks(entry)[0]["command"] == "cw guard-cwd"
-            for entry in pretooluse_entries
-        )
+    def test_only_pretooluse_hook_is_the_subagent_stamp(self) -> None:
+        """#4596: no refusing Bash or Monitor hook is written for a worker.
 
-    def test_template_includes_busy_wait_guard_pretooluse(self) -> None:
-        """#1946: guard-busy-wait rides the SAME Bash entry as guard-cwd.
-
-        Encodes the shape directly: exactly one "Bash"-matched PreToolUse
-        entry exists, and both commands sit in that one entry's hooks list.
-        A second top-level "Bash" entry would be a different (unverified)
-        dispatch question about how Claude Code handles duplicate matchers.
-        """
-        from cw.spawn_hooks import _build_hook_settings
-
-        entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
-        bash_entries = [e for e in entries if e.get("matcher") == "Bash"]
-        assert len(bash_entries) == 1
-
-        commands = [hook["command"] for hook in _entry_hooks(bash_entries[0])]
-        assert commands == [
-            "cw guard-cwd",
-            "cw guard-busy-wait",
-            "cw background-tool-guard-pre",
-            "cw guard-hook-install",
-            "cw guard-git-stash",
-            "cw guard-host-kill",
-        ]
-
-    def test_pretooluse_commands_stay_unguarded_literals(self) -> None:
-        """#2226 guarded the Stop hook ONLY — PreToolUse commands are untouched.
-
-        The PreToolUse commands still pay an interpreter start per
-        invocation; wrapping them is a separate (unfiled) question. Pinning
-        the bare literals here makes any future guard an explicit decision
-        rather than a copy-paste side effect.
-        """
-        from cw.spawn_hooks import _build_hook_settings
-
-        entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
-        commands = [
-            hook["command"] for entry in entries for hook in _entry_hooks(entry)
-        ]
-        assert commands == [
-            "cw guard-cwd",
-            "cw guard-busy-wait",
-            "cw background-tool-guard-pre",
-            "cw guard-hook-install",
-            "cw guard-git-stash",
-            "cw guard-host-kill",
-            "cw agent-spawn-pre",
-            "cw background-tool-guard-pre",
-        ]
-
-    def test_hook_settings_template_includes_agent_spawn_pretooluse(self) -> None:
-        """#1646: a subagent-tool PreToolUse entry sits alongside the Bash guard."""
-        from cw.spawn_hooks import _AGENT_TOOL_MATCHER, _build_hook_settings
-
-        entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
-        assert any(
-            entry.get("matcher") == _AGENT_TOOL_MATCHER
-            and _entry_hooks(entry)[0]["command"] == "cw agent-spawn-pre"
-            for entry in entries
-        )
-        # Must not regress the pre-existing Bash guard entry.
-        assert any(entry.get("matcher") == "Bash" for entry in entries)
-
-    def test_hook_settings_template_includes_monitor_pretooluse(self) -> None:
-        """#2303: a Monitor-matched entry runs the background-tool guard.
-
-        Written into the same worktree-level PreToolUse block as the Bash and
-        Agent/Task entries, which is the settings surface every headless
-        worker (and its subagents, which share the worktree cwd) loads.
+        ``cw agent-spawn-pre`` keeps the counter the Stop hook reads. The bare
+        literal also pins that #2226's shell guard covers the Stop hook only.
         """
         from cw.spawn_hooks import _AGENT_TOOL_MATCHER, _build_hook_settings
 
         entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
-        monitor_entries = [e for e in entries if e.get("matcher") == "Monitor"]
-        assert len(monitor_entries) == 1
-        assert _entry_hooks(monitor_entries[0]) == [
-            {"type": "command", "command": "cw background-tool-guard-pre"}
+
+        assert entries == [
+            {
+                "matcher": _AGENT_TOOL_MATCHER,
+                "hooks": [{"type": "command", "command": "cw agent-spawn-pre"}],
+            }
         ]
-        # Alongside, not replacing, the pre-existing entries.
-        assert any(entry.get("matcher") == "Bash" for entry in entries)
-        assert any(entry.get("matcher") == _AGENT_TOOL_MATCHER for entry in entries)
 
     def test_hook_settings_template_has_no_posttooluse_agent_spawn_entry(self) -> None:
         """#1947: the PostToolUse:Agent decrement wiring is removed.
@@ -5747,7 +5676,7 @@ class TestCwContextMergeGateIgnorePaths:
 
 
 class TestCwContextLaneStamp:
-    """_write_hook_context stamps the #1946 lane key the busy-wait guard reads."""
+    """_write_hook_context stamps the #1946 lane key the hooks read."""
 
     def test_write_hook_context_stamps_lane(
         self, tmp_config_dir: Path, tmp_path: Path

@@ -113,7 +113,6 @@ _CW_MODELS_REEXPORTS = frozenset(
         "AGENT_SPAWN_SESSION_ID_KEY",
         "AGENT_SPAWN_STAMP_KEY",
         "AGENT_SPAWN_UNRESOLVED_COUNT_KEY",
-        "BASH_TOOL_NAME",
         "CLAUDE_NATIVE_BACKEND",
         "CODEX_BACKEND",
         "CONTEXT_JSON_RELATIVE_PATH",
@@ -122,7 +121,6 @@ _CW_MODELS_REEXPORTS = frozenset(
         "DEFAULT_DISK_PRESSURE_MIN_FREE_INODES",
         "DEFAULT_GLOBAL_ATTEMPT_CEILING",
         "HOOK_CONTEXT_RELATIVE_PATH",
-        "MONITOR_TOOL_NAME",
         "OPENCODE_BACKEND",
         "STAGED_EMIT_RESULT_KEY",
         "WORKER_TMPDIR_RELATIVE_PATH",
@@ -222,8 +220,8 @@ class TestImportSurface:
     """``from cw.models.orchestrator_config import X`` keeps working for every X."""
 
     def test_expected_exports_size(self) -> None:
-        assert len(_CW_MODELS_REEXPORTS) == 31
-        assert len(EXPECTED_EXPORTS) == 32
+        assert len(_CW_MODELS_REEXPORTS) == 29
+        assert len(EXPECTED_EXPORTS) == 30
 
     def test_all_matches_full_surface(self) -> None:
         assert set(pkg.__all__) == EXPECTED_EXPORTS

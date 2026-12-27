@@ -18,18 +18,21 @@ from pathlib import Path
 import pytest
 
 from cw.config import load_state
+from cw.exceptions import HookContextConflictError
 from cw.models import (
-    BASH_TOOL_NAME,
     HOOK_CONTEXT_RELATIVE_PATH,
     ClientConfig,
     SessionPurpose,
     SessionStatus,
 )
-from cw.native_daemon import FakeNativeDaemonClient
+from cw.native_daemon import FakeNativeDaemonClient, daemon_worker_tmpdir_env
 from cw.session_retention import prune_sessions
 from cw.spawn import spawn_create_impl
 from cw.spawn_hooks import (
+    _AGENT_TOOL_MATCHER,
     KeptHookFiles,
+    _build_hook_settings,
+    check_worker_settings,
     clear_stale_main_checkout_hooks,
     remove_cw_hook_files,
     remove_main_checkout_hook_files,
@@ -44,6 +47,30 @@ from tests._shared.stop_hook_context import (
 _OWNER = "orch0001"
 _OTHER = "orch0002"
 _LOGGER = "cw.spawn_hooks"
+
+# The PreToolUse entries a release before #4596 wrote, copied from a real
+# worker's settings file. A literal, so it cannot follow the current template.
+_OLD_PRE_TOOL_USE: list[dict[str, object]] = [
+    {
+        "matcher": "Bash",
+        "hooks": [
+            {"type": "command", "command": "cw guard-cwd"},
+            {"type": "command", "command": "cw guard-busy-wait"},
+            {"type": "command", "command": "cw background-tool-guard-pre"},
+            {"type": "command", "command": "cw guard-hook-install"},
+            {"type": "command", "command": "cw guard-git-stash"},
+            {"type": "command", "command": "cw guard-host-kill"},
+        ],
+    },
+    {
+        "matcher": "^(Agent|Task)$",
+        "hooks": [{"type": "command", "command": "cw agent-spawn-pre"}],
+    },
+    {
+        "matcher": "Monitor",
+        "hooks": [{"type": "command", "command": "cw background-tool-guard-pre"}],
+    },
+]
 
 
 def _paths(worktree: Path) -> tuple[Path, Path, Path]:
@@ -160,9 +187,9 @@ def test_non_cw_entries_survive(tmp_path: Path) -> None:
     assert isinstance(hooks, dict)
     pre_tool_use = hooks["PreToolUse"]
     assert isinstance(pre_tool_use, list)
-    bash_entry = pre_tool_use[0]
-    assert bash_entry["matcher"] == BASH_TOOL_NAME
-    bash_entry["hooks"].append({"type": "command", "command": "echo operator"})
+    agent_entry = pre_tool_use[0]
+    assert agent_entry["matcher"] == _AGENT_TOOL_MATCHER
+    agent_entry["hooks"].append({"type": "command", "command": "echo operator"})
     _write_settings(tmp_path, settings)
 
     _remove(tmp_path)
@@ -173,13 +200,106 @@ def test_non_cw_entries_survive(tmp_path: Path) -> None:
         "hooks": {
             "PreToolUse": [
                 {
-                    "matcher": BASH_TOOL_NAME,
+                    "matcher": _AGENT_TOOL_MATCHER,
                     "hooks": [{"type": "command", "command": "echo operator"}],
                 }
             ]
         },
     }
     assert not _paths(tmp_path)[0].exists()
+
+
+def _install_old_pre_tool_use(worktree: Path) -> dict[str, object]:
+    """Give *worktree* a pre-#4596 settings file; return the parsed settings."""
+    settings = _settings(worktree)
+    hooks = settings["hooks"]
+    assert isinstance(hooks, dict)
+    hooks["PreToolUse"] = json.loads(json.dumps(_OLD_PRE_TOOL_USE))
+    _write_settings(worktree, settings)
+    return settings
+
+
+def test_retired_guard_hooks_are_removed(tmp_path: Path) -> None:
+    """#4596: hooks an older cw wrote are cw's own, so removal strips them."""
+    _write_files(tmp_path)
+    _install_old_pre_tool_use(tmp_path)
+
+    _remove(tmp_path)
+
+    assert [p.exists() for p in _paths(tmp_path)] == [False, False, False]
+
+
+def test_operator_command_beside_retired_guard_hooks_survives(tmp_path: Path) -> None:
+    _write_files(tmp_path)
+    settings = _install_old_pre_tool_use(tmp_path)
+    hooks = settings["hooks"]
+    assert isinstance(hooks, dict)
+    operator = {"type": "command", "command": "echo operator"}
+    hooks["PreToolUse"][0]["hooks"].append(operator)
+    _write_settings(tmp_path, settings)
+
+    _remove(tmp_path)
+
+    assert _settings(tmp_path) == {
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [operator]}]}
+    }
+
+
+# ---------------------------------------------------------------------------
+# check_worker_settings on a worktree an older cw provisioned (#4596)
+# ---------------------------------------------------------------------------
+
+_PROFILE_KEYS: dict[str, object] = {
+    "disableBundledSkills": True,
+    "syncClaudeAiSkills": False,
+    "syncClaudeAiPlugins": False,
+    "skillOverrides": {"some-skill": "off"},
+    "enabledPlugins": {"some-plugin@builtin": False},
+}
+
+
+def _check(worktree: Path) -> None:
+    """Run the replace check as a respawn without a worker profile does."""
+    context, _lock, settings_path = _paths(worktree)
+    generated: dict[str, object] = {
+        **_build_hook_settings(context.resolve()),
+        "env": daemon_worker_tmpdir_env(worktree.resolve()),
+    }
+    check_worker_settings(worktree, context, settings_path, generated)
+
+
+def test_old_guard_settings_are_replaceable(tmp_path: Path) -> None:
+    _write_files(tmp_path)
+    _install_old_pre_tool_use(tmp_path)
+
+    _check(tmp_path)
+
+
+def test_old_guard_settings_with_a_worker_profile_are_replaceable(
+    tmp_path: Path,
+) -> None:
+    """The profile opt-out compares whole files, so it needs the strip too."""
+    _write_files(tmp_path)
+    _write_settings(tmp_path, {**_install_old_pre_tool_use(tmp_path), **_PROFILE_KEYS})
+
+    _check(tmp_path)
+
+
+@pytest.mark.parametrize("extra", [{}, _PROFILE_KEYS])
+def test_old_guard_settings_with_an_operator_hook_are_refused(
+    tmp_path: Path, extra: dict[str, object]
+) -> None:
+    _write_files(tmp_path)
+    settings = {**_install_old_pre_tool_use(tmp_path), **extra}
+    hooks = settings["hooks"]
+    assert isinstance(hooks, dict)
+    hooks["PreToolUse"][0]["hooks"].append(
+        {"type": "command", "command": "echo operator"}
+    )
+    _write_settings(tmp_path, settings)
+
+    with pytest.raises(HookContextConflictError):
+        _check(tmp_path)
 
 
 def test_operator_tmpdir_override_survives(tmp_path: Path) -> None:

@@ -843,18 +843,6 @@ def test_operator_settings_local_json_is_left_byte_identical(
     assert settings.read_bytes() == b'{"permissions": {"allow": ["Bash(ls)"]}}\n'
 
 
-def test_guard_cwd_allows_bash_in_the_workspace(
-    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
-) -> None:
-    ws = make_git_repo("ws-guard")
-    write_clients_yaml(ClientSpec("guard-client", ws))
-    assert _invoke("-c", "guard-client").exit_code == 0
-
-    hook = _invoke_hook_command("guard-cwd", {"cwd": str(ws), "tool_name": "Bash"})
-
-    assert hook.exit_code == 0, hook.output
-
-
 def test_stale_files_of_a_terminal_session_are_removed_at_start(
     daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
 ) -> None:

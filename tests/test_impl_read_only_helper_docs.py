@@ -18,10 +18,12 @@ other commands do rather than spawn instructions of their own.
 six role names are not registered agent types (then-residual gap R7); the
 resolution is that they never were types — they are prompt-defined roles that
 already ran as implicitly-general-purpose agents, so naming ``general-purpose``
-is behavior-preserving. That closed the inventory, which is what let
-``classify_spawn`` flip from record-only to deny on an omitted type. Registering
-any of the six as real agents was #2253's question, and #2253 decided they stay
-prompt-defined roles; ``TestReviewSweepSitesAreTyped`` pins that decision.
+is behavior-preserving. Registering any of the six as real agents was #2253's
+question, and #2253 decided they stay prompt-defined roles;
+``TestReviewSweepSitesAreTyped`` pins that decision.
+
+Typing a spawn and never forking are advice (#4596, RFC 0028 G1). cw refuses
+only a named spawn (#2688).
 """
 
 from __future__ import annotations
@@ -36,6 +38,8 @@ from tests._shared.workflow_text import (
     _agent_frontmatter,
     _appendix,
     _cmd,
+    _norm,
+    _section_between,
 )
 
 _COMMANDS_ROOT = Path(__file__).resolve().parents[1] / ".claude" / "commands"
@@ -86,6 +90,9 @@ class TestImplDocSpawnRules:
         assert 'subagent_type: "Read Only Helper"' in content
         assert "#2211" in content
 
+    def test_impl_doc_claims_no_fork_refusal(self) -> None:
+        assert "refuses an explicit fork" not in _cmd("auto-dev-impl.md")
+
     def test_impl_doc_forbids_forking(self) -> None:
         content = _cmd("auto-dev-impl.md")
 
@@ -96,19 +103,14 @@ class TestImplDocSpawnRules:
 
         assert "Read-only helper spawns: capability, not instruction (#2211)" in content
 
-    def test_appendix_states_the_omitted_type_refusal(self) -> None:
-        """Round 1 shipped this case record-only; the appendix must not still
-        say so, or it understates what the guard now refuses."""
-        content = _appendix("impl")
+    def test_appendix_states_fork_and_untyped_are_not_refused(self) -> None:
+        """#4596 removed both refusals; the docs must not promise them."""
+        section = _norm(_appendix_refusal_section())
 
-        assert "`subagent_type` **not named at all** → **refused**" in content
-
-    def test_appendix_explains_what_unblocked_the_refusal(self) -> None:
-        """The inventory is the whole argument for denying — keep it on record."""
-        content = _appendix("impl")
-
-        assert "Why the omitted case was gated behind an inventory" in content
-        assert "#2253" in content
+        assert "A fork, a blank `subagent_type` and an omitted one are allowed" in (
+            section
+        )
+        assert "→ **refused**" not in section
 
     def test_appendix_drops_the_open_2253_phrasing(self) -> None:
         content = _appendix("impl")
@@ -122,19 +124,20 @@ class TestImplDocSpawnRules:
     def test_appendix_states_the_residual_gaps(self) -> None:
         content = _appendix("impl")
 
-        for gap in ("R1", "R4", "R7"):
+        for gap in ("R1", "R4"):
             assert gap in content
 
     def test_appendix_points_at_the_deferred_half(self) -> None:
         assert "#2248" in _appendix("impl")
 
 
-def _appendix_refusal_list() -> str:
-    """The impl appendix's "What `cw agent-spawn-pre` now refuses" list."""
-    content = _appendix("impl")
-    start = content.index("### What `cw agent-spawn-pre` now refuses")
-    end = content.index("**Why the omitted case was gated behind an inventory.**")
-    return content[start:end]
+def _appendix_refusal_section() -> str:
+    """The impl appendix's "What `cw agent-spawn-pre` refuses" section."""
+    return _section_between(
+        _appendix("impl"),
+        "### What `cw agent-spawn-pre` refuses",
+        "### The config gate",
+    )
 
 
 class TestNamedSpawnDocs:
@@ -154,7 +157,7 @@ class TestNamedSpawnDocs:
         assert "An unnamed or forked spawn" not in content
 
     def test_appendix_refusal_list_names_the_named_spawn(self) -> None:
-        section = _appendix_refusal_list()
+        section = _appendix_refusal_section()
 
         assert "non-blank `name`" in section
         assert "#2688" in section
@@ -195,23 +198,16 @@ class TestAgentSpawnRule:
     def test_spawn_rule_names_the_read_only_helper_alternative(self) -> None:
         assert "Read Only Helper" in self._rule()
 
-    def test_spawn_rule_states_the_explicit_fork_refusal(self) -> None:
+    def test_spawn_rule_advises_against_a_fork_without_claiming_a_refusal(self) -> None:
         rule = self._rule()
 
         assert "Never fork" in rule
-        assert "refuses an explicit fork" in rule
+        assert "cw agent-spawn-pre" not in rule
+        assert "refuses" not in rule
 
     def test_spawn_rule_does_not_leave_2253_open(self) -> None:
         """#2253 is settled; the rule must not still say it is tracking."""
         assert "tracks whether" not in self._rule()
-
-    def test_spawn_rule_states_deny_on_omission(self) -> None:
-        """Round 1 could only promise a WARN here; the rule now promises a
-        refusal, and must not be left describing the weaker behavior."""
-        rule = self._rule()
-
-        assert "refuses an omitted type" in rule
-        assert "warns on an omitted type" not in rule
 
 
 class TestBareSpawnSitesAreTyped:
@@ -286,7 +282,7 @@ _RENAMED_REVIEW_SWEEP_ROLES = (
 
 
 class TestReviewSweepSitesAreTyped:
-    """The inventory gap that gated deny-on-omission, closed and pinned.
+    """The last untyped spawn sites, typed and pinned.
 
     Asserted per row rather than by occurrence count: a count passes no matter
     which rows carry the type, so it would not notice one role losing it.
@@ -342,7 +338,7 @@ class TestReviewMdWasAlreadyClean:
     """``review.md`` needed no edit — its table already names real types.
 
     Pinned rather than merely asserted in prose: this file is the record that
-    the inventory behind deny-on-omission was actually checked here, so a
+    the spawn-site inventory was actually checked here, so a
     later edit that drops the Agent Type column has to argue with a test.
     """
 
