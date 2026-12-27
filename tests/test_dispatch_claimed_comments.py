@@ -403,3 +403,27 @@ def _context_files(client: ClientConfig) -> list[Path]:
 
     path = worktree_path_for(client, f"{client.feature_branch_prefix}/7")
     return [path / ".claude" / "cw-context.json"]
+
+
+def test_a_comment_without_an_id_is_no_match(
+    gh: FakeGhCli, clients: dict[str, ClientConfig]
+) -> None:
+    comment = {"id": "", "url": _URL, "body": "done"}
+    gh.reply(
+        *("issue", "view", "7", "--json", "comments"),
+        stdout=json.dumps({"comments": [comment]}),
+    )
+    seed_queue([_row(_URL)])
+    sweep_claimed_comments(clients)
+    (row,) = load_dev_queue().tasks
+    assert claimed_ids(row) == {_URL}
+    assert row.posted_comments[0].no_match is True
+
+
+def test_the_budget_does_not_defer_a_stored_snapshot_read(tmp_path: Path) -> None:
+    clients = _register(tmp_path, bindings_linear_mcp())
+    seed_queue([_row("lin-1")])
+    ticks = iter([0.0, CLAIM_SWEEP_BUDGET_SECONDS])
+    sweep_claimed_comments(clients, clock=lambda: next(ticks))
+    (row,) = load_dev_queue().tasks
+    assert row.posted_comments[0].looked_up is True

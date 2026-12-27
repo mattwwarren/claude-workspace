@@ -6565,3 +6565,17 @@ def test_post_failure_reason_is_kept() -> None:
     payload = _plan_pending_payload(post_failure_reason="gh exited 1")
     result = AutoDevResult.model_validate(payload)
     assert result.post_failure_reason == "gh exited 1"
+
+
+def test_wrongly_typed_report_fields_are_dropped_with_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    payload = _plan_pending_payload(
+        posted_comment_ids="IC_a", post_failure_reason=["gh exited 1"]
+    )
+    with caplog.at_level(logging.WARNING):
+        result = AutoDevResult.model_validate(payload)
+    assert result.posted_comment_ids == []
+    assert result.post_failure_reason is None
+    assert "posted_comment_ids is not a list" in caplog.text
+    assert "post_failure_reason is not a string" in caplog.text

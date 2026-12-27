@@ -28,6 +28,7 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NoReturn
+from unittest.mock import Mock
 
 import pytest
 from freezegun import freeze_time
@@ -1693,3 +1694,29 @@ def test_stop_survives_an_unexpected_lookup_error(
 
     assert "claimed comment lookup skipped at session stop" in caplog.text
     assert "disk detail" not in caplog.text
+
+
+def test_stop_without_a_reported_id_looks_nothing_up(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+) -> None:
+    from cw.dispatch import claimed_comments
+
+    lookup = Mock()
+    monkeypatch.setattr(claimed_comments, "resolve_ticket_claims", lookup)
+    worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo, conflict=False)
+    _stop_4145(worktree)
+    lookup.assert_not_called()
+
+
+def test_a_stop_without_a_ticket_reads_no_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cw.cli.stop_hook import command
+
+    read = Mock()
+    monkeypatch.setattr(command, "load_dev_queue", read)
+    command._look_up_claimed_comments(_make_daemon_session(), {})
+    read.assert_not_called()

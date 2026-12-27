@@ -747,3 +747,12 @@ def test_a_mismatched_readback_keeps_the_id(tracker: _FakeTracker) -> None:
     result = tp.post_parts(TICKET, ("one",), cwd=None)
     assert result.reason is tp.PostReason.READBACK_MISMATCH
     assert [p.id for p in result.posted] == [_observed_comments()[0]["id"]]
+
+
+def test_a_non_text_id_reads_as_none(tracker: _FakeTracker) -> None:
+    entry = {**_comment(f"{URL_BASE}1", agent_marked_body("one")), "id": 5}
+    tracker.results = [_proc(0, f"{URL_BASE}1\n")]
+    tracker.comments.append(entry)
+    result = tp.post_parts(TICKET, ("one",), cwd=None)
+    assert result.status is tp.PostStatus.POSTED
+    assert [p.id for p in result.posted] == [None]
