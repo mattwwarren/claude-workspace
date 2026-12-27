@@ -357,7 +357,9 @@ def harness(
             head=head,
             monkeypatch=monkeypatch,
         )
-        monkeypatch.setattr("cw.tracker_post._read_back", lambda *_a, **_k: None)
+        monkeypatch.setattr(
+            "cw.tracker_post._read_back", lambda *_a, **_k: (None, None)
+        )
         h.set_cw("review converge config", _BLOCKING)
         h.set_cw("dev-queue adopted-prs", GhReply(0, "", ""))
         h.set_cw("review debt file", _DEBT_COMPLETE)

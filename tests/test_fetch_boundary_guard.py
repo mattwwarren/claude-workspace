@@ -59,6 +59,8 @@ _ALLOWLIST: Final[dict[str, str]] = {
     "cw/dev_queue/lifecycle.py": "sign-off: lifecycle reads the plan of record",
     "cw/dev_queue/requeue/plan_guard.py": "sign-off: requeue reads the plan of record",
     # With a stated reason.
+    "cw/dispatch/claimed_comments.py": "id lookup for reported comments, not a"
+    " stage read",
     "cw/tracker_post.py": "post-comment dedup read-back of the comment just posted",
     "cw/sprint.py": "sprint planning reads issue bodies, outside any stage",
     "cw/review_debt_filing/": "debt filing reads bodies to link and dedupe tickets",
@@ -67,7 +69,7 @@ _ALLOWLIST: Final[dict[str, str]] = {
 }
 
 #: Pinned maximum entry count. Lower it when an entry is deleted.
-_ALLOWLIST_CEILING: Final = 14
+_ALLOWLIST_CEILING: Final = 15
 
 #: Files that had a fetch call before T2 and must now read the snapshot instead.
 _MUST_BE_CLEAN: Final = (

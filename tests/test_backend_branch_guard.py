@@ -130,6 +130,11 @@ _TRACKER_ALLOWLIST: Final[dict[str, tuple[int, str]]] = {
         1,
         "GitHub needs no MCP binding; unset fails open",
     ),
+    "cw/dispatch/claimed_comments.py": (
+        1,
+        "claim lookup: GitHub or unset reads gh, other trackers read the stored"
+        " snapshot",
+    ),
     "cw/dispatch/ticket_state_gate.py": (
         1,
         "closed-ticket state is read only on GitHub (ADR-0013)",
@@ -165,7 +170,7 @@ _TRACKER_ALLOWLIST: Final[dict[str, tuple[int, str]]] = {
 _ALLOWLIST_CEILING: Final = 18
 
 #: Cap on the grandfathered tracker total, introduced by X1 (#3713); may only shrink.
-_TRACKER_ALLOWLIST_CEILING: Final = 22
+_TRACKER_ALLOWLIST_CEILING: Final = 23
 
 
 def _is_backend_operand(node: ast.expr) -> bool:

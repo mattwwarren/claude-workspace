@@ -30,6 +30,7 @@ from cw.models.gate_block import GateBlockBackoff
 from cw.models.merge_prerequisite import MergePrerequisite
 from cw.models.operator_constraint import OperatorConstraint
 from cw.models.operator_resolution import OperatorResolution
+from cw.models.posted_comment import ClaimedComment
 from cw.models.pr_ref import (
     BLOCKED_ON_PR_JSON_SCHEMA,
     PrRef,
@@ -751,6 +752,12 @@ class TicketTask(BaseModel):
     # (a compare-and-set); read only through cw.plan_ledger.read_ledger, which
     # checks the file's bytes against it.
     plan_ledger_digest: str | None = None
+    # GitHub #4598 (RFC 0028 H2) — the tracker comments sessions of this ticket
+    # reported posting. A listed comment never approves, resolves or waives
+    # anything (cw.posted_comments). Durable: no clear site, survives requeue
+    # and regress, and add_ticket carries it into a new row of the same ticket.
+    # Written only under dev_queue_lock.
+    posted_comments: list[ClaimedComment] = Field(default_factory=list)
     # GitHub #1713 — durable detection latch for
     # cw.reconcile.tasks.release_stale_gated_tasks: stamped when a
     # BLOCKED_ON_USER row's gate condition is observed to have cleared (its

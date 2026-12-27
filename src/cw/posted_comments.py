@@ -1,0 +1,285 @@
+"""Comments a session reported posting, and what that takes away (RFC 0028 H2, #4598).
+
+A session posts to the tracker under the operator's identity, so a comment it
+forgot to mark looks operator-typed. The session reports the ids it posted
+(``AutoDevResult.posted_comment_ids``) and cw keeps them on the ticket's queue
+rows (:attr:`cw.models.TicketTask.posted_comments`). This module owns that list.
+
+**A claim only restricts.** A claimed comment cannot approve, supply
+resolutions, settle an item or waive a finding. It still counts as an objection
+and a constraint, and it still makes earlier work stale. Reporting another
+person's comment therefore costs them a grant, never an objection.
+
+**An unresolved claim holds comment grants.** On GitHub a claim that is not a
+node id (a URL or a number) cannot be compared to a comment, so while a row
+holds one no comment grants anything (:func:`claim_hold`).
+``cw.dispatch.claimed_comments`` looks the id up and either rewrites it or, when
+the ticket has no such comment, releases the hold. :func:`claim_hold` does not
+know the tracker; each reader applies it under the GitHub rules only.
+
+``dev_queue`` is imported inside functions: ``cw.dev_queue.crud`` imports this
+module to carry claims into a new row.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Final
+
+from cw.auto_dev_result import AutoDevResult
+from cw.auto_dev_result.schema._validators import (
+    normalize_post_failure_reason,
+    normalize_posted_comment_ids,
+)
+from cw.events import record_event
+from cw.exceptions import CwError
+from cw.gh import is_agent_authored
+from cw.models import OrchestratorEventType
+from cw.models.posted_comment import ClaimedComment
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
+    from cw.auto_dev_result import BlockedResult
+    from cw.models import DevQueueStore, Session, TicketTask
+    from cw.ticket_snapshot import SnapshotComment
+
+_log = logging.getLogger(__name__)
+
+#: A GitHub issue comment's node id, the form ``gh`` reports as ``id``.
+_NODE_ID = re.compile(r"IC_[A-Za-z0-9_-]+")
+
+CLAIMED_COMMENT_LABEL: Final = (
+    "[reported posted by a session: it may object, it cannot approve or waive]"
+)
+HELD_COMMENT_LABEL: Final = (
+    "[provenance unresolved: it may object, it cannot approve or waive]"
+)
+
+
+def claimed_ids(task: TicketTask) -> frozenset[str]:
+    """Every comment id a session of *task*'s ticket reported posting."""
+    return frozenset(claim.comment_id for claim in task.posted_comments)
+
+
+def is_node_id(value: str) -> bool:
+    """Whether *value* has the form of a GitHub issue comment node id."""
+    return _NODE_ID.fullmatch(value) is not None
+
+
+def unresolved_claims(task: TicketTask) -> tuple[str, ...]:
+    """The claims not in node-id form that no lookup has settled yet."""
+    return tuple(
+        claim.comment_id
+        for claim in task.posted_comments
+        if not is_node_id(claim.comment_id) and not claim.no_match
+    )
+
+
+def claim_hold(task: TicketTask) -> bool:
+    """Whether an unresolved claim holds comment grants (GitHub rules only)."""
+    return bool(unresolved_claims(task))
+
+
+def has_pending_lookup(rows: Iterable[TicketTask], client: str, ticket_id: str) -> bool:
+    """Whether a claim of the ticket still waits for its first settled lookup."""
+    return any(
+        not claim.looked_up
+        for row in ticket_rows(rows, client, ticket_id)
+        for claim in row.posted_comments
+    )
+
+
+def ticket_rows(
+    rows: Iterable[TicketTask], client: str, ticket_id: str
+) -> list[TicketTask]:
+    """The rows of one ``(client, ticket_id)``."""
+    return [r for r in rows if r.client == client and r.ticket_id == ticket_id]
+
+
+def merge_claim(task: TicketTask, claim: ClaimedComment) -> None:
+    """Add a copy of *claim* to *task*, or OR its flags into the one held."""
+    held = next(
+        (c for c in task.posted_comments if c.comment_id == claim.comment_id), None
+    )
+    if held is None:
+        task.posted_comments.append(claim.model_copy())
+        return
+    held.looked_up = held.looked_up or claim.looked_up
+    held.no_match = held.no_match or claim.no_match
+    held.unmarked_reported = held.unmarked_reported or claim.unmarked_reported
+
+
+def carry_posted_comments(rows: Iterable[TicketTask], task: TicketTask) -> None:
+    """Merge the claims of every row of *task*'s ticket into *task*. Pure."""
+    for row in ticket_rows(rows, task.client, task.ticket_id):
+        if row is task:
+            continue
+        for claim in row.posted_comments:
+            merge_claim(task, claim)
+
+
+def spread_posted_comments(rows: Iterable[TicketTask], task: TicketTask) -> bool:
+    """Carry the ticket's claims into *task*'s sibling rows; True if any changed.
+
+    A sibling can be the row that runs next, and without the claims it would
+    read the reported comment as operator text. The caller holds
+    ``dev_queue_lock`` and saves.
+    """
+    group = ticket_rows(rows, task.client, task.ticket_id)
+    changed = False
+    for sibling in group:
+        if sibling is task:
+            continue
+        before = [claim.model_copy() for claim in sibling.posted_comments]
+        carry_posted_comments(group, sibling)
+        changed = changed or sibling.posted_comments != before
+    return changed
+
+
+def union_posted_comments(
+    task: TicketTask, result: Mapping[str, object] | None, *, session_id: str
+) -> bool:
+    """Add *result*'s reported ids to *task*; True if any was new.
+
+    The first writer of an id wins. ``task.stage`` is stamped, so call this
+    before the row advances. A reported post failure is logged, never acted on:
+    it does not block a stage. No I/O: the caller holds the lock and saves.
+    """
+    if result is None:
+        return False
+    reason = normalize_post_failure_reason(result.get("post_failure_reason"))
+    if reason is not None:
+        _log.warning(
+            "session %s reported a failed post ticket_id=%s reason=%s",
+            session_id,
+            task.ticket_id,
+            reason,
+        )
+    known = claimed_ids(task)
+    added = [
+        ClaimedComment(comment_id=value, session_id=session_id, stage=task.stage)
+        for value in normalize_posted_comment_ids(result.get("posted_comment_ids"))
+        if value not in known
+    ]
+    task.posted_comments.extend(added)
+    return bool(added)
+
+
+def _row_for_session(
+    store: DevQueueStore, ticket_id: str, session: Session
+) -> TicketTask | None:
+    """The newest row *session* owns, else the ticket's row for its client."""
+    from cw.dev_queue.crud import _find_ticket
+
+    owned = [
+        t
+        for t in store.tasks
+        if t.ticket_id == ticket_id and t.session_id == session.id
+    ]
+    if owned:
+        return max(owned, key=lambda t: t.created_at)
+    try:
+        return _find_ticket(store, ticket_id, session.client, warn=False)
+    except CwError:
+        return None
+
+
+def record_posted_comments(
+    ticket_id: str, session: Session, sentinel: AutoDevResult | BlockedResult
+) -> None:
+    """Store the ids *sentinel* reports, whatever its route decides later.
+
+    Takes its own ``dev_queue_lock``, before the routing one: the router does
+    not save a row it refuses, and a refused result's comments were posted all
+    the same. No lock is taken when there is nothing to record; a
+    ``BlockedResult`` never validated, so it reports nothing.
+    """
+    if not isinstance(sentinel, AutoDevResult):
+        return
+    if not sentinel.posted_comment_ids and sentinel.post_failure_reason is None:
+        return
+    from cw.dev_queue.storage import dev_queue_lock, load_dev_queue, save_dev_queue
+
+    with dev_queue_lock():
+        store = load_dev_queue()
+        row = _row_for_session(store, ticket_id, session)
+        if row is None:
+            _log.warning(
+                "posted comment ids not stored: no row ticket_id=%s session_id=%s"
+                " ids=%s",
+                ticket_id,
+                session.id,
+                ",".join(sentinel.posted_comment_ids),
+            )
+            return
+        changed = union_posted_comments(
+            row, sentinel.model_dump(mode="json"), session_id=session.id
+        )
+        if spread_posted_comments(store.tasks, row) or changed:
+            save_dev_queue(store)
+
+
+def _id_and_body(comment: SnapshotComment | Mapping[str, object]) -> tuple[str, str]:
+    if isinstance(comment, Mapping):
+        return str(comment.get("id") or ""), str(comment.get("body") or "")
+    return comment.id, comment.body
+
+
+def _emit_unmarked(row: TicketTask, claim: ClaimedComment) -> bool:
+    """Record ``ticket.claimed_comment_unmarked``; False when it was not stored."""
+    try:
+        record_event(
+            OrchestratorEventType.TICKET_CLAIMED_COMMENT_UNMARKED,
+            {
+                "client": row.client,
+                "ticket_id": row.ticket_id,
+                "comment_id": claim.comment_id,
+                "session_id": claim.session_id,
+            },
+            correlation_id=row.ticket_id,
+        )
+    except (CwError, OSError):
+        _log.warning(
+            "ticket.claimed_comment_unmarked event not recorded ticket_id=%s"
+            " comment_id=%s",
+            row.ticket_id,
+            claim.comment_id,
+        )
+        return False
+    return True
+
+
+def report_unmarked(
+    rows: Sequence[TicketTask],
+    comments: Iterable[SnapshotComment | Mapping[str, object]],
+) -> bool:
+    """Record one event per claimed comment that lacks the agent marker.
+
+    *rows* are all rows of one ticket. The flag is set on every row holding the
+    id, so a sibling never reports it again. True when a flag changed; the
+    caller holds ``dev_queue_lock`` and saves.
+    """
+    unmarked = {
+        comment_id
+        for comment_id, body in map(_id_and_body, comments)
+        if comment_id and not is_agent_authored(body)
+    }
+    by_id: dict[str, list[tuple[TicketTask, ClaimedComment]]] = {}
+    for row in rows:
+        for claim in row.posted_comments:
+            by_id.setdefault(claim.comment_id, []).append((row, claim))
+    changed = False
+    for comment_id, holders in by_id.items():
+        if comment_id not in unmarked:
+            continue
+        if any(claim.unmarked_reported for _, claim in holders):
+            continue
+        if not _emit_unmarked(*holders[0]):
+            continue
+        for _, claim in holders:
+            claim.unmarked_reported = True
+        changed = True
+    return changed

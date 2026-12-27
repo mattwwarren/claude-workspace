@@ -40,6 +40,7 @@ from cw.models import (
     TicketTask,
 )
 from cw.models.events import watched_pr_collides
+from cw.posted_comments import carry_posted_comments
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -202,6 +203,7 @@ def add_ticket(
                 return False
             if existing.status in _terminal and existing.stage == task.stage:
                 return False
+        carry_posted_comments(store.tasks, task)
         store.tasks.append(task)
         save_dev_queue(store)
     return True

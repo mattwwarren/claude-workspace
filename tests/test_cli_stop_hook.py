@@ -70,6 +70,8 @@ from tests._shared.stop_hook_context import (
     _write_hook_context_file,
     _write_stop_hook_transcript,
 )
+from tests._shared.ticket_context import issue_envelope_json
+from tests._tool_fakes import FakeGhCli
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1594,3 +1596,100 @@ def test_a_reconcile_replay_leaves_the_impl_conflict_park(
         event_types=[OrchestratorEventType.SENTINEL_STAGE_MISMATCH],
     )
     assert pages == []
+
+
+# ---------------------------------------------------------------------------
+# #4598: the comment ids a result reports are looked up after the locks release
+# ---------------------------------------------------------------------------
+
+_POSTED_URL = "https://github.com/OWNER/REPO/issues/2566#issuecomment-900"
+_POSTED_NODE = "IC_kwDORXDxKc8AAAAB5JTa6A"
+
+
+def _seed_reporting_stop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+) -> tuple[Path, FakeGhCli]:
+    """A clean IMPL Stop whose emitted result reports one comment by URL."""
+    gh = FakeGhCli().install(monkeypatch)
+    worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo, conflict=False)
+    state = load_state()
+    (session,) = state.sessions
+    session.last_result = {
+        **_sentinel_payload_2566(),
+        "posted_comment_ids": [_POSTED_URL],
+    }
+    save_state(state)
+    return worktree, gh
+
+
+def _comments_reply() -> str:
+    envelope = json.loads(
+        issue_envelope_json(((_POSTED_NODE, "done", "2026-11-01T00:00:00Z"),))
+    )
+    envelope["comments"][0]["url"] = _POSTED_URL
+    return json.dumps({"comments": envelope["comments"]})
+
+
+def test_stop_converts_claim_after_locks_release(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+) -> None:
+    worktree, gh = _seed_reporting_stop(tmp_path, monkeypatch, make_git_repo)
+    gh.reply(
+        "issue", "view", _TICKET_2566, "--json", "comments", stdout=_comments_reply()
+    )
+
+    _stop_4145(worktree)
+
+    row = _only_row()
+    assert row.stage == Stage.REVIEW
+    assert [c.comment_id for c in row.posted_comments] == [_POSTED_NODE]
+    lookups = [
+        locks
+        for record, locks in zip(gh.records, gh.lock_snapshots, strict=True)
+        if "comments" in record.argv
+    ]
+    assert lookups == [()]
+
+
+def test_stop_survives_lookup_failure(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+) -> None:
+    worktree, _ = _seed_reporting_stop(tmp_path, monkeypatch, make_git_repo)
+
+    _stop_4145(worktree)
+
+    row = _only_row()
+    assert row.stage == Stage.REVIEW
+    (claim,) = row.posted_comments
+    assert (claim.comment_id, claim.looked_up) == (_POSTED_URL, False)
+
+
+def test_stop_survives_an_unexpected_lookup_error(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from cw.dispatch import claimed_comments
+
+    def _boom(*_args: object) -> None:
+        msg = "disk detail"
+        raise OSError(msg)
+
+    monkeypatch.setattr(claimed_comments, "resolve_ticket_claims", _boom)
+    worktree, _ = _seed_reporting_stop(tmp_path, monkeypatch, make_git_repo)
+
+    with caplog.at_level(logging.WARNING):
+        _stop_4145(worktree)
+
+    assert "claimed comment lookup skipped at session stop" in caplog.text
+    assert "disk detail" not in caplog.text

@@ -928,7 +928,8 @@ class FakeGh:
 class FakePostCommentGh:
     """``cw.tracker_post`` posting fake: posts land in a thread the read-back fetches.
 
-    URLs are ``f"{url_base}{n}"`` for the n-th post. ``results`` queues raw
+    The n-th post's URL is ``f"{url_base}{n}"`` and its id ``IC_<n>``.
+    ``results`` queues raw
     ``post`` outcomes that replace the default success; ``tamper`` makes the
     stored body differ from what was posted.
     """
@@ -952,7 +953,7 @@ class FakePostCommentGh:
             return self.results.pop(0)
         url = f"{self.url_base}{len(self.posts)}"
         stored = agent_marked_body(body + (" edited" if self.tamper else ""))
-        self.thread.append({"url": url, "body": stored})
+        self.thread.append({"id": f"IC_{len(self.posts)}", "url": url, "body": stored})
         return subprocess.CompletedProcess(["gh"], 0, url.encode() + b"\n", b"")
 
     def fetch(

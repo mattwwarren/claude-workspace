@@ -177,7 +177,7 @@ class TestPosted:
             "repo_visibility": "PUBLIC",
             "redacted": True,
             "parts_total": 1,
-            "posted": [{"index": 1, "url": f"{URL_BASE}1"}],
+            "posted": [{"index": 1, "url": f"{URL_BASE}1", "id": "IC_1"}],
             "out_files": None,
         }
         ticket_id, posted, cwd = fake_gh.posts[0]
@@ -452,6 +452,20 @@ class TestRefusals:
         self._assert_refused(result, fake_gh, "empty_body")
 
 
+class TestPostedIds:
+    def test_posted_entries_carry_node_id(
+        self, acme_root: Path, fake_gh: FakePostCommentGh, tmp_path: Path
+    ) -> None:
+        """#4598: the id a session reports in ``posted_comment_ids``."""
+        text = "finding line\n" * 10_000
+        result = _invoke("7", "-c", "acme", "--body-file", str(_body(tmp_path, text)))
+        assert result.exit_code == EXIT_POSTED, result.output
+        posted = _json(result)["posted"]
+        assert posted == [
+            {"index": n, "url": f"{URL_BASE}{n}", "id": f"IC_{n}"} for n in (1, 2, 3)
+        ]
+
+
 class TestPartial:
     def test_comment_never_visible_is_readback_missing(
         self, acme_root: Path, fake_gh: FakePostCommentGh, tmp_path: Path
@@ -464,7 +478,7 @@ class TestPartial:
         assert result.exit_code == EXIT_PARTIAL, result.output
         data = _json(result)
         assert (data["status"], data["reason"]) == ("partial", "readback_missing")
-        assert data["posted"] == [{"index": 1, "url": url}]
+        assert data["posted"] == [{"index": 1, "url": url, "id": None}]
         assert data["parts_total"] == len(text) // 59_000 + 1
 
     def test_partial_failure_exit_3_lists_posted_part(
@@ -492,7 +506,7 @@ class TestPartial:
         assert result.exit_code == EXIT_PARTIAL, result.output
         data = _json(result)
         assert (data["status"], data["reason"]) == ("partial", "post_failed")
-        assert data["posted"] == [{"index": 1, "url": f"{URL_BASE}1"}]
+        assert data["posted"] == [{"index": 1, "url": f"{URL_BASE}1", "id": "IC_1"}]
         assert data["parts_total"] == len("finding line\n" * 10_000) // 59_000 + 1
         assert "post_failed" in result.stderr
 
@@ -504,7 +518,7 @@ class TestPartial:
         assert result.exit_code == EXIT_PARTIAL, result.output
         data = _json(result)
         assert data["reason"] == "readback_mismatch"
-        assert data["posted"] == [{"index": 1, "url": f"{URL_BASE}1"}]
+        assert data["posted"] == [{"index": 1, "url": f"{URL_BASE}1", "id": "IC_1"}]
 
 
 class TestEmitOnly:

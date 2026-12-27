@@ -14,6 +14,10 @@ Author conflicts (RFC 0019 T2 R5, #3712): with ``detect_author_conflicts``
 the row's previous snapshot, unlocked, and flags every comment whose id was
 reported with a different non-null ``author_id``. A newly set flag records one
 ``ticket.snapshot_author_conflict`` event after the lock is released.
+
+Claimed comments (RFC 0028 H2, #4598): a comment a session reported posting that
+lacks the agent marker records one ``ticket.claimed_comment_unmarked`` event,
+before the save, so the row's reported flag is stored with it.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from cw.dev_queue.storage import dev_queue_lock, load_dev_queue, save_dev_queue
 from cw.events import record_event
 from cw.exceptions import CwError
 from cw.models import OrchestratorEventType
+from cw.posted_comments import report_unmarked, ticket_rows
 from cw.ticket_snapshot._fetch import snapshot_from_github
 from cw.ticket_snapshot._models import (
     SnapshotComment,
@@ -210,6 +215,10 @@ def record_snapshot(
         if task is not None:
             task.snapshot_digest = digest
             task.snapshot_fetched_at = snapshot.fetched_at
+            report_unmarked(
+                ticket_rows(store.tasks, snapshot.client, snapshot.ticket_id),
+                snapshot.comments,
+            )
             save_dev_queue(store)
     _log.warning(
         "ticket snapshot recorded ticket_id=%s client=%s digest=%s comments=%d"

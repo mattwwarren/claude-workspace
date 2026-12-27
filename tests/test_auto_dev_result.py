@@ -6531,3 +6531,37 @@ class TestAwaitingCiEvidenceBlockerReason:
         assert isinstance(result, AutoDevResult)
         assert result.blocker is not None
         assert result.blocker.reason == AWAITING_CI_EVIDENCE_BLOCKER_REASON
+
+
+# --- reported comments (#4598) ---
+
+
+def test_result_without_posted_ids_validates_unchanged() -> None:
+    result = AutoDevResult.model_validate(_plan_pending_payload())
+    assert result.posted_comment_ids == []
+    assert result.post_failure_reason is None
+
+
+def test_posted_ids_stringify_ints_and_drop_unusable_with_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A malformed id must not cost the session its whole result."""
+    raw = ["IC_a", 900, " IC_b ", "IC_a", "", None, True, {"id": "x"}]
+    with caplog.at_level(logging.WARNING):
+        result = AutoDevResult.model_validate(
+            _plan_pending_payload(posted_comment_ids=raw)
+        )
+    assert result.posted_comment_ids == ["IC_a", "900", "IC_b"]
+    assert "posted_comment_ids" in caplog.text
+
+
+@pytest.mark.parametrize("value", ["", "   ", None])
+def test_blank_post_failure_reason_is_none(value: str | None) -> None:
+    payload = _plan_pending_payload(post_failure_reason=value)
+    assert AutoDevResult.model_validate(payload).post_failure_reason is None
+
+
+def test_post_failure_reason_is_kept() -> None:
+    payload = _plan_pending_payload(post_failure_reason="gh exited 1")
+    result = AutoDevResult.model_validate(payload)
+    assert result.post_failure_reason == "gh exited 1"

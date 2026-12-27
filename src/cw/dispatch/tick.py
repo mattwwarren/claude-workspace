@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     )
     from cw.native_daemon import NativeDaemonClient
     from cw.worktree import FetchWarningKey, UnresolvablePathWarningKey
+from cw.dispatch.claimed_comments import sweep_claimed_comments
 from cw.dispatch.gating import (
     _apply_disk_pressure_gate,
     _apply_ssh_key_gate,
@@ -188,7 +189,8 @@ def _tick_clients(
 ) -> tuple[dict[str, ClientConfig], tuple[str, ...]]:
     """This tick's clients (narrowed by *client_filter*) and every known name.
 
-    Launches the outbox drains for the narrowed clients. Extracted from
+    Launches the outbox drains for the narrowed clients and looks up their
+    reported comment ids. Extracted from
     ``dispatch_tick`` (#3706) to keep it under the PLR statement cap.
     """
     clients = load_effective_clients()
@@ -201,6 +203,9 @@ def _tick_clients(
     # Outbox drains (#3706): before every early return, so a usage-limited fleet
     # still drains. A gh drain needs no lane, worktree or git.
     launch_outbox_drains(clients)
+    # Reported comment ids (#4598): completions are consumed by now and nothing
+    # has been claimed yet, so a settled id is in place before any spawn.
+    sweep_claimed_comments(clients)
     return clients, known_client_names
 
 
