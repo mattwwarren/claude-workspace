@@ -21,6 +21,8 @@ from cw.models.orchestrator_config.constants import (
     DEFAULT_DISK_PRESSURE_MIN_FREE_INODE_FRACTION,
     DEFAULT_DISK_PRESSURE_MIN_FREE_INODES,
     DEFAULT_GLOBAL_ATTEMPT_CEILING,
+    REMOVED_GUARD_KEYS,
+    reject_removed_keys,
 )
 from cw.models.orchestrator_config.operator_forward import OperatorChannelForward
 
@@ -252,58 +254,21 @@ class OrchestratorConfig(BaseModel):
     # restores the pre-#554 self-healing behavior. See ADR-0006 invariant 4 and
     # GitHub #554.
     reap_policy: ReapPolicy = ReapPolicy.SIGNAL_ONLY
-    # Global defaults for the `cw guard-busy-wait` PreToolUse guard (#1946),
-    # overridable per lane (LaneConfig.busy_wait_guard_*). Default-ON, unlike
-    # reap_policy's fail-safe default: the failure this guard prevents is a
-    # worker holding its turn open with no-op Bash polls, which after ADR-0014
-    # removed every kill timer keeps the transcript fresh enough that the
-    # staleness sweep classifies the spinning worker as LIVE and
-    # session.needs_attention never fires (#1944). The guard's own failure
-    # mode is bounded the other way -- it fails open on every unexpected
-    # shape -- so the asymmetry runs opposite to reap_policy's.
-    #
-    # Why no coercion validator: the hook wraps its whole classification in a
-    # fail-open try/except, so a malformed config raising out of
-    # load_orchestrator_config already degrades to "guard does not fire",
-    # which is the same non-destructive end state a coercion validator would
-    # manufacture -- with the loud ConfigValidationError still reaching every
-    # other cw command that reads the same file.
-    busy_wait_guard_enabled: bool = True
-    # ge=2: repeat_threshold - 1 is the guard's block threshold
-    # (_repeat_threshold_tripped); a value <= 1 collapses that to >= 0, which
-    # is always true and blocks every non-bare-noop Bash call on its first
-    # occurrence -- the opposite of the fail-open design goal.
-    busy_wait_guard_repeat_threshold: int = Field(default=3, ge=2)
-    busy_wait_guard_window_seconds: int = Field(default=300, ge=1)
-    # Global default for the disposition ledger's drift check (#2232),
-    # overridable per lane (LaneConfig.disposition_drift_check_enabled).
-    # Default-ON for the same reason busy_wait_guard_enabled is, and for the
-    # opposite reason to codex_claim_suppression_enabled two fields below: a
-    # CHECK is presumed wanted, a FEATURE is presumed unwanted. Turning it off
-    # is a deliberate act with a consequence -- the claim tier refuses to arm
-    # on any lane where this resolves False (ClaimTierArmingError), because
-    # drift-checking is what keeps a stale settle from silently suppressing a
-    # re-raised finding once the fuzzy tier is live (ADR-0016).
+    # Global default for the disposition ledger's drift check (#2232), overridable
+    # per lane (LaneConfig.disposition_drift_check_enabled). Default-ON, for the
+    # opposite reason to codex_claim_suppression_enabled two fields below: a CHECK
+    # is presumed wanted, a FEATURE is presumed unwanted. Turning it off is a
+    # deliberate act with a consequence -- the claim tier refuses to arm on any lane
+    # where this resolves False (ClaimTierArmingError), because drift-checking is
+    # what keeps a stale settle from silently suppressing a re-raised finding once
+    # the fuzzy tier is live (ADR-0016).
     disposition_drift_check_enabled: bool = True
-    # Global default for the `cw agent-spawn-pre` spawn-shape policy (#2211),
+    # Global default for the `cw agent-spawn-pre` named-spawn refusal (#2688),
     # overridable per lane (LaneConfig.subagent_spawn_guard_enabled).
-    # Default-ON for the same reason as busy_wait_guard_enabled: the failure
-    # it prevents is a forked (or unnamed) subagent doing unrostered work cw
-    # can neither see nor stop (#2017), and the guard's own failure mode is
-    # bounded the other way -- it fails open on every shape it cannot
-    # classify, and refuses only an explicitly-named fork or an omitted
-    # subagent_type (deny-on-omission shipped in #2211 round 2, once the
-    # spawn-site inventory closed).
+    # Default-ON: a spawn that sets `name` goes idle instead of returning and
+    # strands the worker's session, and the check fails open on every shape it
+    # cannot classify.
     subagent_spawn_guard_enabled: bool = True
-    # Global default for the `cw background-tool-guard-pre` guard (#2303),
-    # overridable per lane (LaneConfig.background_tool_guard_enabled).
-    # Default-ON: the failure it prevents is a headless worker
-    # backgrounding a pipeline-dependent Bash call or reaching for
-    # Monitor, neither of which has a completion-notification path for a
-    # headless DAEMON session (ADR-0003's background_tasks tracking
-    # covers only the Agent tool's subagent spawn) -- and the guard fails
-    # open on every shape it cannot classify.
-    background_tool_guard_enabled: bool = True
     # Elapsed seconds before reconcile attempts to route an emitted-but-unrouted
     # sentinel (signal_stop never fired). A re-check delay, not a disposition
     # timer: an emitted sentinel is positive evidence the worker completed.
@@ -471,11 +436,10 @@ class OrchestratorConfig(BaseModel):
     # subagent transcript before exiting 1. Operator-tunable rather than a code
     # constant because host/load variance (cold model start, contended host,
     # network-mounted worktree) can make a fixed window report a verification
-    # failure for a dispatch that was in fact healthy, just slow to write its
-    # first transcript. An affected operator raises this without a code change —
-    # same rationale as busy_wait_guard_window_seconds above. `--poll-seconds`
-    # overrides it for a single invocation. (The auto-dev fix-loop call site is
-    # retired as of #2017; the command remains an operator diagnostic.)
+    # failure for a dispatch that was in fact healthy, just slow to write its first
+    # transcript. An affected operator raises this without a code change.
+    # `--poll-seconds` overrides it for a single invocation. (The auto-dev fix-loop
+    # call site is retired as of #2017; the command remains an operator diagnostic.)
     agent_spawn_verify_poll_seconds: int = Field(default=20, ge=1)
     # Polling cadence (seconds) within the window above. `--poll-interval-
     # seconds` overrides it for a single invocation.
@@ -735,6 +699,12 @@ class OrchestratorConfig(BaseModel):
             )
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_removed_guard_keys(cls, data: object) -> object:
+        reject_removed_keys(data, REMOVED_GUARD_KEYS)
+        return data
 
     @model_validator(mode="before")
     @classmethod

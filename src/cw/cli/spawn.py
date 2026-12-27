@@ -267,8 +267,8 @@ def _spawn_close_impl(
     # is keyed on its cw id. Removed on every close, re-close included; a no-op
     # for any other session, and a failure is logged, never raised.
     remove_orchestrator_config(resolved_id)
-    # #3967: a legacy session homed on the main checkout left cw's files there,
-    # and they block Bash in that checkout (cw guard-cwd). Runs on re-close too.
+    # #3967: a legacy session homed on the main checkout left cw's files there, and
+    # its Stop hook runs for every session in that checkout. Runs on re-close too.
     remove_main_checkout_hook_files(sess)
 
     # daemon.stop is best-effort and slow (up to 10s), so it runs after the lock

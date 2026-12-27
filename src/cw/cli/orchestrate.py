@@ -799,16 +799,16 @@ def _kept_hook_files_warning(workspace: Path, kept: KeptHookFiles) -> str:
     if kept.live:
         return (
             f"warning: {context_path} belongs to live session {holder}, so cw "
-            f"left it in place. cw guard-cwd blocks Bash in {workspace}, "
-            "including in this orchestrator, while that file is there. To "
+            f"left it in place. cw's Stop hook runs for every session in "
+            f"{workspace}, including this orchestrator, while it is there. To "
             f"remove it, run: cw spawn close {holder}"
         )
     return (
         f"warning: {context_path} names session {holder}, which cw cannot find. "
         f"It may still be starting, so cw left {context_path} and "
-        f"{settings_path} in place. cw guard-cwd blocks Bash in {workspace}, "
-        "including in this orchestrator. If no session is using that checkout, "
-        f"delete {context_path} and remove cw's hooks from {settings_path}."
+        f"{settings_path} in place. cw's Stop hook runs for every session in "
+        f"{workspace}, including this orchestrator. If no session is using that "
+        f"checkout, delete {context_path} and remove cw's hooks from {settings_path}."
     )
 
 

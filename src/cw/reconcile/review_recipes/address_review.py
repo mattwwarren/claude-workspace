@@ -282,7 +282,7 @@ def _dispatch_address_review(job: _DispatchJob) -> str | None:
             client=job.client_cfg,
             worktree=job.worktree,
             # The PR number stays the command argument. The rule follows because
-            # headless=False leaves cw guard-host-kill off this session (#4062).
+            # this session gets it from nowhere else (#4062).
             prompt=f"/address-review {job.pr_number}\n\n{HOST_KILL_RULE}",
             label=f"address-review-{job.pr_number}",
             # Why: /address-review emits no AUTO_DEV_RESULT and owns no dev-queue
