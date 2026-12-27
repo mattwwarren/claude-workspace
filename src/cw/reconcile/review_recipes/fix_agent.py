@@ -37,7 +37,7 @@ from cw.models import (
     resolve_base_branch,
 )
 from cw.native_daemon import get_native_daemon_client
-from cw.opencode_runner import HOST_KILL_RULE
+from cw.stage_preamble import HOST_KILL_RULE
 from cw.worktree import (
     ReuseRefreshOptions,
     ReuseRefreshReport,

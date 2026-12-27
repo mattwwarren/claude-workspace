@@ -48,10 +48,12 @@ from cw.models.orchestrator_config.constants import CODEX_BACKEND
 from cw.opencode_runner import (
     _IMPL_SENTINEL_TEMPLATE,
     _PLAN_SENTINEL_TEMPLATE,
+    _sentinel_rules,
+)
+from cw.stage_preamble import (
     GIT_STASH_RULE,
     HOST_KILL_RULE,
     PROCESS_WAIT_RULE,
-    _sentinel_rules,
     _stage_preamble,
 )
 from tests._shared.workflow_text import _COMMANDS_ROOT, _cmd

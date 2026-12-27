@@ -1,0 +1,58 @@
+"""The shared stage preamble and the rule sentences it carries.
+
+The opencode prompts (:mod:`cw.opencode_runner`) and the codex contract renders
+(:mod:`cw.contract_manifest._render`) both open with :func:`_stage_preamble`.
+Its rules reach every runner that has no PreToolUse hook to enforce them. The
+review recipes and the codex fix loop quote single rules from here.
+
+Text only: this module imports nothing from ``cw``.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+# #1418: the one shared-stash rule sentence. It rides the preamble, which the
+# opencode prompts and the codex contract renders (contract_manifest._render)
+# both reuse, so every runner without a PreToolUse hook still gets it. The
+# stash stack is one reflog shared by every worktree, hence "pop" is unsafe.
+GIT_STASH_RULE: Final = (
+    "Never run `git stash`, `git stash pop` or `git stash clear`: the stash "
+    "stack is shared by every worktree of the repository, so a pop can apply "
+    "another session's work and an unrecovered stash silently loses yours. "
+    "Set work aside with a temporary WIP commit instead."
+)
+
+# #3029: a `pgrep`/`pidof` wait loop matches every process on the host, so it
+# can outlive the worker's own run. Rides the preamble like GIT_STASH_RULE.
+PROCESS_WAIT_RULE: Final = (
+    "Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they match "
+    "every process on the host, including other worktrees' identical test "
+    "runs, and `pgrep -f` can also match your own shell, so the loop may never "
+    "exit. Run the command in the foreground instead."
+)
+
+# #4062: `pkill`/`killall` match processes across the whole host, so they can
+# kill another worktree's test run. Rides the preamble like PROCESS_WAIT_RULE.
+HOST_KILL_RULE: Final = (
+    "Never stop a process by name or pattern (`killall`, `pkill` other than "
+    "`pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or "
+    "`pidof`): these match processes across the whole host, so they can kill "
+    "another worktree's test run. Signal the pid of what you started instead."
+)
+
+
+def _stage_preamble(stage_value: str, ticket_id: str) -> str:
+    return (
+        f"You are the auto-dev {stage_value.upper()} stage worker for ticket "
+        f"{ticket_id}, running with --headless semantics: fire-and-forget, no "
+        "TTY, no human available mid-run. Work only inside the current "
+        "working directory (the session worktree); never run git mutations "
+        "against any other checkout. "
+        f"{GIT_STASH_RULE} "
+        f"{PROCESS_WAIT_RULE} "
+        f"{HOST_KILL_RULE} "
+        "If a required input or tool is missing, "
+        "stop and emit an honest blocked sentinel instead of improvising "
+        "around it.\n\n"
+    )

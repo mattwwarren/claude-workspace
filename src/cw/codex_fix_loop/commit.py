@@ -62,7 +62,7 @@ from cw.codex_review import (
     _terminal_message_detail,
 )
 from cw.codex_review._const import _JSON_FLAG
-from cw.opencode_runner import HOST_KILL_RULE
+from cw.stage_preamble import HOST_KILL_RULE
 from cw.stage_verification.baseline import (
     CycleBaseline,
     DirtyStart,

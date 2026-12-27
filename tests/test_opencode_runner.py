@@ -32,16 +32,12 @@ from cw.models.gate_job_rule import GATE_JOB_RULE
 from cw.models.review_severity_bar import REVIEW_SEVERITY_BAR
 from cw.opencode_clean_review import REVIEW_CONFIG_INSTRUCTION
 from cw.opencode_runner import (
-    GIT_STASH_RULE,
-    HOST_KILL_RULE,
     OPENCODE_LOG_RELATIVE_PATH,
     OPENCODE_NO_OUTPUT,
     OPENCODE_NOT_FOUND,
-    PROCESS_WAIT_RULE,
     STAGE4A_MERGE_GATE,
     SUPPORTED_STAGES,
     RealOpencodeRunner,
-    _stage_preamble,
     _supports_v1_flags,
     build_argv,
     build_env,
@@ -53,6 +49,12 @@ from cw.opencode_runner import (
     resolve_finalize_command_file,
     stage_entry_marker,
     synthesize_opencode_result,
+)
+from cw.stage_preamble import (
+    GIT_STASH_RULE,
+    HOST_KILL_RULE,
+    PROCESS_WAIT_RULE,
+    _stage_preamble,
 )
 from cw.worktree import resolve_worker_tmpdir
 from tests._opencode_helpers import (
