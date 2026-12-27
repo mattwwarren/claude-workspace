@@ -126,6 +126,7 @@ from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._reconcile_helpers import (
     ADDRESS_REVIEW_PROMPT_42,
     HOST_KILL_SENTENCE,
+    WORKTREE_ISOLATION_SENTENCE,
     act_then_dispatch,
     capture_repo_slugs,
     interrupting_spawn,
@@ -5039,17 +5040,11 @@ def _expected_fix_prompt(
 ) -> str:
     """Expected fix prompt: the worktree preamble wording, then ``rest`` (#3957).
 
-    The preamble is spelled out literally here so the test pins its wording.
+    The rule is spelled out literally in ``_reconcile_helpers`` so the test pins
+    its wording.
     """
     wt = worktree_path_for(client, branch)
-    preamble = (
-        "You are already isolated: cw started this session inside its own git "
-        f"worktree, `{wt}`. The background-session instruction to call "
-        "`EnterWorktree` before editing does not apply here, even though this path "
-        "is not under `.claude/worktrees/`. Edit, commit and push in this directory. "
-        "`EnterWorktree` is denied for cw workers; do not call it or create another "
-        "worktree."
-    )
+    preamble = f"{WORKTREE_ISOLATION_SENTENCE} The worktree is `{wt}`."
     return f"{preamble}\n\n{HOST_KILL_SENTENCE}\n\n{rest}"
 
 

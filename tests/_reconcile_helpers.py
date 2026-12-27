@@ -110,7 +110,16 @@ HOST_KILL_SENTENCE = (
     "`pidof`): these match processes across the whole host, so they can kill "
     "another worktree's test run. Signal the pid of what you started instead."
 )
-ADDRESS_REVIEW_PROMPT_42 = f"/address-review 42\n\n{HOST_KILL_SENTENCE}"
+WORKTREE_ISOLATION_SENTENCE = (
+    "You are already isolated: cw started this session inside its own git "
+    "worktree, your current working directory. The background-session "
+    "instruction to call `EnterWorktree` before editing does not apply here, "
+    "even though the directory is not under `.claude/worktrees/`. Do not call "
+    "`EnterWorktree`; edit, commit and push in this directory."
+)
+ADDRESS_REVIEW_PROMPT_42 = (
+    f"/address-review 42\n\n{WORKTREE_ISOLATION_SENTENCE}\n\n{HOST_KILL_SENTENCE}"
+)
 
 
 def ms_of(dt: datetime) -> int:

@@ -66,6 +66,7 @@ from cw.models import (
 )
 from cw.models.enums import PipelinePosition
 from cw.models.gate_block import GateBlockBackoff
+from cw.models.worktree_isolation_rule import WORKTREE_ISOLATION_RULE
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.reconcile._shared import resolve_session_for_task
 from cw.spawn import CW_CONTEXT_SCHEMA_VERSION
@@ -1036,10 +1037,11 @@ class TestFullStagedPipelineE2E:
             # Verify prompt for this stage
             assert len(mock_native_daemon.spawn_calls) == i + 1
             actual_prompt = mock_native_daemon.spawn_calls[i][1]
-            assert actual_prompt == expected_prompts[i], (
+            assert actual_prompt.splitlines()[0] == expected_prompts[i], (
                 f"stage {stage}: expected {expected_prompts[i]!r},"
                 f" got {actual_prompt!r}"
             )
+            assert WORKTREE_ISOLATION_RULE in actual_prompt
 
             # Get the session_id that was assigned
             running_tasks = [

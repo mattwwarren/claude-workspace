@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from cw.auto_dev_result import KNOWN_BLOCKER_REASONS, PAUSED_FOR_USER_INPUT_STATUSES
-from cw.config import load_state, save_state
+from cw.config import load_state, orchestrator_config_file, save_state
 from cw.dev_queue import _derive_disposition
 from cw.models import (
     CwState,
@@ -582,11 +582,7 @@ class TestNativeDaemonResumeTriggerAdapter:
         assert result.delivered is True
         extra_args = mock_native_daemon.spawn_extra_args[0]
         assert extra_args is not None
-        assert extra_args[-3:] == [
-            WORKER_EFFORT_FLAG,
-            "medium",
-            "--disallowed-tools=EnterWorktree",
-        ]
+        assert extra_args[-2:] == [WORKER_EFFORT_FLAG, "medium"]
         assert extra_args[extra_args.index("--model") + 1] == "claude-opus-5-5"
 
     def test_spawn_cwd_is_the_resolved_resume_cwd(
@@ -1271,7 +1267,7 @@ class TestMovedResumeHelpers:
 
         assert cwd == sample_client.workspace_path
 
-    def test_worker_forwards_resume_and_tool_restrictions(
+    def test_worker_resume_adds_no_deny_of_cws_own(
         self, sample_client: ClientConfig
     ) -> None:
         from cw import session_resume_trigger as trigger
@@ -1288,20 +1284,25 @@ class TestMovedResumeHelpers:
         )
 
         args, _ = trigger._resume_spawn_args(session, sample_client)
-        assert args[:2] == ["--resume", "transcript-1"]
-        assert "--disallowed-tools=EnterWorktree" in args
+        assert args == ["--resume", "transcript-1"]
 
-    def test_daemon_orchestrator_respawn_gets_no_enter_worktree_deny(
-        self, sample_client: ClientConfig
+    @pytest.mark.parametrize("orchestrator", [False, True])
+    def test_respawn_forwards_the_operator_patterns_exactly(
+        self, tmp_config_dir: Path, sample_client: ClientConfig, orchestrator: bool
     ) -> None:
-        """The persisted orchestrator flag reaches the deny builder (#3957)."""
         from cw import session_resume_trigger as trigger
 
-        session = _eligible_session(sample_client, is_orchestrator=True)
+        config = orchestrator_config_file()
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("disallowed_mcp_tools: [a, b]\n", encoding="utf-8")
+        session = _eligible_session(sample_client, is_orchestrator=orchestrator)
 
         extra_args, _permission_mode = trigger._resume_spawn_args(
             session, sample_client
         )
 
-        assert "--resume" in extra_args
-        assert not any("EnterWorktree" in arg for arg in extra_args)
+        assert extra_args == [
+            "--resume",
+            session.claude_session_id,
+            "--disallowed-tools=a,b",
+        ]
