@@ -285,15 +285,16 @@ def _prompt(
 # severity bar and the trigger rule, so these values are no longer the
 # pre-#2980 capture above. Re-captured on purpose by #4253: the review
 # prompt no longer claims a read-only sandbox. #4393 replaced both probe
-# variants with a common conditional repository-read instruction.
+# variants with a common conditional repository-read instruction. The claude
+# entry was re-captured by #4595: its prompt no longer claims a tool limit.
 _GOLDEN = {
     "codex": (
         4413,
         "67167b9f67b687efdad3047368ca111dfce8a54d1f8ab84af0c1345d601e49d4",
     ),
     "claude": (
-        4476,
-        "aaeb0c3ad07017db35c19dcf9cdb5ea47cc1f244c3b9e7cd125c724e7ae9aec3",
+        4475,
+        "be2d442b31b012561c1c7e8cb2501860d66c9e58304403fa19383c3121e4a6b1",
     ),
 }
 

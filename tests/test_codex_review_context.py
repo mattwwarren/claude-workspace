@@ -1502,9 +1502,10 @@ class TestOutputSchemaRulesSandboxClarification:
 
 class TestClaudeOutputInstructions:
     """#2808: the Claude confirm reviewer returns its document through the
-    ``--json-schema`` envelope with only Read/Grep/Glob, so its prompt must not
-    tell it about codex's ``-o`` output file or a sandbox -- while still
-    carrying the shared schema/degraded/failed contract text."""
+    ``--json-schema`` envelope, so its prompt must not tell it about codex's
+    ``-o`` output file or a sandbox -- while still carrying the shared
+    schema/degraded/failed contract text. #4595: nor may it claim a tool limit
+    cw no longer applies."""
 
     def _prompt(self) -> str:
         return _build_reviewer_prompt(
@@ -1526,10 +1527,12 @@ class TestClaudeOutputInstructions:
         assert "output file" not in prompt
         assert "sandbox" not in prompt.lower()
 
-    def test_names_the_json_schema_channel_and_the_claude_tools(self) -> None:
+    def test_names_the_json_schema_channel_and_claims_no_tool_limit(self) -> None:
         prompt = self._prompt()
-        for token in ("--json-schema", "Read", "Grep", "Glob"):
-            assert token in prompt
+        assert "--json-schema" in prompt
+        assert "Do not write; cw verifies and refuses any change" in prompt
+        assert "no shell" not in prompt
+        assert "You have only" not in prompt
 
     def test_keeps_the_shared_contract_text(self) -> None:
         prompt = self._prompt()
