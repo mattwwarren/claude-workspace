@@ -293,20 +293,28 @@
   ],
   "antipattern_checks": [
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(remove_worktree|worktree remove|\\.stop\\(|reap)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(remove_worktree|worktree remove|\\.stop\\(|reap)'",
       "dispositions": [
         {
           "note": "Skill and reference text, a refusal list and constant comments. No act that stops, reverts or removes.",
           "sites": ".claude/skills/cw-orchestration/SKILL.md (2), config/CONFIG_REFERENCE.md (2), src/cw/cli/lane_set.py (2), src/cw/doctor/wedge/_constants.py (2)"
+        },
+        {
+          "note": "`cw up` stops the channel servers that it started itself. No session, row, roster entry or worktree is touched.",
+          "sites": "src/cw/dispatch_supervisor.py (1), src/cw/up.py (1)"
+        },
+        {
+          "note": "A moved docstring, and comments whose file path changed with the split.",
+          "sites": "src/cw/cli/maintenance/_doctor.py (1), src/cw/doctor/loop_health.py (1), src/cw/doctor/routed_result_wedge.py (1)"
         }
       ],
-      "hits": 8,
+      "hits": 13,
       "item": 1,
       "reason": null,
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(last_result\\s*=)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(last_result\\s*=)'",
       "dispositions": [],
       "hits": 0,
       "item": 2,
@@ -314,33 +322,41 @@
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(host_capacity|max_parallel|occupies_lane_slot)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(host_capacity|max_parallel|occupies_lane_slot)'",
       "dispositions": [
         {
           "note": "Reference text for the lanes setting.",
           "sites": "config/CONFIG_REFERENCE.md (1)"
+        },
+        {
+          "note": "`cw up` passes --max-parallel on to the dispatch loop. Admission is unchanged.",
+          "sites": "src/cw/cli/up.py (2)"
         }
       ],
-      "hits": 1,
+      "hits": 3,
       "item": 3,
       "reason": null,
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(host_capacity|max_parallel|occupies_lane_slot)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(host_capacity|max_parallel|occupies_lane_slot)'",
       "dispositions": [
         {
           "note": "Reference text for the lanes setting.",
           "sites": "config/CONFIG_REFERENCE.md (1)"
+        },
+        {
+          "note": "`cw up` passes --max-parallel on to the dispatch loop. Admission is unchanged.",
+          "sites": "src/cw/cli/up.py (2)"
         }
       ],
-      "hits": 1,
+      "hits": 3,
       "item": 4,
       "reason": null,
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(SESSION_COMPLETED)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(SESSION_COMPLETED)'",
       "dispositions": [],
       "hits": 0,
       "item": 5,
@@ -351,10 +367,6 @@
       "command": "find src/cw -name '*.py' -exec wc -l {} +",
       "dispositions": [
         {
-          "note": "Crossed the ceiling inside the range while mixing concerns: the violation. On #4459.",
-          "sites": "src/cw/cli/maintenance.py"
-        },
-        {
           "note": "Already over the ceiling and mixing concerns at S4 (#4459).",
           "sites": "src/cw/config.py, src/cw/orchestrate.py"
         },
@@ -363,13 +375,13 @@
           "sites": "src/cw/reconcile/codex_boot.py, src/cw/codex_legacy_recovery.py, src/cw/exceptions.py, src/cw/reconcile/fix_dispatch.py, src/cw/events.py"
         }
       ],
-      "hits": 8,
+      "hits": 7,
       "item": 6,
-      "reason": "src/cw/cli/maintenance.py grew from 746 lines at cff72ebe078c5d59f86a65ec1a9087aeccb65827 to 1018 and already held unrelated command groups. No split was made.",
-      "result": "violation"
+      "reason": "No module in the final tree crossed the ceiling inside the range. The violation of the first A5 audit, src/cw/cli/maintenance.py, was split by concern in #4579. src/cw/config.py grew from 1015 to 1032 lines and src/cw/exceptions.py from 1046 to 1067 in the range; both were over the ceiling before it, and neither gained a concern.",
+      "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(APPROVE|--approve|pr review)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(APPROVE|--approve|pr review)'",
       "dispositions": [
         {
           "note": "Event names for a cw queue row that a recipe declines to approve. Not a GitHub review.",
@@ -382,7 +394,7 @@
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(save_state\\(|mutate_state\\()'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(save_state\\(|mutate_state\\()'",
       "dispositions": [
         {
           "note": "The guided run's own state file in the worktree, written under its own lock. Not sessions.json.",
@@ -395,7 +407,7 @@
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(branch_exists|ls-remote|QueueItemStatus\\.COMPLETED)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(branch_exists|ls-remote|QueueItemStatus\\.COMPLETED)'",
       "dispositions": [
         {
           "note": "Whether a branch or a pushed tip exists, to choose a switch or check a push. No completion.",
@@ -416,7 +428,7 @@
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(\\.status\\s*=[^=])'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(\\.status\\s*=[^=])'",
       "dispositions": [],
       "hits": 0,
       "item": 10,
@@ -432,20 +444,24 @@
       "result": "not_applicable"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(timedelta|monotonic\\(|time\\.time\\(|TIMED_OUT|elapsed)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(timedelta|monotonic\\(|time\\.time\\(|TIMED_OUT|elapsed)'",
       "dispositions": [
         {
           "note": "Logs how long a setup command took. No deadline and no disposition.",
           "sites": "src/cw/worktree_setup.py (3)"
+        },
+        {
+          "note": "Clocks for restart back-off, uptime and the stalled-restart report. None stops work.",
+          "sites": "src/cw/dispatch_supervisor.py (3), src/cw/up.py (2)"
         }
       ],
-      "hits": 3,
+      "hits": 8,
       "item": 13,
-      "reason": "The CI-evidence wait that #4539 added is a document rule the pattern does not match. It was read: ADR-0014 sanctions it by name, and expiry ends only the wait.",
+      "reason": "The CI-evidence wait that #4539 added is a document rule the pattern does not match. It was read: ADR-0014 sanctions it by name, and expiry ends only the wait. Three bounds in `cw up` that the pattern does not match were read as well. (1) Channels.stop in src/cw/up.py sends SIGINT to a channel server and kills it after _CHANNEL_STOP_GRACE_SECONDS, 15 seconds. This is clear by an operator ruling recorded on #4587, in the operator's words: \"15 second grace is fine.\" A channel server is a child that cw launched, not a session, a row, a roster entry or a worktree. The ruling covers this one kill and nothing else. #4588 is the follow-up. (2) probe_modules ends its import check after 120 seconds. This is the audit's own reading, not the ruling: the process is a throwaway import that holds no work, and expiry only skips the restart, so the running servers stay up. probe_install had the same bound before the range. (3) The one-second wait for output threads ends only the wait.",
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(_lock\\(|subprocess|_run_git)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(_lock\\(|subprocess|_run_git)'",
       "dispositions": [
         {
           "note": "Scripts outside the cw process. They hold no cw lock.",
@@ -469,16 +485,20 @@
         },
         {
           "note": "Comments that say no subprocess runs, and an exception handler.",
-          "sites": "src/cw/branch_ahead.py (1), src/cw/dev_queue/direct_entry.py (1), src/cw/doctor/codex_capability.py (1), src/cw/onboarding.py (1), src/cw/stage_stops.py (1), src/cw/worktree/_paths.py (2)"
+          "sites": "src/cw/branch_ahead.py (1), src/cw/dev_queue/direct_entry.py (1), src/cw/doctor/codex_capability.py (1), src/cw/onboarding.py (1), src/cw/stage_stops.py (1), src/cw/worktree/_paths.py (2), src/cw/up.py (2)"
+        },
+        {
+          "note": "Launches of child processes by a supervisor and a command that hold no cw lock. The second is moved code.",
+          "sites": "src/cw/dispatch_supervisor.py (4), src/cw/cli/maintenance/_upgrade_workers.py (3)"
         }
       ],
-      "hits": 47,
+      "hits": 56,
       "item": 14,
       "reason": "tests/test_lock_invariants.py passed as well.",
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(probe|prefetch|run_gh)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(probe|prefetch|run_gh)'",
       "dispositions": [
         {
           "note": "A version probe run by cw doctor, once.",
@@ -490,7 +510,7 @@
         },
         {
           "note": "The merge-handoff reads made by `cw init`. Not on the tick path.",
-          "sites": "src/cw/cli/maintenance.py (2), src/cw/gh/probes.py (2)"
+          "sites": "src/cw/cli/maintenance/_client_setup.py (2), src/cw/gh/probes.py (2)"
         },
         {
           "note": "A manual audit script.",
@@ -503,15 +523,19 @@
         {
           "note": "The pattern matched a +++ path line, not added text.",
           "sites": "3 file header lines"
+        },
+        {
+          "note": "The supervisor's import check before a restart, and a look at whether a channel port is free. Not in reconcile().",
+          "sites": "src/cw/dispatch_supervisor.py (5), src/cw/up.py (8)"
         }
       ],
-      "hits": 39,
+      "hits": 52,
       "item": 15,
       "reason": "Read as well: the opt-in worktree_setup commands (#4445) run on the dispatch loop with no time limit, once per worktree, when a row is claimed. That is not a drain over a collection in reconcile(), but a slow setup command stops the loop while it runs, as docs/dispatch-runbook.md says.",
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(probe|prefetch|run_gh)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(probe|prefetch|run_gh)'",
       "dispositions": [
         {
           "note": "A version probe run by cw doctor, once.",
@@ -523,7 +547,7 @@
         },
         {
           "note": "The merge-handoff reads made by `cw init`. Not on the tick path.",
-          "sites": "src/cw/cli/maintenance.py (2), src/cw/gh/probes.py (2)"
+          "sites": "src/cw/cli/maintenance/_client_setup.py (2), src/cw/gh/probes.py (2)"
         },
         {
           "note": "A manual audit script.",
@@ -536,19 +560,23 @@
         {
           "note": "The pattern matched a +++ path line, not added text.",
           "sites": "3 file header lines"
+        },
+        {
+          "note": "The supervisor's import check before a restart, and a look at whether a channel port is free. Not in reconcile().",
+          "sites": "src/cw/dispatch_supervisor.py (5), src/cw/up.py (8)"
         }
       ],
-      "hits": 39,
+      "hits": 52,
       "item": 16,
       "reason": null,
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(deny|disallowed|guard-|permission)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(deny|disallowed|guard-|permission)'",
       "dispositions": [
         {
           "note": "Reads the viewer's repository permission to report who can merge.",
-          "sites": "src/cw/cli/maintenance.py (1), src/cw/gh/probes.py (11)"
+          "sites": "src/cw/cli/maintenance/_client_setup.py (1), src/cw/gh/probes.py (11)"
         },
         {
           "note": "The optional allow-list grant that the owner makes, and how to undo it. Nothing is denied.",
@@ -573,7 +601,7 @@
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(--auto\\b|arm-automerge|gh pr merge|auto_merge|merge the)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(--auto\\b|arm-automerge|gh pr merge|auto_merge|merge the)'",
       "dispositions": [
         {
           "note": "The gate itself: it refuses to arm or merge on an explicit false, read from the base branch and the main checkout.",
@@ -581,7 +609,7 @@
         },
         {
           "note": "Setup writes false first, and true only for an explicit opt-in with a verified handoff.",
-          "sites": ".claude/commands/setup.md (12), src/cw/cli/maintenance.py (21), src/cw/gh/probes.py (1), src/cw/onboarding.py (16), src/cw/setup_record.py (4)"
+          "sites": ".claude/commands/setup.md (12), src/cw/cli/maintenance/_client_setup.py (21), src/cw/gh/probes.py (1), src/cw/onboarding.py (16), src/cw/setup_record.py (4)"
         },
         {
           "note": "The guided run leaves its PR unarmed and reports the merge policy.",
@@ -594,15 +622,19 @@
         {
           "note": "Merge rules added to skills, reference text and an inventory script.",
           "sites": ".claude/skills/cw-followup/SKILL.md (3), .claude/skills/cw-orchestration/SKILL.md (2), config/CONFIG_REFERENCE.md (3), scripts/inventory_cw_usage.py (2), src/cw/data/GUIDE.md (2)"
+        },
+        {
+          "note": "--auto-ff, which fast-forwards the checkout. Not a merge setting.",
+          "sites": "src/cw/cli/up.py (1)"
         }
       ],
-      "hits": 111,
+      "hits": 112,
       "item": 18,
-      "reason": "The same pattern over docs gave 69 added lines, all descriptions of these rules. The merge-directing texts behind ADR-0026.2 predate the range and are recorded on that row (#4505).",
+      "reason": "The same pattern over docs, without this record, gave 74 added lines, all descriptions of these rules. The merge-directing texts behind ADR-0026.2 predate the range and are recorded on that row (#4505).",
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(stage=|_advance_task_pointer|require_stage_entry)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(stage=|_advance_task_pointer|require_stage_entry)'",
       "dispositions": [
         {
           "note": "Every stage advance goes through _advance_task_pointer or require_stage_entry.",
@@ -619,7 +651,7 @@
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(guided_automation|apply|clients\\.yaml|offer)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(guided_automation|apply|clients\\.yaml|offer)'",
       "dispositions": [
         {
           "note": "The offer is claimed once per run, needs every phase recorded, and apply needs the previewed digest and is refused in a dispatch worker.",
@@ -648,7 +680,7 @@
       "result": "clear"
     },
     {
-      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- src .claude scripts config | grep -nE '^\\+.*(--force|dispatch_loop_lock|run_dispatch_loop)'",
+      "command": "git diff -U0 cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- src .claude scripts config | grep -nE '^\\+.*(--force|dispatch_loop_lock|run_dispatch_loop)'",
       "dispositions": [
         {
           "note": "--force of `cw skills install`.",
@@ -661,9 +693,13 @@
         {
           "note": "--force of `cw orchestrate watch`, a reader.",
           "sites": ".claude/skills/cw-orchestration/SKILL.md (1)"
+        },
+        {
+          "note": "A comment saying that `cw up` leaves --force out.",
+          "sites": "src/cw/cli/up.py (1)"
         }
       ],
-      "hits": 9,
+      "hits": 10,
       "item": 21,
       "reason": null,
       "result": "clear"
@@ -722,8 +758,8 @@
       21
     ]
   },
-  "audited_commit": "dc50fdfa7b9393b1c5de092b130509a905ed76b2",
-  "audited_commit_date": "2026-12-25T17:50:12Z",
+  "audited_commit": "64d9eb2ddbfdaac52d79892c1efb7dd83803e993",
+  "audited_commit_date": "2026-12-26T16:09:06Z",
   "baseline_commit": "7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4",
   "counts": {
     "conforms": 54,
@@ -731,43 +767,52 @@
     "not_applicable": 3,
     "untested": 10
   },
-  "cw_version": "1.136.0",
+  "cw_version": "1.136.1",
   "decision_trace": [
     {
       "clauses": [
         {
+          "basis": "accepted gap",
           "evidence": [
             "#4422, comment of 2026-12-25: one live run on v1.135.0 went from intake to an open PR (#4558) in one session",
             "docs/rfc-0026-a4-release-rehearsal-2026-12.md: one-issue-commands worked",
-            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: one-issue-live untested"
+            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: one-issue-live untested",
+            "operator acceptance of 2026-12-26 (comment on #4449): covers one-issue-live and the A2 steps"
           ],
-          "status": "partial",
+          "status": "accepted gap",
           "text": "Start with one issue and no dispatch tick"
         },
         {
+          "basis": "accepted gap",
           "evidence": [
-            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: queue-live-tick untested, and queue-commands started no worker"
+            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: queue-live-tick untested, and queue-commands started no worker",
+            "operator acceptance of 2026-12-26 (comment on #4449): covers queue-live-tick and the S1 OpenCode and Codex rows"
           ],
-          "status": "unproven",
+          "status": "accepted gap",
           "text": "Allow gh and harness workers"
         },
         {
+          "basis": "accepted gap",
           "evidence": [
             "docs/rfc-0026-a4-release-rehearsal-2026-12.md: queue-commands worked",
             "tests/test_operator_exit.py::test_result_survives_operator_exit_and_routes_without_new_work",
-            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: queue-live-tick untested"
+            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: queue-live-tick untested",
+            "operator acceptance of 2026-12-26 (comment on #4449): covers queue-live-tick"
           ],
-          "status": "partial",
+          "status": "accepted gap",
           "text": "Intermediate operators own ticks or a session loop"
         },
         {
+          "basis": "accepted gap",
           "evidence": [
-            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: connected-config worked at command level only; connected-live-delivery untested"
+            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: connected-config worked at command level only; connected-live-delivery untested",
+            "operator acceptance of 2026-12-26 (comment on #4449): covers connected-live-delivery"
           ],
-          "status": "unproven",
+          "status": "accepted gap",
           "text": "Advanced operators run services"
         },
         {
+          "basis": "test",
           "evidence": [
             "tests/test_dispatch_loop_lock.py::test_second_acquisition_raises_when_held",
             "tests/test_dispatch.py::TestRunDispatchLoopSingletonLock::test_run_dispatch_loop_once_raises_when_lock_already_held"
@@ -781,6 +826,7 @@
     {
       "clauses": [
         {
+          "basis": "test",
           "evidence": [
             "tests/test_prep_pr_finalize_merge_sources.py::test_new_setup_first_pr_is_left_unarmed",
             "tests/test_prep_pr_finalize_merge_sources.py::test_branch_cannot_loosen_base_ref_false",
@@ -791,14 +837,17 @@
           "text": "New PR workflows leave an open PR with auto-merge off"
         },
         {
+          "basis": "accepted gap",
           "evidence": [
             "tests/test_cli.py::TestInitSetup::test_init_auto_merge_unverified_keeps_false_and_exits_nonzero",
-            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: one-issue-live untested, and its branch-protection check was not run"
+            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: one-issue-live untested, and its branch-protection check was not run",
+            "operator acceptance of 2026-12-26 (comment on #4449): covers one-issue-live, which holds the branch-protection check"
           ],
-          "status": "partial",
+          "status": "accepted gap",
           "text": "Verify repository permissions separately"
         },
         {
+          "basis": "test",
           "evidence": [
             "tests/test_cli.py::TestInitSetup::test_init_existing_config_is_reported_and_kept",
             "tests/test_cli.py::TestInitSetup::test_init_auto_merge_leaves_existing_value",
@@ -808,6 +857,7 @@
           "text": "Preserve existing explicit choices on upgrade"
         },
         {
+          "basis": "test",
           "evidence": [
             "tests/test_guided_automation.py::test_automate_never_touches_merge_settings"
           ],
@@ -820,6 +870,7 @@
     {
       "clauses": [
         {
+          "basis": "test",
           "evidence": [
             "tests/test_dispatch_stage_stops.py::TestOneReleaseOneStop::test_a_restart_neither_forgets_nor_repeats_a_release",
             "tests/test_dispatch_stage_stops.py::TestOneReleaseOneStop::test_a_sibling_and_the_settings_are_untouched"
@@ -828,6 +879,7 @@
           "text": "Each approval applies once"
         },
         {
+          "basis": "test",
           "evidence": [
             "tests/test_cli_guided_offer.py::TestOfferEligibility::test_offer_refused_for_partial_run",
             "tests/test_cli_guided_offer.py::TestOneOffer::test_offer_claimed_once"
@@ -836,6 +888,7 @@
           "text": "Offer to change future settings only after a complete guided run"
         },
         {
+          "basis": "test",
           "evidence": [
             "tests/test_cli_guided_offer.py::TestApply::test_apply_requires_previewed_digest",
             "tests/test_cli_guided_offer.py::TestPreview::test_dismissal_leaves_clients_yaml_bytes"
@@ -844,6 +897,7 @@
           "text": "Preview the diff and preserve settings on dismissal"
         },
         {
+          "basis": "test",
           "evidence": [
             "tests/test_dispatch_stage_stops.py::TestOneReleaseOneStop::test_training_waits_at_each_stop_while_mature_runs_through",
             "tests/test_stage_stops.py::TestSeam::test_pointer_refuses_without_mutating",
@@ -854,18 +908,26 @@
           "text": "The dispatcher enforces queue boundaries"
         },
         {
+          "basis": "accepted gap",
           "evidence": [
             "#4422, comment of 2026-12-25: one live run on v1.135.0 went from intake to an open PR (#4558) in one session; it names the stops that fired",
-            "docs/rfc-0026-a2-guided-rehearsal-2026-12.md: every numbered step is still not run"
+            "docs/rfc-0026-a2-guided-rehearsal-2026-12.md: every numbered step is still not run",
+            "operator acceptance of 2026-12-26 (comment on #4449): covers the A2 steps"
           ],
-          "status": "partial",
+          "status": "accepted gap",
           "text": "Skills guide choices within a phase"
         },
         {
+          "basis": "accepted gap",
           "evidence": [
-            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: mixed-live-dispatch untested, and offer, preview, apply and undo were not rehearsed"
+            "tests/test_guided_automation.py::TestLanes::test_only_the_selected_stages_lose_their_lane_stops",
+            "tests/test_dispatch_stage_stops.py::TestAutomatedPlanAndReview::test_the_next_ticket_stops_before_implement_and_finalize",
+            "tests/test_dispatch_stage_stops.py::TestOneReleaseOneStop::test_training_waits_at_each_stop_while_mature_runs_through",
+            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: mixed-live-dispatch untested",
+            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: step 7, relax-the-stops, was not run. It has no matrix cell and the acceptance does not name it",
+            "operator acceptance of 2026-12-26 (comment on #4449): covers mixed-live-dispatch"
           ],
-          "status": "unproven",
+          "status": "accepted gap",
           "text": "Relax and hold stops in a live queue"
         }
       ],
@@ -874,27 +936,33 @@
     {
       "clauses": [
         {
+          "basis": "accepted gap",
           "evidence": [
             "docs/rfc-0026-s1-harness-audit-2026-12.md: Claude Code and Codex were probed; every OpenCode row is untested",
-            "docs/rfc-0026-b4-operator-delivery-2026-12.md: every live cell is untested for all three"
+            "docs/rfc-0026-b4-operator-delivery-2026-12.md: every live cell is untested for all three",
+            "operator acceptance of 2026-12-26 (comment on #4449): covers the S1 OpenCode, Codex and notification rows and the B4 cells"
           ],
-          "status": "partial",
+          "status": "accepted gap",
           "text": "Test Claude Code, Codex and OpenCode individually"
         },
         {
+          "basis": "accepted gap",
           "evidence": [
             "docs/rfc-0026-s1-harness-audit-2026-12.md: the capability matrix records one missing capability per row",
-            "docs/rfc-0026-s1-harness-audit-2026-12.md: the notification rows are untested for all three, so no OpenCode gap has been demonstrated"
+            "docs/rfc-0026-s1-harness-audit-2026-12.md: the notification rows are untested for all three, so no OpenCode gap has been demonstrated",
+            "operator acceptance of 2026-12-26 (comment on #4449): covers the S1 notification rows"
           ],
-          "status": "partial",
+          "status": "accepted gap",
           "text": "Isolate demonstrated limitations by capability, including OpenCode notification gaps"
         },
         {
+          "basis": "accepted gap",
           "evidence": [
             "antipattern check §8.17: clear, no new policy layer in the range",
-            "docs/rfc-0026-b4-operator-delivery-2026-12.md: no delivery mechanism has been tested live (#4031)"
+            "docs/rfc-0026-b4-operator-delivery-2026-12.md: no delivery mechanism has been tested live (#4031)",
+            "operator acceptance of 2026-12-26 (comment on #4449): covers the B4 delivery cells, including the question on #4031"
           ],
-          "status": "partial",
+          "status": "accepted gap",
           "text": "Carry forward tested native mechanisms and avoid a new policy service"
         }
       ],
@@ -903,6 +971,7 @@
     {
       "clauses": [
         {
+          "basis": "rehearsal",
           "evidence": [
             "docs/rfc-0026-s1-harness-audit-2026-12.md: outcome and dependency columns",
             "docs/rfc-0026-s2-command-inventory-2026-12.md: outcome per command",
@@ -913,6 +982,7 @@
           "text": "Distinguish attempted calls, working paths and undocumented dependencies"
         },
         {
+          "basis": "rehearsal",
           "evidence": [
             "docs/rfc-0026-s1-harness-audit-2026-12.md, docs/rfc-0026-s2-command-inventory-2026-12.md and docs/rfc-0026-a4-release-rehearsal-2026-12.md each record versions and the steps to repeat",
             "tests/test_rfc_0026_conformance_audit_docs.py::TestPrivacy::test_twin"
@@ -1512,25 +1582,29 @@
   ],
   "method": [
     "git fetch origin main",
-    "git rev-parse origin/main (dc50fdfa7b9393b1c5de092b130509a905ed76b2)",
+    "git rev-parse origin/main (64d9eb2ddbfdaac52d79892c1efb7dd83803e993)",
     "Tool versions: git 2.56.1, gh 2.108.0, Python 3.13.18, uv 0.14.0",
     "grep -m1 'Status:' docs/adr/[0-9]*.md",
     "grep -n 'superseded by' ARCHITECTURE.md",
-    "git diff 7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4..dc50fdfa7b9393b1c5de092b130509a905ed76b2 -- ARCHITECTURE.md docs/adr (which law changed)",
+    "git diff 7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 -- ARCHITECTURE.md docs/adr (which law changed)",
     "Each enforcement line S4 cited was mapped through a line diff of the file from 7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4, then the symbol was read on the new line",
-    "A static import walk over src from each path_areas module to each enforcement module; the shortest path is in applies_basis. A row keeps its S4 areas, and gains one where a module added to path_areas imports an enforcement module directly",
+    "A static import walk over src from each path_areas module to each enforcement module; the shortest path is in applies_basis. A row keeps its S4 areas, and gains one where a module added to path_areas imports an enforcement module directly. src/cw/cli/maintenance/_client_setup.py replaces src/cw/cli/maintenance.py as moved code and adds no area",
     "uv run pytest <every test node named anywhere in this file: rows[].tests, adr_tests[].node, decision_trace evidence, defects_rechecked[].tests and the class the B2 condition cites> -n logical -q",
-    "One reverted mutation at a time, running the tests that must fail before and with it; git status --porcelain was empty after the last one",
-    "A temporary pytest plugin over the unit suite that recorded each save_state call and whether the sessions lock was held",
-    "A temporary probe of `cw spawn complete` under the real SUBPROCESS_UNDER_SESSIONS_ALLOWLIST",
+    "Mutations: carried forward from the first A5 audit at dc50fdfa7b9393b1c5de092b130509a905ed76b2, except on ADR-0025, whose enforcement file src/cw/dispatch_supervisor.py changed. Its mutation was run again and two were added, one at a time, with git status --porcelain empty after the last. Every other file that a recorded mutation edits, and the body of every cited test, is unchanged since that commit. This covers adr_tests, defects_rechecked and rows[].evidence",
+    "Carried forward, not run again: a temporary pytest plugin over the unit suite that recorded each save_state call and whether the sessions lock was held. No save_state, sessions_lock or dev_queue_lock line was added since",
+    "Carried forward, not run again: a temporary probe of `cw spawn complete` under the real SUBPROCESS_UNDER_SESSIONS_ALLOWLIST",
     "find src/cw -name '*.py' -exec wc -l {} +",
     "grep -rn 'SESSION_COMPLETED' src --include='*.py'",
     "grep -rnE 'by hand|yourself' src --include='*.py'",
-    "git log --oneline cff72ebe078c5d59f86a65ec1a9087aeccb65827..dc50fdfa7b9393b1c5de092b130509a905ed76b2 (43 commits, a superset of the milestone's)",
+    "git log --oneline cff72ebe078c5d59f86a65ec1a9087aeccb65827..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 (48 commits, a superset of the milestone's)",
     "The commands in antipattern_checks[].command, with every hit read in the full diff",
     "gh issue list --state all --search '<ADR number, symbol or path>' (before a ticket was filed or linked), and gh issue view <n> --json state,comments for each ticket in tickets",
     "uv run python -c \"import json, pathlib, tests.test_rfc_0026_conformance_audit_docs as m; t = json.loads(pathlib.Path('docs/rfc-0026-a5-conformance-audit-2026-12.json').read_text()); print(m.live_problems(t, pathlib.Path('.')))\" (at the audited commit; must print an empty list)",
-    "Before merge, git diff --name-only dc50fdfa7b9393b1c5de092b130509a905ed76b2..origin/main over every file tracked at the audited commit (git ls-tree) that is named anywhere in this file, by full path or by the end of it, plus docs/adr and ARCHITECTURE.md, without the three files this PR adds (the second command under Reproduce in the report; it must print nothing)"
+    "Before merge, git diff --name-only 64d9eb2ddbfdaac52d79892c1efb7dd83803e993..origin/main over every file tracked at the audited commit (git ls-tree) that is named anywhere in this file, by full path or by the end of it, plus docs/adr and ARCHITECTURE.md, without the three files this PR changes (the second command under Reproduce in the report; it must print nothing)",
+    "git diff dc50fdfa7b9393b1c5de092b130509a905ed76b2..64d9eb2ddbfdaac52d79892c1efb7dd83803e993 (what changed since the first A5 audit), with src/cw/up.py, src/cw/cli/up.py and src/cw/cli/maintenance/ read in full and src/cw/dispatch_supervisor.py read as a diff",
+    "In src/cw/guided_automation.py made apply save nothing: test_the_next_ticket_stops_before_implement_and_finalize, 1 passed before, 1 failed with it. Reverted",
+    "uv run pytest tests/test_up.py tests/test_cli_up.py tests/test_dispatch_supervisor.py tests/test_cli_maintenance_package.py tests/test_landing_pages_docs.py tests/test_operator_docs.py tests/test_setup_checklist_docs.py -n logical -q (229 passed)",
+    "Tracker state, read only: the acceptance comments on #4449, #4421, #4422 and #4426, the state of every ticket named here and the open list of milestone 31, read at 2026-12-27T15:40:32Z, 2026-12-27T15:46:36Z, 2026-12-27T15:50:18Z and equal each time"
   ],
   "not_law": [
     {
@@ -1572,7 +1646,9 @@
     "dispatch_loop_lock_shutdown": [
       "src/cw/dispatch/loop.py",
       "src/cw/dispatch_serve.py",
-      "src/cw/dispatch_supervisor.py"
+      "src/cw/dispatch_supervisor.py",
+      "src/cw/up.py",
+      "src/cw/cli/up.py"
     ],
     "finalize_helper_auto_merge": [
       ".claude/scripts/prep_pr_finalize.py",
@@ -1585,7 +1661,7 @@
       "src/cw/reconcile/gate_recipes.py"
     ],
     "onboarding_setup_writes": [
-      "src/cw/cli/maintenance.py",
+      "src/cw/cli/maintenance/_client_setup.py",
       "src/cw/cli/skills.py",
       "src/cw/onboarding.py",
       "src/cw/setup_record.py",
@@ -1639,7 +1715,7 @@
           "kind": "grep"
         },
         {
-          "detail": "Reverted mutation: in src/cw/native_daemon.py replaced `cmd = [\"claude\", \"--bg\"]` with `cmd = [\"claude\", \"--print\"]`. test_parses_short_id_from_stdout: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/native_daemon.py replaced `cmd = [\"claude\", \"--bg\"]` with `cmd = [\"claude\", \"--print\"]`. test_parses_short_id_from_stdout: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -1688,7 +1764,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/session_retention.py replaced `exempt = (session.client, ticket) in live_keys or session.id in bound_ids` with `exempt = False`. test_prune_sessions_exempts_terminal_session_with_live_dev_queue_row: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/session_retention.py replaced `exempt = (session.client, ticket) in live_keys or session.id in bound_ids` with `exempt = False`. test_prune_sessions_exempts_terminal_session_with_live_dev_queue_row: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -1772,11 +1848,11 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/auto_dev_result/schema/_models.py replaced `if self.retry_delay_seconds is not None and self.retry_eligible is False:` with `if False:`. test_retry_eligible_false_with_delay_still_rejects: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/auto_dev_result/schema/_models.py replaced `if self.retry_delay_seconds is not None and self.retry_eligible is False:` with `if False:`. test_retry_eligible_false_with_delay_still_rejects: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/auto_dev_result/schema/_models.py replaced `if self.retry_delay_seconds is not None and self.retry_delay_seconds < 0:` with `if False:`. test_retry_delay_negative_rejected: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/auto_dev_result/schema/_models.py replaced `if self.retry_delay_seconds is not None and self.retry_delay_seconds < 0:` with `if False:`. test_retry_delay_negative_rejected: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -1827,7 +1903,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/cli/stop_hook/command.py replaced `bg_tasks = hook_payload.get(\"background_tasks\")` with `bg_tasks = None`. test_signal_stop_deferral_touches_no_session_state_and_refreshes_stamp: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/cli/stop_hook/command.py replaced `bg_tasks = hook_payload.get(\"background_tasks\")` with `bg_tasks = None`. test_signal_stop_deferral_touches_no_session_state_and_refreshes_stamp: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -1881,7 +1957,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/events_stage.py replaced `if stage not in STAGE_IDENTIFIERS:` with `if False:`. test_cli_event_record_stage_entered_rejects_unknown_stage: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/events_stage.py replaced `if stage not in STAGE_IDENTIFIERS:` with `if False:`. test_cli_event_record_stage_entered_rejects_unknown_stage: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -1908,7 +1984,7 @@
     },
     {
       "applies": true,
-      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config. gate_recipes: import path cw.reconcile.gate_recipes -> cw.config. onboarding_setup_writes: import path cw.cli.maintenance -> cw.config. reconcile_reap: import path cw.reconcile.core -> cw.config. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config. stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.dev_queue.plan_signing -> cw.config.",
+      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config. gate_recipes: import path cw.reconcile.gate_recipes -> cw.config. onboarding_setup_writes: import path cw.cli.maintenance._client_setup -> cw.config. reconcile_reap: import path cw.reconcile.core -> cw.config. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config. stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.dev_queue.plan_signing -> cw.config.",
       "baseline_verdict": "untested",
       "change": "unchanged",
       "enforcement": [
@@ -1934,7 +2010,7 @@
           "kind": "read"
         },
         {
-          "detail": "Runtime probe: a temporary pytest plugin recorded every save_state call made from src/cw over the unit suite (51047 passed, 5 failed, 3 skipped). Of those calls, 3453 held the sessions lock and 442 did not. Each unlocked one came through a helper that a test called directly; no command, hook or reconcile() entry point saved without the lock. Three of the 5 failures came from the plugin importing cw.config early. All 5 tests passed without the plugin; the cause of the other two was not found.",
+          "detail": "Carried forward from the first A5 audit, not run again: runtime probe: a temporary pytest plugin recorded every save_state call made from src/cw over the unit suite (51047 passed, 5 failed, 3 skipped). Of those calls, 3453 held the sessions lock and 442 did not. Each unlocked one came through a helper that a test called directly; no command, hook or reconcile() entry point saved without the lock. Three of the 5 failures came from the plugin importing cw.config early. All 5 tests passed without the plugin; the cause of the other two was not found.",
           "kind": "test_run"
         },
         {
@@ -1985,11 +2061,11 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/models/orchestrator_config/orchestrator.py replaced `data[\"reap_policy\"] = ReapPolicy.SIGNAL_ONLY` with `data[\"reap_policy\"] = ReapPolicy.AUTO`. test_default_is_signal_only, test_unknown_string_coerces_to_signal_only: 2 passed before, 2 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/models/orchestrator_config/orchestrator.py replaced `data[\"reap_policy\"] = ReapPolicy.SIGNAL_ONLY` with `data[\"reap_policy\"] = ReapPolicy.AUTO`. test_default_is_signal_only, test_unknown_string_coerces_to_signal_only: 2 passed before, 2 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/reconcile/_shared/_reap.py replaced `return global_cfg.reap_policy` with `return ReapPolicy.AUTO`. test_signal_only_routes_clean_crash_to_blocked: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/reconcile/_shared/_reap.py replaced `return global_cfg.reap_policy` with `return ReapPolicy.AUTO`. test_signal_only_routes_clean_crash_to_blocked: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -2094,11 +2170,11 @@
           "kind": "read"
         },
         {
-          "detail": "Reverted mutation: appended `zz_item.status = QueueItemStatus.FAILED` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `zz_item.status = QueueItemStatus.FAILED` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: appended `zz_item.status = new_status` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `zz_item.status = new_status` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -2152,7 +2228,7 @@
           "kind": "grep"
         },
         {
-          "detail": "Reverted mutation: appended `return [\"gh\", \"pr\", \"review\", \"--approve\"]` to src/cw/gh/branches.py. test_no_gh_pr_review_approve: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `return [\"gh\", \"pr\", \"review\", \"--approve\"]` to src/cw/gh/branches.py. test_no_gh_pr_review_approve: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -2204,7 +2280,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: appended `import subprocess; return subprocess.run([\"gh\", \"issue\", \"view\"])` to src/cw/launch_marker.py. test_no_direct_gh_call_outside_allowlist: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `import subprocess; return subprocess.run([\"gh\", \"issue\", \"view\"])` to src/cw/launch_marker.py. test_no_direct_gh_call_outside_allowlist: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -2262,11 +2338,11 @@
           "kind": "read"
         },
         {
-          "detail": "Reverted mutation: in src/cw/reconcile/stalled/_detect.py made _detect_stalled_candidates propose every session started more than an hour ago. test_quiet_session_is_never_dispositioned_on_elapsed_time: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/reconcile/stalled/_detect.py made _detect_stalled_candidates propose every session started more than an hour ago. test_quiet_session_is_never_dispositioned_on_elapsed_time: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in .claude/commands/auto-dev-finalize.md changed the wait's bound from 1800 to 7200 seconds. test_auto_dev_finalize_ci_wait.py: 32 passed before, 1 failed, 31 passed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in .claude/commands/auto-dev-finalize.md changed the wait's bound from 1800 to 7200 seconds. test_auto_dev_finalize_ci_wait.py: 32 passed before, 1 failed, 31 passed with it.",
           "kind": "test_run"
         }
       ],
@@ -2274,7 +2350,7 @@
       "id": "ADR-0014.1",
       "item": "ADR-0014",
       "law_changed": true,
-      "note": "S4 had no mutation for this row. This run adds one.",
+      "note": "S4 had no mutation for this row. The first A5 audit added one.",
       "paths": [
         "dispatch_loop_lock_shutdown",
         "reconcile_reap"
@@ -2353,7 +2429,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/review_adjudication/_voided.py replaced `_normalize_finding_text(evidence),` with `\"\",`. test_unmatched_anchor_uses_content_fingerprint_semantics: 7 passed before, 2 failed, 5 passed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/review_adjudication/_voided.py replaced `_normalize_finding_text(evidence),` with `\"\",`. test_unmatched_anchor_uses_content_fingerprint_semantics: 7 passed before, 2 failed, 5 passed with it.",
           "kind": "test_run"
         }
       ],
@@ -2396,7 +2472,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/review_finding_dispositions/suppress.py replaced `if match.kind != _MATCH_EXACT and not claim_tier_enabled:` with `if False:`. test_gate_off_claim_match_is_not_suppressed: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/review_finding_dispositions/suppress.py replaced `if match.kind != _MATCH_EXACT and not claim_tier_enabled:` with `if False:`. test_gate_off_claim_match_is_not_suppressed: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -2470,7 +2546,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/executor_launch.py replaced `start_new_session=True,` with `start_new_session=False,`. test_real_codex_job_runner_passes_start_new_session: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/executor_launch.py replaced `start_new_session=True,` with `start_new_session=False,`. test_real_codex_job_runner_passes_start_new_session: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -2535,15 +2611,15 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/_lock_guard.py raised RuntimeError in place of CwLockReentrancyError. test_every_guarded_lock_refuses_same_thread_reentry: 12 passed before, 12 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/_lock_guard.py raised RuntimeError in place of CwLockReentrancyError. test_every_guarded_lock_refuses_same_thread_reentry: 12 passed before, 12 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/_lock_guard.py disabled the CwLockOrderError raise. test_descending_order_raises_under_debug, test_nothing_acquired_under_a_leaf: 5 passed before, 5 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/_lock_guard.py disabled the CwLockOrderError raise. test_descending_order_raises_under_debug, test_nothing_acquired_under_a_leaf: 5 passed before, 5 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/_lock_guard.py dropped the re-entry event. test_swallowed_reentry_is_recorded_and_fails: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/_lock_guard.py dropped the re-entry event. test_swallowed_reentry_is_recorded_and_fails: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -2624,7 +2700,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Temporary probe of the `cw spawn complete` route with the real allowlist, 6 cases passed. IMPL rows: no launch. REVIEW rows with a current or a stale recorded tip: no launch. A REVIEW row whose tip moved by a tolerated merge: 7 git launches, all forgiven by the cw.review_convergence._merge_tolerance entry (#4491). A REVIEW row with a stamped worktree: 1 launch, forgiven by the cw.branch_ahead entry (#4492).",
+          "detail": "Carried forward from the first A5 audit, not run again: temporary probe of the `cw spawn complete` route with the real allowlist, 6 cases passed. IMPL rows: no launch. REVIEW rows with a current or a stale recorded tip: no launch. A REVIEW row whose tip moved by a tolerated merge: 7 git launches, all forgiven by the cw.review_convergence._merge_tolerance entry (#4491). A REVIEW row with a stamped worktree: 1 launch, forgiven by the cw.branch_ahead entry (#4492).",
           "kind": "test_run"
         },
         {
@@ -2632,7 +2708,7 @@
           "kind": "read"
         },
         {
-          "detail": "Reverted mutation: in src/cw/git_head.py made read_head_sha run git rev-parse at once instead of reading the git directory. test_impl_finalize_regress_gate, test_review_staleness_gate: 10 passed before, 10 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/git_head.py made read_head_sha run git rev-parse at once instead of reading the git directory. test_impl_finalize_regress_gate, test_review_staleness_gate: 10 passed before, 10 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -2677,7 +2753,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/cli/_worker_guard.py replaced `if in_dispatch_worker():` with `if False:`. test_headless_context_refuses_every_mode: 8 passed before, 8 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/cli/_worker_guard.py replaced `if in_dispatch_worker():` with `if False:`. test_headless_context_refuses_every_mode: 8 passed before, 8 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -2709,7 +2785,7 @@
       "change": "unchanged",
       "enforcement": [
         {
-          "line": 112,
+          "line": 139,
           "path": "src/cw/dispatch_supervisor.py",
           "symbol": "yourself"
         },
@@ -2771,7 +2847,7 @@
       ],
       "evidence": [
         {
-          "detail": "grep -rnE 'by hand|yourself' src --include='*.py', read for operator-facing strings. Every S4 site still says it. The milestone added src/cw/cli/lane_set.py:84, src/cw/cli/maintenance.py:652, src/cw/setup_record.py:456, src/cw/guided_automation.py:392, :463 and :467, and src/cw/cli/guided.py:804.",
+          "detail": "grep -rnE 'by hand|yourself' src --include='*.py', read for operator-facing strings. Every S4 site still says it. The milestone added src/cw/cli/lane_set.py:84, src/cw/cli/maintenance/_client_setup.py:197, src/cw/setup_record.py:456, src/cw/guided_automation.py:392, :463 and :467, and src/cw/cli/guided.py:804. `cw up` added no such string.",
           "kind": "grep"
         }
       ],
@@ -2814,7 +2890,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/claude_review/_runner.py added --max-budget-usd to the reviewer argv. test_no_spend_cap_exists_in_code: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/claude_review/_runner.py added --max-budget-usd to the reviewer argv. test_no_spend_cap_exists_in_code: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -2858,11 +2934,11 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: appended `return [\"git\", \"merge-tree\", \"HEAD\"]` to src/cw/launch_marker.py. test_the_one_spawner_claim_names_every_other_merge_tree_caller: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `return [\"git\", \"merge-tree\", \"HEAD\"]` to src/cw/launch_marker.py. test_the_one_spawner_claim_names_every_other_merge_tree_caller: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/review_convergence/_merge_tolerance.py made tolerates_review_move return False at once. test_a_tolerated_merge_after_the_clean_round_does_not_gate, test_an_overlapping_clean_merge_does_not_gate: 3 passed before, 3 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/review_convergence/_merge_tolerance.py made tolerates_review_move return False at once. test_a_tolerated_merge_after_the_clean_round_does_not_gate, test_an_overlapping_clean_merge_does_not_gate: 3 passed before, 3 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -2922,7 +2998,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/tracker_io/_drain.py replaced `if delta is not None:` with `if False:`. test_delta_mismatch_is_unverified_readback: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/tracker_io/_drain.py replaced `if delta is not None:` with `if False:`. test_delta_mismatch_is_unverified_readback: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
@@ -2979,11 +3055,11 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/models/tasks/base_branch.py replaced `if task.ever_spawned:` with `if False:`. test_spawned_change_to_other_value_is_refused: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/models/tasks/base_branch.py replaced `if task.ever_spawned:` with `if False:`. test_spawned_change_to_other_value_is_refused: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: appended `return session.default_branch` to src/cw/launch_marker.py. test_every_read_is_seam_annotated_or_allowlisted: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `return session.default_branch` to src/cw/launch_marker.py. test_every_read_is_seam_annotated_or_allowlisted: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -3031,7 +3107,7 @@
           "symbol": "sighup_reexec"
         },
         {
-          "line": 457,
+          "line": 648,
           "path": "src/cw/dispatch_supervisor.py",
           "symbol": "run_supervised_serve"
         }
@@ -3042,7 +3118,15 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/dispatch_reexec.py made the signal handler exit instead of only setting its flag. test_handler_only_sets_flag, test_sighup_mid_tick_never_interrupts_tick_and_claim_is_committed: 2 passed before, 2 failed with it.",
+          "detail": "Reverted mutation, run again at the audited commit because src/cw/dispatch_supervisor.py changed: in src/cw/dispatch_reexec.py made the signal handler exit instead of only setting its flag. test_handler_only_sets_flag, test_sighup_mid_tick_never_interrupts_tick_and_claim_is_committed: 2 passed before, 2 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/dispatch_supervisor.py killed the child when its restart was reported as stalled. test_stalled_child_is_never_signalled_again_or_killed: 1 passed before, 1 failed with it.",
+          "kind": "test_run"
+        },
+        {
+          "detail": "Reverted mutation: in src/cw/dispatch_supervisor.py made the supervisor take dispatch_loop_lock. test_supervisor_never_holds_dispatch_loop_lock: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -3110,19 +3194,19 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in .claude/scripts/prep_pr_finalize.py made _gate_from_pr_block allow arming for an explicit false. test_new_setup_first_pr_is_left_unarmed, test_branch_cannot_loosen_base_ref_false: 4 passed before, 4 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in .claude/scripts/prep_pr_finalize.py made _gate_from_pr_block allow arming for an explicit false. test_new_setup_first_pr_is_left_unarmed, test_branch_cannot_loosen_base_ref_false: 4 passed before, 4 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/onboarding.py made merge_default_bytes write true. test_init_no_onboarding_writes_default_and_no_global_grant: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/onboarding.py made merge_default_bytes write true. test_init_no_onboarding_writes_default_and_no_global_grant: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/setup_record.py wrote true without a verified merge handoff. test_init_auto_merge_unverified_keeps_false_and_exits_nonzero: 9 passed before, 9 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/setup_record.py wrote true without a verified merge handoff. test_init_auto_merge_unverified_keeps_false_and_exits_nonzero: 9 passed before, 9 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/onboarding.py stopped treating an existing setup or config file as existing. test_init_existing_config_is_reported_and_kept, test_init_auto_merge_leaves_existing_value: 5 passed before, 5 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/onboarding.py stopped treating an existing setup or config file as existing. test_init_existing_config_is_reported_and_kept, test_init_auto_merge_leaves_existing_value: 5 passed before, 5 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -3196,7 +3280,7 @@
           "kind": "read"
         },
         {
-          "detail": "Reverted mutation: in .claude/scripts/prep_pr_finalize.py made _merge_base_gate allow every merge once it has looked up the PR's base. test_merge_check_when_branch_deleted_the_line: 2 passed before, 2 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in .claude/scripts/prep_pr_finalize.py made _merge_base_gate allow every merge once it has looked up the PR's base. test_merge_check_when_branch_deleted_the_line: 2 passed before, 2 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -3237,7 +3321,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/guided_automation.py made apply also write pr.auto_merge: true to the project config. test_automate_never_touches_merge_settings: 6 passed before, 6 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/guided_automation.py made apply also write pr.auto_merge: true to the project config. test_automate_never_touches_merge_settings: 6 passed before, 6 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -3301,39 +3385,39 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/stage_stops.py made require_stage_entry return at once. test_stage_stops.py, TestOneReleaseOneStop: 74 passed before, 7 failed, 56 passed, 11 errors with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/stage_stops.py made require_stage_entry return at once. test_stage_stops.py, TestOneReleaseOneStop: 74 passed before, 7 failed, 56 passed, 11 errors with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/dev_queue/direct_entry.py made unreleased_stop return None at once. test_dev_queue_direct_entry.py: 62 passed before, 38 failed, 24 passed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/dev_queue/direct_entry.py made unreleased_stop return None at once. test_dev_queue_direct_entry.py: 62 passed before, 38 failed, 24 passed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/dev_queue/approval.py made next_stage_stopped return False at once. test_the_gate_recipes_release_no_stop: 2 passed before, 1 failed, 1 passed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/dev_queue/approval.py made next_stage_stopped return False at once. test_the_gate_recipes_release_no_stop: 2 passed before, 1 failed, 1 passed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/cli/guided_offer.py disabled the refusal of an incomplete run. test_offer_refused_for_partial_run: 6 passed before, 6 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/cli/guided_offer.py disabled the refusal of an incomplete run. test_offer_refused_for_partial_run: 6 passed before, 6 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/cli/guided_offer.py stopped _claim from saving the claim. test_offer_claimed_once: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/cli/guided_offer.py stopped _claim from saving the claim. test_offer_claimed_once: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/guided_automation.py disabled the digest comparison in apply. test_apply_requires_previewed_digest: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/guided_automation.py disabled the digest comparison in apply. test_apply_requires_previewed_digest: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/cli/guided_offer.py made the keep choice write clients.yaml. test_dismissal_leaves_clients_yaml_bytes: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/cli/guided_offer.py made the keep choice write clients.yaml. test_dismissal_leaves_clients_yaml_bytes: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Removing next_stage_stopped from the plan recipe's candidate filter alone does not fail test_the_gate_recipes_release_no_stop, because the approval it leads to checks the stop again. Neither does removing the finalize-hold check from the review recipe alone.",
+          "detail": "Carried forward from the first A5 audit, not run again: removing next_stage_stopped from the plan recipe's candidate filter alone does not fail test_the_gate_recipes_release_no_stop, because the approval it leads to checks the stop again. Neither does removing the finalize-hold check from the review recipe alone.",
           "kind": "attempted"
         },
         {
-          "detail": "Making _claim return None for an existing claim does not fail test_offer_claimed_once, because the command checks for a claim before it calls _claim.",
+          "detail": "Carried forward from the first A5 audit, not run again: making _claim return None for an existing claim does not fail test_offer_claimed_once, because the command checks for a claim before it calls _claim.",
           "kind": "attempted"
         }
       ],
@@ -3408,7 +3492,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/config.py made dispatch_loop_lock take no flock. test_second_acquisition_raises_when_held, TestRunDispatchLoopSingletonLock: 4 passed before, 2 failed, 2 passed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/config.py made dispatch_loop_lock take no flock. test_second_acquisition_raises_when_held, TestRunDispatchLoopSingletonLock: 4 passed before, 2 failed, 2 passed with it.",
           "kind": "test_run"
         }
       ],
@@ -3451,11 +3535,15 @@
       ],
       "evidence": [
         {
-          "detail": "No shipped caller, skill, command or recipe passes --force to `cw dev-queue run` or `serve`. `serve --supervised` refuses it (src/cw/cli/dev_queue/run.py:194), and docs/recipes.md says never to use it to run two loops.",
+          "detail": "No shipped caller, skill, command or recipe passes --force to `cw dev-queue run` or `serve`. `serve --supervised` refuses it (src/cw/cli/dev_queue/run.py:194), `cw up` has no such option, and docs/recipes.md says never to use it to run two loops.",
           "kind": "grep"
         },
         {
           "detail": "ADR-0028 says no test enforces who may pass it. Nothing refuses it inside a dispatched worker.",
+          "kind": "read"
+        },
+        {
+          "detail": "tests/test_cli_up.py::test_up_rejects_force_and_supervised shows that `cw up` has no --force. It does not pin who may pass --force to `cw dev-queue run` or `serve`, so the row stays untested.",
           "kind": "read"
         }
       ],
@@ -3497,11 +3585,11 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/models/orchestrator_config/orchestrator.py replaced `data[\"reap_policy\"] = ReapPolicy.SIGNAL_ONLY` with `data[\"reap_policy\"] = ReapPolicy.AUTO`. test_default_is_signal_only, test_unknown_string_coerces_to_signal_only: 2 passed before, 2 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/models/orchestrator_config/orchestrator.py replaced `data[\"reap_policy\"] = ReapPolicy.SIGNAL_ONLY` with `data[\"reap_policy\"] = ReapPolicy.AUTO`. test_default_is_signal_only, test_unknown_string_coerces_to_signal_only: 2 passed before, 2 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/reconcile/_shared/_reap.py replaced `return global_cfg.reap_policy` with `return ReapPolicy.AUTO`. test_signal_only_routes_clean_crash_to_blocked: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/reconcile/_shared/_reap.py replaced `return global_cfg.reap_policy` with `return ReapPolicy.AUTO`. test_signal_only_routes_clean_crash_to_blocked: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -3559,7 +3647,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: appended `session.last_result = {}` to src/cw/launch_marker.py. test_no_bypass_of_result_door: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `session.last_result = {}` to src/cw/launch_marker.py. test_no_bypass_of_result_door: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -3607,7 +3695,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/dispatch/lanes.py replaced `return min(available_client_slots, host_slots_remaining)` with `return available_client_slots`. test_host_budget_gates_second_client_declaration_order: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/dispatch/lanes.py replaced `return min(available_client_slots, host_slots_remaining)` with `return available_client_slots`. test_host_budget_gates_second_client_declaration_order: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -3651,11 +3739,11 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/models/tasks/store.py made occupies_lane_slot return True when no session statuses are passed. test_live_worker_park_keeps_the_lane_full, test_launched_fix_worker_is_an_unsettled_claim: 2 passed before, 2 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/models/tasks/store.py made occupies_lane_slot return True when no session statuses are passed. test_live_worker_park_keeps_the_lane_full, test_launched_fix_worker_is_an_unsettled_claim: 2 passed before, 2 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: appended `return occupies_lane_slot(zz_item)` to src/cw/launch_marker.py. test_every_call_passes_session_statuses: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `return occupies_lane_slot(zz_item)` to src/cw/launch_marker.py. test_every_call_passes_session_statuses: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -3746,7 +3834,7 @@
     },
     {
       "applies": true,
-      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config. onboarding_setup_writes: src/cw/cli/maintenance.py is one of the area's modules. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config.",
+      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config. onboarding_setup_writes: import path cw.cli.maintenance._client_setup -> cw.config. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config.",
       "baseline_verdict": "gap",
       "change": "unchanged",
       "enforcement": [
@@ -3759,23 +3847,22 @@
           "line": 1,
           "path": "src/cw/orchestrate.py",
           "symbol": "orchestrate"
-        },
-        {
-          "line": 702,
-          "path": "src/cw/cli/maintenance.py",
-          "symbol": "_add_client"
         }
       ],
       "evidence": [
         {
-          "detail": "Eight src modules are over 1000 lines at the audited commit (wc -l). S4 found seven. src/cw/cli/maintenance.py is new: 746 lines at cff72ebe078c5d59f86a65ec1a9087aeccb65827, 1018 now. The count only selected what to assess; cohesion decided the verdict.",
+          "detail": "Seven src modules are over 1000 lines at the audited commit (wc -l), the same seven as in S4. src/cw/cli/maintenance.py, which the first A5 audit found at 1018 lines, is now a package of six files of 30 to 432 lines (#4579). The count only selected what to assess; cohesion decided the verdict.",
           "kind": "grep"
+        },
+        {
+          "detail": "Each of the six files in src/cw/cli/maintenance/ was read in full and holds one concern. src/cw/dev_queue/approval.py is at exactly 1000 lines and holds one concern, the approval gates.",
+          "kind": "read"
         }
       ],
       "gap": {
         "affects": [],
         "class": "follow-up",
-        "summary": "src/cw/config.py, src/cw/orchestrate.py and src/cw/cli/maintenance.py each mix unrelated concerns. The other five modules over 1000 lines are cohesive.",
+        "summary": "src/cw/config.py and src/cw/orchestrate.py each mix unrelated concerns. The other five modules over 1000 lines are cohesive.",
         "ticket": 4459
       },
       "id": "S7.6",
@@ -3813,12 +3900,6 @@
           "path": "src/cw/config.py"
         },
         {
-          "basis": "Mixes unrelated command groups: doctor and reap helpers, upgrade-workers, client setup with onboarding and the merge default, the schema group, and board. The setup helpers added by the milestone account for most of its growth.",
-          "lines": 1018,
-          "mixes_unrelated_concerns": true,
-          "path": "src/cw/cli/maintenance.py"
-        },
-        {
           "basis": "One concern: the asynchronous handoff that launches and settles a fix worker.",
           "lines": 1006,
           "mixes_unrelated_concerns": false,
@@ -3831,7 +3912,7 @@
           "path": "src/cw/events.py"
         }
       ],
-      "note": "Wider than in S4 by one module, src/cw/cli/maintenance.py. The over-size files under .claude/scripts are outside the assessed set, because CLAUDE.md says the ceiling targets src modules.",
+      "note": "The same two modules as in S4. The over-size files under .claude/scripts are outside the assessed set, because CLAUDE.md says the ceiling targets src modules.",
       "paths": [
         "dispatch_loop_lock_shutdown",
         "onboarding_setup_writes",
@@ -3865,7 +3946,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: appended `return [\"gh\", \"pr\", \"review\", \"--approve\"]` to src/cw/gh/branches.py. test_no_gh_pr_review_approve: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `return [\"gh\", \"pr\", \"review\", \"--approve\"]` to src/cw/gh/branches.py. test_no_gh_pr_review_approve: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -3896,7 +3977,7 @@
     },
     {
       "applies": true,
-      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config. gate_recipes: import path cw.reconcile.gate_recipes -> cw.config. onboarding_setup_writes: import path cw.cli.maintenance -> cw.config. reconcile_reap: import path cw.reconcile.core -> cw.config. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config. stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.dev_queue.plan_signing -> cw.config.",
+      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config. gate_recipes: import path cw.reconcile.gate_recipes -> cw.config. onboarding_setup_writes: import path cw.cli.maintenance._client_setup -> cw.config. reconcile_reap: import path cw.reconcile.core -> cw.config. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config. stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.dev_queue.plan_signing -> cw.config.",
       "baseline_verdict": "untested",
       "change": "unchanged",
       "enforcement": [
@@ -3922,7 +4003,7 @@
           "kind": "read"
         },
         {
-          "detail": "Runtime probe: a temporary pytest plugin recorded every save_state call made from src/cw over the unit suite (51047 passed, 5 failed, 3 skipped). Of those calls, 3453 held the sessions lock and 442 did not. Each unlocked one came through a helper that a test called directly; no command, hook or reconcile() entry point saved without the lock. Three of the 5 failures came from the plugin importing cw.config early. All 5 tests passed without the plugin; the cause of the other two was not found.",
+          "detail": "Carried forward from the first A5 audit, not run again: runtime probe: a temporary pytest plugin recorded every save_state call made from src/cw over the unit suite (51047 passed, 5 failed, 3 skipped). Of those calls, 3453 held the sessions lock and 442 did not. Each unlocked one came through a helper that a test called directly; no command, hook or reconcile() entry point saved without the lock. Three of the 5 failures came from the plugin importing cw.config early. All 5 tests passed without the plugin; the cause of the other two was not found.",
           "kind": "test_run"
         },
         {
@@ -4020,11 +4101,11 @@
           "kind": "read"
         },
         {
-          "detail": "Reverted mutation: appended `zz_item.status = QueueItemStatus.FAILED` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `zz_item.status = QueueItemStatus.FAILED` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: appended `zz_item.status = new_status` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `zz_item.status = new_status` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -4092,7 +4173,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/_events_channel_base.py disabled the block_all branch. test_relay_upstream_block_all_drops_everything_for_pr_channel: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/_events_channel_base.py disabled the block_all branch. test_relay_upstream_block_all_drops_everything_for_pr_channel: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -4191,15 +4272,15 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/_lock_guard.py raised RuntimeError in place of CwLockReentrancyError. test_every_guarded_lock_refuses_same_thread_reentry: 12 passed before, 12 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/_lock_guard.py raised RuntimeError in place of CwLockReentrancyError. test_every_guarded_lock_refuses_same_thread_reentry: 12 passed before, 12 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/_lock_guard.py disabled the CwLockOrderError raise. test_descending_order_raises_under_debug, test_nothing_acquired_under_a_leaf: 5 passed before, 5 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/_lock_guard.py disabled the CwLockOrderError raise. test_descending_order_raises_under_debug, test_nothing_acquired_under_a_leaf: 5 passed before, 5 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/_lock_guard.py dropped the re-entry event. test_swallowed_reentry_is_recorded_and_fails: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/_lock_guard.py dropped the re-entry event. test_swallowed_reentry_is_recorded_and_fails: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -4280,7 +4361,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Temporary probe of the `cw spawn complete` route with the real allowlist, 6 cases passed. IMPL rows: no launch. REVIEW rows with a current or a stale recorded tip: no launch. A REVIEW row whose tip moved by a tolerated merge: 7 git launches, all forgiven by the cw.review_convergence._merge_tolerance entry (#4491). A REVIEW row with a stamped worktree: 1 launch, forgiven by the cw.branch_ahead entry (#4492).",
+          "detail": "Carried forward from the first A5 audit, not run again: temporary probe of the `cw spawn complete` route with the real allowlist, 6 cases passed. IMPL rows: no launch. REVIEW rows with a current or a stale recorded tip: no launch. A REVIEW row whose tip moved by a tolerated merge: 7 git launches, all forgiven by the cw.review_convergence._merge_tolerance entry (#4491). A REVIEW row with a stamped worktree: 1 launch, forgiven by the cw.branch_ahead entry (#4492).",
           "kind": "test_run"
         },
         {
@@ -4288,7 +4369,7 @@
           "kind": "read"
         },
         {
-          "detail": "Reverted mutation: in src/cw/git_head.py made read_head_sha run git rev-parse at once instead of reading the git directory. test_impl_finalize_regress_gate, test_review_staleness_gate: 10 passed before, 10 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/git_head.py made read_head_sha run git rev-parse at once instead of reading the git directory. test_impl_finalize_regress_gate, test_review_staleness_gate: 10 passed before, 10 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -4338,7 +4419,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/reconcile/deferred.py replaced `elif stops_admitted < max_stops:` with `elif True:`. test_cap_boundary_n_plus_one_drops_the_surplus_and_logs_count, test_non_stop_jobs_always_run_when_stop_cap_exhausted: 2 passed before, 2 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/reconcile/deferred.py replaced `elif stops_admitted < max_stops:` with `elif True:`. test_cap_boundary_n_plus_one_drops_the_surplus_and_logs_count, test_non_stop_jobs_always_run_when_stop_cap_exhausted: 2 passed before, 2 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -4391,11 +4472,11 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/reconcile/probe_store.py replaced `if self.max_captures is not None and self._captures >= self.max_captures:` with `if False:`. test_cap_limits_live_fetches: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/reconcile/probe_store.py replaced `if self.max_captures is not None and self._captures >= self.max_captures:` with `if False:`. test_cap_limits_live_fetches: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/reconcile/prepasses.py replaced `max_captures=PLAN_PREFETCH_MAX_PER_TICK,` with `max_captures=None,`. test_plan_pre_pass_is_bounded_by_the_explicit_cap_and_budget: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/reconcile/prepasses.py replaced `max_captures=PLAN_PREFETCH_MAX_PER_TICK,` with `max_captures=None,`. test_plan_pre_pass_is_bounded_by_the_explicit_cap_and_budget: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -4458,7 +4539,7 @@
           "kind": "read"
         },
         {
-          "detail": "Reverted mutation: in src/cw/spawn_hooks.py added a cw guard-zz PreToolUse command. TestHookSettingsTemplate: 7 passed before, 2 failed, 5 passed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/spawn_hooks.py added a cw guard-zz PreToolUse command. TestHookSettingsTemplate: 7 passed before, 2 failed, 5 passed with it.",
           "kind": "test_run"
         }
       ],
@@ -4521,23 +4602,23 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in .claude/scripts/prep_pr_finalize.py made _gate_from_pr_block allow arming for an explicit false. test_new_setup_first_pr_is_left_unarmed, test_branch_cannot_loosen_base_ref_false: 4 passed before, 4 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in .claude/scripts/prep_pr_finalize.py made _gate_from_pr_block allow arming for an explicit false. test_new_setup_first_pr_is_left_unarmed, test_branch_cannot_loosen_base_ref_false: 4 passed before, 4 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/onboarding.py made merge_default_bytes write true. test_init_no_onboarding_writes_default_and_no_global_grant: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/onboarding.py made merge_default_bytes write true. test_init_no_onboarding_writes_default_and_no_global_grant: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/setup_record.py wrote true without a verified merge handoff. test_init_auto_merge_unverified_keeps_false_and_exits_nonzero: 9 passed before, 9 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/setup_record.py wrote true without a verified merge handoff. test_init_auto_merge_unverified_keeps_false_and_exits_nonzero: 9 passed before, 9 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/onboarding.py stopped treating an existing setup or config file as existing. test_init_existing_config_is_reported_and_kept, test_init_auto_merge_leaves_existing_value: 5 passed before, 5 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/onboarding.py stopped treating an existing setup or config file as existing. test_init_existing_config_is_reported_and_kept, test_init_auto_merge_leaves_existing_value: 5 passed before, 5 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/guided_automation.py made apply also write pr.auto_merge: true to the project config. test_automate_never_touches_merge_settings: 6 passed before, 6 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/guided_automation.py made apply also write pr.auto_merge: true to the project config. test_automate_never_touches_merge_settings: 6 passed before, 6 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -4614,7 +4695,7 @@
           "kind": "read"
         },
         {
-          "detail": "Reverted mutation: in .claude/scripts/prep_pr_finalize.py made _merge_base_gate allow every merge once it has looked up the PR's base. test_merge_check_when_branch_deleted_the_line: 2 passed before, 2 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in .claude/scripts/prep_pr_finalize.py made _merge_base_gate allow every merge once it has looked up the PR's base. test_merge_check_when_branch_deleted_the_line: 2 passed before, 2 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -4665,19 +4746,19 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/stage_stops.py made require_stage_entry return at once. test_stage_stops.py, TestOneReleaseOneStop: 74 passed before, 7 failed, 56 passed, 11 errors with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/stage_stops.py made require_stage_entry return at once. test_stage_stops.py, TestOneReleaseOneStop: 74 passed before, 7 failed, 56 passed, 11 errors with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/dev_queue/direct_entry.py made unreleased_stop return None at once. test_dev_queue_direct_entry.py: 62 passed before, 38 failed, 24 passed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/dev_queue/direct_entry.py made unreleased_stop return None at once. test_dev_queue_direct_entry.py: 62 passed before, 38 failed, 24 passed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/dev_queue/approval.py made next_stage_stopped return False at once. test_the_gate_recipes_release_no_stop: 2 passed before, 1 failed, 1 passed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/dev_queue/approval.py made next_stage_stopped return False at once. test_the_gate_recipes_release_no_stop: 2 passed before, 1 failed, 1 passed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Removing next_stage_stopped from the plan recipe's candidate filter alone does not fail test_the_gate_recipes_release_no_stop, because the approval it leads to checks the stop again. Neither does removing the finalize-hold check from the review recipe alone.",
+          "detail": "Carried forward from the first A5 audit, not run again: removing next_stage_stopped from the plan recipe's candidate filter alone does not fail test_the_gate_recipes_release_no_stop, because the approval it leads to checks the stop again. Neither does removing the finalize-hold check from the review recipe alone.",
           "kind": "attempted"
         }
       ],
@@ -4743,27 +4824,27 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/cli/guided_offer.py disabled the refusal of an incomplete run. test_offer_refused_for_partial_run: 6 passed before, 6 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/cli/guided_offer.py disabled the refusal of an incomplete run. test_offer_refused_for_partial_run: 6 passed before, 6 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/cli/guided_offer.py stopped _claim from saving the claim. test_offer_claimed_once: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/cli/guided_offer.py stopped _claim from saving the claim. test_offer_claimed_once: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/guided_automation.py disabled the digest comparison in apply. test_apply_requires_previewed_digest: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/guided_automation.py disabled the digest comparison in apply. test_apply_requires_previewed_digest: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/cli/guided_offer.py made the keep choice write clients.yaml. test_dismissal_leaves_clients_yaml_bytes: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/cli/guided_offer.py made the keep choice write clients.yaml. test_dismissal_leaves_clients_yaml_bytes: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/stage_stops.py made require_stage_entry return at once. test_stage_stops.py, TestOneReleaseOneStop: 74 passed before, 7 failed, 56 passed, 11 errors with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/stage_stops.py made require_stage_entry return at once. test_stage_stops.py, TestOneReleaseOneStop: 74 passed before, 7 failed, 56 passed, 11 errors with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Making _claim return None for an existing claim does not fail test_offer_claimed_once, because the command checks for a claim before it calls _claim.",
+          "detail": "Carried forward from the first A5 audit, not run again: making _claim return None for an existing claim does not fail test_offer_claimed_once, because the command checks for a claim before it calls _claim.",
           "kind": "attempted"
         }
       ],
@@ -4823,7 +4904,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/config.py made dispatch_loop_lock take no flock. test_second_acquisition_raises_when_held, TestRunDispatchLoopSingletonLock: 4 passed before, 2 failed, 2 passed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/config.py made dispatch_loop_lock take no flock. test_second_acquisition_raises_when_held, TestRunDispatchLoopSingletonLock: 4 passed before, 2 failed, 2 passed with it.",
           "kind": "test_run"
         }
       ],
@@ -4870,11 +4951,11 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/models/orchestrator_config/orchestrator.py replaced `data[\"reap_policy\"] = ReapPolicy.SIGNAL_ONLY` with `data[\"reap_policy\"] = ReapPolicy.AUTO`. test_default_is_signal_only, test_unknown_string_coerces_to_signal_only: 2 passed before, 2 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/models/orchestrator_config/orchestrator.py replaced `data[\"reap_policy\"] = ReapPolicy.SIGNAL_ONLY` with `data[\"reap_policy\"] = ReapPolicy.AUTO`. test_default_is_signal_only, test_unknown_string_coerces_to_signal_only: 2 passed before, 2 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/reconcile/_shared/_reap.py replaced `return global_cfg.reap_policy` with `return ReapPolicy.AUTO`. test_signal_only_routes_clean_crash_to_blocked: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/reconcile/_shared/_reap.py replaced `return global_cfg.reap_policy` with `return ReapPolicy.AUTO`. test_signal_only_routes_clean_crash_to_blocked: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -4932,7 +5013,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: appended `session.last_result = {}` to src/cw/launch_marker.py. test_no_bypass_of_result_door: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `session.last_result = {}` to src/cw/launch_marker.py. test_no_bypass_of_result_door: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -4980,7 +5061,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/dispatch/lanes.py replaced `return min(available_client_slots, host_slots_remaining)` with `return available_client_slots`. test_host_budget_gates_second_client_declaration_order: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/dispatch/lanes.py replaced `return min(available_client_slots, host_slots_remaining)` with `return available_client_slots`. test_host_budget_gates_second_client_declaration_order: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -5024,11 +5105,11 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/models/tasks/store.py made occupies_lane_slot return True when no session statuses are passed. test_live_worker_park_keeps_the_lane_full, test_launched_fix_worker_is_an_unsettled_claim: 2 passed before, 2 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/models/tasks/store.py made occupies_lane_slot return True when no session statuses are passed. test_live_worker_park_keeps_the_lane_full, test_launched_fix_worker_is_an_unsettled_claim: 2 passed before, 2 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: appended `return occupies_lane_slot(zz_item)` to src/cw/launch_marker.py. test_every_call_passes_session_statuses: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `return occupies_lane_slot(zz_item)` to src/cw/launch_marker.py. test_every_call_passes_session_statuses: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -5119,7 +5200,7 @@
     },
     {
       "applies": true,
-      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config. onboarding_setup_writes: src/cw/cli/maintenance.py is one of the area's modules. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config.",
+      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config. onboarding_setup_writes: import path cw.cli.maintenance._client_setup -> cw.config. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config.",
       "baseline_verdict": "gap",
       "change": "unchanged",
       "enforcement": [
@@ -5132,23 +5213,22 @@
           "line": 1,
           "path": "src/cw/orchestrate.py",
           "symbol": "orchestrate"
-        },
-        {
-          "line": 702,
-          "path": "src/cw/cli/maintenance.py",
-          "symbol": "_add_client"
         }
       ],
       "evidence": [
         {
-          "detail": "Eight src modules are over 1000 lines at the audited commit (wc -l). S4 found seven. src/cw/cli/maintenance.py is new: 746 lines at cff72ebe078c5d59f86a65ec1a9087aeccb65827, 1018 now. The count only selected what to assess; cohesion decided the verdict.",
+          "detail": "Seven src modules are over 1000 lines at the audited commit (wc -l), the same seven as in S4. src/cw/cli/maintenance.py, which the first A5 audit found at 1018 lines, is now a package of six files of 30 to 432 lines (#4579). The count only selected what to assess; cohesion decided the verdict.",
           "kind": "grep"
+        },
+        {
+          "detail": "Each of the six files in src/cw/cli/maintenance/ was read in full and holds one concern. src/cw/dev_queue/approval.py is at exactly 1000 lines and holds one concern, the approval gates.",
+          "kind": "read"
         }
       ],
       "gap": {
         "affects": [],
         "class": "follow-up",
-        "summary": "src/cw/config.py, src/cw/orchestrate.py and src/cw/cli/maintenance.py each mix unrelated concerns. The other five modules over 1000 lines are cohesive.",
+        "summary": "src/cw/config.py and src/cw/orchestrate.py each mix unrelated concerns. The other five modules over 1000 lines are cohesive.",
         "ticket": 4459
       },
       "id": "S8.6",
@@ -5186,12 +5266,6 @@
           "path": "src/cw/config.py"
         },
         {
-          "basis": "Mixes unrelated command groups: doctor and reap helpers, upgrade-workers, client setup with onboarding and the merge default, the schema group, and board. The setup helpers added by the milestone account for most of its growth.",
-          "lines": 1018,
-          "mixes_unrelated_concerns": true,
-          "path": "src/cw/cli/maintenance.py"
-        },
-        {
           "basis": "One concern: the asynchronous handoff that launches and settles a fix worker.",
           "lines": 1006,
           "mixes_unrelated_concerns": false,
@@ -5204,7 +5278,7 @@
           "path": "src/cw/events.py"
         }
       ],
-      "note": "Wider than in S4 by one module, src/cw/cli/maintenance.py. The over-size files under .claude/scripts are outside the assessed set, because CLAUDE.md says the ceiling targets src modules.",
+      "note": "The same two modules as in S4. The over-size files under .claude/scripts are outside the assessed set, because CLAUDE.md says the ceiling targets src modules.",
       "paths": [
         "dispatch_loop_lock_shutdown",
         "onboarding_setup_writes",
@@ -5238,7 +5312,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: appended `return [\"gh\", \"pr\", \"review\", \"--approve\"]` to src/cw/gh/branches.py. test_no_gh_pr_review_approve: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `return [\"gh\", \"pr\", \"review\", \"--approve\"]` to src/cw/gh/branches.py. test_no_gh_pr_review_approve: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -5269,7 +5343,7 @@
     },
     {
       "applies": true,
-      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config. gate_recipes: import path cw.reconcile.gate_recipes -> cw.config. onboarding_setup_writes: import path cw.cli.maintenance -> cw.config. reconcile_reap: import path cw.reconcile.core -> cw.config. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config. stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.dev_queue.plan_signing -> cw.config.",
+      "applies_basis": "dispatch_loop_lock_shutdown: import path cw.dispatch.loop -> cw.config. gate_recipes: import path cw.reconcile.gate_recipes -> cw.config. onboarding_setup_writes: import path cw.cli.maintenance._client_setup -> cw.config. reconcile_reap: import path cw.reconcile.core -> cw.config. signoff_finalize_gate: import path cw.dispatch.review_gates -> cw.config. stage_walk_advance: import path cw.dispatch.routing.stage_walk -> cw.dev_queue.plan_signing -> cw.config.",
       "baseline_verdict": "untested",
       "change": "unchanged",
       "enforcement": [
@@ -5295,7 +5369,7 @@
           "kind": "read"
         },
         {
-          "detail": "Runtime probe: a temporary pytest plugin recorded every save_state call made from src/cw over the unit suite (51047 passed, 5 failed, 3 skipped). Of those calls, 3453 held the sessions lock and 442 did not. Each unlocked one came through a helper that a test called directly; no command, hook or reconcile() entry point saved without the lock. Three of the 5 failures came from the plugin importing cw.config early. All 5 tests passed without the plugin; the cause of the other two was not found.",
+          "detail": "Carried forward from the first A5 audit, not run again: runtime probe: a temporary pytest plugin recorded every save_state call made from src/cw over the unit suite (51047 passed, 5 failed, 3 skipped). Of those calls, 3453 held the sessions lock and 442 did not. Each unlocked one came through a helper that a test called directly; no command, hook or reconcile() entry point saved without the lock. Three of the 5 failures came from the plugin importing cw.config early. All 5 tests passed without the plugin; the cause of the other two was not found.",
           "kind": "test_run"
         },
         {
@@ -5393,11 +5467,11 @@
           "kind": "read"
         },
         {
-          "detail": "Reverted mutation: appended `zz_item.status = QueueItemStatus.FAILED` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `zz_item.status = QueueItemStatus.FAILED` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: appended `zz_item.status = new_status` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: appended `zz_item.status = new_status` to src/cw/launch_marker.py. test_task_status_is_assigned_only_in_the_transition_seam: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -5520,15 +5594,15 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/_lock_guard.py raised RuntimeError in place of CwLockReentrancyError. test_every_guarded_lock_refuses_same_thread_reentry: 12 passed before, 12 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/_lock_guard.py raised RuntimeError in place of CwLockReentrancyError. test_every_guarded_lock_refuses_same_thread_reentry: 12 passed before, 12 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/_lock_guard.py disabled the CwLockOrderError raise. test_descending_order_raises_under_debug, test_nothing_acquired_under_a_leaf: 5 passed before, 5 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/_lock_guard.py disabled the CwLockOrderError raise. test_descending_order_raises_under_debug, test_nothing_acquired_under_a_leaf: 5 passed before, 5 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/_lock_guard.py dropped the re-entry event. test_swallowed_reentry_is_recorded_and_fails: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/_lock_guard.py dropped the re-entry event. test_swallowed_reentry_is_recorded_and_fails: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -5609,7 +5683,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Temporary probe of the `cw spawn complete` route with the real allowlist, 6 cases passed. IMPL rows: no launch. REVIEW rows with a current or a stale recorded tip: no launch. A REVIEW row whose tip moved by a tolerated merge: 7 git launches, all forgiven by the cw.review_convergence._merge_tolerance entry (#4491). A REVIEW row with a stamped worktree: 1 launch, forgiven by the cw.branch_ahead entry (#4492).",
+          "detail": "Carried forward from the first A5 audit, not run again: temporary probe of the `cw spawn complete` route with the real allowlist, 6 cases passed. IMPL rows: no launch. REVIEW rows with a current or a stale recorded tip: no launch. A REVIEW row whose tip moved by a tolerated merge: 7 git launches, all forgiven by the cw.review_convergence._merge_tolerance entry (#4491). A REVIEW row with a stamped worktree: 1 launch, forgiven by the cw.branch_ahead entry (#4492).",
           "kind": "test_run"
         },
         {
@@ -5617,7 +5691,7 @@
           "kind": "read"
         },
         {
-          "detail": "Reverted mutation: in src/cw/git_head.py made read_head_sha run git rev-parse at once instead of reading the git directory. test_impl_finalize_regress_gate, test_review_staleness_gate: 10 passed before, 10 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/git_head.py made read_head_sha run git rev-parse at once instead of reading the git directory. test_impl_finalize_regress_gate, test_review_staleness_gate: 10 passed before, 10 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -5667,7 +5741,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/reconcile/deferred.py replaced `elif stops_admitted < max_stops:` with `elif True:`. test_cap_boundary_n_plus_one_drops_the_surplus_and_logs_count, test_non_stop_jobs_always_run_when_stop_cap_exhausted: 2 passed before, 2 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/reconcile/deferred.py replaced `elif stops_admitted < max_stops:` with `elif True:`. test_cap_boundary_n_plus_one_drops_the_surplus_and_logs_count, test_non_stop_jobs_always_run_when_stop_cap_exhausted: 2 passed before, 2 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -5720,11 +5794,11 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/reconcile/probe_store.py replaced `if self.max_captures is not None and self._captures >= self.max_captures:` with `if False:`. test_cap_limits_live_fetches: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/reconcile/probe_store.py replaced `if self.max_captures is not None and self._captures >= self.max_captures:` with `if False:`. test_cap_limits_live_fetches: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/reconcile/prepasses.py replaced `max_captures=PLAN_PREFETCH_MAX_PER_TICK,` with `max_captures=None,`. test_plan_pre_pass_is_bounded_by_the_explicit_cap_and_budget: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/reconcile/prepasses.py replaced `max_captures=PLAN_PREFETCH_MAX_PER_TICK,` with `max_captures=None,`. test_plan_pre_pass_is_bounded_by_the_explicit_cap_and_budget: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -5787,7 +5861,7 @@
           "kind": "read"
         },
         {
-          "detail": "Reverted mutation: in src/cw/spawn_hooks.py added a cw guard-zz PreToolUse command. TestHookSettingsTemplate: 7 passed before, 2 failed, 5 passed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/spawn_hooks.py added a cw guard-zz PreToolUse command. TestHookSettingsTemplate: 7 passed before, 2 failed, 5 passed with it.",
           "kind": "test_run"
         }
       ],
@@ -5850,23 +5924,23 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in .claude/scripts/prep_pr_finalize.py made _gate_from_pr_block allow arming for an explicit false. test_new_setup_first_pr_is_left_unarmed, test_branch_cannot_loosen_base_ref_false: 4 passed before, 4 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in .claude/scripts/prep_pr_finalize.py made _gate_from_pr_block allow arming for an explicit false. test_new_setup_first_pr_is_left_unarmed, test_branch_cannot_loosen_base_ref_false: 4 passed before, 4 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/onboarding.py made merge_default_bytes write true. test_init_no_onboarding_writes_default_and_no_global_grant: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/onboarding.py made merge_default_bytes write true. test_init_no_onboarding_writes_default_and_no_global_grant: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/setup_record.py wrote true without a verified merge handoff. test_init_auto_merge_unverified_keeps_false_and_exits_nonzero: 9 passed before, 9 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/setup_record.py wrote true without a verified merge handoff. test_init_auto_merge_unverified_keeps_false_and_exits_nonzero: 9 passed before, 9 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/onboarding.py stopped treating an existing setup or config file as existing. test_init_existing_config_is_reported_and_kept, test_init_auto_merge_leaves_existing_value: 5 passed before, 5 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/onboarding.py stopped treating an existing setup or config file as existing. test_init_existing_config_is_reported_and_kept, test_init_auto_merge_leaves_existing_value: 5 passed before, 5 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/guided_automation.py made apply also write pr.auto_merge: true to the project config. test_automate_never_touches_merge_settings: 6 passed before, 6 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/guided_automation.py made apply also write pr.auto_merge: true to the project config. test_automate_never_touches_merge_settings: 6 passed before, 6 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -5943,7 +6017,7 @@
           "kind": "read"
         },
         {
-          "detail": "Reverted mutation: in .claude/scripts/prep_pr_finalize.py made _merge_base_gate allow every merge once it has looked up the PR's base. test_merge_check_when_branch_deleted_the_line: 2 passed before, 2 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in .claude/scripts/prep_pr_finalize.py made _merge_base_gate allow every merge once it has looked up the PR's base. test_merge_check_when_branch_deleted_the_line: 2 passed before, 2 failed with it.",
           "kind": "test_run"
         }
       ],
@@ -5994,19 +6068,19 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/stage_stops.py made require_stage_entry return at once. test_stage_stops.py, TestOneReleaseOneStop: 74 passed before, 7 failed, 56 passed, 11 errors with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/stage_stops.py made require_stage_entry return at once. test_stage_stops.py, TestOneReleaseOneStop: 74 passed before, 7 failed, 56 passed, 11 errors with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/dev_queue/direct_entry.py made unreleased_stop return None at once. test_dev_queue_direct_entry.py: 62 passed before, 38 failed, 24 passed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/dev_queue/direct_entry.py made unreleased_stop return None at once. test_dev_queue_direct_entry.py: 62 passed before, 38 failed, 24 passed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/dev_queue/approval.py made next_stage_stopped return False at once. test_the_gate_recipes_release_no_stop: 2 passed before, 1 failed, 1 passed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/dev_queue/approval.py made next_stage_stopped return False at once. test_the_gate_recipes_release_no_stop: 2 passed before, 1 failed, 1 passed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Removing next_stage_stopped from the plan recipe's candidate filter alone does not fail test_the_gate_recipes_release_no_stop, because the approval it leads to checks the stop again. Neither does removing the finalize-hold check from the review recipe alone.",
+          "detail": "Carried forward from the first A5 audit, not run again: removing next_stage_stopped from the plan recipe's candidate filter alone does not fail test_the_gate_recipes_release_no_stop, because the approval it leads to checks the stop again. Neither does removing the finalize-hold check from the review recipe alone.",
           "kind": "attempted"
         }
       ],
@@ -6072,27 +6146,27 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/cli/guided_offer.py disabled the refusal of an incomplete run. test_offer_refused_for_partial_run: 6 passed before, 6 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/cli/guided_offer.py disabled the refusal of an incomplete run. test_offer_refused_for_partial_run: 6 passed before, 6 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/cli/guided_offer.py stopped _claim from saving the claim. test_offer_claimed_once: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/cli/guided_offer.py stopped _claim from saving the claim. test_offer_claimed_once: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/guided_automation.py disabled the digest comparison in apply. test_apply_requires_previewed_digest: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/guided_automation.py disabled the digest comparison in apply. test_apply_requires_previewed_digest: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/cli/guided_offer.py made the keep choice write clients.yaml. test_dismissal_leaves_clients_yaml_bytes: 1 passed before, 1 failed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/cli/guided_offer.py made the keep choice write clients.yaml. test_dismissal_leaves_clients_yaml_bytes: 1 passed before, 1 failed with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/stage_stops.py made require_stage_entry return at once. test_stage_stops.py, TestOneReleaseOneStop: 74 passed before, 7 failed, 56 passed, 11 errors with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/stage_stops.py made require_stage_entry return at once. test_stage_stops.py, TestOneReleaseOneStop: 74 passed before, 7 failed, 56 passed, 11 errors with it.",
           "kind": "test_run"
         },
         {
-          "detail": "Making _claim return None for an existing claim does not fail test_offer_claimed_once, because the command checks for a claim before it calls _claim.",
+          "detail": "Carried forward from the first A5 audit, not run again: making _claim return None for an existing claim does not fail test_offer_claimed_once, because the command checks for a claim before it calls _claim.",
           "kind": "attempted"
         }
       ],
@@ -6152,7 +6226,7 @@
           "kind": "test_run"
         },
         {
-          "detail": "Reverted mutation: in src/cw/config.py made dispatch_loop_lock take no flock. test_second_acquisition_raises_when_held, TestRunDispatchLoopSingletonLock: 4 passed before, 2 failed, 2 passed with it.",
+          "detail": "Carried forward from the first A5 audit, not run again: reverted mutation: in src/cw/config.py made dispatch_loop_lock take no flock. test_second_acquisition_raises_when_held, TestRunDispatchLoopSingletonLock: 4 passed before, 2 failed, 2 passed with it.",
           "kind": "test_run"
         }
       ],
@@ -6195,11 +6269,15 @@
       ],
       "evidence": [
         {
-          "detail": "No shipped caller, skill, command or recipe passes --force to `cw dev-queue run` or `serve`. `serve --supervised` refuses it (src/cw/cli/dev_queue/run.py:194), and docs/recipes.md says never to use it to run two loops.",
+          "detail": "No shipped caller, skill, command or recipe passes --force to `cw dev-queue run` or `serve`. `serve --supervised` refuses it (src/cw/cli/dev_queue/run.py:194), `cw up` has no such option, and docs/recipes.md says never to use it to run two loops.",
           "kind": "grep"
         },
         {
           "detail": "ADR-0028 says no test enforces who may pass it. Nothing refuses it inside a dispatched worker.",
+          "kind": "read"
+        },
+        {
+          "detail": "tests/test_cli_up.py::test_up_rejects_force_and_supervised shows that `cw up` has no --force. It does not pin who may pass --force to `cw dev-queue run` or `serve`, so the row stays untested.",
           "kind": "read"
         }
       ],
@@ -6220,9 +6298,7 @@
     }
   ],
   "schema_version": 1,
-  "tests_added": [
-    "tests/test_rfc_0026_release_audit_docs.py"
-  ],
+  "tests_added": [],
   "tickets": [
     {
       "class": "follow-up",
@@ -6399,9 +6475,11 @@
     "docs/adr/README.md lists ADR-0007 as Proposed; the ADR itself says Deferred.",
     "ADR-0023 still says cw enables a plugin app with apps.<id>.default_tools_enabled=true (#4460).",
     "ADR-0027 still says the stage-advance gates run git under #4230, which is closed (#4460).",
-    "ADR-0026 names three merge-directing texts that lack check-merge-allowed. src/cw/dev_queue/park_guidance.py:134 directs a merge too and is not named (#4505)."
+    "ADR-0026 names three merge-directing texts that lack check-merge-allowed. src/cw/dev_queue/park_guidance.py:134 directs a merge too and is not named (#4505).",
+    "ARCHITECTURE §8.13 names any path that kills a process on a clock. ADR-0014 protects sessions, rows and worktrees. That a cw-launched channel server is outside the rule is recorded only as an operator ruling on #4587 and in this record.",
+    "The A4 rehearsal's step 7, relax-the-stops, has no matrix cell, so neither the list of live cells nor the operator's acceptance names it."
   ],
-  "verdict": "fail",
+  "verdict": "pass-with-accepted-gaps",
   "verdicts": [
     "conforms",
     "gap",
