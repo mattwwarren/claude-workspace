@@ -302,6 +302,15 @@ def test_old_guard_settings_with_an_operator_hook_are_refused(
         _check(tmp_path)
 
 
+def test_worker_profile_keys_without_hooks_are_refused(tmp_path: Path) -> None:
+    """Not a complete cw file, so it is a conflict and not a ``KeyError``."""
+    _write_files(tmp_path)
+    _write_settings(tmp_path, dict(_PROFILE_KEYS))
+
+    with pytest.raises(HookContextConflictError):
+        _check(tmp_path)
+
+
 def test_operator_tmpdir_override_survives(tmp_path: Path) -> None:
     _write_files(tmp_path)
     settings = _settings(tmp_path)
