@@ -278,6 +278,7 @@ def _dispatch_address_review(job: _DispatchJob) -> str | None:
     from cw.spawn import spawn_create_impl
 
     acted: str | None = job.ticket_id
+    rules = f"{WORKTREE_ISOLATION_RULE}\n\n{HOST_KILL_RULE}"
     try:
         spawn_create_impl(
             client=job.client_cfg,
@@ -285,10 +286,7 @@ def _dispatch_address_review(job: _DispatchJob) -> str | None:
             # The PR number stays the command argument. The rules follow: the
             # session is already isolated (#4595), and headless=False leaves
             # cw guard-host-kill off it (#4062).
-            prompt=(
-                f"/address-review {job.pr_number}\n\n{WORKTREE_ISOLATION_RULE}"
-                f"\n\n{HOST_KILL_RULE}"
-            ),
+            prompt=f"/address-review {job.pr_number}\n\n{rules}",
             label=f"address-review-{job.pr_number}",
             # Why: /address-review emits no AUTO_DEV_RESULT and owns no dev-queue
             # row. Since ADR-0014 a headless session without a sentinel defers

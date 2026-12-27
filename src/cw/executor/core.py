@@ -224,14 +224,11 @@ class ClaudeNativeExecutor:
     ) -> str:
         effective_model = self._config.model or client.worker_model
         effective_client = client.model_copy(update={"worker_model": effective_model})
-        recovery = recovery_instructions(task, stage)
+        trailer = f"{recovery_instructions(task, stage)}\n\n{WORKTREE_ISOLATION_RULE}"
         return spawn_create_impl(
             client=effective_client,
             worktree=worktree,
-            prompt=(
-                f"/auto-dev-{stage.value} {task.ticket_id} --headless{recovery}"
-                f"\n\n{WORKTREE_ISOLATION_RULE}"
-            ),
+            prompt=f"/auto-dev-{stage.value} {task.ticket_id} --headless{trailer}",
             label=f"{AUTO_DEV_LABEL_PREFIX}{task.ticket_id}",
             ticket_id=task.ticket_id,
             lane=task.lane,
