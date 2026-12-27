@@ -500,7 +500,9 @@ def test_os_error_in_write_is_reported_and_does_not_raise(
     monkeypatch.setattr(launch, "atomic_write_text", _raise)
     client = _profiled(workspace)
     assert _args(client, cwd) == []
-    scope_file = launch.state_dir() / "worker-profile" / "client-a" / "client.mcp.json"
+    scope_file = (
+        cw.config.state_dir() / "worker-profile" / "client-a" / "client.mcp.json"
+    )
     records = _warnings(caplog)
     assert len(records) == 1
     assert records[0].getMessage() == (

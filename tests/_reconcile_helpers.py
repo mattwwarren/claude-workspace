@@ -1471,6 +1471,8 @@ def _arrange(
     attempts: int = 1,
     claimed_at: datetime | None = _CLAIM,
     session: Session | None = None,
+    session_id: str | None = None,
+    ever_spawned: bool = False,
     **row_overrides: object,
 ) -> TicketTask:
     """A claim whose stamp failed: context written, session recorded, row unbound."""
@@ -1481,6 +1483,8 @@ def _arrange(
         ticket_id=_TICKET,
         attempts=attempts,
         claimed_at=claimed_at,
+        session_id=session_id,
+        ever_spawned=ever_spawned,
         **row_overrides,
     )
 

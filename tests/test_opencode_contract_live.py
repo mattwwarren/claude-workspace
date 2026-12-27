@@ -56,8 +56,8 @@ def live_base() -> Iterator[Path]:
 
 
 @pytest.fixture
-def live_worktree(live_base: Path) -> Iterator[Path]:
-    """Yield a minimal git repo for a live opencode run."""
+def live_worktree(live_base: Path) -> Path:
+    """Return a minimal git repo for a live opencode run."""
     repo = live_base / "repo"
     repo.mkdir(exist_ok=True)
     git_in(repo, "init", "-b", "main")

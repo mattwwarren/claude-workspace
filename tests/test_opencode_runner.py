@@ -664,9 +664,9 @@ def test_synthesize_propagated_blocker_carries_task_stage(
 
     _assert_reason(result, BLOCKER_REASON_VALIDATION_FAILED)
     assert result.blocker is not None
+    assert result.blocker.stage != "unknown"
     assert result.stage_reached == expected_marker
     assert result.blocker.stage == expected_marker
-    assert result.blocker.stage != "unknown"
     if stage is Stage.PLAN:
         assert result.scope.lines_actual is None
 

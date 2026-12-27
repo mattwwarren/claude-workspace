@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -1192,13 +1192,15 @@ class TestCommitPrecondition:
         session = _eligible_session(sample_client)
         _persist(session)
         mock_native_daemon.raise_unregistered = True
-        mock_native_daemon.stop = Mock(side_effect=RuntimeError("stop failed"))
         adapter = NativeDaemonResumeTriggerAdapter(
             native_daemon=mock_native_daemon, roster_poll_timeout=0.0
         )
 
         with (
             patch("cw.session_resume_trigger.list_tickets", return_value=[]),
+            patch.object(
+                mock_native_daemon, "stop", side_effect=RuntimeError("stop failed")
+            ),
             caplog.at_level(logging.ERROR, logger="cw.session_resume_trigger"),
         ):
             result = adapter.trigger(session, _MESSAGE)

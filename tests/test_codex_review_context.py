@@ -878,16 +878,17 @@ class TestLoadReviewPolicy:
             {".claude/review-policy.md": "## Code Quality Reviewer\nx"},
         )
         calls: list[str] = []
+
+        def _exists(_self: ReviewConfigSource, relpath: str) -> bool:
+            calls.append(relpath)
+            return False
+
         monkeypatch.setattr(
             ReviewConfigSource,
             "read",
             lambda _self, relpath: calls.append(relpath),
         )
-        monkeypatch.setattr(
-            ReviewConfigSource,
-            "exists",
-            lambda _self, relpath: bool(calls.append(relpath)),
-        )
+        monkeypatch.setattr(ReviewConfigSource, "exists", _exists)
         result = _load_review_policy(source, "small")
         assert result == {}
         assert calls == []
