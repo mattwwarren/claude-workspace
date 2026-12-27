@@ -1,11 +1,14 @@
-"""Pin the RFC 0026 A5 conformance re-audit: the report and its JSON twin (#4449).
+"""Pin the RFC 0026 A5 conformance re-audit: report and JSON twin (#4449, #4587).
 
 The twin extends the S4 schema, so the S4 ``structural_problems`` applies to it
 unchanged. ``release_problems`` adds what a re-audit claims on top: how each row
 moved against the S4 baseline, one failing test per 2.0 ADR, the anti-pattern
 scan of the milestone diff, the D-1 to D-5 trace, and a verdict that follows
-from them. Both read the twins alone. The S4 ``live_problems`` is run by hand at
-the audited commit, never here: a snapshot must not fail a later PR.
+from them. A clause is ``proven`` by a test or a rehearsal, or is an ``accepted
+gap``: one of the ten clauses the operator's acceptance of 2026-12-26 was given
+against. Any other clause that is not proven fails. Both read the twins alone.
+The S4 ``live_problems`` is run by hand at the audited commit, never here: a
+snapshot must not fail a later PR.
 """
 
 from __future__ import annotations
@@ -43,6 +46,8 @@ _RELEASE_MD = _REPO_ROOT / "docs" / "rfc-0026-a5-conformance-audit-2026-12.md"
 _ROADMAP_MD = _REPO_ROOT / "docs" / "roadmap-2.0.md"
 
 _MILESTONE_BASE = "cff72ebe078c5d59f86a65ec1a9087aeccb65827"
+_AUDITED_COMMIT = "64d9eb2ddbfdaac52d79892c1efb7dd83803e993"
+_FIRST_AUDITED_COMMIT = "dc50fdfa7b9393b1c5de092b130509a905ed76b2"
 _RANK = {"gap": 0, "untested": 1, "conforms": 2}
 _RELEASE_ADRS = (26, 27, 28)
 _DECISIONS = ["D-1", "D-2", "D-3", "D-4", "D-5"]
@@ -50,7 +55,43 @@ _FAIL = "fail"
 _OK_WITH_GAPS = "pass-with-accepted-gaps"
 _OK = "pass"
 
-_CLAUSE_STATUSES = {"proven", "partial", "unproven"}
+_ACCEPTED = "accepted gap"
+_ACCEPTANCE = "operator acceptance of 2026-12-26"
+# Each clause status, with the ``basis`` values it allows.
+_CLAUSE_STATUSES: dict[str, set[str | None]] = {
+    "proven": {"test", "rehearsal"},
+    _ACCEPTED: {_ACCEPTED},
+    "partial": {None},
+    "unproven": {None},
+}
+# The clauses the first audit left unproven. The acceptance was given against
+# these ten, so no other clause can rest on it.
+_ACCEPTABLE_CLAUSES = frozenset(
+    {
+        ("D-1", "Start with one issue and no dispatch tick"),
+        ("D-1", "Allow gh and harness workers"),
+        ("D-1", "Intermediate operators own ticks or a session loop"),
+        ("D-1", "Advanced operators run services"),
+        ("D-2", "Verify repository permissions separately"),
+        ("D-3", "Skills guide choices within a phase"),
+        ("D-3", "Relax and hold stops in a live queue"),
+        ("D-4", "Test Claude Code, Codex and OpenCode individually"),
+        (
+            "D-4",
+            "Isolate demonstrated limitations by capability, "
+            "including OpenCode notification gaps",
+        ),
+        (
+            "D-4",
+            "Carry forward tested native mechanisms and avoid a new policy service",
+        ),
+    }
+)
+# Open tickets the ticket or the operator said to list, never to block on.
+_LISTED_TICKETS = {
+    *(2525, 4457, 4458, 4459, 4460, 4505, 4584, 4588),
+    *(4454, 4455, 4456, 4577),
+}
 _ROW_FIELDS = {"baseline_verdict", "change", "law_changed"}
 
 
@@ -123,7 +164,12 @@ _ENTRY_TYPES: dict[str, dict[str, _Check]] = {
     "decision_trace": {
         "decision": _is_str,
         "clauses": _list_of(
-            _record(text=_is_text, evidence=_list_of(_is_str), status=_is_str)
+            _record(
+                text=_is_text,
+                evidence=_list_of(_is_str),
+                status=_is_str,
+                basis=_or_none(_one_of("test", "rehearsal", _ACCEPTED)),
+            )
         ),
     },
     "defects_rechecked": {
@@ -262,6 +308,25 @@ def _antipattern_problems(twin: dict[str, Any]) -> Iterator[str]:
             yield f"{label}: hits with no disposition"
 
 
+def _clause_problems(decision: str, clause: dict[str, Any]) -> Iterator[str]:
+    status, basis, evidence = clause["status"], clause["basis"], clause["evidence"]
+    if status not in _CLAUSE_STATUSES:
+        yield f"{decision}: clause status outside the vocabulary"
+        return
+    if basis not in _CLAUSE_STATUSES[status]:
+        yield f"{decision}: basis {basis} on a clause that is {status}"
+    if status != "unproven" and not evidence:
+        yield f"{decision}: a clause above unproven has no evidence"
+    if basis == "test" and not any(item.startswith("tests/") for item in evidence):
+        yield f"{decision}: basis test with no test in the evidence"
+    if status != _ACCEPTED:
+        return
+    if (decision, clause["text"]) not in _ACCEPTABLE_CLAUSES:
+        yield f"{decision}: the acceptance does not cover this clause"
+    if not any(_ACCEPTANCE in item for item in evidence):
+        yield f"{decision}: accepted gap that does not cite the acceptance"
+
+
 def _trace_problems(twin: dict[str, Any]) -> Iterator[str]:
     if [entry["decision"] for entry in twin["decision_trace"]] != _DECISIONS:
         yield "decision_trace is not D-1 to D-5"
@@ -269,10 +334,7 @@ def _trace_problems(twin: dict[str, Any]) -> Iterator[str]:
         if not entry["clauses"]:
             yield f"{entry['decision']}: no clause"
         for clause in entry["clauses"]:
-            if clause["status"] not in _CLAUSE_STATUSES:
-                yield f"{entry['decision']}: clause status outside the vocabulary"
-            if clause["status"] != "unproven" and not clause["evidence"]:
-                yield f"{entry['decision']}: a clause above unproven has no evidence"
+            yield from _clause_problems(entry["decision"], clause)
 
 
 def _defect_problems(twin: dict[str, Any]) -> Iterator[str]:
@@ -294,6 +356,14 @@ def _blocking_problems(twin: dict[str, Any]) -> Iterator[str]:
             yield f"#{gap['ticket']}: blocking gap with no reason or no way to close it"
 
 
+def _clauses(twin: dict[str, Any]) -> list[dict[str, Any]]:
+    return [c for entry in twin["decision_trace"] for c in entry["clauses"]]
+
+
+def _accepted_clauses(twin: dict[str, Any]) -> list[dict[str, Any]]:
+    return [c for c in _clauses(twin) if c["status"] == _ACCEPTED]
+
+
 def fail_triggers(twin: dict[str, Any]) -> list[str]:
     """Return the conditions that force ``fail``, in the order the rule lists them."""
     pinned = {
@@ -301,13 +371,14 @@ def fail_triggers(twin: dict[str, Any]) -> list[str]:
         for entry in twin["adr_tests"]
         if entry["after"] and entry["after"]["failed"]
     }
-    clauses = [c for entry in twin["decision_trace"] for c in entry["clauses"]]
     checks = {
         "regressed row": any(row["change"] == "regressed" for row in twin["rows"]),
         "unaccepted blocking gap": any(
             not gap["accepted_by_operator"] for gap in twin["open_blocking_gaps"]
         ),
-        "decision not proven": any(c["status"] != "proven" for c in clauses),
+        "decision not proven": any(
+            clause["status"] not in {"proven", _ACCEPTED} for clause in _clauses(twin)
+        ),
         "ADR with no failing test": bool(set(_RELEASE_ADRS) - pinned),
         "anti-pattern violation": any(
             check["result"] == "violation" for check in twin["antipattern_checks"]
@@ -319,7 +390,8 @@ def fail_triggers(twin: dict[str, Any]) -> list[str]:
 def expected_verdict(twin: dict[str, Any]) -> str:
     if fail_triggers(twin):
         return _FAIL
-    return _OK_WITH_GAPS if twin["open_blocking_gaps"] else _OK
+    accepted = _accepted_clauses(twin) or twin["open_blocking_gaps"]
+    return _OK_WITH_GAPS if accepted else _OK
 
 
 def _verdict_rule_problems(twin: dict[str, Any]) -> Iterator[str]:
@@ -402,9 +474,16 @@ def _baseline() -> dict[str, Any]:
     }
 
 
+_CLAUSE = {
+    "text": "one",
+    "evidence": ["tests/test_seam.py::test_seam"],
+    "status": "proven",
+    "basis": "test",
+}
+
+
 def _passing_twin() -> dict[str, Any]:
     """Return a twin whose verdict is ``pass`` and which breaks no rule."""
-    clause = {"text": "one", "evidence": ["a test"], "status": "proven"}
     return {
         "baseline_commit": "b" * 40,
         "verdict": _OK,
@@ -430,7 +509,7 @@ def _passing_twin() -> dict[str, Any]:
             | {"command": None, "hits": None, "dispositions": [], "reason": "process"},
         ],
         "decision_trace": [
-            {"decision": name, "clauses": [dict(clause)]} for name in _DECISIONS
+            {"decision": name, "clauses": [dict(_CLAUSE)]} for name in _DECISIONS
         ],
         "defects_rechecked": [
             {
@@ -484,8 +563,19 @@ def _clause(**fields: object) -> _Mutation:
     return lambda twin: twin["decision_trace"][0]["clauses"][0].update(fields)
 
 
+def _accept(**fields: object) -> _Mutation:
+    """Make the D-1 clause one the acceptance covers, then overwrite *fields*."""
+    accepted: dict[str, object] = {
+        "text": "Allow gh and harness workers",
+        "evidence": [f"#4449: {_ACCEPTANCE}"],
+        "status": _ACCEPTED,
+        "basis": _ACCEPTED,
+    }
+    return _clause(**(accepted | fields))
+
+
 def _malformed(key: str, field: str, value: object) -> tuple[_Mutation, str]:
-    return _entry(key, **{field: value}), f"{key}[0]: {field} is malformed"
+    return _entry(key, 0, **{field: value}), f"{key}[0]: {field} is malformed"
 
 
 def _malformed_gap(field: str, value: object) -> tuple[_Mutation, str]:
@@ -500,9 +590,6 @@ def _malformed_gap(field: str, value: object) -> tuple[_Mutation, str]:
 
 def _bad_clause(value: object) -> tuple[_Mutation, str]:
     return _malformed("decision_trace", "clauses", [value])
-
-
-_CLAUSE = {"text": "one", "evidence": ["a test"], "status": "proven"}
 
 
 _NO_RUN = {"passed": 0, "failed": 0}
@@ -652,6 +739,38 @@ _RELEASE_CASES: dict[str, tuple[_Mutation, str]] = {
         _clause(evidence=[]),
         "D-1: a clause above unproven has no evidence",
     ),
+    "partial with a basis": (
+        _clause(status="partial"),
+        "D-1: basis test on a clause that is partial",
+    ),
+    "unproven with a basis": (
+        _clause(status="unproven", basis="rehearsal"),
+        "D-1: basis rehearsal on a clause that is unproven",
+    ),
+    "proven with no basis": (
+        _clause(basis=None),
+        "D-1: basis None on a clause that is proven",
+    ),
+    "proven by the acceptance": (
+        _accept(status="proven"),
+        "D-1: basis accepted gap on a clause that is proven",
+    ),
+    "accepted on a test": (
+        _accept(basis="test"),
+        "D-1: basis test on a clause that is accepted gap",
+    ),
+    "basis test without one": (
+        _clause(evidence=["docs/a.md: worked"]),
+        "D-1: basis test with no test in the evidence",
+    ),
+    "accepted outside the ten": (
+        _accept(text="Keep the existing singleton lock"),
+        "D-1: the acceptance does not cover this clause",
+    ),
+    "accepted without the acceptance": (
+        _accept(evidence=["docs/a.md: untested"]),
+        "D-1: accepted gap that does not cite the acceptance",
+    ),
     "defect with no test": (
         _entry("defects_rechecked", tests=[]),
         "#1: re-checked with no test or no reverted change",
@@ -723,6 +842,7 @@ _SHAPE_CASES: dict[str, tuple[_Mutation, str]] = {
     "clause evidence not a list": _bad_clause(_CLAUSE | {"evidence": "a test"}),
     "clause evidence not strings": _bad_clause(_CLAUSE | {"evidence": [1]}),
     "clause status not a string": _bad_clause(_CLAUSE | {"status": []}),
+    "clause basis unknown": _bad_clause(_CLAUSE | {"basis": "belief"}),
     "issue": _malformed("defects_rechecked", "issue", "1"),
     "pr": _malformed("defects_rechecked", "pr", None),
     "sha": _malformed("defects_rechecked", "sha", "main"),
@@ -765,7 +885,7 @@ _BLOCKED_CASES: dict[str, tuple[_Mutation, str]] = {
 _TRIGGER_CASES: dict[str, _Mutation] = {
     "regressed row": _set("ADR-0000", verdict="untested", change="regressed"),
     "unaccepted blocking gap": lambda t: _block(t, accepted=False),
-    "decision not proven": _clause(status="partial"),
+    "decision not proven": _clause(status="partial", basis=None),
     "ADR with no failing test": _entry("adr_tests", after={"passed": 1, "failed": 0}),
     "anti-pattern violation": _entry("antipattern_checks", result="violation"),
 }
@@ -791,7 +911,13 @@ class TestReleaseProblems:
 
     def test_an_unproven_clause_needs_no_evidence(self) -> None:
         twin = _passing_twin() | {"verdict": _FAIL}
-        _clause(status="unproven", evidence=[])(twin)
+        _clause(status="unproven", basis=None, evidence=[])(twin)
+
+        assert release_problems(twin, _baseline()) == []
+
+    def test_a_rehearsal_needs_no_test(self) -> None:
+        twin = _passing_twin()
+        _clause(basis="rehearsal", evidence=["docs/a.md: worked"])(twin)
 
         assert release_problems(twin, _baseline()) == []
 
@@ -815,6 +941,21 @@ class TestVerdictRule:
         _block(twin, accepted=True)
 
         assert expected_verdict(twin) == _OK_WITH_GAPS
+
+    def test_an_accepted_clause_passes_with_gaps(self) -> None:
+        twin = _passing_twin() | {"verdict": _OK_WITH_GAPS}
+        _accept()(twin)
+
+        assert fail_triggers(twin) == []
+        assert release_problems(twin, _baseline()) == []
+
+    def test_a_partial_clause_beside_an_accepted_one_still_fails(self) -> None:
+        twin = _passing_twin()
+        _accept()(twin)
+        twin["decision_trace"][1]["clauses"][0].update(status="partial", basis=None)
+
+        assert fail_triggers(twin) == ["decision not proven"]
+        assert expected_verdict(twin) == _FAIL
 
     def test_an_adr_with_only_a_gap_row_has_no_failing_test(self) -> None:
         twin = _passing_twin()
@@ -870,10 +1011,21 @@ class TestCommittedTwin:
         self, twin: dict[str, Any], baseline: dict[str, Any]
     ) -> None:
         assert twin["baseline_commit"] == baseline["audited_commit"]
-        assert twin["audited_commit"] != twin["baseline_commit"]
+        assert twin["audited_commit"] == _AUDITED_COMMIT
 
     def test_accepts_no_gap_for_the_operator(self, twin: dict[str, Any]) -> None:
         assert not [g for g in twin["open_blocking_gaps"] if g["accepted_by_operator"]]
+
+    def test_an_accepted_clause_leaves_its_cells_listed(
+        self, twin: dict[str, Any]
+    ) -> None:
+        assert not _accepted_clauses(twin) or twin["live_evidence_not_run"]
+
+
+def _clause_label(clause: dict[str, Any]) -> str:
+    """Return the bold text that opens a clause's bullet in the report."""
+    shown = f" ({clause['basis']})" if clause["status"] == "proven" else ""
+    return f"{clause['text']}: {clause['status']}{shown}"
 
 
 class TestCommittedMarkdown:
@@ -896,6 +1048,32 @@ class TestCommittedMarkdown:
             )
             for row in twin["rows"]
         ]
+
+    def test_decision_trace_matches_the_twin(
+        self, twin: dict[str, Any], markdown: str
+    ) -> None:
+        found = re.findall(
+            r"^(?:### (D-\d)$|- \*\*(.+?)\.\*\*)",
+            _section(markdown, "Decision trace"),
+            re.MULTILINE,
+        )
+
+        assert [decision or bullet for decision, bullet in found] == [
+            line
+            for entry in twin["decision_trace"]
+            for line in (entry["decision"], *map(_clause_label, entry["clauses"]))
+        ]
+
+    def test_says_what_changed_since_the_first_audit(self, markdown: str) -> None:
+        changes = _section(markdown, "Changes since the first A5 audit")
+
+        assert _FIRST_AUDITED_COMMIT in changes
+        assert f"`{_FAIL}`" in changes
+
+    def test_names_every_ticket_that_does_not_block(self, markdown: str) -> None:
+        named = {int(number) for number in re.findall(r"#(\d+)", markdown)}
+
+        assert named >= _LISTED_TICKETS
 
     def test_leads_with_the_verdict_and_names_both_commits(
         self, twin: dict[str, Any], markdown: str
