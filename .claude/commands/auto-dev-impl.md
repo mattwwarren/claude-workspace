@@ -403,8 +403,7 @@ implementation default; the operator can re-dispatch with `--scope large` to for
 
 **Every variant below also passes `subagent_type: "general-purpose"`** — never omitted,
 and never a fork. An untyped or forked spawn takes no `cw` roster entry, so the
-orchestrator can neither see it start nor stop it (#2017/#2211); in a headless worker
-`cw agent-spawn-pre` refuses an explicit fork outright.
+orchestrator can neither see it start nor stop it (#2017/#2211).
 
 <!-- el: impl.never-set-name-on-agent -->
 **Never set `name` on an Agent spawn (#2688).** `name` turns the spawn into an
@@ -1035,7 +1034,7 @@ python3 <GATE_JOB> run --name step25-gates --command "$GATE_BODY"
 ```
    **`<more_gate_lines>`.** Each gate 4 command, and the command of each row reported `not_run (subagent ceiling)` or `not_run (gate job)` (Deferred gate rows below), goes there as `cd "$TMPWT" && <command>` followed by the same rc check as the test command's, naming its gate, in declared gate order. With none, delete the placeholder line. Never wrap a gate command in parentheses.
 
-   **Running the job.** Give the launch, and every poll, a Bash tool `timeout` of at least 200000 and no shell `timeout` wrapper. While it prints `CW_GATE_JOB_PENDING`, run the printed command (for `superseded=1`, rerunning the fence is equivalent). The `CW_GATE_JOB_DONE` line is the only verdict; never end the turn while the job is pending. `exit=0` passes every check in the body; gate 5 and a mypy baseline run are judged from the lines they print. A non-zero `exit=` is read from the last `IMPL_FAILED`, `GATE_KEY_HELPER_MISSING` or prepare line in that output: `impl_failed`, with `retry_eligible: null` for a refused claim, a missing helper or prepare exit 3, as below. `CW_GATE_JOB_LOST`: start again. `CW_GATE_JOB_STALE`: start once more; a second STALE takes `gate_not_run`. `CW_GATE_JOB_NOT_RUN`, or three errored calls in a row, takes `gate_not_run`; a start refused by `cw guard-busy-wait` (the same fence three times within 300s) counts as the third errored call. Every other marker is read by Worker Execution Discipline rule 8 in `.claude/commands/auto-dev.md`.
+   **Running the job.** Give the launch, and every poll, a Bash tool `timeout` of at least 200000 and no shell `timeout` wrapper. While it prints `CW_GATE_JOB_PENDING`, run the printed command (for `superseded=1`, rerunning the fence is equivalent). The `CW_GATE_JOB_DONE` line is the only verdict; never end the turn while the job is pending. `exit=0` passes every check in the body; gate 5 and a mypy baseline run are judged from the lines they print. A non-zero `exit=` is read from the last `IMPL_FAILED`, `GATE_KEY_HELPER_MISSING` or prepare line in that output: `impl_failed`, with `retry_eligible: null` for a refused claim, a missing helper or prepare exit 3, as below. `CW_GATE_JOB_LOST`: start again. `CW_GATE_JOB_STALE`: start once more; a second STALE takes `gate_not_run`. `CW_GATE_JOB_NOT_RUN`, or three errored calls in a row, takes `gate_not_run`. Every other marker is read by Worker Execution Discipline rule 8 in `.claude/commands/auto-dev.md`.
 
    **Step 2.5 gate not run.** Headless: EXIT `blocked` with `blocker.reason: "gate_not_run"`, `stage_reached` and `blocker.stage` `"stage2_impl"`, `blocker.retry_eligible: false`, `pr: null`, and `blocker.details` beginning `Step 2.5 gate not run: ` and naming the gate (or `push`), the pushed head, the job id or `none`, and the marker line. Nothing passed or failed, so this is never `impl_failed`. Interactive: say the gate was not run, quote the marker line, and stop.
 

@@ -79,7 +79,7 @@ State is stored at `~/.local/share/cw/` (or `$XDG_DATA_HOME/cw/`).
 | `impl_gate` | `manual` \| null | `null` | Stop every ticket of this client before implementation until a person approves it (#4420). A lane can add this stop but cannot turn it off. See [Stage Stops](#stage-stops-4420). |
 | `review_gate` | `manual` \| null | `null` | The same stop before review (#4420). See [Stage Stops](#stage-stops-4420). |
 | `finalize_gate` | `manual` \| null | `null` | Stop every ticket of this client before finalize until a person approves it. A lane can add this stop but cannot turn it off; `null` falls back to `default_finalize_gate`. See [Stage Stops](#stage-stops-4420). |
-| `lanes` | list[LaneConfig] | `[]` | Named dispatch lanes (a scheduling boundary for dev-queue tickets; manage with `cw lane add/ls/pause/resume/rm/set` — `cw lane set` (alias `cw config lane set`, #2697) writes only `max_parallel` and `attempt_ceiling`, keeps the file's comments, refuses every other key and refuses inside a dispatch worker — target with `cw dev-queue add --lane` / `cw dev-queue move`). Each lane has `name` (required), `max_parallel: int = 1`, `priority: int = 0`, `paused: bool = false`, `description: str = ""`, `reap_policy: "signal_only" | "auto" | null = null` (null inherits the global `reap_policy` from `orchestrator.yaml`), `pipeline: PipelineConfig | null = null` (per-lane per-stage executor override — see [Pipeline Configuration](#pipeline-configuration--per-stage-model-pinning) below), `worker_profile: WorkerProfile | null = null` (RFC 0022 P1, #4104; replaces the client block wholesale, and opts the lane in even when the client has no block — see [Worker profile](#worker-profile) below), `signoff: "operator" | null = null` (RFC 0007 Phase 3 — see [Operator Signoff Gates](#operator-signoff-gates-rfc-0007-phase-3) below), `impl_gate: "manual" | null = null` and `review_gate: "manual" | null = null` (#4420, a stop before implementation or review; null inherits the client's key; see [Stage Stops](#stage-stops-4420) below), `gate_recipes: dict[str,bool] | null = null` (RFC 0009 Phase 4 — per-lane gate-recipe enablement; see [Gate Recipe Enablement](#gate-recipe-enablement-rfc-0009-phase-4) below), `review_recipes: dict[str,bool] | null = null` (RFC 0010 Phase 3 — per-lane review-recipe enablement; see [Review Recipe Enablement](#review-recipe-enablement-rfc-0010-phase-3) below), `park_on_abandoned_exit: dict[str,bool] | null = null` (#2135 — per-lane enablement of the Stop-hook abandoned-exit park; see [Abandoned-Exit Park Enablement](#abandoned-exit-park-enablement-github-2135) below), `large_tier_release: "approval" | "attestation" | "off" | null = null` (#4209 — what clears finalize's large-tier ship check for the lane; `null` defers to the client's `large_tier_release`, then to `approval`; see [Large-Tier Release](#large-tier-release-4209) below), `codex_review_tiers: dict[str,bool] | null = null` (#2210 — per-lane enablement for the codex review ledger's optional matching tiers; the one recognised key is `claim_suppression`; an unrecognised key fails loud at config load; see [Codex Claim-Match Suppression Gate](#codex-claim-match-suppression-gate-2210) below), `codex_fix_loop_enabled: bool | null = null` (#1553, #2541 — lane override for the codex backend's autonomous MUST_FIX fix loop; `true` opts the lane in, `false` opts the lane out of a globally enabled `default_codex_fix_loop_enabled`, `null` defers to the global `default_codex_fix_loop_enabled` in `orchestrator.yaml`; see [Codex Fix-Loop Gate](#codex-fix-loop-gate-1465) below), `codex_fix_loop_growth_guard_enabled: bool | null = null` / `codex_fix_loop_stall_cycles: int | null = null` (#2633 — lane overrides for the fix loop's heuristic growth guards and its divergence stall count; `null` defers to the matching global in `orchestrator.yaml`; see [Codex Fix-Loop Guards](#codex-fix-loop-guards-2633) below), `attempt_ceiling: int | false | null = null` (#1751 — lane override for the global attempt ceiling; `null` defers to `global_attempt_ceiling` in `orchestrator.yaml`, `false` disables the ceiling for this lane; see [Per-Lane Attempt Ceiling](#per-lane-attempt-ceiling-1751) below), `busy_wait_guard_enabled: bool | null = null` / `busy_wait_guard_repeat_threshold: int | null = null` / `busy_wait_guard_window_seconds: int | null = null` (#1946 — lane overrides for the `cw guard-busy-wait` PreToolUse hook; `null` on any of the three defers to the matching global in `orchestrator.yaml`; see [Busy-Wait Guard](#busy-wait-guard-1946) below), `subagent_spawn_guard_enabled: bool | null = null` (#2211 — lane override for the `cw agent-spawn-pre` spawn-shape policy; `null` defers to the global default in `orchestrator.yaml`; see [Subagent Spawn Guard](#subagent-spawn-guard-2211) below), `background_tool_guard_enabled: bool | null = null` (#2303 — lane override for the `cw background-tool-guard-pre` guard; `null` defers to the global default in `orchestrator.yaml`; see [Background Tool Guard](#background-tool-guard-2303) below), `disposition_drift_check_enabled: bool | null = null` (#2232 — lane override for the review ledger's drift check; `null` defers to the global default in `orchestrator.yaml`; setting it `false` also refuses to arm this lane's claim tier; see [Disposition Drift Check Gate](#disposition-drift-check-gate-2232) below). When no lanes are declared, a single implicit `default` lane is synthesized. |
+| `lanes` | list[LaneConfig] | `[]` | Named dispatch lanes (a scheduling boundary for dev-queue tickets; manage with `cw lane add/ls/pause/resume/rm/set` — `cw lane set` (alias `cw config lane set`, #2697) writes only `max_parallel` and `attempt_ceiling`, keeps the file's comments, refuses every other key and refuses inside a dispatch worker — target with `cw dev-queue add --lane` / `cw dev-queue move`). Each lane has `name` (required), `max_parallel: int = 1`, `priority: int = 0`, `paused: bool = false`, `description: str = ""`, `reap_policy: "signal_only" | "auto" | null = null` (null inherits the global `reap_policy` from `orchestrator.yaml`), `pipeline: PipelineConfig | null = null` (per-lane per-stage executor override — see [Pipeline Configuration](#pipeline-configuration--per-stage-model-pinning) below), `worker_profile: WorkerProfile | null = null` (RFC 0022 P1, #4104; replaces the client block wholesale, and opts the lane in even when the client has no block — see [Worker profile](#worker-profile) below), `signoff: "operator" | null = null` (RFC 0007 Phase 3 — see [Operator Signoff Gates](#operator-signoff-gates-rfc-0007-phase-3) below), `impl_gate: "manual" | null = null` and `review_gate: "manual" | null = null` (#4420, a stop before implementation or review; null inherits the client's key; see [Stage Stops](#stage-stops-4420) below), `gate_recipes: dict[str,bool] | null = null` (RFC 0009 Phase 4 — per-lane gate-recipe enablement; see [Gate Recipe Enablement](#gate-recipe-enablement-rfc-0009-phase-4) below), `review_recipes: dict[str,bool] | null = null` (RFC 0010 Phase 3 — per-lane review-recipe enablement; see [Review Recipe Enablement](#review-recipe-enablement-rfc-0010-phase-3) below), `park_on_abandoned_exit: dict[str,bool] | null = null` (#2135 — per-lane enablement of the Stop-hook abandoned-exit park; see [Abandoned-Exit Park Enablement](#abandoned-exit-park-enablement-github-2135) below), `large_tier_release: "approval" | "attestation" | "off" | null = null` (#4209 — what clears finalize's large-tier ship check for the lane; `null` defers to the client's `large_tier_release`, then to `approval`; see [Large-Tier Release](#large-tier-release-4209) below), `codex_review_tiers: dict[str,bool] | null = null` (#2210 — per-lane enablement for the codex review ledger's optional matching tiers; the one recognised key is `claim_suppression`; an unrecognised key fails loud at config load; see [Codex Claim-Match Suppression Gate](#codex-claim-match-suppression-gate-2210) below), `codex_fix_loop_enabled: bool | null = null` (#1553, #2541 — lane override for the codex backend's autonomous MUST_FIX fix loop; `true` opts the lane in, `false` opts the lane out of a globally enabled `default_codex_fix_loop_enabled`, `null` defers to the global `default_codex_fix_loop_enabled` in `orchestrator.yaml`; see [Codex Fix-Loop Gate](#codex-fix-loop-gate-1465) below), `codex_fix_loop_growth_guard_enabled: bool | null = null` / `codex_fix_loop_stall_cycles: int | null = null` (#2633 — lane overrides for the fix loop's heuristic growth guards and its divergence stall count; `null` defers to the matching global in `orchestrator.yaml`; see [Codex Fix-Loop Guards](#codex-fix-loop-guards-2633) below), `attempt_ceiling: int | false | null = null` (#1751 — lane override for the global attempt ceiling; `null` defers to `global_attempt_ceiling` in `orchestrator.yaml`, `false` disables the ceiling for this lane; see [Per-Lane Attempt Ceiling](#per-lane-attempt-ceiling-1751) below), `subagent_spawn_guard_enabled: bool | null = null` (#2211 — lane override for the `cw agent-spawn-pre` named-spawn refusal; `null` defers to the global default in `orchestrator.yaml`; see [Subagent Spawn Guard](#subagent-spawn-guard-2211) below), `disposition_drift_check_enabled: bool | null = null` (#2232 — lane override for the review ledger's drift check; `null` defers to the global default in `orchestrator.yaml`; setting it `false` also refuses to arm this lane's claim tier; see [Disposition Drift Check Gate](#disposition-drift-check-gate-2232) below). When no lanes are declared, a single implicit `default` lane is synthesized. |
 | `pipeline` | PipelineConfig | standard 4-stage pipeline, no per-stage models | Per-stage executor configuration (RFC 0005): `stages` (default `[plan, impl, review, finalize]`) and `executors` (default `{}`). See [Pipeline Configuration](#pipeline-configuration--per-stage-model-pinning) below. |
 
 \* Either `workspace_path` OR both `repo_path` + `branch` must be set.
@@ -1715,208 +1715,42 @@ opposite of what an operator writing it means:
 
 Use a positive integer, `false`, or omit the key.
 
-### Busy-Wait Guard (#1946)
+### Removed worker guards (#4596)
 
-`cw guard-busy-wait` is a `PreToolUse` hook wired into every DAEMON-spawned
-worker's `.claude/settings.local.json` (alongside `cw guard-cwd`, on the same
-`Bash` matcher). It blocks a Bash tool call — exit 2, with the reason fed back
-to the agent on stderr — when the call is a busy-wait rather than work:
+cw no longer refuses a worker's Bash or Monitor calls. These keys were removed
+with the guards that read them, and setting one fails config load with a message
+naming the key:
 
-- a `while` or `until` loop that calls `pgrep` or `pidof` (#3029), in a
-  foreground **or backgrounded** call,
-- a bare `true` or `:` no-op,
-- a bare `sleep N` with no follow-on work (`sleep 5 && ./run_tests.sh` passes),
-- the same command repeated `busy_wait_guard_repeat_threshold` times inside a
-  rolling `busy_wait_guard_window_seconds` window.
+- `busy_wait_guard_enabled`
+- `busy_wait_guard_repeat_threshold`
+- `busy_wait_guard_window_seconds`
+- `background_tool_guard_enabled`
 
-Why the no-op rules exist: Agent-tool spawns are asynchronous unconditionally,
-so a worker that wants to "wait" for one has no blocking primitive and reaches
-for a no-op poll loop instead (#1944 observed one headless review pass spending
-173 of its 234 Bash calls on `true`). After ADR-0014 removed every kill timer,
-the only automated stuck-worker signal left is the transcript-staleness
-liveness sweep — and a poll loop keeps the transcript fresh, so the spinning
-worker classifies as LIVE and `session.needs_attention` never fires. For that
-async-spawn case the correct behavior is to end the turn; the spawn's
-completion notification resumes it.
+Delete them from `~/.claude-workspace/orchestrator.yaml` and from any lane in
+`~/.config/cw/clients.yaml` before restarting `cw up` or the dispatch loop. A
+worker that was already running keeps working: the hook commands in its settings
+file still exist and do nothing.
 
-Why the process-scan rule exists (#3029): `pgrep` and `pidof` match every
-process on the host, so a sibling worktree's identical test run keeps the loop
-alive, and `pgrep -f` also matches the loop's own shell, whose command line
-contains the pattern. The loop can therefore never exit, even with a single
-worker, and the session strands. This guidance differs from the async-spawn
-case: run a quality gate or a `git push` as a gate job (Worker Execution
-Discipline rule 8), and any other command in the foreground; to wait on
-something you started, wait on its own pid or exit-code file. The rule applies to backgrounded calls as well, and it is the one rule a
-backgrounded call is not exempt from.
+### Subagent Spawn Guard (#2211)
 
-Still allowed: a one-off `pgrep -af x` outside a loop, `for` and `select`
-loops, `kill -0 "$pid"` loops, exit-code-file polls such as
-`until [ -f <rc> ]`, the words inside a quoted multi-word argument or a comment,
-and `done < <(pgrep ...)` on a loop that is not itself a wait on `pgrep`.
+`cw agent-spawn-pre` is the PreToolUse hook on the `^(Agent|Task)$` matcher in
+every dispatched worktree. It stamps an unresolved spawn, and in a **headless**
+worker it refuses one shape: a spawn whose top-level `name` is a non-blank
+string (#2688), whatever its `subagent_type`.
 
-Gate job exemption (#4267): a call that is nothing but one `gate_job.py run`
-simple command (the basename, or the unexpanded `$GATE_JOB` / `${GATE_JOB}`
-token, with or without `python3`) is a sanctioned poll and is exempt from the
-repeat rule only. The bare no-op and bare `sleep` rules also apply to the job's
-`--command` string, and the process-scan rule sees inside it, so a job cannot
-carry a `sleep` poll or a `pgrep` loop past the guard. The same recogniser lets
-`cw guard-git-stash` and `cw guard-hook-install` check the `--command` string.
-See [Gate jobs](#gate-jobs-4267).
-
-Confirm-job exemption: a call that is nothing but one
-`cw review converge confirm-job ...` simple command (with or without its
-`>`/`2>` redirects into `.cw/`) is the sanctioned poll of the detached
-confirmation round, and is exempt from the repeat rule only. A compound call
-(`; echo x`, `a && ...`), a `bash -c` wrapper, any other `cw review converge`
-subcommand, or a command the tokeniser cannot parse is not exempt.
-
-The matcher is best-effort, not adversarial. It tokenises with `shlex`
-(comment-safe, so a trailing `# note` does not hide the next line) and follows
-`bash -c` and `eval` scripts two levels deep.
-
-- Missed (allowed): a loop inside a quoted command substitution, `out="$(while
-  pgrep a; do ...; done)"`; `while ps ... | grep` loops; a function that wraps
-  `pgrep` and is called from the loop; `for`-bounded polls; script files;
-  scripts nested deeper than two levels. Heredocs have nine known residual
-  gaps. A heredoc opened inside a double-quoted command substitution (`"$(cat
-  <<EOF ... )"`, or the same in backticks) is not recognised, so the `"`
-  characters in its body are read
-  as shell quotes: an odd number of them mispairs the quoting that follows, so
-  the command is either unparseable, or, when a later `"` (for example from a
-  second such block) closes the pair, parses with the commands in between read
-  as quoted text. In both cases a loop after the block can be allowed. A `<<`
-  that is not a heredoc (`$[1<<2 ]`, `${x%<<}`, an array subscript) can be
-  read as one; if a later quote then re-pairs the quoting, the commands in
-  between are not checked. In a heredoc with an unquoted delimiter, two stray
-  quotes in one body can pair around a `$(...)` (`don't $(while pgrep x; do
-  sleep 1; done) can't`); the body then tokenises, so the substitution bash
-  runs is not checked. A heredoc closed by `EOF)` inside an unquoted `$(...)`, or by
-  `` EOF` `` inside backticks, has no terminator the
-  guard sees, so the rest of the command is read as its body: two stray quotes
-  there (one in each of two such blocks) can pair around a loop. A `((` that bash reads as two nested subshells
-  (`((true); cat <<EOF ... )`) is counted as arithmetic, so a heredoc inside
-  it is not recognised and a stray quote in its body can leave a loop after it
-  unchecked. An unbalanced `((` inside a parameter expansion (`${x#((}`) is
-  counted as arithmetic too and never closes, so no later heredoc is
-  recognised and a stray quote in a later body can leave a loop after it
-  unchecked. A `$'...'` delimiter that contains backslash escapes
-  (`$'E\x4fF'`) is not decoded, so its terminator is not seen and the rest of
-  the command is read as the body, with the same effect as `EOF)`. An unquoted
-  delimiter that contains `$(...)` (`<<$(x)`) is cut at the `(`, so its
-  terminator is not seen and the rest of the command is read as the body: two
-  such heredocs with stray quotes can hide a loop between them. Heredocs
-  opened in different shell scopes share one queue: in `cat <<OUT $(cat <<IN`,
-  bash reads the `IN` body first, but the scanner reads the bodies in the order
-  their openers appear, so a stray quote in each can pair around a loop between
-  them. The scanner
-  is not a shell parser, so this list of known gaps is not exhaustive: another
-  form that misleads heredoc detection can leave the commands after it
-  unchecked. A `bash -c` or `eval` script with an unterminated quote is
-  skipped whole, including any line bash would run before the error, and so
-  are any later `bash -c` or `eval` scripts in the same simple command; the
-  commands around it are still checked.
-- Heredoc bodies are read on their own, so a stray quote in one (`don't`) does
-  not hide the commands after it. A body that does not tokenise is read again
-  with its quote and backslash characters blanked and its `#` comments kept as
-  text. Continued lines are joined first, except a line holding any `#`, so a
-  command continued from such a line is read as two. A comment there ends the
-  command before it and its words are still scanned, so a `pgrep` named in a
-  comment inside a loop is refused, as is a loop that follows a `;` inside a
-  comment; a `while` or `until` straight after the `#` opens no loop. A quoted
-  word starting with `#` reads as a comment there too.
-- Refused although harmless: a heredoc body that contains the loop; a heredoc
-  body line starting with `while` or `until` (for example embedded Python),
-  which opens a loop frame no `done` closes, so a later one-off `pgrep` in the
-  same command is refused; a loop that only passes the word as an argument
-  (`while read f; do grep pgrep "$f"; done`). A heredoc body line starting with
-  `done` can also close a real frame early. Write such files with the Write
-  tool instead.
-
-The process-scan rule shares the `busy_wait_guard_enabled` switch (global and
-per lane), so a lane that disabled the guard is not protected by the hook. The
-prompt rule still applies there, and the codex and opencode runners, which have
-no hooks, get the same rule as prompt text only. The hook takes effect once the
-installed `cw` is upgraded.
-
-Every block also records a `guard.busy_wait_blocked` event (see
-[docs/events.md](../docs/events.md)) carrying the reason and a hash of the
-command, so a false positive is visible to the operator rather than buried in
-one worker's transcript. **The stored state is a truncated SHA-256 hash of the
-whitespace-normalized command, never the command text** — shell commands
-routinely carry secrets inline, and repeat detection needs only equality.
-
-Global defaults live in `orchestrator.yaml`; each is overridable per lane, in
-both directions (a lane can turn the guard off against an enabled global, or
-on against a disabled one — the same shape `reap_policy` uses):
-
-```yaml
-# ~/.claude-workspace/orchestrator.yaml
-busy_wait_guard_enabled: true          # default
-busy_wait_guard_repeat_threshold: 3    # default
-busy_wait_guard_window_seconds: 300    # default
-```
-
-```yaml
-# ~/.config/cw/clients.yaml
-clients:
-  my-project:
-    workspace_path: /home/user/projects/my-project
-    lanes:
-      # A lane whose workers legitimately poll an external system.
-      - name: integration
-        busy_wait_guard_enabled: false
-      # A lane that should trip sooner, on a tighter window.
-      - name: fast
-        busy_wait_guard_repeat_threshold: 2
-        busy_wait_guard_window_seconds: 120
-```
-
-`null` (or an omitted key) on any of the three lane fields means "no override
-— inherit the global", the same meaning `null` carries for `reap_policy`.
-
-Config is re-read on every hook invocation (each is its own subprocess), so an
-edit takes effect on the worker's next Bash call with no restart. The lane is
-resolved from the `lane` key in the worker's `.claude/cw-context.json`
-(schema v6); a context written before v6, or a session with no
-lane, resolves the global defaults.
-
-The guard fails open on every unexpected condition — unreadable stdin, a
-missing or malformed context, a contended lock, a config that will not load.
-A guard that crashed or blocked spuriously would wedge every Bash call in
-every worker, which is strictly worse than not guarding.
-
-#### Subagent Spawn Guard (#2211)
-
-`cw agent-spawn-pre` — the PreToolUse hook on the `^(Agent|Task)$` matcher,
-already present in every dispatched worktree for the unresolved-spawn stamp —
-also applies a spawn-shape policy. In a **headless** worker it refuses a
-spawn whose `subagent_type` is explicitly `fork` (any case) or blank, and
-equally one that names no `subagent_type` at all.
-
-A forked subagent inherits the parent's tools *and* its context, and takes no
-`cw` roster entry, so cw can neither observe it nor stop it (#2017). #2211 is
-the incident: a fork spawned for a read-only lookup inherited the
-implementation mandate and pushed to a live feature branch. An untyped spawn
-is unrostered for the same reason, and additionally leaves no record of what
-it was permitted to do.
-
-**Named spawns (#2688).** The same policy also refuses, in a headless worker,
-a spawn whose top-level `name` is a non-blank string, whatever its type
-(checked after the type, so a named fork is refused as a fork). `name` makes
-the spawn an addressable in-process teammate: it goes idle instead of
-returning, stays registered in the Stop hook's `background_tasks`, and so the
-worker's session is never completed (daemon never stopped, next stage blocked
-on `worktree_occupied`). The refusal tells the caller to retry the same call
+`name` makes the spawn an addressable in-process teammate: it goes idle instead
+of returning, stays registered in the Stop hook's `background_tasks`, and so the
+worker's session is never completed (daemon never stopped, next stage blocked on
+`worktree_occupied`). The refusal tells the caller to retry the same call
 without `name`; a plain subagent spawn reports back through the ordinary
 completion notification. A blank or `null` `name` allows, and a non-string
 `name` warns and allows. The Stop-hook reap rule for a teammate that gets past
 this (a guard-off lane) is deferred to #2710, which also owns widening the
 `agent_spawn_stamp.entries` capture once a teammate entry is observed.
 
-**The toggle is a coarse kill switch.** `subagent_spawn_guard_enabled` gates
-the whole spawn-shape policy: setting it `false` disables the #2211 fork and
-omitted-type refusals as well as the #2688 named-spawn refusal, not only the
-one you meant to turn off.
+A fork, a blank `subagent_type` and an omitted one are allowed. Forks and
+untyped spawns take no `cw` roster entry (#2017), so the stage docs tell workers
+not to use them, but cw does not refuse them (#4596).
 
 Interactive sessions are never affected, and any cwd with no ancestor
 `.claude/cw-context.json` is structurally exempt.
@@ -1932,335 +1766,50 @@ clients:
   my-project:
     workspace_path: /home/user/projects/my-project
     lanes:
-      # A lane whose workers legitimately fork.
+      # A lane whose workers may name a spawn.
       - name: experiment
         subagent_spawn_guard_enabled: false
 ```
 
-The override is bidirectional and `null` (or an omitted key) means "inherit
-the global", exactly as for the busy-wait guard above. Config is re-read on
-every hook invocation, so an edit takes effect on the next spawn with no
-worker restart.
-
-The guard fails open on every unexpected condition. Refusing the omitted-type
-case was gated on every `.claude/commands/*.md` spawn site naming a type
-first — a refusal a caller has no correct retry for is an outage, not a
-guard — which is now the case. If a spawn site is ever missed, the symptom is
-an exit-2 refusal naming the shape, and the kill switch above is the
-immediate remedy. See `.claude/commands/auto-dev-impl-appendix.md`, section
-"Read-only helper spawns: capability, not instruction (#2211)".
-
-#### Background Tool Guard (#2303)
-
-`cw background-tool-guard-pre` — a PreToolUse hook wired as the third command
-on the `"Bash"` matcher (after `cw guard-cwd` and `cw guard-busy-wait`) and as
-the sole command on a `"Monitor"` matcher. In a **headless** worker it refuses:
-
-- a Bash call made with `run_in_background: true`;
-- any call to the Monitor tool.
-
-Why it exists: a headless DAEMON session has exactly one completion-
-notification path back into its own turn — the Stop hook's `background_tasks`
-list, which tracks the Agent tool's subagent spawns (ADR-0003). A backgrounded
-raw Bash call, or a task handed to Monitor, has no such path, so a turn that
-ends waiting on one never resumes and the worker wedges. Three Stage-2 impl
-subagents hit exactly that (#2250, #2280, #2275) after #2251 fixed the one
-`/prep-pr` instance in prose. The same hooks fire for a subagent's own tool
-calls in the worktree, which is the path those wedges took.
-
-Interactive sessions are never affected — the Monitor/background guidance for
-interactive orchestrators still applies there — and any cwd with no ancestor
-`.claude/cw-context.json` is structurally exempt.
-
-The refusal text names the sanctioned retry, in the foreground. Every quality
-gate and every `git push` runs as a gate job, which has no time limit:
-`python3 <path>/gate_job.py run --name <gate>` with the Bash tool call's own
-`timeout` at least 200000 ms, then the printed command again while it says
-`CW_GATE_JOB_PENDING` (`auto-dev.md` Worker Execution Discipline rule 8; see
-[Gate jobs](#gate-jobs-4267)). A short network call keeps a shell-level
-`timeout <N> <cmd>` with the Bash tool call's own `timeout` at least
-`N * 1000` ms (rule 1). Any other long command also runs as a gate job,
-`python3 <path>/gate_job.py run --name <label> --command '<cmd>'`, polled the
-same way; it never ends a turn waiting on an untracked notification and is not
-refused.
-
-Every refusal records a `guard.background_tool_refused` event (see
-[docs/events.md](../docs/events.md)) carrying the tool name, client, lane,
-ticket, and — when the PreToolUse payload carries one — the calling agent's
-`agent_id`.
-
-```yaml
-# ~/.claude-workspace/orchestrator.yaml
-background_tool_guard_enabled: true    # default
-```
-
-```yaml
-# ~/.config/cw/clients.yaml
-clients:
-  my-project:
-    workspace_path: /home/user/projects/my-project
-    lanes:
-      # A lane whose workers legitimately need a backgrounded call.
-      - name: experiment
-        background_tool_guard_enabled: false
-```
-
-The override is bidirectional and `null` (or an omitted key) means "inherit
-the global", exactly as for the guards above. Config is re-read on every hook
-invocation, so an edit takes effect on the next tool call with no worker
+The override is bidirectional: `true` or `false` on the lane wins over the
+global, and `null` (or an omitted key) inherits it. Config is re-read when a
+named spawn is checked, so an edit takes effect on the next one with no worker
 restart.
 
-The guard fails open on every unexpected condition — unreadable stdin, a
-missing or malformed context, an unexpected payload shape (which also prints a
-`WARN (cw background-tool-guard-pre, #2303)` line), or a config that will not
-load.
+The guard fails open on every unexpected condition. See
+`.claude/commands/auto-dev-impl-appendix.md`, section "Read-only helper spawns:
+capability, not instruction (#2211)".
 
-#### Shared-Hook Install Guard (#3076)
-
-`cw guard-hook-install` — a PreToolUse hook wired as the fourth command on the
-`"Bash"` matcher (after `cw guard-cwd`, `cw guard-busy-wait` and
-`cw background-tool-guard-pre`). Its help line:
-
-Refuse pre-commit install or uninstall from a headless worker's Bash call.
-
-In a **headless** worker it refuses `pre-commit install` and
-`pre-commit uninstall` in the common spellings: bare, behind `uv run`, `uvx`, `python -m pre_commit`, a venv path, an env assignment,
-`cd ... &&`, a global option such as `-c cfg.yaml`, on any line of a
-multi-line command, or inside `bash -c` / `eval` (followed two levels deep).
-Both rewrite the `.git/hooks` directory every worktree of the repository
-shares, and the hook they write pins `INSTALL_PYTHON` to the worker's own venv,
-which is deleted when the worktree is cleaned up. Other subcommands
-(`pre-commit run`, `install-hooks`, `init-templatedir`, `autoupdate`) and the
-words inside a quoted argument (a commit message, an `echo`) are allowed. The
-refusal text ends with:
-
-Operator action: run `uv run pre-commit install --hook-type pre-commit` from the main checkout (`cw doctor` reports a missing or stale hook as `commit-hook/<client>` and a hook pinned to a worker venv as `hook-install-python/<client>`).
-
-Interactive and operator sessions are never refused, and any cwd with no
-ancestor `.claude/cw-context.json` is exempt. There is no config toggle and no
-event: the guard only refuses something a worker must not do.
-
-The guard is best-effort and fails open: unreadable stdin, an unexpected
-payload shape, an unparseable command (an unterminated quote) and a fault
-reading the worker's context file are all allowed. The handler catches only
-`OSError`, `ValueError` and `TypeError`. Scripts that call `pre-commit`
-internally and direct writes into `.git/hooks` are not caught, and command
-substitution is not reliably caught.
-
-A heredoc body is scanned like a command, each body on its own, so a stray
-quote in one (`don't`) does not hide the commands after it. A body that does
-not tokenise is read with its quotes blanked and its `#` comments kept as text.
-Continued lines are joined first, except a line holding any `#`, so a command
-continued from such a line is read as two.
-A comment there ends the command before it and its words are still scanned, so
-a command named in a comment is refused unless its first word touches the `#`.
-A quoted word starting with `#` reads as a comment there too, so it can cut a
-command short. There is no verdict
-when the command still does not tokenise after being re-read without heredoc
-detection. Nine known heredoc gaps remain. A heredoc opened inside a
-double-quoted command substitution (`"$(cat
-<<EOF ... )"`, or the same in backticks) is not recognised, so the `"`
-characters in its body are read
-as shell quotes: an odd number of them mispairs the quoting that follows, so
-the command is either unparseable, or, when a later `"` closes the pair,
-parses with the commands in between read as quoted text. In both cases a
-refused command after the block can be allowed. A `<<` that is not a heredoc
-(`$[1<<2 ]`, `${x%<<}`, an array subscript) can be read as one; if a later
-quote then re-pairs the quoting, the commands in between are not checked. In a
-heredoc with an unquoted delimiter, two stray quotes in one body can pair
-around a `$(...)` (`don't $(pre-commit install) can't`); the body then
-tokenises, so the substitution bash runs is not checked. A heredoc closed by
-`EOF)` inside an unquoted `$(...)`, or by `` EOF` `` inside backticks, has no
-terminator the guard sees, so the
-rest of the command is read as its body: two stray quotes there (one in each
-of two such blocks) can pair around a refused command. A `((` that bash reads as two nested subshells (`((true);
-cat <<EOF ... )`) is counted as arithmetic, so a heredoc inside it is not
-recognised and a stray quote in its body can leave a refused command after it
-unchecked. An unbalanced `((` inside a parameter expansion (`${x#((}`) is
-counted as arithmetic too and never closes, so no later heredoc is recognised
-and a stray quote in a later body can leave a refused command after it
-unchecked. A `$'...'` delimiter that contains backslash escapes (`$'E\x4fF'`)
-is not decoded, so its terminator is not seen and the rest of the command is
-read as the body, with the same effect as `EOF)`. An unquoted delimiter that
-contains `$(...)` (`<<$(x)`) is cut at the `(`, so its terminator is not seen
-and the rest of the command is read as the body: two such heredocs with stray
-quotes can hide a refused command between them. Heredocs opened in different
-shell scopes share one queue: in `cat <<OUT $(cat <<IN`, bash reads the `IN`
-body first, but the scanner reads the bodies in the order their openers appear,
-so a stray quote in each can pair around a refused command between them. The
-scanner is not a shell
-parser, so this list of known gaps is not exhaustive: another form that
-misleads heredoc detection can leave the commands after it unchecked. A `bash
--c` or `eval` script with an unterminated quote is skipped whole, including
-any line bash would run before the error, and so are any later `bash -c` or
-`eval` scripts in the same simple command; the commands around it are still
-checked.
-
-**Coverage gap:** the guard lives in the Claude worker's
-`settings.local.json`, which codex and opencode runners do not write, so a
-worker on those backends is not guarded. `cw doctor`'s
-`hook-install-python/<client>` check reports a hook such a worker installed.
-
-#### Shared-Stash Guard (#1418)
-
-`cw guard-git-stash` — a PreToolUse hook wired as the fifth command on the
-`"Bash"` matcher (after `cw guard-cwd`, `cw guard-busy-wait`,
-`cw background-tool-guard-pre` and `cw guard-hook-install`). Its help line:
-
-Refuse bare git stash, stash pop and other shared-stack stash use from a headless worker's Bash call.
+### Shared git stash (#1418)
 
 The git stash stack is one reflog shared by every worktree of the repository
 and by every concurrent session. A `git stash pop` applies and drops the newest
 entry, which may be another session's work, and a stash a worker never recovers
-silently loses its own. In a **headless** worker the guard refuses the forms
-that act on the default (newest) entry or push an untagged one:
+silently loses its own. The stage preamble and the codex fix-prompt scope rules
+tell workers to avoid the bare forms; cw does not refuse them.
 
-- bare `git stash`, and `git stash -u`, `-k`, `-a` or `-- <paths>` with no message
-- `git stash push` and `git stash store` with no non-empty message
-- `git stash save` (deprecated), every `git stash pop`, and `git stash clear`
-- `git stash apply` and `git stash drop` with no stash argument
-- `git stash branch` with fewer than two positionals
+Prefer a temporary WIP commit to a stash. If you must stash, run
+`git stash push -u -m "<unique-tag>"`, capture the new entry's SHA with
+`git stash list --format='%H %gs'`, restore with `git stash apply <sha>` (never
+pop), then re-find the entry by tag and drop it.
 
-These stay allowed because they name their target or tag their entry:
-`git stash push -m <tag>` (also `-um`, `--message=`), `git stash apply <sha>`
-(with `--index` or `-q`), `git stash drop <ref>`, `git stash store -m <tag> <sha>`,
-`git stash branch <name> <ref>`, and the read-only `list`, `show` and `create`.
-Detection sees through global options (`-C`, `-c`, `--git-dir`), `/usr/bin/git`,
-`command git`, `env`, an env assignment, redirections, any line of a multi-line
-command, and `bash -c` / `eval` (followed two levels deep). The words inside a
-quoted argument (a commit message, an `echo`) are allowed. The refusal text
-begins `BLOCKED (#1418): ` and ends with the safe form:
+### Host-wide kills (#4062)
 
-If you must stash, run `git stash push -u -m "<unique-tag>"`, capture the new entry's SHA with `git stash list --format='%H %gs'`, restore with `git stash apply <sha>` (never pop), then re-find the entry by tag and drop it.
+`killall`, and `pkill` by name or pattern, match processes across the whole
+host, so one worker can stop another worktree's test run. The stage preamble and
+the codex and review fix prompts tell workers not to use them; cw does not refuse
+them.
 
-Prefer a temporary WIP commit to a stash. The guard cannot verify that a tag is
-unique or that a `drop <ref>` was re-found by tag; it only requires that the
-stash names its target.
+To stop a process you started, signal its own pid. Record it in this worktree
+when you start it:
 
-Interactive and operator sessions are never refused, and any cwd with no
-ancestor `.claude/cw-context.json` is exempt. There is no config toggle and no
-event. Worktrees pick the guard up on their next spawn (the settings file is
-rewritten then); a session already running keeps the hooks it started with.
-
-The guard is best-effort and fails open: unreadable stdin, an unexpected
-payload shape, an unparseable command (an unterminated quote) and a fault
-reading the worker's context file are all allowed. The handler catches only
-`OSError`, `ValueError` and `TypeError`. Not caught: a git alias that expands to
-`stash` (`-c alias.x=stash`), backtick substitution, and scripts that call git
-internally. An unquoted `echo git stash pop` is a deliberate false positive; a
-command that only mentions these words should put the text in a file
-(`git commit -F <file>`).
-
-A number before a redirection is judged as it is without the redirection:
-`git stash drop 1 >/dev/null` is allowed like `git stash drop 1`, and
-`git stash 2 >&1` is allowed like `git stash 2`. A number that touches its
-operator (`2>&1`, `1>f`) is the redirection's file descriptor, not an argument.
-
-A heredoc body is scanned like a command, each body on its own, so a stray
-quote in one (`don't`) does not hide the commands after it. A body that does
-not tokenise is read with its quotes blanked and its `#` comments kept as text.
-Continued lines are joined first, except a line holding any `#`, so a command
-continued from such a line is read as two.
-A comment there ends the command before it and its words are still scanned, so
-a command named in a comment is refused unless its first word touches the `#`.
-A quoted word starting with `#` reads as a comment there too, so it can cut a
-command short. There is no verdict
-when the command still does not tokenise after being re-read without heredoc
-detection. Nine known heredoc gaps remain. A heredoc opened inside a
-double-quoted command substitution (`"$(cat
-<<EOF ... )"`, or the same in backticks) is not recognised, so the `"`
-characters in its body are read
-as shell quotes: an odd number of them mispairs the quoting that follows, so
-the command is either unparseable, or, when a later `"` closes the pair,
-parses with the commands in between read as quoted text. In both cases a
-refused command after the block can be allowed. A `<<` that is not a heredoc
-(`$[1<<2 ]`, `${x%<<}`, an array subscript) can be read as one; if a later
-quote then re-pairs the quoting, the commands in between are not checked. In a
-heredoc with an unquoted delimiter, two stray quotes in one body can pair
-around a `$(...)` (`don't $(git stash) can't`); the body then tokenises, so
-the substitution bash runs is not checked. A heredoc closed by `EOF)` inside
-an unquoted `$(...)`, or by `` EOF` `` inside backticks, has no terminator the
-guard sees, so the rest of the
-command is read as its body: two stray quotes there (one in each of two such
-blocks) can pair around a refused command. A `((` that bash reads as two nested subshells (`((true); cat
-<<EOF ... )`) is counted as arithmetic, so a heredoc inside it is not
-recognised and a stray quote in its body can leave a refused command after it
-unchecked. An unbalanced `((` inside a parameter expansion (`${x#((}`) is
-counted as arithmetic too and never closes, so no later heredoc is recognised
-and a stray quote in a later body can leave a refused command after it
-unchecked. A `$'...'` delimiter that contains backslash escapes (`$'E\x4fF'`)
-is not decoded, so its terminator is not seen and the rest of the command is
-read as the body, with the same effect as `EOF)`. An unquoted delimiter that
-contains `$(...)` (`<<$(x)`) is cut at the `(`, so its terminator is not seen
-and the rest of the command is read as the body: two such heredocs with stray
-quotes can hide a refused command between them. Heredocs opened in different
-shell scopes share one queue: in `cat <<OUT $(cat <<IN`, bash reads the `IN`
-body first, but the scanner reads the bodies in the order their openers appear,
-so a stray quote in each can pair around a refused command between them. The
-scanner is not a shell
-parser, so this list of known gaps is not exhaustive: another form that
-misleads heredoc detection can leave the commands after it unchecked. A `bash
--c` or `eval` script with an unterminated quote is skipped whole, including
-any line bash would run before the error, and so are any later `bash -c` or
-`eval` scripts in the same simple command; the commands around it are still
-checked.
-
-**Coverage gap:** the guard lives in the Claude worker's
-`settings.local.json`, which codex and opencode runners do not write, so a
-worker on those backends is covered by prompt text only (the shared stage
-preamble and the codex fix-prompt scope rules), not by a hard check.
-
-#### Host-Wide Kill Guard (#4062)
-
-`cw guard-host-kill` is the sixth command on the `"Bash"` PreToolUse matcher
-in a Claude-hosted headless worker's `settings.local.json`, after
-`cw guard-git-stash`. It refuses `killall` in every form except its info
-flags, and `pkill` except its info flags and the parent-scoped forms
-(`-P <pid>`, `-P<digit or $>`, `--parent`, `--parent=...`) before any `--`.
-The parent flag must be in option position: in `pkill -F -P1 x` the `-P1` is the
-value of `-F`, so the call is refused.
-A parent-scoped `pkill` that also carries `--inverse` (or an abbreviation such
-as `--inv`), or a lowercase `v` in a short option (`-v`, `-fv`), is refused,
-since that negates the parent scope too.
-It finds the command word past keywords, `NAME=value` assignments and the
-wrapper commands (`sudo`, `env`, `timeout`, `xargs` and the rest), and it
-follows `bash -c`, `sh -c` and `eval` two levels deep. Operator and
-interactive sessions are never refused. There is no toggle and no event.
-
-**Unguarded session kinds:** the review fix agent and the address-review worker
-run with `headless=False`, so `guard-host-kill`, `guard-git-stash` and
-`guard-hook-install` do not refuse anything they run. For host-wide kills, the
-rule in their prompt is their only protection. Extending the guard to those
-sessions is tracked in #4155.
-
-Refusal text (exit 2 on stderr) starts `BLOCKED (#4062): ` and ends with the
-safe form, shown here on one line:
-
-```text
-To stop a process you started, signal its own pid: record it in this worktree when you start it (`mkdir -p "$(git rev-parse --show-toplevel)/.cw"; <command> & echo $! > "$(git rev-parse --show-toplevel)/.cw/<name>.pid"`), then run `kill "$(cat "$(git rev-parse --show-toplevel)/.cw/<name>.pid")"`; `pkill -P <pid>` signals that process's children. To bound a command, run it under `timeout <N>`.
+```bash
+mkdir -p "$(git rev-parse --show-toplevel)/.cw"; <command> & echo $! > "$(git rev-parse --show-toplevel)/.cw/<name>.pid"
 ```
 
-Help line: `Refuse pkill and killall by name or pattern from a headless worker's Bash call.`
-
-Residual gaps, allowed on purpose and documented here: `kill $(pgrep ...)`,
-`pgrep ... | xargs kill` and a pid captured from `pgrep`, `pidof` or `ps`
-(dataflow a token guard cannot follow); `fuser -k` (matches by file or port);
-`kill -1`; `pkill -P 1` or `-P 0` (the parent value is not validated);
-backticks and `$(...)` inside double quotes; `$VAR` as the command; `find
--exec`; `env -S`; `su -c`; `uv run pkill`, `flock`, `watch` and `parallel`
-(runners the guard does not walk); `true;>log pkill x` and `true &&>log pkill x` (a separator glued to a
-redirect is not a segment boundary); `pkill -P $(cat a.pid) --inverse` (the
-unquoted substitution splits the command, so an inverse flag after it, `-v`
-included, is not seen); `ssh host pkill` and `docker exec` (a remote process
-table); a third level of nesting; and scripts that kill internally.
-A command the shared scanner cannot parse at the top level is allowed too, as
-for the sibling guards (#4149); a nested script it cannot parse is skipped and
-the rest of the command is still checked. The list is not exhaustive: the guard
-is best-effort and allows any shell shape or runner it does not model. Codex and
-opencode workers are covered by prompt text only.
-
-The guard reads `cw guard-host-kill` from each spawn's settings, so a worker
-spawned after this change picks it up; a running worker keeps its own hook set.
+Then run `kill "$(cat "$(git rev-parse --show-toplevel)/.cw/<name>.pid")"`.
+`pkill -P <pid>` signals that process's children. To bound a command, run it
+under `timeout <N>`.
 
 ## Orchestrator Configuration (`~/.claude-workspace/orchestrator.yaml`)
 
@@ -3586,8 +3135,6 @@ config key sets it.
 - **Turn end and emit.** While a job is live, the Stop hook blocks a headless
   turn from ending (early return `gate_job_running`) and `cw result emit`
   refuses, each naming the poll command.
-- **Guards.** `cw guard-busy-wait` exempts a lone `gate_job.py run` call from
-  its repeat rule only; see [Busy-Wait Guard](#busy-wait-guard-1946).
 - **Fallback.** With no usable `gate_job.py`, or a start call that printed
   `CW_GATE_JOB_ERROR ... job=none`, the caller runs today's foreground path
   with a `gate_job_unavailable: <cause>` friction line. Re-run
@@ -3614,8 +3161,7 @@ a command that runs pytest with an all-core flag (on this repo,
   did NOT run; re-issue the identical call` line on stderr. The caller re-issues
   the same call (Worker Execution Discipline rule 7, **Gate-slot busy exit**, in
   `auto-dev.md`). It is not a pass, a failure or a timeout, and nothing parks.
-  160 s is above the busy-wait guard's repeat window for identical calls and
-  below the 180 s a subagent's foreground call may last. A caller gives a slotted
+  160 s is below the 180 s a subagent's foreground call may last. A caller gives a slotted
   call a tool `timeout` of at least 200000 ms.
 - **Orphan.** If the launcher died while a child still holds the lock, the busy
   exit carries one `CW_GATE_SLOT_ORPHANED` line. It is diagnostic only. Find the

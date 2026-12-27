@@ -13,6 +13,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - The README is now a short landing page. The one-issue walkthrough moved to [Work one issue](docs/work-one-issue.md) and the stage explanation to [How cw splits a ticket](docs/how-cw-splits-a-ticket.md). A new [docs index](docs/README.md) lists every page by audience, and [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, gates and pull requests (#4583).
+- `cw agent-spawn-pre` refuses only a subagent spawn that sets `name`. A forked spawn, or one with no `subagent_type`, is no longer refused in a headless worker, and `subagent_spawn_guard_enabled` gates only the named-spawn refusal (#4596).
+
+### Removed
+
+- The worker guard hooks `guard-cwd`, `guard-busy-wait`, `background-tool-guard-pre`, `guard-hook-install`, `guard-git-stash` and `guard-host-kill`: cw no longer refuses a worker's Bash or Monitor calls. Workers already running keep working (#4596).
+- The config keys `busy_wait_guard_enabled`, `busy_wait_guard_repeat_threshold`, `busy_wait_guard_window_seconds` and `background_tool_guard_enabled`. **Before you restart `cw up` or the dispatch loop on this version, delete them from `~/.claude-workspace/orchestrator.yaml` and from any lane in `~/.config/cw/clients.yaml`**: a config that still sets one does not load, and the error names the key (#4596).
 
 ## [1.136.1] - 2026-12-25
 
