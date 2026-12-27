@@ -2719,20 +2719,16 @@ opencode lane drives the ledger from its own prompt (#2806) (below).
 
 - **Which backend runs.** With `review.confirm_backend` unset the confirm round
   is Claude: one `claude -p` call per reviewer role, `cwd` at the task worktree,
-  tools `Read,Grep,Glob` only, `--permission-mode dontAsk`, empty settings
-  sources (no operator or project hooks), no MCP servers, under the operator's
-  own Claude login. The prompt carries the diff from the ledger's pinned diff
+  under the operator's own Claude login. The prompt carries the diff from the ledger's pinned diff
   base (the merge-base with the default branch), the approved plan (`.cw/plan.md`), the ticket title and body, the ticket's
   comments (every comment the pipeline did not post itself, fetched live from
   the tracker), the finding dispositions an operator already settled, and the
   repo's review configuration (reviewer agent specs, `.claude/review-extras.md`,
-  the `CLAUDE.md` quality gates and ruff settings). The file tools can also
-  read any file under the task worktree, untracked and gitignored files
-  included. Claude Code (not cw) enforces the worktree
-  boundary: a direct read of a path outside the worktree was denied on the
-  `claude` version where the envelope was captured, but symlinks inside the
-  worktree that point outside it were not exercised, so their targets are not
-  verified as unreadable. On a codex lane the only hard boundary is the
+  the `CLAUDE.md` quality gates and ruff settings). The reviewer
+  loads the user's and the checked-out branch's settings, so their hooks, MCP
+  servers, tools and permission settings apply, as for other cw workers, and
+  decide what it can read, run or send. cw's read-only guard restores
+  attributable worktree writes. On a codex lane the only hard boundary is the
   `review.confirm_backend` opt-out (`codex` or `none`); on an opencode lane
   only `none` avoids egress. This is
   default-on egress for every codex-lane clean client. The confirm runs on the
@@ -2752,7 +2748,8 @@ opencode lane drives the ledger from its own prompt (#2806) (below).
   recorded on the reviewer run record, but the cost still is not. To bound cost
   today, set `review.confirm_backend: none`
   or `review.convergence: blocking`. `cw review confirm --backend claude` is
-  covered by the same decision.
+  covered by the same decision. The reviewer loads your own settings, so your
+  MCP servers, skills and instructions add tokens to every role.
 - **Ledgers written before #2800.** A ledger with no `diff_base` needs no
   operator action: `cw review confirm` (like `cw review converge diff-base` and
   the codex gate) back-fills it from the live merge-base and records it; it
@@ -2876,7 +2873,7 @@ agent's own loop round.
 
 - **Confirm default and egress.** opencode has no confirm family, so an unset
   `review.confirm_backend` resolves to `claude`: the confirm round is
-  `cw review confirm --backend claude`, with the same Claude reviewer sandbox
+  `cw review confirm --backend claude`, with the same Claude reviewer launch
   and prompt payload as the codex lane (above), under the operator's own Claude
   login. Explicit `claude` and `codex` are both independent of the loop.
   `confirm_backend: codex` is not an opt-out on an opencode lane: it sends the

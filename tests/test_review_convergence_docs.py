@@ -897,8 +897,13 @@ def test_config_reference_states_the_codex_lane_default_on_egress() -> None:
     assert (
         "`confirm_backend: none` or `confirm_backend: codex` is the opt-out" in egress
     )
-    assert "empty settings sources (no operator or project hooks)" in egress
-    assert "untracked and gitignored files included" in egress
+    assert (
+        "The reviewer loads the user's and the checked-out branch's settings, so "
+        "their hooks, MCP servers, tools and permission settings apply." in egress
+    )
+    assert "cw's read-only guard restores attributable worktree writes." in egress
+    assert "empty settings sources" not in row
+    assert "Read,Grep,Glob" not in row
 
 
 def test_codex_lane_confirm_prompt_payload_is_stated_identically() -> None:
