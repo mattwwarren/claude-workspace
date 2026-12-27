@@ -457,7 +457,7 @@
       ],
       "hits": 8,
       "item": 13,
-      "reason": "The CI-evidence wait that #4539 added is a document rule the pattern does not match. It was read: ADR-0014 sanctions it by name, and expiry ends only the wait. Three bounds in `cw up` that the pattern does not match were read as well. (1) Channels.stop in src/cw/up.py sends SIGINT to a channel server and kills it after _CHANNEL_STOP_GRACE_SECONDS, 15 seconds. This is clear by an operator ruling recorded on #4587, in the operator's words: \"15 second grace is fine.\" A channel server is a child that cw launched, not a session, a row, a roster entry or a worktree. The ruling covers this one kill and nothing else. #4588 is the follow-up. (2) probe_modules ends its import check after 120 seconds. This is the audit's own reading, not the ruling: the process is a throwaway import that holds no work, and expiry only skips the restart, so the running servers stay up. probe_install had the same bound before the range. (3) The one-second wait for output threads ends only the wait.",
+      "reason": "The CI-evidence wait that #4539 added is a document rule the pattern does not match. It was read: ADR-0014 sanctions it by name, and expiry ends only the wait. Three bounds in `cw up` that the pattern does not match were read as well. (1) Channels.stop in src/cw/up.py sends SIGINT to a channel server and kills it after _CHANNEL_STOP_GRACE_SECONDS, 15 seconds. This is clear by an operator ruling recorded on the dev-queue row for #4587 and quoted in the plan comment there, in the operator's words: \"15 second grace is fine.\" A channel server is a child that cw launched, not a session, a row, a roster entry or a worktree. The ruling covers this one kill and nothing else. #4588 is the follow-up. (2) probe_modules ends its import check after 120 seconds. This is the audit's own reading, not the ruling: the process is a throwaway import that holds no work, and expiry only skips the restart, so the running servers stay up. probe_install had the same bound before the range. (3) The one-second wait for output threads ends only the wait.",
       "result": "clear"
     },
     {
@@ -6475,7 +6475,7 @@
     "ADR-0023 still says cw enables a plugin app with apps.<id>.default_tools_enabled=true (#4460).",
     "ADR-0027 still says the stage-advance gates run git under #4230, which is closed (#4460).",
     "ADR-0026 names three merge-directing texts that lack check-merge-allowed. src/cw/dev_queue/park_guidance.py:134 directs a merge too and is not named (#4505).",
-    "ARCHITECTURE §8.13 names any path that kills a process on a clock. ADR-0014 protects sessions, rows and worktrees. That a cw-launched channel server is outside the rule is recorded only as an operator ruling on #4587 and in this record.",
+    "ARCHITECTURE §8.13 names any path that kills a process on a clock. ADR-0014 protects sessions, rows and worktrees. That a cw-launched channel server is outside the rule is recorded only as an operator ruling, recorded on the dev-queue row for #4587 and quoted in the plan comment there, and in this record.",
     "The A4 rehearsal's step 7, relax-the-stops, has no matrix cell, so neither the list of live cells nor the operator's acceptance names it."
   ],
   "verdict": "fail",
