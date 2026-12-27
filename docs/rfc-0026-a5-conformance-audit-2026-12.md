@@ -1,18 +1,19 @@
 # RFC 0026 A5: conformance re-audit
 
-**Verdict: pass-with-accepted-gaps**
+**Verdict: fail**
 
 Audited commit: `64d9eb2ddbfdaac52d79892c1efb7dd83803e993` (2026-12-26), cw version 1.136.1. Baseline: the S4 audit at `7f4f780bd9d2f1e2781b5f7964502caf1a9f6de4`, cw version 1.132.1.
 
-This is the second A5 audit. It replaces the `fail` of 2026-12-25; see [Changes since the first A5 audit](#changes-since-the-first-a5-audit).
+This is the second A5 audit. It replaces the audit of 2026-12-25, which also gave `fail`; see [Changes since the first A5 audit](#changes-since-the-first-a5-audit).
 
-- **No condition for `fail` is met.** No S4 row regressed, no `blocks-2.0` gap is open, each new ADR has a test that fails when its rule is broken, and no §8 anti-pattern introduced by the milestone is left in the final tree.
-- **The verdict is not a plain `pass`.** 10 of the 20 clauses in D-1 to D-5 lack live evidence. The operator accepted that gap on 2026-12-26. The clauses are reported as `accepted gap`, not as proven, and every live cell stays `untested`.
+- **One condition for `fail` is met: a decision clause is not proven and its gap is not accepted.** "Relax and hold stops in a live queue" (D-3) is `partial`. The A4 step `relax-the-stops` was not run, it has no matrix cell, and the operator acceptance does not name it.
+- **No other condition for `fail` is met.** No S4 row regressed, no `blocks-2.0` gap is open, each new ADR has a test that fails when its rule is broken, and no §8 anti-pattern introduced by the milestone is left in the final tree.
+- **Nine other clauses lack live evidence and are `accepted gap`.** The operator accepted that gap on 2026-12-26. They are not proven, and every live cell stays `untested`.
 
 Two things a reader should know before relying on this verdict:
 
 - **`cw up` has had no live run.** It merged after the acceptance was given, so the acceptance does not speak to it. No clause of D-1 to D-5 names it and no condition of the verdict rule covers it.
-- **The A4 step `relax-the-stops` was not run, and the acceptance does not name it.** One accepted clause touches it: "Relax and hold stops in a live queue". This audit reads that clause as covered, because tests show the settings change and the dispatcher obeying it, and what is left is the live queue, which is the accepted cell `mixed-live-dispatch`. On the stricter reading the clause would be unproven and the verdict `fail`.
+- **The verdict turns on one decision that is the operator's.** Tests show the settings change and the dispatcher obeying it. The accepted cell `mixed-live-dispatch` is a stop held and released, and relaxes nothing. If the operator records a ruling that the acceptance covers step 7, `relax-the-stops`, the verdict needs one re-derivation; with nothing else changed, the rule then gives `pass-with-accepted-gaps`. This audit does not make that ruling.
 
 This report describes one commit. The PR that updates it changes no production code. The machine-readable twin is `docs/rfc-0026-a5-conformance-audit-2026-12.json`; `tests/test_rfc_0026_release_audit_docs.py` checks the twin, this report and the verdict against each other.
 
@@ -176,6 +177,10 @@ The enforcement column shows the first enforcement point. The test column shows 
 
 None is open.
 
+### Open and unaccepted: one decision clause
+
+- **D-3, "Relax and hold stops in a live queue": `partial`.** This is why the verdict is `fail`. Missing: a live run of the A4 step `relax-the-stops`, which the operator acceptance does not name. It closes in one of two ways, both the operator's: the step is run and recorded, or the operator records that the acceptance covers it. Either needs one re-derivation of the verdict.
+
 ### Fixed since S4
 
 - **#4230: git under `sessions_lock` at stage advance** (ADR-0019 invariant 3, §7.14, §8.14). PR #4494 made the gates read HEAD from files. Making `read_head_sha` run git again fails both gate tests.
@@ -297,7 +302,7 @@ Each decision in RFC 0026 is split into its clauses. The word in brackets after 
 - **Preview the diff and preserve settings on dismissal: proven (test).** `tests/test_cli_guided_offer.py::TestApply::test_apply_requires_previewed_digest`; `tests/test_cli_guided_offer.py::TestPreview::test_dismissal_leaves_clients_yaml_bytes`.
 - **The dispatcher enforces queue boundaries: proven (test).** `tests/test_dispatch_stage_stops.py::TestOneReleaseOneStop::test_training_waits_at_each_stop_while_mature_runs_through`; `tests/test_stage_stops.py::TestSeam::test_pointer_refuses_without_mutating`; `tests/test_dev_queue_direct_entry.py::TestRequeue::test_an_operator_cannot_jump_an_earlier_stop`; `tests/test_dispatch_stage_stops.py::TestOneReleaseOneStop::test_the_gate_recipes_release_no_stop`.
 - **Skills guide choices within a phase: accepted gap.** #4422, comment of 2026-12-25: one live run on v1.135.0 went from intake to an open PR (#4558) in one session; it names the stops that fired; docs/rfc-0026-a2-guided-rehearsal-2026-12.md: every numbered step is still not run; operator acceptance of 2026-12-26 (comment on #4449): covers the A2 steps.
-- **Relax and hold stops in a live queue: accepted gap.** `tests/test_guided_automation.py::TestLanes::test_only_the_selected_stages_lose_their_lane_stops`; `tests/test_dispatch_stage_stops.py::TestAutomatedPlanAndReview::test_the_next_ticket_stops_before_implement_and_finalize`; `tests/test_dispatch_stage_stops.py::TestOneReleaseOneStop::test_training_waits_at_each_stop_while_mature_runs_through`; docs/rfc-0026-a4-release-rehearsal-2026-12.md: mixed-live-dispatch untested; docs/rfc-0026-a4-release-rehearsal-2026-12.md: step 7, relax-the-stops, was not run. It has no matrix cell and the acceptance does not name it; operator acceptance of 2026-12-26 (comment on #4449): covers mixed-live-dispatch.
+- **Relax and hold stops in a live queue: partial.** `tests/test_guided_automation.py::TestLanes::test_only_the_selected_stages_lose_their_lane_stops`; `tests/test_dispatch_stage_stops.py::TestAutomatedPlanAndReview::test_the_next_ticket_stops_before_implement_and_finalize`; `tests/test_dispatch_stage_stops.py::TestOneReleaseOneStop::test_training_waits_at_each_stop_while_mature_runs_through`; docs/rfc-0026-a4-release-rehearsal-2026-12.md: mixed-live-dispatch untested; docs/rfc-0026-a4-release-rehearsal-2026-12.md: step 7, relax-the-stops, was not run. It has no matrix cell and the acceptance does not name it.
 
 ### D-4
 
@@ -388,10 +393,10 @@ Things the audit had to rely on that no document states, or that documents state
 The first audit looked at `dc50fdfa7b9393b1c5de092b130509a905ed76b2` (2026-12-25, cw 1.136.0) and gave `fail`. Its text is in this file's history at commit `40c1385a`.
 
 - **The §8.6 violation is gone.** `src/cw/cli/maintenance.py` was split by concern in #4579.
-- **The ten clauses without live evidence are now `accepted gap`.** Seven were partial and three unproven. The evidence is no stronger, except on one: "Relax and hold stops in a live queue" now cites tests that the first audit did not.
+- **Nine of the ten clauses without live evidence are now `accepted gap`.** The tenth, "Relax and hold stops in a live queue", is `partial`. It cites tests that the first audit did not, but the acceptance does not name the step it lacks. The evidence on the other nine is no stronger.
 - **New code was audited:** `cw up` (#4358) and the docs split (#4583).
 - **Rows:** no verdict changed. ADR-0025 has two more violations behind it.
-- **The rule has a new word.** The first audit's rule had no way to report an accepted clause. The test module now lets only those ten clauses carry it, and only with the acceptance cited.
+- **The rule has a new word.** The first audit's rule had no way to report an accepted clause. The test module lets only those ten clauses carry it, and only with the acceptance cited. Nine do.
 
 ## Reproduce
 

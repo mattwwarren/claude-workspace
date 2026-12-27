@@ -170,7 +170,7 @@ Target all three paths on Claude Code, Codex and OpenCode. Publish a matrix with
 
 [Milestone 31](https://github.com/mattwwarren/claude-workspace/milestone/31) tracks the tickets. Two of them come before the new stage stops: [S3](https://github.com/mattwwarren/claude-workspace/issues/4447) records the decisions as ADRs, and [S4](https://github.com/mattwwarren/claude-workspace/issues/4448) audits today's code against the existing ones. [A5](https://github.com/mattwwarren/claude-workspace/issues/4449) repeats that audit on the release candidate before A4 gives its go or no-go recommendation.
 
-The [A5 re-audit](rfc-0026-a5-conformance-audit-2026-12.md) was repeated on the final tree of 2026-12-26 and gives the verdict `pass-with-accepted-gaps`. It names the live evidence that is still missing, which the operator accepted, and what that acceptance does not cover.
+The [A5 re-audit](rfc-0026-a5-conformance-audit-2026-12.md) was repeated on the final tree of 2026-12-26 and gives the verdict `fail`: one decision clause, relaxing and holding stops in a live queue, lacks a live step that the operator's acceptance does not name. The report also names the live evidence that the operator accepted as missing.
 
 Pulled in since the S4 audit:
 

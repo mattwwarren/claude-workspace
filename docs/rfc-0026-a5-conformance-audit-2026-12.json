@@ -918,16 +918,15 @@
           "text": "Skills guide choices within a phase"
         },
         {
-          "basis": "accepted gap",
+          "basis": null,
           "evidence": [
             "tests/test_guided_automation.py::TestLanes::test_only_the_selected_stages_lose_their_lane_stops",
             "tests/test_dispatch_stage_stops.py::TestAutomatedPlanAndReview::test_the_next_ticket_stops_before_implement_and_finalize",
             "tests/test_dispatch_stage_stops.py::TestOneReleaseOneStop::test_training_waits_at_each_stop_while_mature_runs_through",
             "docs/rfc-0026-a4-release-rehearsal-2026-12.md: mixed-live-dispatch untested",
-            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: step 7, relax-the-stops, was not run. It has no matrix cell and the acceptance does not name it",
-            "operator acceptance of 2026-12-26 (comment on #4449): covers mixed-live-dispatch"
+            "docs/rfc-0026-a4-release-rehearsal-2026-12.md: step 7, relax-the-stops, was not run. It has no matrix cell and the acceptance does not name it"
           ],
-          "status": "accepted gap",
+          "status": "partial",
           "text": "Relax and hold stops in a live queue"
         }
       ],
@@ -6479,7 +6478,7 @@
     "ARCHITECTURE §8.13 names any path that kills a process on a clock. ADR-0014 protects sessions, rows and worktrees. That a cw-launched channel server is outside the rule is recorded only as an operator ruling on #4587 and in this record.",
     "The A4 rehearsal's step 7, relax-the-stops, has no matrix cell, so neither the list of live cells nor the operator's acceptance names it."
   ],
-  "verdict": "pass-with-accepted-gaps",
+  "verdict": "fail",
   "verdicts": [
     "conforms",
     "gap",
