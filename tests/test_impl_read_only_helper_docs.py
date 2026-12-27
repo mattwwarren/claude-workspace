@@ -56,6 +56,7 @@ class TestReadOnlyHelperAgent:
     def test_agent_can_read(self) -> None:
         tools = _agent_frontmatter("read-only-helper.md")["tools"]
 
+        assert isinstance(tools, list)
         assert "Read" in tools
 
     def test_agent_has_no_tool_that_can_write_or_push(self) -> None:
@@ -67,6 +68,7 @@ class TestReadOnlyHelperAgent:
         """
         tools = _agent_frontmatter("read-only-helper.md")["tools"]
 
+        assert isinstance(tools, list)
         for forbidden in ("Bash", "Edit", "Write", "NotebookEdit", "Agent", "Task"):
             assert forbidden not in tools
 

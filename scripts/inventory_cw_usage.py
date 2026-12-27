@@ -53,11 +53,11 @@ from cw.exceptions import CwError
 from cw.models import OrchestratorConfig
 from cw.skills_bundle import is_project_scoped, load_bundle, read_exclusions
 
-# The scanner is a sibling script, importable only when this file is run
-# directly; the tests import this module as ``scripts.inventory_cw_usage``.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Running this file directly puts only ``scripts/`` on the path; the repo root
+# makes the scanner importable under the same name the tests use.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from shell_scan import (
+from scripts.shell_scan import (
     MAX_NESTING,
     basename,
     is_gate_job_token,

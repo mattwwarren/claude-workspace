@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 import click
 import pytest
 from scripts import inventory_cw_usage as inv
+from scripts.shell_scan import MAX_NESTING
 
 import cw
 
@@ -223,9 +224,9 @@ class TestInvocationExtraction:
 
     def test_deep_nesting_is_bounded(self) -> None:
         command = "cw status"
-        for _ in range(inv.MAX_NESTING + 1):
+        for _ in range(MAX_NESTING + 1):
             command = f"eval {command}"
-        assert len(inv.cw_calls(command)) <= inv.MAX_NESTING + 1
+        assert len(inv.cw_calls(command)) <= MAX_NESTING + 1
 
     def test_unterminated_quote_is_counted_not_raised(
         self, tmp_path: Path, root: click.Group
