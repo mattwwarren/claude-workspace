@@ -317,7 +317,7 @@ Each decision in RFC 0026 is split into its clauses. The word in brackets after 
 
 ## Milestone defects re-checked
 
-A4 found five defects. All five fixes hold: the tests their PRs added were run at the audited commit and pass. The table is carried forward from the first audit, where undoing each fix made those tests fail. None of the fixed files has changed since.
+A4 found five defects. All five fixes hold: the tests their PRs added were run at the audited commit and pass. The table is carried forward from the first audit, where undoing each fix made those tests fail. Since then, the mutated source files and `docs/INSTALL.md` are unchanged. Other files the fixes touched have changed: `docs/dispatch-runbook.md`, `docs/recipes.md`, `tests/test_operator_docs.py`, `tests/test_cli.py`, `tests/test_doctor.py` and `CHANGELOG.md`. The paragraphs the fixes added to the runbook and the recipes are still there.
 
 | issue | PR | undone | tests that failed |
 |---|---|---|---|
