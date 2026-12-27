@@ -471,4 +471,12 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 
 ## Issues
 
-Issues: _(filled by `/sprint-buildout`)_
+Issues: [milestone 33](https://github.com/mattwwarren/claude-workspace/milestone/33), epics #4590 (I), #4591 (II), #4592 (III) and #4593 (IV).
+
+- **Sprint 1:** #4598 (H2), #4594 (S1), #4595 (S2), #4596 (G1)
+- **Sprint 2:** #4599 (H1), #4600 (H3), #4597 (G2), #4605 (P5), #4606 (O1)
+- **Sprint 3:** #4601 (P1), #4602 (P2), #4603 (P3), #4604 (P4), #4607 (R1)
+- **Sprint 4:** #4608 (V1)
+- **Sprint 5:** #4609 (X3), #4610 (X2), #4611 (X1)
+
+Pulled in: #2710, #4002, #4367, #4512, #4547 and #4548.
