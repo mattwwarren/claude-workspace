@@ -41,7 +41,9 @@ from cw.models import (
 )
 from cw.models.client import ReviewConfig
 from cw.models.orchestrator_config.stage import ModelPrice
+from cw.models.posted_comment import ClaimedComment
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
+from cw.posted_comments import CLAIMED_COMMENT_LABEL
 from cw.stage_verification import finalize_changelog_repair as repair
 from cw.stage_verification.finalize_arm import FREEZE_PREFIX
 from cw.stage_verification.finalize_changelog_repair import MergeabilityOutcome
@@ -67,7 +69,11 @@ from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_r
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.outbox_builders import entries_for
 from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
-from tests._shared.ticket_context import make_snapshot
+from tests._shared.ticket_context import (
+    make_comment,
+    make_snapshot,
+    make_snapshot_from,
+)
 from tests._tool_fakes import (
     FakeCwCli,
     FakeGhCli,
@@ -2844,3 +2850,25 @@ def test_an_inventory_without_base_ref_name_fails_closed(
     assert result.blocker is not None
     assert "open-PR inventory failed" in result.blocker.details
     assert h.created() == []
+
+
+def test_the_ticket_text_labels_a_claimed_comment(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4598: the row's reported ids reach the FINALIZE prompt."""
+    comment_id = "IC_kwDORXDxKc8AAAAB5JTa6A"
+    digest = write_snapshot(
+        make_snapshot_from(
+            [make_comment(comment_id, body="ship it")],
+            ticket_id=normalize_ticket_id(TICKET),
+            client="test",
+        )
+    )
+    claim = ClaimedComment(comment_id=comment_id, session_id="s-0", stage="review")
+    h = harness(
+        seed_snapshot=False,
+        task_updates={"snapshot_digest": digest, "posted_comments": [claim]},
+    )
+    h.turn()
+    h.run()
+    assert f"ship it\n\n{CLAIMED_COMMENT_LABEL}\n" in str(h.turns[0]["stdin"])

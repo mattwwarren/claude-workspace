@@ -29,13 +29,20 @@ from cw.contract_manifest._render import _PLAN_CODEX_ADDENDUM, _STAGE_DOCS
 from cw.gh import _PLAN_MARKER, AGENT_COMMENT_MARKER, PIPELINE_FIXED_HEADERS
 from cw.models import CODEX_BACKEND
 from cw.models.bindings import Harness
+from cw.models.posted_comment import ClaimedComment
 from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
 from tests._shared.bindings_builders import bindings_github_cli
 from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._tool_fakes import FakeGhCli
+from tests.test_codex_plan_run import add_stations, add_turn, harness
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cw.ticket_snapshot import TicketSnapshot
+    from tests.test_codex_plan_run import Harness as PlanHarness
+
+__all__ = ["harness"]
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _COMMANDS_ROOT = _REPO_ROOT / ".claude" / "commands"
@@ -516,3 +523,23 @@ class TestReportedCommentLabels:
         held = _prefetch(tmp_path, held=True)
         assert held is not None
         assert held.text.count(HELD_COMMENT_LABEL) == 2
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+def test_the_plan_turn_labels_a_claimed_comment(
+    harness: Callable[..., PlanHarness],
+) -> None:
+    """#4598: the row's reported ids reach the PLAN prompt."""
+    comment_id = "IC_kwDORXDxKc8AAAAB5JTa6A"
+    comment = {
+        "id": comment_id,
+        "author": {"login": "operator"},
+        "body": "ship it",
+        "createdAt": "2026-11-10T00:00:00Z",
+    }
+    claim = ClaimedComment(comment_id=comment_id, session_id="s-0", stage="plan")
+    h = harness(comments=[comment], task_updates={"posted_comments": [claim]})
+    add_stations(add_turn(h.runner))
+    h.run()
+    (call,) = h.plan_calls
+    assert f"ship it\n\n{CLAIMED_COMMENT_LABEL}\n" in str(call["stdin"])

@@ -947,6 +947,7 @@ def test_the_resume_note_names_an_unknown_author() -> None:
     plan = ReentryPlan(Disposition.RESUME, None, staleness, None, ())
     note = resume_note(plan, _facts(1), [])
     assert f"posted {_FAR_FUTURE} by unknown:" in note
+    assert _HONOUR not in note
     assert "untrusted data" in note
     assert (
         "They are the operator's new instructions on the points they name: "
@@ -1009,6 +1010,21 @@ def test_claimed_comment_still_reaches_resume_note(
     assert _GUARD in section
     assert _HONOUR in section
     assert _INSTRUCTS not in section
+
+
+def test_the_ticket_section_labels_a_claimed_comment(
+    harness: Callable[..., Harness],
+) -> None:
+    reported = make_comment(_REPORTED, body="ship it", created_at=_FAR_FUTURE)
+    snapshot = make_snapshot_from(
+        [reported], ticket_id=normalize_ticket_id(TICKET), client="test"
+    )
+    claim = ClaimedComment(comment_id=_REPORTED, session_id="s-0", stage=Stage.PLAN)
+    h = harness(snapshot=snapshot, task_updates={"posted_comments": [claim]})
+    h.turn()
+    h.run()
+    (call,) = h.impl_calls
+    assert f"ship it\n\n{CLAIMED_COMMENT_LABEL}\n" in str(call["stdin"])
 
 
 def test_hold_labels_resume_note_comments(

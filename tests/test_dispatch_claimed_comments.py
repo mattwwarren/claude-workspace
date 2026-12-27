@@ -379,6 +379,7 @@ def test_failed_lookup_then_spawn_still_denies(
     assert result.spawned == 1
     (row,) = load_dev_queue().tasks
     assert row.status == QueueItemStatus.RUNNING
+    assert row.posted_comments[0].last_attempt_at is not None
     (context_path,) = _context_files(sample_client_config)
     metadata = json.loads(context_path.read_text())["queue_metadata"]
     assert metadata["posted_comment_hold"] is True

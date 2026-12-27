@@ -3057,6 +3057,45 @@ class TestReportedComments:
         prompts = "\n".join(prepared.prompts_by_role.values())
         assert f"{CLAIMED_COMMENT_LABEL}\nOBJECTION" in prompts
 
+    @pytest.mark.parametrize("claimed", [False, True])
+    def test_the_pass_refuses_a_claimed_waiver_off_github(
+        self,
+        make_git_repo: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        claimed: bool,
+    ) -> None:
+        """One comment voids a finding, another settles one."""
+        voided = _make_voided_finding()
+        ledger = _disposition_ledger()
+        bodies = {
+            self._CLAIMED: render_voided_findings_block([voided]),
+            "IC_second": render_finding_disposition_block(ledger),
+        }
+        served = _serve_comments(
+            monkeypatch,
+            [
+                {"id": cid, "author": {"login": "op"}, "body": body}
+                for cid, body in bodies.items()
+            ],
+            github=False,
+            operator_ids=("op",),
+        )
+        task = _task()
+        if claimed:
+            task.posted_comments.extend(
+                ClaimedComment(comment_id=cid, session_id="s-0", stage=Stage.REVIEW)
+                for cid in bodies
+            )
+        prepared = _prepare_review_pass(
+            task,
+            make_git_repo("wt-waiver"),
+            "main",
+            config_branch="main",
+            snapshots=served.ctx,
+        )
+        assert prepared.voided_findings == ([] if claimed else [voided])
+        assert prepared.finding_dispositions == ({} if claimed else ledger)
+
 
 class TestRenderAdjudicatedFindingsBlock:
     """#1838 R5: the gated-on-non-empty render helper for the new ledger."""
