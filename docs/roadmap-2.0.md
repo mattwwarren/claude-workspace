@@ -170,7 +170,7 @@ Target all three paths on Claude Code, Codex and OpenCode. Publish a matrix with
 
 [Milestone 31](https://github.com/mattwwarren/claude-workspace/milestone/31) tracks the tickets. Two of them come before the new stage stops: [S3](https://github.com/mattwwarren/claude-workspace/issues/4447) records the decisions as ADRs, and [S4](https://github.com/mattwwarren/claude-workspace/issues/4448) audits today's code against the existing ones. [A5](https://github.com/mattwwarren/claude-workspace/issues/4449) repeats that audit on the release candidate before A4 gives its go or no-go recommendation.
 
-The [A5 re-audit](rfc-0026-a5-conformance-audit-2026-12.md) of 2026-12-25 gives the verdict `fail`. It names what is shown to violate a rule, what has not been shown yet, and what a pass needs.
+The [A5 re-audit](rfc-0026-a5-conformance-audit-2026-12.md) was repeated on the final tree of 2026-12-26 and gives the verdict `fail`: one decision clause, relaxing and holding stops in a live queue, lacks a live step that the operator's acceptance does not name. The report also names the live evidence that the operator accepted as missing.
 
 Pulled in since the S4 audit:
 
@@ -179,6 +179,7 @@ Pulled in since the S4 audit:
 - Auto-merge on required CI checks: [#4539](https://github.com/mattwwarren/claude-workspace/issues/4539)
 - CI and test reliability: [#4496](https://github.com/mattwwarren/claude-workspace/issues/4496), [#4521](https://github.com/mattwwarren/claude-workspace/issues/4521), [#4540](https://github.com/mattwwarren/claude-workspace/issues/4540), [#4549](https://github.com/mattwwarren/claude-workspace/issues/4549), [#4553](https://github.com/mattwwarren/claude-workspace/issues/4553), [#4554](https://github.com/mattwwarren/claude-workspace/issues/4554)
 - Defects that the A4 rehearsal found: [#4563](https://github.com/mattwwarren/claude-workspace/issues/4563), [#4564](https://github.com/mattwwarren/claude-workspace/issues/4564), [#4565](https://github.com/mattwwarren/claude-workspace/issues/4565), [#4566](https://github.com/mattwwarren/claude-workspace/issues/4566), [#4567](https://github.com/mattwwarren/claude-workspace/issues/4567)
+- Module split and docs split: [#4579](https://github.com/mattwwarren/claude-workspace/issues/4579), [#4583](https://github.com/mattwwarren/claude-workspace/issues/4583)
 
 1. **Prove the smallest workflow.** Run the tool audit alongside a clean install with no existing CW services or inherited permissions. Show each file change, each phase result, one blocked ticket and the stop procedure. Repeat with a second registered project and verify its work stays untouched. Confirm the first run needs no dispatch tick.
 2. **Write the reader paths.** Start the README with the three choices and one worked example. Move the command inventory into reference material. Follow the links through [installation](INSTALL.md), [dispatch](dispatch-runbook.md), [configuration](../config/CONFIG_REFERENCE.md) and troubleshooting. Give each procedure a prerequisite, an observable result and a recovery step. Remove internal issue history from instructions. Check links, command help and YAML against the release wheel.
