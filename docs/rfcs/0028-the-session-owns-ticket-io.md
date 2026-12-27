@@ -34,11 +34,13 @@ The dispatcher schedules rows, polls pull requests and CI through `gh`, evaluate
 
 `cw ticket snapshot` stays and becomes the only parser. The session fetches the ticket and pipes the document in. On GitHub the helper fetches it itself, because `gh` returns a verified author login.
 
-The helper checks the document's shape, the agent marker on each comment, whether the author is a configured operator, whether the comment is one a session reported posting, and whether an author contradicts an earlier submission. For each comment it prints whether it binds and why. If the state directory is not writable, it still prints that result and says it recorded nothing.
+The helper checks the document's shape, the agent marker on each comment, whether the author is a configured operator, whether the comment is one a session reported posting, and whether an author contradicts an earlier submission. For each comment it prints whether it binds and why. If the state directory is not writable, it still prints that result and leaves the document in the worktree, and cw evaluates and records it after the turn.
 
 It cannot tell that a comment was left out, that text was altered, or that an author id was misreported. The courier could not either.
 
 **If a session never calls it,** cw binds nothing new: no operator constraint, voided finding, approval token or settlement takes effect from a comment the row does not already hold. Commands that write to the row (`cw dev-queue approve`, `cw dev-queue resolve`, `cw review settle`, `cw review constrain`) work on every tracker without it. Nothing stops a model acting on text it read, which is also true today.
+
+There is one exception. Off GitHub, cw does not carry an earlier plan approval forward unless the ticket was submitted during that run, because it could not see a later objection. The row parks for the orchestrator instead. In later stages, an objection that no session submits goes unseen, so an operator who wants to stop running work uses a row-side command.
 
 ### What replaces the frozen snapshot
 
@@ -54,14 +56,14 @@ The plan gets its own durable copy, because IMPL recovers a lost plan from the o
 
 ### Where provenance is decided
 
-cw code decides it, for every harness and tracker, and this RFC does not change the binding rules. For text a session submits, the rules are in `src/cw/ticket_snapshot/`. For the plan comment on GitHub, cw reads the ticket itself (`fetch_approved_plan_comment`). The model supplies a document and never the verdict.
+cw code decides it, and this RFC does not change the binding rules. One gap closes: claude-native stage docs apply the rules in prose to comments they read live, and H1 makes them use the helper's result instead. For text a session submits, the rules are in `src/cw/ticket_snapshot/`. For the plan comment on GitHub, cw reads the ticket itself (`fetch_approved_plan_comment`). The model supplies a document and never the verdict.
 
 The rules today, which stay:
 
 - **Off GitHub,** a comment binds only if its author id is in `operator_ids`. An agent-marked comment does not bind, except as a plan of record.
 - **On GitHub,** a plan approval needs the operator's verified login and no agent marker. Operator text binds from any unmarked commenter. Voided-finding and settlement blocks bind from any comment, because the pipeline posts them itself.
 
-Sessions now post under the operator's tracker account, so a forgotten marker would look like operator text. Each session therefore reports the ids of the comments it posted, and cw records them on the row. A reported id is treated as marked when the comment would grant something, such as an approval. It is still treated as operator text when the comment would hold something back: a constraint, or an objection that makes an approval stale. A session therefore cannot silence the operator by claiming the operator's comment. cw records an event when a claimed comment has no marker.
+Sessions now post under the operator's tracker account, so a forgotten marker would look like operator text. Each session therefore reports the ids of the comments it posted, and cw records them on the row. A reported id is treated as marked when the comment would grant something: an approval, a resolution, or the answer that closes a park item. It is still treated as operator text when the comment would hold something back: a constraint, or an objection that makes an approval stale. One evaluator purpose serves both uses today, so H2 splits it. A session therefore cannot silence the operator by claiming the operator's comment. cw records an event when a claimed comment has no marker.
 
 A session that omits both the marker and the id is not caught. Claude-native lanes already carry that risk, and codex lanes take it on.
 
@@ -104,7 +106,7 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **Old events and rows** still load, including the `outbox.*` event types.
 - **ADR-0013** stands: ticket work is agent work and cw's only tracker client is GitHub's. Its two tracker-turn updates are withdrawn. **ADR-0023** is superseded by ADR-0029, and its courier keeps running until X1 lands.
 - **Earlier RFCs:** this reverses RFC 0018 D-1's tracker turn and the REVIEW half of its D-2. In RFC 0019 it reverses D-B3 and D-B5 to D-B8 (D-B4 becomes moot), D-D1's use of the store as the record of ticket text, and D-D2. RFC 0019 D-B1 (a post is a mirror, never the record) and D-D3 (`operator_ids` binding) stand. RFC 0021 D-A5 now means that the worker posts its question and the orchestrator posts its answer.
-- **Open tickets:** #4547 and #4519 describe live defects in the courier: wave 2 removes its callers and X1 the code, so a fix before then is worth making only if the lane is needed sooner. #3715, #3716, #3753 and #3755 become obsolete at X2. #4155, #4159, #4160, #4288 and #4063 become obsolete at G1, as do the guard parts of #4152, #4162, #4175 and #4456. #3743 and #4173 concern ticket text cw injects into codex prompts and become obsolete as wave 2 stops injecting it. #2786 asks cw to fetch and filter comments before the model sees them, which this RFC decides against. #3317, #3318 and #2464 plan work on the per-role review path and need re-scoping against P3. #4015 needs its scope reworded. #2255 narrows to harnesses without the channel. #4441 matters more, because a codex sandbox without network cannot post through `gh`.
+- **Open tickets:** #4547 and #4519 describe live defects in the courier: wave 2 removes its callers and X1 the code, so a fix before then is worth making only if the lane is needed sooner. #3715, #3716, #3753 and #3755 become obsolete at X2. #4155, #4159, #4160, #4288 and #4063 become obsolete at G1, as do the guard parts of #4152, #4162, #4175 and #4456. #3743 and #4173 concern ticket text cw injects into codex prompts and become obsolete as wave 2 stops injecting it. #2786 asks cw to fetch and filter comments before the model sees them, which this RFC decides against. #3317, #3318 and #2464 plan work on the per-role review path and need re-scoping against P3. #4015 needs its scope reworded. #2255 narrows to sessions without cw's MCP server. #4441 matters more, because a codex sandbox without network cannot post through `gh`.
 
 ## Resolved decisions
 
@@ -112,8 +114,8 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **D-2 — The session posts its own work.** Each session posts when it finishes. No session or daemon posts another's text. A failed post never blocks a stage; the outcome says it failed (RFC 0019 D-B1).
 - **D-3 — Structured output holds what cw branches on.** Status, enums, ids, digests, paths and one-line summaries. Plans, review write-ups and PR descriptions are files the session writes. Review findings stay structured, because the fix loop and the convergence ledger read them, but they travel in a file.
 - **D-4 — cw code decides provenance.** The evaluator in `src/cw/ticket_snapshot/` decides for submitted text, and the GitHub plan reader for the plan comment. The binding rules, the agent marker and `operator_ids` are unchanged. An uncalled evaluator binds nothing.
-- **D-5 — A reported comment id can only make cw more cautious.** It counts as agent-marked wherever the marker denies a grant. It never removes a constraint, an objection or anything else that holds work back. Where today's rules ignore the marker, it changes nothing.
-- **D-6 — A snapshot is a submission, not a precondition.** No stage blocks because a snapshot is missing or old, and no pre-turn decision off GitHub rests on one.
+- **D-5 — A reported comment id can only make cw more cautious.** It counts as agent-marked wherever the marker denies a grant, including approvals, resolutions and answers to park items. It never removes a constraint, an objection or anything else that holds work back. Where today's rules ignore the marker, it changes nothing.
+- **D-6 — A snapshot is a submission, not a precondition.** No stage needs one to launch, and no pre-turn decision off GitHub rests on one. The one place a missing submission holds work is an earlier plan approval off GitHub, which is not carried forward without one.
 - **D-7 — The plan has a durable copy.** cw stores the completed plan and its fingerprint in its state directory. IMPL recovery reads that copy and never a ticket comment.
 - **D-8 — GitHub stays special for two things.** Verified author logins, and daemon work on pull requests, CI and merges. Sessions post to GitHub tickets the same way they post anywhere else.
 - **D-9 — cw opens the pull request, the session describes it.** cw runs `gh pr create` with its required sections before the FINALIZE turn. The session writes the title and description to a file and posts the link. cw applies the text and arms the merge only after the turn succeeds.
@@ -137,7 +139,8 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **Keep one cw posting turn.** That is the courier with a smaller job.
 - **Let the FINALIZE session open the pull request.** It would need network inside a codex sandbox, which some hosts deny, where cw's own `gh` call works today.
 - **Recover the plan from the ticket comment.** That makes a mirror into a source of truth.
-- **Require the helper call before a stage may complete.** It makes a trust report into a gate and blocks lanes over a comment nobody needed.
+- **Require the helper call before every stage may complete.** It makes a trust report into a gate and blocks lanes over a comment nobody needed.
+- **Let each session format its own park comment.** Numbered answers and stale-approval checks read the header, the numbering and the marker, so cw renders that text and the session posts it unchanged.
 - **Let a reported id cancel a comment outright.** A session could then claim the operator's objection and keep a stale approval alive.
 - **Make the guards opt-in.** See D-12.
 - **Interrupt a live session to deliver a message** by stopping and respawning it. It can lose work in progress, which is why #2255 was deferred.
@@ -222,7 +225,8 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **Acceptance:**
   - The stage result accepts an optional list of posted comment ids and an optional post-failure reason; results without them validate as before.
   - Ids are stored on the queue row when the result is recorded, accumulate across stages and survive a requeue.
-  - In the snapshot evaluator, a listed id is treated as agent-marked for plan approvals, void and settlement blocks and any other grant, on each tracker where the marker denies that grant today.
+  - The evaluator separates what grants from what restrains, where one operator-text purpose serves both today (`src/cw/codex_plan/_tracker.py`); without listed ids, every existing result is unchanged.
+  - A listed id is treated as agent-marked for plan approvals, resolutions, settlement sources, void and settlement blocks and any other grant, on each tracker where the marker denies that grant today.
   - A listed id with no marker still counts as an operator constraint and still makes an earlier approval stale, shown by a test in which a session claims the operator's objection and the approval does not stand.
   - Where today's rules bind a marked comment (GitHub void and settlement blocks, the plan of record), a listed id binds as before.
   - Claiming a comment that has no marker records one event naming the session and the comment.
@@ -240,7 +244,9 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **Scope:** D-4, D-6, D-8
 - **Acceptance:**
   - `--json` output lists every comment id with a binding result for each purpose the evaluator knows and a reason from a closed set, computed by `bound_comments` and not by a second implementation; the binding rules do not change.
-  - When the state directory cannot be written, the command exits 0, prints the same trust result and sets `recorded` to false; an invalid document still exits non-zero.
+  - When the state directory cannot be written, the command exits 0, prints the same trust result, sets `recorded` to false and leaves the document under `.cw/`; cw evaluates and records that document itself after the turn, ignoring any trust result stored beside it.
+  - An invalid document still exits non-zero.
+  - The claude-native plan, impl and review docs take what binds from the helper's result on every tracker and no longer apply the provenance rules in prose.
   - An author conflict is reported per comment, and that comment does not bind.
   - On GitHub the helper still fetches for itself and refuses `--from-json`.
   - The help text and `docs/headless-contract.md` state that omissions, altered text and misreported author ids are not detected.
@@ -274,9 +280,11 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
   - The plan and revise turns write `.cw/plan-draft.md` themselves; `plan_markdown` is gone from every PLAN output schema.
   - cw still owns the leading bookkeeping block, the sign-off markers, the fingerprint and `.cw/plan.md`, and a sign-off marker written by a session is discarded.
   - The prompt tells the session to read the ticket with its own tools and pass it to the helper; no PLAN step launches a courier or requires a stored snapshot.
-  - Off GitHub, no approval, fast path or park re-emit completes PLAN on a stored snapshot alone: a turn reads and submits the ticket first, and cw then applies the existing staleness checks. The GitHub path is unchanged.
+  - Off GitHub, no approval, fast path or park re-emit completes PLAN on a stored snapshot alone: a turn reads and submits the ticket first, and cw then applies the existing staleness checks. When no submission from that run exists, the row parks for the orchestrator with a typed reason and the approval is not applied. The GitHub path is unchanged.
   - A session that cannot read the ticket stops with the existing missing-context reason, naming the tool.
   - Each session posts its own work: the plan or revision it wrote, the questions it parks on, or the blocking findings it raised.
+  - cw renders the park comment, with its existing header, numbering and agent marker, from the questions the session wrote to a file, and the session posts that text unchanged.
+  - Tests show that numbered answers, comment approvals and stale-approval detection work on a park comment posted this way.
   - The approval binds to the draft's fingerprint on the row, as today, and each posted plan shows its fingerprint so a human can compare them.
   - If the plan post failed, the attention event for `plan_pending_approval` says the plan is not on the ticket and gives the draft's path.
   - The read-only check accepts the draft file and still refuses a changed tracked file or a moved HEAD.
@@ -426,7 +434,7 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **Acceptance:**
   - A release containing R1 has already shipped when this merges.
   - A failed post caused by an expired connector reaches the operator through the stage's post-failure reason, replacing the outbox's own notice.
-  - `src/cw/outbox/`, `outbox_drain.py`, `outbox_producer.py`, `outbox_prose_plan.py`, `outbox_needs_you.py`, `codex_stage_post.py`, the dispatch drain, the `cw outbox` commands and the client `outbox` setting are deleted.
+  - `src/cw/outbox/`, `outbox_drain.py`, `outbox_producer.py`, `outbox_prose_plan.py`, `outbox_needs_you.py`, `codex_stage_post.py`, the dispatch drain, the `cw outbox` commands and the client `outbox` setting are deleted; `UnreachableCause`, which the courier still imports until X1, moves into `src/cw/tracker_io/` first.
   - A `clients.yaml` that still sets `outbox` fails to load with a message naming the key.
   - H3's fallback to outbox entries and ticket comments is removed.
   - Event logs that contain `outbox.*` events still load, and the operator channel no longer lists them as pushed events.

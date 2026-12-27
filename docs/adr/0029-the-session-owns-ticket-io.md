@@ -27,10 +27,13 @@ ADR-0023's invariants.
 4. Only cw code decides that a comment binds, under the rules in
    `src/cw/ticket_snapshot/_binding.py`. Off GitHub, the author id must be in
    `operator_ids`. If a session never submits the ticket to the helper, nothing
-   new binds from it.
+   new binds from it, and off GitHub an earlier plan approval is not carried
+   forward. Claude-native stage docs apply these rules in prose until RFC 0028
+   H1 moves them onto the helper.
 5. A comment id a session reports posting can only make cw more cautious. It
-   counts as agent-marked where the marker denies a grant, and it never cancels
-   a constraint or an objection.
+   counts as agent-marked where the marker denies a grant (an approval, a
+   resolution, an answer to a park item), and it never cancels a constraint or
+   an objection.
 6. A stored snapshot records what one session submitted. No stage requires one
    to launch, and off GitHub no stage is skipped because of one.
 7. Launch flags, stripped settings, tool denies, environment allowlists and
@@ -55,8 +58,9 @@ ADR-0023's invariants.
 
 - Stages may see different versions of a ticket that was edited between them.
   The approved plan is still frozen by its fingerprint.
-- cw does not pick up a new comment partway through a stage. The row-side
-  commands are how to steer a running lane.
+- cw does not pick up a new comment partway through a stage, and after planning
+  it does not see an objection that no session submitted. The row-side commands
+  are how to steer or stop a running lane.
 - Off GitHub the ticket text and author ids are still reported by a model. The
   helper cannot detect an omitted comment, altered text or a wrong author id.
   This is the residual trust ADR-0023 recorded, without the extra turn.
