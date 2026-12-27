@@ -106,6 +106,8 @@ The [decision record guide](adr/README.md) says when to write one. Copy the
   Training approvals apply once, and the dispatcher enforces stage stops
 - [0028](adr/0028-one-dispatcher-per-state-directory.md): One dispatcher per state
   directory
+- [0029](adr/0029-the-session-owns-ticket-io.md): The stage session reads and posts to
+  its ticket; cw receives an outcome
 
 ### RFCs
 
@@ -157,6 +159,7 @@ Design proposals for larger changes. Copy the [template](rfcs/TEMPLATE.md) to st
 - [0026](rfcs/0026-guided-autonomy.md): From guided issues to autonomous dispatch
 - [0027](rfcs/0027-one-config-surface.md): One config surface: layers, presets, one
   directory
+- [0028](rfcs/0028-the-session-owns-ticket-io.md): The session owns ticket I/O
 
 ## Agent-facing contracts
 

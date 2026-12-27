@@ -1,6 +1,6 @@
 # The outbox drain posts MCP tracker writes through courier turns
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-0029](0029-the-session-owns-ticket-io.md) (2026-12-27). The courier described here still runs until RFC 0028 X1 and X2 delete it, and these invariants hold until then.
 **Driven by:** #3740 (RFC 0019 O2b, D-B3, D-B5, D-B6, D-B8); #3695 (plugin-app argv); #3368 (project-layer MCP reader); #3383 (status vocabulary); #3760 (RFC 0019 T2b, D-D2, the refresh turn)
 
 ## Decision
