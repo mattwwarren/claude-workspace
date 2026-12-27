@@ -80,9 +80,8 @@ def build_codex_run_argv(
 def build_codex_run_env(worktree: Path) -> dict[str, str]:
     """Return the full parent environment for the ``cw codex run`` job.
 
-    Deliberately NOT opencode's narrow allowlist. The subprocess is
-    another ``cw`` process: it must resolve the same ``CONFIG_DIR``/
-    ``STATE_DIR`` (``cw.config`` derives them from ``XDG_CONFIG_HOME``/
+    The subprocess is another ``cw`` process: it must resolve the same
+    ``CONFIG_DIR``/``STATE_DIR`` (``cw.config`` derives them from ``XDG_CONFIG_HOME``/
     ``XDG_DATA_HOME`` at import time) as the parent ``cw dev-queue serve``.
     The in-process review's ``codex exec`` calls already inherited the full
     serve environment unfiltered; narrowing it here would silently change what

@@ -1,6 +1,6 @@
 """Live opencode CLI contract suite (#1671 R5) — requires a real ``opencode`` CLI.
 
-These tests drive ``opencode run --format json --pure`` against the real
+These tests drive ``opencode run --format json`` against the real
 backend to pin the JSONL event shape (text events, step_finish terminal
 signal) that cw's harvest path depends on. They are excluded from PR CI and
 the unit matrix: the module carries ``pytest.mark.integration`` and is gated
