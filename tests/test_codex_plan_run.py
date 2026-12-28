@@ -1111,7 +1111,6 @@ def _other_tracker(
         (None, TRACKER_LINEAR, "enabled"),
         ({"opencode": "linear"}, TRACKER_LINEAR, "enabled"),
         ({"codex": "bad.name"}, TRACKER_LINEAR, "enabled"),
-        ({"codex": "linear"}, "jira", "enabled"),
         ({"codex": "linear"}, TRACKER_LINEAR, "absent"),
         ({"codex": "linear"}, TRACKER_LINEAR, "disabled"),
     ],
@@ -1119,7 +1118,6 @@ def _other_tracker(
         "gate-unset",
         "codex-absent",
         "invalid-name",
-        "no-allowlist",
         "mcp-absent",
         "mcp-disabled",
     ],
@@ -1141,7 +1139,34 @@ def test_non_github_tracker_backstop_blocks(
     assert h.runner.calls == []
 
 
-def test_unknown_mcp_state_fails_open_with_the_read_allowlist(
+def _assert_no_mcp_override(call: dict[str, object]) -> None:
+    """The turn loads the developer's own MCP servers and tools (#4594)."""
+    argv = call["argv"]
+    assert isinstance(argv, list)
+    assert not any("mcp_servers" in a or a.startswith("apps.") for a in argv)
+
+
+def test_a_tracker_cw_lists_no_tools_for_still_launches(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4594: a configured server is enough; cw needs no tool names for it."""
+    h = harness()
+    _other_tracker(
+        h, tmp_path, monkeypatch, servers={"codex": "linear"}, tracker="jira"
+    )
+    add_stations(add_turn(h.runner))
+    h.runner.add(
+        lambda argv, _stdin: "--skip-git-repo-check" in argv,
+        CodexRunResult(returncode=1, stdout="", stderr="post refused"),
+    )
+    h.run()
+    (call,) = h.plan_calls
+    _assert_no_mcp_override(call)
+
+
+def test_unknown_mcp_state_fails_open(
     harness: Callable[..., Harness],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1156,20 +1181,17 @@ def test_unknown_mcp_state_fails_open_with_the_read_allowlist(
     result = h.run()
     assert result.status == "stage_complete"
     (call,) = h.plan_calls
-    raw_argv = call["argv"]
-    assert isinstance(raw_argv, list)
-    argv = [str(a) for a in raw_argv]
-    assert any("mcp_servers.linear.enabled_tools=" in a for a in argv)
+    _assert_no_mcp_override(call)
     assert "=== BEGIN CW-INJECTED: Ticket ===" not in str(call["stdin"])
     assert not [r for r in h.gh.records if "view" in r.argv]
 
 
-def test_bound_renamed_tools_reach_the_plan_launch_allowlist(
+def test_bound_renamed_tools_reach_the_plan_prompt_not_the_argv(
     harness: Callable[..., Harness],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#3703: a tickets binding's tool names, not the Linear defaults, reach argv."""
+    """#3703: the turn is told a tickets binding's tool names in its prompt."""
     h = harness()
     _other_tracker(h, tmp_path, monkeypatch, servers={"codex": "linear"})
     assert h.client is not None
@@ -1183,14 +1205,11 @@ def test_bound_renamed_tools_reach_the_plan_launch_allowlist(
     )
     h.run()
     (call,) = h.plan_calls
-    raw_argv = call["argv"]
-    assert isinstance(raw_argv, list)
-    argv = [str(a) for a in raw_argv]
-    assert (
-        'mcp_servers.linear.enabled_tools=["linear_get_issue","linear_list_comments"]'
-        in argv
-    )
-    assert 'mcp_servers.linear.enabled_tools=["get_issue"' not in " ".join(argv)
+    _assert_no_mcp_override(call)
+    prompt = str(call["stdin"])
+    assert "(tool `linear_get_issue`)" in prompt
+    assert "(tool `linear_list_comments`)" in prompt
+    assert "(tool `get_issue`)" not in prompt
 
 
 def test_github_tracker_with_codex_mcp_binding_uses_the_gh_path(
@@ -1273,9 +1292,7 @@ def test_legacy_gate_on_linear_tracker_targets_codex_mcp(
     )
     h.run()
     (call,) = h.plan_calls
-    argv = call["argv"]
-    assert isinstance(argv, list)
-    assert 'mcp_servers.linear.enabled_tools=["get_issue","list_comments"]' in argv
+    _assert_no_mcp_override(call)
     assert not [r for r in h.gh.records if r.argv[-1] == "body"]
 
 

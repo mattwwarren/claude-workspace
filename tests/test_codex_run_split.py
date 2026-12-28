@@ -35,7 +35,6 @@ _LOOKUP_SITES: Final[dict[str, dict[str, frozenset[str]]]] = {
     _IMPL: {
         "uuid": frozenset({"_run"}),
         "require_impl_approval_argv": frozenset({"_run"}),
-        "declared_server_names": frozenset({"_run"}),
         "render_impl_prompt": frozenset({"_run"}),
         "_resolve_repo_slug": frozenset({"_pre_turn"}),
         "approved_extra": frozenset({"_pre_turn"}),

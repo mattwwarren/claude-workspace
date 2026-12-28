@@ -29,12 +29,14 @@ from cw.codex_review._context._prompt_text import (
     _select_output_instructions,
 )
 from cw.codex_review._context._sensitive_files import _render_sensitive_block
+from cw.review_engine.constants import ENGINE_ROLE_PREAMBLE
 from cw.review_finding_dispositions import (
     REVERSED,
     partition_enforceable_dispositions,
     split_disposition_key,
 )
 from cw.review_findings import ReviewerFindingsDocument, parse_reviewer_document
+from cw.stage_preamble import CW_POSTS_RULE
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -308,6 +310,10 @@ def _build_reviewer_prompt(
     parts.append("## Changed Files\n" + "\n".join(changed))
     parts.append(f"## Diff\n{diff.text}")
     parts.extend(_branch_context_section(changed, branch_context or {}))
+    # Only a codex turn has cw post for it (#4594). An engine role's preamble
+    # already forbids posting.
+    if backend == "codex" and not agent_spec_text.startswith(ENGINE_ROLE_PREAMBLE):
+        parts.append(CW_POSTS_RULE)
     parts.append(_select_output_instructions(backend))
     if delta_mode:
         parts.append(_DELTA_MODE_INSTRUCTIONS)

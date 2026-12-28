@@ -20,12 +20,11 @@ from typing import TYPE_CHECKING
 
 from cw._git import run_git
 from cw.codex_review._roles import (
-    _build_generic_codex_argv,
     _process_failure_reason,
     _role_message_detail,
     _run_codex_with_audit_degrade,
 )
-from cw.codex_runner import engine_tmpdir
+from cw.codex_runner import build_codex_exec_argv, engine_tmpdir
 from cw.read_only_guard import ENGINE_TURN_ROLE
 from cw.review_engine.constants import (
     ENGINE_PREAMBLE,
@@ -114,8 +113,9 @@ def run_codex_engine_turn(
         f"scratch_dir={scratch.name}\n\n"
         f"{args_line}{delta_instructions}"
     )
-    argv = _build_generic_codex_argv(model=model, reasoning_effort=reasoning_effort)
-    argv.extend(["--add-dir", scratch.name])
+    argv = build_codex_exec_argv(
+        model=model, reasoning_effort=reasoning_effort, add_dir=scratch.name
+    )
     with scratch:
         token = engine_tmpdir.set(Path(scratch.name))
         try:

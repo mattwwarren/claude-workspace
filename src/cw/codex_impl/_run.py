@@ -46,7 +46,6 @@ from typing import TYPE_CHECKING, Final
 
 from cw._git import git_output
 from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
-from cw.backend_mcp_config import declared_server_names
 from cw.bindings_block import bindings_block_for, reads_through_gh
 from cw.codex_fix_loop.cycle_restore import preserve_and_reset
 from cw.codex_fix_loop.provenance import (
@@ -55,7 +54,7 @@ from cw.codex_fix_loop.provenance import (
     digest_plan_text,
     refusal_record,
 )
-from cw.codex_impl._argv import build_impl_argv, require_impl_approval_argv
+from cw.codex_impl._argv import require_impl_approval_argv
 from cw.codex_impl._post import STAGE_IMPL_STARTED, early_stamp, finish
 from cw.codex_impl._post_turn import _after_turn, _push
 from cw.codex_impl._pre_turn import (
@@ -82,6 +81,7 @@ from cw.codex_review import (
     _codex_scratch_dir,
 )
 from cw.codex_review_signals import record_event_best_effort
+from cw.codex_runner import build_codex_exec_argv
 from cw.codex_stage_completion import (
     STAGE_FAULTS,
     complete_session_through_door,
@@ -90,8 +90,7 @@ from cw.codex_stage_completion import (
 )
 from cw.codex_usage import NO_USAGE, UsageAccumulator
 from cw.contract_manifest import RenderError
-from cw.dev_queue import _PRE_DISPATCH_TRACKER_MCP_REASON
-from cw.models import CODEX_BACKEND, OrchestratorEventType
+from cw.models import OrchestratorEventType
 from cw.models.bindings import Harness
 from cw.models.branch import resolve_base_branch
 from cw.models.enums import StageIdentifier
@@ -109,7 +108,6 @@ from cw.stage_verification.impl_gates import fence_block, staged_totals
 from cw.stage_verification.impl_plan_pin import pin_plan, restore_plan
 from cw.stage_verification.impl_resume import Disposition
 from cw.stage_verification.posted_text import redact_and_cap
-from cw.tracker_io import TrackerIoConfigError
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -363,20 +361,16 @@ class _Run:
                 IMPL_FAILED, f"{PLAN_OBLIGATIONS_UNREADABLE}: {exc.reason}"
             )
 
-    def turn(self, prompt: str, scratch: Path) -> CodexRunResult | ImplBlock:
+    def turn(self, prompt: str, scratch: Path) -> CodexRunResult:
         """Launch the one write-capable IMPL turn in the worktree, with no timeout."""
         schema = scratch / _SCHEMA_NAME
         schema.write_text(json.dumps(IMPL_TURN_SCHEMA), encoding="utf-8")
-        try:
-            argv = build_impl_argv(
-                schema_path=schema,
-                output_path=scratch / _OUTPUT_NAME,
-                model=self.model,
-                reasoning_effort=self.reasoning_effort,
-                other_servers=declared_server_names(CODEX_BACKEND) or (),
-            )
-        except TrackerIoConfigError as exc:
-            return ImplBlock(_PRE_DISPATCH_TRACKER_MCP_REASON, str(exc))
+        argv = build_codex_exec_argv(
+            schema_path=schema,
+            output_path=scratch / _OUTPUT_NAME,
+            model=self.model,
+            reasoning_effort=self.reasoning_effort,
+        )
         require_impl_approval_argv(argv)
         return self.runner.run(self.worktree, argv, None, stdin=prompt)
 
@@ -431,8 +425,6 @@ def _run_turn(run: _Run, flow: _Flow, scratch: Path) -> AutoDevResult:
     finally:
         # Even a turn that raised must not leave an edited plan behind (#3920).
         plan_block = restore_plan(run.worktree, pinned, flow.tokens)
-    if isinstance(turn, ImplBlock):
-        return run.blocked(turn)
     head_block = run.head_block(flow)
     if head_block is not None:
         return run.blocked(head_block)

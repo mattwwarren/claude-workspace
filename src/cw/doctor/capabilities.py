@@ -305,7 +305,6 @@ def _detail(backend: str, routed: list[Stage], caps: HarnessCapabilities | None)
         f"clean-review {'yes' if caps.clean_mode_review else 'no'}",
         f"engine {'yes' if caps.review_engine else 'no'}",
         f"repair-entry {caps.repair_entry.value}",
-        f"narrowing {caps.tool_narrowing.value}",
         f"usage {caps.usage_source.value}",
         f"probe {caps.binding_probe.value}",
     ]

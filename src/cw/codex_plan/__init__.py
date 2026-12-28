@@ -8,11 +8,12 @@ review stations and their revision cycle, the sign-off markers,
 ``.cw/plan-draft.md`` and ``.cw/plan.md``, the cw-stamped sentinel, the stage
 events, the completion door and the tracker post.
 
-Modules: :mod:`._argv` (the launch site), :mod:`._prompt` (the command-doc
-source, the prefetch and the prompt), :mod:`._result` (the turn documents, the
-stamper and the artifacts), :mod:`._tracker` (the tracker fingerprint and the
-resolutions source), :mod:`._settle` (settlement validation and the deferred
-stubs), :mod:`._resume` (the resume gate, the fast path and the round cap),
+Modules: :mod:`._argv` (the launch policy check), :mod:`._prompt` (the
+command-doc source, the prefetch and the prompt), :mod:`._result` (the turn
+documents, the stamper and the artifacts), :mod:`._tracker` (the tracker
+fingerprint and the resolutions source), :mod:`._settle` (settlement validation
+and the deferred stubs), :mod:`._resume` (the resume gate, the fast path and the
+round cap),
 :mod:`._revise` (the revision turn and the blocking-findings comment),
 :mod:`._rounds` (the review rounds loop, #4254), :mod:`._ledger_review`
 (the Plan Reviewer's findings-ledger context and gate, #4254),
@@ -30,12 +31,7 @@ and :mod:`._run` (the ordered flow, :func:`run_plan_stage_and_complete`).
 
 from __future__ import annotations
 
-from cw.codex_plan._argv import (
-    PLAN_TRACKER_READ_TOOLS,
-    PlanArgvPolicyError,
-    build_plan_argv,
-    require_plan_approval_argv,
-)
+from cw.codex_plan._argv import PlanArgvPolicyError, require_plan_approval_argv
 from cw.codex_plan._prompt import command_docs_root, render_plan_prompt
 from cw.codex_plan._result import (
     PARK_STATUSES,
@@ -69,10 +65,8 @@ __all__ = [
     "PLAN_PREMISES_PENDING",
     "PLAN_STAGE_COMPLETE",
     "PLAN_STATUSES",
-    "PLAN_TRACKER_READ_TOOLS",
     "PlanArgvPolicyError",
     "ResumeDraft",
-    "build_plan_argv",
     "command_docs_root",
     "draft_body",
     "read_resume_draft",

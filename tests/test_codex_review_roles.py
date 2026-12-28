@@ -19,12 +19,10 @@ from cw.codex_review import (
     CODEX_REVIEW_UNPARSEABLE,
     CODEX_TIMEOUT,
     CODEX_USAGE_LIMIT,
-    _build_generic_codex_argv,
     _classify_codex_failure,
     _codex_scratch_dir,
     _is_audit_flag_rejection,
     _is_model_capacity_error,
-    _reasoning_effort_argv,
     _run_codex_role,
     run_codex_roles,
 )
@@ -85,97 +83,6 @@ class TestCodexScratchDir:
         assert scratch.is_relative_to(state_dir())
         assert scratch == state_dir() / "codex-review" / "sess-abc"
         assert scratch.is_dir()
-
-
-# ---------------------------------------------------------------------------
-# _build_generic_codex_argv
-# ---------------------------------------------------------------------------
-
-
-class TestBuildGenericCodexArgv:
-    def test_with_model(self, tmp_path: Path) -> None:
-        argv = _build_generic_codex_argv(
-            model="gpt-5",
-            reasoning_effort=None,
-            schema_path=tmp_path / "s.json",
-            output_path=tmp_path / "o.json",
-        )
-        assert argv[:2] == ["codex", "exec"]
-        assert "review" not in argv
-        assert "--base" not in argv
-        assert argv[-2:] == ["-m", "gpt-5"]
-
-    def test_no_model(self, tmp_path: Path) -> None:
-        argv = _build_generic_codex_argv(
-            model=None,
-            reasoning_effort=None,
-            schema_path=tmp_path / "s.json",
-            output_path=tmp_path / "o.json",
-        )
-        assert "-m" not in argv
-
-    def test_reasoning_effort_pinned_before_trailing_model(
-        self, tmp_path: Path
-    ) -> None:
-        argv = _build_generic_codex_argv(
-            model="gpt-5",
-            reasoning_effort="max",
-            schema_path=tmp_path / "s.json",
-            output_path=tmp_path / "o.json",
-        )
-        idx = argv.index("model_reasoning_effort=max")
-        assert argv[idx - 1] == "-c"
-        assert idx < argv.index("--output-schema")
-        assert argv[-2:] == ["-m", "gpt-5"]
-
-    def test_unpinned_reasoning_effort_emits_no_override(self, tmp_path: Path) -> None:
-        # None emits no effort pair at all: the effort the developer's
-        # config.toml sets (or codex's built-in default) applies (#4253).
-        argv = _build_generic_codex_argv(
-            model=None,
-            reasoning_effort=None,
-            schema_path=tmp_path / "s.json",
-            output_path=tmp_path / "o.json",
-        )
-        assert not any(a.startswith("model_reasoning_effort=") for a in argv)
-        assert not any(a.startswith("approval_policy=") for a in argv)
-
-    def test_explicit_none_level_still_emits_override(self) -> None:
-        # "none" is a real codex level, distinct from the unpinned None.
-        assert _reasoning_effort_argv("none") == [
-            "-c",
-            "model_reasoning_effort=none",
-        ]
-
-    def test_no_sandbox_flag_is_set(self, tmp_path: Path) -> None:
-        # #4253: cw passes no --sandbox; the developer's codex configuration
-        # decides, model or no model.
-        argv = _build_generic_codex_argv(
-            model=None,
-            reasoning_effort=None,
-            schema_path=tmp_path / "s.json",
-            output_path=tmp_path / "o.json",
-        )
-        assert "--sandbox" not in argv
-        assert "--ignore-user-config" not in argv
-
-    @pytest.mark.parametrize("model", [None, "gpt-5"])
-    def test_json_and_ephemeral_always_set(
-        self, tmp_path: Path, model: str | None
-    ) -> None:
-        # #1710: the JSONL audit stream and the no-session-file posture are
-        # unconditional, model or no model.
-        argv = _build_generic_codex_argv(
-            model=model,
-            reasoning_effort=None,
-            schema_path=tmp_path / "s.json",
-            output_path=tmp_path / "o.json",
-        )
-        assert "--json" in argv
-        assert "--ephemeral" in argv
-        # The trailing "-m <model>" append contract is unchanged.
-        if model is not None:
-            assert argv[-2:] == ["-m", model]
 
 
 # ---------------------------------------------------------------------------

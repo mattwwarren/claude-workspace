@@ -5542,9 +5542,10 @@ document; cw, outside the turn, does everything else:
   the park ordinal, the settled item ids and the round counter cw computed.
   `queue_metadata` is read by the model from
   `.claude/cw-context.json`. On any other tracker the turn reads the ticket
-  through the MCP server `tracker_mcp_gate.servers.codex` names, with only
-  `get_issue` and `list_comments` enabled; with no usable server, a missing
-  read allowlist for the tracker, or an `ABSENT`/`DISABLED` reading, the run
+  through the MCP server `bindings.tickets.mcp.codex.server` names. The turn has
+  every MCP server and tool your Codex configuration enables, and its prompt
+  says cw does the posting (#4594). With no usable server name, or an
+  `ABSENT`/`DISABLED` reading, the run
   blocks `tracker_mcp_unavailable_pre_dispatch` before launching
   (`UNKNOWN` fails open). The dispatch gate parks the same rows before spawn
   when the client opts in.

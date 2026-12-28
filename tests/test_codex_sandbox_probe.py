@@ -61,9 +61,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from cw.codex_impl._argv import build_impl_argv
 from cw.codex_impl._prompt import IMPL_TURN_SCHEMA
 from cw.codex_review import _run_codex_role
+from cw.codex_runner import build_codex_exec_argv
 from tests._codex_review_helpers import TEST_OWNER
 from tests._shared.git_repos import git_in
 from tests.test_codex_contract_live import (
@@ -216,7 +216,7 @@ _NEEDS_WRITABLE_SANDBOX = (
 class TestWorkerGateThenHostGate:
     """#4253: a gate the worker ran inside codex still passes on the host.
 
-    One real IMPL turn (``build_impl_argv``, so no ``--sandbox``) runs
+    One real IMPL turn (``build_codex_exec_argv``, so no ``--sandbox``) runs
     ``python3 gate.py``, which writes a gitignored ``.gate-cache/``. Then the
     host runs the same gate in the same checkout, with no cleanup between,
     and the tree must stay clean.
@@ -244,12 +244,11 @@ class TestWorkerGateThenHostGate:
         scratch = _scratch(tmp_path)
         schema_path = scratch / "impl-schema.json"
         schema_path.write_text(json.dumps(IMPL_TURN_SCHEMA), encoding="utf-8")
-        argv = build_impl_argv(
+        argv = build_codex_exec_argv(
             schema_path=schema_path,
             output_path=scratch / "impl-output.json",
             model=None,
             reasoning_effort=None,
-            other_servers=(),
         )
         prompt = (
             "Run exactly `python3 gate.py` in your working directory and "

@@ -42,7 +42,6 @@ from cw.codex_review import (
     CODEX_ERROR,
     CODEX_REVIEW_UNPARSEABLE,
     CODEX_TIMEOUT,
-    _build_generic_codex_argv,
     _capture_diff,
     _prepare_review_pass,
     _run_codex_role,
@@ -50,7 +49,7 @@ from cw.codex_review import (
     run_codex_roles,
 )
 from cw.codex_review._audit_events import _parse_codex_audit_events
-from cw.codex_runner import CodexRunResult, RealCodexRunner
+from cw.codex_runner import CodexRunResult, RealCodexRunner, build_codex_exec_argv
 from cw.openai_strict_schema import to_openai_strict_schema
 from cw.plan_review._plan_schema import (
     PLAN_REVIEWER_OUTPUT_SCHEMA,
@@ -592,7 +591,7 @@ class TestCodexContractAuditEvents:
         self, live_base: Callable[[], Path]
     ) -> None:
         base = live_base()
-        argv = _build_generic_codex_argv(
+        argv = build_codex_exec_argv(
             model=None,
             reasoning_effort=None,
             schema_path=_scratch(base) / "s.json",
@@ -728,7 +727,7 @@ class TestApprovalOverrideLive:
             encoding="utf-8",
         )
         argv = _with_read_only_sandbox(
-            _build_generic_codex_argv(
+            build_codex_exec_argv(
                 model=None,
                 reasoning_effort=None,
                 schema_path=schema_path,
@@ -921,7 +920,7 @@ class TestCodexEngineAggregation:
             schema_path.write_text(
                 json.dumps(engine_aggregation_schema()), encoding="utf-8"
             )
-            argv = _build_generic_codex_argv(
+            argv = build_codex_exec_argv(
                 model=None,
                 reasoning_effort=None,
                 schema_path=schema_path,

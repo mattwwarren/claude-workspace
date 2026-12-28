@@ -153,14 +153,12 @@ def test_audit_argv_flags_are_the_json_and_ephemeral_pair() -> None:
     assert _AUDIT_ARGV_FLAGS == ("--json", "--ephemeral")
 
 
-@pytest.mark.parametrize(
-    "module", ["codex_plan", "codex_impl", "codex_finalize", "tracker_io"]
-)
-def test_stage_argv_modules_keep_no_private_audit_flag_copy(module: str) -> None:
-    """One definition of the pair (#3063): the stage builders import it."""
-    source = (
-        Path(__file__).resolve().parents[1] / "src" / "cw" / module / "_argv.py"
-    ).read_text(encoding="utf-8")
+@pytest.mark.parametrize("module", ["tracker_io/_argv.py", "codex_runner.py"])
+def test_argv_builder_modules_keep_no_private_audit_flag_copy(module: str) -> None:
+    """One definition of the pair (#3063): both builders use it."""
+    source = (Path(__file__).resolve().parents[1] / "src" / "cw" / module).read_text(
+        encoding="utf-8"
+    )
 
     assert "_AUDIT_FLAGS" not in source
     assert '("--json", "--ephemeral")' not in source
