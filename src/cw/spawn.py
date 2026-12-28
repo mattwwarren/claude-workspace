@@ -274,8 +274,9 @@ def _verify_roster_registration(
 
     After ``claude --bg`` returns a short id, the supervisor may still not have
     adopted the worker (GitHub issue #520). Polling here catches the flake
-    within the spawn call rather than leaving a phantom RUNNING session that
-    burns a 30-minute idle cycle before the watchdog reaps it.
+    within the spawn call rather than leaving a phantom RUNNING session for
+    reconcile to find: under the default ``reap_policy: signal_only`` that
+    only proposes a reap and parks the task for the operator.
 
     Emits a ``SESSION_SPAWN_UNREGISTERED`` event before raising so the failure
     is diagnosable in the event inbox.

@@ -2948,9 +2948,9 @@ worker may legitimately produce a later, matching-stage sentinel), while a
 raced-to-terminal task will never be given another leg by any dispatch path
 under this exact `session_id` — so the Stop-hook call site
 (`cw.cli.stop_hook`) completes the now-leaked session on this cause instead
-of leaving it orphaned until the wall-clock reaper notices. This event is
-therefore a diagnostic trail of *why* the session was auto-healed, not an
-operator page — like `sentinel.stage_mismatch`, deliberately NOT added to
+of leaving it orphaned; cw does not end a session on elapsed time. This
+event is therefore a diagnostic trail of *why* the session was auto-healed,
+not an operator page — like `sentinel.stage_mismatch`, deliberately NOT added to
 `_DEFAULT_OPERATOR_EVENT_TYPES`.
 
 The two reconcile-driven callers of `_apply_sentinel_to_task`
