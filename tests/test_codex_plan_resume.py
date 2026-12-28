@@ -49,7 +49,7 @@ from cw.dev_queue import load_dev_queue
 from cw.events import read_events
 from cw.exceptions import CwError, LockTimeoutError
 from cw.gh import AGENT_COMMENT_MARKER
-from cw.models import OrchestratorEventType
+from cw.models import OrchestratorEventType, Stage
 from cw.models.operator_resolution import OperatorResolution
 from cw.models.posted_comment import ClaimedComment
 from cw.plan_files import parse_plan_files_modified, parse_plan_lines_estimate
@@ -1256,7 +1256,9 @@ _NEW = "2026-11-02T00:00:00Z"
 
 
 def _claims(*ids: str) -> list[ClaimedComment]:
-    return [ClaimedComment(comment_id=i, session_id="s-0", stage="plan") for i in ids]
+    return [
+        ClaimedComment(comment_id=i, session_id="s-0", stage=Stage.PLAN) for i in ids
+    ]
 
 
 def _approved_from(
@@ -1346,7 +1348,7 @@ def test_claimed_applied_source_revokes_despite_unresolved_claim(
     harness: Callable[..., Harness], newer: bool
 ) -> None:
     """A further claim must never skip a revocation."""
-    comments = (_marker_comment("IC_A", _OLD),)
+    comments: tuple[tuple[str, str, str], ...] = (_marker_comment("IC_A", _OLD),)
     if newer:
         comments += (_marker_comment("IC_B", _NEW),)
     h = _approved_from(harness, "comment:IC_A", comments, "IC_A", _URL_CLAIM)

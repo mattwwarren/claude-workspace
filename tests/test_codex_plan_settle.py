@@ -21,13 +21,19 @@ from cw.codex_plan._settle import (
 )
 from cw.codex_plan._tracker import observe_tracker
 from cw.gh import agent_marked_body
+from cw.models import Stage
 from cw.models.posted_comment import ClaimedComment
 from cw.plan_fingerprint import LeadingBlock
 from cw.plan_review import PlanSettlement
-from cw.ticket_snapshot import Purpose, SnapshotContext, bound_comments
+from cw.ticket_snapshot import (
+    Purpose,
+    SnapshotComment,
+    SnapshotContext,
+    bound_comments,
+)
 from cw.tracker_post import split_text, wrap_part
 from tests._shared.plan_park_builders import PARK_BODY as _PARK_BODY
-from tests._shared.plan_park_builders import park_comment_raw as _park
+from tests._shared.plan_park_builders import park_comment_raw
 from tests._shared.plan_park_builders import settlement_claim as _claim
 from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._tool_fakes import plan_sentinel
@@ -41,6 +47,13 @@ if TYPE_CHECKING:
     from tests.test_codex_plan_run import Harness
 
 __all__ = ["harness"]
+
+
+def _park(comment_id: str, created_at: str, body: str = _PARK_BODY) -> SnapshotComment:
+    """The shared park comment, narrowed: its builder is typed ``object``."""
+    comment = park_comment_raw(comment_id, created_at, body)
+    assert isinstance(comment, SnapshotComment)
+    return comment
 
 
 def _unclaimed(
@@ -305,7 +318,7 @@ _ANSWER = "IC_kwDORXDxKc8AAAAB5JTa6A"
 
 
 def _posted(comment_id: str) -> ClaimedComment:
-    return ClaimedComment(comment_id=comment_id, session_id="s-0", stage="plan")
+    return ClaimedComment(comment_id=comment_id, session_id="s-0", stage=Stage.PLAN)
 
 
 def _settlement_round(harness: Callable[..., Harness], *claims: str) -> AutoDevResult:

@@ -36,6 +36,7 @@ from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_runner import CodexRunResult
 from cw.context_queue_metadata import operator_resolutions_source
 from cw.gh import agent_marked_body
+from cw.models import Stage
 from cw.models.operator_resolution import OperatorResolution
 from cw.models.posted_comment import ClaimedComment
 from cw.plan_ledger import (
@@ -606,11 +607,11 @@ def test_an_unobserved_requeue_reemits_and_reposts_idempotently(
     assert [entry.entry.marker for entry in h.entries()] == [marker]
 
 
-def _rewrite_book(h: Harness, **changes: object) -> None:
-    """Rewrite the draft's leading block with *changes*, keeping its body."""
+def _rewrite_book(h: Harness, *, applied: str | None) -> None:
+    """Rewrite the draft's leading block with *applied*, keeping its body."""
     draft = read_resume_draft(h.worktree)
     assert draft is not None
-    book = replace(on_disk_leading_block(h.worktree), **changes)
+    book = replace(on_disk_leading_block(h.worktree), applied=applied)
     write_plan_draft(h.worktree, draft.body, book=book)
 
 
@@ -715,7 +716,8 @@ def _park_with_applied_comment(
         plan_approved_at=_BEFORE,
         plan_approved_fingerprint="f" * 64,
         posted_comments=[
-            ClaimedComment(comment_id=c, session_id="s-0", stage="plan") for c in claims
+            ClaimedComment(comment_id=c, session_id="s-0", stage=Stage.PLAN)
+            for c in claims
         ],
     )
     return h

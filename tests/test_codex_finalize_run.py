@@ -37,6 +37,7 @@ from cw.models import (
     ClientConfig,
     OrchestratorEventType,
     QueueItemStatus,
+    Stage,
     StageExecutorConfig,
 )
 from cw.models.client import ReviewConfig
@@ -48,6 +49,7 @@ from cw.stage_verification import finalize_changelog_repair as repair
 from cw.stage_verification.finalize_arm import FREEZE_PREFIX
 from cw.stage_verification.finalize_changelog_repair import MergeabilityOutcome
 from cw.stage_verification.finalize_ci_evidence import CiContext
+from cw.stage_verification.finalize_pr import push_ahead
 from cw.stage_verification.finalize_result import (
     REVIEW_MONITOR_EXCLUDE_MARKER,
     with_review_monitor_exclusion,
@@ -2602,10 +2604,9 @@ def _refuse_then_move(h: Harness, after: Callable[[], None]) -> None:
     h.arm = stub_prep_pr_finalize(
         Path.home(), arm_refusals=(f"{FREEZE_PREFIX} a release was cut",)
     )
-    real_push = repair.push_ahead
 
     def _push(worktree: Path, *, branch: str, head_sha: str) -> object:
-        block = real_push(worktree, branch=branch, head_sha=head_sha)
+        block = push_ahead(worktree, branch=branch, head_sha=head_sha)
         h.head = head_sha
         _set_head(h)
         return block
@@ -2864,7 +2865,7 @@ def test_the_ticket_text_labels_a_claimed_comment(
             client="test",
         )
     )
-    claim = ClaimedComment(comment_id=comment_id, session_id="s-0", stage="review")
+    claim = ClaimedComment(comment_id=comment_id, session_id="s-0", stage=Stage.REVIEW)
     h = harness(
         seed_snapshot=False,
         task_updates={"snapshot_digest": digest, "posted_comments": [claim]},

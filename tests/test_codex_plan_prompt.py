@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+import cw
 import cw.codex_plan._prompt as prompt_module
 from cw.bindings_block import BINDINGS_BEGIN, render_bindings_block
 from cw.codex_plan._prompt import (
@@ -27,7 +28,7 @@ from cw.codex_plan._result import ResumeDraft
 from cw.contract_manifest import CLAUDE_ONLY_DENYLIST, RenderError, render_stage_prompt
 from cw.contract_manifest._render import _PLAN_CODEX_ADDENDUM, _STAGE_DOCS
 from cw.gh import _PLAN_MARKER, AGENT_COMMENT_MARKER, PIPELINE_FIXED_HEADERS
-from cw.models import CODEX_BACKEND
+from cw.models import CODEX_BACKEND, Stage
 from cw.models.bindings import Harness
 from cw.models.posted_comment import ClaimedComment
 from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
@@ -162,7 +163,7 @@ class TestCommandDocsRoot:
     ) -> None:
         fake_pkg = tmp_path / "site-packages" / "cw"
         fake_pkg.mkdir(parents=True)
-        monkeypatch.setattr(prompt_module.cw, "__file__", str(fake_pkg / "x.py"))
+        monkeypatch.setattr(cw, "__file__", str(fake_pkg / "x.py"))
         assert prompt_module._checkout_commands_dir() is None
 
 
@@ -537,7 +538,7 @@ def test_the_plan_turn_labels_a_claimed_comment(
         "body": "ship it",
         "createdAt": "2026-11-10T00:00:00Z",
     }
-    claim = ClaimedComment(comment_id=comment_id, session_id="s-0", stage="plan")
+    claim = ClaimedComment(comment_id=comment_id, session_id="s-0", stage=Stage.PLAN)
     h = harness(comments=[comment], task_updates={"posted_comments": [claim]})
     add_stations(add_turn(h.runner))
     h.run()
