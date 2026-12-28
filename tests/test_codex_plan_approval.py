@@ -36,7 +36,7 @@ from cw.codex_plan._resume import (
     fast_path_reason,
 )
 from cw.codex_plan._tracker import TrackerObservation, observe_tracker
-from cw.gh import agent_marked_body
+from cw.gh import AGENT_COMMENT_MARKER, agent_marked_body
 from cw.plan_fingerprint import (
     compute_body_sha,
     compute_plan_draft_fingerprint,
@@ -299,7 +299,13 @@ class TestAlternate:
             f"<!-- auto-dev-plan-approved: {compute_plan_draft_fingerprint(BODY)} -->"
         )
         body = agent_marked_body(marker) if marked else marker
-        audit = make_comment("m1", body=body, author_id=OPERATOR, created_at=_NEW)
+        audit = make_comment(
+            "m1",
+            body=body,
+            author_id=OPERATOR,
+            created_at=_NEW,
+            agent_authored=AGENT_COMMENT_MARKER in body,
+        )
         observation = _observe(audit)
         assert (
             alternate_holds(self._task(), observation, self._last_evaluated()) is marked
