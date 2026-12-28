@@ -10,11 +10,11 @@ from cw.models.review_debt_record import ReviewDebtRecord
 from tests._review_debt_helpers import _debt_record
 from tests._shared.session_seeding import _make_ticket_task
 
-_SCHEMA_V69 = 69
+_SCHEMA_V70 = 70
 
 
-def test_schema_version_is_69() -> None:
-    assert DEV_QUEUE_SCHEMA_VERSION == _SCHEMA_V69
+def test_schema_version_is_70() -> None:
+    assert DEV_QUEUE_SCHEMA_VERSION == _SCHEMA_V70
 
 
 @pytest.mark.parametrize("mode", ["filed", "commented", "emitted"])

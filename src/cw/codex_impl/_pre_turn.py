@@ -14,7 +14,9 @@ from cw.bindings_block import reads_through_gh
 from cw.branch_git_facts import GitFacts, git_facts
 from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates
 from cw.codex_impl._resume import bound_operator_comments, resume_note
+from cw.dev_queue.next_commands import dev_queue_command
 from cw.models.branch import resolve_feature_branch
+from cw.plan_copy import PlanCopyRefusedError
 from cw.posted_comments import claim_hold, claimed_ids
 from cw.pr_hydrate import _resolve_repo_slug
 from cw.scope_grants import carry_scope_grants
@@ -24,7 +26,7 @@ from cw.stage_verification.baseline import (
     capture_cycle_baseline,
 )
 from cw.stage_verification.fence import fix_scope_allowlist
-from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
+from cw.stage_verification.impl_block import IMPL_FAILED, PLAN_MISSING, ImplBlock
 from cw.stage_verification.impl_feedback import (
     MergeOutcome,
     ProbeOutcome,
@@ -280,6 +282,16 @@ def _assemble(
     )
 
 
+def _plan_copy_block(run: _Run, exc: PlanCopyRefusedError) -> ImplBlock:
+    """The ``plan_missing`` block for a bound plan copy that failed a check."""
+    replan = dev_queue_command("requeue", run.task, "--stage", "plan", "--regress")
+    return ImplBlock(
+        PLAN_MISSING,
+        f"{exc}; cw does not fall back to the outbox or ticket comment for this"
+        f" row. Re-run planning with: {replan}",
+    )
+
+
 def _prepare(run: _Run, scratch: Path) -> _Pre | ImplBlock:
     """Step 1: refresh, recovery, the guards, the re-entry plan and the prompt."""
     snapshot = snapshot_for_stage(
@@ -289,9 +301,12 @@ def _prepare(run: _Run, scratch: Path) -> _Pre | ImplBlock:
         stage="impl",
         courier=courier_refresher(run.runner),
     )
-    # recover_plan itself skips a present plan and an adopted repair entry.
+    # recover_plan itself skips a present plan and an unbound repair entry.
     ctx = context_for_client(run.client, run.worktree, resolve_login=False)
-    source = recover_plan(run.task, run.client, run.worktree, snapshot, ctx)
+    try:
+        source = recover_plan(run.task, run.client, run.worktree, snapshot, ctx)
+    except PlanCopyRefusedError as exc:
+        return _plan_copy_block(run, exc)
     recovered = [f"{PLAN_RECOVERED_FRICTION}: {source}"] if source else []
     guarded = _guards(run)
     if isinstance(guarded, ImplBlock):

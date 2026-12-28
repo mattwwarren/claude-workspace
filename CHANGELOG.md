@@ -9,8 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - `cw up` runs the supervised dispatch loop, `cw queue-channel serve` and `cw pr-channel serve` in one foreground command. It prefixes each server's output, restarts a server that exits, and moves all three onto new code when the checkout or the installed version changes, or on `kill -HUP <cw up pid>`. A channel server that keeps failing is reported (`dispatch.channel_down`) and left stopped while dispatch runs on (#4358).
-- A stage session can report the tracker comments it posted in `posted_comment_ids`, and a failed post in `post_failure_reason`. cw keeps the ids on the ticket and records `ticket.claimed_comment_unmarked` when a reported comment has no agent marker (#4598).
+- A stage session can report the tracker comments it posted in `posted_comment_ids`, and a failed post in `post_failure_reason`. cw keeps the ids on the ticket and records `ticket.claimed_comment_unmarked` when a reported comment has no agent marker. The dev-queue schema is v70 (#4598).
 - `cw post-comment` prints each posted comment's node `id` next to its `url` (#4598).
+- cw keeps its own copy of each plan it releases to implementation, under `plan_copies/` in its state directory, and restores a missing `.cw/plan.md` from it before the worker starts, on every backend. A copy that fails a check parks the ticket `plan_missing` and names the check. If cw cannot write the copy, the ticket stays at plan (`plan_copy_write_failed`) until you fix the directory and requeue. Rows planned before this release recover as before. The dev-queue schema is v69 (#4600).
 
 ### Changed
 

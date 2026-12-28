@@ -491,14 +491,20 @@ def _advance_stage(
     (#4420) guards a stage this move enters or jumps over, unless
     *operator_release* says a person asked for the move. The default refuses,
     so a caller that forgets the flag is treated as automatic. A same-stage
-    call enters nothing and checks nothing.
+    call enters nothing and checks nothing. Raises ``PlanCopyWriteError``, also
+    before any mutation, when the move releases a plan cw could not copy (#4600).
     """
+    # Deferred: cw.plan_copy's imports reach back into cw.dev_queue (#4600).
+    from cw.plan_copy import bind_release_copy, write_release_copy
+
     old_stage = task.stage
     start = stages.index(old_stage) + 1 if old_stage in stages else 0
     for entered in stages[start : stages.index(target_stage) + 1]:
         require_stage_entry(task, client, entered, operator_release=operator_release)
+    plan_copy = write_release_copy(task, client, stages, target_stage)
     if target_stage != old_stage:
         enter_stage(task, target_stage)
+    bind_release_copy(task, stages, old_stage, plan_copy)
     _consume_red_recovery_evidence(task, old_stage, target_stage)
     _raise_stage_high_water(task, stages, target_stage)
     _emit_stage_change(task, old_stage, target_stage, "advance")
@@ -553,6 +559,8 @@ def _stamp_salvage_stage(task: TicketTask) -> None:
     old_stage = task.stage
     if old_stage != Stage.FINALIZE:
         enter_stage(task, Stage.FINALIZE, merged_salvage=True)
+    if old_stage in (Stage.HARDEN, Stage.PLAN):
+        task.plan_copy_fingerprint = None  # terminal: no IMPL reads a copy (#4600)
     _consume_red_recovery_evidence(task, old_stage, Stage.FINALIZE)
     _emit_stage_change(task, old_stage, Stage.FINALIZE, "advance")
 
@@ -577,15 +585,20 @@ def _advance_task_pointer(
     resurrect the sticky-counter false positive the field exists to avoid.
 
     Raises ``StageStopHeldError`` before any mutation when an operator stop
-    (#4420) guards the next stage and *operator_release* is not set; see
+    (#4420) guards the next stage and *operator_release* is not set, and
+    ``PlanCopyWriteError`` when cw could not copy the plan it releases; see
     :func:`_advance_stage`.
     """
+    from cw.plan_copy import bind_release_copy, write_release_copy  # cycle, as above
+
     old_stage = task.stage
     idx = stages.index(task.stage)
     require_stage_entry(
         task, client, stages[idx + 1], operator_release=operator_release
     )
+    plan_copy = write_release_copy(task, client, stages, stages[idx + 1])
     enter_stage(task, stages[idx + 1])
+    bind_release_copy(task, stages, old_stage, plan_copy)
     _consume_red_recovery_evidence(task, old_stage, task.stage)
     _raise_stage_high_water(task, stages, task.stage)
     # unproductive=False (GitHub #1750): this is the shared chokepoint for
@@ -834,6 +847,8 @@ def _stage_regress(
         task.plan_signature = None
         if not awaits_plan_signature(task):
             task.plan_hold = None
+    if target_stage in (Stage.HARDEN, Stage.PLAN):
+        task.plan_copy_fingerprint = None  # the next release binds its own (#4600)
     # A regress INTO review means a re-review, which supersedes the verdict the
     # operator's MUST_FIX override was bound to (#2205).
     if target_stage == Stage.REVIEW:
@@ -970,6 +985,8 @@ def _reset_for_same_stage_requeue(task: TicketTask) -> None:
     if task.stage == Stage.REVIEW:
         task.must_fix_override = None
         _clear_review_approval(task, path="same_stage_requeue")
+    if task.stage == Stage.PLAN:
+        task.plan_copy_fingerprint = None  # planning runs again (#4600)
     transition_task_status(task, QueueItemStatus.PENDING)
     task.session_id = None
     task.stage_base_ref = None

@@ -287,6 +287,13 @@ class TicketTask(BaseModel):
     # fingerprint, or no draft existed at approval time. Checkpoint 1 treats
     # that as absent evidence, not as a wildcard match.
     plan_approved_fingerprint: str | None = None
+    # The fingerprint of the plan cw released past PLAN (v69, #4600), whether an
+    # operator approved it or cw auto-advanced it: the text of cw's own copy
+    # (cw.plan_copy), which restores a missing .cw/plan.md. Set by the forward
+    # movers in dev_queue/lifecycle.py, or cleared there when no plan was
+    # readable; also cleared by a regress into HARDEN or PLAN, a same-stage PLAN
+    # requeue and a salvage from either stage. None = no copy is bound.
+    plan_copy_fingerprint: str | None = None
     # The operator's plan_scope_drift grant (v40, #2337): the sorted, deduped
     # repo-relative paths `cw dev-queue approve --scope-drift` allowed beyond
     # the plan's Files Modified. Stamped by dev_queue/scope_drift.py's

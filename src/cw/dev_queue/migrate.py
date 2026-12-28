@@ -357,7 +357,7 @@ def _fill_fix_dispatch_session_id_default(task_raw: dict[str, Any]) -> None:
 
 
 def _fill_posted_comments_default(task_raw: dict[str, Any]) -> None:
-    """Fill posted_comments introduced in dev-queue schema v69 (GitHub #4598).
+    """Fill posted_comments introduced in dev-queue schema v70 (GitHub #4598).
 
     Idempotent, and additive by construction: recorded claims are never reset."""
     if "posted_comments" not in task_raw:

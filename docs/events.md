@@ -1360,6 +1360,17 @@ open enum; consumers MUST tolerate unknown values. Known values:
   command's output. No extra keys. The row is BLOCKED_ON_USER with no
   `blocked_reason`; `cw doctor --reap` never reverts it. Release: fix the
   command or environment, then `cw dev-queue requeue`.
+- `"plan_copy_write_failed"` — `.cw/plan.md` is readable but cw could not write
+  its own copy, so the row was not advanced past PLAN (#4600). Only the canonical
+  nine fields: `session_id` is the session that finished PLAN, or empty when the
+  claim path parked the row, and `breadcrumbs` names the path, the error, the
+  stage and the retry command. The row is BLOCKED_ON_USER at PLAN, uncharged,
+  with `blocked_reason` `plan_copy_write_failed: <path and error>`;
+  `cw doctor --reap` never reverts it. Release: fix the cw state directory, then
+  `cw dev-queue requeue`.
+- `"plan_missing"` — when the claim path stamps it, an IMPL row's `.cw/plan.md`
+  was gone and cw's copy failed a check (#4600). No session ran. `breadcrumbs`
+  names the check and the `requeue --stage plan --regress` command.
 - `"stage_stop_held"` — an operator stop (`impl_gate` / `review_gate`, #4420)
   held a row that finished PLAN or IMPL. Only the canonical nine fields:
   `session_id` is the session that finished the stage, and `breadcrumbs` names

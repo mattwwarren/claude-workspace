@@ -17,6 +17,7 @@ from cw.dev_queue.dispositions import (
     BRANCH_STALENESS_GATE_DISPOSITION,
     GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
+    PLAN_COPY_WRITE_FAILED_DISPOSITION,
     REVIEW_CAPABILITY_RELANE_GENERIC,
     REVIEW_CAPABILITY_UNMET_DISPOSITION,
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
@@ -84,6 +85,12 @@ PARK_GUIDANCE: dict[str, str] = {
         "A worktree_setup command failed, so no worker started. See"
         " `.cw/worktree-setup.log` in the ticket's worktree, fix the command or"
         " environment, then `cw dev-queue requeue`."
+    ),
+    PLAN_COPY_WRITE_FAILED_DISPOSITION: (
+        "cw could not write its copy of .cw/plan.md, so the ticket was not"
+        " advanced past plan. The blocked reason names the path and the error."
+        " Fix the cw state directory (space, ownership, permissions), then"
+        " `cw dev-queue requeue`."
     ),
     GATE_TIMEOUT_DISPOSITION: (
         "The gate was cut off at the foreground ceiling, not failed;"

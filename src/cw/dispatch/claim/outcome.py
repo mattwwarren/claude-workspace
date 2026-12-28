@@ -115,6 +115,7 @@ def park_before_spawn(
     disposition: str,
     breadcrumbs: str,
     count_streak: bool,
+    blocked_reason: str | None = None,
 ) -> _SpawnOutcome:
     """Park claimed RUNNING *task* BLOCKED_ON_USER before any spawn (#3744).
 
@@ -131,6 +132,7 @@ def park_before_spawn(
         breadcrumbs=breadcrumbs,
         unproductive=False,
         created_at=task.created_at,
+        blocked_reason=blocked_reason,
     )
     breaker_engaged = False
     if count_streak:
