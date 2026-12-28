@@ -218,6 +218,35 @@ class TestCursor:
         session_inbox.advance_cursor(_SESSION, "cursor-that-was-pruned")
         assert [m.body for m in session_inbox.read_unconsumed(_SESSION)] == ["one"]
 
+    def test_read_unconsumed_reads_inbox_and_cursor_under_one_lock(
+        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cursor newer than the message list would replay consumed messages.
+
+        Reading the two apart lets an append plus an acknowledgement land in
+        between, so the cursor names an id the earlier list does not hold.
+        """
+        session_inbox.append_message(_SESSION, author="m", body="one")
+        lock_path = session_inbox.session_inbox_dir(_SESSION) / ".inbox.lock"
+        real_load_cursor = session_inbox.load_cursor
+        lock_held: list[bool] = []
+
+        def _probing_load_cursor(session_id: str) -> str | None:
+            with lock_path.open("a") as probe:
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    lock_held.append(True)
+                else:
+                    lock_held.append(False)
+                    fcntl.flock(probe, fcntl.LOCK_UN)
+            return real_load_cursor(session_id)
+
+        monkeypatch.setattr(session_inbox, "load_cursor", _probing_load_cursor)
+
+        assert [m.body for m in session_inbox.read_unconsumed(_SESSION)] == ["one"]
+        assert lock_held == [True]
+
     def test_cursor_is_session_scoped(self, tmp_config_dir: Path) -> None:
         first = session_inbox.append_message("aaaa1111", author="m", body="a")
         session_inbox.append_message("bbbb2222", author="m", body="b")

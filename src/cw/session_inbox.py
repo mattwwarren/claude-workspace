@@ -231,10 +231,13 @@ def read_unconsumed(session_id: str) -> list[SessionInboxMessage]:
     message from the start, mirroring ``events.read_events``. Consumers are
     expected to be idempotent.
     """
-    messages = read_messages(session_id)
+    # Why one lock for both reads: a cursor read after the lock drops can name a
+    # message appended and acknowledged since, which replays consumed messages.
+    with _inbox_lock(session_id):
+        messages = _parse_lines(_read_raw(session_id).split("\n"))
+        cursor = load_cursor(session_id)
     if not messages:
         return []
-    cursor = load_cursor(session_id)
     if cursor is None:
         return messages
     for i, message in enumerate(messages):
