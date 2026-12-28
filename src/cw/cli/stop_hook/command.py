@@ -52,7 +52,7 @@ from cw.events import record_event
 from cw.exceptions import CwError
 from cw.models import OrchestratorEventType
 from cw.native_daemon import get_native_daemon_client
-from cw.posted_comments import has_pending_lookup
+from cw.posted_comments import look_up_pending_claims
 from cw.reconcile import holds_staged_emit_result
 from cw.spawn_hooks import remove_main_checkout_hook_files
 
@@ -265,13 +265,7 @@ def _look_up_claimed_comments(session: Session, context: dict[str, object]) -> N
         logger.info("claimed comment lookup: queue unread: %s", type(exc).__name__)
         return
     try:
-        if not has_pending_lookup(rows, session.client, ticket_id):
-            return
-        # Deferred: the dispatch package is heavy, and most turn ends have no
-        # reported id to look up.
-        from cw.dispatch.claimed_comments import resolve_ticket_claims
-
-        resolve_ticket_claims(session.client, ticket_id)
+        look_up_pending_claims(rows, session.client, ticket_id)
     except (OSError, ValueError, CwError) as exc:
         logger.warning(
             "claimed comment lookup skipped at session stop ticket_id=%s error=%s",

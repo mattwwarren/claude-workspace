@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, NoReturn
 
@@ -121,6 +123,21 @@ def test_has_pending_lookup_reads_only_the_tickets_own_rows() -> None:
 
     assert not has_pending_lookup([settled, foreign], CLIENT, TICKET)
     assert has_pending_lookup([settled, _row(_claim(URL))], CLIENT, TICKET)
+
+
+def test_a_stop_hook_without_a_pending_id_never_loads_dispatch() -> None:
+    """The hook fires at every turn end, so the slow package stays unloaded."""
+    script = (
+        "import sys\n"
+        "import cw.cli.stop_hook.command\n"
+        "from cw.posted_comments import look_up_pending_claims\n"
+        f"look_up_pending_claims([], {CLIENT!r}, {TICKET!r})\n"
+        "print('cw.dispatch' in sys.modules)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == "False"
 
 
 # --- union ---

@@ -18,7 +18,8 @@ the ticket has no such comment, releases the hold. :func:`claim_hold` does not
 know the tracker; each reader applies it under the GitHub rules only.
 
 ``dev_queue`` is imported inside functions: ``cw.dev_queue.crud`` imports this
-module to carry claims into a new row.
+module to carry claims into a new row. So is ``cw.dispatch.claimed_comments``,
+which imports this module and is slow to load.
 """
 
 from __future__ import annotations
@@ -90,6 +91,21 @@ def has_pending_lookup(rows: Iterable[TicketTask], client: str, ticket_id: str) 
         for row in ticket_rows(rows, client, ticket_id)
         for claim in row.posted_comments
     )
+
+
+def look_up_pending_claims(
+    rows: Iterable[TicketTask], client: str, ticket_id: str
+) -> None:
+    """Look up the ticket's reported ids if one of them still waits.
+
+    Runs ``gh``, so no lock may be held. The dispatch package is loaded only when
+    there is something to look up: the Stop hook calls this at every turn end.
+    """
+    if not has_pending_lookup(rows, client, ticket_id):
+        return
+    from cw.dispatch.claimed_comments import resolve_ticket_claims
+
+    resolve_ticket_claims(client, ticket_id)
 
 
 def ticket_rows(
