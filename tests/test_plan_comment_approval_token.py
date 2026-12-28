@@ -115,6 +115,24 @@ def test_appendix_approval_requested_states_separate_comment_requirement() -> No
     assert "separate comment" in section.lower() or "its own comment" in section.lower()
 
 
+def test_appendix_says_when_a_comment_cannot_approve() -> None:
+    """#4599: the park names the operator's real options when no comment binds."""
+    window = _after(_appendix("plan"), "**When a comment cannot approve.**", span=1100)
+    assert "`trust.operator_ids_configured` is false" in window
+    assert "`pipeline_header` and `agent_authored` both false" in window
+    assert "`bindings.approval_token.binds` false" in window
+    assert "`bindings.tickets.operator_ids`" in window
+    assert "`cw dev-queue approve <ticket> -c <client>`" in window
+
+
+def test_a_round_without_a_park_comment_posts_nothing_extra() -> None:
+    window = _after(_appendix("plan"), "**When a comment cannot approve.**", span=1100)
+    assert (
+        "A round that posts no park comment says this in the result's"
+        " `friction_highlights` instead and posts nothing extra."
+    ) in window
+
+
 def test_step1c0_cross_references_disqualification() -> None:
     """Step 1c.0 step 3 points back at Checkpoint 1's no-double-duty rule."""
     content = _appendix("plan")

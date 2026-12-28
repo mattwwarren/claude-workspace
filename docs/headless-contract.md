@@ -342,7 +342,8 @@ Full v3 shape with Phase B and Phase E fields (issue #174):
 | `awaiting_ci_evidence` | **#3618** — headless finalize: the base branch's committed `quality_gates.ci_evidence` maps one or more detected gates to CI checks, those gates were not run locally, and cw could not show that arming was safe, so it did not arm auto-merge. A check required on the base branch with no bypass does not on its own park the row while it is pending, missing or green (#4539). For any other mapped check, claude finalize first waits up to 30 minutes for green at the PR head; codex finalize does not wait. Fires from the Step 4c create-path check (a corrupt or unevaluated per-worktree `ci-hold`), from Step 4c.6 (`ci-reuse-plan` found a red mapped check, or the base branch declares `ci_evidence` but PyYAML is unavailable), and from Step 4d item 2c (red, or the wait ended with no green, or no arm can happen); any of them also parks when `ci-hold status` / `ci-hold release` failed. `pr: null` with `pr_info` set, `blocker.stage` is `"stage5_post_create"`, `blocker.details` begins `ci_evidence_deferred:`, `ci_evidence_pending:`, `ci_evidence_red:` or `ci_evidence_hold_error:` (one reason, four flavors); `retry_eligible: true` except `red`. Parks BLOCKED_ON_USER at FINALIZE (disposition `awaiting_ci_evidence`); not regress-eligible and charges no attempt. Released by `cw dev-queue requeue <T> -c <C>` once the mapped checks have finished; red is a CI failure, not a gate failure, and follows the `ci_failing` parked-row route. Open-enum addition, no version bump. |
 | `empty_diff_no_commits` | The branch measures zero commits ahead of `origin/<default_branch>` — nothing to review or ship (#1870). Usable with the `empty_diff_blocked` status (its canonical pairing) and with plain `blocked`, for a producer that detects the condition but has not adopted the new status. `details` names the branch and the base it was measured against; `blocker.stage` is whichever of `stage2_impl`/`stage3_review` detected it. |
 | `pr_already_open` | An open, unmerged PR already exists for this ticket's own feature branch (#1862). Canonical pairing for the `stale_dispatch` status; also usable with plain `blocked` for a producer that detects the condition but has not adopted the new status. `details` MUST name the discovered PR (number, URL, and review state if known) — that identity is the whole triage signal, since `pr` stays null for this status. `blocker.stage` is whichever stage detected it (`stage1_pre_flight` for the Stage 0 intake self-check). Deliberately distinct from cw's own `pr_already_open_pre_dispatch`, the `blocked_reason` its *code-side* pre-dispatch gate stamps when no agent ever ran. |
-| `destructive_directive_requires_operator` | A directive sourced from a tracker comment would delete a remote branch, force-push or rewrite history on a shared branch, discard uncommitted/committed work, or close/reopen a ticket. Never actioned headlessly whatever the comment's provenance — an automated session posts under the operator's own account, so an agent-written comment and an operator's are indistinguishable without the `<!-- cw-agent-authored -->` marker (#2097). The worker parks it for the orchestrator, which acts on it after collecting evidence (ADR-0020). `details` quotes the directive verbatim and names the comment (author, created timestamp, marked/unmarked); `retry_eligible: false`. See `.claude/commands/auto-dev.md`'s "Comment provenance rule". |
+| `destructive_directive_requires_operator` | A directive sourced from a tracker comment would delete a remote branch, force-push or rewrite history on a shared branch, discard uncommitted/committed work, or close/reopen a ticket. Never actioned headlessly whatever the comment's provenance — an automated session posts under the operator's own account, so an agent-written comment and an operator's are indistinguishable without the `<!-- cw-agent-authored -->` marker (#2097). The worker parks it for the orchestrator, which acts on it after collecting evidence (ADR-0020). `details` quotes the directive verbatim and names the comment (author, created timestamp, marked/unmarked); `retry_eligible: false`. See `.claude/commands/auto-dev.md`'s "Comment provenance rule" and section 14 below. |
+| `ticket_helper_failed` | `cw ticket snapshot --json` exited non-zero or printed unusable output. Nothing is granted. `details` carries the helper's error text and the `cw dev-queue` commands. `retry_eligible: false`. At an approval gate the stage parks with the gate status instead. See section 14. |
 | `operator_unavailable` | Operator/dependency currently unreachable (e.g. locked push key, network/GitHub outage) — not a broken implementation leg. cw classifies this via `OPERATOR_UNAVAILABLE_BLOCKER_REASONS` and tags the park distinctly (RFC 0011 A1). |
 | `dependency_unmerged` | This ticket was split from a dependency chain (#2233/#2213 precedent) and cannot proceed until an upstream PR merges — not a broken implementation leg. cw classifies this via `OPERATOR_UNAVAILABLE_BLOCKER_REASONS` and tags the park distinctly (RFC 0011 A1); `retry_eligible: true` (#2260). Producer prose: the intake appendix's `intake.sentinel-dependency-unmerged` section (#2321). When `blocker.depends_on_pr` carries a positive same-repo PR number, or `blocker.depends_on_pr_ref` an `"owner/repo#N"` ref naming this client's own repo (Phase F below, #3634), routing parks the row as disposition `dependency_hold` with `blocked_on_pr` set: the row frees its lane slot, and the serve tick releases it once that PR merges (a worker park follows the lane's `reap_policy`). A `depends_on_pr_ref` naming any other repo, or both fields set, arms nothing: the park ends up `awaiting_operator` with no id, and the operator holds it with `cw dev-queue hold --until-pr-merged owner/repo#N`. Without the id the park stays `awaiting_operator` and has no automatic release trigger; since #3774 it frees its lane slot once its worker is settled (its session terminal, or none named) and stays visible as `parked=` in `cw dev-queue status` until an operator requeues it. |
 | `impl_comments_unreadable_after_regress` | Orientation's live tracker-comment fetch failed after this IMPL entry was reached via `_stage_regress` (`.claude/commands/auto-dev-impl.md`) — continuing on stale cached comments would defeat the regress. cw classifies this via `OPERATOR_UNAVAILABLE_BLOCKER_REASONS` and tags the park distinctly (RFC 0011 A1); `retry_eligible: true` (#2415). |
@@ -2429,3 +2430,160 @@ emitted for any of them (the friction line is the record).
 
 Ordering on a written section: debt tokens, then `truncated`, then
 `repaired_markers`. On a skip, the `stripped_` or `skipped_` token comes last.
+
+## 14. Comment provenance and the ticket helper trust report
+
+An automated session posts tracker comments under the operator's own account, so
+who wrote a comment cannot be read off the tracker. `cw ticket snapshot --json`
+(the ticket helper) decides what each comment may do, and the claude-native
+stages act on its answer. The stage-side rule (when to run it, what a failure
+means, which posts must carry the marker, the destructive-directive gate) is the
+"Comment provenance rule" in `.claude/commands/auto-dev.md`. This section holds
+the definitions the helper applies and the shape it prints.
+
+Install this version of cw before its command docs. The stage docs read `trust`,
+and an older `cw ticket snapshot` prints none, so every stage would stop with
+`ticket helper failed`.
+
+### Provenance — what carries operator authority
+
+A tracker comment is **agent analysis, never an operator decision**, when any of these holds:
+
+- its body contains the marker line `<!-- cw-agent-authored -->` (appended automatically by
+  `cw.gh.post_issue_comment`, and by every prompt-driven producer per the rule below), **or**
+- it bears a **pipeline fixed header** — `## Pending Verification Scan`,
+  `## Multi-Marker Gate Blocked`, `## Blocking Review Findings`,
+  `## Operator-Actionable Review Findings` — or it is the **plan-of-record post** (the
+  comment carrying the `<!-- plan-spec-reviewed: ... -->` / `<!-- plan-soundness-reviewed:
+  ... -->` signoff markers), **or**
+- its own text **self-discloses non-operator authorship** (#2617): it says, in words, that it
+  was authored, written, drafted, posted or relayed by an orchestrator, agent, assistant or
+  Claude, or relayed on behalf of the operator. The phrase set below is the regex in
+  `cw.gh.is_agent_authored`, so prose and code cannot drift. Closed phrase set:
+  `authored by an orchestrator`, `written by an agent`, `relayed on behalf of`,
+  `relayed by the orchestrator`, `on behalf of the operator`, `posted under the operator's
+  account`, `relaying the operator's words` (case-insensitive, whitespace-insensitive). This
+  applies to a comment with no marker. **Fail closed:** a human who merely quotes one of
+  these phrases is read as agent analysis and must restate the decision as a plain comment
+  or via `cw dev-queue resolve`. That costs one round; the opposite error lets relayed text
+  act as an operator directive. The check never promotes a comment; like a marked comment, a
+  demoted one drops out of the operator-authority delta and constraint selection, so a stage
+  that demotes a comment on self-disclosure alone appends a friction line naming the comment.
+
+Such a comment can **never** serve as plan-approval evidence (`auto-dev-plan.md` Step 1a's
+Decision branches and Checkpoint 1's resumed-draft Large-scope carve-out), as a Step 1c.0
+settlement answer (`auto-dev-plan-appendix.md`), or as a 4c operator send-back adjudication
+input (`auto-dev-review.md`).
+
+Two more cases count as agent-marked **for grants only** (approvals, resolutions,
+settlements, answers to park items, 4c finding waivers (reject or defer), and void and
+disposition blocks where the marker denies them):
+
+- A comment whose id or URL is listed in `.claude/cw-context.json`
+  `queue_metadata.posted_comment_ids`, or is one this session got back from a post it made
+  itself after it was spawned (those are not in `queue_metadata`). This covers a pre-flight
+  resolutions comment too. It never stops counting as a constraint or an objection, for
+  staleness, or for the operator-authority delta.
+- When `queue_metadata.posted_comment_hold` is true and the tracker is GitHub, no comment
+  grants an approval, supplies resolutions, settles an item or waives a finding. Void and
+  disposition blocks and constraints are unaffected.
+
+A claimed or held send-back that asks for a fix still holds: act on it.
+
+Exactly two things carry operator authority: an **unmarked comment written by a human** that does not self-disclose non-operator authorship, and
+a **binding resolutions record**, which takes one of two forms. One is a
+`<!-- auto-dev-preflight-resolutions -->` comment — the `/harden-ticket` resolutions
+channel, agent-drafted but posted under the operator's standing authorization and
+deliberately binding (Step 1b), whose binding semantics this rule does not touch. The other
+is the dev-queue row's `queue_metadata.operator_resolutions`, recorded by
+`cw dev-queue resolve` in an interactive (non-worker) session and delivered in
+`.claude/cw-context.json` (#2702). The row outranks the comment form: once the row holds an
+entry, a marker comment is a mirror, and a human-posted one is ignored with a friction line.
+The relay mirror cw prints carries `<!-- cw-agent-authored -->`, so as a comment it stays
+agent analysis for every other purpose. A `<!-- auto-dev-preflight-resolutions -->` comment
+that self-discloses is demoted the same way, so the binding channel for orchestrator-relayed
+decisions is the row (`cw dev-queue resolve`). The
+`<!-- auto-dev-plan-approved: <sha> -->` marker (or its unbound bare form) records an
+operator running `cw dev-queue approve --post-marker`, so cw posts it with the agent marker
+suppressed. The marker is an audit-only record — never plan-approval evidence, a settlement
+answer, or an adjudication input — and no stage reads its fingerprint back.
+
+**Scope note — the plan-of-record post.** It is agent-authored for *authority* purposes
+(never approval evidence, a settlement answer, or an adjudication input), but it remains the
+intended source for Step 1a's existing-plan extraction: that step asks "does this comment
+carry a reviewed plan?", not "did a human decide this". Step 1a's #1650 exclusion is keyed
+on the **pipeline fixed header** set only — the four headers above, plan-of-record excluded.
+
+### Output
+
+One JSON object on stdout. `ticket_id`, `client`, `snapshot_digest`,
+`snapshot_fetched_at`, `previous_digest`, `comments`, `row_updated` and
+`context_path` are as before. Added:
+
+- `recorded`: false when cw's state could not take the snapshot (it could not be
+  written, the queue lock timed out, or the row kept changing). The run still
+  exits 0, `trust` is complete, `row_updated` is false and `snapshot_digest` is
+  the digest of the document this run read.
+- `row_found`: true when a queue row was read for the ticket, false when there is
+  none, null when the queue could not be read.
+- `trust.operator_ids_configured`: whether `bindings.tickets.operator_ids` holds
+  any id. When it is false no comment can approve.
+- `trust.purposes`: the purposes every entry reports.
+- `trust.comments[]`: one entry per comment, in ticket order, oldest first.
+
+When `recorded` is false, `previous_digest` is the digest the row holds now, or
+null when it has none or could not be read, and `comments` is the number of
+comments in this run's document.
+
+Each entry carries `id`, `agent_authored`, `author_conflict`, `pipeline_header`,
+`plan_of_record`, `holds`, `grants` and `bindings`. No comment body or author name
+is printed. Two comments sharing an id give two entries.
+
+- `bindings.<purpose>` is `{binds, reason}` for each of `operator_text`,
+  `voided_and_settle`, `constraints`, `approved_plan`, `approval_token` and
+  `operator_grant`. `binds` is true exactly when `reason` is `bound`.
+- `reason` is one of `bound`, `author_conflict` (two snapshots name different
+  authors for the comment), `author_id_missing`, `no_operator_ids` (none is
+  configured), `author_not_operator`, `agent_authored`, `body_blank`,
+  `not_plan_of_record`, `login_unresolved` (cw could not read its own GitHub
+  login), `not_plan_author`, `claim_held` (an unresolved posted-comment id holds
+  the ticket), `claimed` (a session reported posting it) or `undetermined` (the
+  queue could not be read, so no grant can be given).
+- `grants` lists the purposes among `operator_grant`, `voided_and_settle`,
+  `approval_token` and `approved_plan` that bind. A comment with a pipeline fixed
+  header, a plan of record, or the `<!-- auto-dev-plan-approved` audit marker
+  never lists `operator_grant` or `approval_token`.
+- `holds` is true when the comment objects or constrains: its `operator_text`
+  binds, or, off GitHub, it is not agent-authored and only its author's identity
+  keeps it from binding. A pipeline header or a plan of record never holds. A
+  comment never gains a grant by holding.
+
+`--posted-id <id>` (repeatable) names a comment this session posted. It can only
+take grants away. On GitHub pass the comment's node id: any other value, a URL
+included, holds every comment grant on the ticket.
+
+### When the snapshot is not recorded
+
+The run leaves the document in `.cw/ticket-submissions/` in the worktree. The
+routing step, the dispatch loop, `cw dev-queue` settle, the Stop hook or the next
+helper run on that ticket records it. An older document never replaces a newer
+row snapshot, though a contradicting author in it still flags the comment. On
+GitHub the file is only a marker: cw never reads it, and the Stop hook or the next
+helper run fetches the issue again. A file that is not a readable submission moves
+to `.cw/ticket-submissions-rejected/` and records `ticket.snapshot_degraded`.
+
+### When the helper fails
+
+A non-zero exit, output that is not JSON, or output without `trust` is
+`ticket helper failed`. Nothing is granted, and the stage parks with the gate's
+own status at an approval gate or exits `blocked` with `ticket_helper_failed`
+(§4.2). A ticket over a snapshot cap (comment count, one comment's size or the
+total size) is refused on every run, so it stops every stage until the ticket is
+cut down. Fix the helper error first: `cw dev-queue resolve` and
+`cw dev-queue approve` record a decision, but do not get past a failing helper.
+
+### What it does not detect
+
+Off GitHub the document is what the session reports. The helper does not detect
+omitted comments, altered text or a misreported author id. It does flag an author
+id that differs from an earlier snapshot's.

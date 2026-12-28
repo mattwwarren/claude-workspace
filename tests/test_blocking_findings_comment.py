@@ -20,6 +20,7 @@ session transcript. This adds a single shared, greppable header,
 from pathlib import Path
 
 from tests._shared.workflow_text import _appendix, _cmd
+from tests.test_agent_comment_provenance import CONTRACT_DOC, PIPELINE_HEADERS
 from tests.test_auto_dev_preflight_resolutions import _after
 
 ROOT = Path(__file__).parent.parent
@@ -145,22 +146,17 @@ def _blocking_findings_rule_section() -> str:
 def test_step1a_excludes_blocking_findings_header_from_plan_detection() -> None:
     """This header is excluded from Step 1a plan detection.
 
-    #2097 moved the hand-maintained header list out of Step 1a and into
-    auto-dev.md's "Comment provenance rule" (Step 1a now references it), so
-    the guard asserts the reference here and membership there rather than a
-    literal list at a site that had already drifted against its own Decision
-    branch.
+    codex renders Step 1a and cannot run the ticket helper, so the headers are
+    listed there (#4599). Membership is also asserted at the definitions in
+    docs/headless-contract.md section 14.
     """
     section = _step1a_section()
-    window = _after(section, "Pipeline-authored comment exclusion (#1650):", span=350)
+    window = _after(section, "Pipeline-authored comment exclusion (#1650):", span=500)
     assert "**pipeline fixed header**" in window
-    assert "*Comment provenance rule* in `.claude/commands/auto-dev.md`" in window
-    rule = _cmd("auto-dev.md")
-    rule_section = rule[
-        rule.index("## Comment provenance rule (#2097)") : rule.index(
-            "## Tool-Use Denial Exit"
-        )
-    ]
+    for header in PIPELINE_HEADERS:
+        assert f"`{header}`" in window, header
+    contract = CONTRACT_DOC.read_text(encoding="utf-8")
+    rule_section = contract[contract.index("## 14. Comment provenance") :]
     assert HEADER in rule_section
     assert "## Pending Verification Scan" in rule_section
     assert "## Multi-Marker Gate Blocked" in rule_section

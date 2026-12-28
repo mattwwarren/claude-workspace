@@ -24,17 +24,7 @@ from tests.test_auto_dev_preflight_resolutions import _after, _nearby
 
 ORIENTATION_START = "## Orientation: tracker-aware plan recovery"
 
-GH_ME_RESOLVE = "ME=$(gh api user --jq .login)"
-GH_JQ_FILTER = (
-    'gh issue view <ticket> --json comments -q "[.comments[] | '
-    'select(.body | contains(\\"plan-spec-reviewed\\")) | '
-    'select(.author.login == \\"$ME\\")] | last | .body"'
-)
-GH_ME_EMPTY_SENTENCE = (
-    "If `$ME` resolves empty, treat that identically to "
-    '"no reviewed-plan comment found" — do not fall back to an '
-    "unauthenticated substring match."
-)
+GITHUB_BRANCH = "**GitHub (`github-issues`):**"
 
 CW_COPY_SENTENCE = (
     "cw restores a missing `.cw/plan.md` from its own state-directory copy, or"
@@ -87,13 +77,14 @@ def test_orientation_branches_by_tracker_for_plan_recovery() -> None:
     assert "the list-comments operation" in section
 
 
-def test_orientation_github_branch_byte_identical() -> None:
-    """The pre-existing GitHub sub-branch is untouched -- the fix is
-    additive only."""
+def test_orientation_takes_the_plan_from_the_helpers_grant() -> None:
+    """#4599: the helper decides authorship; the prose makes no identity check."""
     section = _orientation_section()
-    assert GH_ME_RESOLVE in section
-    assert GH_JQ_FILTER in section
-    assert GH_ME_EMPTY_SENTENCE in section
+    assert "lists `approved_plan` in `grants`" in section
+    assert "`cw ticket snapshot <ticket> -c <client> --json`" in section
+    assert "Read the body from the `.cw/context.json` that run wrote." in section
+    assert "gh api user" not in section
+    assert "`author_id` is in" not in section
 
 
 def test_orientation_plan_missing_only_after_all_tracker_branches_exhausted() -> None:
@@ -122,28 +113,26 @@ def test_orientation_linear_branch_precedes_or_follows_github_consistently() -> 
     sub-branch (additive-after-existing-text shape), so a future edit can't
     silently reorder/duplicate them."""
     section = _orientation_section()
-    github_idx = section.index("(GitHub: resolve")
+    github_idx = section.index(GITHUB_BRANCH)
     linear_idx = section.index("**Linear")
     assert github_idx < linear_idx
 
 
-def test_orientation_linear_branch_requires_authorship_check() -> None:
-    """The Linear sub-branch requires the candidate comment's `author_id` to be
-    one of `bindings.tickets.operator_ids` before honoring the marker (RFC 0019
-    T2, replacing the #1906 viewer comparison), and fails closed -- never
-    trusting any marker-bearing comment or a sentinel-string check -- when
-    `operator_ids` is empty or the `author_id` is null."""
+def test_orientation_fails_closed_without_a_granting_comment() -> None:
+    """No granting comment is "none found", never a sentinel-string match."""
     section = _orientation_section()
-    linear_window = _after(section, "**Linear", span=900)
-    assert "`author_id` is in `bindings.tickets.operator_ids`" in linear_window
-    assert "never the display `author`" in linear_window
-    assert "any other commenter is never authoritative" in linear_window
+    window = _after(section, "**Fail-closed fallback:**", span=600)
+    assert "when no entry lists `approved_plan`" in window
+    assert "do NOT fall back to trusting any marker-bearing comment" in window
+    assert "sentinel-string check" in window
+    assert '"no reviewed-plan comment found"' in window
+    assert "`identity_unresolved`" in window
+    for reason in ("no_operator_ids", "author_id_missing", "login_unresolved"):
+        assert f"`{reason}`" in window, reason
 
-    fallback_window = _after(section, "**Fail-closed fallback:**", span=500)
-    assert (
-        "`operator_ids` is empty or the candidate's `author_id` is null"
-        in fallback_window
+
+def test_orientation_helper_failure_is_not_a_missing_plan() -> None:
+    window = _after(
+        _orientation_section(), "**A helper failure is not a missing plan:**", span=200
     )
-    assert "do NOT fall back to trusting any marker-bearing comment" in fallback_window
-    assert "sentinel-string check" in fallback_window
-    assert '"no reviewed-plan comment found"' in fallback_window
+    assert '`blocker.reason: "ticket_helper_failed"`, never `plan_missing`' in window

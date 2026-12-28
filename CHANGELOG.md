@@ -25,6 +25,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - OpenCode workers get the whole environment of the cw process that launches them, with only the scratch-directory variables changed, and OpenCode 1.x no longer runs with `--pure`, so your external plugins load (#4595).
 - `cw session send` prints a second warning line for an undelivered message, saying whether cw's session inbox server is running for that session. The reason for a live session now reads "session is live and mid-task; cw does not interrupt or respawn it". Exit codes are unchanged (#4606).
 - The stage instructions tell the worker's main session to check its inbox between steps when the tools are available. A message is coordination only and never an approval (#4606).
+- `cw ticket snapshot --json` reports, per comment, which purposes it binds for and why; the claude-native stages take grants from it. Install this version of cw before its command docs: a stage that finds no `trust` in the output stops (#4599).
+- A plan-approval comment on GitHub now counts only from an author in `bindings.tickets.operator_ids` (#4599).
+- Off GitHub, a comment grants nothing unless its author id is in `operator_ids`. An unmarked comment from anyone else still holds the work for a re-scan or park (#4599).
+- Plan park text no longer offers comment approval when `bindings.tickets.operator_ids` is empty, and says why a token comment did not bind; `cw dev-queue approve` clears the gate without a comment (#4599).
+- A failed ticket helper run always stops the stage as `ticket helper failed`: an approval gate parks with its gate status, anything else exits `blocked` with `blocker.reason: ticket_helper_failed`. It grants nothing and is never reported as a missing approval or plan. A ticket over a snapshot size cap fails on every run; cut it down first, because `cw dev-queue resolve` and `approve` do not get past a failing helper (#4599).
+- REVIEW and IMPL make a fix edit on a comment's word only when the comment grants `operator_grant` or is a claimed or held send-back (#4599).
+- Codex PLAN off GitHub: no ticket comment closes a park item until the ticket has a snapshot on the row. The ticket-body section and `cw dev-queue resolve` still do (#4599, #4367).
 
 ### Removed
 

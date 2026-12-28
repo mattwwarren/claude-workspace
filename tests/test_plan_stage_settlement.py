@@ -1088,18 +1088,15 @@ def test_cap_check_delta_reset_cites_provenance_rule_by_name_only() -> None:
         assert restated not in window
 
 
-def test_provenance_criteria_stated_exactly_once_in_step1c0() -> None:
-    """The full marker/header/plan-of-record criteria list appears exactly once.
+def test_provenance_criteria_are_not_restated_in_step1c0() -> None:
+    """The marker/header/plan-of-record criteria are the ticket helper's (#4599).
 
-    Step 1c.0's step 3 (locating the operator's settlement reply) is the one
-    place in this block that still restates the #2097 criteria (pre-existing,
-    out of this ticket's scope); the new fingerprint-read step (step 0) must
-    not add a second restatement alongside it.
+    Step 1c.0's step 3 reads `grants`, so no step in this block restates them.
     """
     block = _step1c0_block()
-    assert block.count("cw-agent-authored") == 1
-    assert block.count("pipeline fixed header") == 1
-    assert block.count("plan-of-record post") == 1
+    assert block.count("cw-agent-authored") == 0
+    assert block.count("pipeline fixed header") == 0
+    assert block.count("plan-of-record post") == 0
 
 
 # ---------------------------------------------------------------------------

@@ -55,7 +55,7 @@ the tracker from `.claude/project-config.yaml` `tracking.primary.system`
 <!-- el: intake.sentinel-emission-discipline -->
 ### Sentinel-Emission Discipline (applies to every EXIT below)
 
-Stage 0 exits standalone with a `blocked`/`stale_dispatch` sentinel in three places below (the Origin Sync Check's Step P3, the Step 3 fetch-failure handler, and the Step 3 open-PR self-check) — none of these chain into Stage 1. Whichever fires:
+Stage 0 exits standalone with a `blocked`/`stale_dispatch` sentinel in four places below (the Origin Sync Check's Step P3, the Step 3 fetch-failure handler, the Step 3 open-PR self-check, and Step 0d's ticket helper failure) — none of these chain into Stage 1. Whichever fires:
 
 <!-- el: intake.emit-through-cw-then-frame -->
 **Emit through cw, then frame (#2382).** Before framing any of the JSON payloads below, record it with `printf '%s' "$SENTINEL_JSON" | cw result emit -` per the *Sentinel emit rule* in `.claude/commands/auto-dev.md` — from the cw session worktree root, fixing every `field.path: message` error it reports and re-running until it exits 0 — then wrap the recorded JSON in the literal `<<<AUTO_DEV_RESULT` / `AUTO_DEV_RESULT>>>` frame; the bare JSON shown inline in each EXIT below is the payload, not the wire format. Recording is not framing (#1890): never narrate emission as a separate act from performing it. The frame must be the final characters of this same message.
@@ -191,13 +191,13 @@ After ticket fetch (single-ticket mode), snapshot the ticket and materialize the
 - **`github-issues` client:** cw fetches the issue itself; no JSON is passed.
 
 ```bash
-cw ticket snapshot <n> -c <client>
+cw ticket snapshot <n> -c <client> --json
 ```
 
 - **Any other tracker (`linear`, or an unset tracker):** the model reports the ticket as one cw-defined document on stdin. `agent_authored` is never supplied here; cw computes it from each body.
 
 ```bash
-cw ticket snapshot <ID> -c <client> --from-json - <<'CWSNAPEOF'
+cw ticket snapshot <ID> -c <client> --json --from-json - <<'CWSNAPEOF'
 {
   "ticket_url": "<ticket url or null>",
   "title": "<title from ticket fetch>",
@@ -206,6 +206,8 @@ cw ticket snapshot <ID> -c <client> --from-json - <<'CWSNAPEOF'
 }
 CWSNAPEOF
 ```
+
+**Reading the result.** `recorded: false` is not an error: the report is complete, and cw records the document later. A non-zero exit, output that is not JSON, or output without `trust` is `ticket helper failed`, whatever the comments-fetch WARN below says about continuing: exit `blocked` with `stage_reached: "stage1_pre_flight"`, `blocker.stage: "pre_flight"`, `blocker.reason: "ticket_helper_failed"`, `retry_eligible: false` and the `blocker.details` text the *Comment provenance rule* in `.claude/commands/auto-dev.md` gives, which names `cw dev-queue resolve <ticket> -c <client>` and `cw dev-queue approve <ticket> -c <client>`. A comments fetch that failed grants nothing. A free-text ticket has no comments and runs nothing.
 
 <!-- el: intake.populating-comments -->
 **Populating `comments` (from a real fetch, never model initiative):** the `comments` array MUST be filled from an actual tracker fetch — never guessed, never left `[]` by default. **Each entry is an object, not a bare body string (#1794):** map the tracker's fields onto `{"author": ..., "created_at": ..., "body": ...}` **on write** — `github-issues` gives `author.login` → `author` and `createdAt` → `created_at`; `linear` gives the comment's user identity and creation timestamp. The timestamp is load-bearing: Stage 2's Pre-Stage Detector Guard compares the newest comment's `created_at` against branch HEAD's commit date to decide whether an `Auto-Dev-Stage: impl-complete` trailer is still authoritative (`.claude/scripts/check_impl_guard_staleness.py`), and a timestamp-less comment is invisible to that check.

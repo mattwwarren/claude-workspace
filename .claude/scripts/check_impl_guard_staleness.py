@@ -58,8 +58,8 @@ The JSON verdict is written to stdout on exit 0:
 
 `stale_comment_after_head` is computed over operator-authority comments only
 (#2438 MUST_FIX A): an entry whose body carries the pipeline's own
-`<!-- cw-agent-authored -->` marker (`auto-dev.md`'s `## Comment provenance
-rule (#2097)`) is ignored by `newest_comment_timestamp()`, so a routine
+`<!-- cw-agent-authored -->` marker (`docs/headless-contract.md` section 14,
+#2097) is ignored by `newest_comment_timestamp()`, so a routine
 pipeline-authored comment postdating HEAD can never trip a false-positive
 forced fresh attempt.
 """
@@ -80,8 +80,8 @@ from pathlib import Path
 # degrade to "no timestamp evidence", never crash the gate.
 _CREATED_AT_KEYS = ("createdAt", "created_at")
 
-# The pipeline's own agent-authorship marker (`auto-dev.md`'s `## Comment
-# provenance rule (#2097)`) -- a comment carrying it is agent analysis, never
+# The pipeline's own agent-authorship marker (`docs/headless-contract.md`
+# section 14, #2097) -- a comment carrying it is agent analysis, never
 # an operator decision, and must not feed the staleness comparison (#2438).
 _AGENT_AUTHORED_MARKER = "<!-- cw-agent-authored -->"
 
@@ -148,7 +148,7 @@ def newest_comment_timestamp(comments: list[object]) -> tuple[str, datetime] | N
 
     An entry whose `body` carries `_AGENT_AUTHORED_MARKER` is skipped too
     (#2438 MUST_FIX A): it is agent analysis, never an operator decision, per
-    `auto-dev.md`'s `## Comment provenance rule (#2097)`, and must not make
+    `docs/headless-contract.md` section 14 (#2097), and must not make
     `stale_comment_after_head` fire on the pipeline's own routine commentary.
     A missing/non-string `body` is not evidence of agent authorship — it is
     simply unfiltered, same fail-open direction as a missing timestamp key.

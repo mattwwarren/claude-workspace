@@ -180,6 +180,11 @@ PLAN_MISSING_CONTEXT_BLOCKER_REASON: Literal["plan_missing_context"] = (
 TRACKER_TOOL_UNAVAILABLE_BLOCKER_REASON: Literal["tracker_tool_unavailable"] = (
     "tracker_tool_unavailable"
 )
+# A claude-native stage's `cw ticket snapshot --json` run failed, so no ticket
+# comment may grant anything (#4599).
+TICKET_HELPER_FAILED_BLOCKER_REASON: Literal["ticket_helper_failed"] = (
+    "ticket_helper_failed"
+)
 # The two plan review stations' block reasons: auto-dev-plan emits them, and
 # the codex PLAN executor's binding stations park with them (#3499).
 PLAN_UNREVIEWABLE_BLOCKER_REASON: Literal["plan_unreviewable"] = "plan_unreviewable"
@@ -414,6 +419,7 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             # had no tool or failed (retry_eligible: false); a failed read
             # stays plan_missing_context.
             TRACKER_TOOL_UNAVAILABLE_BLOCKER_REASON,
+            TICKET_HELPER_FAILED_BLOCKER_REASON,
         }
     )
     # cw-side synthetic reasons. The literals are owned by

@@ -11,6 +11,7 @@ sentence in ``auto-dev.md``.
 from __future__ import annotations
 
 from tests._shared.workflow_text import _appendix, _checkpoint1_section, _cmd, _norm
+from tests.test_agent_comment_provenance import CONTRACT_DOC
 from tests.test_auto_dev_preflight_resolutions import _after
 
 _ROW_FIRST = "**Row-delivered resolutions (#2702) — read first.**"
@@ -249,7 +250,7 @@ class TestStep1cRowEntries:
 
 class TestAuthoritySentence:
     def test_two_things_still_named_and_row_added(self) -> None:
-        content = _cmd("auto-dev.md")
+        content = CONTRACT_DOC.read_text(encoding="utf-8")
         window = _norm(
             _after(content, "Exactly two things carry operator authority", span=1600)
         )

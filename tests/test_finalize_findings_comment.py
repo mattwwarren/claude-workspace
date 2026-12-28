@@ -33,7 +33,7 @@ from cw.auto_dev_result.schema import FINALIZE_REGRESS_BLOCKER_REASONS
 from cw.gh import AGENT_COMMENT_MARKER
 from cw.spawn import _PRIOR_ATTEMPT_DETAILS_MAX_LEN
 from tests._shared.workflow_text import _appendix, _bash_fences, _cmd
-from tests.test_agent_comment_provenance import PIPELINE_HEADERS
+from tests.test_agent_comment_provenance import CONTRACT_DOC, PIPELINE_HEADERS
 from tests.test_auto_dev_finalize_automerge_verification import _ORDER_OF_EVALUATION
 from tests.test_auto_dev_preflight_resolutions import _after
 from tests.test_bodyfile_write_tool_conformance import (
@@ -495,12 +495,8 @@ def test_finalize_core_paragraph_qualifies_delivery_by_tracker() -> None:
 def test_header_reused_not_added_to_the_provenance_enumeration() -> None:
     assert FINDINGS_HEADER in PIPELINE_HEADERS
     assert len(PIPELINE_HEADERS) == 4
-    rule = _cmd("auto-dev.md")
-    rule_section = rule[
-        rule.index("## Comment provenance rule (#2097)") : rule.index(
-            "## Tool-Use Denial Exit"
-        )
-    ]
+    contract = CONTRACT_DOC.read_text(encoding="utf-8")
+    rule_section = contract[contract.index("## 14. Comment provenance") :]
     assert FINDINGS_SUBHEADING not in rule_section
 
 

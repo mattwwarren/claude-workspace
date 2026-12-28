@@ -155,6 +155,25 @@ def test_step1b_receives_all_comments() -> None:
     assert "ALL ticket comments in chronological order" in _step1b_section()
 
 
+def test_grant_filter_runs_before_the_tally() -> None:
+    """#4599: only a comment the helper grants `operator_grant` is a source."""
+    window = _after(
+        _cmd("auto-dev-plan.md"),
+        "**Resolutions grant filter (Step 1b setup).**",
+        span=1000,
+    )
+    assert "lists `operator_grant`" in window
+    assert "before the tally and before newest-wins" in window
+    assert "`queue_metadata.operator_resolutions` are not comments" in window
+    assert 'A helper failure is not "0 marker comments"' in window
+
+
+def test_plan_runs_the_helper_after_the_live_fetch() -> None:
+    window = _after(_cmd("auto-dev-plan.md"), "**Ticket helper.**", span=500)
+    assert "`cw ticket snapshot <ticket> -c <client> --json`" in window
+    assert "`ticket helper failed`" in window
+
+
 def test_plan_injects_binding_resolutions_section() -> None:
     """Step 1b injects a `## Binding Pre-flight Resolutions` section."""
     assert "## Binding Pre-flight Resolutions" in _cmd("auto-dev-plan.md")
