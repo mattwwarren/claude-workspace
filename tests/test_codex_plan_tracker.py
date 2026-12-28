@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -24,9 +25,26 @@ from cw.plan_fingerprint import compute_body_sha
 from cw.ticket_snapshot import SnapshotContext
 from tests._shared.ticket_context import make_comment, make_snapshot_from
 
+if TYPE_CHECKING:
+    from collections.abc import Collection
+
+    from cw.ticket_snapshot import TicketSnapshot
+
 _GITHUB = SnapshotContext(github=True)
 _MCP = SnapshotContext(github=False, operator_ids=("operator",))
 _MARKED = f"Resolutions\n{RESOLUTIONS_MARKER}\nR1: do X"
+
+
+def _observe(
+    snapshot: TicketSnapshot | None,
+    ctx: SnapshotContext,
+    *,
+    claimed: Collection[str] = (),
+    hold: bool = False,
+) -> TrackerObservation:
+    return observe_tracker(
+        snapshot, ctx, claimed_ids=frozenset(claimed), claim_hold=hold
+    )
 
 
 def _resolution(round_: int = 1, text: str = "do X") -> OperatorResolution:
@@ -51,13 +69,13 @@ class TestObserve:
                 make_comment("selfdisc", body="x", agent_authored=True),
             ]
         )
-        observation = observe_tracker(snapshot, _GITHUB)
+        observation = _observe(snapshot, _GITHUB)
         assert observation.observed
         assert observation.operator_comment == "human"
 
     def test_operator_comment_is_none_when_no_comment_survives(self) -> None:
         snapshot = make_snapshot_from([make_comment("a", agent_authored=True)])
-        observation = observe_tracker(snapshot, _GITHUB)
+        observation = _observe(snapshot, _GITHUB)
         assert observation.operator_comment == SOURCE_NONE
         assert observation.fingerprint == (
             f"operator_comment=none|body_sha={compute_body_sha(snapshot.body)}"
@@ -65,7 +83,7 @@ class TestObserve:
 
     def test_a_minimized_operator_comment_still_counts(self) -> None:
         snapshot = make_snapshot_from([make_comment("m", minimized=True)])
-        assert observe_tracker(snapshot, _GITHUB).operator_comment == "m"
+        assert _observe(snapshot, _GITHUB).operator_comment == "m"
 
     def test_non_github_rules_drop_foreign_and_conflicted_authors(self) -> None:
         snapshot = make_snapshot_from(
@@ -75,31 +93,29 @@ class TestObserve:
                 make_comment("conflict", author_conflict=True),
             ]
         )
-        observation = observe_tracker(snapshot, _MCP)
+        observation = _observe(snapshot, _MCP)
         assert [c["id"] for c in observation.comments] == ["ok"]
 
     def test_empty_operator_ids_observe_nothing(self) -> None:
         snapshot = make_snapshot_from([make_comment("ok")])
-        observation = observe_tracker(snapshot, SnapshotContext(github=False))
+        observation = _observe(snapshot, SnapshotContext(github=False))
         assert observation == TrackerObservation(observed=False)
         assert observation.fingerprint is None
 
     def test_body_sha_is_the_cw_body_sha_function(self) -> None:
         snapshot = make_snapshot_from([], body="the body\n\n")
-        observation = observe_tracker(snapshot, _GITHUB)
+        observation = _observe(snapshot, _GITHUB)
         assert observation.body_sha == compute_body_sha("the body\n\n")
 
     def test_an_absent_snapshot_is_unobserved(self) -> None:
-        assert observe_tracker(None, _GITHUB) == TrackerObservation(observed=False)
+        assert _observe(None, _GITHUB) == TrackerObservation(observed=False)
 
 
 class TestDiscover:
     def test_row_first_with_a_mirror_friction(self) -> None:
         snapshot = make_snapshot_from([make_comment("c7", body=_MARKED)])
         resolutions = [_resolution(1), _resolution(2, "do Y")]
-        found = discover_resolutions_source(
-            resolutions, observe_tracker(snapshot, _GITHUB)
-        )
+        found = discover_resolutions_source(resolutions, _observe(snapshot, _GITHUB))
         assert found.current == operator_resolutions_source(resolutions)
         assert found.friction == (
             "resolutions-comment-ignored-as-mirror: comment c7 carries the preflight "
@@ -122,7 +138,7 @@ class TestDiscover:
                 make_comment("new", body=_MARKED, created_at="2026-11-01T00:00:00Z"),
             ]
         )
-        found = discover_resolutions_source([], observe_tracker(snapshot, _GITHUB))
+        found = discover_resolutions_source([], _observe(snapshot, _GITHUB))
         assert found.current == "comment:new"
         (line,) = found.friction
         assert line.startswith("multi-marker: 2 resolution comments found")
@@ -130,7 +146,7 @@ class TestDiscover:
 
     def test_one_marker_comment(self) -> None:
         snapshot = make_snapshot_from([make_comment("c1", body=_MARKED)])
-        found = discover_resolutions_source([], observe_tracker(snapshot, _GITHUB))
+        found = discover_resolutions_source([], _observe(snapshot, _GITHUB))
         assert found.current == "comment:c1"
         assert found.friction == ()
 
@@ -140,13 +156,13 @@ class TestDiscover:
             [make_comment("a", body=_MARKED), make_comment("b", body=_MARKED)],
             body=body,
         )
-        found = discover_resolutions_source([], observe_tracker(snapshot, _GITHUB))
+        found = discover_resolutions_source([], _observe(snapshot, _GITHUB))
         assert found.current == body_source(body)
         assert found.friction == ()
 
     def test_no_marker_is_none(self) -> None:
         snapshot = make_snapshot_from([make_comment("a")])
-        found = discover_resolutions_source([], observe_tracker(snapshot, _GITHUB))
+        found = discover_resolutions_source([], _observe(snapshot, _GITHUB))
         assert found.current == SOURCE_NONE
 
     @pytest.mark.parametrize(
@@ -156,7 +172,7 @@ class TestDiscover:
         self, ctx: SnapshotContext
     ) -> None:
         snapshot = None if ctx.github else make_snapshot_from([])
-        found = discover_resolutions_source([], observe_tracker(snapshot, ctx))
+        found = discover_resolutions_source([], _observe(snapshot, ctx))
         assert found.current is None
 
 
@@ -185,19 +201,76 @@ class TestSourceObserved:
         snapshot = make_snapshot_from(
             [make_comment("A", body=_MARKED), make_comment("x", body="plain")]
         )
-        observation = observe_tracker(snapshot, _GITHUB)
+        observation = _observe(snapshot, _GITHUB)
         assert source_observed("comment:A", observation)
         assert not source_observed("comment:x", observation)
         assert not source_observed("comment:gone", observation)
 
     def test_body_source(self) -> None:
         body = f"## R\n{RESOLUTIONS_MARKER}\n"
-        observed = observe_tracker(make_snapshot_from([], body=body), _GITHUB)
-        gone = observe_tracker(make_snapshot_from([], body="# T\n"), _GITHUB)
+        observed = _observe(make_snapshot_from([], body=body), _GITHUB)
+        gone = _observe(make_snapshot_from([], body="# T\n"), _GITHUB)
         assert source_observed("body:" + "0" * 64, observed)
         assert not source_observed("body:" + "0" * 64, gone)
 
     def test_other_sources_and_unobserved(self) -> None:
-        observation = observe_tracker(make_snapshot_from([]), _GITHUB)
+        observation = _observe(make_snapshot_from([]), _GITHUB)
         assert not source_observed("row:1", observation)
         assert not source_observed("comment:A", TrackerObservation(observed=False))
+
+
+class TestReportedComments:
+    """#4598: a comment a session reported posting never supplies authority."""
+
+    @pytest.mark.parametrize("ctx", [_GITHUB, _MCP], ids=["github", "mcp"])
+    def test_granting_comments_exclude_claimed_but_comments_keep_them(
+        self, ctx: SnapshotContext
+    ) -> None:
+        snapshot = make_snapshot_from([make_comment("IC_a"), make_comment("IC_b")])
+        observation = _observe(snapshot, ctx, claimed=["IC_b"])
+        assert [c["id"] for c in observation.comments] == ["IC_a", "IC_b"]
+        assert [c["id"] for c in observation.granting_comments] == ["IC_a"]
+        assert observation.operator_comment == "IC_b"
+        assert observation.fingerprint == _observe(snapshot, ctx).fingerprint
+
+    def test_claimed_marker_is_never_the_resolutions_source(self) -> None:
+        snapshot = make_snapshot_from([make_comment("IC_a", body=_MARKED)])
+        found = discover_resolutions_source(
+            [], _observe(snapshot, _GITHUB, claimed=["IC_a"])
+        )
+        assert found.current == SOURCE_NONE
+
+    def test_claimed_newer_marker_does_not_hide_older_resolution(self) -> None:
+        snapshot = make_snapshot_from(
+            [make_comment("IC_a", body=_MARKED), make_comment("IC_b", body=_MARKED)]
+        )
+        found = discover_resolutions_source(
+            [], _observe(snapshot, _GITHUB, claimed=["IC_b"])
+        )
+        assert found.current == "comment:IC_a"
+
+    def test_hold_empties_granting_comments(self) -> None:
+        snapshot = make_snapshot_from([make_comment("IC_a", body=_MARKED)])
+        observation = _observe(snapshot, _GITHUB, hold=True)
+        assert observation.held
+        assert observation.granting_comments == ()
+        assert [c["id"] for c in observation.comments] == ["IC_a"]
+        found = discover_resolutions_source([], observation)
+        assert found.current == SOURCE_NONE
+        assert any("posted-comment-id-unresolved" in line for line in found.friction)
+
+    def test_hold_does_not_apply_off_github(self) -> None:
+        snapshot = make_snapshot_from([make_comment("IC_a", body=_MARKED)])
+        observation = _observe(snapshot, _MCP, hold=True)
+        assert not observation.held
+        assert discover_resolutions_source([], observation).current == "comment:IC_a"
+
+    def test_hold_leaves_the_row_and_body_sources(self) -> None:
+        body = f"# T\n\n## Res\nR1: X\n{RESOLUTIONS_MARKER}\n"
+        snapshot = make_snapshot_from([], body=body)
+        observation = _observe(snapshot, _GITHUB, hold=True)
+        assert discover_resolutions_source([], observation).current == body_source(body)
+        rows = [_resolution()]
+        assert discover_resolutions_source(rows, observation).current == (
+            operator_resolutions_source(rows)
+        )

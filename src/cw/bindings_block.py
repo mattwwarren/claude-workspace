@@ -111,6 +111,20 @@ def effective_tickets_system(
     return project_system
 
 
+def reads_through_gh(client: ClientConfig) -> bool:
+    """Whether *client*'s tickets are read through ``gh``; an unset tracker is.
+
+    The binding-first system, like the codex PLAN stage's ``mcp_target``. The
+    one test for the claim hold (#4598): the id lookup and every reader of the
+    hold use it, so none applies a hold the lookup cannot release. It does not
+    pick the snapshot refresh path or binding rules.
+    """
+    system = effective_tickets_system(
+        client.bindings.tickets, resolve_tracker(client.workspace_path) or None
+    )
+    return system in (None, TRACKER_GITHUB_ISSUES)
+
+
 def _label(tickets: TicketsBinding | None, tracker_system: str | None) -> str | None:
     system = effective_tickets_system(tickets, tracker_system)
     return None if not system else _quote(system)

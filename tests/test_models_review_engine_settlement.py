@@ -46,5 +46,5 @@ def test_field_sits_directly_after_review_debt() -> None:
     assert names.index("review_engine_settlements") == names.index("review_debt") + 1
 
 
-def test_schema_version_is_69() -> None:
-    assert DEV_QUEUE_SCHEMA_VERSION == 69
+def test_schema_version_is_70() -> None:
+    assert DEV_QUEUE_SCHEMA_VERSION == 70

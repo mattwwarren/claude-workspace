@@ -6972,8 +6972,10 @@ review needs another PR merged first), and it does not park the row now.
 
 Operator notes:
 
-- **Downgrades.** The dev-queue schema is v69; read "Plan scope drift recovery
-  (#4042)" below before any downgrade. The v68 `plan_ledger_digest` field
+- **Downgrades.** The dev-queue schema is v70; read "Plan scope drift recovery
+  (#4042)" below before any downgrade. An older cw that resaves the queue drops
+  the v70 `posted_comments` claims (#4598), so an unmarked comment a session
+  posted counts as operator text again. The v68 `plan_ledger_digest` field
   (#4245) is dropped by an older cw that resaves the queue, and the next
   codex PLAN then starts a new findings-ledger lineage, silently losing the
   open decisions and carried obligations the old ledger held. The merge-prerequisite field

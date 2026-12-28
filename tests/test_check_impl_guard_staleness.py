@@ -426,3 +426,37 @@ def test_unrelated_agent_comments_without_regress_stay_not_stale(
     assert verdict["stale"] is False
     assert verdict["reasons"] == []
     assert verdict["newest_comment_at"] is None
+
+
+def test_claimed_ids_do_not_change_verdict(tmp_path: Path) -> None:
+    """#4598: a comment a session reported posting still counts as newer."""
+    comment_id = "IC_kwDORXDxKc8AAAAB5JTa6A"
+    context = tmp_path / ".claude" / "cw-context.json"
+    context.parent.mkdir()
+    comments = tmp_path / "comments.json"
+    comments.write_text(
+        json.dumps([{"id": comment_id, "createdAt": "2026-08-11T03:28:16Z"}])
+    )
+    verdicts = []
+    for metadata in (
+        {},
+        {"posted_comment_ids": [comment_id], "posted_comment_hold": True},
+    ):
+        context.write_text(json.dumps({"queue_metadata": metadata}))
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--head-commit-at",
+                "2026-08-10T22:53:27-04:00",
+                "--comments-file",
+                str(comments),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=tmp_path,
+        )
+        verdicts.append(json.loads(result.stdout))
+    assert verdicts[0] == verdicts[1]
+    assert verdicts[0]["reasons"] == ["stale_comment_after_head"]

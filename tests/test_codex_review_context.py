@@ -56,10 +56,12 @@ from cw.codex_review._context._prompt_text import (
 )
 from cw.events import read_events
 from cw.gh import AGENT_COMMENT_MARKER
-from cw.models import HOOK_CONTEXT_RELATIVE_PATH
+from cw.models import HOOK_CONTEXT_RELATIVE_PATH, Stage
 from cw.models.enums import OrchestratorEventType
 from cw.models.operator_constraint import OperatorConstraint
+from cw.models.posted_comment import ClaimedComment
 from cw.plan_files import SMALL_TIER_MAX_FILES
+from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
 from cw.review_adjudication import render_voided_findings_block
 from cw.review_finding_dispositions import (
     FindingDisposition,
@@ -99,10 +101,12 @@ from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests.test_review_adjudication import _make_voided_finding
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     from cw.codex_review import _ReviewPassInputs
     from cw.models import TicketTask
+    from cw.review_adjudication import VoidedFinding
+    from cw.review_markers import RefusedDisposition
     from cw.ticket_snapshot import TicketSnapshot
 
 
@@ -544,15 +548,43 @@ class TestLoadTicketContext:
         assert ticket_text is None
 
 
+def _operator_comments(
+    snapshot: TicketSnapshot | None,
+    ctx: SnapshotContext,
+    *,
+    claimed: Collection[str] = (),
+    hold: bool = False,
+) -> str | None:
+    return _load_operator_comments(snapshot, ctx, frozenset(claimed), hold)
+
+
+def _voided_findings(
+    snapshot: TicketSnapshot | None,
+    ctx: SnapshotContext,
+    *,
+    claimed: Collection[str] = (),
+) -> list[VoidedFinding]:
+    return _load_voided_findings(snapshot, ctx, frozenset(claimed))
+
+
+def _finding_dispositions(
+    snapshot: TicketSnapshot | None,
+    ctx: SnapshotContext,
+    *,
+    claimed: Collection[str] = (),
+) -> tuple[dict[str, FindingDisposition], list[RefusedDisposition]]:
+    return _load_finding_dispositions(snapshot, ctx, frozenset(claimed))
+
+
 class TestLoadOperatorComments:
     """#1730: the comment thread of the pass's snapshot for the codex review path."""
 
     def test_returns_none_without_a_snapshot(self) -> None:
         """No readable snapshot (never fetched, or untrusted) binds nothing."""
-        assert _load_operator_comments(*thread_of(None)) is None
+        assert _operator_comments(*thread_of(None)) is None
 
     def test_returns_none_on_empty_thread(self) -> None:
-        assert _load_operator_comments(*thread_of([])) is None
+        assert _operator_comments(*thread_of([])) is None
 
     def test_skips_bodiless_comments_and_renders_the_rest(self) -> None:
         """A whitespace-only or body-less entry contributes nothing; a comment
@@ -564,16 +596,16 @@ class TestLoadOperatorComments:
                 {"body": "REAL BODY"},
             ]
         )
-        assert _load_operator_comments(snapshot, ctx) == "### unknown\nREAL BODY"
+        assert _operator_comments(snapshot, ctx) == "### unknown\nREAL BODY"
 
     def test_returns_none_when_every_comment_is_bodiless(self) -> None:
         """A thread of empty bodies is indistinguishable from no thread."""
-        assert _load_operator_comments(*thread_of([{"body": ""}])) is None
+        assert _operator_comments(*thread_of([{"body": ""}])) is None
 
     def test_joins_multiple_comments_with_blank_line(self) -> None:
         """#1730: this ticket delivers the full operator thread, not just a
         single comment -- the multi-comment join path must be covered."""
-        rendered = _load_operator_comments(
+        rendered = _operator_comments(
             *thread_of(
                 [
                     {
@@ -598,13 +630,13 @@ class TestLoadOperatorComments:
         snapshot, _ = thread_of([{"author": {"login": "op"}, "body": "BOUND"}])
         unbound = SnapshotContext(github=False)
         bound = SnapshotContext(github=False, operator_ids=("OP",))
-        assert _load_operator_comments(snapshot, unbound) is None
-        assert _load_operator_comments(snapshot, bound) == "### op\nBOUND"
+        assert _operator_comments(snapshot, unbound) is None
+        assert _operator_comments(snapshot, bound) == "### op\nBOUND"
 
     # -- #2210/#2213: pipeline-authored comments never reach the reviewer -----
 
     def _rendered(self, *bodies: str) -> str | None:
-        return _load_operator_comments(
+        return _operator_comments(
             *thread_of([{"author": {"login": "op"}, "body": body} for body in bodies])
         )
 
@@ -712,14 +744,14 @@ class TestLoadVoidedFindings:
     """
 
     def test_returns_empty_without_a_snapshot(self) -> None:
-        assert _load_voided_findings(*thread_of(None)) == []
+        assert _voided_findings(*thread_of(None)) == []
 
     def test_returns_empty_on_empty_thread(self) -> None:
-        assert _load_voided_findings(*thread_of([])) == []
+        assert _voided_findings(*thread_of([])) == []
 
     def test_returns_empty_when_no_comment_carries_a_sentinel(self) -> None:
         snapshot, ctx = thread_of([{"author": {"login": "a"}, "body": "just prose"}])
-        assert _load_voided_findings(snapshot, ctx) == []
+        assert _voided_findings(snapshot, ctx) == []
 
     def test_parses_the_sentinel_out_of_the_comment_thread(self) -> None:
         entry = _make_voided_finding()
@@ -733,7 +765,7 @@ class TestLoadVoidedFindings:
                 },
             ]
         )
-        assert _load_voided_findings(snapshot, ctx) == [entry]
+        assert _voided_findings(snapshot, ctx) == [entry]
 
     def test_off_github_reads_only_operator_id_comments(self) -> None:
         """#3712: off GitHub the sentinel binds only from an operator id."""
@@ -741,9 +773,9 @@ class TestLoadVoidedFindings:
         snapshot, _ = thread_of(
             [{"author": {"login": "b"}, "body": render_voided_findings_block([entry])}]
         )
-        assert _load_voided_findings(snapshot, SnapshotContext(github=False)) == []
+        assert _voided_findings(snapshot, SnapshotContext(github=False)) == []
         bound = SnapshotContext(github=False, operator_ids=("b",))
-        assert _load_voided_findings(snapshot, bound) == [entry]
+        assert _voided_findings(snapshot, bound) == [entry]
 
     def test_prepare_review_pass_carries_voided_findings(
         self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
@@ -2875,11 +2907,11 @@ class TestLoadFindingDispositions:
     """
 
     def test_returns_empty_without_a_snapshot(self) -> None:
-        assert _load_finding_dispositions(*thread_of(None)) == ({}, [])
+        assert _finding_dispositions(*thread_of(None)) == ({}, [])
 
     def test_returns_empty_when_no_comment_carries_a_sentinel(self) -> None:
         snapshot, ctx = thread_of([{"author": {"login": "a"}, "body": "just prose"}])
-        assert _load_finding_dispositions(snapshot, ctx) == ({}, [])
+        assert _finding_dispositions(snapshot, ctx) == ({}, [])
 
     def test_parses_the_sentinel_out_of_the_thread(self) -> None:
         ledger = _disposition_ledger()
@@ -2893,14 +2925,14 @@ class TestLoadFindingDispositions:
                 },
             ]
         )
-        assert _load_finding_dispositions(snapshot, ctx) == (ledger, [])
+        assert _finding_dispositions(snapshot, ctx) == (ledger, [])
 
     def test_a_record_failing_provenance_is_reported_not_returned(self) -> None:
         bad = _disposition_ledger(actor="")
         snapshot, ctx = thread_of(
             [{"author": {"login": "b"}, "body": render_finding_disposition_block(bad)}]
         )
-        enforceable, refused = _load_finding_dispositions(snapshot, ctx)
+        enforceable, refused = _finding_dispositions(snapshot, ctx)
         assert enforceable == {}
         assert [(r.key, r.missing) for r in refused] == [(next(iter(bad)), ["actor"])]
 
@@ -2915,12 +2947,158 @@ class TestLoadFindingDispositions:
                 }
             ]
         )
-        assert _load_finding_dispositions(snapshot, SnapshotContext(github=False)) == (
+        assert _finding_dispositions(snapshot, SnapshotContext(github=False)) == (
             {},
             [],
         )
         bound = SnapshotContext(github=False, operator_ids=("b",))
-        assert _load_finding_dispositions(snapshot, bound) == (ledger, [])
+        assert _finding_dispositions(snapshot, bound) == (ledger, [])
+
+
+class TestReportedComments:
+    """#4598: what a comment a session reported posting still does to a review."""
+
+    _CLAIMED = "IC_kwDORXDxKc8AAAAB5JTa6A"
+    _MCP = SnapshotContext(github=False, operator_ids=("op",))
+
+    def _thread(self, *bodies: str) -> tuple[TicketSnapshot | None, SnapshotContext]:
+        """One operator comment per body; the last one is the reported one."""
+        ids = [f"IC_{n}" for n in range(len(bodies) - 1)] + [self._CLAIMED]
+        return thread_of(
+            [
+                {"id": cid, "author": {"login": "op"}, "body": body}
+                for cid, body in zip(ids, bodies, strict=True)
+            ]
+        )
+
+    def test_a_claimed_operator_comment_is_kept_under_a_label(self) -> None:
+        snapshot, ctx = self._thread("FIRST", "OBJECTION")
+        rendered = _operator_comments(snapshot, ctx, claimed=[self._CLAIMED])
+        assert rendered == (
+            f"### op\nFIRST\n\n### op\n{CLAIMED_COMMENT_LABEL}\nOBJECTION"
+        )
+
+    def test_hold_labels_every_comment(self) -> None:
+        snapshot, ctx = self._thread("FIRST", "OBJECTION")
+        rendered = _operator_comments(snapshot, ctx, hold=True)
+        assert rendered is not None
+        assert rendered.count(HELD_COMMENT_LABEL) == 2
+        off_github = _operator_comments(snapshot, self._MCP, hold=True)
+        assert off_github is not None
+        assert HELD_COMMENT_LABEL not in off_github
+
+    def test_claimed_void_binds_on_github_only(self) -> None:
+        entry = _make_voided_finding()
+        snapshot, ctx = self._thread(render_voided_findings_block([entry]))
+        claimed = [self._CLAIMED]
+        assert _voided_findings(snapshot, ctx, claimed=claimed) == [entry]
+        assert _voided_findings(snapshot, self._MCP) == [entry]
+        assert _voided_findings(snapshot, self._MCP, claimed=claimed) == []
+
+    def test_claimed_disposition_off_github_cannot_suppress(self) -> None:
+        ledger = _disposition_ledger()
+        snapshot, ctx = self._thread(render_finding_disposition_block(ledger))
+        claimed = [self._CLAIMED]
+        assert _finding_dispositions(snapshot, self._MCP, claimed=claimed) == ({}, [])
+        assert _finding_dispositions(snapshot, self._MCP) == (ledger, [])
+        assert _finding_dispositions(snapshot, ctx, claimed=claimed) == (ledger, [])
+
+    def test_claimed_reversal_off_github_still_binds(self) -> None:
+        settled = _disposition_ledger()
+        reversal = _disposition_ledger(
+            outcome="REVERSED", recorded_at="2026-08-17T00:00:00Z"
+        )
+        snapshot, _ = self._thread(
+            render_finding_disposition_block(settled),
+            render_finding_disposition_block(reversal),
+        )
+        found = _finding_dispositions(snapshot, self._MCP, claimed=[self._CLAIMED])
+        assert found == (reversal, [])
+
+    def test_a_later_claimed_settlement_does_not_hide_a_claimed_reversal(self) -> None:
+        settled = _disposition_ledger()
+        reversal = _disposition_ledger(
+            outcome="REVERSED", recorded_at="2026-08-17T00:00:00Z"
+        )
+        again = _disposition_ledger(recorded_at="2026-08-18T00:00:00Z")
+        snapshot, _ = self._thread(
+            render_finding_disposition_block(settled),
+            render_finding_disposition_block(reversal),
+            render_finding_disposition_block(again),
+        )
+        found = _finding_dispositions(
+            snapshot, self._MCP, claimed=["IC_1", self._CLAIMED]
+        )
+        assert found == (reversal, [])
+
+    def test_a_refused_claimed_record_is_still_reported(self) -> None:
+        bad = _disposition_ledger(actor="")
+        snapshot, _ = self._thread(render_finding_disposition_block(bad))
+        enforceable, refused = _finding_dispositions(
+            snapshot, self._MCP, claimed=[self._CLAIMED]
+        )
+        assert enforceable == {}
+        assert [r.missing for r in refused] == [["actor"]]
+
+    def test_the_pass_reads_the_rows_claims(
+        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The row's reported ids reach the reviewer's prompt input."""
+        repo = make_git_repo("wt-reported")
+        served = _serve_comments(
+            monkeypatch,
+            [{"id": self._CLAIMED, "author": {"login": "op"}, "body": "OBJECTION"}],
+        )
+        task = _task()
+        task.posted_comments.append(
+            ClaimedComment(
+                comment_id=self._CLAIMED, session_id="s-0", stage=Stage.REVIEW
+            )
+        )
+        prepared = _prepare_review_pass(
+            task, repo, "main", config_branch="main", snapshots=served.ctx
+        )
+        prompts = "\n".join(prepared.prompts_by_role.values())
+        assert f"{CLAIMED_COMMENT_LABEL}\nOBJECTION" in prompts
+
+    @pytest.mark.parametrize("claimed", [False, True])
+    def test_the_pass_refuses_a_claimed_waiver_off_github(
+        self,
+        make_git_repo: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        claimed: bool,
+    ) -> None:
+        """One comment voids a finding, another settles one."""
+        voided = _make_voided_finding()
+        ledger = _disposition_ledger()
+        bodies = {
+            self._CLAIMED: render_voided_findings_block([voided]),
+            "IC_second": render_finding_disposition_block(ledger),
+        }
+        served = _serve_comments(
+            monkeypatch,
+            [
+                {"id": cid, "author": {"login": "op"}, "body": body}
+                for cid, body in bodies.items()
+            ],
+            github=False,
+            operator_ids=("op",),
+        )
+        task = _task()
+        if claimed:
+            task.posted_comments.extend(
+                ClaimedComment(comment_id=cid, session_id="s-0", stage=Stage.REVIEW)
+                for cid in bodies
+            )
+        prepared = _prepare_review_pass(
+            task,
+            make_git_repo("wt-waiver"),
+            "main",
+            config_branch="main",
+            snapshots=served.ctx,
+        )
+        assert prepared.voided_findings == ([] if claimed else [voided])
+        assert prepared.finding_dispositions == ({} if claimed else ledger)
 
 
 class TestRenderAdjudicatedFindingsBlock:

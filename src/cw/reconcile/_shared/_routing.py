@@ -43,6 +43,7 @@ from cw.models import (
     Stage,
     TicketTask,
 )
+from cw.posted_comments import record_posted_comments
 from cw.queue_rows import _add_usage_tokens
 from cw.reconcile import _deps
 from cw.reconcile._shared._constants import (
@@ -460,6 +461,9 @@ def _apply_sentinel_to_task(
     behaviour unchanged.
     """
     cw_session_id = session.id
+    # #4598: before the routing lock, which re-entry would raise on: a refused
+    # route saves nothing, and the comments it reports were still posted.
+    record_posted_comments(ticket_id, session, sentinel)
     with dev_queue_lock():
         store = load_dev_queue()
         # #1189: distinguishes "raced to terminal by a concurrent caller"

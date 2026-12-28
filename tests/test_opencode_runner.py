@@ -32,17 +32,12 @@ from cw.models.gate_job_rule import GATE_JOB_RULE
 from cw.models.review_severity_bar import REVIEW_SEVERITY_BAR
 from cw.opencode_clean_review import REVIEW_CONFIG_INSTRUCTION
 from cw.opencode_runner import (
-    GIT_STASH_RULE,
-    HOST_KILL_RULE,
-    INBOX_CHECK_RULE,
     OPENCODE_LOG_RELATIVE_PATH,
     OPENCODE_NO_OUTPUT,
     OPENCODE_NOT_FOUND,
-    PROCESS_WAIT_RULE,
     STAGE4A_MERGE_GATE,
     SUPPORTED_STAGES,
     RealOpencodeRunner,
-    _stage_preamble,
     _supports_v1_flags,
     build_argv,
     build_env,
@@ -54,6 +49,14 @@ from cw.opencode_runner import (
     resolve_finalize_command_file,
     stage_entry_marker,
     synthesize_opencode_result,
+)
+from cw.stage_preamble import (
+    COMMENT_PROVENANCE_RULE,
+    GIT_STASH_RULE,
+    HOST_KILL_RULE,
+    INBOX_CHECK_RULE,
+    PROCESS_WAIT_RULE,
+    _stage_preamble,
 )
 from cw.worktree import resolve_worker_tmpdir
 from tests._opencode_helpers import (
@@ -1382,9 +1385,13 @@ def test_build_stage_prompt_unsupported_stage_raises(tmp_path: Path) -> None:
 #: Re-pinned ON PURPOSE by #4606: the shared preamble gains ``INBOX_CHECK_RULE``
 #: after ``HOST_KILL_RULE``. Removing that sentence as well restores the
 #: pre-#3055 digests below.
+#: Re-pinned ON PURPOSE by #4598: the shared preamble gains
+#: ``COMMENT_PROVENANCE_RULE`` after ``INBOX_CHECK_RULE``, and the sentinel template
+#: gains ``posted_comment_ids`` and ``post_failure_reason``. Removing the sentence
+#: and the two keys restores the pre-#3055 digests below.
 _BLOCKING_REVIEW_PROMPT_SHA256 = {
-    None: "ccf012e2aada5f249deb81a527968bd18a59da0c699ad4db03aaff9def7db177",
-    "abc123": "7f23afc672337c473094a0840aa21ca1c6385177a7f4fb0877995f3d52124ab9",
+    None: "65d7fbe416749552514f5f60cd4720b37afeeaa8480042d8e411dbe7e89f569c",
+    "abc123": "4c2ca0225661e499ead786f958d43a827982ed2e6b2fcaed373c74b30de2acf4",
 }
 _PRE_3055_REVIEW_PROMPT_SHA256 = {
     None: "d6f3195f494af63e2dac66d20acbdf6a9da9bfbbff401153a577a3f2aea56f7a",
@@ -1413,6 +1420,8 @@ def test_review_prompt_differs_from_3038_by_the_tracker_and_stash_lines_only(
         .replace(f"{GIT_STASH_RULE} ", "", 1)
         .replace(f"{REVIEW_SEVERITY_BAR}\n", "", 1)
         .replace(GATE_JOB_RULE, "", 1)
+        .replace(f"{COMMENT_PROVENANCE_RULE} ", "", 1)
+        .replace(',\n  "posted_comment_ids": [],\n  "post_failure_reason": null', "", 1)
     )
     digest = hashlib.sha256(without.encode()).hexdigest()
     assert digest == _PRE_3055_REVIEW_PROMPT_SHA256[session_id]

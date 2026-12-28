@@ -363,6 +363,13 @@ ignore = [
 # off module import. Deferred import is the sanctioned mechanism, not a
 # workaround.
 "src/cw/dev_queue/crud.py" = ["PLC0415"]
+# posted_comments defers cw.dev_queue.crud and .storage inside functions:
+# dev_queue/crud.py imports posted_comments at module level to carry a
+# ticket's claims into a new row (#4598), so the reach back must be
+# function-level. It defers cw.dispatch.claimed_comments too: that module
+# imports posted_comments, and the Stop hook, which fires at every turn end,
+# must not load the dispatch package unless a reported id is pending.
+"src/cw/posted_comments.py" = ["PLC0415"]
 # read_only_guard (#4249) defers stage_verification.baseline,
 # codex_fix_loop.gate_autofix / cycle_restore / restore_report and
 # review_engine.constants inside functions: baseline imports

@@ -12,7 +12,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from pydantic import ValidationError
 
+from cw.events import record_event
 from cw.exceptions import CwError
+from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import OrchestratorEventType
 from cw.ticket_snapshot import (
     MAX_COMMENT_BODY_BYTES,
@@ -721,7 +723,7 @@ def test_record_with_unreadable_previous_still_records_snapshot(
 def test_conflict_event_failure_does_not_break_record(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    real = _record.record_event
+    real = record_event
 
     def _flaky(event_type: OrchestratorEventType, *args: Any, **kwargs: Any) -> Any:
         if event_type is OrchestratorEventType.TICKET_SNAPSHOT_AUTHOR_CONFLICT:
@@ -804,3 +806,31 @@ def test_codex_must_fix_reason_has_one_definition() -> None:
     }
     assert "auto_dev_result/schema/_vocab.py" in defining  # scan is not vacuous
     assert defining == {"auto_dev_result/schema/_vocab.py"}
+
+
+def test_record_snapshot_reports_unmarked_claim_once() -> None:
+    """#4598: one event per reported comment that lacks the agent marker."""
+    claims = [
+        {"comment_id": cid, "session_id": "s-0", "stage": "plan"}
+        for cid in ("IC_bare", "IC_marked", "IC_absent")
+    ]
+    seed_queue([make_task(posted_comments=claims)])
+    for revision in ("one", "two"):
+        record_snapshot(
+            make_snapshot_from(
+                [
+                    make_comment("IC_bare"),
+                    make_comment("IC_marked", body=f"x\n\n{AGENT_COMMENT_MARKER}"),
+                    make_comment("IC_other", body=revision),
+                ],
+                ticket_id=ACME_TICKET,
+                client=ACME,
+            )
+        )
+    (event,) = events_of(OrchestratorEventType.TICKET_CLAIMED_COMMENT_UNMARKED)
+    assert event.payload["comment_id"] == "IC_bare"
+    assert [c.unmarked_reported for c in queue_row().posted_comments] == [
+        True,
+        False,
+        False,
+    ]

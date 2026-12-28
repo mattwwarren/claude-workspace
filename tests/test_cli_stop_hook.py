@@ -28,12 +28,15 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NoReturn
+from unittest.mock import Mock
 
 import pytest
 from freezegun import freeze_time
 
+from cw._hook_context import _write_cw_context_locked
 from cw._lock_guard import held_locks
 from cw.auto_dev_result import AutoDevResult
+from cw.cli._sentinels import _parse_sentinel_from_transcript
 from cw.cli.stop_hook import headless, locked, sentinel
 from cw.config import load_state, save_state, state_file
 from cw.dev_queue import load_dev_queue, save_dev_queue
@@ -55,7 +58,7 @@ from cw.models import (
     SessionStatus,
     Stage,
 )
-from cw.reconcile import reconcile
+from cw.reconcile import _deps, reconcile
 from cw.reconcile._shared import SPAWN_GRACE_SECONDS, SentinelRouteOutcome
 from tests._clients_yaml import staged_client, write_clients_yaml
 from tests._reconcile_helpers import LockProbeDaemon, _stage_complete_payload
@@ -70,6 +73,8 @@ from tests._shared.stop_hook_context import (
     _write_hook_context_file,
     _write_stop_hook_transcript,
 )
+from tests._shared.ticket_context import issue_envelope_json
+from tests._tool_fakes import FakeGhCli
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -105,7 +110,7 @@ def test_signal_stop_defer_snapshots_bg_task_count_to_agent_spawn_stamp(
     pre_target = next(s for s in pre_state.sessions if s.id == session.id)
     pre_snapshot = pre_target.model_dump()
 
-    hook_stdin = {
+    hook_stdin: dict[str, object] = {
         "session_id": "claude-uuid-bg",
         "cwd": str(worktree),
         "hook_event_name": "Stop",
@@ -150,7 +155,7 @@ def test_signal_stop_clears_agent_spawn_stamp_when_bg_tasks_drain(
     assert pre_result.exit_code == 0
     assert _read_stamp(worktree)[AGENT_SPAWN_UNRESOLVED_COUNT_KEY] == 1
 
-    hook_stdin = {
+    hook_stdin: dict[str, object] = {
         "session_id": "claude-uuid-drain",
         "cwd": str(worktree),
         "hook_event_name": "Stop",
@@ -255,7 +260,7 @@ def test_signal_stop_stamp_write_fails_open_on_lock_contention(
     _write_hook_context_file(worktree)
     lock_path = worktree / ".claude" / "cw-context.json.lock"
 
-    hook_stdin = {
+    hook_stdin: dict[str, object] = {
         "session_id": "claude-uuid-locked",
         "cwd": str(worktree),
         "hook_event_name": "Stop",
@@ -443,7 +448,6 @@ def test_signal_stop_clear_reads_fresh_under_lock_after_concurrent_increment(
     worktree = tmp_path / "wt-fresh"
     worktree.mkdir()
     _write_hook_context_file(worktree, stamp={AGENT_SPAWN_UNRESOLVED_COUNT_KEY: 1})
-    real_write = command._write_cw_context_locked
     context_path = worktree / HOOK_CONTEXT_RELATIVE_PATH
 
     def _bump_then_write(
@@ -452,7 +456,7 @@ def test_signal_stop_clear_reads_fresh_under_lock_after_concurrent_increment(
         raw = json.loads(context_path.read_text(encoding="utf-8"))
         raw[AGENT_SPAWN_STAMP_KEY] = {AGENT_SPAWN_UNRESOLVED_COUNT_KEY: 2}
         context_path.write_text(json.dumps(raw), encoding="utf-8")
-        return real_write(cwd_value, mutate_fn)
+        return _write_cw_context_locked(cwd_value, mutate_fn)
 
     monkeypatch.setattr(command, "_write_cw_context_locked", _bump_then_write)
 
@@ -673,8 +677,6 @@ def test_parse_headless_sentinel_scans_transcript_once_when_cwd_is_worktree_path
     cwd_value = str(worktree / "nested") if nested_cwd else str(worktree)
     monkeypatch.setattr("cw._util.Path.home", lambda: tmp_path / "home")
     scanned: list[str] = []
-    real_scan = sentinel._parse_sentinel_from_transcript
-
     scanned_tickets: list[str | None] = []
 
     def _counting_scan(
@@ -682,7 +684,9 @@ def test_parse_headless_sentinel_scans_transcript_once_when_cwd_is_worktree_path
     ) -> object:
         scanned.append(cwd)
         scanned_tickets.append(ticket_id)
-        return real_scan(cwd, claude_session_id, ticket_id=ticket_id)
+        return _parse_sentinel_from_transcript(
+            cwd, claude_session_id, ticket_id=ticket_id
+        )
 
     monkeypatch.setattr(sentinel, "_parse_sentinel_from_transcript", _counting_scan)
     # #2566: the parse is parse-only -- no git, so no scope verification.
@@ -964,12 +968,14 @@ def test_prepare_sentinel_before_lock_prepares_when_emitted_result_unreconstruct
     session = _seed_headless_scope_case(
         tmp_path, monkeypatch, last_result={"status": "not-a-real-status"}
     )
-    real_prepare = locked._prepare_headless_sentinel
+    real_prepare = sentinel._prepare_headless_sentinel
     prepare_calls: list[object] = []
 
-    def _counting_prepare(*args: object, **kwargs: object) -> object:
-        prepare_calls.append(args)
-        return real_prepare(*args, **kwargs)
+    def _counting_prepare(
+        snapshot: Session, cwd: str, claude_session_id: object, ticket_id: object
+    ) -> object:
+        prepare_calls.append((snapshot, cwd, claude_session_id, ticket_id))
+        return real_prepare(snapshot, cwd, claude_session_id, ticket_id)
 
     monkeypatch.setattr(locked, "_prepare_headless_sentinel", _counting_prepare)
     scope_calls: list[Path | None] = []
@@ -1077,13 +1083,12 @@ def test_signal_stop_snapshot_failure_still_harvests_sentinel(
     because the in-lock fallback parse never runs git."""
     session = _seed_headless_scope_case(tmp_path, monkeypatch)
     assert session.worktree_path is not None
-    real_load = locked.load_state
 
     def _fail_pre_lock() -> CwState:
         if held_locks() == ():
             msg = "pre-lock sessions.json read failed"
             raise OSError(msg)
-        return real_load()
+        return load_state()
 
     monkeypatch.setattr(locked, "load_state", _fail_pre_lock)
     scope_calls: list[Path | None] = []
@@ -1247,12 +1252,14 @@ def test_signal_stop_prepared_sentinel_discarded_when_session_settles_before_loc
     is re-validated in-lock; the prepared value is dropped (idempotent no-op)."""
     session = _seed_headless_scope_case(tmp_path, monkeypatch)
     assert session.worktree_path is not None
-    real_prepare = locked._prepare_headless_sentinel
+    real_prepare = sentinel._prepare_headless_sentinel
     prepare_calls: list[object] = []
 
-    def _prepare_then_settle(*args: object, **kwargs: object) -> object:
-        prepare_calls.append(args)
-        prepared = real_prepare(*args, **kwargs)
+    def _prepare_then_settle(
+        snapshot: Session, cwd: str, claude_session_id: object, ticket_id: object
+    ) -> object:
+        prepare_calls.append((snapshot, cwd, claude_session_id, ticket_id))
+        prepared = real_prepare(snapshot, cwd, claude_session_id, ticket_id)
         state = load_state()
         next(
             s for s in state.sessions if s.id == session.id
@@ -1464,7 +1471,6 @@ def test_a_queue_read_failure_fails_open_and_warns(
     from cw.reconcile._shared import _routing
 
     worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo)
-    real = _routing.load_dev_queue
     reads: list[None] = []
 
     def _unreadable_once() -> DevQueueStore:
@@ -1472,7 +1478,7 @@ def test_a_queue_read_failure_fails_open_and_warns(
         if len(reads) == 1:
             msg = "queue unreadable"
             raise OSError(msg)
-        return real()
+        return load_dev_queue()
 
     monkeypatch.setattr(_routing, "load_dev_queue", _unreadable_once)
 
@@ -1494,10 +1500,8 @@ def test_a_client_config_failure_fails_open_and_warns(
     make_git_repo: Callable[..., Path],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    from cw.reconcile._shared import _routing
-
     worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo)
-    real = _routing._deps.load_effective_clients
+    real = _deps.load_effective_clients
     loads: list[None] = []
 
     def _unloadable_once() -> dict[str, ClientConfig]:
@@ -1507,7 +1511,7 @@ def test_a_client_config_failure_fails_open_and_warns(
             raise CwError(msg)
         return real()
 
-    monkeypatch.setattr(_routing._deps, "load_effective_clients", _unloadable_once)
+    monkeypatch.setattr(_deps, "load_effective_clients", _unloadable_once)
 
     with caplog.at_level(logging.WARNING):
         _stop_4145(worktree)
@@ -1594,3 +1598,126 @@ def test_a_reconcile_replay_leaves_the_impl_conflict_park(
         event_types=[OrchestratorEventType.SENTINEL_STAGE_MISMATCH],
     )
     assert pages == []
+
+
+# ---------------------------------------------------------------------------
+# #4598: the comment ids a result reports are looked up after the locks release
+# ---------------------------------------------------------------------------
+
+_POSTED_URL = "https://github.com/OWNER/REPO/issues/2566#issuecomment-900"
+_POSTED_NODE = "IC_kwDORXDxKc8AAAAB5JTa6A"
+
+
+def _seed_reporting_stop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+) -> tuple[Path, FakeGhCli]:
+    """A clean IMPL Stop whose emitted result reports one comment by URL."""
+    gh = FakeGhCli().install(monkeypatch)
+    worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo, conflict=False)
+    state = load_state()
+    (session,) = state.sessions
+    session.last_result = {
+        **_sentinel_payload_2566(),
+        "posted_comment_ids": [_POSTED_URL],
+    }
+    save_state(state)
+    return worktree, gh
+
+
+def _comments_reply() -> str:
+    envelope = json.loads(
+        issue_envelope_json(((_POSTED_NODE, "done", "2026-11-01T00:00:00Z"),))
+    )
+    envelope["comments"][0]["url"] = _POSTED_URL
+    return json.dumps({"comments": envelope["comments"]})
+
+
+def test_stop_converts_claim_after_locks_release(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+) -> None:
+    worktree, gh = _seed_reporting_stop(tmp_path, monkeypatch, make_git_repo)
+    gh.reply(
+        "issue", "view", _TICKET_2566, "--json", "comments", stdout=_comments_reply()
+    )
+
+    _stop_4145(worktree)
+
+    row = _only_row()
+    assert row.stage == Stage.REVIEW
+    assert [c.comment_id for c in row.posted_comments] == [_POSTED_NODE]
+    lookups = [
+        locks
+        for record, locks in zip(gh.records, gh.lock_snapshots, strict=True)
+        if "comments" in record.argv
+    ]
+    assert lookups == [()]
+
+
+def test_stop_survives_lookup_failure(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+) -> None:
+    worktree, _ = _seed_reporting_stop(tmp_path, monkeypatch, make_git_repo)
+
+    _stop_4145(worktree)
+
+    row = _only_row()
+    assert row.stage == Stage.REVIEW
+    (claim,) = row.posted_comments
+    assert (claim.comment_id, claim.looked_up) == (_POSTED_URL, False)
+
+
+def test_stop_survives_an_unexpected_lookup_error(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from cw.dispatch import claimed_comments
+
+    def _boom(*_args: object) -> None:
+        msg = "disk detail"
+        raise OSError(msg)
+
+    monkeypatch.setattr(claimed_comments, "resolve_ticket_claims", _boom)
+    worktree, _ = _seed_reporting_stop(tmp_path, monkeypatch, make_git_repo)
+
+    with caplog.at_level(logging.WARNING):
+        _stop_4145(worktree)
+
+    assert "claimed comment lookup skipped at session stop" in caplog.text
+    assert "disk detail" not in caplog.text
+
+
+def test_stop_without_a_reported_id_looks_nothing_up(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+) -> None:
+    from cw.dispatch import claimed_comments
+
+    lookup = Mock()
+    monkeypatch.setattr(claimed_comments, "resolve_ticket_claims", lookup)
+    worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo, conflict=False)
+    _stop_4145(worktree)
+    lookup.assert_not_called()
+
+
+def test_a_stop_without_a_ticket_reads_no_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cw.cli.stop_hook import command
+
+    read = Mock()
+    monkeypatch.setattr(command, "load_dev_queue", read)
+    command._look_up_claimed_comments(_make_daemon_session(), {})
+    read.assert_not_called()

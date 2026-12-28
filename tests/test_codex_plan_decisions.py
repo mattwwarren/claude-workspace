@@ -36,7 +36,9 @@ from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_runner import CodexRunResult
 from cw.context_queue_metadata import operator_resolutions_source
 from cw.gh import agent_marked_body
+from cw.models import Stage
 from cw.models.operator_resolution import OperatorResolution
+from cw.models.posted_comment import ClaimedComment
 from cw.plan_ledger import (
     DecisionPark,
     FindingKind,
@@ -605,11 +607,11 @@ def test_an_unobserved_requeue_reemits_and_reposts_idempotently(
     assert [entry.entry.marker for entry in h.entries()] == [marker]
 
 
-def _rewrite_book(h: Harness, **changes: object) -> None:
-    """Rewrite the draft's leading block with *changes*, keeping its body."""
+def _rewrite_book(h: Harness, *, applied: str | None) -> None:
+    """Rewrite the draft's leading block with *applied*, keeping its body."""
     draft = read_resume_draft(h.worktree)
     assert draft is not None
-    book = replace(on_disk_leading_block(h.worktree), **changes)
+    book = replace(on_disk_leading_block(h.worktree), applied=applied)
     write_plan_draft(h.worktree, draft.body, book=book)
 
 
@@ -686,3 +688,59 @@ def test_a_failed_park_record_blocks_codex_error(
     assert result.blocker.retry_eligible is False
     assert result.blocker.details == "plan ledger not recorded: OSError"
     assert h.entries() == []
+
+
+# --- reported comments (#4598) ---
+
+_APPLIED_ID = "IC_kwDORXDxKc8AAAAB5JTa6A"
+_URL_CLAIM = "https://github.com/OWNER/REPO/issues/42#issuecomment-900"
+
+
+def _park_with_applied_comment(
+    harness: Callable[..., Harness], *claims: str
+) -> Harness:
+    """An unanswered decision park whose draft was revised from a comment."""
+    resolutions = (
+        _APPLIED_ID,
+        "Answers\n<!-- auto-dev-preflight-resolutions -->\nR1: use redis",
+        "2026-11-01T00:00:00Z",
+    )
+    h = harness()
+    snapshot(h, [resolutions])
+    text = _park_first(h)
+    _rewrite_book(h, applied=f"comment:{_APPLIED_ID}")
+    h.runner.calls.clear()
+    redispatch(
+        h,
+        comments=[resolutions, _seen(text)],
+        plan_approved_at=_BEFORE,
+        plan_approved_fingerprint="f" * 64,
+        posted_comments=[
+            ClaimedComment(comment_id=c, session_id="s-0", stage=Stage.PLAN)
+            for c in claims
+        ],
+    )
+    return h
+
+
+def test_hold_reemits_park_with_applied_comment_source(
+    harness: Callable[..., Harness],
+) -> None:
+    """The held source reads as none, which is not an unapplied change."""
+    h = _park_with_applied_comment(harness, _URL_CLAIM)
+    again = _run_later(h)
+    assert h.runner.calls == []
+    assert again.status == _PENDING
+    assert row().plan_approved_at == _BEFORE
+
+
+def test_hold_does_not_reemit_over_a_claimed_applied_source(
+    harness: Callable[..., Harness],
+) -> None:
+    h = _park_with_applied_comment(harness, _APPLIED_ID, _URL_CLAIM)
+    _scan(h, PLAN)
+    stations(h, reviewer=[open_reply()])
+    _run_later(h)
+    assert h.runner.calls != []
+    assert row().plan_approved_at is None
+    assert on_disk_leading_block(h.worktree).applied == "none"

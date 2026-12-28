@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Any, Final
 from cw._git import git_output
 from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
 from cw.backend_mcp_config import declared_server_names
-from cw.bindings_block import bindings_block_for
+from cw.bindings_block import bindings_block_for, reads_through_gh
 from cw.branch_git_facts import git_facts
 from cw.codex_finalize._argv import (
     build_finalize_argv,
@@ -97,6 +97,7 @@ from cw.models import CODEX_BACKEND, OrchestratorEventType
 from cw.models.bindings import Harness
 from cw.models.branch import resolve_base_branch, resolve_feature_branch
 from cw.models.enums import StageIdentifier
+from cw.posted_comments import claim_hold, claimed_ids
 from cw.read_only_guard import FINALIZE_ROLE, ReadOnlyTurnRefusedError, TurnOwner
 from cw.review_adjudication import (
     DEFERRED_FINDINGS_RELATIVE_PATH,
@@ -327,7 +328,15 @@ def _document(
         stage="finalize",
         courier=courier_refresher(run.runner),
     )
-    ticket = ticket_text_from_snapshot(snapshot) if snapshot is not None else None
+    ticket = (
+        ticket_text_from_snapshot(
+            snapshot,
+            claimed_ids=claimed_ids(run.task),
+            held=reads_through_gh(run.client) and claim_hold(run.task),
+        )
+        if snapshot is not None
+        else None
+    )
     try:
         prompt = render_finalize_prompt(
             ticket_id=run.task.ticket_id,

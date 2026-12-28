@@ -12,7 +12,10 @@ from typing import Any
 
 import pytest
 
+from cw.config import save_state
+from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.dispatch.session_completions import (
+    _apply_events_to_store,
     _EventRow,
     _running_row_for_event,
     _session_last_result,
@@ -23,7 +26,9 @@ from cw.models import (
     OrchestratorEvent,
     OrchestratorEventType,
     QueueItemStatus,
+    Stage,
 )
+from cw.posted_comments import claimed_ids
 from cw.reconcile import _USAGE_LIMITED_MID_TURN_REASON
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 
@@ -193,3 +198,52 @@ class TestSessionLastResult:
         )
 
         assert _session_last_result(CwState(sessions=[session]), "s-1") is None
+
+
+class TestReportedComments:
+    """#4598: a completion stores the comment ids its result reports."""
+
+    _ID = "IC_kwDORXDxKc8AAAAB5JTa6A"
+
+    def _apply(self, **row: object) -> int:
+        """Apply a PLAN result to a REVIEW row, which the router refuses."""
+        session = _make_daemon_session(
+            id="sess-1",
+            client="test-client",
+            last_result={
+                "status": "stage_complete",
+                "stage_reached": "stage1_plan",
+                "posted_comment_ids": [self._ID],
+            },
+        )
+        save_state(CwState(sessions=[session]))
+        task = _make_ticket_task(
+            status=QueueItemStatus.RUNNING,
+            stage=Stage.REVIEW,
+            session_id="sess-1",
+            **row,
+        )
+        sibling = _make_ticket_task(status=QueueItemStatus.FAILED)
+        other = _make_ticket_task(ticket_id="T-2")
+        save_dev_queue(DevQueueStore(tasks=[task, sibling, other]))
+        event = OrchestratorEvent(
+            type=OrchestratorEventType.SESSION_COMPLETED,
+            payload={
+                "session_id": "sess-1",
+                "ticket_id": "T-1",
+                "client": "test-client",
+            },
+        )
+        return _apply_events_to_store(load_dev_queue(), [event], {})
+
+    def test_claims_saved_without_advance(self) -> None:
+        assert self._apply() == 0
+        owner, sibling, other = load_dev_queue().tasks
+        assert claimed_ids(owner) == claimed_ids(sibling) == {self._ID}
+        assert claimed_ids(other) == frozenset()
+
+    def test_a_sibling_is_saved_when_the_row_already_held_the_claim(self) -> None:
+        held = {"comment_id": self._ID, "session_id": "sess-1", "stage": "plan"}
+        assert self._apply(posted_comments=[held]) == 0
+        _, sibling, _ = load_dev_queue().tasks
+        assert claimed_ids(sibling) == {self._ID}

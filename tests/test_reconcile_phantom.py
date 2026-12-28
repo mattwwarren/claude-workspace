@@ -2809,6 +2809,62 @@ def test_act_on_phantom_salvage_completion_routes_queue_and_emits_event(
     assert events[0].payload["crashed"] is False
 
 
+def test_phantom_salvage_stores_posted_ids_on_every_row(
+    tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cw.reconcile import ProposedAction, ReapCandidate, _act_on_phantom_candidates
+
+    monkeypatch.setattr(
+        "cw.reconcile._deps.get_native_daemon_client",
+        FakeNativeDaemonClient,
+    )
+    tid = "phantom-salv-claim"
+    started_at = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+    state = CwState(sessions=[_mk_phantom_daemon_session(tid, started_at)])
+    save_state(state)
+    save_dev_queue(
+        DevQueueStore(
+            tasks=[
+                TicketTask(
+                    ticket_id=tid,
+                    client="client-a",
+                    status=QueueItemStatus.RUNNING,
+                    session_id=tid,
+                ),
+                TicketTask(
+                    ticket_id=tid,
+                    client="client-a",
+                    status=QueueItemStatus.CANCELLED,
+                ),
+            ]
+        )
+    )
+    payload = _shipped_salvage_payload()
+    payload["ticket_id"] = tid
+    payload["posted_comment_ids"] = ["IC_claim"]
+    candidate = ReapCandidate(
+        session_id=tid,
+        proposed_action=ProposedAction.SALVAGE_COMPLETION,
+        ticket_id=tid,
+        salvage_result=AutoDevResult.model_validate(payload),
+        salvage_csid="csid-phantom-claim",
+        client="client-a",
+        worktree_path=None,
+    )
+
+    call_and_drain(
+        _act_on_phantom_candidates,
+        state,
+        [candidate],
+        now=datetime(2026, 1, 1, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert [
+        [(claim.comment_id, claim.session_id) for claim in task.posted_comments]
+        for task in load_dev_queue().tasks
+    ] == [[("IC_claim", tid)], [("IC_claim", tid)]]
+
+
 def test_phantom_salvage_operator_unavailable_stamps_awaiting_operator(
     tmp_config_dir: Path,
     tmp_path: Path,

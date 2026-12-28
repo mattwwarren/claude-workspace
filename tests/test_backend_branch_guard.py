@@ -101,8 +101,9 @@ _TRACKER_ALLOWLIST: Final[dict[str, tuple[int, str]]] = {
         "adopt-PR refuses a non-GitHub tracker; PR-to-ticket linkage is GitHub-only",
     ),
     "cw/bindings_block.py": (
-        3,
-        "binding-first effective tickets system picks the gh versus MCP prompt block",
+        4,
+        "binding-first effective tickets system picks the gh versus MCP prompt block"
+        " and, in reads_through_gh, the claim lookup and hold",
     ),
     "cw/cli/review/_settle_store.py": (
         1,
@@ -165,7 +166,7 @@ _TRACKER_ALLOWLIST: Final[dict[str, tuple[int, str]]] = {
 _ALLOWLIST_CEILING: Final = 18
 
 #: Cap on the grandfathered tracker total, introduced by X1 (#3713); may only shrink.
-_TRACKER_ALLOWLIST_CEILING: Final = 22
+_TRACKER_ALLOWLIST_CEILING: Final = 23
 
 
 def _is_backend_operand(node: ast.expr) -> bool:

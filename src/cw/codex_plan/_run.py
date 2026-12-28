@@ -130,6 +130,7 @@ from cw.models import CODEX_BACKEND, OrchestratorEventType
 from cw.models.bindings import Harness, TicketsBinding
 from cw.models.enums import StageIdentifier
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.posted_comments import claim_hold, claimed_ids
 from cw.read_only_guard import PLAN_ROLE, ReadOnlyTurnRefusedError, TurnOwner
 from cw.stage_verification.plan_gates import (
     ApprovalCheck,
@@ -333,7 +334,10 @@ class _Run:
         ticket = None
         if target.github:
             ticket = prefetch_ticket(
-                self.task.ticket_id, cwd=self.client.workspace_path
+                self.task.ticket_id,
+                cwd=self.client.workspace_path,
+                claimed_ids=claimed_ids(self.task),
+                held=claim_hold(self.task),
             )
             if ticket is None:
                 return self.blocked(
@@ -351,6 +355,7 @@ class _Run:
                     self.client, Harness.CODEX, self.task.ticket_id
                 ),
                 facts=facts,
+                claimed_ids=claimed_ids(self.task),
             )
         except RenderError as exc:
             return self.blocked(
@@ -464,7 +469,7 @@ def _settle_claims(
         round_.settlements,
         park=state.park,
         settled=run.book.block.settled,
-        comment_ids=[str(comment["id"]) for comment in state.observation.comments],
+        comment_ids=[str(c["id"]) for c in state.observation.granting_comments],
         row_rounds=[resolution.round for resolution in run.task.operator_resolutions],
     )
     run.book.update(settled=(*run.book.block.settled, *outcome.settled_entries()))

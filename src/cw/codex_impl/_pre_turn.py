@@ -10,12 +10,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
+from cw.bindings_block import reads_through_gh
 from cw.branch_git_facts import GitFacts, git_facts
 from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates
 from cw.codex_impl._resume import bound_operator_comments, resume_note
 from cw.dev_queue.next_commands import dev_queue_command
 from cw.models.branch import resolve_feature_branch
 from cw.plan_copy import PlanCopyRefusedError
+from cw.posted_comments import claim_hold, claimed_ids
 from cw.pr_hydrate import _resolve_repo_slug
 from cw.scope_grants import carry_scope_grants
 from cw.stage_verification.baseline import (
@@ -189,7 +191,13 @@ def _resume_note(run: _Run, reentry: ReentryPlan | None, facts: GitFacts) -> str
     files = repair_allowed_files(
         run.worktree, fork_point=facts["fork_point"], approved=()
     )
-    return resume_note(reentry, facts, files or ())
+    return resume_note(
+        reentry,
+        facts,
+        files or (),
+        claimed_ids=claimed_ids(run.task),
+        held=reads_through_gh(run.client) and claim_hold(run.task),
+    )
 
 
 def _probe(run: _Run, reentry: ReentryPlan | None) -> ProbeOutcome:

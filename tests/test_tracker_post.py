@@ -722,3 +722,37 @@ def test_unwrap_part_round_trips_a_crlf_split() -> None:
 )
 def test_unwrap_part_bad_label_is_none(body: str) -> None:
     assert tp.unwrap_part(body, 1, 2) is None
+
+
+# ---------------------------------------------------------------------------
+# The posted comment's id (#4598)
+# ---------------------------------------------------------------------------
+
+
+def test_posted_part_carries_the_comment_id(tracker: _FakeTracker) -> None:
+    result = tp.post_parts(TICKET, ("one",), cwd=None)
+    assert [p.id for p in result.posted] == [_observed_comments()[0]["id"]]
+
+
+def test_readback_failure_leaves_id_null(tracker: _FakeTracker) -> None:
+    tracker.hide_until_fetch = 1_000
+    result = tp.post_parts(TICKET, ("one",), cwd=None)
+    assert result.reason is tp.PostReason.READBACK_MISSING
+    assert [(p.url, p.id) for p in result.posted] == [(f"{URL_BASE}1", None)]
+
+
+def test_a_mismatched_readback_keeps_the_id(tracker: _FakeTracker) -> None:
+    """The comment exists, so the session can still report it."""
+    tracker.store = lambda body: body + " changed"
+    result = tp.post_parts(TICKET, ("one",), cwd=None)
+    assert result.reason is tp.PostReason.READBACK_MISMATCH
+    assert [p.id for p in result.posted] == [_observed_comments()[0]["id"]]
+
+
+def test_a_non_text_id_reads_as_none(tracker: _FakeTracker) -> None:
+    entry = {**_comment(f"{URL_BASE}1", agent_marked_body("one")), "id": 5}
+    tracker.results = [_proc(0, f"{URL_BASE}1\n")]
+    tracker.comments.append(entry)
+    result = tp.post_parts(TICKET, ("one",), cwd=None)
+    assert result.status is tp.PostStatus.POSTED
+    assert [p.id for p in result.posted] == [None]

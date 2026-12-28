@@ -35,6 +35,8 @@ from cw.auto_dev_result.schema._validators import (
     _has_usable_premise_text,
     _has_usable_question,
     _reject_empty_string_items,
+    normalize_post_failure_reason,
+    normalize_posted_comment_ids,
 )
 from cw.auto_dev_result.schema._vocab import (
     _LOGGER_NAME,
@@ -168,6 +170,23 @@ class AutoDevResult(BaseModel):
     # Checkpoint 1 tell "approved, and the text is unchanged" from "approved,
     # but this is a different draft now".
     plan_draft_fingerprint: str | None = None
+    # GitHub #4598 (RFC 0028 H2): the ids (GitHub node id, or the URL) of the
+    # tracker comments this session posted itself, and why a post failed. cw
+    # keeps the ids on the row (cw.posted_comments), where they only take
+    # authority away from a comment. Optional and never a reason to reject a
+    # result, so both are normalized rather than validated.
+    posted_comment_ids: list[str] = Field(default_factory=list)
+    post_failure_reason: str | None = None
+
+    @field_validator("posted_comment_ids", mode="before")
+    @classmethod
+    def _normalize_posted_comment_ids(cls, v: object) -> list[str]:
+        return normalize_posted_comment_ids(v)
+
+    @field_validator("post_failure_reason", mode="before")
+    @classmethod
+    def _normalize_post_failure_reason(cls, v: object) -> str | None:
+        return normalize_post_failure_reason(v)
 
     @field_validator("cost_usd")
     @classmethod

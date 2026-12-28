@@ -73,9 +73,21 @@ BODY = "## Files Modified\n- src/x.py\n\n**Scope tier:** large\n"
 
 
 def _observe(
-    *comments: SnapshotComment, ctx: SnapshotContext = _CTX, body: str = BODY
+    *comments: SnapshotComment,
+    ctx: SnapshotContext = _CTX,
+    body: str = BODY,
+    claimed: tuple[str, ...] = (),
 ) -> TrackerObservation:
-    return observe_tracker(stream_snapshot(comments, body=body), ctx)
+    return observe_tracker(
+        stream_snapshot(comments, body=body),
+        ctx,
+        claimed_ids=frozenset(claimed),
+        claim_hold=False,
+    )
+
+
+def _unobserved() -> TrackerObservation:
+    return observe_tracker(None, _CTX, claimed_ids=frozenset(), claim_hold=False)
 
 
 def _approving(
@@ -83,9 +95,10 @@ def _approving(
     ctx: SnapshotContext = _CTX,
     sources: tuple[str, ...] = (),
     resolutions: str | None = None,
+    claimed: tuple[str, ...] = (),
 ) -> str | None:
     return approving_comment(
-        _observe(*comments, ctx=ctx),
+        _observe(*comments, ctx=ctx, claimed=claimed),
         settled_sources=sources,
         resolutions_source=resolutions,
     )
@@ -161,7 +174,7 @@ class TestIdentity:
     def test_an_unobserved_snapshot_never_approves(self) -> None:
         assert (
             approving_comment(
-                observe_tracker(None, _CTX), settled_sources=(), resolutions_source=None
+                _unobserved(), settled_sources=(), resolutions_source=None
             )
             is None
         )
@@ -320,9 +333,7 @@ class TestAlternate:
 
     def test_an_unobserved_snapshot_or_missing_row_approval_ends_it(self) -> None:
         assert (
-            alternate_holds(
-                self._task(), observe_tracker(None, _CTX), self._last_evaluated()
-            )
+            alternate_holds(self._task(), _unobserved(), self._last_evaluated())
             is False
         )
         no_row = make_task()
@@ -493,3 +504,40 @@ class TestGate:
         parked = check_large_tier_approval(_large(tmp_path), task, "FP")
         assert parked.result.status == "plan_pending_approval"
         assert parked.mismatch == ("OTHER", "FP")
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [_CTX, SnapshotContext(github=False, operator_ids=(OPERATOR,))],
+    ids=["github", "mcp"],
+)
+class TestReportedComments:
+    """#4598: a claim takes a grant away; it never takes an objection away."""
+
+    _OBJECTION = "IC_kwDORXDxKc8AAAAB5JTa6A"
+
+    def _objection(self) -> SnapshotComment:
+        return make_comment(
+            self._OBJECTION,
+            body="wait, do not ship this",
+            author_id=OPERATOR,
+            created_at="2026-12-20T12:00:00Z",
+        )
+
+    def test_a_claimed_token_does_not_approve(self, ctx: SnapshotContext) -> None:
+        token = token_comment()
+        assert _approving(park_comment(), token, ctx=ctx) == token.id
+        assert _approving(park_comment(), token, ctx=ctx, claimed=(token.id,)) is None
+
+    def test_session_claiming_operator_objection_does_not_keep_approval(
+        self, ctx: SnapshotContext
+    ) -> None:
+        comments = (park_comment(), token_comment(), self._objection())
+        assert _approving(*comments, ctx=ctx) is None
+        assert _approving(*comments, ctx=ctx, claimed=(self._OBJECTION,)) is None
+
+    def test_a_claimed_objection_still_ends_the_authority_delta(
+        self, ctx: SnapshotContext
+    ) -> None:
+        observation = _observe(self._objection(), ctx=ctx, claimed=(self._OBJECTION,))
+        assert not no_authority_delta(_APPROVED_AT, observation)

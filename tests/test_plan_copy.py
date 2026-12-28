@@ -464,5 +464,5 @@ def test_the_field_round_trips_and_sits_after_the_approval_fingerprint() -> None
     )
 
 
-def test_schema_version_is_69() -> None:
-    assert DEV_QUEUE_SCHEMA_VERSION == 69
+def test_schema_version_is_70() -> None:
+    assert DEV_QUEUE_SCHEMA_VERSION == 70

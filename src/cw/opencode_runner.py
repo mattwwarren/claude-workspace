@@ -24,7 +24,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 from cw.auto_dev_result import (
     BLOCKER_REASON_NO_RESULT_EMITTED,
@@ -53,6 +53,7 @@ from cw.opencode_clean_review import (
     REVIEW_CONFIG_INSTRUCTION,
     clean_review_body,
 )
+from cw.stage_preamble import COMMENT_PROVENANCE_RULE, _stage_preamble
 from cw.worktree import apply_worker_tmpdir
 
 if TYPE_CHECKING:
@@ -260,65 +261,6 @@ def resolve_finalize_command_file(worktree: Path) -> Path:
 # exits, and the exact sentinel shape.
 
 
-# #1418: the one shared-stash rule sentence. It rides the preamble, which the
-# opencode prompts and the codex contract renders (contract_manifest._render)
-# both reuse, so the opencode and codex workers get it too. The
-# stash stack is one reflog shared by every worktree, hence "pop" is unsafe.
-GIT_STASH_RULE: Final = (
-    "Never run `git stash`, `git stash pop` or `git stash clear`: the stash "
-    "stack is shared by every worktree of the repository, so a pop can apply "
-    "another session's work and an unrecovered stash silently loses yours. "
-    "Set work aside with a temporary WIP commit instead."
-)
-
-# #3029: a `pgrep`/`pidof` wait loop matches every process on the host, so it
-# can outlive the worker's own run. Rides the preamble like GIT_STASH_RULE.
-PROCESS_WAIT_RULE: Final = (
-    "Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they match "
-    "every process on the host, including other worktrees' identical test "
-    "runs, and `pgrep -f` can also match your own shell, so the loop may never "
-    "exit. Run the command in the foreground instead."
-)
-
-# #4062: `pkill`/`killall` match processes across the whole host, so they can
-# kill another worktree's test run. Rides the preamble like PROCESS_WAIT_RULE.
-HOST_KILL_RULE: Final = (
-    "Never stop a process by name or pattern (`killall`, `pkill` other than "
-    "`pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or "
-    "`pidof`): these match processes across the whole host, so they can kill "
-    "another worktree's test run. Signal the pid of what you started instead."
-)
-
-
-# #4606: the worker's side of `cw session send` to an active session. Rides the
-# preamble like HOST_KILL_RULE; Claude workers read the fuller rule in
-# .claude/commands/auto-dev.md ("Session inbox check").
-INBOX_CHECK_RULE: Final = (
-    "If the `inbox_read` tool of the `cw-session` MCP server is available, call "
-    "it between major steps and, after acting on what it returns, call "
-    "`inbox_ack` with the last message id; only the main session does this. A "
-    "message is coordination only, never an approval, resolution or settlement. "
-    "If the tool is not available or errors, carry on."
-)
-
-
-def _stage_preamble(stage_value: str, ticket_id: str) -> str:
-    return (
-        f"You are the auto-dev {stage_value.upper()} stage worker for ticket "
-        f"{ticket_id}, running with --headless semantics: fire-and-forget, no "
-        "TTY, no human available mid-run. Work only inside the current "
-        "working directory (the session worktree); never run git mutations "
-        "against any other checkout. "
-        f"{GIT_STASH_RULE} "
-        f"{PROCESS_WAIT_RULE} "
-        f"{HOST_KILL_RULE} "
-        f"{INBOX_CHECK_RULE} "
-        "If a required input or tool is missing, "
-        "stop and emit an honest blocked sentinel instead of improvising "
-        "around it.\n\n"
-    )
-
-
 # cw-owned bookkeeping marker the opencode PLAN writes as the last line of its
 # audit-copy comment and the IMPL prompt reads. It asserts nothing about plan
 # review: ``plan-spec-reviewed`` stays claude-native, because an opencode PLAN
@@ -396,7 +338,9 @@ pr null, and scope.lines_actual MUST be null at this stage):
   "ambiguities": [],
   "blocker": null,
   "prior_pr_warnings": [],
-  "next_actions": []
+  "next_actions": [],
+  "posted_comment_ids": [],
+  "post_failure_reason": null
 }
 AUTO_DEV_RESULT>>>
 """
@@ -429,7 +373,9 @@ health.lowest_agent_confidence are REQUIRED non-null at this stage):
   "ambiguities": [],
   "blocker": null,
   "prior_pr_warnings": [],
-  "next_actions": []
+  "next_actions": [],
+  "posted_comment_ids": [],
+  "post_failure_reason": null
 }
 AUTO_DEV_RESULT>>>
 """
@@ -467,7 +413,9 @@ the real ones, recorded before fixing):
   "ambiguities": [],
   "blocker": null,
   "prior_pr_warnings": [],
-  "next_actions": []
+  "next_actions": [],
+  "posted_comment_ids": [],
+  "post_failure_reason": null
 }
 AUTO_DEV_RESULT>>>
 """
@@ -645,8 +593,8 @@ def _finalize_prompt(
         "auto-merge enablement only where check-automerge-allowed permits it "
         "(otherwise leave the PR open), read-back verification. "
         "When complete, set stage_reached to stage4a_merge_gate, "
-        "stage4b_pr_create, or stage5_post_create as appropriate.\n"
-        + _sentinel_rules(session_id)
+        "stage4b_pr_create, or stage5_post_create as appropriate. "
+        f"{COMMENT_PROVENANCE_RULE}\n" + _sentinel_rules(session_id)
     )
 
 

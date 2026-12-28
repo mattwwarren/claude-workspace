@@ -13,6 +13,12 @@ show (deleted, unbound, partial or unavailable snapshot) never revokes: the
 round parks for the operator, blocked ``agent_block`` and retry-eligible,
 with the approval standing and the draft untouched.
 
+A comment a session reported posting grants nothing (#4598). When the applied
+comment source is claimed afterwards and no other source is current, the approval
+is revoked and no revision runs. While an unresolved claim holds the ticket's
+comment grants, an unclaimed applied source is kept, and a newer marker comment
+parks the round retry-eligible with the approval standing.
+
 The codex fast path takes an approved draft in two ways, both with no turn:
 fingerprint equality with the row approval, or the operator-authority alternate
 (``OPERATOR_APPROVAL_NO_DELTA``, #3465), which holds only while no operator
@@ -21,7 +27,8 @@ live body's. A row delta never takes the alternate. cw persists the
 ``body_sha`` component that the alternate reads.
 
 A requeue of an unanswered decision park (no newer resolution, no unapplied
-source, no tracker delta) re-emits that park before any of this (#4256).
+source, no tracker delta) re-emits that park before any of this (#4256). An
+applied comment source that only the hold hides is not unapplied (#4598).
 """
 
 from __future__ import annotations
@@ -35,7 +42,7 @@ from typing import TYPE_CHECKING, Any, Final
 from cw.auto_dev_result import AutoDevResult, Health
 from cw.auto_dev_result.schema._vocab import AGENT_BLOCK_BLOCKER_REASON
 from cw.codex_plan._approval import alternate_holds
-from cw.codex_plan._decisions import reemit_unanswered
+from cw.codex_plan._decisions import applied_source_claimed, reemit_unanswered
 from cw.codex_plan._exits import _Exit, _with_friction
 from cw.codex_plan._result import (
     PLAN_AMBIGUITIES_PENDING,
@@ -75,6 +82,7 @@ from cw.plan_fingerprint import (
     compute_plan_draft_fingerprint,
     is_plan_draft_fingerprint,
 )
+from cw.posted_comments import claim_hold, claimed_ids, unresolved_claims
 from cw.stage_verification.plan_gates import PLAN_STAGE_COMPLETE, has_approval_evidence
 
 if TYPE_CHECKING:
@@ -103,6 +111,7 @@ NO_SCOPE_TIER: Final = "no_scope_tier"
 REVOKE_SOURCE: Final = "codex_plan_resume"
 REVOKE_REASON: Final = "preflight_resolutions_delta"
 UNOBSERVED_FRICTION_PREFIX: Final = "resolutions-source-unobserved: "
+HELD_FRICTION_PREFIX: Final = "posted-comment-id-unresolved: "
 _UTC_FORMAT: Final = "%Y-%m-%dT%H:%M:%SZ"
 #: The Step 4c EXIT park statuses: the round counter counts only these.
 EXIT_STATUSES: Final = frozenset({PLAN_AMBIGUITIES_PENDING, PLAN_PREMISES_PENDING})
@@ -130,7 +139,12 @@ class TrackerState:
 def tracker_state(
     snapshot: TicketSnapshot | None, ctx: SnapshotContext, task: TicketTask
 ) -> TrackerState:
-    observation = observe_tracker(snapshot, ctx)
+    observation = observe_tracker(
+        snapshot,
+        ctx,
+        claimed_ids=claimed_ids(task),
+        claim_hold=claim_hold(task),
+    )
     return TrackerState(
         observation=observation,
         source=discover_resolutions_source(task.operator_resolutions, observation),
@@ -298,7 +312,7 @@ def _resolutions_text(run: _Run, state: TrackerState, source: str) -> str:
     comment_id = source.removeprefix(COMMENT_SOURCE_PREFIX)
     bodies = [
         str(c.get("body", ""))
-        for c in state.observation.comments
+        for c in state.observation.granting_comments
         if str(c["id"]) == comment_id
     ]
     return bodies[-1] if bodies else ""
@@ -427,19 +441,76 @@ def _unobserved_park(run: _Run, applied: str) -> _Exit:
     return dataclasses.replace(exit_, result=_with_friction(exit_.result, [token]))
 
 
+def _held_park(run: _Run, newest: str) -> _Exit:
+    """The park for a newer marker comment the hold does not let cw apply (#4598)."""
+    ids = ", ".join(unresolved_claims(run.task))
+    exit_ = run.blocked(
+        STAGE_PLAN_GENERATED,
+        AGENT_BLOCK_BLOCKER_REASON,
+        f"the resolutions comment {newest} cannot be applied yet: a session reported "
+        f"posting {ids}, which cw could not match to a comment of this ticket, so "
+        "no comment grants anything. The plan approval stands. To unblock: "
+        "re-dispatch once the comment lookup succeeds, or record a row resolution "
+        "with cw dev-queue resolve.",
+        retry_eligible=True,
+        plan_draft_fingerprint=draft_fingerprint_on_disk(run.worktree),
+    )
+    token = (
+        f"{HELD_FRICTION_PREFIX}{ids} not matched to a comment; resolutions comment "
+        f"{newest} is held, approval left standing"
+    )
+    return dataclasses.replace(exit_, result=_with_friction(exit_.result, [token]))
+
+
+def _held_gate(run: _Run, state: TrackerState) -> _Exit | None:
+    """Under the hold, with no claimed applied source: keep it, or park.
+
+    The markers are read claim-blind: a newer one is a delta cw cannot judge yet.
+    """
+    applied = run.book.block.applied
+    markers = state.observation.marker_comment_ids()
+    if markers and applied != f"{COMMENT_SOURCE_PREFIX}{markers[-1]}":
+        return _held_park(run, markers[-1])
+    if applied is None:
+        run.book.update(applied=SOURCE_NONE)
+    return None
+
+
+def _revoke_claimed_source(run: _Run, body: str) -> GateOutcome | _Exit:
+    """The applied comment turned out to be a session's own: revoke, no revision.
+
+    No attempt is recorded, so the round goes on to its normal turn; the draft
+    keeps the text it was revised with, and the lost approval sends it back for
+    sign-off.
+    """
+    revoked = _revoke_approval(run)
+    if isinstance(revoked, _Exit):
+        return revoked
+    revoked.book.update(applied=SOURCE_NONE)
+    written = _checkpoint(revoked, body)
+    if written is not None:
+        return written
+    return GateOutcome(revoked, body, fast_path_reason(revoked.task, body))
+
+
 def _channel_gate(
     run: _Run, target: _McpTarget, body: str, state: TrackerState, current: str
 ) -> GateOutcome | _Exit | None:
     """A non-row current source against the applied one; ``None``: no delta."""
     applied = run.book.block.applied
-    if _is_channel_source(applied):
-        if not source_observed(str(applied), state.observation):
-            return _unobserved_park(run, str(applied))
-        if current != applied:
-            return _non_row_delta(run, target, body, state, current)
-        return None
+    channel = _is_channel_source(applied)
+    if channel and not source_observed(str(applied), state.observation):
+        return _unobserved_park(run, str(applied))
     if current != SOURCE_NONE:
+        if channel and current == applied:
+            return None
         return _non_row_delta(run, target, body, state, current)
+    # A claimed applied source is revoked whatever else is held or newer.
+    claimed = applied_source_claimed(applied, claimed_ids(run.task))
+    if state.observation.held and not claimed:
+        return _held_gate(run, state)
+    if channel:
+        return _revoke_claimed_source(run, body)
     if applied is None:
         run.book.update(applied=SOURCE_NONE)
     return None

@@ -337,11 +337,17 @@ from cw.models.enums import Stage
 #      queue drops the field, and the row returns to that legacy recovery
 #      (outbox entry, then ticket comment). Take the next free number at merge
 #      if another PR takes v69 first.
+# v70: added TicketTask.posted_comments (GitHub #4598, RFC 0028 H2) — the
+#      tracker comments sessions reported posting (ClaimedComment). The filler
+#      gives a pre-v70 row an empty list. DOWNGRADE HAZARD: an older cw that
+#      re-saves the queue drops the claims, so an unmarked comment a session
+#      posted counts as operator text again (the dangerous direction). Take the
+#      next free number at merge if another PR takes v70 first.
 # #4331 (no version bump): removed TicketTask.review_engine_allows; a row
 #      carrying it loads and the key is dropped at the next save.
 # #4506 (no version bump): OperatorResolution.parked_session_id; an older cw
 #      drops it on save and the decision re-parks as before.
-DEV_QUEUE_SCHEMA_VERSION = 69
+DEV_QUEUE_SCHEMA_VERSION = 70
 # Provenance of a v48 review approval: the human `approve` or the gate recipe.
 ReviewApproverKind = Literal["operator", "recipe"]
 DEFAULT_LANE: str = "default"

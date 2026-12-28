@@ -38,7 +38,7 @@ from cw.models import (
 )
 from cw.models.worktree_isolation_rule import WORKTREE_ISOLATION_RULE
 from cw.native_daemon import get_native_daemon_client
-from cw.opencode_runner import HOST_KILL_RULE
+from cw.stage_preamble import HOST_KILL_RULE
 from cw.worktree import (
     ReuseRefreshOptions,
     ReuseRefreshReport,

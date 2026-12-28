@@ -4,13 +4,13 @@
 "signal-stop")``): it handles the ``background_tasks`` deferral and the
 ``agent_spawn_stamp`` writes, delegates the ``sessions_lock`` window to
 ``locked._resolve_stop_under_lock``, and then -- after the lock releases --
-emits ``SESSION_COMPLETED``, pages ``sentinel_unroutable`` and stops the
-native daemon worker. Both ``get_native_daemon_client().stop(...)`` calls live
-here, outside the lock. Every early return is recorded through
-``early_return`` (#4034). Imports ``_constants``, ``payload``,
-``agent_stamp``, ``staged_emit``, ``early_return``, ``gate_wait`` and
-``locked``; never
-``sessions_lock`` or ``load_state``.
+looks up reported comment ids (#4598), emits ``SESSION_COMPLETED``, pages
+``sentinel_unroutable`` and stops the native daemon worker. Both
+``get_native_daemon_client().stop(...)`` calls live here, outside the lock.
+Every early return is recorded through ``early_return`` (#4034). Imports
+``_constants``, ``payload``, ``agent_stamp``, ``staged_emit``,
+``early_return``, ``gate_wait`` and ``locked``; never ``sessions_lock`` or
+``load_state``.
 Split out of the flat ``cli/stop_hook.py`` (#2496).
 """
 
@@ -48,9 +48,12 @@ from cw.cli.stop_hook.locked import (
 )
 from cw.cli.stop_hook.payload import _resolve_signal_stop_context
 from cw.cli.stop_hook.staged_emit import _peek_staged_emit_result
+from cw.dev_queue import load_dev_queue
 from cw.events import record_event
+from cw.exceptions import CwError
 from cw.models import OrchestratorEventType
 from cw.native_daemon import get_native_daemon_client
+from cw.posted_comments import look_up_pending_claims
 from cw.reconcile import holds_staged_emit_result
 from cw.spawn_hooks import remove_main_checkout_hook_files
 
@@ -152,6 +155,7 @@ def signal_stop() -> None:
         record_stop_early_return(locked.reason, identity, locked.session)
         return
     session, claude_session_id, resolution = locked
+    _look_up_claimed_comments(session, context)
 
     if resolution.rescued is None:
         _record_unrouted_early_return(identity, session, resolution)
@@ -197,6 +201,32 @@ def signal_stop() -> None:
     # missing-binary / timeout errors rather than failing the hook.
     if session.surface_ref is not None:
         get_native_daemon_client().stop(session.surface_ref)
+
+
+def _look_up_claimed_comments(session: Session, context: dict[str, object]) -> None:
+    """Look up the comment ids this session's result reported (#4598).
+
+    ``sessions_lock`` is released, so ``gh`` may run. Runs whatever the route
+    decided: the ids are stored either way. Never fails the hook; the dispatch
+    tick retries what is left.
+    """
+    ticket_id = _context_str(context, "ticket_id")
+    if not ticket_id:
+        return
+    try:
+        rows = load_dev_queue().tasks
+    except (OSError, ValueError, CwError) as exc:
+        # Why INFO: the row lookup under the lock already warned about the queue.
+        logger.info("claimed comment lookup: queue unread: %s", type(exc).__name__)
+        return
+    try:
+        look_up_pending_claims(rows, session.client, ticket_id)
+    except (OSError, ValueError, CwError) as exc:
+        logger.warning(
+            "claimed comment lookup skipped at session stop ticket_id=%s error=%s",
+            ticket_id,
+            type(exc).__name__,
+        )
 
 
 def _pre_resolve_skip(

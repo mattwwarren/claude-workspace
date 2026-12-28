@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Final
 from cw._git import git_output
 from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
 from cw.backend_mcp_config import declared_server_names
-from cw.bindings_block import bindings_block_for
+from cw.bindings_block import bindings_block_for, reads_through_gh
 from cw.codex_fix_loop.cycle_restore import preserve_and_reset
 from cw.codex_fix_loop.provenance import (
     ProvenanceSeed,
@@ -96,6 +96,7 @@ from cw.models.bindings import Harness
 from cw.models.branch import resolve_base_branch
 from cw.models.enums import StageIdentifier
 from cw.plan_ledger import PLAN_OBLIGATIONS_UNREADABLE, LedgerUntrustedError
+from cw.posted_comments import claim_hold, claimed_ids
 from cw.stage_verification.baseline import stage_cycle
 from cw.stage_verification.fence import staged_set_breach
 from cw.stage_verification.impl_block import (
@@ -334,7 +335,11 @@ class _Run:
                 f"no usable ticket snapshot for {self.task.ticket_id}: the row has "
                 "no digest or its stored snapshot failed the trust read",
             )
-        ticket = ticket_text_from_snapshot(snapshot)
+        ticket = ticket_text_from_snapshot(
+            snapshot,
+            claimed_ids=claimed_ids(self.task),
+            held=reads_through_gh(self.client) and claim_hold(self.task),
+        )
         try:
             return render_impl_prompt(
                 task=self.task,

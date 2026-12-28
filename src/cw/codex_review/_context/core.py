@@ -10,6 +10,8 @@ One of those reads is deliberately not verbatim: :func:`_load_operator_comments`
 drops every comment the pipeline itself wrote (#2210, widened by #2213). A
 prior round's verdict must not re-enter the pipeline's own prompt as evidence
 — cross-round memory flows through the structured adjudication ledger instead.
+Of the comments that remain, one a session reported posting (#4598) is labelled:
+it may object, never approve or waive.
 The operator's binding constraints (#2964) therefore do not ride the comment
 thread at all: :func:`_prepare_review_pass` renders them from the row's
 ``operator_constraints`` (``cw review constrain``) on every tracker.
@@ -63,6 +65,12 @@ from cw.models.operator_constraint import (
 )
 from cw.models.orchestrator_config.constants import TICKET_BODY_KEY, TICKET_TITLE_KEY
 from cw.plan_ledger import review_obligations_text
+from cw.posted_comments import (
+    CLAIMED_COMMENT_LABEL,
+    HELD_COMMENT_LABEL,
+    claim_hold,
+    claimed_ids,
+)
 from cw.review_adjudication import parse_voided_findings_block
 from cw.review_convergence import AUTOFIX_KIND
 from cw.review_finding_dispositions import (
@@ -81,7 +89,7 @@ from cw.ticket_snapshot import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from cw.codex_review._context._roster import EngineRoster
@@ -135,7 +143,10 @@ def _load_ticket_context(worktree: Path) -> tuple[str | None, str | None]:
 
 
 def _load_operator_comments(
-    snapshot: TicketSnapshot | None, ctx: SnapshotContext
+    snapshot: TicketSnapshot | None,
+    ctx: SnapshotContext,
+    claimed: Collection[str],
+    hold: bool,
 ) -> str | None:
     """Render the bound comment thread of *snapshot* as text, or None (#1730).
 
@@ -167,8 +178,20 @@ def _load_operator_comments(
     payload included, stays visible by design, and an unmarked comment is
     treated as operator-authored unless its own text self-discloses non-operator
     authorship (``is_agent_authored``, #2617).
+
+    A comment a session reported posting stays, under a label (#4598): this text
+    carries objections as well as waivers, and dropping it would drop the
+    objection. While an unresolved claim holds a GitHub ticket, every comment is
+    labelled.
     """
-    comments = bound_comments(snapshot, ctx, Purpose.OPERATOR_TEXT)
+    comments = bound_comments(
+        snapshot,
+        ctx,
+        Purpose.OPERATOR_TEXT,
+        claimed_ids=claimed,
+        claim_hold=hold,
+    )
+    held = ctx.applies_claim_hold and hold
     rendered: list[str] = []
     for comment in comments:
         body = comment.get("body")
@@ -182,12 +205,39 @@ def _load_operator_comments(
         header = f"### {login or 'unknown'}"
         if isinstance(created, str) and created:
             header += f" ({created})"
+        if held:
+            header += f"\n{HELD_COMMENT_LABEL}"
+        elif comment.get("id") in claimed:
+            header += f"\n{CLAIMED_COMMENT_LABEL}"
         rendered.append(f"{header}\n{body}")
     return "\n\n".join(rendered) or None
 
 
+def _void_and_settle_comments(
+    snapshot: TicketSnapshot | None, ctx: SnapshotContext, claimed: Collection[str]
+) -> list[dict[str, object]]:
+    """The comments whose void and disposition blocks bind.
+
+    The hold is not passed: GitHub binds these from every comment, and no other
+    tracker has one (#4598).
+    """
+    return bound_comments(
+        snapshot,
+        ctx,
+        Purpose.VOIDED_AND_SETTLE,
+        claimed_ids=claimed,
+        claim_hold=False,
+    )
+
+
+def _string_bodies(comments: Iterable[Mapping[str, object]]) -> list[str]:
+    return [body for c in comments if isinstance(body := c.get("body"), str)]
+
+
 def _load_voided_findings(
-    snapshot: TicketSnapshot | None, ctx: SnapshotContext
+    snapshot: TicketSnapshot | None,
+    ctx: SnapshotContext,
+    claimed: Collection[str],
 ) -> list[VoidedFinding]:
     """Parse the operator-voided findings recorded on the ticket (#1814).
 
@@ -207,15 +257,14 @@ def _load_voided_findings(
     survive. Degrading to ``[]`` means a void goes unhonored and the finding
     re-appears — visible and correctable, unlike a silent false suppression.
     """
-    comments = bound_comments(snapshot, ctx, Purpose.VOIDED_AND_SETTLE)
-    bodies = [
-        body for comment in comments if isinstance(body := comment.get("body"), str)
-    ]
-    return parse_voided_findings_block(bodies)
+    comments = _void_and_settle_comments(snapshot, ctx, claimed)
+    return parse_voided_findings_block(_string_bodies(comments))
 
 
 def _load_finding_dispositions(
-    snapshot: TicketSnapshot | None, ctx: SnapshotContext
+    snapshot: TicketSnapshot | None,
+    ctx: SnapshotContext,
+    claimed: Collection[str],
 ) -> tuple[dict[str, FindingDisposition], list[RefusedDisposition]]:
     """Parse the operator's cross-round finding adjudications off the ticket.
 
@@ -235,12 +284,26 @@ def _load_finding_dispositions(
     half of the ledger lives on ``TicketTask.finding_dispositions``, and
     :func:`_prepare_review_pass` merges the two — so a degraded fetch costs the
     pass nothing it already knew.
+
+    Off GitHub a comment a session reported posting settles nothing, but its
+    ``REVERSED`` records still count (#4598): a reversal brings a finding back,
+    and a claim never removes an objection. On GitHub no comment is refused.
     """
-    comments = bound_comments(snapshot, ctx, Purpose.VOIDED_AND_SETTLE)
-    bodies = [
-        body for comment in comments if isinstance(body := comment.get("body"), str)
+    granting = _void_and_settle_comments(snapshot, ctx, claimed)
+    kept = {comment["id"] for comment in granting}
+    denied = [
+        comment
+        for comment in _void_and_settle_comments(snapshot, ctx, frozenset())
+        if comment["id"] not in kept
     ]
-    return parse_finding_disposition_block(bodies)
+    settled, refused = parse_finding_disposition_block(_string_bodies(granting))
+    # One comment at a time: a later claimed ACCEPTED must not hide a reversal.
+    for body in _string_bodies(denied):
+        parsed, body_refused = parse_finding_disposition_block([body])
+        reversals = {k: r for k, r in parsed.items() if r.outcome == REVERSED}
+        settled = merge_finding_dispositions(settled, reversals)
+        refused = [*refused, *body_refused]
+    return settled, refused
 
 
 def _load_pending_operator_comment_marker(worktree: Path) -> bool:
@@ -474,7 +537,7 @@ def _merge_and_persist_finding_dispositions(
     settled finding. The caller carries the refusals to the verdict so the
     review output reports them too.
     """
-    parsed, refused = _load_finding_dispositions(snapshot, ctx)
+    parsed, refused = _load_finding_dispositions(snapshot, ctx, claimed_ids(task))
     log_refused_dispositions(refused, task.ticket_id)
     merged = merge_finding_dispositions(task.finding_dispositions, parsed)
     # Audit BEFORE the write, for the same reason the settle command does
@@ -599,7 +662,9 @@ def _prepare_review_pass(
     repo_policy = _load_review_policy(config_source, scope_tier)
     project_rubrics = config_source.read(REVIEW_EXTRAS_PATH)
     plan_text, ticket_text = _load_ticket_context(worktree)
-    operator_comments_text = _load_operator_comments(snapshot, snapshots)
+    operator_comments_text = _load_operator_comments(
+        snapshot, snapshots, claimed_ids(task), claim_hold(task)
+    )
     # #2964: the row's `cw review constrain` entries, read from the row
     # snapshot rather than the comment thread, so they reach every tracker.
     # #2984: plan-derived entries go to their own `## Decided Scope` section.
@@ -607,7 +672,7 @@ def _prepare_review_pass(
     operator_constraints_text = render_constraint_entries(operator_entries) or None
     decided_scope_text = render_decided_entries(plan_entries) or None
     pending_operator_comment = _load_pending_operator_comment_marker(worktree)
-    voided_findings = _load_voided_findings(snapshot, snapshots)
+    voided_findings = _load_voided_findings(snapshot, snapshots, claimed_ids(task))
     finding_dispositions, refused_dispositions = (
         _merge_and_persist_finding_dispositions(task, snapshot, snapshots)
     )

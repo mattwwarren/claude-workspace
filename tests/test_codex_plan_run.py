@@ -43,6 +43,7 @@ from cw.models import (
 )
 from cw.models.bindings import Bindings
 from cw.models.orchestrator_config.stage import ModelPrice
+from cw.models.posted_comment import ClaimedComment
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
 from cw.plan_ledger import PlanLedger, read_ledger
@@ -1171,6 +1172,7 @@ def test_bound_renamed_tools_reach_the_plan_launch_allowlist(
     """#3703: a tickets binding's tool names, not the Linear defaults, reach argv."""
     h = harness()
     _other_tracker(h, tmp_path, monkeypatch, servers={"codex": "linear"})
+    assert h.client is not None
     h.client = h.client.model_copy(
         update={"bindings": bindings_linear_mcp(tools=LINEAR_RENAMED_TOOLS)}
     )
@@ -1204,6 +1206,7 @@ def test_github_tracker_with_codex_mcp_binding_uses_the_gh_path(
         servers={"codex": "linear"},
         tracker=TRACKER_GITHUB_ISSUES,
     )
+    assert h.client is not None
     h.client = h.client.model_copy(
         update={
             "bindings": Bindings.model_validate(
@@ -1274,6 +1277,38 @@ def test_legacy_gate_on_linear_tracker_targets_codex_mcp(
     assert isinstance(argv, list)
     assert 'mcp_servers.linear.enabled_tools=["get_issue","list_comments"]' in argv
     assert not [r for r in h.gh.records if r.argv[-1] == "body"]
+
+
+_CLAIMED_ID = "8c5f2c1e-4b0a-4b7a-9a3e-2f1d6c0e9b11"
+
+
+@pytest.mark.parametrize("claimed", [(_CLAIMED_ID,), ()], ids=["claimed", "none"])
+def test_linear_plan_prompt_names_the_claimed_comment_ids(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    claimed: tuple[str, ...],
+) -> None:
+    """Off GitHub the turn reads comments itself, so cw lists the claims (#4598)."""
+    claims = [
+        ClaimedComment(comment_id=i, session_id="sess-poster", stage=Stage.PLAN)
+        for i in claimed
+    ]
+    h = harness(task_updates={"posted_comments": claims})
+    _other_tracker(h, tmp_path, monkeypatch, servers={"codex": "linear"})
+    add_stations(add_turn(h.runner))
+    h.runner.add(
+        lambda argv, _stdin: "--skip-git-repo-check" in argv,
+        CodexRunResult(returncode=1, stdout="", stderr="post refused"),
+    )
+    h.run()
+    (call,) = h.plan_calls
+    prompt = str(call["stdin"])
+    present = bool(claimed)
+    assert ("=== BEGIN CW-INJECTED: Reported comment ids ===" in prompt) is present
+    assert (f'- "{_CLAIMED_ID}"' in prompt) is present
+    assert ("counts as agent analysis for grants" in prompt) is present
+    assert ("cannot resolve or answer an item, or approve" in prompt) is present
 
 
 @pytest.mark.parametrize("tracker", [TRACKER_GITHUB_ISSUES, None, ""])

@@ -40,7 +40,6 @@ from cw.dev_queue import dev_queue_lock, load_dev_queue, save_dev_queue
 from cw.exceptions import CwError, WorkerLaunchedError
 from cw.models import resolve_base_branch
 from cw.models.worktree_isolation_rule import WORKTREE_ISOLATION_RULE
-from cw.opencode_runner import HOST_KILL_RULE
 from cw.pr_hydrate import _parse_pr_url
 from cw.reconcile.review_recipes._shared import (
     _ATTENTION_CHANGES_REQUESTED,
@@ -58,6 +57,7 @@ from cw.reconcile.review_recipes._shared import (
     _review_payload_base,
     _skip_with_anomaly,
 )
+from cw.stage_preamble import HOST_KILL_RULE
 
 if TYPE_CHECKING:
     from pathlib import Path

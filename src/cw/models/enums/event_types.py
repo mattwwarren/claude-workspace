@@ -125,6 +125,9 @@ class OrchestratorEventType(StrEnum):
     # RFC 0019 T2 (#3712) -- a stage ran on the last snapshot (or none) after a
     # refresh or read failure. NOT forwarded: per-pass noise, never parks.
     TICKET_SNAPSHOT_DEGRADED = "ticket.snapshot_degraded"
+    # RFC 0028 H2 (#4598) -- a comment a session reported posting carries no
+    # agent marker. Recorded once per id and ticket. NOT forwarded.
+    TICKET_CLAIMED_COMMENT_UNMARKED = "ticket.claimed_comment_unmarked"
     PLAN_APPROVAL_REVOKED = "plan.approval_revoked"
     # #2311 -- advisory audit trail: `cw dev-queue approve` found the ticket
     # body changed since the plan stage last evaluated it. Never blocks.

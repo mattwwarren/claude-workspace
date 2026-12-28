@@ -525,7 +525,7 @@ def stage_blocks(
 
 
 def _preamble(stage: str, ticket_id: str) -> str:
-    from cw.opencode_runner import _stage_preamble
+    from cw.stage_preamble import _stage_preamble
 
     return _stage_preamble(stage, ticket_id)
 

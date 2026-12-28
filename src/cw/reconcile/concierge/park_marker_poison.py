@@ -28,6 +28,7 @@ from cw.models import (
     QueueItemStatus,
     SessionStatus,
 )
+from cw.posted_comments import store_result_claims
 from cw.reconcile._shared import (
     _LIVE_STATUSES,
     _apply_salvaged_completion,
@@ -203,9 +204,12 @@ def _close_confirmed_dead_session(
 
 
 def _route_park_marker_poison_task(
+    rows: list[TicketTask],
     task: TicketTask,
     salvage_result: AutoDevResult | None,
     refusal: EmitOutcome | None,
+    *,
+    session_id: str | None,
 ) -> None:
     """Route a poison-clear TASK to its terminal/requeue status (RFC 0012 A3).
 
@@ -220,10 +224,13 @@ def _route_park_marker_poison_task(
        shapes) to BLOCKED_ON_USER so a blocked result is not mis-completed.
     3. otherwise (no salvage, unroutable/absent refusal) -> requeue PENDING and
        clear session_id / stage_base_ref (the pre-existing floor).
+
+    Arms 1 and 2 keep the result's reported comment ids on the ticket's *rows*.
     """
     if salvage_result is not None:
         last_result = salvage_result.model_dump(mode="json")
         blocker_reason = _result_blocker_reason(salvage_result)
+        store_result_claims(rows, task, last_result, session_id=session_id)
         transition_task_status(
             task,
             _queue_status_for_salvaged(salvage_result),
@@ -250,6 +257,7 @@ def _route_park_marker_poison_task(
         # _foreign_result_target_queue_status's docstring (#1566).
         target_status = _foreign_result_target_queue_status(validated_refusal)
         refusal_reason = _result_blocker_reason(validated_refusal)
+        store_result_claims(rows, task, dumped, session_id=session_id)
         transition_task_status(
             task,
             target_status,
@@ -330,7 +338,13 @@ def _act_on_park_marker_poison_candidates(
             # PENDING-requeue floor. Extracted so this loop stays under the
             # branch cap. session_id / stage_base_ref are cleared only on the
             # PENDING arm inside the helper.
-            _route_park_marker_poison_task(task, salvage_result, refusal)
+            _route_park_marker_poison_task(
+                store.tasks,
+                task,
+                salvage_result,
+                refusal,
+                session_id=candidate.session_id,
+            )
             recovered.append(task.ticket_id)
             changed = True
         if changed:

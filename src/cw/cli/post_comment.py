@@ -9,7 +9,7 @@ back (:mod:`cw.tracker_post`). It prints exactly one JSON object on stdout:
 - ``status`` (``posted | emitted | refused | partial``) and ``reason`` (a
   :class:`~cw.tracker_post.PostReason` value, ``null`` for posted/emitted);
 - ``ticket``, ``repo_visibility``, ``redacted``, ``parts_total``, ``posted``
-  (``[{"index", "url"}]``) and ``out_files`` (``--emit-only`` paths, else
+  (``[{"index", "url", "id"}]``) and ``out_files`` (``--emit-only`` paths, else
   ``null``).
 
 Exit 0 posted or emitted, 1 refused (nothing public), 3 partial (a comment may
@@ -197,7 +197,7 @@ def _posted_outcome(result: PostResult, visibility: str, redacted: bool) -> _Out
         repo_visibility=visibility,
         redacted=redacted,
         parts_total=result.parts_total,
-        posted=[{"index": p.index, "url": p.url} for p in result.posted],
+        posted=[{"index": p.index, "url": p.url, "id": p.id} for p in result.posted],
     )
 
 

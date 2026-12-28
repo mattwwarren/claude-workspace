@@ -657,3 +657,35 @@ def test_task_already_terminal_race_completes_session_not_leaked(
     assert session.completed_at == _NOW
     assert session.completed_reason == CompletionReason.NORMAL
     assert stop_recorder.stopped == ["fake-short-id"]
+
+
+def test_foreign_result_completion_stores_posted_ids_on_every_row(
+    tmp_config_dir: Path, tmp_path: Path, stop_recorder: _StopRecorder
+) -> None:
+    payload = _shipped_salvage_payload()
+    payload["posted_comment_ids"] = ["IC_claim"]
+    state = _foreign_result_session(tmp_path, payload)
+    save_dev_queue(
+        DevQueueStore(
+            tasks=[
+                TicketTask(
+                    ticket_id="salv-1",
+                    client="client-a",
+                    status=QueueItemStatus.RUNNING,
+                ),
+                TicketTask(
+                    ticket_id="salv-1",
+                    client="client-a",
+                    status=QueueItemStatus.CANCELLED,
+                ),
+            ]
+        )
+    )
+    candidates = _detect_stalled_candidates(state, task_by_ticket={})
+
+    call_and_drain(_act_on_stalled_candidates, state, candidates, now=_NOW)
+
+    assert [
+        [claim.comment_id for claim in task.posted_comments]
+        for task in load_dev_queue().tasks
+    ] == [["IC_claim"], ["IC_claim"]]

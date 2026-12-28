@@ -37,15 +37,19 @@ from cw.models import (
     ClientConfig,
     OrchestratorEventType,
     QueueItemStatus,
+    Stage,
     StageExecutorConfig,
 )
 from cw.models.client import ReviewConfig
 from cw.models.orchestrator_config.stage import ModelPrice
+from cw.models.posted_comment import ClaimedComment
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
+from cw.posted_comments import CLAIMED_COMMENT_LABEL
 from cw.stage_verification import finalize_changelog_repair as repair
 from cw.stage_verification.finalize_arm import FREEZE_PREFIX
 from cw.stage_verification.finalize_changelog_repair import MergeabilityOutcome
 from cw.stage_verification.finalize_ci_evidence import CiContext
+from cw.stage_verification.finalize_pr import push_ahead
 from cw.stage_verification.finalize_result import (
     REVIEW_MONITOR_EXCLUDE_MARKER,
     with_review_monitor_exclusion,
@@ -67,7 +71,11 @@ from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_r
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.outbox_builders import entries_for
 from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
-from tests._shared.ticket_context import make_snapshot
+from tests._shared.ticket_context import (
+    make_comment,
+    make_snapshot,
+    make_snapshot_from,
+)
 from tests._tool_fakes import (
     FakeCwCli,
     FakeGhCli,
@@ -357,7 +365,9 @@ def harness(
             head=head,
             monkeypatch=monkeypatch,
         )
-        monkeypatch.setattr("cw.tracker_post._read_back", lambda *_a, **_k: None)
+        monkeypatch.setattr(
+            "cw.tracker_post._read_back", lambda *_a, **_k: (None, None)
+        )
         h.set_cw("review converge config", _BLOCKING)
         h.set_cw("dev-queue adopted-prs", GhReply(0, "", ""))
         h.set_cw("review debt file", _DEBT_COMPLETE)
@@ -2594,10 +2604,9 @@ def _refuse_then_move(h: Harness, after: Callable[[], None]) -> None:
     h.arm = stub_prep_pr_finalize(
         Path.home(), arm_refusals=(f"{FREEZE_PREFIX} a release was cut",)
     )
-    real_push = repair.push_ahead
 
     def _push(worktree: Path, *, branch: str, head_sha: str) -> object:
-        block = real_push(worktree, branch=branch, head_sha=head_sha)
+        block = push_ahead(worktree, branch=branch, head_sha=head_sha)
         h.head = head_sha
         _set_head(h)
         return block
@@ -2842,3 +2851,25 @@ def test_an_inventory_without_base_ref_name_fails_closed(
     assert result.blocker is not None
     assert "open-PR inventory failed" in result.blocker.details
     assert h.created() == []
+
+
+def test_the_ticket_text_labels_a_claimed_comment(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4598: the row's reported ids reach the FINALIZE prompt."""
+    comment_id = "IC_kwDORXDxKc8AAAAB5JTa6A"
+    digest = write_snapshot(
+        make_snapshot_from(
+            [make_comment(comment_id, body="ship it")],
+            ticket_id=normalize_ticket_id(TICKET),
+            client="test",
+        )
+    )
+    claim = ClaimedComment(comment_id=comment_id, session_id="s-0", stage=Stage.REVIEW)
+    h = harness(
+        seed_snapshot=False,
+        task_updates={"snapshot_digest": digest, "posted_comments": [claim]},
+    )
+    h.turn()
+    h.run()
+    assert f"ship it\n\n{CLAIMED_COMMENT_LABEL}\n" in str(h.turns[0]["stdin"])
