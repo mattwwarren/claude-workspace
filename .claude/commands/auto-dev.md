@@ -901,7 +901,7 @@ registered reason fits, prefix the new one with `x_` to declare it explicitly fr
 <!-- el: orch.tool-use-denial-exit -->
 ## Tool-Use Denial Exit
 
-The Claude Code auto-mode classifier can deny a tool call mid-pipeline (typical case: external-system writes like `gh issue comment` under the agent's identity). In interactive mode the person driving the session re-authorizes; in headless mode there is no one to re-authorize in-session and no retry path, so an undirected denial produces a silent stall until the Layer 1 backstop times the session out (~30 min, see claude-workspace#176).
+The Claude Code auto-mode classifier can deny a tool call mid-pipeline (typical case: external-system writes like `gh issue comment` under the agent's identity). In interactive mode the person driving the session re-authorizes; in headless mode there is no one to re-authorize in-session and no retry path, so an undirected denial produces a silent stall that does not end by itself: cw does not time sessions out.
 
 **Detection.** On every `tool_result` block with `is_error: true`, check whether the content begins with the literal phrase:
 
