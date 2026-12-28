@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import cw.gh
 from cw import sprint
 from cw.exceptions import RfcContractError, SprintApplyError
 from cw.gh import IssueCreateResult
@@ -791,13 +792,11 @@ def test_apply_plan_uses_ghclient_by_default_and_forwards_calls_to_cw_gh(
         calls.append("update_issue_body")
         return True
 
-    monkeypatch.setattr(sprint.gh, "find_milestone", fake_find_milestone)
-    monkeypatch.setattr(sprint.gh, "create_milestone", fake_create_milestone)
-    monkeypatch.setattr(
-        sprint.gh, "milestone_issue_titles", fake_milestone_issue_titles
-    )
-    monkeypatch.setattr(sprint.gh, "create_issue", fake_create_issue)
-    monkeypatch.setattr(sprint.gh, "update_issue_body", fake_update_issue_body)
+    monkeypatch.setattr(cw.gh, "find_milestone", fake_find_milestone)
+    monkeypatch.setattr(cw.gh, "create_milestone", fake_create_milestone)
+    monkeypatch.setattr(cw.gh, "milestone_issue_titles", fake_milestone_issue_titles)
+    monkeypatch.setattr(cw.gh, "create_issue", fake_create_issue)
+    monkeypatch.setattr(cw.gh, "update_issue_body", fake_update_issue_body)
 
     result = apply_plan(plan)
 

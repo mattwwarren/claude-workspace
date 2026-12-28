@@ -10,7 +10,7 @@ import logging
 import re
 import textwrap
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 
@@ -271,7 +271,9 @@ class TestSynthesizeCodexReviewResult:
         ids=["unparseable", "partial"],
     )
     def test_a_usage_limit_blocks_the_round_before_any_verdict(
-        self, make_git_repo: Callable[[str], Path], documents: list[object]
+        self,
+        make_git_repo: Callable[[str], Path],
+        documents: list[ReviewerFindingsDocument],
     ) -> None:
         """#4171: neither unparseable nor partial; retryable, message kept."""
         result, verdict = synthesize_codex_review_result(
@@ -962,7 +964,7 @@ class TestSynthesizeCodexReviewResultHealth:
         self,
         make_git_repo: Callable[[str], Path],
         status: str,
-        confidence: str,
+        confidence: Literal["MEDIUM", "LOW"],
     ) -> None:
         # #2094 gap 2: friction_highlights/agent_health_summary must carry the
         # per-reviewer rationale that was previously silently dropped.

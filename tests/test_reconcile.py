@@ -596,8 +596,8 @@ class TestWorldStateCheckBeforeRevert:
 
         store = load_dev_queue()
         t = next(t for t in store.tasks if t.ticket_id == ticket_id)
-        assert t.status == QueueItemStatus.BLOCKED_ON_USER
         assert t.status != QueueItemStatus.COMPLETED
+        assert t.status == QueueItemStatus.BLOCKED_ON_USER
         assert t.disposition != "shipped"
 
         events = read_events(
