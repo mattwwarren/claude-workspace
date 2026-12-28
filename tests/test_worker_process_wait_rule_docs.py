@@ -47,7 +47,6 @@ def test_auto_dev_discipline_rule_5_follows_rule_4_and_carries_the_recipe() -> N
         "any other command in the foreground",
         "its own pid or exit-code file",
         _ONE_OFF,
-        "(#3029)",
     ):
         assert literal in rule, literal
     assert_no_retired_guard(rule)

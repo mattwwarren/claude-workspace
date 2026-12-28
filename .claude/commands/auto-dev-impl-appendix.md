@@ -400,22 +400,20 @@ around: the fetch is the parent's authority, the extraction is the helper's.
 In a **headless** worker (`.claude/cw-context.json` with `headless: true`),
 with the guard enabled:
 
-- a non-blank `name`, whatever the `subagent_type` → refused, exit 2 (#2688).
+- a non-blank `name`, whatever the `subagent_type` → refused, exit 2.
   The spawn does not happen and no stamp is written. A blank or `null` `name`
-  allows; a non-string `name` warns and allows. See "Named spawns / idle
-  teammates (#2688)" below.
+  allows; a non-string `name` warns and allows. See the named-spawns section
+  below.
 - anything else, any non-headless session, any cwd with no ancestor
   cw-context.json → allowed, no verdict.
 
-A fork, a blank `subagent_type` and an omitted one are allowed: #4596 removed
-those two #2211 refusals. "Never fork" and "always name a `subagent_type`" are
-rules for the worker to follow.
+A fork, a blank `subagent_type` and an omitted one are allowed. "Never fork"
+and "always name a `subagent_type`" are rules for the worker to follow.
 
 `review-sweep.md` lists six roles — `Bug Hunter`, `CLAUDE.md Auditor`,
 `Context Checker`, `Silent Failure Hunter`, `PR Test Analyzer`,
 `Type Design Analyzer` — that are not registered agent types. They are
-prompt-defined roles that run on `general-purpose`. **#2253** decided that the
-six stay prompt-defined roles, and no agent files were minted for any of them.
+prompt-defined roles that run on `general-purpose`, with no agent files.
 
 <!-- el: impl.gate-config -->
 ### The config gate
@@ -522,9 +520,7 @@ that would record every subagent push.
 That half is a fail-closed guard on the seam every headless `Bash` call
 crosses, with unresolved regex false positives (`echo git push`,
 `grep "git push"`), and it rests on an "`agent_id` is subagent-only"
-assumption never empirically captured in this repo. #2248 owns it. RFC 0028
-D-11 leaves tool restrictions to the harness, so cw is not building it.
+assumption never empirically captured in this repo. Tool restrictions belong
+to the harness, so cw does not build it.
 
-The ticket's third acceptance bullet — *a push from an unrostered
-agent is refused, or at minimum recorded* — is **not satisfied**. Nothing in
-the shipped scope refuses or records a subagent's push.
+Nothing in cw refuses or records a subagent's push.

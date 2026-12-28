@@ -403,7 +403,7 @@ implementation default; the operator can re-dispatch with `--scope large` to for
 
 **Every variant below also passes `subagent_type: "general-purpose"`** — never omitted,
 and never a fork. An untyped or forked spawn takes no `cw` roster entry, so the
-orchestrator can neither see it start nor stop it (#2017/#2211).
+orchestrator can neither see it start nor stop it.
 
 <!-- el: impl.never-set-name-on-agent -->
 **Never set `name` on an Agent spawn (#2688).** `name` turns the spawn into an

@@ -93,7 +93,7 @@ Everything else runs to completion or exits with a structured error.
 - When this rule downgrades the status, set `health.downgrade_applied: true` in the structured output. (Distinct from `health.fix_loop_escalated` which signals fix-loop escalation events — see Step 3b.5.)
 
 <!-- el: orch.agent-spawn-typing-rule -->
-**Agent spawn typing rule (#2211):** every spawn at every stage MUST name an explicit `subagent_type` (`"general-purpose"` for real work, `"Read Only Helper"` for an extraction or lookup that must not be able to write). **Never fork.** An unnamed or forked subagent takes no `cw` roster entry, so cw can neither see it start nor stop it (#2017); a fork additionally inherits the parent's tools and its mandate, which is how #2211's read-only helper ended up committing and pushing to a live branch. This is a rule for you to follow: cw does not check the type. `review-sweep.md`'s six roles are prompt-defined `general-purpose` roles, not registered agents (#2253).
+**Agent spawn typing rule:** every spawn at every stage MUST name an explicit `subagent_type` (`"general-purpose"` for real work, `"Read Only Helper"` for an extraction or lookup that must not be able to write). **Never fork.** An unnamed or forked subagent takes no `cw` roster entry, so cw can neither see it start nor stop it; a fork additionally inherits the parent's tools and its mandate, so a fork meant only to read can commit and push. This is a rule for you to follow: cw does not check the type. `review-sweep.md`'s six roles are prompt-defined `general-purpose` roles, not registered agents.
 
 <!-- el: orch.agent-spawn-rule -->
 **Agent spawn rule:** every agent prompt in headless mode MUST include BOTH the Friction Protocol block AND the Health Check block. Implementation and fix-loop agents MUST additionally include the Completion Artifacts block (see Subagent Reliability Mitigations section). No spawn has a wall-clock limit: a spawn that returns an error or no result is `agent_block`, and a running agent is never ended because time passed.
@@ -349,7 +349,7 @@ Bash call. Both are covered by rule 3 below.
    unavoidable, use `git stash push -u -m "<unique-tag>"`, capture your
    entry's SHA with `git stash list --format='%H %gs'`, restore with
    `git stash apply <sha>` (never `pop`), then re-find the entry by tag and
-   drop it (#1418).
+   drop it.
 5. Never wait in a `while` or `until` loop on `pgrep` or `pidof`. Both match
    every process on the host, so another worktree's identical test run keeps
    the loop alive, and `pgrep -f` also matches the loop's own shell, whose
@@ -357,7 +357,7 @@ Bash call. Both are covered by rule 3 below.
    gate job (rule 8), and any other command in the foreground (rules 1 and
    3). If you must wait on something you started,
    wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside
-   a loop is fine (#3029).
+   a loop is fine.
 6. Never improvise a Bash command that can stop on a permission prompt. A
    headless session has nobody to answer the prompt, so it sits there until
    the orchestrator closes it: the lane slot stays held and the only way out

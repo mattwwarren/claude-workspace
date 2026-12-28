@@ -162,7 +162,7 @@ class TestNamedSpawnDocs:
         section = _appendix_refusal_section()
 
         assert "non-blank `name`" in section
-        assert "#2688" in section
+        assert "refused, exit 2" in section
 
     def test_appendix_carries_the_named_spawn_subsection(self) -> None:
         content = _appendix("impl")
@@ -188,7 +188,7 @@ class TestAgentSpawnRule:
 
     def _rule(self) -> str:
         content = _cmd("auto-dev.md")
-        start = content.index("**Agent spawn typing rule (#2211):**")
+        start = content.index("**Agent spawn typing rule:**")
         return content[start : content.index("\n\n", start)]
 
     def test_spawn_rule_requires_a_named_subagent_type(self) -> None:
