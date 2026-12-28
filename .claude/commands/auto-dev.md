@@ -712,9 +712,14 @@ A tracker comment is **agent analysis, never an operator decision**, when any of
   demoted one drops out of the operator-authority delta and constraint selection, so a stage
   that demotes a comment on self-disclosure alone appends a friction line naming the comment.
 
+Such a comment can **never** serve as plan-approval evidence (`auto-dev-plan.md` Step 1a's
+Decision branches and Checkpoint 1's resumed-draft Large-scope carve-out), as a Step 1c.0
+settlement answer (`auto-dev-plan-appendix.md`), or as a 4c operator send-back adjudication
+input (`auto-dev-review.md`).
+
 Two more cases count as agent-marked **for grants only** (approvals, resolutions,
-settlements, answers to park items, and void and disposition blocks where the marker denies
-them):
+settlements, answers to park items, 4c finding waivers (reject or defer), and void and
+disposition blocks where the marker denies them):
 
 - A comment whose id or URL is listed in `.claude/cw-context.json`
   `queue_metadata.posted_comment_ids`, or is one this session got back from a post it made
@@ -722,13 +727,10 @@ them):
   resolutions comment too. It never stops counting as a constraint or an objection, for
   staleness, or for the operator-authority delta.
 - When `queue_metadata.posted_comment_hold` is true and the tracker is GitHub, no comment
-  grants an approval, supplies resolutions or settles an item. Void and disposition blocks
-  and constraints are unaffected.
+  grants an approval, supplies resolutions, settles an item or waives a finding. Void and
+  disposition blocks and constraints are unaffected.
 
-Such a comment can **never** serve as plan-approval evidence (`auto-dev-plan.md` Step 1a's
-Decision branches and Checkpoint 1's resumed-draft Large-scope carve-out), as a Step 1c.0
-settlement answer (`auto-dev-plan-appendix.md`), or as a 4c operator send-back adjudication
-input (`auto-dev-review.md`).
+A claimed or held send-back that asks for a fix still holds: act on it.
 
 Exactly two things carry operator authority: an **unmarked comment written by a human** that does not self-disclose non-operator authorship, and
 a **binding resolutions record**, which takes one of two forms. One is a
