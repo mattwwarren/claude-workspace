@@ -2,7 +2,7 @@
 
 Enumerates the RUNNING and BLOCKED_ON_USER tasks and builds one report dict
 per task from its transcript (via ``locate`` and ``parse``), its PR state
-(via ``gh``) and the ``ladder`` recommendation.
+(via ``gh``), what it is ``waiting`` on and the ``ladder`` recommendation.
 
 The names below are imported into this module's namespace on purpose:
 ``build_peek_rows`` / ``format_row`` / ``gh_pr_state`` look them up here, so
@@ -24,7 +24,7 @@ from cw.dev_queue.shipped_red import is_red_shipped_row, red_breadcrumbs
 from cw.gh import _fetch_pr_state
 from cw.models import QueueItemStatus, TicketTask
 from cw.opencode_runner import OPENCODE_LOG_RELATIVE_PATH
-from cw.queue_peek.ladder import IDLE_PEEK_MIN, recommend
+from cw.queue_peek.ladder import recommend
 from cw.queue_peek.locate import (
     _compute_jsonl_idle_min,
     _is_known_idless_session,
@@ -38,7 +38,7 @@ from cw.queue_peek.parse import (
     parse_transcript,
 )
 from cw.queue_peek.pr_owner import resolve_owned_pr
-from cw.queue_peek_convergence import convergence_peek_override
+from cw.queue_peek.waiting import describe_wait
 from cw.queue_rows import _is_fix_dispatch_held
 
 RECOMMEND_BLIND = "PEEK-BLIND"
@@ -302,8 +302,13 @@ def format_row(t: TicketTask, info: dict[str, Any], now: dt.datetime) -> dict[st
     if claim_age is not None and idle is not None and age is not None and idle > age:
         # The transcript's last-assistant timestamp predates the session's own
         # claim time — a logical contradiction proving it belongs to a stale,
-        # reused-worktree transcript rather than this session.
+        # reused-worktree transcript rather than this session. Its open tool
+        # calls are that session's too.
         idle = None
+        info = {**info, "pending_tools": []}
+    # Before the child rescue below: the background-work stamp is dated against
+    # the parent's own last turn.
+    waiting_on = describe_wait(t, info, parent_idle_min=idle, now=now)
     child_idle = minutes_since(info.get("subagent_last_asst_ts"), now)
     child_active = child_idle is not None and (idle is None or child_idle < idle)
     if child_active:
@@ -312,7 +317,6 @@ def format_row(t: TicketTask, info: dict[str, Any], now: dt.datetime) -> dict[st
     if info.get("last_pr_number"):
         pr_state = info.get("last_pr_state") or gh_pr_state(info["last_pr_number"])
     rec, reason = recommend(
-        age_min=age,
         idle_min=idle,
         pr_state=pr_state,
         sentinel_status=info.get("last_sentinel_status"),
@@ -320,14 +324,9 @@ def format_row(t: TicketTask, info: dict[str, Any], now: dt.datetime) -> dict[st
         stage_high_water=t.stage_high_water,
         usage_limit_detected=info.get("usage_limit_detected", False),
         child_active=child_active,
+        has_timestamps=age is not None or idle is not None,
+        waiting_on=waiting_on,
     )
-    # Clean-mode convergence exemption (#2787): sees the bare ladder reason,
-    # before the child suffix below is appended to whatever results.
-    override = convergence_peek_override(
-        t, rec, reason, idle_min=idle, idle_live_max_min=IDLE_PEEK_MIN
-    )
-    if override is not None:
-        rec, reason = override
     if child_active:
         reason = (
             f"{reason}; child subagent active {child_idle:.1f}m ago — "
@@ -432,6 +431,7 @@ def build_peek_rows(client: str | None, now: dt.datetime) -> list[dict[str, Any]
             info["signal_source"] = _SIGNAL_SOURCE_TRANSCRIPT
             info["jsonl_idle_min"] = None
             info["claim_started_at"] = refs.get("started_at")
+            info["worktree_path"] = refs.get("worktree_path")
             _attribute_pr(t, info)
         elif _is_known_idless_session(refs):
             # No mtime scan either: it would report an earlier stage's idle age.

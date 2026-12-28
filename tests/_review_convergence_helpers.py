@@ -1,8 +1,8 @@
 """Shared builders for the converge-to-clean tests (#2787).
 
 One home for the factories ``test_review_convergence.py``,
-``test_cli_review_converge.py``, ``test_cli_review_confirm.py`` and
-``test_queue_peek_convergence.py`` and the clean-sha remap tests
+``test_cli_review_converge.py``, ``test_cli_review_confirm.py`` and the
+clean-sha remap tests
 (``test_review_convergence_remap.py``, ``test_repair_fence.py``,
 ``test_changelog_repair_ledger_remap.py``) all need, in the style of
 ``tests/_cli_review_helpers.py``, so no test file grows its own copy.
