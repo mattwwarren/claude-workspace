@@ -28,6 +28,7 @@ from cw.codex_plan._prompt import (
     ticket_text_from_snapshot,
 )
 from cw.codex_plan._result import ResumeDraft
+from cw.codex_plan._settle import DEFERRED_STUB
 from cw.contract_manifest import CLAUDE_ONLY_DENYLIST, RenderError, render_stage_prompt
 from cw.contract_manifest._render import _PLAN_CODEX_ADDENDUM, _STAGE_DOCS
 from cw.gh import (
@@ -42,6 +43,7 @@ from cw.models.posted_comment import ClaimedComment
 from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
 from cw.ticket_snapshot import record_snapshot
 from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
+from tests._shared.plan_round_harness import PLAN, gap_and_decision, stations
 from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._tool_fakes import FakeGhCli
 from tests.test_codex_plan_run import (
@@ -720,7 +722,41 @@ def test_a_linear_park_says_what_a_comment_can_do(
     h.run()
     text = park_text(h)
     assert expected in text
-    assert "On this tracker a ticket comment closes an item only when" in text
+    assert _LINEAR_ANSWER in text
+
+
+_LINEAR_ANSWER = "On this tracker a ticket comment closes an item only when"
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+def test_a_linear_decision_park_says_what_a_comment_can_do(
+    linear_run: Callable[..., PlanHarness],
+) -> None:
+    h = linear_run([])
+    add_turn(h.runner, PLAN)
+    stations(h, reviewer=[gap_and_decision()])
+    assert h.run().status == "ambiguities_pending_resolution"
+    assert _LINEAR_ANSWER in park_text(h)
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+def test_a_linear_blocked_round_says_what_a_comment_can_do(
+    linear_run: Callable[..., PlanHarness],
+) -> None:
+    h = linear_run([])
+    stub = f"\n## Deferred Premises\n\n- X holds — {DEFERRED_STUB}\n"
+    add_stations(
+        add_turn(
+            h.runner,
+            LARGE_PLAN + stub,
+            tier="large",
+            status="ambiguities_pending_resolution",
+            ambiguities=[{"question": "Blue or red?"}],
+            next_actions=["user_resolve_ambiguities"],
+        )
+    )
+    assert h.run().status == "blocked"
+    assert _LINEAR_ANSWER in park_text(h)
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")
