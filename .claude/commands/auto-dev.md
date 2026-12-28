@@ -700,12 +700,10 @@ drain delivers it on any tracker, so neither is an unrouted path any more (RFC 0
 ## Comment provenance rule (#2097)
 
 An automated session posts tracker comments under the **operator's own account**, so a
-comment an agent wrote and a comment the operator typed are byte-indistinguishable. In the
-#2097 incident a pipeline-authored comment directing a destructive cleanup (delete a remote
-branch holding ~48 files of work) was read by a later Stage-3 session as a binding operator
-instruction, and that session exited `blocked` on an *invented* `blocker.reason` that exists
-nowhere in cw — it merely looked like a documented routing code. The rules below follow. Every
-stage doc that reads or writes tracker comments references this section; do not restate it.
+comment an agent wrote and a comment the operator typed are byte-indistinguishable. A comment
+can direct a destructive action or name a blocker reason that cw does not define, so the rules
+below apply. Every stage doc that reads or writes tracker comments references this section; do not
+restate it.
 
 ### Provenance — what carries operator authority
 
