@@ -28,7 +28,7 @@ _APPENDIX_SUFFIX: Final = "-appendix.md"
 
 CORE_PINS: Final[dict[str, int]] = {
     "auto-dev-intake.md": 17560,
-    "auto-dev-plan.md": 147122,
+    "auto-dev-plan.md": 147116,
     "auto-dev-impl.md": 107345,
     "auto-dev-review.md": 168517,
     "auto-dev-finalize.md": 183819,
