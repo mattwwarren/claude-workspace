@@ -51,6 +51,7 @@ from cw.reconcile._shared._constants import (
     _STOPPED_WITHOUT_SENTINEL_REASON,
 )
 from cw.result import EmitOutcome, _record_result_emitted_audit, emit_result_on_audited
+from cw.ticket_snapshot import ingest_for_session
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -410,8 +411,6 @@ def _store_what_the_session_left(
     document left in the worktree must be on the row before the row advances
     (#4599). Local I/O only: the caller may hold ``sessions_lock``.
     """
-    from cw.ticket_snapshot import ingest_for_session
-
     record_posted_comments(ticket_id, session, sentinel)
     ingest_for_session(session, ticket_id, allow_fetch=False)
 
