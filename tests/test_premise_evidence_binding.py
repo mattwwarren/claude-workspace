@@ -485,7 +485,8 @@ def test_no_new_el_anchors_were_added() -> None:
     root = ROOT / ".claude" / "commands"
     # 45th: the returned-plan rules (#4042).
     # 46th-47th: the spawn paragraph and planner brief tags (#4356).
-    assert (root / "auto-dev-plan.md").read_text().count("<!-- el:") == 47
+    # 48th: the resolutions grant filter (#4599).
+    assert (root / "auto-dev-plan.md").read_text().count("<!-- el:") == 48
     assert (root / "auto-dev-plan-appendix.md").read_text().count("<!-- el:") == 8
 
 
