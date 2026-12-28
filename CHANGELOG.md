@@ -16,6 +16,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The README is now a short landing page. The one-issue walkthrough moved to [Work one issue](docs/work-one-issue.md) and the stage explanation to [How cw splits a ticket](docs/how-cw-splits-a-ticket.md). A new [docs index](docs/README.md) lists every page by audience, and [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, gates and pull requests (#4583).
 - A comment that a session reported posting no longer grants anything: it cannot approve a plan, supply resolutions or settle an item, even without the agent marker. It still counts as an objection. While a reported GitHub id cannot be matched to a comment, no comment on that ticket grants anything; `cw dev-queue approve` and `cw dev-queue resolve` still work (#4598).
+- The Claude reviewer (`cw review confirm --backend claude` and the clean-mode confirm round) now runs under your own configuration. cw no longer passes `--tools`, `--permission-mode`, `--setting-sources`, `--strict-mcp-config` or `--disable-slash-commands`, so hooks, MCP servers, tools and permissions from your settings and the checked-out branch's settings apply. Loading them raises the token cost of each reviewer role. The read-only guard still restores attributable worktree writes, and `review.confirm_backend` is still the egress opt-out (#4595).
+- cw no longer denies `EnterWorktree` to Claude workers. Stage, fix and address-review prompts say instead that the session is already in its own worktree, and only your `disallowed_mcp_tools` patterns are forwarded (#4595, #4002).
+- OpenCode workers get the whole environment of the cw process that launches them, with only the scratch-directory variables changed, and OpenCode 1.x no longer runs with `--pure`, so your external plugins load (#4595).
+
+### Fixed
+
+- `cw signal-stop` ignores a Stop hook fired by a Claude process other than the session's own worker, such as a reviewer in the same worktree. It no longer changes the worker's spawn stamp, waits on its gate job, or completes a codex or opencode session (#4595).
 
 ## [1.136.1] - 2026-12-25
 

@@ -37,6 +37,9 @@ from cw.cli.stop_hook import early_return as early_return_module
 from cw.config import load_state, save_state
 from cw.events import read_events
 from cw.models import (
+    AGENT_SPAWN_UNRESOLVED_COUNT_KEY,
+    HOOK_CONTEXT_RELATIVE_PATH,
+    LocalLivenessHandle,
     OrchestratorEventType,
     SessionStatus,
 )
@@ -45,6 +48,7 @@ from cw.native_daemon import FakeNativeDaemonClient
 from tests._shared.session_seeding import _make_daemon_session
 from tests._shared.stop_hook_context import (
     _invoke_hook_command,
+    _read_stamp,
     _seed_session,
     _stop_payload,
     _write_hook_context_file,
@@ -53,6 +57,14 @@ from tests._shared.stop_hook_context import (
 PINNED = "cw.cli.stop_hook"
 SESSION_ID = "sess940g"
 _EVENT = "session.stop_hook_early_return"
+_LOCAL_HANDLE = LocalLivenessHandle(pid=4242, start_time_ns=1, backend="codex")
+# The two ways a Stop hook can belong to another Claude process (#4595).
+_FOREIGN_SESSIONS = [
+    pytest.param({"surface_ref": "abcdef12"}, id="surface-ref-mismatch"),
+    pytest.param(
+        {"surface_ref": None, "local_liveness": _LOCAL_HANDLE}, id="local-executor"
+    ),
+]
 
 
 def _events() -> list[dict[str, Any]]:
@@ -310,6 +322,62 @@ class TestLockedSkips:
         assert load_state().sessions[0].status is SessionStatus.COMPLETED
 
 
+class TestForeignHook:
+    """A Claude hook fired in a worktree another session owns (#4595)."""
+
+    @pytest.mark.parametrize("headless", [False, True])
+    def test_local_executor_session_is_never_completed(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        daemon: FakeNativeDaemonClient,
+        headless: bool,
+    ) -> None:
+        worktree = _worktree(tmp_path, headless=headless)
+        _seed_session(tmp_path)
+        _set_session(surface_ref=None, local_liveness=_LOCAL_HANDLE)
+
+        result = _invoke_hook_command("signal-stop", _stop_payload(worktree))
+
+        assert result.exit_code == 0, result.output
+        assert load_state().sessions[0].status is SessionStatus.ACTIVE
+        assert [e["reason"] for e in _events()] == ["stale_claude_session"]
+        assert read_events(event_types=[OrchestratorEventType.SESSION_COMPLETED]) == []
+        assert daemon.stop_calls == []
+
+    @pytest.mark.parametrize("fields", _FOREIGN_SESSIONS)
+    def test_background_tasks_leave_the_context_untouched(
+        self, tmp_config_dir: Path, tmp_path: Path, fields: dict[str, object]
+    ) -> None:
+        worktree = _worktree(tmp_path)
+        _seed_session(tmp_path)
+        _set_session(**fields)
+        context_path = worktree / HOOK_CONTEXT_RELATIVE_PATH
+        before = context_path.read_bytes()
+
+        _invoke_hook_command(
+            "signal-stop", _stop_payload(worktree, background_tasks=_bg(1))
+        )
+
+        assert context_path.read_bytes() == before
+        assert [e["reason"] for e in _events()] == ["stale_claude_session"]
+
+    @pytest.mark.parametrize("fields", _FOREIGN_SESSIONS)
+    def test_owner_spawn_stamp_is_not_cleared(
+        self, tmp_config_dir: Path, tmp_path: Path, fields: dict[str, object]
+    ) -> None:
+        worktree = tmp_path / "worktree"
+        worktree.mkdir()
+        _write_hook_context_file(worktree, stamp={AGENT_SPAWN_UNRESOLVED_COUNT_KEY: 2})
+        _seed_session(tmp_path)
+        _set_session(**fields)
+
+        _invoke_hook_command("signal-stop", _stop_payload(worktree))
+
+        assert _read_stamp(worktree)[AGENT_SPAWN_UNRESOLVED_COUNT_KEY] == 2
+        assert [e["reason"] for e in _events()] == ["stale_claude_session"]
+
+
 class TestResolveStopUnderLockContract:
     def _resolve(self, worktree: Path) -> _LockedStop | _StopSkipped:
         context = json.loads(
@@ -334,6 +402,10 @@ class TestResolveStopUnderLockContract:
         [
             ({"status": SessionStatus.COMPLETED}, StopEarlyReturn.SESSION_SETTLED),
             ({"surface_ref": "abcdef12"}, StopEarlyReturn.STALE_CLAUDE_SESSION),
+            (
+                {"surface_ref": None, "local_liveness": _LOCAL_HANDLE},
+                StopEarlyReturn.STALE_CLAUDE_SESSION,
+            ),
         ],
     )
     def test_skips_carry_reason_and_session(

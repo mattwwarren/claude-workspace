@@ -14,7 +14,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from cw.claude_review import (
-    CLAUDE_REVIEW_TOOLS,
     ClaudeRunner,
     ClaudeRunResult,
     FakeClaudeRunner,
@@ -28,62 +27,45 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _SCHEMA = '{"title": "ReviewerFindingsDocument"}'
-_WRITE_OR_SHELL_TOOLS = ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit")
-
-
-def _value_after(argv: list[str], flag: str) -> str:
-    assert argv.count(flag) == 1, f"{flag} must appear exactly once"
-    return argv[argv.index(flag) + 1]
+_BASE_ARGV = [
+    "claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--json-schema",
+    _SCHEMA,
+    "--no-session-persistence",
+]
 
 
 class TestBuildClaudeReviewArgv:
-    def test_pins_every_posture_flag(self) -> None:
-        argv = build_claude_review_argv(model=None, schema=_SCHEMA)
-        assert argv == [
-            "claude",
-            "-p",
-            "--output-format",
-            "json",
-            "--json-schema",
-            _SCHEMA,
+    @pytest.mark.parametrize(
+        ("model", "extra"), [(None, []), ("", []), ("m", ["--model", "m"])]
+    )
+    def test_argv_is_exact(self, model: str | None, extra: list[str]) -> None:
+        argv = build_claude_review_argv(model=model, schema=_SCHEMA)
+        assert argv == [*_BASE_ARGV, *extra]
+
+    @pytest.mark.parametrize("model", [None, "m"])
+    @pytest.mark.parametrize(
+        "flag",
+        [
             "--tools",
-            "Read,Grep,Glob",
             "--permission-mode",
-            "dontAsk",
             "--setting-sources",
-            "",
             "--strict-mcp-config",
             "--disable-slash-commands",
-            "--no-session-persistence",
-        ]
+        ],
+    )
+    def test_cw_adds_no_restriction(self, model: str | None, flag: str) -> None:
+        """#4595: the user's own configuration governs the reviewer."""
+        assert flag not in build_claude_review_argv(model=model, schema=_SCHEMA)
 
-    def test_model_is_appended_only_when_set(self) -> None:
-        assert "--model" not in build_claude_review_argv(model=None, schema=_SCHEMA)
-        assert "--model" not in build_claude_review_argv(model="", schema=_SCHEMA)
-        argv = build_claude_review_argv(model="claude-sonnet-5-5", schema=_SCHEMA)
-        assert argv[-2:] == ["--model", "claude-sonnet-5-5"]
-
-    def test_tool_set_is_exactly_the_read_only_three(self) -> None:
+    def test_cw_adds_no_widening_flag(self) -> None:
         argv = build_claude_review_argv(model="m", schema=_SCHEMA)
-        assert _value_after(argv, "--tools") == "Read,Grep,Glob"
-        assert CLAUDE_REVIEW_TOOLS == "Read,Grep,Glob"
-
-    def test_no_widening_flag_or_write_tool_appears(self) -> None:
-        argv = build_claude_review_argv(model="m", schema=_SCHEMA)
-        joined = " ".join(argv)
         assert "--add-dir" not in argv
-        assert "bypassPermissions" not in joined
-        assert "--dangerously-skip-permissions" not in argv
         assert "--mcp-config" not in argv
-        assert "--restricted" not in argv
-        for tool in _WRITE_OR_SHELL_TOOLS:
-            assert tool not in _value_after(argv, "--tools")
-
-    def test_settings_sources_are_the_empty_set(self) -> None:
-        """DP3 variant adopted: one empty argv element, no user or project hooks."""
-        argv = build_claude_review_argv(model=None, schema=_SCHEMA)
-        assert _value_after(argv, "--setting-sources") == ""
-        assert _value_after(argv, "--permission-mode") == "dontAsk"
+        assert "--dangerously-skip-permissions" not in argv
 
     def test_the_prompt_never_travels_in_argv(self) -> None:
         argv = build_claude_review_argv(model="m", schema=_SCHEMA)
@@ -92,9 +74,6 @@ class TestBuildClaudeReviewArgv:
         flags_with_values = {
             "--output-format",
             "--json-schema",
-            "--tools",
-            "--permission-mode",
-            "--setting-sources",
             "--model",
         }
         values = {argv[i + 1] for i, a in enumerate(argv) if a in flags_with_values}

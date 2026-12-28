@@ -17,6 +17,10 @@ directory, environment copied from the live ``cw dev-queue serve`` process,
         --setting-sources "" --strict-mcp-config --disable-slash-commands \\
         --no-session-persistence
 
+That argv is the one the captures were taken under. #4595 removed the tool,
+permission, settings, MCP and slash-command flags from the reviewer launch;
+the envelopes below are unchanged.
+
 Observed shape: ``result`` carries the reviewer document as a JSON *string*
 and ``structured_output`` carries the same document as an *object*.
 ``stop_reason`` was ``tool_use`` on that schema run, so it is not an error

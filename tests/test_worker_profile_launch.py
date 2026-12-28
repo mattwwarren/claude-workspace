@@ -53,7 +53,6 @@ _HTTP = {"type": "http", "url": "https://mcp.example.invalid/mcp"}
 _NO_DEF = "no definition in local, project or user scope"
 _STYLE_ARG = '--settings={"outputStyle": "default"}'
 _STRICT = "--strict-mcp-config"
-_DENY = "--disallowed-tools=EnterWorktree"
 _TRACKER_CAUSE = (
     "profile not applied: tickets route unresolved: no `bindings.tickets` and the"
     " project tracker is not github-issues"
@@ -501,7 +500,9 @@ def test_os_error_in_write_is_reported_and_does_not_raise(
     monkeypatch.setattr(launch, "atomic_write_text", _raise)
     client = _profiled(workspace)
     assert _args(client, cwd) == []
-    scope_file = launch.state_dir() / "worker-profile" / "client-a" / "client.mcp.json"
+    scope_file = (
+        cw.config.state_dir() / "worker-profile" / "client-a" / "client.mcp.json"
+    )
     records = _warnings(caplog)
     assert len(records) == 1
     assert records[0].getMessage() == (
@@ -581,7 +582,23 @@ def test_profiled_spawn_places_args_before_caller_extras(
     worktree = make_git_repo("wt-profiled")
     argv = _spawn(_profiled(workspace), worktree, ["--caller"])
     path = _config_path("client-a/client.mcp.json")
-    assert argv == [_DENY, f"--mcp-config={path}", _STRICT, _STYLE_ARG, "--caller"]
+    assert argv == [f"--mcp-config={path}", _STRICT, _STYLE_ARG, "--caller"]
+
+
+def test_operator_deny_precedes_the_unchanged_profile_args(
+    workspace: Path, make_git_repo: Callable[[str], Path]
+) -> None:
+    config = cw.config.orchestrator_config_file()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("disallowed_mcp_tools: [a, b]\n", encoding="utf-8")
+    argv = _spawn(_profiled(workspace), make_git_repo("wt-profiled-deny"))
+    path = _config_path("client-a/client.mcp.json")
+    assert argv == [
+        "--disallowed-tools=a,b",
+        f"--mcp-config={path}",
+        _STRICT,
+        _STYLE_ARG,
+    ]
 
 
 def test_linked_worktree_combines_skill_and_mcp_narrowing(
@@ -593,7 +610,7 @@ def test_linked_worktree_combines_skill_and_mcp_narrowing(
     write_claude_json(Path.home(), user_servers={"keep": _STDIO, "other": _HTTP})
     argv = _spawn(_profiled(main, extras=("keep",)), worktree)
     path = _config_path("client-a/client.mcp.json")
-    assert argv == [_DENY, f"--mcp-config={path}", _STRICT, _STYLE_ARG]
+    assert argv == [f"--mcp-config={path}", _STRICT, _STYLE_ARG]
     assert json.loads(path.read_text()) == {"mcpServers": {"keep": _STDIO}}
     settings = json.loads((worktree / ".claude" / "settings.local.json").read_text())
     assert settings["disableBundledSkills"] is True
@@ -618,7 +635,7 @@ def test_linked_spawn_honours_main_disable_but_replaces_old_worker_settings(
     (backup,) = (worktree / ".cw").glob("settings.local.*.backup")
     assert json.loads(backup.read_text()) == disabled
     if disabled_in_main:
-        assert argv == [_DENY]
+        assert argv == []
     else:
         assert _STRICT in argv
         path = _config_path("client-a/client.mcp.json")
@@ -631,7 +648,7 @@ def test_unprofiled_spawn_argv_is_unchanged(
     workspace: Path, make_git_repo: Callable[[str], Path]
 ) -> None:
     client = make_client(workspace_path=workspace, bindings=bindings_github_cli())
-    assert _spawn(client, make_git_repo("wt-plain")) == [_DENY]
+    assert _spawn(client, make_git_repo("wt-plain")) == []
 
 
 def test_worker_settings_are_identical_with_and_without_profile(
@@ -655,7 +672,7 @@ def test_unresolved_profile_still_spawns(
     client = _profiled(
         workspace, bindings=bindings_linear_mcp(harnesses=("claude-native",))
     )
-    assert _spawn(client, make_git_repo("wt-unresolved")) == [_DENY]
+    assert _spawn(client, make_git_repo("wt-unresolved")) == []
 
 
 def _yaml_client(workspace: Path) -> ClientConfig:
@@ -673,7 +690,7 @@ def test_daemon_resume_carries_profile_args_for_session_lane(
     )
     extra_args, _ = _resume_spawn_args(session, client)
     path = _config_path("client-a/lane.web.mcp.json")
-    assert extra_args[-4:] == [_DENY, f"--mcp-config={path}", _STRICT, _STYLE_ARG]
+    assert extra_args[-3:] == [f"--mcp-config={path}", _STRICT, _STYLE_ARG]
 
 
 def test_only_worker_resume_gets_profile_args(workspace: Path, cwd: Path) -> None:

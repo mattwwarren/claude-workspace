@@ -27,6 +27,7 @@ from cw.auto_dev_result.schema._vocab import FINALIZE_REGRESS_CAP
 from cw.codex_review import CODEX_MUST_FIX_FINDINGS, synthesize_codex_review_result
 from cw.config import load_effective_clients, load_state, save_state
 from cw.context_queue_metadata import REVIEW_APPROVAL_KEY, build_queue_metadata
+from cw.context_schema import CW_CONTEXT_SCHEMA_VERSION
 from cw.dev_queue import (
     approve_must_fix_override_ticket,
     approve_ticket,
@@ -66,9 +67,9 @@ from cw.models import (
 )
 from cw.models.enums import PipelinePosition
 from cw.models.gate_block import GateBlockBackoff
+from cw.models.worktree_isolation_rule import WORKTREE_ISOLATION_RULE
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.reconcile._shared import resolve_session_for_task
-from cw.spawn import CW_CONTEXT_SCHEMA_VERSION
 from tests import _git_sandbox
 from tests._clients_yaml import write_clients_yaml
 from tests._review_approval_helpers import (
@@ -143,7 +144,7 @@ def _make_session(
     ticket_id: str,
     client_name: str,
     workspace_path: Path,
-    last_result: dict | None = None,
+    last_result: dict[str, object] | None = None,
 ) -> Session:
     return _make_daemon_session(
         id=session_id,
@@ -180,8 +181,8 @@ def _apply_and_check(
     session_id: str,
     client_name: str,
     workspace_path: Path,
-    last_result: dict | None,
-    clients: dict,
+    last_result: dict[str, object] | None,
+    clients: dict[str, ClientConfig],
     initial_stage: Stage = Stage.PLAN,
     scope_hint: str | None = None,
 ) -> tuple[QueueItemStatus, Stage | None]:
@@ -737,7 +738,7 @@ class TestDecisionTable:
     ) -> None:
         """R1 guard: client not found in clients dict -> BLOCKED_ON_USER."""
         # Use empty clients dict to simulate missing client
-        clients: dict = {}
+        clients: dict[str, ClientConfig] = {}
         task = _running_task("T-MC", client_with_pipeline.name, "sess-mc")
         store = DevQueueStore(tasks=[task])
         sess = _make_session(
@@ -1036,10 +1037,11 @@ class TestFullStagedPipelineE2E:
             # Verify prompt for this stage
             assert len(mock_native_daemon.spawn_calls) == i + 1
             actual_prompt = mock_native_daemon.spawn_calls[i][1]
-            assert actual_prompt == expected_prompts[i], (
+            assert actual_prompt.splitlines()[0] == expected_prompts[i], (
                 f"stage {stage}: expected {expected_prompts[i]!r},"
                 f" got {actual_prompt!r}"
             )
+            assert WORKTREE_ISOLATION_RULE in actual_prompt
 
             # Get the session_id that was assigned
             running_tasks = [

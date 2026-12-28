@@ -52,6 +52,7 @@ from cw.models import (
     StagePipelineConfig,
     TicketTask,
 )
+from cw.models.worktree_isolation_rule import WORKTREE_ISOLATION_RULE
 from cw.process_start_time import read_process_start_time_ns
 from cw.reconcile import AUTO_DEV_LABEL_PREFIX
 from tests._shared.daemon_fakes import (
@@ -149,11 +150,7 @@ def test_spawn_effort_follows_effective_model_stage_wins(
 
     args = mock_native_daemon.spawn_extra_args[0]
     assert args is not None
-    assert args[-3:] == [
-        WORKER_EFFORT_FLAG,
-        "medium",
-        "--disallowed-tools=EnterWorktree",
-    ]
+    assert args[-2:] == [WORKER_EFFORT_FLAG, "medium"]
 
 
 def test_spawn_stage_sonnet_over_opus_pin_omits_effort(
@@ -207,11 +204,7 @@ def test_spawn_client_worker_effort_survives_model_copy(
 
     args = mock_native_daemon.spawn_extra_args[0]
     assert args is not None
-    assert args[-3:] == [
-        WORKER_EFFORT_FLAG,
-        "high",
-        "--disallowed-tools=EnterWorktree",
-    ]
+    assert args[-2:] == [WORKER_EFFORT_FLAG, "high"]
 
 
 def test_spawn_stage_model_wins(
@@ -286,7 +279,7 @@ def test_spawn_prompt_format(
     mock_native_daemon: FakeNativeDaemonClient,
     make_git_repo: Callable[[str], Path],
 ) -> None:
-    """spawn prompt is /auto-dev-<stage> <ticket_id> --headless."""
+    """Line one is /auto-dev-<stage> <ticket_id> --headless, then the rule."""
     worktree = make_git_repo("wt-prompt")
     client = _make_client(worktree)
     task = TicketTask(ticket_id="T-42", client="test")
@@ -297,7 +290,9 @@ def test_spawn_prompt_format(
     executor.spawn(stage=Stage.PLAN, task=task, worktree=worktree, client=client)
 
     assert len(mock_native_daemon.spawn_calls) == 1
-    assert mock_native_daemon.spawn_calls[0][1] == "/auto-dev-plan T-42 --headless"
+    prompt = mock_native_daemon.spawn_calls[0][1]
+    assert prompt.splitlines()[0] == "/auto-dev-plan T-42 --headless"
+    assert WORKTREE_ISOLATION_RULE in prompt
 
 
 def test_spawn_label_no_stage_suffix(
@@ -360,8 +355,8 @@ def test_spawn_prompt_per_stage(
     executor.spawn(stage=stage, task=task, worktree=worktree, client=client)
 
     prompt = mock_native_daemon.spawn_calls[0][1]
-    assert prompt.startswith(expected_cmd), f"Expected {expected_cmd!r}, got {prompt!r}"
-    assert "T-1 --headless" in prompt
+    assert prompt.splitlines()[0] == f"{expected_cmd} T-1 --headless"
+    assert WORKTREE_ISOLATION_RULE in prompt
 
 
 def test_spawn_wall_clock_budget_forwarded(

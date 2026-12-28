@@ -3198,8 +3198,7 @@ docs:
         Step 4c.1 gate has run.** This'
       disposition: guidance
       incidental: true
-      note: Ordering instruction (run Step 4c.1 before spawning) with no mechanical check; the EnterWorktree
-        deny (src/cw/spawn.py worker_disallowed_tools_arg) only makes the hang fail fast.
+      note: Ordering instruction (run Step 4c.1 before spawning) with no mechanical check.
     - id: finalize-907e945a
       start_line: 552
       end_line: 552
@@ -3213,8 +3212,7 @@ docs:
       snippet: '#### Step 4c.1 — MANDATORY isolation gate (run FIRST; NEVER skip) — #766/#1047/#1097'
       disposition: guidance
       incidental: true
-      note: Heading of the isolation gate; nothing checks the Agent isolation flag, only EnterWorktree
-        is denied for workers (#3957).
+      note: Heading of the isolation gate; nothing checks the Agent isolation flag.
     - id: finalize-98f5ae28
       start_line: 554
       end_line: 563
@@ -3229,9 +3227,9 @@ docs:
         > run the check below first'
       disposition: guidance
       incidental: true
-      note: Hang rationale; the EnterWorktree call it blames is now denied for dispatch workers (src/cw/spawn.py
-        worker_disallowed_tools_arg) so it fails fast, but the nested-worktree branch collision and the
-        isolation-flag rule are still prose-only.
+      note: Hang rationale; the worker prompt tells a dispatch worker not to make the EnterWorktree call it
+        blames (src/cw/models/worktree_isolation_rule.py), and the nested-worktree branch collision and
+        the isolation-flag rule are prose-only too.
     - id: finalize-c8f6735d
       start_line: 614
       end_line: 617
@@ -3889,5 +3887,5 @@ docs:
       disposition: guidance
       incidental: true
       note: No hook denies AskUserQuestion or a question-ending turn for headless workers (worker_disallowed_tools_arg
-        in src/cw/spawn.py denies only EnterWorktree plus configured MCP patterns); escalating via blocker
-        is prose only.
+        in src/cw/spawn.py denies only the operator's configured patterns); escalating via blocker is
+        prose only.

@@ -41,6 +41,7 @@ from cw.cli.stop_hook.early_return import (
 )
 from cw.cli.stop_hook.gate_wait import block_for_live_gate_job
 from cw.cli.stop_hook.locked import (
+    _is_foreign_hook,
     _peek_session_for_stop,
     _resolve_stop_under_lock,
     _StopSkipped,
@@ -104,6 +105,11 @@ def signal_stop() -> None:
     collected only by polling, so the worker must keep waiting on it. The
     ``agent_spawn_stamp`` writes still run first. Recorded as
     ``gate_job_running``; uncapped.
+
+    A Stop fired by a Claude process other than the session's own worker (a
+    ``claude -p`` reviewer, or any Claude hook in a worktree a local-executor
+    session owns) writes no stamp, is never blocked and completes nothing
+    (#4595). Recorded as ``stale_claude_session``.
     """
     resolved_context = _resolve_signal_stop_context()
     if resolved_context is None:
@@ -115,61 +121,12 @@ def signal_stop() -> None:
     identity = build_stop_identity(
         hook_payload, context, cwd_value, cw_session_id, bg_count
     )
-    if bg_count:
-        # Turn boundary with pending background work — leave the session
-        # in its current status; another Stop hook will fire when the bg
-        # work drains (the contract `claude --bg + run_in_background: true`
-        # relies on: the subagent's result arrives as the next main-agent
-        # turn, which then ends, firing Stop again with background_tasks
-        # empty). Without this guard, dispatching a run_in_background: true
-        # subagent causes the parent to be marked COMPLETED and, for
-        # DAEMON-origin sessions, killed via `claude stop`, orphaning the
-        # in-flight subagent. See issue #151.
-        #
-        # #1947: snapshot the live background_tasks count into cw-context.json
-        # -- this is the replacement for the removed PostToolUse:Agent
-        # decrement, which replaying a real async spawn showed balances at
-        # launch-return rather than subagent completion. This field, unlike
-        # that hook, tracks the harness's own turn-accounting. Fails open
-        # silently (missing file, lock contention, malformed context) via
-        # _write_cw_context_locked's own contract -- never raises, never
-        # blocks the Stop hook's remaining duties.
-        #
-        # #2688: also persist a structural summary of the entries (key names,
-        # value types, allow-listed scalars; never free text). Computed once,
-        # here, outside the lambda: a raise inside the mutate function would
-        # be swallowed and silently drop the count snapshot too.
-        entries = _summarize_background_tasks(bg_tasks)
-        _write_cw_context_locked(
-            cwd_value,
-            lambda ctx: _snapshot_agent_spawn_stamp(ctx, bg_count, entries=entries),
-        )
-    elif not _agent_spawn_stamp_is_clear(context):
-        # #1947: this Stop has background_tasks empty/absent -- clear any
-        # stale agent_spawn_stamp snapshot a prior deferred turn left behind.
-        # Runs here (before the session lookup) so it fires even when no
-        # session in state.sessions matches this hook's session_id; fails
-        # open silently, same contract as the snapshot write above.
-        #
-        # #2229: skipped when the stamp is already the resolved shape -- no
-        # lock, no rewrite. Safe because (a) ``last_stamped_at`` is unread at
-        # count 0 (``reconcile/_shared/_worktree_evidence.py`` returns early
-        # on a zero count), and (b) the decision uses the unlocked read from
-        # above, which is linearizable: an ``agent-spawn-pre`` increment
-        # landing after that read is equivalent to "this Stop cleared first,
-        # then the spawn incremented". The write path re-reads under the lock
-        # and must never be handed ``context``.
-        _write_cw_context_locked(cwd_value, _clear_agent_spawn_stamp)
-
-    # #4267: a live gate job holds a headless turn open whatever
-    # background_tasks holds, after the stamp writes above so they still run.
-    # Uncapped: the block lifts when the job ends.
-    if block_for_live_gate_job(context, cwd_value):
-        record_stop_early_return(
-            StopEarlyReturn.GATE_JOB_RUNNING,
-            identity,
-            _peek_session_for_stop(cw_session_id),
-        )
+    snapshot = _peek_session_for_stop(cw_session_id)
+    skip = _pre_resolve_skip(
+        hook_payload, context, cwd_value, bg_count, snapshot=snapshot
+    )
+    if skip is not None:
+        record_stop_early_return(skip, identity, snapshot)
         return
 
     # #2458: that "another Stop hook will fire" is not guaranteed (#1889:
@@ -181,11 +138,9 @@ def signal_stop() -> None:
     # sweep handles a daemon that has exited.
     if bg_count and not _peek_staged_emit_result(context):
         # #4034: the likeliest stranding site, so it is recorded. The
-        # lockless lookup keeps unknown sessions log-only.
+        # lockless snapshot keeps unknown sessions log-only.
         record_stop_early_return(
-            StopEarlyReturn.BACKGROUND_TASKS_PENDING,
-            identity,
-            _peek_session_for_stop(cw_session_id),
+            StopEarlyReturn.BACKGROUND_TASKS_PENDING, identity, snapshot
         )
         return
 
@@ -272,6 +227,81 @@ def _look_up_claimed_comments(session: Session, context: dict[str, object]) -> N
             ticket_id,
             type(exc).__name__,
         )
+
+
+def _pre_resolve_skip(
+    hook_payload: dict[str, object],
+    context: dict[str, object],
+    cwd_value: str,
+    bg_count: int,
+    *,
+    snapshot: Session | None,
+) -> StopEarlyReturn | None:
+    """Run the pre-lock effects; return why this Stop ends here, or ``None``.
+
+    In order: the foreign-hook check, the ``agent_spawn_stamp`` write and the
+    live-gate-job block. A missing or unreadable session (*snapshot* ``None``)
+    is not foreign, so its stamp is still written.
+    """
+    # #4595: another Claude process (a `claude -p` reviewer, a stale worker)
+    # must not touch the owner's stamp or be held on the owner's gate job.
+    if snapshot is not None and _is_foreign_hook(
+        snapshot, hook_payload.get("session_id")
+    ):
+        return StopEarlyReturn.STALE_CLAUDE_SESSION
+
+    if bg_count:
+        # Turn boundary with pending background work — leave the session
+        # in its current status; another Stop hook will fire when the bg
+        # work drains (the contract `claude --bg + run_in_background: true`
+        # relies on: the subagent's result arrives as the next main-agent
+        # turn, which then ends, firing Stop again with background_tasks
+        # empty). Without this guard, dispatching a run_in_background: true
+        # subagent causes the parent to be marked COMPLETED and, for
+        # DAEMON-origin sessions, killed via `claude stop`, orphaning the
+        # in-flight subagent. See issue #151.
+        #
+        # #1947: snapshot the live background_tasks count into cw-context.json
+        # -- this is the replacement for the removed PostToolUse:Agent
+        # decrement, which replaying a real async spawn showed balances at
+        # launch-return rather than subagent completion. This field, unlike
+        # that hook, tracks the harness's own turn-accounting. Fails open
+        # silently (missing file, lock contention, malformed context) via
+        # _write_cw_context_locked's own contract -- never raises, never
+        # blocks the Stop hook's remaining duties.
+        #
+        # #2688: also persist a structural summary of the entries (key names,
+        # value types, allow-listed scalars; never free text). Computed once,
+        # here, outside the lambda: a raise inside the mutate function would
+        # be swallowed and silently drop the count snapshot too.
+        entries = _summarize_background_tasks(hook_payload.get("background_tasks"))
+        _write_cw_context_locked(
+            cwd_value,
+            lambda ctx: _snapshot_agent_spawn_stamp(ctx, bg_count, entries=entries),
+        )
+    elif not _agent_spawn_stamp_is_clear(context):
+        # #1947: this Stop has background_tasks empty/absent -- clear any
+        # stale agent_spawn_stamp snapshot a prior deferred turn left behind.
+        # Fires even when no session in state.sessions matches the context's
+        # session id (an unknown session is not foreign); fails open silently,
+        # same contract as the snapshot write above.
+        #
+        # #2229: skipped when the stamp is already the resolved shape -- no
+        # lock, no rewrite. Safe because (a) ``last_stamped_at`` is unread at
+        # count 0 (``reconcile/_shared/_worktree_evidence.py`` returns early
+        # on a zero count), and (b) the decision uses the unlocked read from
+        # above, which is linearizable: an ``agent-spawn-pre`` increment
+        # landing after that read is equivalent to "this Stop cleared first,
+        # then the spawn incremented". The write path re-reads under the lock
+        # and must never be handed ``context``.
+        _write_cw_context_locked(cwd_value, _clear_agent_spawn_stamp)
+
+    # #4267: a live gate job holds a headless turn open whatever
+    # background_tasks holds, after the stamp writes above so they still run.
+    # Uncapped: the block lifts when the job ends.
+    if block_for_live_gate_job(context, cwd_value):
+        return StopEarlyReturn.GATE_JOB_RUNNING
+    return None
 
 
 def _unrouted_reason(
