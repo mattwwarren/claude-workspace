@@ -23,6 +23,7 @@ from cw.models import OrchestratorEventType
 
 if TYPE_CHECKING:
     from cw.models import DevQueueStore, TicketTask
+    from cw.models.gate_release import GateRelease
 
 _log = logging.getLogger(__name__)
 
@@ -104,6 +105,7 @@ def _save_approval_and_audit(
     awaiting_signoff: bool,
     plan_requeued: bool,
     review_stamp: tuple[str, str | None, dict[str, str | None]] | None,
+    release: GateRelease | None,
 ) -> bool:
     """Persist an approval, then emit its gate-release audit event best-effort.
 
@@ -113,9 +115,16 @@ def _save_approval_and_audit(
     the return value (False) -- a persisted approval is never undone because
     its event could not be written.
 
+    *release* is the gate recipe's record of what it released, or None for a
+    human approval. It is appended to the row's ``gate_releases`` in the same
+    save as the approval, so the row never shows one without the other. A
+    ``finalize_held`` no-op released nothing and records nothing.
+
     Returns:
         True when the audit event was recorded, False when it was not.
     """
+    if release is not None and not finalize_held:
+        task.gate_releases.append(release)
     save_dev_queue(store)
     try:
         _record_approve_scope_routing_decision(

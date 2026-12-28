@@ -87,6 +87,7 @@ from cw.models import (
     UsageLimitAct,
     WatchedPr,
 )
+from cw.models.gate_release import GateRelease
 from cw.models.pr_ref import PrRef
 from cw.plan_fingerprint import compute_body_sha
 from cw.reconcile.liveness_page import close_command
@@ -21215,3 +21216,116 @@ class TestPostedCommentsMigration:
         claims = [{"comment_id": "IC_a", "session_id": "s", "stage": "plan"}]
         migrated = migrate_dev_queue(self._raw(posted_comments=claims))
         assert migrated["tasks"][0]["posted_comments"] == claims
+
+
+class TestGateReleaseOnApproval:
+    """#4605: a recipe's release is saved with the approval, or not at all."""
+
+    @staticmethod
+    def _approve(
+        stage: Stage, *, plan_reviewed: bool | None = None, session_id: str = "s-1"
+    ) -> GateRelease:
+        from cw.dev_queue import _approve_ticket_locked, dev_queue_lock
+
+        release = GateRelease(
+            recipe="recipe-under-test",
+            from_stage=stage,
+            session_id=session_id,
+            predicate_snapshot={"files": 3},
+            released_at=datetime(2026, 12, 28, 12, 0, tzinfo=UTC),
+        )
+        with dev_queue_lock():
+            _approve_ticket_locked(
+                "GEN-500", "genhealth", plan_reviewed=plan_reviewed, release=release
+            )
+        return release
+
+    def test_saved_on_an_advance(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        _seed_gate_row(tmp_config_dir, tmp_path)
+
+        release = self._approve(Stage.REVIEW)
+
+        assert _only_row().stage is Stage.FINALIZE
+        assert _only_row().gate_releases == [release]
+
+    def test_saved_on_a_signoff_park(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        _seed_gate_row(tmp_config_dir, tmp_path, signoff=True)
+
+        release = self._approve(Stage.REVIEW)
+
+        assert _only_row().status is QueueItemStatus.AWAITING_OPERATOR_SIGNOFF
+        assert _only_row().gate_releases == [release]
+
+    def test_saved_on_a_plan_requeue(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        plan_park: dict[str, object] = {"status": "plan_pending_approval"}
+        _seed_gate_row(
+            tmp_config_dir, tmp_path, stage=Stage.PLAN, last_result=plan_park
+        )
+
+        release = self._approve(Stage.PLAN, plan_reviewed=False)
+
+        row = _only_row()
+        assert (row.stage, row.status) == (Stage.PLAN, QueueItemStatus.PENDING)
+        assert row.gate_releases == [release]
+
+    def test_a_second_release_is_appended(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        task = _seed_gate_row(tmp_config_dir, tmp_path)
+        first = self._approve(Stage.REVIEW)
+        parked = task.model_copy(update={"gate_releases": _only_row().gate_releases})
+        save_dev_queue(DevQueueStore(tasks=[parked]))
+
+        second = self._approve(Stage.REVIEW, session_id="s-2")
+
+        assert _only_row().gate_releases == [first, second]
+
+    def test_not_saved_when_the_finalize_hold_declines(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        task = _seed_gate_row(tmp_config_dir, tmp_path)
+        held = task.model_copy(update={"hold_finalize": "manual"})
+        save_dev_queue(DevQueueStore(tasks=[held]))
+
+        self._approve(Stage.REVIEW)
+
+        assert _only_row().stage is Stage.REVIEW
+        assert _only_row().gate_releases == []
+
+    def test_not_saved_when_an_operator_stop_declines(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        TestStageStopRelease._seed(
+            tmp_config_dir, tmp_path, held=False, status="plan_pending_approval"
+        )
+
+        self._approve(Stage.PLAN, plan_reviewed=True)
+
+        assert _only_row().stage is Stage.PLAN
+        assert _only_row().gate_releases == []
+
+    def test_not_saved_when_the_approval_is_refused(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        _seed_gate_row(tmp_config_dir, tmp_path, last_result={"status": "shipped"})
+
+        with pytest.raises(ApproveGateError):
+            self._approve(Stage.REVIEW)
+
+        assert _only_row().gate_releases == []
+
+    def test_a_human_approval_records_no_release(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import approve_ticket
+
+        _seed_gate_row(tmp_config_dir, tmp_path)
+
+        approve_ticket("GEN-500", "genhealth")
+
+        assert _only_row().stage is Stage.FINALIZE
+        assert _only_row().gate_releases == []

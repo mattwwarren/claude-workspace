@@ -138,13 +138,10 @@ def _seed_gate_row(tmp_path: Path, *, convergence: str, ledger_sha: str | None) 
 
 
 def _run_gate_recipes_locked() -> list[str]:
-    sink = DeferredReconcileJobs()
     with sessions_lock():
-        approved = run_gate_recipes(
-            now=GATE_NOW, config=gate_config(), deferred=sink, plan_probes=PlanProbes()
+        return run_gate_recipes(
+            now=GATE_NOW, config=gate_config(), plan_probes=PlanProbes()
         )
-    run_post_lock_jobs(sink)
-    return approved
 
 
 @pytest.mark.parametrize(

@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import re
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -33,8 +30,6 @@ from cw.models import (
     StagePipelineConfig,
     TicketTask,
 )
-from cw.outbox_producer import SKIP_ENQUEUE_FAILED, EnqueueOutcome
-from cw.reconcile.deferred import DeferredReconcileJobs, run_post_lock_jobs
 from cw.reconcile.gate_plan_probes import PlanProbes
 from cw.reconcile.gate_predicates import (
     _clean_review_snapshot,
@@ -56,13 +51,12 @@ from cw.reconcile.gate_recipes import (
 )
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._reconcile_helpers import (
-    call_and_drain,
     detect_adopt_plan_prefetched,
     forbidden_plan_fetch,
     run_gate_recipes_prefetched,
 )
 from tests._shared.default_paths import default_path
-from tests._shared.outbox_builders import ProducedEntry, entries_for
+from tests._shared.outbox_builders import entries_for
 from tests._shared.review_builders import plan_body, stub_fetch_plan
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 from tests._tool_fakes import FakeGhCli
@@ -185,22 +179,17 @@ def _seam1_clients() -> dict[str, ClientConfig]:
 _SEAM1_CLIENTS = _seam1_clients()
 
 
-_APPROVE_SLUG = "auto-approve-clean-review"
-_ADOPT_SLUG = "auto-adopt-clean-plan"
+def _assert_one_release_matching_the_event(*, recipe: str, stage: Stage) -> None:
+    """The one row holds one release with the ``gate.auto_approved`` values."""
+    from cw.events import read_events
 
-
-def _gate_entry(entry: ProducedEntry, *, slug: str, session_id: str = "sess-1") -> str:
-    """Assert *entry* is one gate-recipe outbox entry and return its single part.
-
-    The marker names the recipe slug and the session, then an 8-char digest of
-    the body; the producer enqueues for the audit mirror, not as the operator.
-    """
-    assert entry.entry.producer == "gate-recipe"
-    assert re.fullmatch(f"gate-{slug}-{session_id}-[0-9a-f]{{8}}", entry.entry.marker)
-    assert entry.entry.operator_authored is False
-    assert entry.entry.redacted is False
-    assert len(entry.parts) == 1
-    return entry.parts[0]
+    (event,) = read_events(event_types=[OrchestratorEventType.GATE_AUTO_APPROVED])
+    (release,) = load_dev_queue().tasks[0].gate_releases
+    assert release.recipe == event.payload["recipe"] == recipe
+    assert release.from_stage is stage
+    assert release.session_id == event.payload["session_id"]
+    assert release.predicate_snapshot == event.payload["predicate_snapshot"]
+    assert release.released_at.isoformat() == event.payload["approved_at"]
 
 
 class TestDetect:
@@ -704,7 +693,7 @@ class TestReviewTierVerified:
             evidence={},
             session_id="sess-1",
         )
-        assert call_and_drain(_act_auto_approve_review, [candidate], now=_NOW) == []
+        assert _act_auto_approve_review([candidate], now=_NOW) == []
         row = load_dev_queue().tasks[0]
         assert row.status == QueueItemStatus.BLOCKED_ON_USER
         assert row.stage == Stage.REVIEW
@@ -723,8 +712,8 @@ class TestReviewTierVerified:
         save_state(CwState(sessions=[_make_session(last_result=result)]))
 
         assert gate_recipe_will_release(task, result, _SEAM1_CLIENTS, _config())
-        recovered = call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
+        recovered = run_gate_recipes(
+            now=_NOW, config=_config(), plan_probes=PlanProbes()
         )
 
         assert recovered == ["GEN-1"]
@@ -760,8 +749,7 @@ class TestMasterSwitch:
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
 
-        recovered = call_and_drain(
-            run_gate_recipes,
+        recovered = run_gate_recipes(
             now=_NOW,
             config=_config(gate_recipes_enabled=False),
             plan_probes=PlanProbes(),
@@ -805,8 +793,8 @@ class TestPerLaneYamlDisablement:
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
 
-        recovered = call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
+        recovered = run_gate_recipes(
+            now=_NOW, config=_config(), plan_probes=PlanProbes()
         )
 
         assert recovered == []
@@ -849,8 +837,8 @@ class TestPerLaneYamlDisablement:
             )
         )
 
-        recovered = call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
+        recovered = run_gate_recipes(
+            now=_NOW, config=_config(), plan_probes=PlanProbes()
         )
 
         assert recovered == ["GEN-B"]
@@ -869,8 +857,8 @@ class TestRunApprove:
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
 
-        recovered = call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
+        recovered = run_gate_recipes(
+            now=_NOW, config=_config(), plan_probes=PlanProbes()
         )
 
         assert recovered == ["GEN-1"]
@@ -918,8 +906,8 @@ class TestRunApprove:
             )
         )
 
-        recovered = call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
+        recovered = run_gate_recipes(
+            now=_NOW, config=_config(), plan_probes=PlanProbes()
         )
 
         assert sorted(recovered) == ["GEN-1", "GEN-1"]
@@ -944,9 +932,7 @@ class TestRunApprove:
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
 
-        call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
-        )
+        run_gate_recipes(now=_NOW, config=_config(), plan_probes=PlanProbes())
 
         events = read_events(
             consumer="test-gate-approve-event",
@@ -968,284 +954,55 @@ class TestRunApprove:
         }
         assert events[0].correlation_id == "GEN-1"
 
-    def test_comment_enqueued_on_success(
+    def test_release_is_recorded_on_the_row_with_the_event_values(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        write_clients_yaml(
-            ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
-        )
-        task = _make_task()
-        save_dev_queue(DevQueueStore(tasks=[task]))
-        save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
-
-        call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
-        )
-
-        (produced,) = entries_for("acme")
-        assert produced.entry.ticket == "GEN-1"
-        body = _gate_entry(produced, slug=_APPROVE_SLUG)
-        assert "auto_approve_clean_review" in body
-        assert "must_fix_initial: 0" in body
-        assert "recommendation: PROCEED" in body
-        assert "forbidden_touched: False" in body
-        assert "agents_run: 1" in body
-
-    def test_comment_is_queued_and_enqueued_only_when_the_sink_drains(
-        self, tmp_config_dir: Path, tmp_path: Path
-    ) -> None:
-        """#1232: the approve lands under the lock but the comment is only
-        queued on the caller's post-lock sink; it reaches the outbox when the
-        sink drains."""
+        """#4605: the row carries what the event says, in the approval's save."""
         write_clients_yaml(
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
         save_dev_queue(DevQueueStore(tasks=[_make_task()]))
         save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
-        deferred = DeferredReconcileJobs()
 
-        approved = run_gate_recipes(
-            now=_NOW, config=_config(), deferred=deferred, plan_probes=PlanProbes()
-        )
+        run_gate_recipes(now=_NOW, config=_config(), plan_probes=PlanProbes())
 
-        assert approved == ["GEN-1"]
         assert load_dev_queue().tasks[0].stage == Stage.FINALIZE
-        assert [job.label for job in deferred.post_lock] == [
-            f"gate_comment:{RECIPE_AUTO_APPROVE_REVIEW}:acme:GEN-1"
-        ]
-        assert entries_for("acme") == []
+        _assert_one_release_matching_the_event(
+            recipe=RECIPE_AUTO_APPROVE_REVIEW, stage=Stage.REVIEW
+        )
 
-        run_post_lock_jobs(deferred)
-
-        (produced,) = entries_for("acme", ticket="GEN-1", producer="gate-recipe")
-        _gate_entry(produced, slug=_APPROVE_SLUG)
-
-    def test_enqueue_failure_is_swallowed_and_logged(
+    @pytest.mark.parametrize("system", ["github-issues", "linear"])
+    def test_release_posts_nothing_on_any_tracker(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
+        system: str,
     ) -> None:
-        write_clients_yaml(
-            ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
-        )
-        task = _make_task()
-        save_dev_queue(DevQueueStore(tasks=[task]))
-        save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
-        monkeypatch.setattr(
-            "cw.reconcile.gate_recipe_comments.enqueue_prose",
-            lambda *_a, **_k: EnqueueOutcome(None, False, SKIP_ENQUEUE_FAILED),
-        )
-
-        with caplog.at_level("WARNING"):
-            recovered = call_and_drain(
-                run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
-            )
-
-        # Approve still stands despite the comment enqueue failing.
-        assert recovered == ["GEN-1"]
-        store = load_dev_queue()
-        assert store.tasks[0].stage == Stage.FINALIZE
-        assert (
-            "gate_recipe_comment_enqueue_failed ticket=GEN-1 client=acme "
-            f"reason={SKIP_ENQUEUE_FAILED}"
-        ) in caplog.text
-        assert entries_for("acme") == []
-
-    def test_a_duplicate_enqueue_is_not_logged_as_a_failure(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """A retry of the same session and body dedups on the marker, which is
-        the drain's idempotence working, not a failure to warn about."""
-        from cw.reconcile.gate_recipe_comments import post_auto_approve_comment
-
-        snapshot = _clean_review_snapshot(_clean_result())
-        assert snapshot is not None
-
-        with caplog.at_level("WARNING"):
-            for _ in range(2):
-                post_auto_approve_comment(
-                    "GEN-1",
-                    snapshot,
-                    client="acme",
-                    session_id="sess-1",
-                    recipe=RECIPE_AUTO_APPROVE_REVIEW,
-                )
-
-        assert len(entries_for("acme")) == 1
-        assert "gate_recipe_comment_enqueue_failed" not in caplog.text
-
-    def test_comment_enqueued_for_the_task_client_with_two_clients(
-        self, tmp_config_dir: Path, tmp_path: Path
-    ) -> None:
-        """#1279: the audit comment is enqueued for the task's client (acme),
-        not for a second configured client."""
-        acme_ws = tmp_path / "acme"
-        beta_ws = tmp_path / "beta"
-        acme_ws.mkdir()
-        beta_ws.mkdir()
-        write_clients_yaml(
-            ClientSpec("acme", acme_ws, default_branch="main", lanes=_GATE_LANES),
-            ClientSpec("beta", beta_ws, default_branch="main", lanes=_GATE_LANES),
-        )
-        task = _make_task()  # client="acme"
-        save_dev_queue(DevQueueStore(tasks=[task]))
-        save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
-
-        approved = call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
-        )
-
-        assert approved == ["GEN-1"]
-        assert len(entries_for("acme")) == 1
-        assert entries_for("beta") == []
-
-    def test_linear_client_enqueues_and_launches_no_gh(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """RFC 0019 O3b: a Linear client's gate comment is queued like any
-        other, because the drain, not this call, picks the tracker. No gh
-        process is launched by the comment step."""
+        """RFC 0028 D-2: the daemon posts no ticket text, and queues none."""
         from tests._shared.cli_preflight import _write_project_config_yaml
 
         _write_project_config_yaml(
-            tmp_path, "tracking:\n  primary:\n    system: linear\n"
+            tmp_path, f"tracking:\n  primary:\n    system: {system}\n"
         )
         write_clients_yaml(
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
-        )
-        task = _make_task()
-        save_dev_queue(DevQueueStore(tasks=[task]))
-        save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
-        gh = FakeGhCli().install(monkeypatch)
-
-        recovered = call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
-        )
-
-        assert recovered == ["GEN-1"]
-        (produced,) = entries_for("acme")
-        assert "auto_approve_clean_review" in _gate_entry(produced, slug=_APPROVE_SLUG)
-        assert gh.records == []
-
-    def test_two_auto_approves_of_one_ticket_with_equal_counts_make_two_entries(
-        self, tmp_config_dir: Path, tmp_path: Path
-    ) -> None:
-        """Two releases of one ticket in different sessions carry the same
-        counts, hence the same body, so only the session id in the marker keeps
-        the second from deduping away."""
-        from cw.reconcile.gate_recipe_comments import post_auto_approve_comment
-
-        snapshot = _clean_review_snapshot(_clean_result())
-        assert snapshot is not None
-
-        for session_id in ("sess-1", "sess-2"):
-            post_auto_approve_comment(
-                "GEN-1",
-                snapshot,
-                client="acme",
-                session_id=session_id,
-                recipe=RECIPE_AUTO_APPROVE_REVIEW,
-            )
-
-        first, second = entries_for("acme", ticket="GEN-1")
-        body_one = _gate_entry(first, slug=_APPROVE_SLUG, session_id="sess-1")
-        body_two = _gate_entry(second, slug=_APPROVE_SLUG, session_id="sess-2")
-        assert body_one == body_two
-        assert first.entry.marker != second.entry.marker
-
-    def test_outbox_disabled_client_still_enqueues(
-        self, tmp_config_dir: Path, tmp_path: Path
-    ) -> None:
-        """``outbox.enabled: false`` stops the tick's drain, not the enqueue:
-        the comment waits in the outbox."""
-        write_clients_yaml(
-            ClientSpec(
-                "acme",
-                tmp_path,
-                default_branch="main",
-                lanes=_GATE_LANES,
-                extra={"outbox": {"enabled": False}},
-            )
         )
         save_dev_queue(DevQueueStore(tasks=[_make_task()]))
         save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
+        gh = FakeGhCli().install(monkeypatch)
 
-        recovered = call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
+        approved = run_gate_recipes(
+            now=_NOW, config=_config(), plan_probes=PlanProbes()
         )
 
-        assert recovered == ["GEN-1"]
-        (produced,) = entries_for("acme")
-        _gate_entry(produced, slug=_APPROVE_SLUG)
-
-    def test_comment_skipped_for_dangling_client(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """#1279 R7: at the post-lock comment step, a client absent from the
-        (populated) clients dict passed to the act phase → comment skipped
-        (logged), never posted with an unscoped cwd. The approve itself still
-        stands (client resolves on disk for _approve_ticket_locked)."""
-        write_clients_yaml(
-            ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
-        )
-        task = _make_task()  # client="acme"
-        save_dev_queue(DevQueueStore(tasks=[task]))
-        save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
-
-        candidate = GateRecipeCandidate(
-            ticket_id="GEN-1",
-            client="acme",
-            lane="default",
-            recipe=RECIPE_AUTO_APPROVE_REVIEW,
-            evidence={
-                "must_fix_initial": 0,
-                "deferred": 0,
-                "recommendation": "PROCEED",
-                "forbidden_touched": False,
-            },
-            session_id="sess-1",
-        )
-        # Populated dict missing acme → acme is dangling from the act phase's view.
-        clients_without_acme = {
-            "beta": ClientConfig(
-                name="beta", workspace_path=tmp_path, default_branch="main"
-            )
-        }
-
-        deferred = DeferredReconcileJobs()
-
-        with caplog.at_level("WARNING"):
-            approved = call_and_drain(
-                _act_auto_approve_review,
-                [candidate],
-                now=_NOW,
-                clients=clients_without_acme,
-                deferred=deferred,
-            )
-
-        # Approve stands (get_client reads acme off disk), comment is skipped
-        # at defer time: nothing is queued for after the lock (#1232).
         assert approved == ["GEN-1"]
-        assert deferred.post_lock == []
         assert entries_for("acme") == []
-        assert any(
-            "gate_recipe_comment_skipped" in rec.message for rec in caplog.records
-        )
+        assert gh.records == []
 
 
 class TestActApproveFailure:
-    def test_event_survives_a_failed_mutation_and_no_comment_is_posted(
+    def test_event_survives_a_failed_mutation_and_no_release_is_recorded(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
@@ -1255,7 +1012,7 @@ class TestActApproveFailure:
         """Proves the event-before-mutation ordering actually matters: even
         when the mutation itself raises, the already-recorded GATE_AUTO_APPROVED
         event is not rolled back (durable audit trail) — but the ticket is NOT
-        approved, and no audit comment is posted for a mutation that never
+        approved, and no release is recorded on the row for a mutation that never
         landed. This is the coverage a passing "both happened" assertion alone
         cannot provide. Also asserts GATE_AUTO_APPROVE_FAILED is emitted as a
         durable correction, so GATE_AUTO_APPROVED never stands alone on the
@@ -1278,8 +1035,8 @@ class TestActApproveFailure:
         monkeypatch.setattr("cw.reconcile.gate_recipes._approve_ticket_locked", _boom)
 
         with caplog.at_level("WARNING"):
-            recovered = call_and_drain(
-                run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
+            recovered = run_gate_recipes(
+                now=_NOW, config=_config(), plan_probes=PlanProbes()
             )
 
         assert recovered == []
@@ -1310,7 +1067,7 @@ class TestActApproveFailure:
         assert boom_msg in failed_payload["error"]
         assert failed_events[0].correlation_id == "GEN-1"
         assert approved_events[0].payload["ticket_id"] == "GEN-1"
-        assert entries_for("acme") == []
+        assert store.tasks[0].gate_releases == []
         assert any("GEN-1" in rec.message for rec in caplog.records)
 
     def test_force_hold_armed_between_detect_and_act_emits_held_event(
@@ -1322,8 +1079,8 @@ class TestActApproveFailure:
         reactor's automatic _approve_ticket_locked call declines to approve.
         GATE_AUTO_APPROVED is already durable by then, so a GATE_AUTO_APPROVE_HELD
         correction is emitted, the row is left exactly as parked, the ticket is
-        NOT reported as approved, and no audit comment is posted for an approval
-        that never landed."""
+        NOT reported as approved, and no release is recorded on the row for an
+        approval that never landed."""
         from cw.events import read_events
 
         write_clients_yaml(
@@ -1342,7 +1099,7 @@ class TestActApproveFailure:
         held.tasks[0].hold_finalize = "manual"
         save_dev_queue(held)
 
-        recovered = call_and_drain(_act_auto_approve_review, candidates, now=_NOW)
+        recovered = _act_auto_approve_review(candidates, now=_NOW)
 
         assert recovered == []
         store = load_dev_queue()
@@ -1368,7 +1125,7 @@ class TestActApproveFailure:
         assert held_payload["client"] == "acme"
         assert held_payload["recipe"] == RECIPE_AUTO_APPROVE_REVIEW
         assert held_events[0].correlation_id == "GEN-1"
-        assert entries_for("acme") == []
+        assert store.tasks[0].gate_releases == []
 
     def test_latched_failure_does_not_refire_on_the_next_tick(
         self,
@@ -1400,11 +1157,11 @@ class TestActApproveFailure:
 
         monkeypatch.setattr("cw.reconcile.gate_recipes._approve_ticket_locked", _boom)
 
-        first_tick = call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
+        first_tick = run_gate_recipes(
+            now=_NOW, config=_config(), plan_probes=PlanProbes()
         )
-        second_tick = call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
+        second_tick = run_gate_recipes(
+            now=_NOW, config=_config(), plan_probes=PlanProbes()
         )
 
         assert first_tick == []
@@ -1489,9 +1246,7 @@ class TestActApproveFailure:
 
         monkeypatch.setattr("cw.reconcile.gate_recipes._approve_ticket_locked", _boom)
 
-        call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
-        )
+        run_gate_recipes(now=_NOW, config=_config(), plan_probes=PlanProbes())
 
         store = load_dev_queue()
         by_session = {t.session_id: t for t in store.tasks}
@@ -1531,8 +1286,8 @@ class TestActApproveFailure:
             )
         )
 
-        approved = call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
+        approved = run_gate_recipes(
+            now=_NOW, config=_config(), plan_probes=PlanProbes()
         )
 
         store = load_dev_queue()
@@ -1598,19 +1353,17 @@ class TestActApproveFailure:
         boom_msg = "boom"
 
         def _fail_beta_only(
-            ticket_id: str, client: str, *, resolved_task: TicketTask | None = None
+            ticket_id: str, client: str, **kwargs: Any
         ) -> dict[str, str | bool | None]:
             if client == "beta":
                 raise ApproveGateError(boom_msg)
-            return real_approve_locked(ticket_id, client, resolved_task=resolved_task)
+            return real_approve_locked(ticket_id, client, **kwargs)
 
         monkeypatch.setattr(
             "cw.reconcile.gate_recipes._approve_ticket_locked", _fail_beta_only
         )
 
-        call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
-        )
+        run_gate_recipes(now=_NOW, config=_config(), plan_probes=PlanProbes())
 
         store = load_dev_queue()
         by_client = {t.client: t for t in store.tasks}
@@ -1619,6 +1372,8 @@ class TestActApproveFailure:
         assert by_client["acme"].status == QueueItemStatus.PENDING
         assert by_client["beta"].status == QueueItemStatus.BLOCKED_ON_USER
         assert by_client["beta"].gate_recipe_failed_at == _NOW
+        assert len(by_client["acme"].gate_releases) == 1
+        assert by_client["beta"].gate_releases == []
 
     def test_stamp_on_missing_row_is_a_noop(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -1717,9 +1472,7 @@ class TestActRecheckRace:
             session_id="sess-1",
         )
 
-        recovered = call_and_drain(
-            _act_auto_approve_review, [stale_candidate], now=_NOW
-        )
+        recovered = _act_auto_approve_review([stale_candidate], now=_NOW)
 
         assert recovered == []
         store = load_dev_queue()
@@ -1732,7 +1485,7 @@ class TestActRecheckRace:
         assert events == []
 
     def test_empty_candidates_is_noop(self) -> None:
-        assert call_and_drain(_act_auto_approve_review, [], now=_NOW) == []
+        assert _act_auto_approve_review([], now=_NOW) == []
 
     def _stale_candidate(self) -> GateRecipeCandidate:
         return GateRecipeCandidate(
@@ -1760,12 +1513,7 @@ class TestActRecheckRace:
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
 
-        assert (
-            call_and_drain(
-                _act_auto_approve_review, [self._stale_candidate()], now=_NOW
-            )
-            == []
-        )
+        assert _act_auto_approve_review([self._stale_candidate()], now=_NOW) == []
 
     def test_row_deleted_at_act_skips(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -1780,12 +1528,7 @@ class TestActRecheckRace:
         save_dev_queue(DevQueueStore(tasks=[]))
         save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
 
-        assert (
-            call_and_drain(
-                _act_auto_approve_review, [self._stale_candidate()], now=_NOW
-            )
-            == []
-        )
+        assert _act_auto_approve_review([self._stale_candidate()], now=_NOW) == []
 
     def test_session_id_cleared_at_act_skips(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -1798,12 +1541,7 @@ class TestActRecheckRace:
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
 
-        assert (
-            call_and_drain(
-                _act_auto_approve_review, [self._stale_candidate()], now=_NOW
-            )
-            == []
-        )
+        assert _act_auto_approve_review([self._stale_candidate()], now=_NOW) == []
 
     def test_session_gone_at_act_skips(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -1816,51 +1554,7 @@ class TestActRecheckRace:
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[]))
 
-        assert (
-            call_and_drain(
-                _act_auto_approve_review, [self._stale_candidate()], now=_NOW
-            )
-            == []
-        )
-
-
-class TestCommentEnqueueRefused:
-    """A refused enqueue is logged with its reason; the approval stands.
-
-    Replaces the old gh non-zero-return test: no gh call is made any more, so
-    the failure a comment step can meet is a skipped reason from the producer.
-    """
-
-    @pytest.mark.parametrize("reason", ["body_too_long", SKIP_ENQUEUE_FAILED])
-    def test_refused_enqueue_is_logged_with_its_reason(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-        reason: str,
-    ) -> None:
-        write_clients_yaml(
-            ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
-        )
-        task = _make_task()
-        save_dev_queue(DevQueueStore(tasks=[task]))
-        save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
-        monkeypatch.setattr(
-            "cw.reconcile.gate_recipe_comments.enqueue_prose",
-            lambda *_a, **_k: EnqueueOutcome(None, False, reason),
-        )
-
-        with caplog.at_level("WARNING"):
-            recovered = call_and_drain(
-                run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
-            )
-
-        assert recovered == ["GEN-1"]  # approve stands despite the refused enqueue
-        assert (
-            "gate_recipe_comment_enqueue_failed ticket=GEN-1 client=acme "
-            f"reason={reason}"
-        ) in caplog.text
+        assert _act_auto_approve_review([self._stale_candidate()], now=_NOW) == []
 
 
 def test_recipe_constants_are_distinct() -> None:
@@ -2355,9 +2049,10 @@ class TestRunAdoptPlan:
         assert payload["predicate_snapshot"] == _PLAN_SNAPSHOT
         assert events[0].correlation_id == "GEN-1"
 
-    def test_comment_enqueued_best_effort(
+    def test_release_is_recorded_on_the_row_and_nothing_is_queued(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """#4605: the row carries what the event says; no comment is queued."""
         write_clients_yaml(
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
@@ -2368,14 +2063,10 @@ class TestRunAdoptPlan:
 
         run_gate_recipes_prefetched(now=_NOW, config=_config())
 
-        (produced,) = entries_for("acme")
-        assert produced.entry.ticket == "GEN-1"
-        body = _gate_entry(produced, slug=_ADOPT_SLUG)
-        assert "auto_adopt_clean_plan" in body
-        assert "scope: large (3 files, ~726 lines)" in body
-        assert "forbidden_touched: False" in body
-        assert f"plan_draft_fingerprint: {_PLAN_FP}" in body
-        assert "plan_reviewed: True" in body
+        _assert_one_release_matching_the_event(
+            recipe=RECIPE_AUTO_ADOPT_PLAN, stage=Stage.PLAN
+        )
+        assert entries_for("acme") == []
 
     def test_unreviewed_plan_is_released_back_to_plan_for_review(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2403,6 +2094,9 @@ class TestRunAdoptPlan:
         assert released.stage == Stage.PLAN
         assert released.plan_approved_at is not None
         assert released.plan_approved_fingerprint == _PLAN_FP
+        (release,) = released.gate_releases
+        assert release.from_stage is Stage.PLAN
+        assert release.predicate_snapshot["plan_reviewed"] is False
 
     def test_review_then_plan_order(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2475,8 +2169,8 @@ class TestRunAdoptPlan:
             )
         )
 
-        recovered = call_and_drain(
-            run_gate_recipes, now=_NOW, config=_config(), plan_probes=PlanProbes()
+        recovered = run_gate_recipes(
+            now=_NOW, config=_config(), plan_probes=PlanProbes()
         )
 
         assert recovered == ["GEN-R"]
@@ -2484,68 +2178,9 @@ class TestRunAdoptPlan:
         assert plan_row.status == QueueItemStatus.BLOCKED_ON_USER
         assert plan_row.stage == Stage.PLAN
 
-    def test_enqueue_failure_is_swallowed_and_logged(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """A failed comment enqueue is logged best-effort; the approve stands."""
-        write_clients_yaml(
-            ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
-        )
-        stub_fetch_plan(monkeypatch, plan_body())
-        task = _make_task(stage=Stage.PLAN)
-        save_dev_queue(DevQueueStore(tasks=[task]))
-        save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
-        monkeypatch.setattr(
-            "cw.reconcile.gate_recipe_comments.enqueue_prose",
-            lambda *_a, **_k: EnqueueOutcome(None, False, SKIP_ENQUEUE_FAILED),
-        )
-
-        with caplog.at_level("WARNING"):
-            recovered = run_gate_recipes_prefetched(now=_NOW, config=_config())
-
-        assert recovered == ["GEN-1"]
-        store = load_dev_queue()
-        assert store.tasks[0].stage == Stage.IMPL
-        assert (
-            "gate_recipe_comment_enqueue_failed ticket=GEN-1 client=acme "
-            f"reason={SKIP_ENQUEUE_FAILED}"
-        ) in caplog.text
-        assert entries_for("acme") == []
-
-    def test_unencodable_body_is_logged_not_raised(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """A lone surrogate in the snapshot cannot yield a marker (the digest
-        needs UTF-8); the comment step logs it and never raises."""
-        from cw.reconcile.gate_recipe_comments import post_auto_adopt_comment
-
-        snapshot: dict[str, object] = {
-            **_PLAN_SNAPSHOT,
-            "plan_draft_fingerprint": "\ud800",
-        }
-
-        with caplog.at_level("WARNING"):
-            post_auto_adopt_comment(
-                "GEN-1",
-                snapshot,
-                client="acme",
-                session_id="sess-1",
-                recipe=RECIPE_AUTO_ADOPT_PLAN,
-            )
-
-        assert entries_for("acme") == []
-        assert (
-            "gate_recipe_comment_enqueue_failed ticket=GEN-1 client=acme "
-            f"reason={SKIP_ENQUEUE_FAILED}"
-        ) in caplog.text
-
 
 class TestActAdoptPlanFailure:
-    def test_event_survives_failed_mutation_and_no_comment(
+    def test_event_survives_failed_mutation_and_no_release(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
@@ -2554,7 +2189,7 @@ class TestActAdoptPlanFailure:
     ) -> None:
         """Even when the mutation raises, the durable GATE_AUTO_APPROVED event
         is not rolled back, GATE_AUTO_APPROVE_FAILED is emitted as a correction,
-        the failure latch is stamped, and no audit comment is posted."""
+        the failure latch is stamped, and the row records no release."""
         from cw.events import read_events
         from cw.exceptions import ApproveGateError
 
@@ -2603,7 +2238,7 @@ class TestActAdoptPlanFailure:
         assert failed_payload["ticket_id"] == "GEN-1"
         assert failed_payload["recipe"] == RECIPE_AUTO_ADOPT_PLAN
         assert boom_msg in failed_payload["error"]
-        assert entries_for("acme") == []
+        assert store.tasks[0].gate_releases == []
         assert any("GEN-1" in rec.message for rec in caplog.records)
 
     def test_latched_failure_does_not_refire(
@@ -2676,10 +2311,7 @@ class TestActAdoptRecheckRace:
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
 
-        assert (
-            call_and_drain(_act_auto_adopt_plan, [self._plan_candidate()], now=_NOW)
-            == []
-        )
+        assert _act_auto_adopt_plan([self._plan_candidate()], now=_NOW) == []
 
     def test_last_result_status_changed_at_act_skips(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -2700,10 +2332,7 @@ class TestActAdoptRecheckRace:
             )
         )
 
-        assert (
-            call_and_drain(_act_auto_adopt_plan, [self._plan_candidate()], now=_NOW)
-            == []
-        )
+        assert _act_auto_adopt_plan([self._plan_candidate()], now=_NOW) == []
 
     def test_row_deleted_at_act_skips(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -2714,10 +2343,7 @@ class TestActAdoptRecheckRace:
         save_dev_queue(DevQueueStore(tasks=[]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
 
-        assert (
-            call_and_drain(_act_auto_adopt_plan, [self._plan_candidate()], now=_NOW)
-            == []
-        )
+        assert _act_auto_adopt_plan([self._plan_candidate()], now=_NOW) == []
 
     def test_session_gone_at_act_skips(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -2729,10 +2355,7 @@ class TestActAdoptRecheckRace:
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[]))
 
-        assert (
-            call_and_drain(_act_auto_adopt_plan, [self._plan_candidate()], now=_NOW)
-            == []
-        )
+        assert _act_auto_adopt_plan([self._plan_candidate()], now=_NOW) == []
 
     def test_session_id_cleared_at_act_skips(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -2746,10 +2369,7 @@ class TestActAdoptRecheckRace:
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
 
-        assert (
-            call_and_drain(_act_auto_adopt_plan, [self._plan_candidate()], now=_NOW)
-            == []
-        )
+        assert _act_auto_adopt_plan([self._plan_candidate()], now=_NOW) == []
 
     def test_fetch_not_recalled_during_act(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2790,9 +2410,7 @@ class TestActAdoptRecheckRace:
             "cw.reconcile.gate_recipes._approve_ticket_locked", _spy_approve
         )
 
-        recovered = call_and_drain(
-            _act_auto_adopt_plan, [self._plan_candidate()], now=_NOW
-        )
+        recovered = _act_auto_adopt_plan([self._plan_candidate()], now=_NOW)
 
         assert recovered == ["GEN-1"]
         assert calls == []
@@ -2801,90 +2419,6 @@ class TestActAdoptRecheckRace:
         assert approve_calls[0]["resolved_task"].ticket_id == task.ticket_id
         store = load_dev_queue()
         assert store.tasks[0].stage == Stage.IMPL
-
-    def test_comment_enqueued_after_lock_release(
-        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """R5's lock-scope guarantee: the comment enqueue must fire AFTER
-        dev_queue_lock() releases, never while held. Prior tests only proved
-        *what* gets enqueued; this proves *when* — a regression here would
-        silently widen the lock hold to include an outbox store write."""
-        from cw import outbox_producer
-        from cw.dev_queue import dev_queue_lock as real_lock
-
-        write_clients_yaml(
-            ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
-        )
-        stub_fetch_plan(monkeypatch, plan_body())
-        task = _make_task(stage=Stage.PLAN)
-        save_dev_queue(DevQueueStore(tasks=[task]))
-        save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
-
-        events: list[str] = []
-
-        @contextmanager
-        def _tracking_lock() -> Iterator[None]:
-            with real_lock():
-                events.append("locked")
-                yield
-            events.append("unlocked")
-
-        monkeypatch.setattr("cw.reconcile.gate_recipes.dev_queue_lock", _tracking_lock)
-
-        real_enqueue = outbox_producer.enqueue_prose
-
-        def _tracking_enqueue(*args: Any, **kwargs: Any) -> EnqueueOutcome:
-            events.append("comment_enqueued")
-            return real_enqueue(*args, **kwargs)
-
-        monkeypatch.setattr(
-            "cw.reconcile.gate_recipe_comments.enqueue_prose", _tracking_enqueue
-        )
-
-        run_gate_recipes_prefetched(now=_NOW, config=_config())
-
-        assert events == ["locked", "unlocked", "comment_enqueued"]
-        assert len(entries_for("acme")) == 1
-
-    def test_comment_skipped_for_dangling_client(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """#1279 R7: adopt-plan audit comment is skipped (logged) for a client
-        absent from the act phase's populated clients dict — never posted with
-        an unscoped cwd. The approve itself still stands."""
-        write_clients_yaml(
-            ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
-        )
-        task = _make_task(stage=Stage.PLAN)  # client="acme"
-        save_dev_queue(DevQueueStore(tasks=[task]))
-        save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
-
-        clients_without_acme = {
-            "beta": ClientConfig(
-                name="beta", workspace_path=tmp_path, default_branch="main"
-            )
-        }
-
-        deferred = DeferredReconcileJobs()
-
-        with caplog.at_level("WARNING"):
-            approved = call_and_drain(
-                _act_auto_adopt_plan,
-                [self._plan_candidate()],
-                now=_NOW,
-                clients=clients_without_acme,
-                deferred=deferred,
-            )
-
-        assert approved == ["GEN-1"]
-        assert deferred.post_lock == []
-        assert entries_for("acme") == []
-        assert any(
-            "gate_recipe_comment_skipped" in rec.message for rec in caplog.records
-        )
 
 
 def test_marker_version_fails_closed_when_marker_absent() -> None:
@@ -3318,6 +2852,9 @@ class TestAdoptPlanLedger:
         snapshot = event.payload["predicate_snapshot"]
         assert snapshot["plan_ledger_pending"] is True
         assert snapshot["plan_reviewed"] is True
+        _assert_one_release_matching_the_event(
+            recipe=RECIPE_AUTO_ADOPT_PLAN, stage=Stage.PLAN
+        )
 
     def test_a_clean_ledger_row_snapshot_carries_no_ledger_key(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -3411,7 +2948,7 @@ class TestAdoptPlanLedger:
             session_id="sess-1",
         )
 
-        assert call_and_drain(_act_auto_adopt_plan, [candidate], now=_NOW) == ["GEN-1"]
+        assert _act_auto_adopt_plan([candidate], now=_NOW) == ["GEN-1"]
 
         (event,) = read_events(
             consumer="test-adopt-ledger-no-clients",
@@ -3541,7 +3078,7 @@ class TestImplStop:
             )
         )
 
-        recovered = call_and_drain(_act_auto_adopt_plan, candidates, now=_NOW)
+        recovered = _act_auto_adopt_plan(candidates, now=_NOW)
 
         assert recovered == []
         assert load_dev_queue() == before

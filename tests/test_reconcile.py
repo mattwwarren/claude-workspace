@@ -8,7 +8,6 @@ files; see #1307.
 from __future__ import annotations
 
 import json
-import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -680,17 +679,6 @@ def _write_gate_orchestrator_yaml(*, gate_recipes_enabled: bool) -> None:
     )
 
 
-def _stub_gate_comment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stub cw.gh._sp.run so the post-approve comment never hits real gh."""
-
-    def _fake_run(
-        argv: list[str], **_kwargs: Any
-    ) -> subprocess.CompletedProcess[bytes]:
-        return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
-
-    monkeypatch.setattr("cw.gh._sp.run", _fake_run)
-
-
 class TestReconcileGateRecipeIntegration:
     """RFC 0009 (#1088 item 2): behavioral reconcile()-level coverage of the
     gate-recipe act path — the real load_orchestrator_config() disk read,
@@ -714,13 +702,12 @@ class TestReconcileGateRecipeIntegration:
         )
 
     def test_clean_review_auto_approved_advances_to_finalize(
-        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
         write_clients_yaml(
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
         _write_gate_orchestrator_yaml(gate_recipes_enabled=True)
-        _stub_gate_comment(monkeypatch)
         save_dev_queue(DevQueueStore(tasks=[self._blocked_task(Stage.REVIEW)]))
         save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
 
@@ -742,7 +729,6 @@ class TestReconcileGateRecipeIntegration:
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
         _write_gate_orchestrator_yaml(gate_recipes_enabled=True)
-        _stub_gate_comment(monkeypatch)
         stub_fetch_plan(monkeypatch, plan_body())
         save_dev_queue(DevQueueStore(tasks=[self._blocked_task(Stage.PLAN)]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
@@ -767,7 +753,6 @@ class TestReconcileGateRecipeIntegration:
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
         _write_gate_orchestrator_yaml(gate_recipes_enabled=True)
-        _stub_gate_comment(monkeypatch)
         calls: list[bool] = []
 
         def _fetch(_ticket_id: str, **_k: object) -> str | None:
@@ -794,7 +779,6 @@ class TestReconcileGateRecipeIntegration:
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
         _write_gate_orchestrator_yaml(gate_recipes_enabled=True)
-        _stub_gate_comment(monkeypatch)
         monkeypatch.setattr(
             reconcile_core, "_capture_plan_probes", lambda **_k: PlanProbes()
         )
@@ -812,13 +796,12 @@ class TestReconcileGateRecipeIntegration:
         assert row.stage == Stage.PLAN
 
     def test_master_switch_off_leaves_task_blocked(
-        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
         write_clients_yaml(
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
         _write_gate_orchestrator_yaml(gate_recipes_enabled=False)
-        _stub_gate_comment(monkeypatch)
         save_dev_queue(DevQueueStore(tasks=[self._blocked_task(Stage.REVIEW)]))
         save_state(CwState(sessions=[_make_session(last_result=_clean_result())]))
 

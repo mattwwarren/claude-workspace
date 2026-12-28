@@ -3583,8 +3583,8 @@ def test_reconcile_without_review_flag_still_drains_post_lock_jobs_once(
 def _seed_gate_and_reviewer_rows(
     tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """GEN-1: a clean review gate the auto-approve recipe releases (one audit
-    comment). GEN-2: a no_reviewer PR the request_reviewer recipe acts on."""
+    """GEN-1: a clean review gate the auto-approve recipe releases (no gh
+    call). GEN-2: a no_reviewer PR the request_reviewer recipe acts on."""
     write_clients_yaml(
         ClientSpec("acme", tmp_config_dir, default_branch="main", lanes=_GATE_LANES)
     )
@@ -3633,22 +3633,22 @@ def test_reconcile_recipe_gh_calls_run_with_sessions_lock_free(
     monkeypatch: pytest.MonkeyPatch,
     dispatch_review_jobs: bool,
 ) -> None:
-    """A real reconcile(): the gate recipe's audit comment and the reviewer
-    request both reach gh only after sessions_lock releases, in the order the
-    recipes queued them. The reviewer request fires from a read-only call too
-    (no dispatch_review_jobs): its one-shot latch is stamped in-lock either
-    way, so the sink it lands on is always built and drained."""
+    """A real reconcile(): the reviewer request reaches gh only after
+    sessions_lock releases, and the gate recipe posts nothing. The reviewer
+    request fires from a read-only call too (no dispatch_review_jobs): its
+    one-shot latch is stamped in-lock either way, so the sink it lands on is
+    always built and drained."""
     _seed_gate_and_reviewer_rows(tmp_config_dir, monkeypatch)
     gh_calls = _record_gh_lock_state(monkeypatch)
 
     reconcile(dispatch_review_jobs=dispatch_review_jobs)
 
-    # The gate recipe's audit comment is queued on the outbox, not sent to gh,
-    # so the only gh call left is the reviewer request's PR edit (#3754 O3b).
+    # The gate release is recorded on the row, not posted (#4605), so the only
+    # gh call left is the reviewer request's PR edit.
     assert gh_calls == [(("gh", "pr", "edit"), True)]
-    queued = entries_for("acme", ticket="GEN-1", producer="gate-recipe")
-    assert len(queued) == 1
+    assert entries_for("acme") == []
     rows = {t.ticket_id: t for t in load_dev_queue().tasks}
+    assert len(rows["GEN-1"].gate_releases) == 1
     assert rows["GEN-1"].stage == Stage.FINALIZE
     assert rows["GEN-2"].request_reviewer_fired_at is not None
     assert read_events(event_types=[OrchestratorEventType.PR_ACTION_FAILED]) == []
