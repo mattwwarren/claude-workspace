@@ -366,6 +366,9 @@ def test_observed_payload_shape_matches_the_names_the_clause_uses() -> None:
 def test_selection_reads_the_observed_payload_shape() -> None:
     """A findings post in the real entry shape is selected for its login."""
     genuine = _findings_comment(ME, "2026-10-28T10:00:00Z")
+    # A string `author` compared to the identity is what the object comparison
+    # got wrong: the raw entry's `author` is never equal to `ME`.
+    assert genuine["author"] != ME
     assert isinstance(genuine["author"], dict)
     assert "created_at" not in genuine
     # Real-shaped neighbours: the observed comments, which are not findings.
@@ -374,9 +377,6 @@ def test_selection_reads_the_observed_payload_shape() -> None:
     assert _select_regress_findings([*neighbours, genuine], ME) == [genuine]
     assert _select_regress_findings([*neighbours, genuine], FORGER) == []
     assert _withheld_reason([*neighbours, genuine], FORGER) == "author_mismatch"
-    # A string `author` compared to the identity is what the object comparison
-    # got wrong: the raw entry's `author` is never equal to `ME`.
-    assert genuine["author"] != ME
 
 
 def test_selection_accepts_the_mapped_form_too() -> None:
@@ -482,7 +482,7 @@ def test_carve_out_records_its_outcome_in_friction() -> None:
 
 def _gh_entry(author: str, created_at: str, body: str) -> dict[str, Any]:
     """An entry in the observed live-fetch shape, values replaced, keys kept."""
-    entry = json.loads(json.dumps(_OBSERVED_COMMENTS[0]))
+    entry: dict[str, Any] = json.loads(json.dumps(_OBSERVED_COMMENTS[0]))
     entry["author"] = {"login": author}
     entry["createdAt"] = created_at
     entry["body"] = body
