@@ -58,6 +58,7 @@ from cw.codex_review._verdict._render import (
     _render_rejected_finding_text,
     _settle,
 )
+from cw.codex_review._verdict._render._settle import _SETTLE_INTRO
 from cw.codex_review._verdict._synthesis import _empty_diff_recovery_hint
 from cw.events import read_events
 from cw.executor_diagnostics import render_bundle_path
@@ -2179,9 +2180,7 @@ class TestRenderSettlePayloads:
         comment = self._comment(_make_finding(severity="MUST_FIX"))
         assert "--ticket <ticket> -c <client>" in comment
         assert "cw dev-queue row" in comment
-        assert "queues the disposition marker as its own ticket comment" in comment
-        assert "through the outbox" in comment
-        assert "with your tracker's own tool" not in comment
+        assert "outbox" not in comment
         assert "This works only on GitHub-tracked tickets" not in comment
 
     @pytest.mark.parametrize(
@@ -2192,6 +2191,17 @@ class TestRenderSettlePayloads:
     def test_every_settle_hint_names_ticket_and_client(self, note: str) -> None:
         """#2701 R8: every runnable settle hint carries the required flags."""
         assert "--ticket <ticket> -c <client>" in note
+
+    @pytest.mark.parametrize(
+        "note", [_SETTLE_INTRO, _REFUSED_DISPOSITION_NOTE], ids=["intro", "refused"]
+    )
+    def test_settle_hints_say_the_caller_posts_the_printed_block(
+        self, note: str
+    ) -> None:
+        """RFC 0028 D-2: the command prints the block; nothing posts it."""
+        assert "prints the disposition block" in note
+        assert "unedited, with your tracker's own tool" in note
+        assert "outbox" not in note
 
     def test_blocking_comment_never_contains_the_disposition_sentinel(self) -> None:
         # Self-ingest hazard: the dispositions reader parses EVERY comment body
