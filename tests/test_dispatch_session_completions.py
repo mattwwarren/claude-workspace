@@ -228,7 +228,6 @@ class TestReportedComments:
         save_dev_queue(DevQueueStore(tasks=[task, sibling, other]))
         event = OrchestratorEvent(
             type=OrchestratorEventType.SESSION_COMPLETED,
-            client="test-client",
             payload={
                 "session_id": "sess-1",
                 "ticket_id": "T-1",

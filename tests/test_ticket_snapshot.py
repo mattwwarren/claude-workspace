@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from pydantic import ValidationError
 
+from cw.events import record_event
 from cw.exceptions import CwError
 from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import OrchestratorEventType
@@ -722,7 +723,7 @@ def test_record_with_unreadable_previous_still_records_snapshot(
 def test_conflict_event_failure_does_not_break_record(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    real = _record.record_event
+    real = record_event
 
     def _flaky(event_type: OrchestratorEventType, *args: Any, **kwargs: Any) -> Any:
         if event_type is OrchestratorEventType.TICKET_SNAPSHOT_AUTHOR_CONFLICT:

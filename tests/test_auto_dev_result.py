@@ -6388,7 +6388,11 @@ class TestReviewConvergenceInvariants:
 
     @pytest.mark.parametrize("status", ["review_pending_approval", "stage_complete"])
     def test_blocking_stage3_success_unaffected(self, status: str) -> None:
-        review = {"must_fix_initial": 1, "should_fix": 0, "fix_cycles_used": 1}
+        review: dict[str, object] = {
+            "must_fix_initial": 1,
+            "should_fix": 0,
+            "fix_cycles_used": 1,
+        }
         result = AutoDevResult.model_validate(_stage3_success_payload(status, review))
         assert result.review.convergence_mode is None
 

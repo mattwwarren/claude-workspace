@@ -559,9 +559,17 @@ class TestScopeRetry:
         assert build_queue_metadata(row)[SCOPE_RETRY_KEY] is None
 
 
-def _claims(*values: str, **settled: bool) -> list[ClaimedComment]:
+def _claims(
+    *values: str, looked_up: bool = False, no_match: bool = False
+) -> list[ClaimedComment]:
     return [
-        ClaimedComment(comment_id=v, session_id="s-0", stage=Stage.PLAN, **settled)
+        ClaimedComment(
+            comment_id=v,
+            session_id="s-0",
+            stage=Stage.PLAN,
+            looked_up=looked_up,
+            no_match=no_match,
+        )
         for v in values
     ]
 

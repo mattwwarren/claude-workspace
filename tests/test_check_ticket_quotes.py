@@ -43,7 +43,9 @@ def _check(
     resolutions: str = "",
 ) -> dict[str, object]:
     data = {"title": title, "body": body, "comments": [{"body": c} for c in comments]}
-    return _mod.evaluate(plan, _mod.build_corpus(data, resolutions))
+    corpus = _mod.build_corpus(data, resolutions)
+    verdict: dict[str, object] = _mod.evaluate(plan, corpus)
+    return verdict
 
 
 def _entries(verdict: dict[str, object]) -> list[dict[str, object]]:
