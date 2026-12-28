@@ -738,8 +738,10 @@ def test_a_linked_directory_is_refused(
     outside = tmp_path / "outside"
     victim_dir = outside / "ticket-submissions" if linked == ".cw" else outside
     victim_dir.mkdir(parents=True)
+    victim_dir.chmod(0o700)
     victim = victim_dir / _name()
     victim.write_text(json.dumps(_envelope()), encoding="utf-8")
+    victim.chmod(0o600)
     link = worktree / linked
     link.parent.mkdir(exist_ok=True)
     link.symlink_to(outside, target_is_directory=True)
