@@ -213,7 +213,8 @@ def _docstring_ids(tree: ast.Module) -> set[int]:
     return ids
 
 
-def _str_constants(tree: ast.Module) -> Iterator[ast.Constant]:
+def _str_constants(tree: ast.Module) -> Iterator[tuple[int, str]]:
+    """The ``(line, value)`` of every string constant but the docstrings."""
     skip = _docstring_ids(tree)
     for node in ast.walk(tree):
         if (
@@ -221,7 +222,7 @@ def _str_constants(tree: ast.Module) -> Iterator[ast.Constant]:
             and isinstance(node.value, str)
             and id(node) not in skip
         ):
-            yield node
+            yield node.lineno, node.value
 
 
 def _is_const(node: ast.expr, value: str) -> bool:
@@ -267,8 +268,8 @@ class TestHostPolicy:
         holders = {
             rel
             for rel, tree in _modules()
-            for node in _str_constants(tree)
-            if node.value.startswith(
+            for _line, value in _str_constants(tree)
+            if value.startswith(
                 ("approval_policy=", "approvals_reviewer=", "sandbox_mode=")
             )
         }
@@ -279,9 +280,9 @@ class TestHostPolicy:
         # Equality, not containment: the removed-key message names --sandbox
         # inside a sentence (#4253).
         holders = [
-            f"{rel}:{node.lineno}"
+            f"{rel}:{line}"
             for rel, tree in _modules()
-            for node in _str_constants(tree)
-            if node.value == flag
+            for line, value in _str_constants(tree)
+            if value == flag
         ]
         assert not holders, holders

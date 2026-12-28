@@ -58,8 +58,6 @@ from tests.test_codex_impl_run import (
     PLAN,
     PLAN_WIDGET_AND_FEATURE,
     SCOPE_DRIFT,
-    SID,
-    TICKET,
     WIDGET,
     Harness,
     _assert_block,
@@ -67,6 +65,7 @@ from tests.test_codex_impl_run import (
     _tolerating_client,
     harness,
 )
+from tests.test_codex_plan_run import SID, TICKET
 
 if TYPE_CHECKING:
     from collections.abc import Callable

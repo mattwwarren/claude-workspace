@@ -24,14 +24,12 @@ from cw.codex_plan._result import (
 )
 from cw.codex_plan._soundness_schema import PLAN_SOUNDNESS_OUTPUT_SCHEMA
 from cw.codex_plan._stations import (
-    PLAN_LEDGER_OUTPUT_INSTRUCTIONS,
     PLAN_REVIEWER,
     PLAN_REVIEWER_OUTPUT_INSTRUCTIONS,
     PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS,
     PLAN_SOUNDNESS_REVIEWER,
     PLAN_STATIONS,
     STATION_BLOCK_REASONS,
-    STATION_OUTPUT_INSTRUCTIONS,
     StationBlock,
     _reviewer_record,
     build_station_prompt,
@@ -56,7 +54,12 @@ from cw.exceptions import CwError
 from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.models.usage import UsageStage
 from cw.plan_ledger import FindingStatusReport
-from cw.plan_review import PLAN_RULE_DOWNGRADE_FRICTION_PREFIX, VerdictReason
+from cw.plan_review import (
+    PLAN_LEDGER_OUTPUT_INSTRUCTIONS,
+    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+    STATION_OUTPUT_INSTRUCTIONS,
+    VerdictReason,
+)
 from cw.plan_review._plan_assess import assess_finding
 from cw.plan_review._plan_rules import (
     ABSENCE_RULE_IDS,
