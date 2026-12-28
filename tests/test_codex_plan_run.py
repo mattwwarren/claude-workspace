@@ -1172,6 +1172,7 @@ def test_bound_renamed_tools_reach_the_plan_launch_allowlist(
     """#3703: a tickets binding's tool names, not the Linear defaults, reach argv."""
     h = harness()
     _other_tracker(h, tmp_path, monkeypatch, servers={"codex": "linear"})
+    assert h.client is not None
     h.client = h.client.model_copy(
         update={"bindings": bindings_linear_mcp(tools=LINEAR_RENAMED_TOOLS)}
     )
@@ -1205,6 +1206,7 @@ def test_github_tracker_with_codex_mcp_binding_uses_the_gh_path(
         servers={"codex": "linear"},
         tracker=TRACKER_GITHUB_ISSUES,
     )
+    assert h.client is not None
     h.client = h.client.model_copy(
         update={
             "bindings": Bindings.model_validate(
