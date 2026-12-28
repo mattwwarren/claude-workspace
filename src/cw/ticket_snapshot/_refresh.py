@@ -63,8 +63,9 @@ RefreshReason = Literal[
 ]
 REFRESH_REASONS: Final[tuple[str, ...]] = get_args(RefreshReason)
 
-#: ``kind`` of a ``ticket.snapshot_degraded`` event.
-DegradedKind = Literal["refresh_failed", "read_untrusted"]
+#: ``kind`` of a ``ticket.snapshot_degraded`` event. ``submission``: a ticket
+#: document a session left in its worktree could not be recorded (``_pending``).
+DegradedKind = Literal["refresh_failed", "read_untrusted", "submission"]
 
 
 class RefreshError(CwError):
