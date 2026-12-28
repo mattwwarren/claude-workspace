@@ -16,9 +16,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests._shared.workflow_text import _cmd, _norm, _section_between
+from cw.cli._lazy import RETIRED_GUARD_NAMES
+from tests._shared.workflow_text import (
+    _cmd,
+    _norm,
+    _section_between,
+)
 
 _CLAUDE_MD = Path(__file__).resolve().parent.parent / "CLAUDE.md"
+
+
+def assert_no_retired_guard(text: str) -> None:
+    """*text* names none of the worker guard commands #4596 removed."""
+    assert [name for name in RETIRED_GUARD_NAMES if name in text] == []
 
 
 def _discipline_section() -> str:
@@ -50,9 +60,9 @@ def test_auto_dev_discipline_rule_4_carries_the_safe_recipe() -> None:
         "git stash list --format='%H %gs'",
         "git stash apply <sha>",
         "(never `pop`)",
-        "cw guard-git-stash",
     ):
         assert literal in section, literal
+    assert_no_retired_guard(section)
 
 
 def test_impl_prompt_list_carries_the_stash_bullet() -> None:
@@ -84,6 +94,20 @@ def test_claude_md_documents_the_shared_stash_rule() -> None:
     content = _norm(_CLAUDE_MD.read_text(encoding="utf-8"))
 
     assert "### Git stash is shared across worktrees (#1418)" in content
-    assert "cw guard-git-stash" in content
+    assert "CONFIG_REFERENCE.md#shared-git-stash-1418" in content
     assert "git stash apply <sha>" in content
-    assert "prompt-only" in content
+    assert "cw does not refuse these forms" in content
+    assert_no_retired_guard(content)
+
+
+def test_config_reference_keeps_the_stash_advice() -> None:
+    reference = (_CLAUDE_MD.parent / "config" / "CONFIG_REFERENCE.md").read_text(
+        encoding="utf-8"
+    )
+    section = _norm(
+        _section_between(reference, "### Shared git stash (#1418)", "### Host-wide")
+    )
+
+    assert "temporary WIP commit" in section
+    assert "git stash apply <sha>" in section
+    assert_no_retired_guard(section)

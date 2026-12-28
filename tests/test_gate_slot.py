@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from cw.models.orchestrator_config.orchestrator import OrchestratorConfig
 from tests._shared.guard_fences import load_guard_script_module, run_guard_script_cli
 from tests._shared.lock_helpers import _FakeClock, _hold_flock
 from tests._shared.step25_gates import GATE_SLOT_SCRIPT
@@ -163,16 +162,10 @@ def test_uses_all_cores_false(command: str) -> None:
 # --- Constants and drift pin ------------------------------------------------------
 
 
-def test_busy_wait_constant_and_drift_pin() -> None:
-    config = OrchestratorConfig()
+def test_busy_wait_constant_pin() -> None:
     assert _mod.GATE_SLOT_BUSY_WAIT_SECONDS == BUSY_WAIT
     assert _mod.GATE_SLOT_HOLDER_MAX_AGE_SECONDS == MAX_AGE
     assert _mod.EXIT_BUSY == 75
-    # Identical re-issues BUSY_WAIT apart never reach the guard's repeat rule.
-    assert (
-        BUSY_WAIT * (config.busy_wait_guard_repeat_threshold - 1)
-        > config.busy_wait_guard_window_seconds
-    )
     assert BUSY_WAIT < 180  # the subagent foreground limit
 
 

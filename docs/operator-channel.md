@@ -386,9 +386,8 @@ session it spawns, and into no other session:
   consume the launch prompt that follows. `--strict-mcp-config` is not passed,
   so the session keeps its normal MCP servers as well. The repo's `.mcp.json`
   is not touched.
-- `cw orchestrator-start` writes no hook or context files (#3967): no Stop hook
-  to end the session after its first turn, and no `cw-context.json` to make
-  `cw guard-cwd` block Bash in the checkout. Before the spawn it removes cw's
+- `cw orchestrator-start` writes no hook or context files (#3967), so no Stop
+  hook ends the session after its first turn. Before the spawn it removes cw's
   own files that a closed or completed session left in the workspace (only
   cw's entries in `settings.local.json`; your keys stay). Files whose owner is
   live, or cannot be found, are kept and reported on stderr.

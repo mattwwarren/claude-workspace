@@ -1,37 +1,23 @@
-"""Tests for ``cw.cli._shell_scan``, the quote-aware shell scanner (#1418).
+"""Tests for ``scripts/shell_scan.py``, the quote-aware shell scanner (#1418).
 
-Extracted from ``cw.cli.guard_hook_install`` (#3076) when ``cw guard-git-stash``
-became the second guard to need it. ``tests/test_cli_guard_hook_install.py``
-stays the end-to-end regression net for the extraction; these are the direct
-tests of the helpers.
+``scripts/inventory_cw_usage.py`` is its one consumer. It lived in ``cw.cli``
+until the worker guard hooks that shared it were removed (#4596).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 import pytest
-
-from cw.cli import _shell_scan
-from cw.cli._shell_scan import (
+from scripts import shell_scan
+from scripts.shell_scan import (
     MAX_NESTING,
-    any_nested_script,
     basename,
-    command_matches,
     dash_c_scripts,
     gate_job_command,
-    gate_job_run_args,
     is_gate_job_token,
     line_segments,
     nested_scripts,
+    without_redirects,
 )
-
-
-def _starts_with(word: str) -> Callable[[list[str]], bool]:
-    def _predicate(segment: list[str]) -> bool:
-        return segment[:1] == [word]
-
-    return _predicate
 
 
 class TestLineSegments:
@@ -381,14 +367,14 @@ class TestFdNumbers:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # A lookahead at every continuation skips all the rest: quadratic.
-        real = _shell_scan._read_word
+        real = shell_scan._read_word
         calls: list[int] = []
 
         def counting(command: str, start: int) -> tuple[str, bool, int] | None:
             calls.append(start)
             return real(command, start)
 
-        monkeypatch.setattr(_shell_scan, "_read_word", counting)
+        monkeypatch.setattr(shell_scan, "_read_word", counting)
         counts: list[int] = []
         for continuations in (5, 50):
             calls.clear()
@@ -500,137 +486,29 @@ class TestNestedScripts:
     def test_wrapper_prefix_is_scanned(self) -> None:
         assert list(nested_scripts(["env", "FOO=1", "bash", "-c", "x"])) == ["x"]
 
+    def test_an_unparseable_reading_does_not_hide_the_other(self) -> None:
+        """#4062: the bash reading of the cluster is ``O'Reilly``, zsh's is not."""
+        assert list(nested_scripts(["zsh", "-coerrexit", "cw status", "O'Reilly"])) == [
+            "cw status"
+        ]
 
-class TestCommandMatches:
-    def test_top_level_match(self) -> None:
-        assert command_matches("a && b", _starts_with("b"))
-
-    def test_no_match(self) -> None:
-        assert not command_matches("a && b", _starts_with("z"))
-
-    def test_descends_into_bash_c_and_eval(self) -> None:
-        predicate = _starts_with("needle")
-        assert command_matches("bash -c 'needle'", predicate)
-        assert command_matches("eval needle", predicate)
-
-    def test_depth_cap(self) -> None:
+    def test_the_depth_bound_consumers_apply(self) -> None:
         assert MAX_NESTING == 2
-        predicate = _starts_with("needle")
-        two = "bash -c \"bash -c 'needle'\""
-        three = 'bash -c "bash -c \\"bash -c \'needle\'\\""'
-        assert command_matches(two, predicate)
-        assert not command_matches(three, predicate)
-
-    def test_unterminated_quote_raises(self) -> None:
-        with pytest.raises(ValueError, match=r"."):
-            command_matches('needle "oops', _starts_with("needle"))
-
-    @pytest.mark.parametrize(
-        "command",
-        [
-            "printf '%s' bash -o pipefail -c \"O'Reilly\"; needle",
-            'zsh -coerrexit needle "O\'Reilly"',
-            'cat <<EOF\nbash -c "don\'t"\nEOF\nneedle',
-            'bash -c "don\'t"\nneedle',
-            'bash -c "don\'t"; eval needle',
-            'bash -c "bash -c \\"don\'t\\"\nneedle"',
-        ],
-    )
-    def test_unparseable_nested_script_does_not_stop_the_scan(
-        self, command: str
-    ) -> None:
-        assert command_matches(command, _starts_with("needle"))
-
-    def test_unparseable_nested_script_alone_does_not_match(self) -> None:
-        assert not command_matches('bash -c "O\'Reilly"', _starts_with("needle"))
-
-    def test_unparseable_nested_script_ends_only_its_segments_nested_scan(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Every ``eval`` word yields a suffix script that fails the same way, so
-        # trying each in turn is quadratic.
-        parsed: list[str] = []
-
-        def counting(command: str) -> list[list[str]]:
-            parsed.append(command)
-            return line_segments(command)
-
-        monkeypatch.setattr("cw.cli._shell_scan.line_segments", counting)
-        command = "echo " + "eval " * 50 + '"don\'t"\nneedle'
-        assert command_matches(command, _starts_with("needle"))
-        assert len(parsed) == 2  # the command, then one nested attempt
-
-    def test_candidates_after_a_parse_error_are_never_built(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # ``basename`` is read once per token a candidate is built from, so the
-        # tokens after the first ``eval`` are read only if more are built.
-        inspected: list[str] = []
-
-        def recording(token: str) -> str:
-            inspected.append(token)
-            return basename(token)
-
-        monkeypatch.setattr("cw.cli._shell_scan.basename", recording)
-        segment = ["eval"] * 50 + ["don't"]
-
-        assert not any_nested_script(
-            segment, lambda script: bool(line_segments(script))
-        )
-        assert inspected == ["eval"]
-
-    def test_trailing_comment_does_not_hide_the_next_line(self) -> None:
-        assert command_matches("git stash # note\necho x", _starts_with("echo"))
-        assert command_matches("git stash # note\necho x", _starts_with("git"))
-        assert command_matches("a # note\nb", _starts_with("b"))
-
-    @pytest.mark.parametrize("command", ["a $#\nb", "a ${#x}\nb", "a a#b\nb"])
-    def test_mid_word_hash_does_not_hide_the_next_line(self, command: str) -> None:
-        assert command_matches(command, _starts_with("b"))
-
-    def test_nested_bash_c_sees_line_after_trailing_comment(self) -> None:
-        def exact_other(segment: list[str]) -> bool:
-            return segment == ["other"]
-
-        assert command_matches('bash -c "needle # c\nother"', exact_other)
-
-    def test_nested_eval_sees_line_after_trailing_comment(self) -> None:
-        assert command_matches("eval 'x # c\nneedle'", _starts_with("needle"))
-
-    def test_two_level_nesting_sees_line_after_trailing_comment(self) -> None:
-        assert command_matches(
-            "bash -c \"bash -c 'x # c\nneedle'\"", _starts_with("needle")
-        )
-
-    def test_comment_only_trailing_text_does_not_match(self) -> None:
-        assert not command_matches("echo hi # needle", _starts_with("needle"))
-
-    def test_backslash_continuation_joins_words(self) -> None:
-        def git_stash(segment: list[str]) -> bool:
-            return " ".join(segment) == "git stash"
-
-        assert command_matches("git \\\nstash", git_stash)
 
 
 class TestWithoutRedirects:
     """#4062: the redirect stripper is the shared scanner's `without_redirects`."""
 
     def test_drops_file_and_fd_redirects_with_their_operands(self) -> None:
-        from cw.cli._shell_scan import line_segments, without_redirects
-
         assert without_redirects(["pkill", "x", ">", "/dev/null"]) == ["pkill", "x"]
         assert without_redirects(line_segments("pkill x 2>&1")[0]) == ["pkill", "x"]
 
     def test_keeps_a_bare_number_before_the_operator_as_an_argument(self) -> None:
-        from cw.cli._shell_scan import without_redirects
-
         # The scanner drops an fd number that touches its operator, so a number
         # that survives before one is an argument (``pkill 2 >& 1``).
         assert without_redirects(["pkill", "2", ">&", "1"]) == ["pkill", "2"]
 
     def test_keeps_plain_tokens(self) -> None:
-        from cw.cli._shell_scan import without_redirects
-
         assert without_redirects(["cat", "plain", "token"]) == ["cat", "plain", "token"]
 
 
@@ -677,25 +555,6 @@ class TestGateJobRecogniser:
         assert gate_job_command(args) == "git stash"
         assert list(nested_scripts(segment)) == ["git stash"]
 
-    @pytest.mark.parametrize(
-        ("segment", "expected"),
-        [
-            (["python3", "/x/gate_job.py", "run", "--job", "a"], ["--job", "a"]),
-            (["python3.12", "gate_job.py", "run"], []),
-            (["python", "$GATE_JOB", "run", "--job", "a"], ["--job", "a"]),
-            (["${GATE_JOB}", "run", "--job", "a"], ["--job", "a"]),
-            (["python3", "/x/gate_job.py", "--help"], None),
-            (["python3", "/x/gate_job.py"], None),
-            (["python3", "other.py", "run"], None),
-            (["env", "python3", "gate_job.py", "run"], None),
-            ([], None),
-        ],
-    )
-    def test_gate_job_run_args(
-        self, segment: list[str], expected: list[str] | None
-    ) -> None:
-        assert gate_job_run_args(segment) == expected
-
     def test_nested_scripts_yields_the_command_value(self) -> None:
         segment = ["python3", "gate_job.py", "run", "--command", "git stash"]
 
@@ -703,9 +562,3 @@ class TestGateJobRecogniser:
 
     def test_nested_scripts_skips_a_gate_job_without_command(self) -> None:
         assert list(nested_scripts(["gate_job.py", "run", "--job", "a"])) == []
-
-    def test_command_matches_sees_inside_a_gate_job_command(self) -> None:
-        assert command_matches(
-            "python3 gate_job.py run --name t --command 'make; needle x'",
-            _starts_with("needle"),
-        )

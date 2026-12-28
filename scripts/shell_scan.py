@@ -1,10 +1,8 @@
-"""Quote-aware shell command scanning shared by the Bash PreToolUse guards.
+"""Quote-aware shell command scanning for ``scripts/inventory_cw_usage.py``.
 
-Extracted from :mod:`cw.cli.guard_hook_install` (#3076) when
-``cw guard-git-stash`` (#1418) became the second guard to need the same
-tokenising and ``bash -c`` / ``eval`` descent; the same extract-on-second-
-consumer move :mod:`cw.cli._hook_io` records. Duplicating it would let the two
-guards drift apart.
+It finds the ``cw`` calls in a recorded shell command. It lived in the package
+as ``cw.cli._shell_scan`` until the worker guard hooks that shared it were
+removed (#4596).
 
 Best-effort, not adversarial: a command is split into simple commands on shell
 separators with :mod:`shlex`, so the words inside a quoted argument (a commit
@@ -28,8 +26,7 @@ It replaces a redirect operand that is quoted punctuation (``>'|'``) with a
 placeholder word, so the filename does not read as a separator. Every consumer
 therefore gets :func:`line_segments`.
 
-Known heredoc gaps, each of which can leave a command unseen (see
-``config/CONFIG_REFERENCE.md``):
+Known heredoc gaps, each of which can leave a command unseen:
 
 - A heredoc opened inside a double-quoted ``$(...)`` or backtick substitution is
   not recognised.
@@ -55,7 +52,7 @@ Known heredoc gaps, each of which can leave a command unseen (see
 
 This scanner is not a shell parser, so the list of known gaps is not
 exhaustive: another form that misleads heredoc detection can leave the commands
-after it unchecked.
+after it unread.
 """
 
 from __future__ import annotations
@@ -77,13 +74,11 @@ _SHELL_VALUE_OPTIONS: Final = ("o", "O")
 # Long shell options that take a separate value (bash, then zsh).
 _SHELL_VALUE_LONG_OPTIONS: Final = frozenset({"--rcfile", "--init-file", "--emulate"})
 # The gate job runner (#4267): its ``--command`` string is a script that
-# ``gate_slot`` hands to ``bash -c``, so the guards scan it like one.
+# ``gate_slot`` hands to ``bash -c``, so it is scanned like one.
 _GATE_JOB_SCRIPT: Final = "gate_job.py"
 _GATE_JOB_VARIABLES: Final = frozenset({"$GATE_JOB", "${GATE_JOB}"})
-_GATE_JOB_RUN: Final = "run"
 _GATE_JOB_COMMAND_OPTION: Final = "--command"
 _GATE_JOB_COMMAND_PREFIX: Final = "--command="
-_PYTHON_RE: Final = re.compile(r"python(?:3(?:\.[0-9]+)?)?")
 # ``bash -c "bash -c '...'"`` is followed this many levels, then given up on.
 # Heredoc bodies reuse the bound: a body is read as a script of its own, and
 # one nested this deep is read without heredoc detection.
@@ -577,7 +572,7 @@ def dash_c_scripts(args: list[str]) -> list[str]:
     The script is the first operand after the options, so an option's value
     (``-o pipefail``) is skipped rather than read as the end of the options.
     Shells disagree on how many values a cluster such as ``-oc`` takes, so both
-    readings are returned: a guard must not allow what either one would run.
+    readings are returned, so what either one would run is seen.
     """
     found = (
         _script_after_options(args, values_taken)
@@ -598,7 +593,7 @@ def _is_parseable(script: str) -> bool:
 def is_gate_job_token(token: str) -> bool:
     """Whether *token* names the gate job runner (#4267).
 
-    Hooks see the raw command text, so the unexpanded ``$GATE_JOB`` /
+    A recorded command is raw text, so the unexpanded ``$GATE_JOB`` /
     ``${GATE_JOB}`` variable the resolver fences set counts as well as the
     ``gate_job.py`` basename.
     """
@@ -621,24 +616,10 @@ def gate_job_command(args: list[str]) -> str | None:
     return command
 
 
-def gate_job_run_args(segment: list[str]) -> list[str] | None:
-    """The words after the script when *segment* is a ``gate_job.py run`` call.
-
-    The script is the command word itself or the first argument of a
-    ``python``/``python3`` interpreter. None for any other segment.
-    """
-    start = 1 if segment and _PYTHON_RE.fullmatch(basename(segment[0])) else 0
-    if len(segment) <= start + 1 or not is_gate_job_token(segment[start]):
-        return None
-    if segment[start + 1] != _GATE_JOB_RUN:
-        return None
-    return segment[start + 2 :]
-
-
 # Why: a shell or `eval` is looked for at any position, not only the command
-# word, so that a shell behind a runner the guard does not know is still
-# inspected. The accepted cost: a printed example such as
-# `printf '%s' bash -c '...'` is treated as a script.
+# word, so that a shell behind an unknown runner is still inspected. The
+# accepted cost: a printed example such as `printf '%s' bash -c '...'` is
+# treated as a script.
 def nested_scripts(segment: list[str]) -> Iterator[str]:
     """Scripts *segment* hands to ``bash -c`` (or another shell), ``eval``, or a
     gate job's ``--command`` (#4267: ``gate_slot`` runs it with ``bash -c``).
@@ -662,37 +643,3 @@ def nested_scripts(segment: list[str]) -> Iterator[str]:
             script = gate_job_command(segment[index + 1 :])
             if script is not None:
                 yield script
-
-
-def any_nested_script(segment: list[str], matches: Callable[[str], bool]) -> bool:
-    """Whether *matches* holds for a script *segment* hands to a shell or ``eval``.
-
-    A script that raises ``ValueError`` ends the nested scan of this segment
-    only (False), so its stray quote does not end the scan of the segments after
-    it. The segment's later scripts are not built or tried: each ``eval`` word
-    yields a suffix that fails the same way, which would be quadratic.
-    """
-    try:
-        return any(matches(script) for script in nested_scripts(segment))
-    except ValueError:
-        return False
-
-
-def command_matches(
-    command: str, segment_predicate: Callable[[list[str]], bool], depth: int = 0
-) -> bool:
-    """Whether *segment_predicate* holds for a segment of *command* or of a script
-    it nests (``bash -c``, ``eval``, up to :data:`MAX_NESTING` levels).
-
-    Raises ``ValueError`` on an unterminated quote or escape in *command*
-    itself; a nested script with one ends the nested scan of its segment.
-    """
-    for segment in line_segments(command):
-        if segment_predicate(segment):
-            return True
-        if depth < MAX_NESTING and any_nested_script(
-            segment,
-            lambda script: command_matches(script, segment_predicate, depth + 1),
-        ):
-            return True
-    return False

@@ -876,7 +876,7 @@ def test_address_review_prompt_carries_the_host_kill_rule(
     make_git_repo: Any,
     stub_spawn: _SpawnRecorder,
 ) -> None:
-    """#4062: the worker is headless=False, so the prompt is its only guard.
+    """#4062: the worker gets this rule from nowhere but its prompt.
 
     The command stays the first line, so the PR number is still its argument.
     """
@@ -5059,7 +5059,7 @@ def test_fix_agent_prompt_carries_the_host_kill_rule(
     tmp_path: Path,
     stub_spawn: _SpawnRecorder,
 ) -> None:
-    """#4062: the fix agent is headless=False, so the prompt is its only guard.
+    """#4062: the fix agent gets this rule from nowhere but its prompt.
 
     The rule rides the outermost preamble, so the caller's prompt (which ends
     with the Health Check block) still ends the built prompt.

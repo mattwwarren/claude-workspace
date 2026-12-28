@@ -643,7 +643,7 @@ class TestSignalStop:
         patch on ``cw.cli._hook_io.sys.stdin``, so this case is exercised by
         calling the command's callback directly with a fake stdin instead.
         The actual stdin read lives in ``cw.cli._hook_io`` (shared with the
-        ``guard-cwd`` PreToolUse hook, #940), not in ``cw.cli.sessions``.
+        ``agent-spawn-pre`` PreToolUse hook), not in ``cw.cli.sessions``.
         """
 
         class _RaisingStdin:

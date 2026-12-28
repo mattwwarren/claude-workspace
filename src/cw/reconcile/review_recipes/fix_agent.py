@@ -144,8 +144,8 @@ def _fix_worktree_preamble(worktree: Path) -> str:
 
     Answers the background-session system instruction directly, because the
     instruction's own exemption (``.claude/worktrees/``) does not cover cw's
-    ``~/.cw/wt/`` worktrees. It also carries the host-kill rule (#4062): the
-    session is ``headless=False``, so ``cw guard-host-kill`` does not cover it.
+    ``~/.cw/wt/`` worktrees. It also carries the host-kill rule (#4062),
+    which this session gets from nowhere else.
     """
     return (
         f"{WORKTREE_ISOLATION_RULE} The worktree is `{worktree}`.\n\n{HOST_KILL_RULE}"

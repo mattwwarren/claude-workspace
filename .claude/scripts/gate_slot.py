@@ -18,10 +18,9 @@ Behavior of `run(command, gate=...)`:
     directly.
   * Slot free: take it, write the holder record, run the command, release.
   * Slot busy: wait GATE_SLOT_BUSY_WAIT_SECONDS, never start the command in that
-    call, and exit 75 with a `CW_GATE_SLOT_BUSY` line. The caller re-issues the
-    same call, so waiting is never charged against a run. 160s is above 150s, so
-    identical re-issues never trip the busy-wait guard's repeat rule (3 calls in
-    300s), and below the 180s a subagent's foreground call may last.
+    call, and exit 75 with a `CW_GATE_SLOT_BUSY` line. The caller re-issues the same
+    call, so waiting is never charged against a run. 160s is below the 180s a
+    subagent's foreground call may last.
   * Launcher dead while the lock is still held (a child outlived it): the same
     busy exit, plus one `CW_GATE_SLOT_ORPHANED` diagnostic line. Nothing parks.
   * Holder older than GATE_SLOT_HOLDER_MAX_AGE_SECONDS: run unslotted, with one

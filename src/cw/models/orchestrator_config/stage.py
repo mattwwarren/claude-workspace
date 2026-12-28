@@ -26,6 +26,7 @@ from cw.models.orchestrator_config.constants import (
     CODEX_BACKEND,
     REMOVED_BACKENDS,
     REMOVED_STAGE_EXECUTOR_KEYS,
+    reject_removed_keys,
 )
 from cw.models.runtime_capabilities import normalize_runtime_capabilities
 
@@ -92,16 +93,7 @@ class StageExecutorConfig(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _reject_removed_keys(cls, data: object) -> object:
-        # Loud, never stripped: a removed key fails whatever its value (#4253).
-        if not isinstance(data, dict):
-            return data
-        messages = [
-            message
-            for key, message in REMOVED_STAGE_EXECUTOR_KEYS.items()
-            if key in data
-        ]
-        if messages:
-            raise ValueError("; ".join(messages))
+        reject_removed_keys(data, REMOVED_STAGE_EXECUTOR_KEYS)
         return data
 
     @model_validator(mode="before")

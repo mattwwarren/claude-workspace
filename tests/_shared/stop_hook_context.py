@@ -115,14 +115,13 @@ def _write_hook_context_file(
 ) -> None:
     """Materialize ``<worktree>/.claude/cw-context.json`` via the real writer.
 
-    Hoisted from ``test_cli_guard.py``'s private ``_write_context`` (#1646) so
-    the guard hook tests and the agent-spawn-stamp hook tests share one
-    materializer. Using the real ``_write_hook_context`` (rather than a
+    Shared (#1646) so the retired-guard tests and the agent-spawn-stamp hook
+    tests use one materializer. Using the real ``_write_hook_context`` (rather than a
     hand-written JSON literal) is deliberate: it keeps every hook test reading
     the exact context shape production writes, including new schema fields.
 
     *lane* (#1946) forwards to the real writer's new ``lane`` parameter so
-    ``cw guard-busy-wait``'s per-lane config tests read the same ``"lane"``
+    ``cw agent-spawn-pre``'s per-lane config tests read the same ``"lane"``
     key production stamps — an ad hoc parallel JSON writer in the test file
     is exactly the fixture drift this helper's hoist exists to prevent.
 

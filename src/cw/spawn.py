@@ -521,11 +521,10 @@ def _write_hook_context(
         "session_id": session_id,
         "session_name": session_name,
         CLIENT_CONTEXT_KEY: client,
-        # Why (#1946): the `cw guard-busy-wait` PreToolUse hook runs as a bare
+        # Why (#1946): the `cw agent-spawn-pre` PreToolUse hook runs as a bare
         # subprocess with only this file for context — it has no cw session or
         # dev_queue row to read the lane from. Stamping it here is what makes
-        # the guard's per-lane config override (LaneConfig.busy_wait_guard_*)
-        # resolvable at all.
+        # the per-lane LaneConfig.subagent_spawn_guard_enabled resolvable at all.
         "lane": lane,
         # RFC 0020 A1 (#3781): always present, never under world_state_snapshot.
         BASE_BRANCH_KEY: context_base_branch(base_branch, default_branch),
@@ -545,9 +544,9 @@ def _write_hook_context(
         # to canonicalize symlinks, matching check_not_main_checkout's compare.
         "worktree_path": str(worktree.resolve()),
         # Why (#766): the operator's main checkout — the FORBIDDEN path for any
-        # git mutation from a dispatch worker. A PreToolUse hook or guard script
-        # reads this to block git commit/push when the resolved repo root matches
-        # this path, preventing the isolation breach proven in the #766 transcript.
+        # git mutation from a dispatch worker. The stage docs run
+        # check_not_main_checkout.py, which reads this and fails when the current
+        # repo root matches it: the isolation breach in the #766 transcript.
         "workspace_path": str(workspace_path.resolve())
         if workspace_path is not None
         else None,
@@ -703,10 +702,10 @@ def spawn_create_impl(
     # propagated. See GitHub issue #147. The daemon is resolved first so the
     # hook-context conflict check can corroborate liveness with it (#2077).
     daemon = native_daemon or get_native_daemon_client()
-    # Why (#3967): a registered orchestrator is not a worker. Its Stop hook
-    # would complete it at the end of its first turn, and cw-context.json would
-    # make `cw guard-cwd` block Bash in the main checkout it runs from. It
-    # writes no hook or context file; every other DAEMON session still does.
+    # Why (#3967): a registered orchestrator is not a worker. Its Stop hook would
+    # complete it at the end of its first turn, and would run for every other
+    # session in the main checkout it runs from. It writes no hook or context file;
+    # every other DAEMON session still does.
     if not orchestrator:
         _write_hook_context(
             worktree,

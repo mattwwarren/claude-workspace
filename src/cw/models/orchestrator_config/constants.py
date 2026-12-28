@@ -78,6 +78,40 @@ REMOVED_STAGE_EXECUTOR_KEYS: Mapping[str, str] = {
     for key in ("reviewer_sandbox_mode", "fix_sandbox_mode")
 }
 
+
+def _removed_guard_key_message(key: str) -> str:
+    return (
+        f"the '{key}' guard setting was removed (#4596, RFC 0028 G1): cw no"
+        " longer runs that worker guard hook; delete this key from"
+        " orchestrator.yaml, or from the lane in clients.yaml"
+    )
+
+
+# Worker guard keys that were removed (#4596). Read by the before-validators of
+# ``OrchestratorConfig`` and ``LaneConfig``, the two models that declared them.
+REMOVED_GUARD_KEYS: Mapping[str, str] = {
+    key: _removed_guard_key_message(key)
+    for key in (
+        "busy_wait_guard_enabled",
+        "busy_wait_guard_repeat_threshold",
+        "busy_wait_guard_window_seconds",
+        "background_tool_guard_enabled",
+    )
+}
+
+
+def reject_removed_keys(data: object, removed: Mapping[str, str]) -> None:
+    """Raise ``ValueError`` naming every *removed* key that *data* sets.
+
+    Loud, never stripped: a removed key fails whatever its value.
+    """
+    if not isinstance(data, dict):
+        return
+    messages = [message for key, message in removed.items() if key in data]
+    if messages:
+        raise ValueError("; ".join(messages))
+
+
 # Relative path of the per-worktree materialized ticket context, shared by
 # dispatch's pre-spawn invalidation (#1046) and the codex-review context
 # builder (``codex_review/_context/core.py``) so the two never drift onto
@@ -140,16 +174,6 @@ AGENT_SPAWN_SESSION_ID_KEY = "session_id"
 # ``cw.cli.stop_hook`` (reader) cannot import each other directly, so both
 # import the literal from this shared, dependency-free module.
 STAGED_EMIT_RESULT_KEY = "staged_emit_result"
-
-# Tool names the ``cw background-tool-guard-pre`` hook (#2303) is both wired to
-# and branches on: ``cw.spawn_hooks._build_hook_settings`` writes them as PreToolUse
-# matchers, and ``cw.cli._background_tool_policy`` compares the payload's
-# ``tool_name`` against them. One spelling for both sides, so a matcher the
-# classifier does not recognise cannot ship as a silent no-op. Here rather than
-# in the policy module for the reason the keys above give: ``cw.spawn`` cannot
-# import ``cw.cli`` (``cw.cli`` imports ``cw.spawn``).
-BASH_TOOL_NAME = "Bash"
-MONITOR_TOOL_NAME = "Monitor"
 
 
 def extract_unresolved_spawn_count(context: dict[str, object]) -> int:

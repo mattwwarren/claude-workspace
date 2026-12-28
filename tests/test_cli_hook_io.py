@@ -1,7 +1,7 @@
 """Tests for ``cw.cli._hook_io``'s shared hook helpers (#1946).
 
 ``_hook_io`` backs several independent hook commands (``cw agent-spawn-pre``,
-``cw signal-stop``, ``cw guard-busy-wait``, ...). This file exercises its
+``cw signal-stop``, ...). This file exercises its
 helpers directly so a change to the shared behaviour fails here first, rather
 than in whichever consumer happens to cover the affected branch. The
 cw-context.json lock/read/write primitives moved to ``cw._hook_context``
@@ -19,7 +19,6 @@ from cw._hook_context import _read_cw_context
 from cw.cli import _hook_io
 from cw.cli._hook_io import (
     GuardToggle,
-    _extract_bash_command,
     active_headless_context,
     enforce,
     find_cw_context,
@@ -33,8 +32,6 @@ from tests._shared.stop_hook_context import (
     _write_global_toggle,
     _write_hook_context_file,
 )
-from tests.test_cli_guard_busy_wait import _BASH_PRE_PAYLOAD
-from tests.test_cli_guard_hook_install import _payload
 from tests.test_cli_subagent_policy import _spawn_payload
 
 
@@ -142,54 +139,12 @@ class TestEnforce:
         assert captured.out == ""
 
 
-class TestExtractBashCommand:
-    """The shared Bash-payload reader, warning through a caller-owned callback."""
-
-    def test_extracts_command_and_background_flag(self) -> None:
-        warnings: list[str] = []
-        payload = {
-            **_BASH_PRE_PAYLOAD,
-            "tool_input": {"command": "uv run pytest", "run_in_background": True},
-        }
-
-        assert _extract_bash_command(payload, warnings.append) == (
-            "uv run pytest",
-            True,
-        )
-        assert warnings == []
-
-    def test_malformed_tool_input_calls_warn_and_allows(self) -> None:
-        warnings: list[str] = []
-        payload = {**_BASH_PRE_PAYLOAD, "tool_input": "not-a-dict"}
-
-        assert _extract_bash_command(payload, warnings.append) == (None, False)
-        assert len(warnings) == 1
-        assert "tool_input is str, expected dict" in warnings[0]
-
-    def test_non_bool_run_in_background_calls_warn_and_defaults_false(self) -> None:
-        warnings: list[str] = []
-        payload = {
-            **_BASH_PRE_PAYLOAD,
-            "tool_input": {"command": "uv run pytest", "run_in_background": "yes"},
-        }
-
-        assert _extract_bash_command(payload, warnings.append) == (
-            "uv run pytest",
-            False,
-        )
-        assert len(warnings) == 1
-        assert "run_in_background is str, expected bool" in warnings[0]
-
-
 _GUARD_TOGGLES = get_args(GuardToggle)
 
 
 class TestGuardToggleFields:
-    def test_toggle_set_covers_both_default_on_guards(self) -> None:
-        assert set(_GUARD_TOGGLES) == {
-            "subagent_spawn_guard_enabled",
-            "background_tool_guard_enabled",
-        }
+    def test_the_spawn_guard_is_the_only_toggle(self) -> None:
+        assert _GUARD_TOGGLES == ("subagent_spawn_guard_enabled",)
 
     @pytest.mark.parametrize("toggle", _GUARD_TOGGLES)
     def test_every_toggle_is_a_field_on_both_config_layers(self, toggle: str) -> None:
@@ -204,10 +159,8 @@ class TestGuardToggleFields:
 class TestResolveGuardEnabled:
     """Lane-then-global fallthrough shared by every default-on guard toggle.
 
-    Relocated from ``TestResolveSpawnGuardEnabled`` (#2211) and
-    ``TestResolveBackgroundToolGuardEnabled`` (#2303) once both guards'
-    resolvers collapsed into :func:`cw.cli._hook_io.resolve_guard_enabled`:
-    the same six cases, now run against each toggle.
+    Covers :func:`cw.cli._hook_io.resolve_guard_enabled`, run against each
+    toggle.
     """
 
     def test_defaults_on_with_no_client_or_lane(self, toggle: GuardToggle) -> None:
@@ -270,20 +223,6 @@ class TestResolveGuardEnabled:
 
         assert resolve_guard_enabled("acme", "not-a-lane", toggle) is True
 
-    def test_other_toggles_lane_override_is_ignored(
-        self, toggle: GuardToggle, tmp_config_dir: Path
-    ) -> None:
-        """Each guard reads its own field, never a sibling guard's."""
-        other = next(name for name in _GUARD_TOGGLES if name != toggle)
-        write_clients_yaml(
-            ClientSpec(
-                "acme", tmp_config_dir / "ws", lanes=[{"name": "fast", other: False}]
-            ),
-            ensure_workspaces=True,
-        )
-
-        assert resolve_guard_enabled("acme", "fast", toggle) is True
-
 
 class TestFindLaneConfig:
     """The declared-lane lookup every lane-overridable hook guard shares."""
@@ -345,74 +284,3 @@ class TestFindLaneConfig:
         )
 
         assert find_lane_config("acme", "not-a-lane") is None
-
-
-class TestClassifyHeadlessBash:
-    """#4062: the shared headless Bash verdict body (`classify_headless_bash`)."""
-
-    def test_returns_reason_on_match_in_headless_worker(self, tmp_path: Path) -> None:
-        from cw.cli._hook_io import classify_headless_bash
-        from tests._shared.stop_hook_context import _headless_worktree
-
-        cwd = str(_headless_worktree(tmp_path))
-        verdict = classify_headless_bash(
-            _payload(cwd, "rm -rf x"),
-            lambda segment: segment[:1] == ["rm"],
-            "REASON",
-        )
-        assert verdict == "REASON"
-
-    def test_none_when_predicate_does_not_match(self, tmp_path: Path) -> None:
-        from cw.cli._hook_io import classify_headless_bash
-        from tests._shared.stop_hook_context import _headless_worktree
-
-        cwd = str(_headless_worktree(tmp_path))
-        assert (
-            classify_headless_bash(
-                _payload(cwd, "ls"), lambda segment: segment[:1] == ["rm"], "R"
-            )
-            is None
-        )
-
-    def test_none_for_payload_missing_wrong_tool_or_not_headless(
-        self, tmp_path: Path
-    ) -> None:
-        from cw.cli._hook_io import classify_headless_bash
-        from tests._shared.stop_hook_context import _write_hook_context_file
-
-        # Headless, so only the tool name can make the wrong-tool verdict None.
-        headless = str(_headless_worktree(tmp_path))
-
-        def _always(_segment: list[str]) -> bool:
-            return True
-
-        plain = tmp_path / "plain"
-        plain.mkdir()
-        _write_hook_context_file(plain)  # context present but not headless
-        assert classify_headless_bash(None, _always, "R") is None
-        assert (
-            classify_headless_bash(
-                _payload(headless, "x", tool_name="Read"), _always, "R"
-            )
-            is None
-        )
-        assert classify_headless_bash(_payload(str(plain), "x"), _always, "R") is None
-
-    def test_none_for_missing_command_and_for_scan_error(self, tmp_path: Path) -> None:
-        from cw.cli._hook_io import classify_headless_bash
-        from tests._shared.stop_hook_context import _headless_worktree
-
-        cwd = str(_headless_worktree(tmp_path))
-
-        def _always(_segment: list[str]) -> bool:
-            return True
-
-        no_command = _payload(cwd, "x")
-        no_command["tool_input"] = {"run_in_background": False}
-
-        assert classify_headless_bash(no_command, _always, "R") is None
-        assert classify_headless_bash(_payload(cwd, 5), _always, "R") is None
-        assert (
-            classify_headless_bash(_payload(cwd, "echo 'unterminated"), _always, "R")
-            is None
-        )

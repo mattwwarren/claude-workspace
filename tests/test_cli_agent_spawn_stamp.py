@@ -12,10 +12,9 @@ signal-stop`` (``cli/stop_hook/``, tested in ``tests/test_cli_stop_hook.py``)
 now owns clearing/snapshotting the counter instead, driven off the hook
 payload's own ``background_tasks`` list.
 
-``agent-spawn-pre`` mirrors ``cw guard-cwd``'s fail-open contract: unreadable
-stdin, a missing/malformed context, or a contended lock all yield a silent
-exit 0. It never blocks a tool call at all — there is no failure mode in
-which refusing a subagent spawn is the right answer.
+``agent-spawn-pre`` fails open: unreadable stdin, a missing/malformed context,
+or a contended lock all yield a silent exit 0. Its one refusal is a spawn that
+sets ``name`` in a headless worker (#2688).
 
 Hook payload fixtures in this file are redacted copies of a **real** captured
 ``PreToolUse`` payload (captured 2026-08-12 against Claude Code via a
@@ -44,6 +43,7 @@ from tests._shared.stop_hook_context import (
     _hold_context_lock,
     _invoke_hook_command,
     _read_stamp,
+    _write_global_toggle,
     _write_hook_context_file,
 )
 
@@ -331,7 +331,7 @@ def _pre_tool_input() -> dict[str, object]:
 
 
 def _fork_payload(cwd: Path) -> dict[str, object]:
-    """The real capture with ``subagent_type`` set to the refused value."""
+    """The real capture with ``subagent_type`` set to ``fork``."""
     tool_input = {**_pre_tool_input(), "subagent_type": "fork"}
     return {**_PRE_PAYLOAD, "cwd": str(cwd), "tool_input": tool_input}
 
@@ -354,23 +354,19 @@ def _untyped_payload(cwd: Path) -> dict[str, object]:
     return {**_PRE_PAYLOAD, "cwd": str(cwd), "tool_input": tool_input}
 
 
-def test_pre_hook_refuses_an_explicit_fork_spawn(tmp_path: Path) -> None:
-    """#2211: a forked subagent is unrostered — exit 2, and no stamp is written.
-
-    The stamp must not advance on a refusal: the spawn never happens, so a
-    counter left at 1 would make the worker look like it died mid-spawn.
-    """
+def test_pre_hook_stamps_an_explicit_fork_spawn(tmp_path: Path) -> None:
+    """#4596: a fork is no longer refused, so the spawn is counted."""
     worktree = _headless_worktree(tmp_path)
 
     result = _invoke_hook_command("agent-spawn-pre", _fork_payload(worktree))
 
-    assert result.exit_code == 2
-    assert "#2211" in result.output
-    assert _read_count(worktree) == 0
+    assert result.exit_code == 0
+    assert result.output == ""
+    assert _read_count(worktree) == 1
 
 
 def test_pre_hook_still_stamps_a_named_subagent_type(tmp_path: Path) -> None:
-    """The real capture (``subagent_type: "Explore"``) is unaffected by #2211."""
+    """The real capture (``subagent_type: "Explore"``) is stamped."""
     worktree = _headless_worktree(tmp_path)
 
     result = _invoke_hook_command("agent-spawn-pre", _payload(_PRE_PAYLOAD, worktree))
@@ -379,19 +375,32 @@ def test_pre_hook_still_stamps_a_named_subagent_type(tmp_path: Path) -> None:
     assert _read_count(worktree) == 1
 
 
-def test_pre_hook_refuses_an_omitted_subagent_type(tmp_path: Path) -> None:
-    """Refused since the spawn-site inventory closed (#2211, was R7).
-
-    Shares the fork case's contract exactly — exit 2, no stamp — because an
-    unnamed spawn is unrostered for the same reason a forked one is.
-    """
+def test_pre_hook_stamps_an_omitted_subagent_type(tmp_path: Path) -> None:
+    """#4596: an untyped spawn is no longer refused, so it is counted."""
     worktree = _headless_worktree(tmp_path)
 
     result = _invoke_hook_command("agent-spawn-pre", _untyped_payload(worktree))
 
-    assert result.exit_code == 2
-    assert "#2211" in result.output
-    assert _read_count(worktree) == 0
+    assert result.exit_code == 0
+    assert result.output == ""
+    assert _read_count(worktree) == 1
+
+
+@pytest.mark.parametrize("key", ["busy_wait_guard_enabled", "not_a_setting"])
+def test_pre_hook_stamps_an_allowed_spawn_when_the_config_does_not_load(
+    tmp_path: Path, tmp_config_dir: Path, key: str
+) -> None:
+    """The toggle is read only for a spawn that would be refused.
+
+    A config error fails open, and it must not take the counter with it.
+    """
+    _write_global_toggle(tmp_config_dir, key, "true")
+    worktree = _headless_worktree(tmp_path)
+
+    result = _invoke_hook_command("agent-spawn-pre", _payload(_PRE_PAYLOAD, worktree))
+
+    assert result.exit_code == 0
+    assert _read_count(worktree) == 1
 
 
 def test_pre_hook_allows_a_fork_in_a_non_headless_worker(tmp_path: Path) -> None:
@@ -427,7 +436,7 @@ def test_pre_hook_reads_stdin_exactly_once(
             if len(reads) > 1:
                 msg = "stdin read twice"
                 raise OSError(msg)
-            return json.dumps(_fork_payload(worktree))
+            return json.dumps(_named_payload(worktree))
 
     monkeypatch.setattr("sys.stdin", _OnceStdin())
 
@@ -441,8 +450,8 @@ def test_pre_hook_reads_stdin_exactly_once(
 def test_pre_hook_refuses_a_named_spawn(tmp_path: Path) -> None:
     """#2688: a named spawn is an addressable teammate — exit 2, no stamp.
 
-    Same contract as the #2211 refusals: the spawn never happens, so the
-    counter must not advance.
+    The spawn never happens, so the counter must not advance: left at 1 it
+    would make the worker look like it died mid-spawn.
     """
     worktree = _headless_worktree(tmp_path)
 
