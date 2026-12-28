@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- When a gate recipe releases a plan or review gate, cw records the release on the ticket's row (`gate_releases`) with the recipe, the time and the predicate values, and passes it to the next worker as `queue_metadata.gate_releases`. The Claude plan, implement and finalize stages name it in the comment they post; the codex stages do not yet. The dev-queue schema is v71 and the worker context schema is v29 (#4605).
 - `cw doctor` lists each comment still undelivered in the outbox, with its client, ticket, age and file paths, and lists unreadable entries as unreadable. A later release removes the outbox, so post or drop these before then (#4607).
 - `cw up` runs the supervised dispatch loop, `cw queue-channel serve` and `cw pr-channel serve` in one foreground command. It prefixes each server's output, restarts a server that exits, and moves all three onto new code when the checkout or the installed version changes, or on `kill -HUP <cw up pid>`. A channel server that keeps failing is reported (`dispatch.channel_down`) and left stopped while dispatch runs on (#4358).
 - A stage session can report the tracker comments it posted in `posted_comment_ids`, and a failed post in `post_failure_reason`. cw keeps the ids on the ticket and records `ticket.claimed_comment_unmarked` when a reported comment has no agent marker. The dev-queue schema is v70 (#4598).
@@ -17,6 +18,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `cw dev-queue approve`, `cw dev-queue resolve` and `cw review settle` print their ticket comment and post or queue nothing. Post the printed text with your tracker's own tool. `approve` prints the comment whenever it approves a plan, and `settle` prints the disposition block on stdout, with its notes on stderr. All three comments carry the agent marker, so posting one never counts as an operator comment and never ends an approval on the codex lane (#4605).
+- Gate recipes no longer post an audit comment on the ticket when they release a gate (#4605).
 - Every codex stage turn now loads the MCP servers and tools your own Codex configuration enables. cw no longer disables servers for IMPL and FINALIZE or limits PLAN to two read tools, so **check which tracker and other write tools that configuration enables before you upgrade a codex lane**. The tracker courier keeps its own limits (#4594).
 - A codex PLAN on a non-GitHub tracker is no longer blocked `tracker_mcp_unavailable_pre_dispatch` because cw knows no tool names for that tracker. It still needs a configured, enabled server (#4594).
 - Codex stage prompts say that cw posts the tracker comments, and that anything the turn posts anyway must end with the `<!-- cw-agent-authored -->` line. `cw doctor`'s `harness-capabilities` row no longer prints a tool-narrowing value (#4594).
@@ -31,6 +34,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- `cw dev-queue approve --post-marker` and `cw dev-queue resolve --post`. Either flag now fails with exit code 2 and a message saying what to do instead, and changes nothing. Comments they queued before the upgrade are still delivered (#4605).
 - The worker guard hooks `guard-cwd`, `guard-busy-wait`, `background-tool-guard-pre`, `guard-hook-install`, `guard-git-stash` and `guard-host-kill`: cw no longer refuses a worker's Bash or Monitor calls. The old hook commands in a running worker's settings file still exist and do nothing (#4596).
 - The config keys `busy_wait_guard_enabled`, `busy_wait_guard_repeat_threshold`, `busy_wait_guard_window_seconds` and `background_tool_guard_enabled`. **Before you install or pull this version: drain or stop dispatch, then delete these four keys from `~/.claude-workspace/orchestrator.yaml` and from any lane in `~/.config/cw/clients.yaml`.** The new code rejects them as soon as it is installed or the checkout is updated, before any restart, and a running `cw up` moves onto new code by itself. A config that still sets one does not load, and the error names the key. The `orchestrator.yaml` that cw generates set all four, so most installs need this edit (#4596).
 

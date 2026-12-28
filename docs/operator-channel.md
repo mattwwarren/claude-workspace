@@ -110,7 +110,7 @@ in the loop when it fired.
 gate recipes were armed by default. They now release every Large gate whose
 only reason was the ticket's size, and forwarding each release would page the
 operator for the noise the recipes exist to remove. It stays in the event log
-and in the ticket's audit comment; add it to `event_types` to be notified
+and on the row; add it to `event_types` to be notified
 anyway. `gate.auto_approve_failed` and `gate.auto_approve_held` still forward:
 each marks a row the orchestrator must look at (a held-finalize row is the
 opted-in human's gate, ADR-0020).

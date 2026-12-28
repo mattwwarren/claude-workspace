@@ -191,9 +191,7 @@ def _dispatch_request_reviewer(job: _ReviewerJob) -> str | None:
 
     ``add_pr_reviewer`` never raises (it swallows OSError/timeout, returning
     ``None``), but a swallowed exception or a non-zero ``returncode`` both mean
-    the gh call did not actually request the reviewer — mirrors
-    ``gate_recipes._post_auto_approve_comment``'s log-on-failure precedent for
-    this exact ``CompletedProcess | None`` return shape. A failure here emits a
+    the gh call did not actually request the reviewer. A failure here emits a
     ``PR_ACTION_FAILED`` correction so the already-recorded ``PR_ACTION_TAKEN``
     isn't the only, misleadingly-optimistic signal in the audit trail. Imported
     function-locally to keep the ``cw.gh`` dependency off module import.

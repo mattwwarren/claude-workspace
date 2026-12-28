@@ -8,7 +8,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 import click
 import pytest
@@ -252,8 +252,8 @@ class TestEmitResultLocked:
         _seed_daemon_session(tmp_path, tmp_config_dir, session_id="test1234")
         load_calls = 0
         save_calls = 0
-        real_load = result_mod.load_state
-        real_save = result_mod.save_state
+        real_load = load_state
+        real_save = save_state
 
         def _spy_load() -> Any:
             nonlocal load_calls
@@ -292,7 +292,7 @@ class TestEmitResultLocked:
             last_result={"status": "shipped"},
         )
         save_calls = 0
-        real_save = result_mod.save_state
+        real_save = save_state
 
         def _spy_save(state: Any) -> None:
             nonlocal save_calls
@@ -1376,8 +1376,18 @@ def _recorded_fingerprint(session_id: str = "test1234") -> object:
     return sess.last_result["plan_draft_fingerprint"]
 
 
+class _WorkerSessionOverrides(TypedDict, total=False):
+    """The ``Session`` fields :func:`_seed_worker_session` can set."""
+
+    last_result: dict[str, object]
+    last_result_source: LastResultSource
+
+
 def _seed_worker_session(
-    tmp_path: Path, tmp_config_dir: Path, worktree: Path, **overrides: object
+    tmp_path: Path,
+    tmp_config_dir: Path,
+    worktree: Path,
+    **overrides: Unpack[_WorkerSessionOverrides],
 ) -> None:
     """A DAEMON session whose recorded worktree is *worktree* -- the shape
     dispatch spawns, and the directory emit binds the draft against."""

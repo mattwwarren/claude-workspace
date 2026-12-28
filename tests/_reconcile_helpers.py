@@ -1564,9 +1564,8 @@ def run_gate_recipes_prefetched(
     *,
     now: datetime,
     config: OrchestratorConfig,
-    deferred: DeferredReconcileJobs | None = None,
 ) -> list[str]:
-    """Capture the plan prefetch from disk, then run and drain ``run_gate_recipes``.
+    """Capture the plan prefetch from disk, then run ``run_gate_recipes``.
 
     Stands in for ``reconcile()``'s lockless plan pre-pass (#2545) followed by
     the in-lock recipe run, for tests that drive ``run_gate_recipes`` directly.
@@ -1579,9 +1578,7 @@ def run_gate_recipes_prefetched(
         config=config,
         probes=probes,
     )
-    return call_and_drain(
-        run_gate_recipes, now=now, config=config, plan_probes=probes, deferred=deferred
-    )
+    return run_gate_recipes(now=now, config=config, plan_probes=probes)
 
 
 def recording_plan_fetch(

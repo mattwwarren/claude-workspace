@@ -41,8 +41,8 @@ def test_pre_v63_blob_loads_with_snapshot_fields_unset() -> None:
     assert task.snapshot_digest is None
 
 
-def test_schema_version_is_70() -> None:
-    assert DEV_QUEUE_SCHEMA_VERSION == 70
+def test_schema_version_is_71() -> None:
+    assert DEV_QUEUE_SCHEMA_VERSION == 71
 
 
 def test_snapshot_fields_sit_after_review_engine_settlements() -> None:

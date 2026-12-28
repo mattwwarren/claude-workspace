@@ -349,16 +349,15 @@ def _run_terminal_backstops_and_sweeps(
     branch) to keep ``_reconcile_locked``'s statement count under the
     PLR0915 limit.
 
-    *deferred* is ``reconcile()``'s post-lock job sink (#1232), handed to both
-    recipe families, which append the jobs they prepare to it as they go (the
-    jobs are NOT returned, so a later step raising cannot lose them):
-    ``run_gate_recipes`` queues each audit comment and ``run_review_recipes``
-    the reviewer request's gh call on ``post_lock``, and the dispatching
+    *deferred* is ``reconcile()``'s post-lock job sink (#1232), handed to
+    ``run_review_recipes``, which appends the jobs it prepares as it goes (the
+    jobs are NOT returned, so a later step raising cannot lose them): the
+    reviewer request's gh call goes on ``post_lock``, and the dispatching
     review recipes put their jobs on its review member (#1229) -- those
     recipes are skipped entirely when that member is ``None``. The reviewer
-    request and the audit comments run for every caller, whatever the review
-    member: their decisions (one-shot latch, gate release) are stamped
-    in-lock either way, and ``reconcile()`` always builds and drains the sink.
+    request runs for every caller, whatever the review member: its one-shot
+    latch is stamped in-lock either way, and ``reconcile()`` always builds and
+    drains the sink. The gate recipes queue nothing on it (#4605).
 
     First, it adopts any RUNNING row whose launched session was never
     stamped on it (#2591), so the backstops below see that row bound, and
@@ -396,7 +395,7 @@ def _run_terminal_backstops_and_sweeps(
     run_codex_live_writer_reparks(
         now=now, config=config, clients=clients, probes=codex_probes
     )
-    run_gate_recipes(now=now, config=config, deferred=deferred, plan_probes=plan_probes)
+    run_gate_recipes(now=now, config=config, plan_probes=plan_probes)
     run_review_recipes(config=config, jobs=deferred, repo_slugs=repo_slugs)
     run_escalation_sweep(now=now)
     return timed_out_ticket_ids, completed_silent_ticket_ids

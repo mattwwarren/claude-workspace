@@ -29,7 +29,6 @@ from cw.outbox import (
     OutboxError,
     OutboxRole,
     enqueue,
-    list_entries,
 )
 
 if TYPE_CHECKING:
@@ -69,21 +68,6 @@ def try_content_marker(
         return content_marker(prefix, text, chars=chars)
     except UnicodeEncodeError:
         return None
-
-
-def entry_state_label(client: str, entry_id: str) -> str:
-    """The stored state of entry *entry_id*, else ``unknown``.
-
-    A read-only lookup for the duplicate echo; a missing entry or a store fault
-    reads as ``unknown`` and never raises.
-    """
-    try:
-        for entry in list_entries(client):
-            if entry.id == entry_id:
-                return str(entry.state.value)
-    except (OutboxError, OSError) as exc:
-        _log.warning("outbox_state_lookup_failed entry=%s: %s", entry_id, exc)
-    return "unknown"
 
 
 def _body_too_long(parts: Sequence[str]) -> bool:

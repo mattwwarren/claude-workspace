@@ -35,6 +35,7 @@ from cw.models import (
     MustFixOverride,
     Stage,
 )
+from cw.models.gate_release import GATE_RELEASES_KEY, GateRelease
 from cw.models.operator_resolution import OPERATOR_RESOLUTIONS_KEY, OperatorResolution
 from cw.models.posted_comment import ClaimedComment
 from cw.models.review_attestation import (
@@ -96,6 +97,7 @@ def test_key_set_is_the_old_one_plus_operator_resolutions() -> None:
         REVIEW_ATTESTATION_KEY,
         PLAN_RETURN_KEY,
         SCOPE_RETRY_KEY,
+        GATE_RELEASES_KEY,
     }
 
 
@@ -139,7 +141,40 @@ def test_populated_task_values_match_the_old_inline_dict() -> None:
         REVIEW_ATTESTATION_KEY: None,
         PLAN_RETURN_KEY: None,
         SCOPE_RETRY_KEY: None,
+        GATE_RELEASES_KEY: [],
     }
+
+
+def test_gate_releases_carry_every_recorded_release_in_order() -> None:
+    """v29 (#4605): the next stage reads what each gate recipe released."""
+    first = GateRelease(
+        recipe="auto_adopt_clean_plan",
+        from_stage=Stage.PLAN,
+        session_id="sess-1",
+        predicate_snapshot={"files": 3, "plan_reviewed": True},
+        released_at=_APPROVED_AT,
+    )
+    second = first.model_copy(
+        update={"recipe": "auto_approve_clean_review", "from_stage": Stage.REVIEW}
+    )
+
+    metadata = build_queue_metadata(_make_ticket_task(gate_releases=[first, second]))
+
+    plan_entry = {
+        "recipe": "auto_adopt_clean_plan",
+        "from_stage": "plan",
+        "session_id": "sess-1",
+        "predicate_snapshot": {"files": 3, "plan_reviewed": True},
+        "released_at": "2026-10-01T12:00:00Z",
+    }
+    assert metadata[GATE_RELEASES_KEY] == [
+        plan_entry,
+        {
+            **plan_entry,
+            "recipe": "auto_approve_clean_review",
+            "from_stage": "review",
+        },
+    ]
 
 
 def test_branch_projects_the_rows_recorded_branch() -> None:

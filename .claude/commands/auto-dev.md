@@ -682,17 +682,17 @@ history.
 
 - the plan-of-record post (`auto-dev-plan.md` Step 1g): composed from ticket data, with
   signoff markers parsed downstream;
-- the PR-link comment (`auto-dev-finalize.md` Step 4d): a PR URL and a fixed sentence;
+- the PR-link comment (`auto-dev-finalize.md` Step 4d): a PR URL, a fixed sentence and any
+  gate-release line cw recorded on the row;
 - the consolidated park comment (`auto-dev-plan-appendix.md`): secret-shape redaction can
   corrupt its `<!-- auto-dev-comment-approval -->` token line and `Recommendation:` grammar;
 - the voided-findings comment (`auto-dev-review.md` Checkpoint 3a step 5): its
   machine-parsed `VOIDED-REVIEW-FINDINGS` JSON block does not survive redaction (a rewritten
   path changes the void's content fingerprint, and a `token:` shape breaks the JSON).
 
-**Known unrouted in-package posters.** The two former direct posters, `cw dev-queue
-resolve --post` and `cw dev-queue approve --post-marker`, no longer call
-`cw.gh.post_issue_comment`. Both now enqueue their text through the outbox, and the outbox
-drain delivers it on any tracker, so neither is an unrouted path any more (RFC 0019 O3b).
+**Known unrouted in-package posters.** None. `cw dev-queue approve` and `cw dev-queue
+resolve` print their comment text, agent marker included, and post and queue nothing. The
+orchestrator session posts the printed text with its own tracker tool, on any tracker.
 
 ---
 
@@ -765,9 +765,9 @@ The relay mirror cw prints carries `<!-- cw-agent-authored -->`, so as a comment
 agent analysis for every other purpose. A `<!-- auto-dev-preflight-resolutions -->` comment
 that self-discloses is demoted the same way, so the binding channel for orchestrator-relayed
 decisions is the row (`cw dev-queue resolve`). The
-`<!-- auto-dev-plan-approved: <sha> -->` marker (or its unbound bare form) records an
-operator running `cw dev-queue approve --post-marker`, so cw posts it with the agent marker
-suppressed. The marker is an audit-only record — never plan-approval evidence, a settlement
+`<!-- auto-dev-plan-approved: <sha> -->` marker (or its unbound bare form) records that
+`cw dev-queue approve` ran. The command prints it with the agent marker, for the approving
+session to post. The marker is an audit-only record — never plan-approval evidence, a settlement
 answer, or an adjudication input — and no stage reads its fingerprint back.
 
 **Scope note — the plan-of-record post.** It is agent-authored for *authority* purposes

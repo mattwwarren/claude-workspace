@@ -111,8 +111,18 @@ def test_cw_followup_close_routes_through_post_comment() -> None:
 
 def test_cw_followup_mirrors_are_documented() -> None:
     text = _norm(_skill("cw-followup"))
-    assert "queues the `REVIEW-FINDING-DISPOSITIONS` block" in text
+    assert "prints the `REVIEW-FINDING-DISPOSITIONS` block" in text
     assert "The block opens the comment body" in text
+    assert "post it unedited with your tracker's own tool" in text
+
+
+def test_no_skill_tells_the_orchestrator_that_cw_queues_a_comment() -> None:
+    """approve, resolve and settle print; the caller posts (RFC 0028 D-2)."""
+    for name in ("cw-orchestration", "cw-followup", "harden-ticket"):
+        text = _norm(_skill(name))
+        assert "outbox" not in text, name
+        assert "--post-marker" not in text, name
+        assert "resolve --post" not in text, name
 
 
 def test_adopt_pr_comment_body_ends_with_the_marker() -> None:

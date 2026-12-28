@@ -43,7 +43,7 @@ _CHANNEL_ONLY_EVENT_TYPES: frozenset[OrchestratorEventType] = frozenset(
         # CONCIERGE_RECOVERED above: the gate recipes are on by default and
         # release Large gates whose only "reason" was size, so forwarding each
         # release would page the operator for the very noise the recipes
-        # remove. It stays in the event log and the ticket's audit comment.
+        # remove. It stays in the event log and the row's gate_releases.
         # Forwarded alongside TICKET_APPROVED: without this correction, a
         # failed queue write/rollback could leave an approval event standing
         # alone as a false-positive operator signal (#2337).
