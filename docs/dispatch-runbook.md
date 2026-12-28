@@ -2466,8 +2466,8 @@ to *stick*.
 (#2701).** The codex path's comment fetch is still GitHub-only, so a marker
 posted on a Linear ticket is never read. `cw review settle --ticket <id> -c
 <client>` writes the ledger onto the dev-queue row directly, and the review pass
-reads the row first on every tracker. The marker it queues on the outbox is for
-human readers only. Follow-up F5 (reading markers off Linear) is no
+reads the row first on every tracker. The marker it prints, once you post it, is
+for human readers only. Follow-up F5 (reading markers off Linear) is no
 longer needed for settles.
 
 #### The reworded re-raise, and the claim tier (#2210)
