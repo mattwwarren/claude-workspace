@@ -221,6 +221,11 @@ def test_a_failed_helper_is_not_covered_by_the_fetch_warning(
         "whatever the WARN-and-continue rule for a failed comments fetch below says"
     ) in paragraph
     assert '`blocker.reason: "ticket_helper_failed"`' in paragraph
+    assert (
+        "A failed tracker fetch with no helper run grants nothing and keeps"
+        " honouring readable objections: every objection that can still be read"
+        " counts."
+    ) in paragraph
 
 
 def test_prompt_list_carries_the_cw_rule() -> None:
