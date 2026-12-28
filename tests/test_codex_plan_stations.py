@@ -71,6 +71,7 @@ from cw.plan_review._plan_schema import (
 )
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.read_only_guard import _verify as guard_verify
+from cw.stage_preamble import CW_POSTS_RULE
 from tests._codex_review_helpers import (
     TEST_OWNER,
     _finding_payload,
@@ -519,6 +520,20 @@ class TestLaunch:
         prompt = build_station_prompt(PLAN_REVIEWER, "SPEC TEXT", _PLAN)
         assert "Do not write; cw verifies and refuses any change." in prompt
         assert "read-only" not in prompt
+
+    @pytest.mark.parametrize(
+        ("role", "output_instructions"),
+        [
+            (PLAN_REVIEWER, PLAN_REVIEWER_OUTPUT_INSTRUCTIONS),
+            (PLAN_SOUNDNESS_REVIEWER, PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS),
+        ],
+    )
+    def test_prompt_says_once_that_cw_posts(
+        self, role: str, output_instructions: str
+    ) -> None:
+        prompt = build_station_prompt(role, "SPEC TEXT", _PLAN)
+        assert prompt.count(CW_POSTS_RULE) == 1
+        assert prompt.endswith(output_instructions)
 
     def test_missing_spec_is_named(self) -> None:
         prompt = build_station_prompt(PLAN_REVIEWER, "  ", _PLAN)

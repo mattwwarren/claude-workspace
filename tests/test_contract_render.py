@@ -43,6 +43,7 @@ from cw.contract_manifest import (
 )
 from cw.contract_manifest import _render as render_module
 from cw.contract_manifest._render import _stage_addendum
+from cw.gh import AGENT_COMMENT_MARKER
 from cw.models.enums import Stage
 from cw.models.orchestrator_config.constants import CODEX_BACKEND
 from cw.opencode_runner import (
@@ -51,6 +52,7 @@ from cw.opencode_runner import (
     _sentinel_rules,
 )
 from cw.stage_preamble import (
+    CW_POSTS_RULE,
     GIT_STASH_RULE,
     HOST_KILL_RULE,
     PROCESS_WAIT_RULE,
@@ -296,6 +298,7 @@ def test_glue_and_imported_fragments_are_denylist_clean() -> None:
         render_module._FINALIZE_SENTINEL_NOTE,
         render_module._PLAN_CODEX_ADDENDUM,
         render_module._IMPL_CODEX_ADDENDUM,
+        CW_POSTS_RULE,
         _stage_preamble("plan", "T-1"),
         _sentinel_rules(None),
         _sentinel_rules("abc"),
@@ -327,6 +330,24 @@ def test_plan_impl_and_finalize_each_carry_their_own_codex_addendum() -> None:
     assert finalize_addendum not in impl
     assert "Codex FINALIZE addendum" not in plan
     assert "Codex FINALIZE addendum" not in impl
+
+
+@pytest.mark.parametrize("stage", ["plan", "impl", "finalize"])
+def test_every_codex_stage_prompt_says_once_that_cw_posts(stage: str) -> None:
+    """#4594: codex stages load the user's tracker tools; cw does the posting."""
+    prompt = render_stage_prompt(stage, CODEX_BACKEND, docs_root=_COMMANDS_ROOT)
+    assert prompt.count(CW_POSTS_RULE) == 1
+    # Claude and opencode stages post for themselves, so the shared preamble
+    # must not carry it.
+    assert CW_POSTS_RULE not in _stage_preamble(stage, "T-1")
+
+
+def test_the_posting_rule_names_the_marker_and_overrides_earlier_post_steps() -> None:
+    assert AGENT_COMMENT_MARKER in CW_POSTS_RULE
+    assert "overrides every instruction elsewhere in this prompt to post" in (
+        CW_POSTS_RULE
+    )
+    assert "to post before you emit your result" in CW_POSTS_RULE
 
 
 def test_plan_addendum_hands_the_resume_machinery_to_cw() -> None:
