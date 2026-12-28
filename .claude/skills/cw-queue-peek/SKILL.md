@@ -127,13 +127,15 @@ The command's recommendation is computed from this ladder. Higher rules win:
 7. **Moderate stall without PR**: `idle_min > 7` and no PR → **PEEK** (check
    for tool denial or rate-limit).
 8. **Below the stall thresholds**: anything else → **WAIT**.
-9. **Waiting gate (applied to every verdict above except WAIT)**: when the
-   session is observably waiting on something, the reason says "waiting on ..."
-   and any STOP verdict becomes **PEEK**. It counts a gate job still running in
-   the worktree, a subagent or other tool call with no result yet, and
-   background work (a subagent or shell) still pending when the session's last
-   turn ended. A PEEK here is not a claim of health: a permission prompt or a
-   dead session also leaves a tool call open, so check which one it is.
+9. **Observed wait (idle rules only)**: when the session is observably waiting
+   on something, rule 6 gives **PEEK** instead of STOP-OR-PEEK, and the PEEK
+   reasons of rules 2 and 4-7 say "waiting on ...". Rules 1 and 3 ignore the
+   wait: a merged PR or a retry loop is still **STOP**. A wait is a gate job
+   still running in the worktree, a subagent or other tool call with no result
+   yet, or background work (a subagent or shell) still pending when the
+   session's last turn ended. A PEEK here is not a claim of health: a
+   permission prompt or a dead session also leaves a tool call open, so check
+   which one it is.
 10. **Liveness gate (applied last, to every STOP above)**: if `idle_min ≤ 2`,
     any STOP verdict from rules 1-9 above is downgraded to **PEEK** with a
     caveat appended — a session demonstrably writing to its transcript is
@@ -192,14 +194,14 @@ compute:
 A live, writing session that also passes roster corroboration is **WAIT**,
 never a wedge — closing it destroys real in-progress work to "fix" a state
 mismatch that was never broken. Only read the mismatch as a true wedge when
-`idle_m` crosses the ladder's existing stall thresholds (rules 6/7 above) and
-the reason names no wait, OR the session is absent from the roster altogether.
-Rules 9 and 10 apply before any STOP.
+`idle_m` crosses the ladder's existing stall thresholds (rules 6/7 above) OR
+the session is absent from the roster altogether — the same evidence the
+ladder's rule 10 liveness gate already requires before any STOP.
 
 ## Acting on recommendations
 
 `cw queue peek` never executes stops; the orchestrator does. For each STOP row
-whose evidence holds (the ladder verdict survived the gates in rules 9 and 10, or
+whose evidence holds (the ladder verdict survived the rule 10 liveness gate, or
 the PEEK follow-up confirmed the stall), run:
 
 ```bash

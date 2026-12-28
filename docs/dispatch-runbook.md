@@ -1094,8 +1094,9 @@ Read `idle_m` (minutes since the session's last transcript **record**) against
   from `idle_m`, PR state, failed attempts and what the session is waiting on.
   `age_m` is display only: no recommendation depends on it (#4636).
 - A session with a running gate job, an open tool call or subagent, or
-  background work pending at its last turn end is never recommended `STOP`.
-  Its reason line says what it is waiting on.
+  background work pending at its last turn end is never recommended `STOP` for
+  being idle. Its reason line says what it is waiting on. A merged PR or a
+  retry loop is still a `STOP`, whatever the session is waiting on.
 
 Run it at checkpoints — after a gate, after a merge, before reporting that a
 wave is healthy — not on a timer. Event-driven monitoring covers the named

@@ -395,63 +395,87 @@ class TestIdleOnlyVerdicts:
         )
 
 
-class TestWaitingGate:
-    """#4636: an observed wait turns every STOP into a PEEK naming the wait."""
+class TestObservedWait:
+    """#4636: an observed wait changes the idle verdicts and nothing else."""
+
+    @pytest.mark.parametrize("idle_min", [16.0, 600.0])
+    def test_idle_stall_is_a_peek_naming_the_wait(self, idle_min: float) -> None:
+        assert queue_peek.recommend(idle_min, None, None, 1)[0] == "STOP-OR-PEEK"
+
+        got = queue_peek.recommend(idle_min, None, None, 1, waiting_on=_WAIT_ON)
+
+        assert got == (
+            "PEEK",
+            f"idle {idle_min:.0f}min, no PR — waiting on {_WAIT_ON}",
+        )
 
     @pytest.mark.parametrize(
-        ("idle_min", "pr_state", "attempts", "without"),
+        ("idle_min", "pr_state", "attempts", "usage_limit", "expected"),
         [
-            pytest.param(16.0, None, 1, "STOP-OR-PEEK", id="idle-stall"),
-            pytest.param(600.0, None, 1, "STOP-OR-PEEK", id="idle-for-hours"),
-            pytest.param(16.0, "MERGED", 1, "STOP", id="merged-pr"),
-            pytest.param(16.0, None, 3, "STOP", id="retry-loop"),
-            pytest.param(None, None, 3, "STOP", id="retry-loop-no-idle"),
+            pytest.param(16.0, "MERGED", 1, False, "STOP", id="merged-pr"),
+            pytest.param(16.0, None, 3, False, "STOP", id="retry-loop"),
+            pytest.param(None, None, 3, False, "STOP", id="retry-loop-no-idle"),
+            pytest.param(16.0, None, 3, True, "PEEK", id="retry-loop-usage-limit"),
+            pytest.param(1.0, None, 3, False, "PEEK", id="retry-loop-live"),
+            pytest.param(3.0, None, 1, False, "WAIT", id="below-thresholds"),
         ],
     )
-    def test_stop_becomes_peek_naming_the_wait(
+    def test_other_verdicts_ignore_the_wait(
         self,
         idle_min: float | None,
         pr_state: str | None,
         attempts: int,
-        without: str,
+        usage_limit: bool,
+        expected: str,
     ) -> None:
-        assert queue_peek.recommend(idle_min, pr_state, None, attempts)[0] == without
+        plain = queue_peek.recommend(
+            idle_min, pr_state, None, attempts, usage_limit_detected=usage_limit
+        )
+        assert plain[0] == expected
 
-        rec, reason = queue_peek.recommend(
-            idle_min, pr_state, None, attempts, waiting_on=_WAIT_ON
+        waiting = queue_peek.recommend(
+            idle_min,
+            pr_state,
+            None,
+            attempts,
+            usage_limit_detected=usage_limit,
+            waiting_on=_WAIT_ON,
         )
 
-        assert rec == "PEEK"
-        assert reason.count(f"waiting on {_WAIT_ON}") == 1
-        assert "timeout" not in reason
-        assert "likely stuck" not in reason
+        assert waiting == plain
 
     @pytest.mark.parametrize(
-        ("idle_min", "expected"),
+        ("idle_min", "pr_state", "status", "has_timestamps"),
         [
-            (16.0, f"idle 16min, no PR — waiting on {_WAIT_ON}"),
-            (8.0, f"idle 8min, no PR — waiting on {_WAIT_ON}"),
-            (
-                None,
-                "no assistant activity on record — verify session is alive; "
-                f"waiting on {_WAIT_ON}",
-            ),
+            pytest.param(16.0, "OPEN", None, True, id="idle-with-pr"),
+            pytest.param(16.0, "OPEN", "shipped", True, id="shipped-pr-open"),
+            pytest.param(None, None, None, True, id="no-activity"),
+            pytest.param(None, None, None, False, id="no-timestamps"),
         ],
     )
-    def test_peek_reason_names_the_wait_once(
-        self, idle_min: float | None, expected: str
+    def test_other_idle_peeks_gain_the_wait(
+        self,
+        idle_min: float | None,
+        pr_state: str | None,
+        status: str | None,
+        has_timestamps: bool,
     ) -> None:
-        got = queue_peek.recommend(idle_min, None, None, 1, waiting_on=_WAIT_ON)
-        assert got == ("PEEK", expected)
-
-    def test_no_timestamps_reason_names_the_wait(self) -> None:
-        rec, reason = queue_peek.recommend(
-            None, None, None, 1, has_timestamps=False, waiting_on=_WAIT_ON
+        plain_rec, plain_reason = queue_peek.recommend(
+            idle_min, pr_state, status, 1, has_timestamps=has_timestamps
         )
-        assert rec == "PEEK"
-        assert reason.endswith(f"; waiting on {_WAIT_ON}")
+        assert plain_rec == "PEEK"
 
-    def test_wait_verdict_is_unchanged(self) -> None:
-        plain = queue_peek.recommend(3.0, None, None, 1)
-        assert plain[0] == "WAIT"
-        assert queue_peek.recommend(3.0, None, None, 1, waiting_on=_WAIT_ON) == plain
+        got = queue_peek.recommend(
+            idle_min,
+            pr_state,
+            status,
+            1,
+            has_timestamps=has_timestamps,
+            waiting_on=_WAIT_ON,
+        )
+
+        assert got == ("PEEK", f"{plain_reason}; waiting on {_WAIT_ON}")
+
+    def test_moderate_idle_names_the_wait(self) -> None:
+        got = queue_peek.recommend(8.0, None, None, 1, waiting_on=_WAIT_ON)
+        assert got == ("PEEK", f"idle 8min, no PR — waiting on {_WAIT_ON}")

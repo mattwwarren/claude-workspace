@@ -3,7 +3,7 @@
 A session can be idle because it is waiting: on a gate job, on a tool call or
 subagent it has not heard back from, or on background work left running when its
 turn ended. ``describe_wait`` names every such wait it can observe, and the
-ladder never recommends stopping a session that has one. It reads the
+ladder does not recommend stopping such a session for being idle. It reads the
 worktree's gate jobs and hook context and changes nothing.
 """
 

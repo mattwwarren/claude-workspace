@@ -1321,6 +1321,22 @@ def test_queue_peek_skill_states_no_age_rule_or_session_timeout() -> None:
     assert "waiting on" in skill
 
 
+def test_queue_peek_mismatch_wedge_test_does_not_depend_on_a_wait() -> None:
+    """#4636: an observed wait softens the idle-stall rules only."""
+    skill = _read(".claude/skills/cw-queue-peek/SKILL.md")
+    start = skill.index("## Row/session mismatch: wait vs. wedge")
+    section = skill[start : skill.index("## Acting on recommendations", start)]
+    flat = " ".join(section.split())
+    assert (
+        "Only read the mismatch as a true wedge when `idle_m` crosses the ladder's "
+        "existing stall thresholds (rules 6/7 above) OR the session is absent from "
+        "the roster altogether — the same evidence the ladder's rule 10 liveness "
+        "gate already requires before any STOP."
+    ) in flat
+    for gone in ("names no wait", "waiting on", "rule 9", "Rules 9"):
+        assert gone not in flat, gone
+
+
 def test_events_doc_names_operator_settle_as_a_second_settled_emitter() -> None:
     events = _read("docs/events.md")
     window = _after(events, "### `review.finding_settled`", span=900)
