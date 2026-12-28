@@ -114,7 +114,8 @@ def test_appendix_no_longer_claims_teammates_are_untracked() -> None:
     content = _appendix("review")
     section = _appendix_parent_subagent_section()
     assert "is not tracked in the Stop hook's" not in content
-    assert "#2688" in section
+    assert "`background_tasks`" in section
+    assert "until its result is routed" in " ".join(section.split())
     assert "SendMessage" in section
 
 
@@ -122,7 +123,8 @@ def test_step3a_no_longer_claims_teammates_are_untracked() -> None:
     """The Step 3a dispatch-shape section mirrors the appendix correction."""
     section = _step3a_dispatch_section()
     assert "has no Stop-hook `background_tasks` tracking" not in section
-    assert "#2688" in section
+    assert "`background_tasks`" in section
+    assert "until its result is routed" in section
 
 
 def test_worker_execution_discipline_cross_references_review_station_rule() -> None:
