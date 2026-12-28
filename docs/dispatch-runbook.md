@@ -8074,6 +8074,27 @@ recovers it once its owner is provably gone. The tick does not launch for a
 `claimed` entry alone, so run `cw outbox drain -c <client>` if one lingers
 (`cw outbox list --state claimed` shows the claimant verdict).
 
+**Undelivered entries before the outbox goes away (#4607).** `cw doctor` lists
+every entry that is not `delivered`, including those of disabled or
+unconfigured clients, with the record (`.json`) and body (`.body`) paths. A
+later release removes the outbox. The drain still delivers `pending`, `claimed`
+and `unverified` entries, so try `cw outbox drain -c <client>` first (`--force`
+for held entries and for a client with `outbox.enabled: false`). It refuses a
+client that `clients.yaml` does not name, and it never retries a `failed`
+entry: post or drop those by hand. For `unverified`, check the ticket before
+posting, to avoid a duplicate.
+
+- *Posting by hand.* The drain finds an earlier post only by its marker line. If
+  a `pending`, `claimed` or `unverified` entry stays in the outbox, end each
+  part you post with its own `<!-- cw-outbox:<marker>:<i>/<n> -->` line
+  (`marker` and the `parts` byte spans are in the record; `i` counts from 1 to
+  `n`), or the drain posts it again. Otherwise copy the body out and drop the
+  entry before you post.
+- *Dropping.* There is no command. Delete the entry's `.json` and `.body`
+  files. Do not delete a `claimed` entry while a drain may be working it:
+  `cw outbox list --state claimed` must not show `in_flight`, and for `unknown`
+  first confirm that no drain is running.
+
 ### RFC 0019 O3b operator dogfood checklist
 
 Operator-run, after the O3b change (#3754) merges, on this repo against a real

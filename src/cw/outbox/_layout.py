@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from pydantic import ValidationError
 
@@ -29,6 +29,7 @@ from cw.config import refuse_real_state_write, state_dir
 from cw.outbox._models import (
     OUTBOX_SCHEMA_VERSION,
     OutboxEntry,
+    OutboxError,
     OutboxRecordError,
     OutboxRole,
     OutboxSchemaError,
@@ -192,6 +193,23 @@ def _mtime_ns(path: Path) -> int:
         return -1
 
 
+class RecordScan(NamedTuple):
+    """The records of one client, split into parsed and unreadable."""
+
+    entries: list[OutboxEntry]
+    unreadable: list[tuple[Path, OutboxError]]
+
+
+def _parse_paths(paths: list[Path], client: str) -> RecordScan:
+    scan = RecordScan([], [])
+    for path in paths:
+        try:
+            scan.entries.append(_parse_record(path, client))
+        except (OutboxRecordError, OutboxSchemaError) as exc:
+            scan.unreadable.append((path, exc))
+    return scan
+
+
 def record_count(client: str) -> int:
     """How many record files *client* has. Pure read; parses nothing."""
     return len(_record_paths(client))
@@ -209,15 +227,28 @@ def scan_entries(client: str, *, newest: int | None = None) -> list[OutboxEntry]
     paths = _record_paths(client)
     if newest is not None:
         paths = sorted(paths, key=_mtime_ns, reverse=True)[:newest]
-    entries: list[OutboxEntry] = []
-    for path in paths:
-        try:
-            entries.append(_parse_record(path, client))
-        except (OutboxRecordError, OutboxSchemaError) as exc:
-            logger.warning(
-                "skipping outbox record %s (%s)", path.name, type(exc).__name__
-            )
-    return entries
+    scan = _parse_paths(paths, client)
+    for path, exc in scan.unreadable:
+        logger.warning("skipping outbox record %s (%s)", path.name, type(exc).__name__)
+    return scan.entries
+
+
+def scan_records(client: str) -> RecordScan:
+    """Every record of *client*, with the unreadable ones returned, not logged.
+
+    Pure read, lock-free, and it creates nothing. Unlike :func:`scan_entries`,
+    whose glob reads an unlistable directory as empty, this raises ``OSError``
+    for one. A missing client directory is an empty scan.
+    """
+    try:
+        paths = sorted(
+            path
+            for path in client_dir(client).iterdir()
+            if path.name.endswith(_RECORD_SUFFIX)
+        )
+    except (FileNotFoundError, NotADirectoryError):
+        return RecordScan([], [])
+    return _parse_paths(paths, client)
 
 
 def list_client_names() -> list[str]:

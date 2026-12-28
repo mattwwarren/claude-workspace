@@ -13,8 +13,9 @@ package:
 
 - ``_models`` — enums, caps, errors, validators, the transition tables, the
   persisted ``OutboxEntry`` and the list models. Imports no sibling.
-- ``_layout`` — paths, directory creation and atomic record and body IO.
-  Imports ``_models``.
+- ``_layout`` — paths, directory creation and atomic record and body IO, and
+  ``scan_records``, the lock-free read that also returns unreadable records
+  (#4607). Imports ``_models``.
 - ``_lock`` — ``_outbox_lock``, the leaf ``"outbox"`` lock. Imports ``_layout``
   and ``_models``.
 - ``_store`` — ``enqueue``, ``claim``, ``settle``, ``release``, the reads and
@@ -27,6 +28,14 @@ Tests that patch a name patch it on the submodule that calls it, not here: a
 patch on this package rebinds only the re-export.
 """
 
+from cw.outbox._layout import (
+    RecordScan,
+    body_path,
+    client_dir,
+    outbox_root,
+    record_path,
+    scan_records,
+)
 from cw.outbox._lease import (
     append_held,
     clear_all_markers,
@@ -129,13 +138,16 @@ __all__ = [
     "OutboxTransitionError",
     "OutboxValidationError",
     "PendingPeek",
+    "RecordScan",
     "UnreachableMarker",
     "append_held",
+    "body_path",
     "claim",
     "claimant_state",
     "clear_all_markers",
     "clear_held",
     "clear_marker",
+    "client_dir",
     "drain_lease",
     "drain_lease_held",
     "enqueue",
@@ -143,11 +155,14 @@ __all__ = [
     "list_entries",
     "make_entry_id",
     "marked_roles",
+    "outbox_root",
     "peek_pending",
     "read_held",
     "read_marker",
     "read_parts",
+    "record_path",
     "release",
+    "scan_records",
     "settle",
     "transition_allowed",
     "write_marker",
