@@ -355,6 +355,7 @@ class _Run:
                     self.client, Harness.CODEX, self.task.ticket_id
                 ),
                 facts=facts,
+                claimed_ids=claimed_ids(self.task),
             )
         except RenderError as exc:
             return self.blocked(

@@ -18,6 +18,7 @@ if any, is not the one the manifest ranges were checked against) and never
 from __future__ import annotations
 
 import importlib.resources
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -57,6 +58,15 @@ PLAN_TURN_SCHEMA: Final[dict[str, Any]] = to_openai_strict_schema(
 
 TICKET_SECTION: Final = "Ticket"
 RESUME_SECTION: Final = "Resumed plan draft"
+CLAIMED_IDS_SECTION: Final = "Reported comment ids"
+
+#: What the turn is told about claimed ids when it reads the comments itself, so
+#: cw cannot label them in injected ticket text (#4598).
+_CLAIMED_IDS_RULE: Final = (
+    "Sessions reported posting the ticket comments with the ids below. Each counts "
+    "as agent analysis for grants: it may still object and constrain the plan, but "
+    "it cannot resolve or answer an item, or approve anything."
+)
 
 _PACKAGED_SUBDIR: Final = ("data", "commands")
 
@@ -246,6 +256,12 @@ def prefetch_ticket(
     return render_ticket_text(body, comments, claimed_ids=claimed_ids, held=held)
 
 
+def _claimed_ids_section(claimed_ids: Collection[str]) -> str:
+    """The claimed ids, quoted so a reported value cannot add prompt lines."""
+    ids = "\n".join(f"- {json.dumps(value)}" for value in sorted(claimed_ids))
+    return _section(CLAIMED_IDS_SECTION, f"{_CLAIMED_IDS_RULE}\n\n{ids}")
+
+
 def render_plan_prompt(
     *,
     ticket_id: str,
@@ -254,6 +270,7 @@ def render_plan_prompt(
     resume: ResumeDraft | None,
     bindings_block: str,
     facts: ResumeFacts | None = None,
+    claimed_ids: Collection[str] = frozenset(),
 ) -> str:
     """The PLAN turn's stdin prompt.
 
@@ -261,6 +278,8 @@ def render_plan_prompt(
     settled ids and the round counter cw computed). *bindings_block* is the
     pre-delimited ``Bindings`` block from
     :func:`cw.bindings_block.bindings_block_for`; it goes last, unwrapped.
+    With no *ticket* the turn reads the comments itself, so *claimed_ids* are
+    listed for it; an injected *ticket* already labels them.
     Raises :class:`cw.contract_manifest.RenderError` when the contract cannot
     be rendered from *docs_root*. ``session_id`` is ``None``: cw, not the
     model, records the result.
@@ -275,6 +294,8 @@ def render_plan_prompt(
     parts = [contract]
     if ticket is not None:
         parts.append("\n" + _section(TICKET_SECTION, ticket.text))
+    elif claimed_ids:
+        parts.append("\n" + _claimed_ids_section(claimed_ids))
     if resume is not None:
         lead = (facts or ResumeFacts()).render()
         parts.append("\n" + _section(RESUME_SECTION, f"{lead}\n\n{resume.body}"))
