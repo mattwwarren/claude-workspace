@@ -1792,7 +1792,7 @@ the worker starts, on every backend. A plan file that exists is never overwritte
   changes nothing; run it again after the fix.
 - **Rows with no fingerprint** (planned before the upgrade, or released with no
   readable plan) recover as before: codex from the outbox, then the ticket
-  snapshot; claude-native from the ticket comment.
+  snapshot; claude-native and opencode from the ticket comment.
 - **Downgrades.** `plan_copy_fingerprint` arrived at dev-queue schema v69. An
   older cw that resaves the queue drops it, and the row returns to that older
   recovery. The copy files are left in place, unread.
@@ -5790,8 +5790,8 @@ pushes. cw does everything else:
   entry, then the snapshot's last bound plan comment (the `plan_recovered:
   <source>` friction token). `plan_missing` blocks only when recovery also finds
   nothing, and an adopted repair entry (`review_feedback` and `branch` both set)
-  never blocks here unless that field is set. A `recover-red-pr` row has no `branch`, so it is not a
-  repair entry and attempts recovery like any other row.
+  never blocks here unless that field is set. A `recover-red-pr` row has no
+  `branch`, so it is not a repair entry and attempts recovery like any other row.
   - GitHub refreshes through `gh`; an MCP tracker refreshes through a courier turn.
   - A failed refresh never parks. It records `ticket.snapshot_degraded`
     (`courier_unreachable` for an unbound or disabled server) and runs on the last snapshot.
