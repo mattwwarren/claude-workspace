@@ -23,7 +23,11 @@ from cw.models import PLAN_APPROVED_FINGERPRINT_KEY, OrchestratorEventType, Stag
 from tests._cli_review_helpers import _enter_operator_machine
 from tests._shared.cli_preflight import _write_tracker_config
 from tests._shared.outbox_builders import entries_for
-from tests._shared.review_builders import stub_fetch_plan
+from tests._shared.review_builders import (
+    _make_finding,
+    stub_fetch_plan,
+    write_review_verdict_envelope,
+)
 from tests._ticket_view_helpers import (
     ACME,
     ACME_TICKET,
@@ -45,6 +49,7 @@ if TYPE_CHECKING:
     from click.testing import Result
 
 _FP = "a" * 64
+_HEAD_SHA = "b" * 40
 _HEADING = "Plan-approved comment (audit-only; post it with your tracker's own tool):"
 
 
@@ -160,6 +165,47 @@ class TestOtherApprovalsPrintNoComment:
         assert AGENT_COMMENT_MARKER not in result.output
         assert entries_for(ACME) == []
         assert gh.records == []
+
+    def test_scope_drift_approval(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "cw.dev_queue.scope_drift.branch_head_sha_on_origin",
+            lambda *_a, **_kw: (_HEAD_SHA, True),
+        )
+        task = make_blocked(stage=Stage.IMPL, blocked_reason="plan_scope_drift")
+        seed_queue([task])
+
+        result = _approve("--scope-drift", "a.py")
+
+        assert result.exit_code == 0, result.output
+        assert _HEADING not in result.output
+        assert AGENT_COMMENT_MARKER not in result.output
+        assert entries_for(ACME) == []
+
+    def test_must_fix_override(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        worktree = tmp_path / "wt"
+        worktree.mkdir()
+        write_review_verdict_envelope(
+            worktree,
+            ticket_id=ACME_TICKET,
+            reviewed_sha=_HEAD_SHA,
+            must_fix=[_make_finding(file="src/a.py", summary="Bug here")],
+        )
+        monkeypatch.setattr("cw.operator_identity.cached_gh_login", lambda: "octocat")
+        task = make_blocked(
+            stage=Stage.REVIEW,
+            blocked_reason="codex_must_fix_findings",
+            worktree_path=worktree,
+        )
+        seed_queue([task])
+
+        result = _approve("--override-must-fix", "--reason", "false positive")
+
+        assert result.exit_code == 0, result.output
+        assert _HEADING not in result.output
+        assert AGENT_COMMENT_MARKER not in result.output
+        assert entries_for(ACME) == []
 
 
 class TestRemovedPostMarker:
