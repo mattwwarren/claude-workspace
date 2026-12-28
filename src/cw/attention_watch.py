@@ -43,6 +43,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from cw.dev_queue import APPROVAL_GATE_REASON, _find_ticket
+from cw.dev_queue.dispositions import PLAN_COPY_WRITE_FAILED_DISPOSITION
 from cw.dev_queue.next_commands import (
     human_gate_attention_command,
     is_human_gate_command,
@@ -75,6 +76,7 @@ from cw.reconcile._shared import (
 from cw.reconcile.dirty_checks import WORKTREE_PROBE_UNAVAILABLE_STATUS
 from cw.reconcile.permission_wait import PERMISSION_PROMPT_BLOCKED_REASON
 from cw.review_engine.constants import CAUSE_BACKEND_UNSUPPORTED
+from cw.stage_verification.impl_block import PLAN_MISSING
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -137,6 +139,9 @@ BREADCRUMB_PAUSED_STATUSES: frozenset[str] = BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
     STAGE_UNAVAILABLE_DISPOSITION,
     CAUSE_BACKEND_UNSUPPORTED,
     APPROVAL_GATE_REASON,
+    # #4600: the plan-copy parks name the failed write or check and the command.
+    PLAN_COPY_WRITE_FAILED_DISPOSITION,
+    PLAN_MISSING,
 }
 LATCH_MAX_KEYS = 512
 CONSUMER_PREFIX = "attention"

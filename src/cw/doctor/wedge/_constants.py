@@ -21,6 +21,7 @@ from cw.dev_queue.dispositions import (
     GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
     LEGACY_ADOPT_PR_NOT_GREEN_DISPOSITION,
+    PLAN_COPY_WRITE_FAILED_DISPOSITION,
     REVIEW_APPROVAL_GATE_DISPOSITION,
     REVIEW_CAPABILITY_UNMET_DISPOSITION,
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
@@ -123,6 +124,9 @@ _OPERATOR_GATED_PARK_DISPOSITIONS: frozenset[str] = frozenset(
         # #4445: waits on the operator fixing the setup command or environment;
         # a reap revert would run the same failing setup again.
         WORKTREE_SETUP_FAILED_DISPOSITION,
+        # #4600: waits on the operator fixing the cw state directory; a reap
+        # revert would re-run a finished plan stage into the same failed write.
+        PLAN_COPY_WRITE_FAILED_DISPOSITION,
         # #4420: an operator stop waits on `cw dev-queue approve`, and an
         # unenforceable one on a config fix; a reap revert would only re-run a
         # finished stage, or re-park the row into the same refusal.

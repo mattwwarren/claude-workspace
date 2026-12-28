@@ -36,7 +36,7 @@ CORE_PINS: Final[dict[str, int]] = {
 APPENDIX_PINS: Final[dict[str, int]] = {
     "auto-dev-intake-appendix.md": 14924,
     "auto-dev-plan-appendix.md": 49651,
-    "auto-dev-impl-appendix.md": 47407,
+    "auto-dev-impl-appendix.md": 47609,
     "auto-dev-review-appendix.md": 36114,
     "auto-dev-finalize-appendix.md": 55454,
 }

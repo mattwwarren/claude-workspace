@@ -81,6 +81,7 @@ from cw.dispatch.impl_gates import (
     _park_unconcluded_finalize_regress_merge_gate,
     _should_gate_for_unconcluded_finalize_regress_merge,
 )
+from cw.dispatch.plan_copy_gate import park_plan_copy_write_failed
 from cw.dispatch.productivity import extract_claim_evidence, is_unproductive
 from cw.dispatch.regress_repeat import (
     _consume_finalize_regress_repeat,
@@ -149,6 +150,7 @@ from cw.models import (
     Stage,
 )
 from cw.models.enums import stage_position
+from cw.plan_copy import PlanCopyWriteError
 from cw.queue_rows import (
     _AUTOMERGE_NOT_ARMED_REASON,
     _PRIOR_PIPELINE_PR_OPEN_REASON,
@@ -714,12 +716,16 @@ def _route_staged_decision(
     :func:`_decide_staged_route` for the decision itself. Should any path try
     to move a row holding an unsigned returned plan past PLAN (#4042), the
     refusal is logged and that row alone is parked, so a batch still saves and
-    its event cursor advances.
+    its event cursor advances. A plan cw could not copy (#4600) is contained the
+    same way: the row parks at PLAN.
     """
     try:
         return _decide_staged_route(task, status, last_result, clients)
     except PlanSignatureHoldError as exc:
         _contain_missed_mover(task, last_result, clients, exc)
+        return True
+    except PlanCopyWriteError as exc:
+        park_plan_copy_write_failed(task, exc)
         return True
 
 

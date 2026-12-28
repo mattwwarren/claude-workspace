@@ -87,8 +87,9 @@ a sentinel carries one — and they never share values, so always say which.
   `review_approval_gate` (a large-tier row with no valid review approval;
   released only by `requeue --stage review`), or `worktree_setup_failed` (a
   client `worktree_setup` command failed before the worker started; read
-  `.cw/worktree-setup.log` in the worktree, fix it, `requeue`). Cleared on
-  requeue.
+  `.cw/worktree-setup.log` in the worktree, fix it, `requeue`), or
+  `plan_copy_write_failed` (cw could not save its copy of the plan, so the row
+  stays at plan; fix the cw state directory, `requeue`). Cleared on requeue.
 - **Blocked reason** (`blocked_reason`, REASON column) — the sentinel's
   `blocker.reason` (`ci_check_failed`, `dirty_worktree`,
   `codex_must_fix_findings`, …), copied onto the row when a `blocked`-shaped

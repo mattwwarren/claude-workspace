@@ -215,6 +215,17 @@ the worktree, so no worker started. There is no sentinel, no bound session and n
 log, `.cw/worktree-setup.log` in the ticket's worktree. Fix the command or the
 environment, then `cw dev-queue requeue <T> -c <C>`.
 
+`plan_copy_write_failed` (#4600) is not a sentinel status either: cw could not
+write its copy of a readable `.cw/plan.md`, so it held the row at PLAN instead of
+advancing it. A bound session's own sentinel still reads as a finished plan. No
+unproductive attempt is charged. `blocked_reason` names the path and the error.
+Fix the cw state directory, then `cw dev-queue requeue <T> -c <C>`.
+
+`plan_missing` can also be stamped with no session (#4600): an IMPL row's
+`.cw/plan.md` was gone and cw's copy failed the check named in `blocked_reason`
+(`plan_missing: <check>`). Run planning again with
+`cw dev-queue requeue <T> -c <C> --stage plan --regress`.
+
 `review_approval_gate` is not a sentinel status either: dispatch refused to
 claim a PENDING FINALIZE row whose tier is `large` on the row because the
 review approval recorded on it is missing, stale or unreadable for the branch
