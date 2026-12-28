@@ -646,7 +646,11 @@ def dev_queue_approve(
             err=True,
         )
     # After the whole confirmation chain and before the orphan close, so a
-    # close failure still shows the row and the comment.
+    # close failure still shows the row. The comment prints after the close,
+    # which echoes to stdout and must not follow the agent marker; ``finally``
+    # keeps the comment on a failed close.
     echo_resulting_row(ticket_id, resolved)
-    _emit_plan_approved_comment(result)
-    _close_orphans_after_approve(ticket_id, resolved, config, command="approve")
+    try:
+        _close_orphans_after_approve(ticket_id, resolved, config, command="approve")
+    finally:
+        _emit_plan_approved_comment(result)

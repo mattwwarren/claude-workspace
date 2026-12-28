@@ -20,8 +20,11 @@ from cw.config import dev_queue_file
 from cw.events import read_events
 from cw.gh import AGENT_COMMENT_MARKER, agent_marked_body
 from cw.models import PLAN_APPROVED_FINGERPRINT_KEY, OrchestratorEventType, Stage
+from cw.native_daemon import FakeNativeDaemonClient
 from tests._cli_review_helpers import _enter_operator_machine
+from tests._reconcile_helpers import _mk_routed_session
 from tests._shared.cli_preflight import _write_tracker_config
+from tests._shared.daemon_fakes import _stop_leaves_worker_listed
 from tests._shared.outbox_builders import entries_for
 from tests._shared.review_builders import (
     _make_finding,
@@ -79,6 +82,27 @@ def _seed_plan(fingerprint: str | None = None) -> None:
     seed_queue([task], [bound_session_for(task, last_result=last_result)])
 
 
+def _seed_plan_with_orphan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> FakeNativeDaemonClient:
+    """A PLAN row plus a closable routed-result session for the same ticket."""
+    daemon = FakeNativeDaemonClient()
+    monkeypatch.setattr(
+        "cw.cli.routed_orphan_close.get_native_daemon_client", lambda: daemon
+    )
+    worktree = tmp_path / "wt-orphan"
+    orphan = _mk_routed_session(
+        "orphan-1", worktree, surface_ref=daemon.seed_live_worker(worktree)
+    )
+    orphan.client = ACME
+    orphan.name = f"{ACME}/auto-dev/{ACME_TICKET}"
+    task = make_blocked(stage=Stage.PLAN)
+    seed_queue(
+        [task], [bound_session_for(task, last_result=dict(PLAN_PENDING)), orphan]
+    )
+    return daemon
+
+
 def _approve(*extra: str) -> Result:
     return invoke_dev_queue("approve", ACME_TICKET, "-c", ACME, *extra)
 
@@ -127,6 +151,32 @@ class TestPlanApprovalPrintsTheComment:
 
         assert out.index("plan not yet quality-reviewed") < out.index("ticket: ")
         assert out.index("ticket: ") < out.index(_HEADING)
+
+    @pytest.mark.usefixtures("instant_routed_roster_polls")
+    def test_comment_follows_the_orphan_close_line(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _seed_plan_with_orphan(tmp_path, monkeypatch)
+
+        result = _approve()
+
+        assert result.exit_code == 0, result.output
+        assert "Closed orphaned routed-result session orphan-1" in result.stdout
+        assert result.stdout.rstrip().endswith(AGENT_COMMENT_MARKER)
+
+    @pytest.mark.usefixtures("instant_routed_roster_polls")
+    def test_a_failed_orphan_close_still_prints_the_comment(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        daemon = _seed_plan_with_orphan(tmp_path, monkeypatch)
+        _stop_leaves_worker_listed(monkeypatch, daemon)
+
+        result = _approve()
+
+        assert result.exit_code != 0
+        assert daemon.stop_calls
+        assert "Closed orphaned routed-result session" not in result.stdout
+        assert result.stdout.endswith(_printed_comment(None))
 
     def test_no_tip_names_the_removed_flag(self) -> None:
         _seed_plan()
