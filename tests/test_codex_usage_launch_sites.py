@@ -27,28 +27,23 @@ UNREACHABLE: Final = "unreachable"
 
 # (file, enclosing function) -> (classification, note)
 _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
+    # The one argv builder every stage turn uses (#4594); it always adds --json.
+    ("codex_runner.py", "build_codex_exec_argv"): (RECORDED, "shared argv"),
     # PLAN, IMPL and FINALIZE turns: the driver hands each stage a runner
     # recording under its own stage; nothing at these lines changes.
-    ("codex_plan/_argv.py", "build_plan_argv"): (RECORDED, "PLAN argv"),
     ("codex_plan/_run.py", "_guarded_run"): (RECORDED, "RecordingRunner(PLAN)"),
-    ("codex_impl/_argv.py", "build_impl_argv"): (RECORDED, "IMPL argv"),
     ("codex_impl/_run.py", "turn"): (RECORDED, "RecordingRunner(IMPL)"),
-    ("codex_finalize/_argv.py", "build_finalize_argv"): (RECORDED, "FINALIZE argv"),
     ("codex_finalize/_run.py", "turn"): (RECORDED, "RecordingRunner(FINALIZE)"),
-    # Reviewer roles (and PLAN stations through the same loop): the role loop
-    # relabels with the real role name. The first attempt carries --json.
-    ("codex_review/_roles.py", "_build_generic_codex_argv"): (RECORDED, "role argv"),
-    # The one launch shared by the role runner and the aggregator (#3432): the
-    # role loop relabels with the role name, the engine round relabels
-    # ENGINE_AGGREGATE, and the one-turn engine round (#4332) ENGINE_TURN. First
-    # run recorded; the flag-rejection retry is not.
+    # The one launch shared by the role runner (reviewers and PLAN stations) and
+    # the aggregator (#3432): the role loop relabels with the role name, the engine
+    # round relabels ENGINE_AGGREGATE, and the one-turn engine round (#4332)
+    # ENGINE_TURN. First run recorded; the flag-rejection retry is not.
     ("codex_review/_roles.py", "_run_codex_with_audit_degrade"): (
         RECORDED,
         "first run records; the degrade-and-retry rerun strips --json and is "
         "skipped by the recorder, and a failed first attempt is silent",
     ),
     # Fix cycle and repair turn share the one runner the driver relabels FIX.
-    ("codex_fix_loop/commit.py", "_build_fix_codex_argv"): (RECORDED, "fix argv"),
     ("codex_fix_loop/commit.py", "_run_fix_and_commit"): (RECORDED, "FIX"),
     ("codex_fix_loop/commit.py", "_run_repair_turn"): (RECORDED, "FIX (same runner)"),
     # Tracker-IO: recorded through the late flush.

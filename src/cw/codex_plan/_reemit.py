@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Final
 from cw.codex_plan._exits import _gate
 from cw.codex_plan._result import clean_plan_text
 from cw.codex_plan._text_turn import RevisionOutcome, plan_text_turn, refusal_block
+from cw.stage_preamble import CW_POSTS_RULE
 from cw.stage_verification.plan_gates import (
     SCOPE_TIER_LINE_GATE,
     WORKING_PLAN_HEADING_GATE,
@@ -89,8 +90,8 @@ def render_reemit_prompt(*, text: str, defects: FormatDefects) -> str:
     rules = (
         f"{REEMIT_HEADER}.\n\n"
         "cw refused one plan on formatting only. You write no files and run no "
-        "state-changing command. Return one JSON object with one string field, "
-        "plan_markdown: the whole plan.\n\n"
+        f"state-changing command. {CW_POSTS_RULE} Return one JSON object with one "
+        "string field, plan_markdown: the whole plan.\n\n"
         "Change only what is listed under ## Fix. Return every other non-blank line "
         "exactly as written and in order. Do not add, remove, reword or reorder any "
         "assertion, scope statement or file.\n"

@@ -48,7 +48,7 @@ from cw.codex_review._turn_errors import (
     _is_model_capacity_error,
     _terminal_message_detail,
 )
-from cw.codex_runner import relabeled
+from cw.codex_runner import build_codex_exec_argv, relabeled
 from cw.config import state_dir
 from cw.openai_strict_schema import to_openai_strict_schema
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE, ReadOnlyTurnRefusedError
@@ -138,64 +138,6 @@ def _codex_scratch_dir(session_id: str) -> Path:
     scratch = state_dir() / "codex-review" / session_id
     scratch.mkdir(parents=True, exist_ok=True)
     return scratch
-
-
-def _reasoning_effort_argv(reasoning_effort: str | None) -> list[str]:
-    """Return the ``-c model_reasoning_effort=<value>`` pin, or nothing.
-
-    Shared by the reviewer and fix-cycle argv builders so every invocation in
-    one review runs at the same depth. A ``-c`` override beats
-    ``~/.codex/config.toml``; ``None`` emits nothing, so the effort the
-    developer's codex configuration sets (or codex's built-in default) applies.
-    """
-    if reasoning_effort is None:
-        return []
-    return ["-c", f"model_reasoning_effort={reasoning_effort}"]
-
-
-def _build_generic_codex_argv(
-    *,
-    model: str | None,
-    reasoning_effort: str | None,
-    schema_path: Path | None = None,
-    output_path: Path | None = None,
-) -> list[str]:
-    """Return the generic ``codex exec`` argv (no ``review``/``--base``).
-
-    *schema_path* and *output_path* add ``--output-schema`` and ``-o`` only when
-    set. The one-turn engine round (#4332) leaves both unset: its skill writes
-    the summary file itself, so codex has no output document to constrain or
-    capture.
-
-    cw passes no ``--sandbox`` (#4253): the turn runs in the sandbox the
-    developer's codex configuration selects. Every reviewer input is inlined
-    into the prompt over stdin, and the read-only guard verifies the checkout
-    after the turn. Codex selects the approval policy.
-
-    ``--json`` + ``--ephemeral`` (#1710): the former makes codex print its
-    run as a JSONL event stream on stdout (parsed by ``_audit_events`` into
-    per-role telemetry), the latter stops a one-shot reviewer invocation from
-    persisting a resumable session file under ``~/.codex/sessions``. Both are
-    unconditional and independent of the ``-o`` document, which is still
-    written normally. They are inserted before ``--output-schema`` so the
-    trailing ``-m <model>`` append contract stays intact. The optional
-    reasoning-effort pin (:func:`_reasoning_effort_argv`) sits in the same
-    pre-schema slot for the same reason. Codex loads the developer's project
-    instructions, MCP servers, and feature settings.
-    """
-    argv = [
-        "codex",
-        "exec",
-        *_AUDIT_ARGV_FLAGS,
-        *_reasoning_effort_argv(reasoning_effort),
-    ]
-    if schema_path is not None:
-        argv += ["--output-schema", str(schema_path)]
-    if output_path is not None:
-        argv += ["-o", str(output_path)]
-    if model:
-        argv += ["-m", model]
-    return argv
 
 
 def _parse_codex_output[T](
@@ -493,7 +435,7 @@ def _run_codex_role(
     parse = parser or _parse_reviewer_document
     persist_document = persist or _persist_codex_role_document
     schema_path.write_text(json.dumps(schema), encoding="utf-8")
-    argv = _build_generic_codex_argv(
+    argv = build_codex_exec_argv(
         model=model,
         reasoning_effort=reasoning_effort,
         schema_path=schema_path,

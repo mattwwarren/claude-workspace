@@ -27,6 +27,7 @@ from cw.dev_queue import load_dev_queue
 from cw.models import ClientConfig, StageExecutorConfig
 from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.usage import UsageStage
+from cw.stage_preamble import CW_POSTS_RULE
 from cw.stage_verification.impl_block import RefusalKind
 from tests._codex_review_helpers import (
     _install_pre_commit_hook,
@@ -50,7 +51,6 @@ from tests.test_codex_impl_run import (
     PLAN_PATH,
     PLAN_WIDGET_AND_FEATURE,
     SCOPE_DRIFT,
-    TICKET,
     WIDGET,
     Harness,
     _assert_block,
@@ -59,6 +59,7 @@ from tests.test_codex_impl_run import (
     _plan_on_disk,
     harness,
 )
+from tests.test_codex_plan_run import TICKET
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -241,7 +242,8 @@ def test_a_non_gate_refusal_runs_no_repair_turn(
             },
         }
     h = harness(gates=gates, scope=scope, repair=repair)
-    h.turn(files=files, **sentinel)
+    reply = impl_turn_result(impl_sentinel(ticket_id=TICKET, **sentinel))
+    h.turn(files=files, result=reply)
     result = h.run()
     assert result.status != "stage_complete"
     assert h.repair_calls == []
@@ -285,6 +287,7 @@ def test_the_repair_prompt_has_diagnostics_fence_and_bindings_only(
     assert BINDINGS_BEGIN in prompt
     for rule in ("git add", "CI config", "suppression", ".cw/"):
         assert rule in prompt
+    assert prompt.count(CW_POSTS_RULE) == 1
     assert "Adopted Assumptions" not in prompt
     assert "Widgets are blue" not in prompt
     assert IMPL_TURN not in prompt

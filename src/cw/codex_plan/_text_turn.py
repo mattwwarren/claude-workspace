@@ -55,7 +55,7 @@ class RevisionOutcome:
     ``backend_refusal`` names a retryable backend refusal
     (``codex_usage_limit`` or ``codex_model_capacity``, #4171); ``message`` is
     codex's own redacted failure message; ``exit`` is a cw-built exit the turn
-    itself returned (a tracker-MCP argv refusal).
+    itself returned (a read-only guard refusal).
     """
 
     text: str | None

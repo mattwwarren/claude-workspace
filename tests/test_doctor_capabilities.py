@@ -88,6 +88,12 @@ def test_detail_is_deterministic_across_runs() -> None:
     assert "sandbox" not in first
 
 
+@pytest.mark.parametrize("backend", [CLAUDE_NATIVE_BACKEND, CODEX_BACKEND])
+def test_detail_claims_no_tool_narrowing(backend: str) -> None:
+    """#4594: only the tracker courier's launch narrows tools, not a stage's."""
+    assert "narrowing per_" not in _result_for(backend).detail
+
+
 def test_mixed_lane_yields_one_result_per_backend_in_first_appearance_order() -> None:
     lane = make_lane(
         "default",

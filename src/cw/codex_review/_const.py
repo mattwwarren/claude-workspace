@@ -12,6 +12,7 @@ import re
 from typing import TYPE_CHECKING, Protocol
 
 from cw.auto_dev_result.schema._vocab import CODEX_MUST_FIX_FINDINGS
+from cw.codex_runner import _AUDIT_ARGV_FLAGS, _EPHEMERAL_FLAG, _JSON_FLAG
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -78,16 +79,6 @@ def _inherits_exec_policy(argv: Sequence[str]) -> bool:
     return True
 
 
-# The JSONL event stream and the no-rollout flags, emitted together by every
-# argv that wants its usage read (#3063). One definition for the reviewer,
-# PLAN, IMPL, FINALIZE and tracker-IO builders; the flag-rejection retries
-# strip exactly this pair. The fix argv takes ``_JSON_FLAG`` alone: it keeps
-# its rollouts, so no ``--ephemeral``.
-_JSON_FLAG = "--json"
-_EPHEMERAL_FLAG = "--ephemeral"
-_AUDIT_ARGV_FLAGS = (_JSON_FLAG, _EPHEMERAL_FLAG)
-
-
 class _SpawnProbeResult(Protocol):
     """The two fields of a runner result that identify a spawn failure.
 
@@ -117,8 +108,14 @@ CODEX_TIMEOUT = "codex_timeout"
 CODEX_ERROR = "codex_error"
 CODEX_REVIEW_UNPARSEABLE = "codex_review_unparseable"
 # CODEX_MUST_FIX_FINDINGS is imported above from the one definition in
-# cw.auto_dev_result.schema._vocab and re-exported by cw.codex_review.
-__all__ = ["CODEX_MUST_FIX_FINDINGS"]
+# cw.auto_dev_result.schema._vocab and re-exported by cw.codex_review. The argv
+# flags are defined beside their builder in cw.codex_runner (#4594).
+__all__ = [
+    "CODEX_MUST_FIX_FINDINGS",
+    "_AUDIT_ARGV_FLAGS",
+    "_EPHEMERAL_FLAG",
+    "_JSON_FLAG",
+]
 CODEX_BUDGET_EXHAUSTED = "budget_exhausted"
 # The provider reported its model momentarily out of capacity ("Selected model
 # is at capacity. Please try a different model.", codex exit 1 + a terminal

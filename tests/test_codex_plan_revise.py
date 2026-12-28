@@ -35,6 +35,7 @@ from cw.plan_fingerprint import (
     compute_plan_draft_fingerprint,
 )
 from cw.plan_review import PLAN_RULE_DOWNGRADE_FRICTION_PREFIX
+from cw.stage_preamble import CW_POSTS_RULE
 from tests._backend_mcp_helpers import codex_tracker_client
 from tests._review_convergence_helpers import codex_audit_fixture
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
@@ -567,6 +568,15 @@ class TestWorkingPlan:
         prompt = render_revision_prompt(body=PLAN, resolutions="- Round 1: X")
         assert "with one string field, plan_markdown" in prompt
         assert "disputes" not in prompt
+
+    @pytest.mark.parametrize("findings", [(), ("- finding",)])
+    def test_the_prompt_says_once_that_cw_posts(
+        self, findings: tuple[str, ...]
+    ) -> None:
+        prompt = render_revision_prompt(
+            body=PLAN, findings=list(findings), resolutions="- Round 1: X"
+        )
+        assert prompt.count(CW_POSTS_RULE) == 1
 
 
 def test_a_revision_records_both_rounds(harness: Callable[..., Harness]) -> None:

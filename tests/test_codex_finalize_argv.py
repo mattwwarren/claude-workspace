@@ -1,4 +1,4 @@
-"""Tests for cw.codex_finalize._argv: the FINALIZE turn argv (#3062, #4253)."""
+"""Tests for cw.codex_finalize._argv: the FINALIZE turn's launch policy check."""
 
 from __future__ import annotations
 
@@ -8,83 +8,25 @@ import pytest
 
 from cw.codex_finalize._argv import (
     FinalizeArgvPolicyError,
-    build_finalize_argv,
     require_finalize_approval_argv,
 )
-from cw.tracker_io import TrackerIoConfigError
+from cw.codex_runner import build_codex_exec_argv
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _argv(
-    tmp_path: Path,
-    *,
-    model: str | None = "gpt-x",
-    reasoning_effort: str | None = "high",
-    other_servers: tuple[str, ...] = (),
-) -> list[str]:
-    return build_finalize_argv(
+def _argv(tmp_path: Path) -> list[str]:
+    return build_codex_exec_argv(
+        model="gpt-x",
+        reasoning_effort="high",
         schema_path=tmp_path / "schema.json",
         output_path=tmp_path / "out.json",
-        model=model,
-        reasoning_effort=reasoning_effort,
-        other_servers=other_servers,
     )
 
 
-def test_default_finalize_argv_literal(tmp_path: Path) -> None:
-    assert _argv(tmp_path, other_servers=("linear",)) == [
-        "codex",
-        "exec",
-        "--json",
-        "--ephemeral",
-        "-c",
-        "model_reasoning_effort=high",
-        "-c",
-        "mcp_servers.linear.enabled=false",
-        "--output-schema",
-        str(tmp_path / "schema.json"),
-        "-o",
-        str(tmp_path / "out.json"),
-        "-m",
-        "gpt-x",
-    ]
-
-
-def test_output_schema_and_output_file_flags_carry_the_paths(tmp_path: Path) -> None:
-    argv = _argv(tmp_path)
-    assert argv[argv.index("--output-schema") + 1] == str(tmp_path / "schema.json")
-    assert argv[argv.index("-o") + 1] == str(tmp_path / "out.json")
-
-
-def test_model_and_effort_are_omitted_when_none(tmp_path: Path) -> None:
-    argv = _argv(tmp_path, model=None, reasoning_effort=None)
-    assert "-m" not in argv
-    assert not any(a.startswith("model_reasoning_effort") for a in argv)
-    assert argv[-2:] == ["-o", str(tmp_path / "out.json")]
-
-
-def test_the_turn_carries_no_sandbox_flag(tmp_path: Path) -> None:
-    argv = _argv(tmp_path)
-    assert "--sandbox" not in argv
-    assert not any(a.startswith("approval_policy=") for a in argv)
-
-
-def test_every_declared_mcp_server_is_disabled(tmp_path: Path) -> None:
-    argv = _argv(tmp_path, other_servers=("linear", "notion", "github"))
-    for name in ("linear", "notion", "github"):
-        assert f"mcp_servers.{name}.enabled=false" in argv
-    assert not any("enabled_tools" in a or a.endswith(".enabled=true") for a in argv)
-
-
-def test_an_unaddressable_server_name_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(TrackerIoConfigError):
-        _argv(tmp_path, other_servers=("bad.name",))
-
-
 def test_the_built_argv_satisfies_the_policy_check(tmp_path: Path) -> None:
-    require_finalize_approval_argv(_argv(tmp_path, other_servers=("linear",)))
+    require_finalize_approval_argv(_argv(tmp_path))
 
 
 @pytest.mark.parametrize(

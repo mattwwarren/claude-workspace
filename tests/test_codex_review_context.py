@@ -63,6 +63,7 @@ from cw.models.posted_comment import ClaimedComment
 from cw.plan_files import SMALL_TIER_MAX_FILES
 from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
 from cw.review_adjudication import render_voided_findings_block
+from cw.review_engine.constants import ENGINE_ROLE_PREAMBLE
 from cw.review_finding_dispositions import (
     FindingDisposition,
     _disposition_key,
@@ -72,6 +73,7 @@ from cw.review_finding_dispositions import (
 from cw.review_findings import CapturedDiff
 from cw.review_markers import DISPOSITION_SENTINEL, SETTLE_SECTION_HEADING
 from cw.spawn import _write_hook_context
+from cw.stage_preamble import CW_POSTS_RULE
 from cw.ticket_snapshot import (
     DEFAULT_SNAPSHOT_CONTEXT,
     SnapshotContext,
@@ -104,6 +106,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection
 
     from cw.codex_review import _ReviewPassInputs
+    from cw.executor_diagnostics import ExecutorName
     from cw.models import TicketTask
     from cw.review_adjudication import VoidedFinding
     from cw.review_markers import RefusedDisposition
@@ -1485,6 +1488,38 @@ class TestTransitiveImpactFraming:
         assert _REVIEWER_ROLE_AGENT_FILES[_TRANSITIVE] == "sysadmin-reviewer.md"
 
 
+class TestCodexPostingRule:
+    """#4594: a codex reviewer has the user's tracker tools; cw posts."""
+
+    @staticmethod
+    def _prompt(spec: str, backend: ExecutorName) -> str:
+        return _build_reviewer_prompt(
+            "SysAdmin Reviewer",
+            agent_spec_text=spec,
+            diff=_make_diff(),
+            changed_files=["src/cw/foo.py"],
+            plan_text=None,
+            ticket_text=None,
+            project_rubrics=None,
+            repo_policy_section=None,
+            sensitive_hits=[],
+            backend=backend,
+        )
+
+    def test_codex_prompt_carries_it_once_before_the_output_instructions(self) -> None:
+        prompt = self._prompt("SPEC", "codex")
+        assert prompt.count(CW_POSTS_RULE) == 1
+        assert prompt.index(CW_POSTS_RULE) < prompt.index(_OUTPUT_INSTRUCTIONS)
+
+    def test_claude_prompt_does_not_carry_it(self) -> None:
+        assert CW_POSTS_RULE not in self._prompt("SPEC", "claude")
+
+    def test_an_engine_role_keeps_only_its_own_preamble(self) -> None:
+        prompt = self._prompt(f"{ENGINE_ROLE_PREAMBLE}\n\nSPEC", "codex")
+        assert CW_POSTS_RULE not in prompt
+        assert "push or post anything" in prompt
+
+
 class TestSelectOutputInstructions:
     def test_review_uses_available_reads_without_assuming_access(self) -> None:
         for variant in (_OUTPUT_INSTRUCTIONS, _OUTPUT_INSTRUCTIONS_CLAUDE):
@@ -2438,7 +2473,8 @@ class TestRowConstraintsInReviewPrompt:
             prompt = prepared.prompts_by_role[role]
             assert self._section() in prompt
             assert "## Ticket Comments" not in prompt
-            assert AGENT_COMMENT_MARKER not in prompt
+            # The posting rule names the marker itself (#4594).
+            assert AGENT_COMMENT_MARKER not in prompt.replace(CW_POSTS_RULE, "")
 
     def test_no_constraints_leaves_the_prompt_unchanged(
         self, make_git_repo: Callable[[str], Path]

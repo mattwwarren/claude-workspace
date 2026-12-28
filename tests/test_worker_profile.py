@@ -16,10 +16,7 @@ import pytest
 from pydantic import ValidationError
 
 from cw import opencode_runner
-from cw.codex_finalize._argv import build_finalize_argv
-from cw.codex_impl._argv import build_impl_argv
-from cw.codex_plan._argv import build_plan_argv
-from cw.codex_runner import build_codex_run_argv
+from cw.codex_runner import build_codex_exec_argv, build_codex_run_argv
 from cw.models import LaneConfig
 from cw.models.bindings import Bindings, Role
 from cw.models.worker_profile import WorkerProfile
@@ -361,9 +358,7 @@ class TestCeilingNeverGrant:
         "builder",
         [
             build_tracker_io_argv,
-            build_impl_argv,
-            build_plan_argv,
-            build_finalize_argv,
+            build_codex_exec_argv,
             build_codex_run_argv,
             opencode_runner.build_argv,
         ],
@@ -386,14 +381,13 @@ class TestCeilingNeverGrant:
                 output_path=tmp_path / "o.json",
                 other_servers=("notion",),
             )
-            impl = build_impl_argv(
+            stage = build_codex_exec_argv(
                 schema_path=tmp_path / "s.json",
                 output_path=tmp_path / "o.json",
                 model=None,
                 reasoning_effort=None,
-                other_servers=("notion",),
             )
-            return tracker, impl
+            return tracker, stage
 
         before = _argvs()
         client = make_client(bindings=bindings_linear_mcp(), profile=_EXTRAS)

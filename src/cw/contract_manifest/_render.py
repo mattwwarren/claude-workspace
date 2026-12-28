@@ -51,6 +51,7 @@ from cw.contract_manifest._stages import scope_stage
 from cw.contract_manifest._tags import STRICT_RANGE_TAG, scan_doc_tags
 from cw.models.enums import Stage
 from cw.models.orchestrator_config.constants import CODEX_BACKEND
+from cw.stage_preamble import CW_POSTS_RULE
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -258,6 +259,7 @@ _PLAN_CODEX_ADDENDUM = (
     '..., "details": ...}. Status no_op carries blocker null, next_actions '
     '["close_issue_as_completed"] and health.recommendation '
     "EXIT_FOR_HUMAN_REVIEW.\n"
+    f"14. {CW_POSTS_RULE}\n"
 )
 
 
@@ -319,6 +321,7 @@ _IMPL_CODEX_ADDENDUM = (
     "friction_highlights and next_actions; cw stamps branch, fork_point_sha, "
     "commits, worktree_path, scope.files, scope.lines_actual, scope.tier, "
     "plan_source and review.\n"
+    f"9. {CW_POSTS_RULE}\n"
 )
 
 
@@ -369,6 +372,7 @@ _FINALIZE_CODEX_ADDENDUM = (
     "7. Your final message is one JSON object with three string fields: "
     "pr_title, pr_body and override_section. Leave override_section empty "
     "when no operator override is injected.\n"
+    f"8. {CW_POSTS_RULE}\n"
 )
 
 

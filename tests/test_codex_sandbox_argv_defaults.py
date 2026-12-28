@@ -9,12 +9,9 @@ from typing import TYPE_CHECKING
 import pytest
 
 import cw
-from cw.codex_finalize._argv import build_finalize_argv
 from cw.codex_fix_loop.commit import _build_fix_codex_argv
-from cw.codex_impl._argv import build_impl_argv
-from cw.codex_plan._argv import build_plan_argv
-from cw.codex_review._roles import _build_generic_codex_argv, run_codex_roles
-from cw.codex_runner import FakeCodexRunner
+from cw.codex_review._roles import run_codex_roles
+from cw.codex_runner import FakeCodexRunner, build_codex_exec_argv
 from cw.tracker_io._argv import build_tracker_io_argv
 from tests._codex_review_helpers import (
     TEST_OWNER,
@@ -28,24 +25,16 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 _SRC = Path(cw.__file__).parent
-_LAUNCH_SITES = frozenset(
-    {
-        "codex_review/_roles.py",
-        "codex_fix_loop/commit.py",
-        "tracker_io/_argv.py",
-        "codex_plan/_argv.py",
-        "codex_impl/_argv.py",
-        "codex_finalize/_argv.py",
-    }
-)
+_LAUNCH_SITES = frozenset({"codex_runner.py", "tracker_io/_argv.py"})
 _REMOVED_FLAGS = ("--sandbox", "--ignore-user-config")
 
 _S = Path("/scratch/schema.json")
 _O = Path("/scratch/output.json")
 
 
-def _reviewer_argv() -> list[str]:
-    return _build_generic_codex_argv(
+def _stage_argv() -> list[str]:
+    """The argv every schema-constrained turn (PLAN, IMPL, roles, ...) launches."""
+    return build_codex_exec_argv(
         model="m", reasoning_effort="high", schema_path=_S, output_path=_O
     )
 
@@ -54,7 +43,7 @@ def _fix_argv() -> list[str]:
     return _build_fix_codex_argv(model="m", reasoning_effort="high")
 
 
-_REVIEWER_LITERAL = [
+_STAGE_LITERAL = [
     "codex",
     "exec",
     "--json",
@@ -68,7 +57,7 @@ _REVIEWER_LITERAL = [
     "-m",
     "m",
 ]
-_REVIEWER_UNPINNED_LITERAL = [
+_STAGE_UNPINNED_LITERAL = [
     "codex",
     "exec",
     "--json",
@@ -87,46 +76,6 @@ _FIX_LITERAL = [
     "-m",
     "m",
 ]
-_PLAN_LITERAL = [
-    "codex",
-    "exec",
-    "--json",
-    "--ephemeral",
-    "-c",
-    "model_reasoning_effort=high",
-    "--output-schema",
-    str(_S),
-    "-o",
-    str(_O),
-    "-m",
-    "m",
-]
-_IMPL_LITERAL = [
-    "codex",
-    "exec",
-    "--json",
-    "--ephemeral",
-    "-c",
-    "model_reasoning_effort=high",
-    "--output-schema",
-    str(_S),
-    "-o",
-    str(_O),
-    "-m",
-    "m",
-]
-#: The FINALIZE turn's argv: the same shape as PLAN (#3062).
-_FINALIZE_LITERAL = _PLAN_LITERAL
-
-
-def _impl_argv() -> list[str]:
-    return build_impl_argv(
-        schema_path=_S,
-        output_path=_O,
-        model="m",
-        reasoning_effort="high",
-        other_servers=(),
-    )
 
 
 def _assert_exec_policy(argv: list[str]) -> None:
@@ -150,42 +99,17 @@ def _argvs(runner: FakeCodexRunner) -> list[list[str]]:
 
 
 class TestDefaultArgvLiterals:
-    def test_reviewer_default_argv(self) -> None:
-        assert _reviewer_argv() == _REVIEWER_LITERAL
+    def test_stage_default_argv(self) -> None:
+        assert _stage_argv() == _STAGE_LITERAL
 
-    def test_reviewer_default_argv_unpinned(self) -> None:
-        argv = _build_generic_codex_argv(
+    def test_stage_default_argv_unpinned(self) -> None:
+        argv = build_codex_exec_argv(
             model=None, reasoning_effort=None, schema_path=_S, output_path=_O
         )
-        assert argv == _REVIEWER_UNPINNED_LITERAL
+        assert argv == _STAGE_UNPINNED_LITERAL
 
     def test_fix_default_argv(self) -> None:
         assert _fix_argv() == _FIX_LITERAL
-
-    def test_plan_default_argv(self) -> None:
-        argv = build_plan_argv(
-            schema_path=_S,
-            output_path=_O,
-            model="m",
-            reasoning_effort="high",
-            mcp_server=None,
-            read_tools=None,
-            other_servers=(),
-        )
-        assert argv == _PLAN_LITERAL
-
-    def test_finalize_default_argv(self) -> None:
-        argv = build_finalize_argv(
-            schema_path=_S,
-            output_path=_O,
-            model="m",
-            reasoning_effort="high",
-            other_servers=(),
-        )
-        assert argv == _FINALIZE_LITERAL
-
-    def test_impl_default_argv(self) -> None:
-        assert _impl_argv() == _IMPL_LITERAL
 
 
 # ---------------------------------------------------------------------------
@@ -202,8 +126,7 @@ class TestFixDiscriminatorPin:
 
     def test_only_the_fix_argv_is_a_fix(self) -> None:
         assert _is_fix_argv(_fix_argv()) is True
-        assert _is_fix_argv(_reviewer_argv()) is False
-        assert _is_fix_argv(_impl_argv()) is False
+        assert _is_fix_argv(_stage_argv()) is False
 
 
 # ---------------------------------------------------------------------------
@@ -230,30 +153,7 @@ class TestEveryLaunchSiteCarriesTheOverride:
         (argv,) = _argvs(runner)
         _assert_exec_policy(argv)
 
-    def test_plan_launch(self) -> None:
-        argv = build_plan_argv(
-            schema_path=_S,
-            output_path=_O,
-            model=None,
-            reasoning_effort=None,
-            mcp_server=None,
-            read_tools=None,
-            other_servers=(),
-        )
-        _assert_exec_policy(argv)
-
-    def test_finalize_launch(self) -> None:
-        argv = build_finalize_argv(
-            schema_path=_S,
-            output_path=_O,
-            model=None,
-            reasoning_effort=None,
-            other_servers=("linear",),
-        )
-        _assert_exec_policy(argv)
-
-    def test_impl_launch(self) -> None:
-        _assert_exec_policy(_impl_argv())
+    # PLAN, IMPL, FINALIZE and the engine turns: tests/test_codex_launch_argv.py.
 
     def test_tracker_io_launch(self) -> None:
         argv = build_tracker_io_argv(
@@ -313,7 +213,8 @@ def _docstring_ids(tree: ast.Module) -> set[int]:
     return ids
 
 
-def _str_constants(tree: ast.Module) -> Iterator[ast.Constant]:
+def _str_constants(tree: ast.Module) -> Iterator[tuple[int, str]]:
+    """The ``(line, value)`` of every string constant but the docstrings."""
     skip = _docstring_ids(tree)
     for node in ast.walk(tree):
         if (
@@ -321,7 +222,7 @@ def _str_constants(tree: ast.Module) -> Iterator[ast.Constant]:
             and isinstance(node.value, str)
             and id(node) not in skip
         ):
-            yield node
+            yield node.lineno, node.value
 
 
 def _is_const(node: ast.expr, value: str) -> bool:
@@ -367,8 +268,8 @@ class TestHostPolicy:
         holders = {
             rel
             for rel, tree in _modules()
-            for node in _str_constants(tree)
-            if node.value.startswith(
+            for _line, value in _str_constants(tree)
+            if value.startswith(
                 ("approval_policy=", "approvals_reviewer=", "sandbox_mode=")
             )
         }
@@ -379,9 +280,9 @@ class TestHostPolicy:
         # Equality, not containment: the removed-key message names --sandbox
         # inside a sentence (#4253).
         holders = [
-            f"{rel}:{node.lineno}"
+            f"{rel}:{line}"
             for rel, tree in _modules()
-            for node in _str_constants(tree)
-            if node.value == flag
+            for line, value in _str_constants(tree)
+            if value == flag
         ]
         assert not holders, holders

@@ -52,10 +52,11 @@ CLAUDE_NATIVE_CAPABILITIES = HarnessCapabilities(
 # codex_impl/_pre_turn.py::_guards via `verify_entry_bindings`) and tolerates
 # an adopted no-plan row (stage_verification/impl_gates.py:99-100), so its
 # repair entry is `supported`. HARDEN is not declared, so the stage pre-flight
-# parks it as `stage_unsupported` (formerly `codex_review_only`). Narrowing is
-# per tool
+# parks it as `stage_unsupported` (formerly `codex_review_only`). Tool narrowing
+# is what the tracker courier can apply: per tool
 # (`-c mcp_servers.<server>.enabled_tools`); app-addressed bindings are
-# per server, which O2 handles. Usage comes from the `--json` events.
+# per server, which O2 handles. No stage turn narrows tools (#4594). Usage
+# comes from the `--json` events.
 CODEX_CAPABILITIES = HarnessCapabilities(
     harness=Harness.CODEX,
     stages=frozenset({Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE}),
@@ -66,8 +67,8 @@ CODEX_CAPABILITIES = HarnessCapabilities(
     review_engine=True,
     repair_entry=RepairEntry.SUPPORTED,
     tool_narrowing=ToolNarrowing.PER_TOOL,
-    # Tracker-bound turns use _disable_others to narrow MCP. Reviewers
-    # inherit the developer's configuration. Skills are NONE: cw passes no
+    # Every stage turn loads the developer's MCP servers (#4594); only the
+    # tracker courier narrows its own. Skills are NONE: cw passes no
     # skill-narrowing flag. `skills` and `subagents` are True because the engine
     # turn runs a skill that may spawn sub-agents (RFC 0025 D-1).
     mcp_context_narrowing=ContextNarrowing.NONE,

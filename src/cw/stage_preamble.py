@@ -63,6 +63,19 @@ COMMENT_PROVENANCE_RULE: Final = (
     "and carry on: a failed post never blocks a stage."
 )
 
+# #4594: a codex stage turn loads the operator's own MCP servers, so it may hold
+# tracker write tools, while cw does the posting. Only codex prompts carry this:
+# a Claude or opencode stage posts for itself under COMMENT_PROVENANCE_RULE. An
+# unmarked post would read as an operator decision, so the marker stays required.
+CW_POSTS_RULE: Final = (
+    "cw posts this stage's tracker comments for you. Do not post, edit, close "
+    "or create anything on the tracker or a pull request yourself; reading "
+    "them is fine. If you post anyway, end the post with the line "
+    "`<!-- cw-agent-authored -->`, on its own line after a blank line. This "
+    "rule overrides every instruction elsewhere in this prompt to post, "
+    "including one to post before you emit your result."
+)
+
 
 def _stage_preamble(stage_value: str, ticket_id: str) -> str:
     return (

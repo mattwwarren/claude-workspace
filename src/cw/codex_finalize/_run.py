@@ -49,13 +49,9 @@ from typing import TYPE_CHECKING, Any, Final
 
 from cw._git import git_output
 from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
-from cw.backend_mcp_config import declared_server_names
 from cw.bindings_block import bindings_block_for, reads_through_gh
 from cw.branch_git_facts import git_facts
-from cw.codex_finalize._argv import (
-    build_finalize_argv,
-    require_finalize_approval_argv,
-)
+from cw.codex_finalize._argv import require_finalize_approval_argv
 from cw.codex_finalize._post import post_pr_link_comment
 from cw.codex_finalize._prompt import (
     FINALIZE_DOCS,
@@ -83,6 +79,7 @@ from cw.codex_review import (
     _codex_scratch_dir,
 )
 from cw.codex_review_signals import record_event_best_effort
+from cw.codex_runner import build_codex_exec_argv
 from cw.codex_stage_completion import (
     STAGE_FAULTS,
     complete_session_through_door,
@@ -93,7 +90,7 @@ from cw.codex_stage_completion import (
 from cw.codex_stage_facts import resolve_plan_source
 from cw.codex_usage import NO_USAGE, UsageAccumulator
 from cw.contract_manifest import RenderError
-from cw.models import CODEX_BACKEND, OrchestratorEventType
+from cw.models import OrchestratorEventType
 from cw.models.bindings import Harness
 from cw.models.branch import resolve_base_branch, resolve_feature_branch
 from cw.models.enums import StageIdentifier
@@ -264,12 +261,11 @@ class _Run:
         """
         schema = scratch / _SCHEMA_NAME
         schema.write_text(json.dumps(FINALIZE_TURN_SCHEMA), encoding="utf-8")
-        argv = build_finalize_argv(
+        argv = build_codex_exec_argv(
             schema_path=schema,
             output_path=scratch / _OUTPUT_NAME,
             model=self.model,
             reasoning_effort=self.reasoning_effort,
-            other_servers=declared_server_names(CODEX_BACKEND) or (),
         )
         require_finalize_approval_argv(argv)
         owner = TurnOwner.for_task(self.task, tolerated=tolerated_paths(self.client))

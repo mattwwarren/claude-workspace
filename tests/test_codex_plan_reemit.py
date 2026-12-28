@@ -29,6 +29,7 @@ from cw.dispatch import apply_staged_decision
 from cw.models import ClientConfig, Stage
 from cw.models.usage import UsageStage
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.stage_preamble import CW_POSTS_RULE
 from cw.stage_verification.plan_gates import (
     SCOPE_TIER_LINE_GATE,
     FormatDefects,
@@ -199,6 +200,12 @@ def test_the_tier_bullet_requires_every_parenthetical_to_survive(
     assert "do not remove the line carrying the parenthetical" in prompt
     assert reemit_rejection(original, reply, defects) is None
     assert check_scope_tier(reply, "small") is None
+
+
+def test_the_re_emit_prompt_says_once_that_cw_posts() -> None:
+    defects = FormatDefects(gates=(SCOPE_TIER_LINE_GATE,), tier="small")
+    prompt = render_reemit_prompt(text=NO_TIER_SMALL, defects=defects)
+    assert prompt.count(CW_POSTS_RULE) == 1
 
 
 def test_every_gate_reruns_after_the_re_emit(
