@@ -77,7 +77,7 @@ def _runtime_imports(
             for child in ast.iter_child_nodes(stmt):
                 if isinstance(child, ast.stmt):
                     yield from _runtime_imports([child])
-                elif isinstance(child, ast.excepthandler):
+                elif isinstance(child, ast.ExceptHandler):
                     yield from _runtime_imports(child.body)
 
 

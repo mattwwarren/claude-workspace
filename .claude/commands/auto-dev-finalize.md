@@ -1392,6 +1392,8 @@ After `/prep-pr` returns with a PR number:
    - **Abort** → stop the pipeline.
 
    **Headless:** emit the `automerge_not_armed` sentinel — same shape as the Step 4c template above — with `blocker.stage`/`stage_reached` set to `"stage5_post_create"` and `blocker.details` naming this site and carrying gh's stderr, e.g. `"Step 4d auto-merge enable (reuse path): automerge-enabled check failed for PR #<N>; arm-automerge: attempts=<k>/<max>, gh exit <code>, gh stderr: <gh_stderr>"`. Stop — do not proceed to step 4.
+<!-- el: finalize.gate-release-mention -->
+   **Name a review-gate release in the item 4 comment.** A gate recipe can approve a review with no person present; cw records that on the row and posts nothing. When `queue_metadata.gate_releases` in `.claude/cw-context.json` holds an entry whose `from_stage` is `"review"`, add one line per such entry to the PR-link comment below, before its provenance marker: the `recipe`, its `released_at` time and the `predicate_snapshot` values. With no such entry, add nothing.
 <!-- el-begin: finalize.post-to-linear -->
 <!-- el: finalize.post-to-linear -->
 4. **Post to Linear:** Comment on the ticket (the `tickets` role's create-comment operation) with the PR link (skip for free-text tickets). For drafts, note in the comment: "Created as draft — stacked behind PR #<parent>; will auto-promote to ready when parent merges." **Provenance marker (#2097):** end the comment body with the line `<!-- cw-agent-authored -->` on its own line after a blank line, per the *Comment provenance rule* in `.claude/commands/auto-dev.md` — it is what stops a later stage reading this pipeline's own analysis as an operator decision.

@@ -71,7 +71,11 @@ if TYPE_CHECKING:
 
     from cw.models import OrchestratorEvent, Session, TicketTask
     from cw.models.review_history import ReviewHistory
-    from cw.review_convergence import ConvergenceLedger, RoundKind
+    from cw.review_convergence import (
+        ConvergenceLedger,
+        GatingSeverity,
+        RecordableRoundKind,
+    )
     from cw.review_findings import Finding, ReviewVerdict, Severity
 
 #: Round ``recorded_at`` stamps the fixtures apply through :func:`timed`.
@@ -147,7 +151,7 @@ def record_verdict_round(
     ledger: ConvergenceLedger,
     verdict: ReviewVerdict,
     sha: str,
-    kind: RoundKind = "loop",
+    kind: RecordableRoundKind = "loop",
 ) -> tuple[ConvergenceLedger, ReviewVerdict]:
     """Record *verdict* as one round through the real engine (verdict form)."""
     findings, unread = from_verdict(verdict)
@@ -170,6 +174,16 @@ def write_round_verdict(worktree: Path, n: int, verdict: ReviewVerdict) -> Path:
     return save_round_verdict(worktree / LEDGER_RELATIVE_PATH, n, verdict)
 
 
+def _gating(severity: Severity) -> GatingSeverity:
+    """*severity* as a ledger severity; a ledger holds no advisory finding."""
+    match severity:
+        case "MUST_FIX" | "SHOULD_FIX":
+            return severity
+        case _:
+            msg = f"{severity} is not a gating severity"
+            raise ValueError(msg)
+
+
 def write_held_ledger(
     worktree: Path,
     held_by_round: Sequence[Sequence[Finding]],
@@ -188,7 +202,7 @@ def write_held_ledger(
     rounds = [
         [
             round_finding(summary=f"fix cycle {n} work"),
-            *(round_finding(f.severity, f.summary, file=f.file) for f in held),
+            *(round_finding(_gating(f.severity), f.summary, file=f.file) for f in held),
         ]
         for n, held in enumerate(held_by_round, start=1)
     ]
@@ -197,7 +211,9 @@ def write_held_ledger(
         ledger, report = operator_settle(
             ledger,
             [
-                SettleTarget(severity=f.severity, file=f.file, summary=f.summary)
+                SettleTarget(
+                    severity=_gating(f.severity), file=f.file, summary=f.summary
+                )
                 for f in settle
             ],
             actor="mattwwarren",
@@ -378,12 +394,13 @@ def history_for(
     worktree: Path | None = None,
     client_cfg: ClientConfig | None = None,
     now: str | None = None,
-    **extra: object,
+    row_ends_at: datetime | None = None,
 ) -> ReviewHistory:
     """Collect and build *task*'s history, as ``cw review history`` does.
 
     *now* freezes the clock around the collection, which is what stamps
-    ``HistoryInputs.now`` (#3792); *extra* goes to ``collect_history_inputs``.
+    ``HistoryInputs.now`` (#3792); *row_ends_at* goes to
+    ``collect_history_inputs``.
     """
     cfg = client_cfg or (client_config(tmp_path) if configured else None)
     with freeze_time(now) if now else nullcontext():
@@ -392,7 +409,7 @@ def history_for(
             cfg,
             CwState(sessions=list(sessions)),
             worktree_override=worktree,
-            **extra,
+            row_ends_at=row_ends_at,
         )
     return build_review_history(inputs)
 

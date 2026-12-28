@@ -31,7 +31,6 @@ from cw.models import (
     TicketTask,
 )
 from cw.reconcile import probe_store
-from cw.reconcile.deferred import DeferredReconcileJobs
 from cw.reconcile.gate_plan_probes import (
     PLAN_PREFETCH_BUDGET_SECONDS,
     PLAN_PREFETCH_MAX_PER_TICK,
@@ -52,6 +51,7 @@ from cw.worktree import _git_dir
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._lock_invariants import install
 from tests._reconcile_helpers import forbidden_plan_fetch, recording_plan_fetch
+from tests._shared.outbox_builders import entries_for
 from tests._shared.review_builders import plan_body, stub_fetch_plan
 from tests._tool_fakes import restore_real_run
 from tests._worktree_helpers import patch_worktree
@@ -737,7 +737,6 @@ class TestNoSubprocessUnderSessionsLock:
             approved = run_gate_recipes(
                 now=_NOW,
                 config=_config(),
-                deferred=DeferredReconcileJobs(),
                 plan_probes=PlanProbes(),
             )
 
@@ -756,21 +755,17 @@ class TestNoSubprocessUnderSessionsLock:
         probes.capture(_plan_task(), _PLAN_FP, read=_read_body(plan_body()))
         _empty_path(monkeypatch, tmp_path)
         trace = install(monkeypatch, allowlist={})
-        deferred = DeferredReconcileJobs()
 
         with sessions_lock():
-            approved = run_gate_recipes(
-                now=_NOW, config=_config(), deferred=deferred, plan_probes=probes
-            )
+            approved = run_gate_recipes(now=_NOW, config=_config(), plan_probes=probes)
 
         assert trace.subprocess_calls() == ()
         assert approved == ["GEN-1"]
         row = load_dev_queue().tasks[0]
         assert row.stage == Stage.IMPL
         assert row.status != QueueItemStatus.BLOCKED_ON_USER
-        assert [job.label for job in deferred.post_lock] == [
-            f"gate_comment:{RECIPE_AUTO_ADOPT_PLAN}:acme:GEN-1"
-        ]
+        assert [r.recipe for r in row.gate_releases] == [RECIPE_AUTO_ADOPT_PLAN]
+        assert entries_for("acme") == []
 
     @pytest.mark.lock_violations_expected("subprocess")
     @pytest.mark.tool_launch_expected("gh")

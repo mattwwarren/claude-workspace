@@ -343,11 +343,17 @@ from cw.models.enums import Stage
 #      re-saves the queue drops the claims, so an unmarked comment a session
 #      posted counts as operator text again (the dangerous direction). Take the
 #      next free number at merge if another PR takes v70 first.
+# v71: added TicketTask.gate_releases (GitHub #4605, RFC 0028 P5) — the gates a
+#      gate recipe released, with the predicate values (GateRelease). The filler
+#      gives a pre-v71 row an empty list. DOWNGRADE HAZARD: an older cw that
+#      re-saves the queue drops the list, and the next stage's comment no longer
+#      names the release (the gate.auto_approved event keeps it). Take the next
+#      free number at merge if another PR takes v71 first.
 # #4331 (no version bump): removed TicketTask.review_engine_allows; a row
 #      carrying it loads and the key is dropped at the next save.
 # #4506 (no version bump): OperatorResolution.parked_session_id; an older cw
 #      drops it on save and the decision re-parks as before.
-DEV_QUEUE_SCHEMA_VERSION = 70
+DEV_QUEUE_SCHEMA_VERSION = 71
 # Provenance of a v48 review approval: the human `approve` or the gate recipe.
 ReviewApproverKind = Literal["operator", "recipe"]
 DEFAULT_LANE: str = "default"

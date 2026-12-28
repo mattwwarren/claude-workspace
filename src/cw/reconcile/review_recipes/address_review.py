@@ -243,8 +243,7 @@ def _prepare_dispatch_job(
 def _dispatch_address_review(job: _DispatchJob) -> str | None:
     """Dispatch one ``/address-review`` session (post-lock); ``ticket_id`` or None.
 
-    Runs strictly AFTER ``dev_queue_lock()`` releases (mirrors
-    ``gate_recipes._post_auto_approve_comment`` running post-lock), so the spawn
+    Runs strictly AFTER ``dev_queue_lock()`` releases, so the spawn
     never nests THAT flock. The function-local ``spawn_create_impl`` import
     breaks the ``cw.spawn`` ↔ ``cw.reconcile`` cycle. Passes NO ``task=`` kwarg
     (Resolution 6: no dev-queue correlation) and ``headless=False``: the skill

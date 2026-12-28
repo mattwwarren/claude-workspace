@@ -172,11 +172,15 @@ def codex_tracker_client(
     gate = (
         None if servers is None else TrackerMcpGateConfig(enabled=True, servers=servers)
     )
-    return ClientConfig(
-        name="acme",
-        workspace_path=workspace,
-        default_branch="main",
-        tracker_mcp_gate=gate,
+    # The legacy key is input-only (a before-validator migrates it), so it is
+    # not a constructor parameter.
+    return ClientConfig.model_validate(
+        {
+            "name": "acme",
+            "workspace_path": workspace,
+            "default_branch": "main",
+            "tracker_mcp_gate": gate,
+        }
     )
 
 
@@ -187,5 +191,7 @@ def with_tracker_gate(client: ClientConfig, gate: TrackerMcpGateConfig) -> Clien
     is gone and ``model_copy`` runs no validator. The migration runs on a
     throwaway client, so the mapping lives only in ``ClientConfig``.
     """
-    migrated = ClientConfig(name="x", workspace_path=Path("/x"), tracker_mcp_gate=gate)
+    migrated = ClientConfig.model_validate(
+        {"name": "x", "workspace_path": Path("/x"), "tracker_mcp_gate": gate}
+    )
     return client.model_copy(update={"bindings": migrated.bindings})

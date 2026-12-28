@@ -14,6 +14,7 @@ from freezegun import freeze_time
 
 import cw.cli.dev_queue.show as show_mod
 from cw.cli import main
+from cw.cli.dev_queue._plan_marker import _PLAN_APPROVED_MARKER
 from cw.codex_review import CODEX_MUST_FIX_FINDINGS
 from cw.dev_queue import (
     FINALIZE_GATE_HELD_DISPOSITION,
@@ -335,7 +336,7 @@ class TestApproveEcho:
         )
         assert "status: awaiting_operator_signoff" in lines
 
-    def test_plan_requeued_block_follows_post_marker_tip(
+    def test_plan_requeued_comment_follows_the_row_block(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         seed_queue([make_task(status=QueueItemStatus.PENDING)])
@@ -358,10 +359,7 @@ class TestApproveEcho:
         assert result.exit_code == 0, result.output
         lines = stdout_lines(result)
         assert lines[0].startswith(f"Approved {_T} ({_C}): plan not yet")
-        tip = next(
-            i for i, ln in enumerate(lines) if ln.startswith("Pass --post-marker")
-        )
-        assert tip < lines.index(f"ticket: {_T}")
+        assert lines.index(f"ticket: {_T}") < lines.index(_PLAN_APPROVED_MARKER)
 
     def test_scope_drift_shows_grant(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seed_queue(

@@ -25,8 +25,8 @@ creates, hands down through ``_reconcile_locked``, and drains from a ``finally``
 once the lock has released. That review sink is one member of the broader
 post-lock job sink (``cw.reconcile.deferred.DeferredReconcileJobs``, #1232),
 which also carries the bounded external calls the act phases decide on under
-the lock but run after it -- every daemon surface stop, the gate recipes'
-audit comments, and the review recipes' reviewer request.
+the lock but run after it -- every daemon surface stop and the review
+recipes' reviewer request.
 """
 
 from __future__ import annotations
@@ -134,8 +134,8 @@ def reconcile(
     lock, and drains it from a ``finally`` after the lock releases. Its review
     member exists only when *dispatch_review_jobs* is True. The act phases
     queue every daemon surface stop on it rather than calling the daemon under
-    ``sessions_lock``, and the recipes queue their ``gh`` calls (the gate
-    audit comments and the reviewer request) the same way, whatever
+    ``sessions_lock``, and the review recipes queue the reviewer request's
+    ``gh`` call the same way, whatever
     *dispatch_review_jobs* says. The drain runs those queued jobs first, then
     the review dispatch; a job whose decision is already persisted therefore
     still runs if a later in-lock step raises (that exception still
@@ -267,8 +267,8 @@ def reconcile(
     finally:
         # Post-lock drain (#1232, #1229). Everything in `jobs` was decided
         # inside _reconcile_locked but must not run under sessions_lock: a
-        # daemon surface stop is an external call (up to 10s each), the gate
-        # audit comments and the reviewer request are gh subprocess calls, and
+        # daemon surface stop is an external call (up to 10s each), the
+        # reviewer request is a gh subprocess call, and
         # the address_review spawn calls spawn_create_impl, which re-acquires
         # sessions_lock(). They run here, after the with-block above has
         # released the lock. A ``finally`` because the post-lock jobs' decisions

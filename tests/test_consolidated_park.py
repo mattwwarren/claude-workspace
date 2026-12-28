@@ -246,8 +246,8 @@ def test_auto_dev_decision_rows_reference_consolidated_park() -> None:
 # ---------------------------------------------------------------------------
 # 8. Approval evidence is tracker-neutral: `cw dev-queue approve` stamps
 #    queue_metadata.plan_approved_at, which Checkpoint 1 must honor alongside
-#    an approving tracker reply (the GitHub-only `--post-marker` comment can
-#    never reach a Linear-tracked ticket).
+#    an approving tracker reply (the audit comment `approve` prints is never
+#    approval evidence, on any tracker).
 # ---------------------------------------------------------------------------
 
 

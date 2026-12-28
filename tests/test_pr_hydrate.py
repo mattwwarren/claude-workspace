@@ -6,7 +6,7 @@ import ast
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, cast, get_args
 
 import pytest
 from freezegun import freeze_time
@@ -31,6 +31,7 @@ from cw.models import (
     TicketTask,
     WatchedPr,
 )
+from cw.models.pr_ref import PrRef
 from cw.pr_hydrate import (
     WATCHED_PR_COUNTERPARTY,
     PrAttentionState,
@@ -752,14 +753,18 @@ class TestBlockingCommentReview:
         assert _has_blocking_comment_review(comments, self_login=None) is False
 
     def test_malformed_non_dict_entry_is_skipped_not_raised(self) -> None:
-        comments = [
-            "not a dict",  # type: ignore[list-item]
-            {"author": {"login": "someone-else"}, "body": "MUST_FIX: bad"},
-        ]
+        # The cast states the lie on purpose: the entry violates the declared type.
+        comments = cast(
+            "list[dict[str, Any]]",
+            [
+                "not a dict",
+                {"author": {"login": "someone-else"}, "body": "MUST_FIX: bad"},
+            ],
+        )
         assert _has_blocking_comment_review(comments, self_login="the-operator") is True
 
     def test_malformed_non_str_body_is_skipped_not_raised(self) -> None:
-        comments = [
+        comments: list[dict[str, Any]] = [
             {"author": {"login": "someone-else"}, "body": None},
             {"author": {"login": "someone-else"}, "body": "MUST_FIX: bad"},
         ]
@@ -1133,11 +1138,7 @@ class TestCandidateSelection:
         save_dev_queue(
             DevQueueStore(tasks=[TicketTask(ticket_id="GEN-1", client="acme")])
         )
-        calls = []
-        monkeypatch.setattr(
-            "cw.pr_hydrate.fetch_pr_view",
-            lambda *a, **_k: calls.append(a) or _pr_view_payload(),
-        )
+        calls = _record_fetches(monkeypatch)
         hydrate_pr_states(OrchestratorConfig())
         assert calls == []
         assert load_dev_queue().tasks[0].pr_state is None
@@ -1158,11 +1159,7 @@ class TestCandidateSelection:
                 ]
             )
         )
-        calls = []
-        monkeypatch.setattr(
-            "cw.pr_hydrate.fetch_pr_view",
-            lambda *a, **_k: calls.append(a) or _pr_view_payload(),
-        )
+        calls = _record_fetches(monkeypatch)
         hydrate_pr_states(OrchestratorConfig())
         assert calls == []
 
@@ -1183,11 +1180,7 @@ class TestCandidateSelection:
                 ]
             )
         )
-        calls = []
-        monkeypatch.setattr(
-            "cw.pr_hydrate.fetch_pr_view",
-            lambda *a, **_k: calls.append(a) or _pr_view_payload(),
-        )
+        calls = _record_fetches(monkeypatch)
         hydrate_pr_states(OrchestratorConfig())
         assert calls == []
 
@@ -1214,11 +1207,7 @@ class TestCandidateSelection:
                 ]
             )
         )
-        calls = []
-        monkeypatch.setattr(
-            "cw.pr_hydrate.fetch_pr_view",
-            lambda *a, **_k: calls.append(a) or _pr_view_payload(state="OPEN"),
-        )
+        calls = _record_fetches(monkeypatch)
         hydrate_pr_states(OrchestratorConfig())
         assert len(calls) == 1
         task = load_dev_queue().tasks[0]
@@ -1256,11 +1245,7 @@ class TestThrottle:
                 tasks=[TicketTask(ticket_id="GEN-1", client="acme", pr_url=_URL)]
             )
         )
-        calls: list[Any] = []
-        monkeypatch.setattr(
-            "cw.pr_hydrate.fetch_pr_view",
-            lambda *a, **_k: calls.append(a) or _pr_view_payload(state="OPEN"),
-        )
+        calls = _record_fetches(monkeypatch)
         config = OrchestratorConfig(pr_hydration_interval_seconds=150)
         with freeze_time("2026-07-04 12:00:00") as frozen:
             hydrate_pr_states(config)
@@ -2467,11 +2452,7 @@ class TestHydrateWatchedPrs:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         save_dev_queue(DevQueueStore(watched_prs=[_watched(status="dismissed")]))
-        calls: list[Any] = []
-        monkeypatch.setattr(
-            "cw.pr_hydrate.fetch_pr_view",
-            lambda *a, **_k: calls.append(a) or _pr_view_payload(),
-        )
+        calls = _record_fetches(monkeypatch)
         hydrate_pr_states(OrchestratorConfig())
         assert calls == []
         assert load_dev_queue().watched_prs[0].pr_state is None
@@ -2532,11 +2513,7 @@ class TestHydrateWatchedPrs:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Calling the helper with an empty list never fetches anything."""
-        calls: list[Any] = []
-        monkeypatch.setattr(
-            "cw.pr_hydrate.fetch_pr_view",
-            lambda *a, **_k: calls.append(a) or _pr_view_payload(),
-        )
+        calls = _record_fetches(monkeypatch)
         _hydrate_watched_prs([], config=OrchestratorConfig(), self_login=None)
         assert calls == []
 
@@ -2551,11 +2528,7 @@ class TestHydrateWatchedPrs:
         PR via ``gh pr view`` on every call.
         """
         save_dev_queue(DevQueueStore(tasks=[], watched_prs=[_watched()]))
-        calls: list[Any] = []
-        monkeypatch.setattr(
-            "cw.pr_hydrate.fetch_pr_view",
-            lambda *a, **_k: calls.append(a) or _pr_view_payload(state="OPEN"),
-        )
+        calls = _record_fetches(monkeypatch)
         config = OrchestratorConfig(pr_hydration_interval_seconds=150)
         with freeze_time("2026-07-04 12:00:00") as frozen:
             hydrate_pr_states(config)
@@ -2595,7 +2568,7 @@ def _referencing_row(pr_number: int, *, client: str = "acme") -> TicketTask:
         ticket_id=f"REF-{pr_number}",
         client=client,
         status=QueueItemStatus.BLOCKED_ON_USER,
-        blocked_on_pr=pr_number,
+        blocked_on_pr=PrRef(number=pr_number),
     )
 
 

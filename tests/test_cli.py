@@ -13502,28 +13502,6 @@ class TestDevQueueApproveCli:
         assert result.exit_code == 0, result.output
         assert load_dev_queue().tasks[0].scope_grants[0].repo is None
 
-    def test_approve_scope_drift_and_post_marker_mutually_exclusive(
-        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        events = self._seed_scope_drift(tmp_config_dir, tmp_path, monkeypatch)
-        result = CliRunner().invoke(
-            main,
-            [
-                "dev-queue",
-                "approve",
-                "ACME-1",
-                "--client",
-                "acme",
-                "--scope-drift",
-                "a.py",
-                "--post-marker",
-            ],
-        )
-
-        assert result.exit_code == 2
-        assert "mutually exclusive" in result.output
-        assert events == []
-
     def test_approve_scope_drift_wrong_blocked_reason_errors_cleanly(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -13592,7 +13570,7 @@ class TestDevQueueApproveCli:
         " `cw dev-queue requeue --stage finalize` afterward. A later"
         " review round or a moved HEAD invalidates it; FINALIZE"
         " re-checks both before shipping. Requires --reason. Mutually"
-        " exclusive with --post-marker and --scope-drift."
+        " exclusive with --scope-drift."
     )
 
     _REASON_HELP = (
@@ -13760,17 +13738,8 @@ class TestDevQueueApproveCli:
         assert events == []
         assert load_dev_queue().tasks[0].must_fix_override is None
 
-    @pytest.mark.parametrize(
-        "extra",
-        [["--post-marker"], ["--scope-drift", "a.py"]],
-        ids=["post_marker", "scope_drift"],
-    )
-    def test_approve_override_must_fix_mutually_exclusive(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        extra: list[str],
+    def test_approve_override_must_fix_and_scope_drift_mutually_exclusive(
+        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         events = self._seed_must_fix(tmp_config_dir, tmp_path, monkeypatch)
         result = CliRunner().invoke(
@@ -13784,7 +13753,8 @@ class TestDevQueueApproveCli:
                 "--override-must-fix",
                 "--reason",
                 "why",
-                *extra,
+                "--scope-drift",
+                "a.py",
             ],
         )
 
