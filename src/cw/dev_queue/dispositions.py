@@ -410,6 +410,13 @@ REVIEW_CAPABILITY_RELANE_GENERIC: Final = REVIEW_CAPABILITY_RELANE_STEPS.format(
 # exported from ``cw.dev_queue``.
 WORKTREE_SETUP_FAILED_DISPOSITION: Final = "worktree_setup_failed"
 
+# Disposition stamped when cw could not write its copy of a readable
+# ``.cw/plan.md`` (#4600): the ticket is held at PLAN instead of advancing.
+# ``blocked_reason`` names the path and the error. Uncharged. Released by
+# ``cw dev-queue requeue``, which retries. Like WORKTREE_SETUP_FAILED_DISPOSITION,
+# not a HOLD_DISPOSITIONS member and not exported from ``cw.dev_queue``.
+PLAN_COPY_WRITE_FAILED_DISPOSITION: Final = "plan_copy_write_failed"
+
 # An operator stop before implementation or review (``impl_gate`` /
 # ``review_gate``, #4420) holds the row at the stage before it. Released one
 # ticket at a time by ``cw dev-queue approve``. Not a HOLD_DISPOSITIONS member:

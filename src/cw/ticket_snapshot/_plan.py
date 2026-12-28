@@ -1,6 +1,8 @@
 """Plan-of-record recovery for codex IMPL (RFC 0019 T2 R13, #3712).
 
-When ``.cw/plan.md`` is absent on a non-repair row, IMPL recovers the approved
+A row bound to cw's own copy (``plan_copy_fingerprint``, #4600) recovers from
+that copy only: a failed check raises and nothing below is read. Otherwise,
+when ``.cw/plan.md`` is absent on a non-repair row, IMPL recovers the approved
 plan before its guards run, from two sources in order:
 
 1. The outbox entry codex PLAN enqueued (``codex-plan`` producer, ``plan-``
@@ -30,6 +32,7 @@ from cw.gh import _PLAN_MARKER
 from cw.models.repair_entry import is_adopted_repair_entry
 from cw.operator_identity import cached_gh_login
 from cw.outbox import OutboxRole, list_entries, read_parts
+from cw.plan_copy import restore_plan_copy
 from cw.ticket_snapshot._binding import SnapshotContext, approved_plan_text
 from cw.tracker_post import unwrap_part
 
@@ -42,7 +45,7 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger("cw.ticket_snapshot")
 
-PlanSource = Literal["outbox", "snapshot"]
+PlanSource = Literal["cw_copy", "outbox", "snapshot"]
 #: The friction entry prefix IMPL records for a recovered plan.
 PLAN_RECOVERED_FRICTION = "plan_recovered"
 
@@ -119,13 +122,22 @@ def recover_plan(
     snapshot: TicketSnapshot | None,
     ctx: SnapshotContext,
 ) -> PlanSource | None:
-    """Materialize ``.cw/plan.md`` from the outbox, else the snapshot.
+    """Materialize ``.cw/plan.md`` from cw's copy, the outbox or the snapshot.
 
-    Returns the source used, or None when the file already exists, the row is
-    an adopted repair entry, or neither source holds a reviewed plan.
+    Returns the source used, or None when the file already exists, or when no
+    copy is bound and the row is an adopted repair entry or neither other
+    source holds a reviewed plan.
+
+    Raises:
+        PlanCopyRefusedError: the row is bound to a copy that failed a check.
     """
     plan_path = worktree / PLAN_MD_RELATIVE_PATH
-    if plan_path.exists() or is_adopted_repair_entry(task):
+    if plan_path.exists():
+        return None
+    if task.plan_copy_fingerprint is not None:
+        restore_plan_copy(task, worktree)
+        return "cw_copy"
+    if is_adopted_repair_entry(task):
         return None
     source: PlanSource = "outbox"
     text = _from_outbox(task, client)

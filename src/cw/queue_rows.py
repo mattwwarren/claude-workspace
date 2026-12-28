@@ -267,6 +267,7 @@ def _park_running_task_blocked_on_user(
     unproductive: bool = True,
     created_at: datetime | None = None,
     codex_orphan_session_id: str | None = None,
+    blocked_reason: str | None = None,
 ) -> bool:
     """Move a still-RUNNING claimed task to BLOCKED_ON_USER, clearing session_id.
 
@@ -329,6 +330,8 @@ def _park_running_task_blocked_on_user(
     ``cw.reconcile.codex_reparks`` follows the link on reconcile ticks. It
     mirrors ``hook_context_conflict_session_id``'s conditional stamp in
     :func:`_revert_claimed_task_to_pending`; every other caller omits it.
+
+    ``blocked_reason`` (optional, #4600) is stamped on the row when given.
     """
     with dev_queue_lock():
         store = load_dev_queue()
@@ -344,6 +347,7 @@ def _park_running_task_blocked_on_user(
                 stored_task,
                 QueueItemStatus.BLOCKED_ON_USER,
                 disposition=disposition,
+                blocked_reason=blocked_reason,
                 unproductive=unproductive,
             )
             record_event(

@@ -1664,6 +1664,7 @@ common wedge conditions:
   `attempt_cap_blocked`, the RFC 0016 adoption parks, `review_approval_gate`,
   `review_capability_unmet` (#3790),
   `worktree_setup_failed` (#4445: see **`worktree_setup`** below),
+  `plan_copy_write_failed` (#4600: see **cw's plan copy** below),
   `binding_unreachable`, `binding_unbound` or
   `binding_tool_missing` (RFC 0019 H2b #3744; the legacy `tracker_mcp_gate`
   reads as `binding_unreachable`; #3055: fix the branch settings file or the
@@ -1759,6 +1760,42 @@ run `cw lane pause <lane> -c <C>` on the incompatible lane first, then
 then `cw lane resume <lane> -c <C>`. `move` needs the row PENDING, and a requeued
 row is PENDING in the incompatible lane, so without the pause a dispatch tick may
 re-park it before `move` runs. `cw doctor --reap` never reverts this park.
+
+### cw's plan copy (#4600)
+
+When cw releases a ticket past PLAN (an approve, an automatic advance, a forward
+requeue or the claim-time bypass), it first copies the worktree's `.cw/plan.md` to
+`~/.local/share/cw/plan_copies/<client>/<ticket>.json` and records the text's
+fingerprint on the row as `plan_copy_fingerprint`. There is one copy per ticket;
+the next release replaces it. If the worktree has no readable plan, the field is
+cleared and the ticket advances with no copy.
+
+If an IMPL row's `.cw/plan.md` is missing, cw writes it back from the copy before
+the worker starts, on every backend. A plan file that exists is never overwritten.
+
+- **Park: `plan_missing` with a check name.** The row names a copy cw would not
+  use, and cw does not fall back to the outbox or a ticket comment. The
+  `blocked_reason` (claim path) or the blocker details (codex) name the check:
+  - `copy_missing`: there is no copy file.
+  - `copy_unreadable`: the file cannot be read or parsed, or a newer cw wrote it.
+  - `copy_identity_mismatch`: it belongs to another client or ticket.
+  - `copy_corrupt`: its text does not match its own fingerprint.
+  - `fingerprint_mismatch`: it is not the plan this row released.
+
+  Run planning again: `cw dev-queue requeue <T> -c <C> --stage plan --regress`.
+- **Park: `plan_copy_write_failed`.** The plan is readable but cw could not write
+  its copy, so the ticket stays at PLAN. No attempt is charged. The
+  `blocked_reason` and the breadcrumbs name the path and the error. Fix the cw
+  state directory (space, ownership, permissions), then
+  `cw dev-queue requeue <T> -c <C>`. `cw doctor --reap` never reverts this park.
+  An approve or a forward requeue that hits the same failure prints the error and
+  changes nothing; run it again after the fix.
+- **Rows with no fingerprint** (planned before the upgrade, or released with no
+  readable plan) recover as before: codex from the outbox, then the ticket
+  snapshot; claude-native and opencode from the ticket comment.
+- **Downgrades.** `plan_copy_fingerprint` arrived at dev-queue schema v69. An
+  older cw that resaves the queue drops it, and the row returns to that older
+  recovery. The copy files are left in place, unread.
 
 ### `worktree_setup` (#4445)
 
@@ -5747,12 +5784,14 @@ pushes. cw does everything else:
   the fence itself is not widened). No
   usable snapshot blocks `plan_missing_context`; a non-GitHub tracker no longer
   blocks `tracker_mcp_unavailable_pre_dispatch` on the pre-turn guard. A
-  missing `.cw/plan.md` is recovered first: from the newest `codex-plan` outbox
+  missing `.cw/plan.md` is recovered first. A row with `plan_copy_fingerprint`
+  set recovers from cw's own copy only (**cw's plan copy**, #4600). Any other
+  row recovers from the newest `codex-plan` outbox
   entry, then the snapshot's last bound plan comment (the `plan_recovered:
   <source>` friction token). `plan_missing` blocks only when recovery also finds
   nothing, and an adopted repair entry (`review_feedback` and `branch` both set)
-  never blocks here. A `recover-red-pr` row has no `branch`, so it is not a
-  repair entry and attempts recovery like any other row.
+  never blocks here unless that field is set. A `recover-red-pr` row has no
+  `branch`, so it is not a repair entry and attempts recovery like any other row.
   - GitHub refreshes through `gh`; an MCP tracker refreshes through a courier turn.
   - A failed refresh never parks. It records `ticket.snapshot_degraded`
     (`courier_unreachable` for an unbound or disabled server) and runs on the last snapshot.
@@ -6886,7 +6925,7 @@ review needs another PR merged first), and it does not park the row now.
 
 Operator notes:
 
-- **Downgrades.** The dev-queue schema is v68; read "Plan scope drift recovery
+- **Downgrades.** The dev-queue schema is v69; read "Plan scope drift recovery
   (#4042)" below before any downgrade. The v68 `plan_ledger_digest` field
   (#4245) is dropped by an older cw that resaves the queue, and the next
   codex PLAN then starts a new findings-ledger lineage, silently losing the

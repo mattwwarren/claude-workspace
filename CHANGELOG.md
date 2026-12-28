@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - `cw up` runs the supervised dispatch loop, `cw queue-channel serve` and `cw pr-channel serve` in one foreground command. It prefixes each server's output, restarts a server that exits, and moves all three onto new code when the checkout or the installed version changes, or on `kill -HUP <cw up pid>`. A channel server that keeps failing is reported (`dispatch.channel_down`) and left stopped while dispatch runs on (#4358).
+- cw keeps its own copy of each plan it releases to implementation, under `plan_copies/` in its state directory, and restores a missing `.cw/plan.md` from it before the worker starts, on every backend. A copy that fails a check parks the ticket `plan_missing` and names the check. If cw cannot write the copy, the ticket stays at plan (`plan_copy_write_failed`) until you fix the directory and requeue. Rows planned before this release recover as before. The dev-queue schema is v69 (#4600).
 
 ### Changed
 

@@ -36,6 +36,11 @@ GH_ME_EMPTY_SENTENCE = (
     "unauthenticated substring match."
 )
 
+CW_COPY_SENTENCE = (
+    "cw restores a missing `.cw/plan.md` from its own state-directory copy, or"
+    " blocks the ticket `plan_missing`, before this session starts; the tracker"
+    " fallback below applies only to rows with no cw copy."
+)
 PLAN_MISSING_EXIT = 'exit `blocked` with `blocker.reason: "plan_missing"`'
 WRITE_INSTRUCTION = "Write the comment verbatim to `.cw/plan.md`"
 MARKER = "<!-- plan-spec-reviewed"
@@ -62,6 +67,15 @@ def test_core_doc_keeps_plan_read_and_appendix_trigger() -> None:
     assert "Read `.cw/plan.md` for the approved plan from Stage 1" in content
     assert "Orientation: tracker-aware plan recovery" in content
     assert "do not exit `plan_missing` from this summary alone" in content
+
+
+def test_orientation_puts_cws_own_copy_before_the_tracker_fallback() -> None:
+    """#4600: the fallback serves only rows cw holds no plan copy for."""
+    section = _orientation_section()
+    assert CW_COPY_SENTENCE in section
+    assert section.index(CW_COPY_SENTENCE) < section.index(
+        "Fall back to the tracker (#943)"
+    )
 
 
 def test_orientation_branches_by_tracker_for_plan_recovery() -> None:

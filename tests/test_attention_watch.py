@@ -706,6 +706,16 @@ class TestRenderEvent:
                 " next_eligible_at=2026-07-16T12:02:00+00:00",
                 id="blocked",
             ),
+            pytest.param(
+                "plan_copy_write_failed",
+                "cw could not write /state/plan_copies/x.json (OSError: full)",
+                id="plan_copy_write_failed",
+            ),
+            pytest.param(
+                "plan_missing",
+                "cw's plan copy failed check copy_corrupt",
+                id="plan_missing",
+            ),
         ],
     )
     def test_gate_block_occurrence_note_surfaced(
