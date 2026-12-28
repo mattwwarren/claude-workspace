@@ -150,6 +150,30 @@ class TestAppendAndRead:
         path.write_text("\n" + path.read_text() + "\n\n")
         assert [m.body for m in session_inbox.read_messages(_SESSION)] == ["good"]
 
+    @pytest.mark.parametrize(
+        "separator", ["\u2028", "\u2029", "\x85"], ids=["u2028", "u2029", "u0085"]
+    )
+    def test_unicode_line_separator_in_a_body_does_not_split_the_record(
+        self, tmp_config_dir: Path, separator: str
+    ) -> None:
+        """JSON leaves these unescaped, and ``str.splitlines`` breaks on them."""
+        body = f"before{separator}after"
+        first = session_inbox.append_message(_SESSION, author="m", body=body)
+        second = session_inbox.append_message(_SESSION, author="m", body="last")
+
+        assert session_inbox.read_messages(_SESSION) == [first, second]
+        assert session_inbox.read_unconsumed(_SESSION) == [first, second]
+        assert session_inbox.acknowledge(_SESSION, first.id) == first.id
+        assert session_inbox.read_unconsumed(_SESSION) == [second]
+
+    def test_unicode_line_separator_does_not_block_acknowledge(
+        self, tmp_config_dir: Path
+    ) -> None:
+        """``acknowledge`` parses the file itself, so it is pinned on its own."""
+        first = session_inbox.append_message(_SESSION, author="m", body="a\u2028b\x85c")
+        session_inbox.append_message(_SESSION, author="m", body="last")
+        assert session_inbox.acknowledge(_SESSION, first.id) == first.id
+
     def test_read_unconsumed_on_an_empty_inbox(self, tmp_config_dir: Path) -> None:
         assert session_inbox.read_unconsumed("nosuchid") == []
 

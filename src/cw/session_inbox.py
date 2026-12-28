@@ -155,7 +155,12 @@ def _parse_lines(lines: list[str]) -> list[SessionInboxMessage]:
 
 
 def _read_raw(session_id: str) -> str:
-    """Return the inbox file's text ("" when absent). The caller holds the lock."""
+    """Return the inbox file's text ("" when absent). The caller holds the lock.
+
+    Split it on ``"\\n"`` only, never with ``splitlines``: a message body can hold
+    U+2028, U+2029 or U+0085, which JSON leaves unescaped and ``splitlines``
+    breaks on. :func:`_parse_lines` skips the empty last element.
+    """
     path = inbox_path(session_id)
     return path.read_text() if path.exists() else ""
 
@@ -166,7 +171,7 @@ def read_messages(session_id: str) -> list[SessionInboxMessage]:
         raw_text = _read_raw(session_id)
     if not raw_text:
         return []
-    return _parse_lines(raw_text.splitlines())
+    return _parse_lines(raw_text.split("\n"))
 
 
 def load_cursor(session_id: str) -> str | None:
@@ -208,7 +213,7 @@ def acknowledge(session_id: str, message_id: str) -> str:
     unchanged, when the inbox does not hold *message_id*.
     """
     with _inbox_lock(session_id):
-        ids = [m.id for m in _parse_lines(_read_raw(session_id).splitlines())]
+        ids = [m.id for m in _parse_lines(_read_raw(session_id).split("\n"))]
         if message_id not in ids:
             msg = f"No message {message_id!r} in session {session_id}'s inbox."
             raise UnknownInboxMessageError(msg)
