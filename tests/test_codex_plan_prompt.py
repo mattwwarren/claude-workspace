@@ -321,6 +321,7 @@ class TestTicketText:
                 for header in PIPELINE_FIXED_HEADERS
             ),
             pytest.param(f"Plan\n\n{_PLAN_MARKER}", id="plan-of-record"),
+            pytest.param("Plan\n\n<!-- plan-soundness-reviewed", id="soundness-only"),
             pytest.param(
                 "This note was written by an agent for the operator.",
                 id="self-disclosure",

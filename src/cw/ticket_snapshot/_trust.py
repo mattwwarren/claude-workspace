@@ -26,8 +26,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from cw.codex_plan._tracker import has_pipeline_header
-from cw.dev_queue.lifecycle import _PLAN_SOUNDNESS_MARKER, _PLAN_SPEC_MARKER
+from cw.codex_plan._tracker import has_pipeline_header, is_plan_of_record
 from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX
 from cw.ticket_snapshot._binding import (
     BindReason,
@@ -59,11 +58,6 @@ _IDENTITY_REASONS: Final = frozenset(
         BindReason.AUTHOR_CONFLICT,
     }
 )
-
-
-def _is_plan_of_record(body: str) -> bool:
-    """Either sign-off marker; the ``approved_plan`` purpose reads only the first."""
-    return _PLAN_SPEC_MARKER in body or _PLAN_SOUNDNESS_MARKER in body
 
 
 def _binding(
@@ -147,7 +141,7 @@ def build_trust_report(
             for purpose in Purpose
         }
         header = has_pipeline_header(comment.body)
-        plan = _is_plan_of_record(comment.body)
+        plan = is_plan_of_record(comment.body)
         audit = PLAN_APPROVED_AUDIT_PREFIX in comment.body
         withheld = _OPERATOR_ONLY if header or plan or audit else frozenset()
         entries.append(

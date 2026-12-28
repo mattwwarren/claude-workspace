@@ -283,8 +283,12 @@ class TestPipelineCommentsNeverGrant:
     @pytest.mark.parametrize("ctx", [_GITHUB, _MCP], ids=["github", "mcp"])
     @pytest.mark.parametrize(
         "body",
-        ["## Pending Verification Scan\n\nA1", "<!-- plan-spec-reviewed: x -->\nplan"],
-        ids=["header", "plan-of-record"],
+        [
+            "## Pending Verification Scan\n\nA1",
+            "<!-- plan-spec-reviewed: x -->\nplan",
+            "<!-- plan-soundness-reviewed: x -->\nplan",
+        ],
+        ids=["header", "plan-of-record", "soundness-only"],
     )
     def test_a_pipeline_comment_is_not_a_granting_comment(
         self, ctx: SnapshotContext, body: str
@@ -294,6 +298,15 @@ class TestPipelineCommentsNeverGrant:
         )
         observation = _observe(snapshot, ctx)
         assert [c["id"] for c in observation.granting_comments] == ["c1"]
+
+    def test_a_soundness_only_comment_cannot_approve_but_still_counts(self) -> None:
+        body = f"<!-- plan-soundness-reviewed: x -->\nwait\n\n{APPROVAL_LINE}\n"
+        snapshot = make_snapshot_from([make_comment("c1", body=body)])
+        observation = _observe(snapshot, _MCP)
+        assert [c["id"] for c in observation.comments] == ["c1"]
+        (entry,) = observation.authority_stream
+        assert entry.operator
+        assert not entry.approver
 
 
 _TOKEN = f"ok\n\n{APPROVAL_LINE}\n"

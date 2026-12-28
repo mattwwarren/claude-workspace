@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import cw
 from cw.codex_plan._result import PlanTurnDocument
-from cw.codex_plan._tracker import is_pipeline_authored
+from cw.codex_plan._tracker import is_pipeline_written
 from cw.contract_manifest import render_stage_prompt
 from cw.contract_manifest._render import _STAGE_DOCS
 from cw.gh import (
@@ -158,7 +158,7 @@ def _provenance_label(
     comment: dict[str, Any], text: str, claimed_ids: Collection[str], held: bool
 ) -> str | None:
     """cw's label for one comment, None for one that may be operator text."""
-    if is_agent_authored(text) or is_pipeline_authored(text):
+    if is_agent_authored(text) or is_pipeline_written(text):
         return AGENT_ANALYSIS_LABEL
     if held:
         return HELD_COMMENT_LABEL
