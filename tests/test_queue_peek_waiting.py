@@ -38,8 +38,12 @@ def test_no_evidence_is_none(tmp_path: Path) -> None:
     assert _describe(tmp_path) is None
 
 
-def test_no_worktree_anywhere_is_none() -> None:
-    assert _describe(info={"worktree_path": None}) is None
+def test_missing_worktree_is_never_read_as_a_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with hold_gate_job(tmp_path / "None", "tests"):
+        assert _describe(info={"worktree_path": None}) is None
 
 
 class TestGateJob:

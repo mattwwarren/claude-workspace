@@ -44,7 +44,7 @@ def _tool_wait(name: str) -> str:
 
 def _background_work_pending(
     task: TicketTask,
-    worktree: Path,
+    worktree: Path | None,
     *,
     parent_idle_min: float | None,
     now: dt.datetime,
@@ -85,7 +85,7 @@ def describe_wait(
     if worktree is not None:
         waits += [f"gate job `{job.name}`" for job in live_gate_jobs(worktree)]
     waits += [_tool_wait(name) for name in info.get("pending_tools", [])]
-    if worktree is not None and _background_work_pending(
+    if _background_work_pending(
         task, worktree, parent_idle_min=parent_idle_min, now=now
     ):
         waits.append(_BACKGROUND_WAIT)
