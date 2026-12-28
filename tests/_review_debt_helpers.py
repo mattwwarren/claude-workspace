@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, TypedDict, Unpack
+
+from pydantic import TypeAdapter
 
 from cw.events import read_events
 from cw.models.review_debt_record import ReviewDebtRecord
@@ -22,6 +24,7 @@ if TYPE_CHECKING:
     import pytest
 
     from cw.models import OrchestratorEventType
+    from cw.models.review_debt_record import ReviewDebtTracker
 
 #: A fixed filing time, so records compare equal across builds.
 DEBT_FILED_AT = datetime(2026, 11, 8, 12, 0, tzinfo=UTC)
@@ -54,7 +57,8 @@ def _debt_entry(**overrides: object) -> DebtEntry:
         line=12,
         evidence="except Exception:\n    pass",
     )
-    return base._replace(**overrides)
+    fields: dict[str, object] = {**base._asdict(), **overrides}
+    return TypeAdapter(DebtEntry).validate_python(fields)
 
 
 class FakeClock:
@@ -67,7 +71,24 @@ class FakeClock:
         return self.now
 
 
-def _debt_ctx(**overrides: object) -> FilingContext:
+class _FilingContextOverrides(TypedDict, total=False):
+    """The :class:`FilingContext` fields :func:`_debt_ctx` can replace."""
+
+    ticket_id: str
+    client: str
+    branch: str
+    ticket_ref: str
+    tracker: ReviewDebtTracker
+    existing: tuple[ReviewDebtRecord, ...] | None
+    visibility: str | None
+    home: str
+    worktrees: tuple[str, ...]
+    budget_s: float
+    clock: Callable[[], float]
+    now: Callable[[], datetime]
+
+
+def _debt_ctx(**overrides: Unpack[_FilingContextOverrides]) -> FilingContext:
     """A GitHub filing context for :data:`DEBT_TICKET`; *overrides* replace fields."""
     base = FilingContext(
         ticket_id=DEBT_TICKET,

@@ -31,8 +31,8 @@ _REFUSED_DISPOSITION_NOTE = (
     "provenance and refuses to run inside a dispatch worker. Re-settle each "
     "finding below with `cw review settle <file> --reason '<why>' --ticket "
     "<ticket> -c <client>`: that records the decision on the cw dev-queue row "
-    "and queues the disposition marker as the ticket's own comment through "
-    "the outbox."
+    "and prints the disposition block. Post that block as its own ticket "
+    "comment, unedited, with your tracker's own tool."
 )
 # Bounded for the same reason the settle section is: the rest of the comment
 # needs the remaining budget, and GitHub caps a body at 65,536 characters. A

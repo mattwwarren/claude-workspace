@@ -61,6 +61,7 @@ from cw.dispatch.claim import _apply_plan_bypass_if_available, _spawn_claimed_ta
 from cw.dispatch.claim.scope_recovery_gate import hold_unready_scope_recovery
 from cw.events import read_events, record_event
 from cw.exceptions import ApproveGateError, RequeueStageError
+from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import (
     DevQueueStore,
     OrchestratorEventType,
@@ -1390,10 +1391,11 @@ class TestApproveCli:
     ) -> None:
         _parked(tmp_path, stations=False)
 
-        output = self._approve("--post-marker")
+        output = self._approve()
 
         assert "nothing was signed or approved" in output
-        assert "marker" not in output
+        assert "auto-dev-plan-approved" not in output
+        assert AGENT_COMMENT_MARKER not in output
         _assert_nothing_signed(_row())
 
     @pytest.mark.parametrize(

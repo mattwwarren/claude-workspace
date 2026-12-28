@@ -82,6 +82,7 @@ from cw.worktree import _git_dir, resolve_task_worktree
 
 if TYPE_CHECKING:
     from cw.models import ClientConfig, DevQueueStore, Session, TicketTask
+    from cw.models.gate_release import GateRelease
 
 
 _log = logging.getLogger(__name__)
@@ -719,6 +720,7 @@ def _approve_ticket_locked(
     plan_reviewed: bool | None = None,
     operator_initiated: bool = False,
     signer: str | None = None,
+    release: GateRelease | None = None,
 ) -> dict[str, str | bool | None]:
     """Lock-free body of :func:`approve_ticket`.
 
@@ -742,19 +744,16 @@ def _approve_ticket_locked(
     the client config, so a Linear-tracked row never pays a doomed ``gh``
     call and a dispatch-driven row -- whose ``worktree_path`` is never
     stamped -- still finds its on-disk ``.cw/plan.md``); the trusted
-    gate-recipe caller (``gate_recipes._act_auto_adopt_plan``) passes
-    ``plan_reviewed=True``
-    explicitly so this function never re-fetches the plan-of-record itself,
-    preserving the no-refetch guarantee ``test_fetch_not_recalled_during_act``
-    enforces.
+    gate-recipe caller (``gate_recipes._act_auto_adopt_plan``) passes a bool
+    explicitly so this function never re-fetches the plan-of-record itself
+    (``test_fetch_not_recalled_during_act``).
 
     ``operator_initiated`` (RFC 0011 A3, GitHub #1160) records caller
     provenance for the proactive finalize hold. ``True`` means "a human typed
     ``cw dev-queue approve``" -- the one caller authorised to RELEASE an armed
     hold, so the force-hold check is skipped entirely and the call falls
     through to the unchanged signoff/plan/advance chain. Every automatic caller
-    (the RFC 0009 gate-recipe reactor, and any future one) simply omits the
-    kwarg.
+    (the RFC 0009 gate-recipe reactor) simply omits the kwarg.
 
     The default direction is deliberately the fail-safe one, mirroring
     ``plan_reviewed``'s "trusted caller passes explicitly" shape but inverted:
@@ -766,12 +765,12 @@ def _approve_ticket_locked(
     is already parked and stays exactly as it is -- and reports
     ``finalize_held=True`` so the caller can emit its own correction event. An
     operator stop before the next stage (#4420) answers an automatic caller the
-    same way, with ``stage_stop_held=True``; a human approve releases that one
-    stop.
+    same way, with ``stage_stop_held=True``; a human approve releases one stop.
 
     ``signer`` (#4042) is the operator login ``approve`` resolved before the
     lock. The advance branch passes it to ``settle_plan_signature``, which
-    refuses a returned plan without it; recipes pass none.
+    refuses a returned plan without it; recipes pass none. ``release`` (#4605)
+    is a recipe's own record, saved on the row with a mutation that lands.
 
     On the direct plan->impl advance of the public/CLI path
     (``plan_reviewed is None``), an approved ``.cw/plan-draft.md`` is promoted
@@ -971,6 +970,7 @@ def _approve_ticket_locked(
         awaiting_signoff=awaiting_signoff,
         plan_requeued=plan_requeued,
         review_stamp=review_stamp,
+        release=release,
     )
 
     return {

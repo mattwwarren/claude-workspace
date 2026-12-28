@@ -166,9 +166,14 @@ from __future__ import annotations
 #     while one of them cannot be matched to a comment yet. A listed comment, and
 #     on GitHub every comment under a hold, grants nothing. Each key is present
 #     only when it says something. A context below 28 reads as neither.
+# v29: added `queue_metadata.gate_releases` (#4605) — the approval gates a gate
+#     recipe released on this row, oldest first: `{recipe, from_stage,
+#     session_id, predicate_snapshot, released_at}`. The key is always present,
+#     `[]` when none. Informational: a worker names the release in its own
+#     comment and decides nothing from it. A context below 29 reads as none.
 # #4331 (no version bump): `review.engine` is `{skill}`; a stale
 #     `guarded_paths` key is ignored.
-CW_CONTEXT_SCHEMA_VERSION = 28
+CW_CONTEXT_SCHEMA_VERSION = 29
 
 # Schema version for ``.cw/context.json`` (the ticket context file, not the
 # ``.claude/cw-context.json`` above). History:

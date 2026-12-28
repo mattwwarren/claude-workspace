@@ -463,8 +463,7 @@ cites one of these.
     post-lock steps; surplus work is dropped only when the next tick re-finds
     it, and is otherwise carried over. Today the post-lock drain caps only
     daemon stops (`MAX_STOP_JOBS_PER_TICK`); every other post-lock job
-    (`StopKind.NOT_A_STOP`: the `gh` gate-recipe audit comments, reviewer
-    requests and conflict repairs) is uncapped by design. — Source:
+    (`StopKind.NOT_A_STOP`: reviewer requests and conflict repairs) is uncapped by design. — Source:
     `src/cw/reconcile/deferred.py` (`MAX_STOP_JOBS_PER_TICK`, #2551;
     `run_post_lock_jobs`, `StopKind.RECOVERABLE`/`CARRIED`/`NOT_A_STOP`); GitHub #1232
 16. A lockless prefetch mirrors its candidate predicate and is bounded: it

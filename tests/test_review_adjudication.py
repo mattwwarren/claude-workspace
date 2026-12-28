@@ -70,7 +70,7 @@ def _diff_with_removed_line(
         "file_window_text": {file: {}},
     }
     kwargs.update(overrides)
-    return CapturedDiff(**kwargs)
+    return CapturedDiff.model_validate(kwargs)
 
 
 def _diff_with_deleted_file(file: str, *removed_lines: str) -> CapturedDiff:
@@ -209,8 +209,8 @@ class TestApplyAdjudicationDispositions:
 
         result = apply_adjudication(verdict, [adj])
 
-        assert result.accepted[0].disposition == "deferred"
         assert result.accepted[0].disposition != "fixed"
+        assert result.accepted[0].disposition == "deferred"
         assert (
             result.accepted[0].disposition_detail
             == "out of scope, handle in follow-up sweep"
@@ -223,8 +223,8 @@ class TestApplyAdjudicationDispositions:
 
         result = apply_adjudication(verdict, [])
 
-        assert result.accepted[0].disposition == "dropped"
         assert result.accepted[0].disposition != "fixed"
+        assert result.accepted[0].disposition == "dropped"
         assert result.accepted[0].disposition_detail == _NO_ENTRY_DETAIL
 
     def test_rejected_adjudication_stamps_rejected(self) -> None:

@@ -62,7 +62,7 @@ elements:
       opencode: {disposition: implemented, ref: {kind: prompt, stage: plan, needle: inbox_read}}
   orch.tracker-post-seam:
     cells:
-      claude-native: {disposition: implemented}
+      claude-native: {disposition: implemented, note: "cw dev-queue approve, cw dev-queue resolve and cw review settle print their comment and post and queue nothing; the orchestrator session posts the printed text with its own tracker tool"}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/outbox_producer.py, symbol: enqueue_prose}, note: "on a non-GitHub tracker the codex verdict is enqueued to the outbox (raw, one part) and the drain delivers it; a refused or duplicate enqueue records review.verdict_comment_skipped, delivery reports outbox.entry_* events"}
       opencode: {disposition: implemented, ref: {kind: prompt, stage: plan, needle: tracker_tool_unavailable}, note: "a raw tracker operation from the prompt, not cw post-comment; S3 makes a missing or failed write loud"}
   orch.comment-provenance-rule:
@@ -78,7 +78,7 @@ elements:
   orch.operator-authority-delta:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_approval.py, symbol: no_authority_delta}, note: "a row approval stands only while no operator-authority comment is newer than it; a --post-marker audit comment counts as one"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_approval.py, symbol: no_authority_delta}, note: "a row approval stands only while no operator-authority comment is newer than it; the audit comment cw dev-queue approve prints carries the agent marker, so it never counts as one"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   orch.fast-path-composition-requires-third-condition:
     cells:
@@ -563,6 +563,11 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: not-applicable, reason: "cw posts the plan after the result persists (cw.codex_plan._post.post_plan_comment)"}
       opencode: {disposition: implemented, ref: {kind: prompt, stage: plan, needle: tracker_tool_unavailable}, note: "failure leg only: opencode has no background-run tool, and a failed post is loud"}
+  plan.gate-release-mention:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: deferred, ref: {kind: ticket, number: 4602}, note: "the codex PLAN comment does not name a gate-recipe release; RFC 0028 P2 has the codex IMPL session's own comment name every release since the last stage. The row and context carry it until then"}
+      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.marker-signoff-requirement:
     cells:
       claude-native: {disposition: implemented}
@@ -804,6 +809,11 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_impl/_result.py, symbol: stamp_impl_result}, note: "cw stamps the git facts over the model sentinel and completes through the door"}
       opencode: {disposition: implemented, ref: {kind: prompt, stage: impl, needle: stage2_impl}}
+  impl.gate-release-mention:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: deferred, ref: {kind: ticket, number: 4602}, note: "codex IMPL posts no comment until RFC 0028 P2; the row and context carry the release until then"}
+      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   impl.emit-through-cw-then-frame:
     cells:
       claude-native: {disposition: implemented}
@@ -1568,6 +1578,11 @@ elements:
     cells:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/finalize_arm.py, symbol: arm}}
+      opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
+  finalize.gate-release-mention:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: deferred, ref: {kind: ticket, number: 4604}, note: "cw posts the codex PR-link comment without the release until RFC 0028 P4; the row and context carry it until then"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   finalize.post-to-linear:
     cells:

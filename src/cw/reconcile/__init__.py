@@ -35,8 +35,8 @@ Lock note: act-phase helpers call ``save_state()`` directly — not
 holds ``sessions_lock`` and re-acquiring the same per-open-fd flock would
 self-deadlock (#387).  Serialisation against concurrent Stop-hook writes
 is enforced by the held lock.  External calls an act phase decides on under
-the lock -- daemon surface stops, review-recipe dispatch, the recipes' gh
-calls (gate audit comments, reviewer request) -- are queued on a
+the lock -- daemon surface stops, review-recipe dispatch, the review
+recipes' reviewer request -- are queued on a
 caller-owned post-lock sink (``deferred``) and run by ``reconcile()`` after
 the lock releases (#1229, #1232); the stop drain is capped per tick
 (``MAX_STOP_JOBS_PER_TICK``, #2551); the mid-turn usage-limit stop is queued

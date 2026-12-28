@@ -23,8 +23,8 @@ _PLAN_MARKER = "<!-- plan-spec-reviewed"
 # operator typed -- a later stage read exactly such a comment as a binding
 # operator directive and exited on an invented blocker reason. Every comment
 # written through post_issue_comment therefore carries this marker unless the
-# caller is relaying a decision the operator made themselves (today only
-# `cw dev-queue approve --post-marker`, which passes operator_authored=True).
+# caller passes operator_authored=True, and so does every comment an operator
+# command prints for its caller to post (approve, resolve, review settle).
 # The consumer-side trust rule lives in .claude/commands/auto-dev.md
 # ("Comment provenance rule"); this constant is the machine-readable half.
 AGENT_COMMENT_MARKER = "<!-- cw-agent-authored -->"

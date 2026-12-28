@@ -112,7 +112,7 @@ def _marker_version(body: str, *, marker: str) -> str | None:
     whitespace. The closure check specifically prevents ``str.split`` from
     silently returning the rest of *body* verbatim, which would leak raw
     plan-of-record text into the predicate_snapshot, the GATE_AUTO_APPROVED
-    event payload, and the public audit comment.
+    event payload, and the release record on the queue row.
     """
     if marker not in body:
         return None

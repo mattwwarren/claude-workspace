@@ -227,8 +227,8 @@ def dev_queue_add(
 
     config = load_orchestrator_config()
     # The flag has exactly one "on" value, so it is a boolean switch at the CLI
-    # (the --post-marker shape) rather than a click.Choice like --signoff;
-    # translate it to the model's Literal here, at the single call site.
+    # rather than a click.Choice like --signoff; translate it to the model's
+    # Literal here, at the single call site.
     hold_finalize_value: Literal["manual"] | None = "manual" if hold_finalize else None
     # Computed once outside the per-ticket loop, matching hold_finalize_value's
     # existing pattern. Only reachable with a value already validated by
