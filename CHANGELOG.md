@@ -17,8 +17,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
-- The worker guard hooks `guard-cwd`, `guard-busy-wait`, `background-tool-guard-pre`, `guard-hook-install`, `guard-git-stash` and `guard-host-kill`: cw no longer refuses a worker's Bash or Monitor calls. Workers already running keep working (#4596).
-- The config keys `busy_wait_guard_enabled`, `busy_wait_guard_repeat_threshold`, `busy_wait_guard_window_seconds` and `background_tool_guard_enabled`. **Before you restart `cw up` or the dispatch loop on this version, delete them from `~/.claude-workspace/orchestrator.yaml` and from any lane in `~/.config/cw/clients.yaml`**: a config that still sets one does not load, and the error names the key (#4596).
+- The worker guard hooks `guard-cwd`, `guard-busy-wait`, `background-tool-guard-pre`, `guard-hook-install`, `guard-git-stash` and `guard-host-kill`: cw no longer refuses a worker's Bash or Monitor calls. The old hook commands in a running worker's settings file still exist and do nothing (#4596).
+- The config keys `busy_wait_guard_enabled`, `busy_wait_guard_repeat_threshold`, `busy_wait_guard_window_seconds` and `background_tool_guard_enabled`. **Before you install or pull this version: drain or stop dispatch, then delete these four keys from `~/.claude-workspace/orchestrator.yaml` and from any lane in `~/.config/cw/clients.yaml`.** The new code rejects them as soon as it is installed or the checkout is updated, before any restart, and a running `cw up` moves onto new code by itself. A config that still sets one does not load, and the error names the key. The `orchestrator.yaml` that cw generates set all four, so most installs need this edit (#4596).
 
 ## [1.136.1] - 2026-12-25
 

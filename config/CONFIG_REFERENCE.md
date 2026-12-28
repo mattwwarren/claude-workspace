@@ -1726,10 +1726,14 @@ naming the key:
 - `busy_wait_guard_window_seconds`
 - `background_tool_guard_enabled`
 
-Delete them from `~/.claude-workspace/orchestrator.yaml` and from any lane in
-`~/.config/cw/clients.yaml` before restarting `cw up` or the dispatch loop. A
-worker that was already running keeps working: the hook commands in its settings
-file still exist and do nothing.
+Before you install or pull the version that removes them: drain or stop
+dispatch, then delete the four keys from
+`~/.claude-workspace/orchestrator.yaml` and from any lane in
+`~/.config/cw/clients.yaml`. The new code rejects them as soon as it is
+installed or the checkout is updated, before any restart, and a running `cw up`
+moves onto new code by itself. The `orchestrator.yaml` that cw generated set all
+four, so most installs need this edit. The old hook commands in a running
+worker's settings file still exist and do nothing.
 
 ### Subagent Spawn Guard (#2211)
 
