@@ -8,9 +8,9 @@ citing it at every plan-stage sentinel emission, and Checkpoint 1's
 equality-gated consumption of the row-side evidence.
 
 Marker language stays out of every evidence site: the
-`<!-- auto-dev-plan-approved: <sha> -->` comment that `cw dev-queue approve
---post-marker` posts (#2194) is a write-only, audit-only record that no Stage 1
-decision logic reads. It embeds the draft fingerprint for display, and the
+`<!-- auto-dev-plan-approved: <sha> -->` comment that `cw dev-queue approve`
+prints for the caller to post (#2194, #4605) is an audit-only record that no
+Stage 1 decision logic reads. It embeds the draft fingerprint for display, and the
 guards below pin that it is never an evidence source.
 """
 
@@ -188,9 +188,9 @@ def test_fingerprint_rule_names_audit_marker_display_only() -> None:
 
 def test_fingerprint_rule_claims_no_comment_transport() -> None:
     """The only evidence transport is sentinel -> session -> dev-queue row ->
-    `cw-context.json`. `--post-marker` (#2194) embeds the fingerprint in an
-    audit marker for display only; a rule advertising a comment channel as
-    evidence points a producer at a path nothing reads."""
+    `cw-context.json`. `cw dev-queue approve` prints the fingerprint in an
+    audit marker (#2194) for display only; a rule advertising a comment channel
+    as evidence points a producer at a path nothing reads."""
     section = _fingerprint_rule_section()
     assert "tracker comment" not in section
     assert "marker comment" not in section

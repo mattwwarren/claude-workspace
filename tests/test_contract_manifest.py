@@ -1058,9 +1058,13 @@ _CODEX_STAGE_TICKETS: dict[str, int] = {}
 #: The C3 ticket (#3062, codex FINALIZE executor); no cell may defer to it once
 #: it lands. Its finalize-stage cells are implemented,
 #: not-applicable, or deferred to one of its follow-ups. #3544 closed its two
-#: deferred cells, so no codex finalize cell defers to a follow-up now.
+#: deferred cells; only the gate-release mention defers now.
 _C3_TICKET = 3062
-_CODEX_FINALIZE_FOLLOW_UPS: frozenset[int] = frozenset()
+#: RFC 0028 P2 and P4 (codex IMPL and codex FINALIZE post their own comments): the
+#: gate-release mentions wait for them (#4605).
+_CODEX_IMPL_TICKET_IO = 4602
+_CODEX_FINALIZE_TICKET_IO = 4604
+_CODEX_FINALIZE_FOLLOW_UPS = frozenset({_CODEX_FINALIZE_TICKET_IO})
 #: The C1 ticket (#3060, codex PLAN executor); no cell may defer to it once it
 #: lands. Its plan-stage cells are implemented, not-applicable,
 #: or deferred to one of its follow-ups: #3912 (the Stage-0 dependency check) and
@@ -1068,7 +1072,7 @@ _CODEX_FINALIZE_FOLLOW_UPS: frozenset[int] = frozenset()
 #: (resume-round parity) and #3465 (the operator-authority delta and comment-path
 #: approval) have landed.
 _C1_TICKET = 3060
-_CODEX_PLAN_FOLLOW_UPS = frozenset({3912, 3909})
+_CODEX_PLAN_FOLLOW_UPS = frozenset({3912, 3909, _CODEX_IMPL_TICKET_IO})
 _C1_RESUME_TICKET = 3464
 #: The IMPL re-entry parity ticket (#3529); no cell may defer to it once it lands.
 _C2_REENTRY_TICKET = 3529
@@ -1077,8 +1081,8 @@ _C2_REENTRY_TICKET = 3529
 #: or deferred to one of its follow-ups. #3530 (tracker-aware plan recovery) left
 #: the set: #3712 (RFC 0019 T2) implements it, so ``impl.orientation`` is a code ref.
 _C2_TICKET = 3061
-#: #3531 (gates 3-5) landed: no codex IMPL cell defers to a follow-up now.
-_CODEX_IMPL_FOLLOW_UPS: frozenset[int] = frozenset()
+#: #3531 (gates 3-5) landed; only the gate-release mention defers now.
+_CODEX_IMPL_FOLLOW_UPS = frozenset({_CODEX_IMPL_TICKET_IO})
 #: The IMPL gates ticket (#3531); no cell may defer to it once it lands.
 _C2_GATES_TICKET = 3531
 # #3055 closed with RFC 0018 S3: its codex review cells moved to #3057 (A2).
@@ -1995,7 +1999,7 @@ def test_codex_finalize_follow_up_cells_cover_the_follow_up_tickets() -> None:
         if isinstance(cell, DeferredDisposition):
             by_ticket[cell.ref.number] = by_ticket.get(cell.ref.number, 0) + 1
     assert set(by_ticket) == _CODEX_FINALIZE_FOLLOW_UPS
-    assert sum(by_ticket.values()) == 0
+    assert sum(by_ticket.values()) == 1
 
 
 def test_no_codex_cell_defers_to_3544() -> None:
@@ -2082,7 +2086,28 @@ def test_codex_finalize_cell_counts() -> None:
     assert counts == {
         "implemented": 48,
         "not-applicable": 45,
+        "deferred": 1,
     }
+
+
+@pytest.mark.parametrize(
+    ("element_id", "ticket"),
+    [
+        ("plan.gate-release-mention", _CODEX_IMPL_TICKET_IO),
+        ("impl.gate-release-mention", _CODEX_IMPL_TICKET_IO),
+        ("finalize.gate-release-mention", _CODEX_FINALIZE_TICKET_IO),
+    ],
+)
+def test_gate_release_mentions_defer_on_codex_to_the_ticket_io_phases(
+    element_id: str, ticket: int
+) -> None:
+    """RFC 0028 P2 and P4 give the codex sessions their own comments (#4605)."""
+    cell = _real_cell(element_id, CODEX_BACKEND)
+    assert isinstance(cell, DeferredDisposition)
+    assert cell.ref.number == ticket
+    native = _real_cell(element_id, "claude-native")
+    assert not isinstance(native, str)
+    assert native.disposition == "implemented"
 
 
 def test_no_cell_defers_to_the_landed_c1_ticket() -> None:
