@@ -225,7 +225,7 @@ Use the **Write tool** to author the concatenated result (the existing body abov
 gh issue edit <TICKET> --repo mattwwarren/claude-workspace --body-file /tmp/body.md
 ```
 
-After append, release the park; the orchestrator does this itself (skip only under `--dry-run`). At the plan stage, save the answered Decisions section with the **Write tool** to a scratch file and run `cw dev-queue resolve <TICKET> -c <CLIENT> --file <decisions.md>`: it records the answers on the row as binding resolutions and requeues it at the same stage. It also prints a relay block; posting that on the ticket with your tracker's own tool is optional. At any other stage, run `cw dev-queue requeue <TICKET> -c <CLIENT>` now that the ticket carries the answers. Never `cw dev-queue add` here: a re-add against a parked row is refused (#1653).
+After append, release the park; the orchestrator does this itself (skip only under `--dry-run`). At the plan stage, save the answered Decisions section with the **Write tool** to a scratch file and run `cw dev-queue resolve <TICKET> -c <CLIENT> --file <decisions.md>`: it records the answers on the row as binding resolutions and requeues it at the same stage. It also prints a relay block; posting that on the ticket with your tracker's own tool is optional. At any other stage, run `cw dev-queue requeue <TICKET> -c <CLIENT>` now that the ticket carries the answers. Never `cw dev-queue add` here: a re-add against a parked row is refused.
 
 #### `blocked` (validated, real `AutoDevResult` with `status=blocked`)
 

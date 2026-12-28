@@ -59,7 +59,7 @@ _PINS: Final[dict[str, int]] = {
     ".claude/commands/ship-it.md": 5,
     ".claude/skills/adopt-pr/SKILL.md": 4,
     ".claude/skills/cw-fanout/SKILL.md": 17,
-    ".claude/skills/cw-followup/SKILL.md": 26,
+    ".claude/skills/cw-followup/SKILL.md": 25,
     ".claude/skills/cw-followup/references/no-sentinel-patterns.md": 5,
     ".claude/skills/cw-orchestration/SKILL.md": 21,
     ".claude/skills/cw-queue-peek/SKILL.md": 11,
