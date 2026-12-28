@@ -283,9 +283,8 @@ def _dispatch_address_review(job: _DispatchJob) -> str | None:
         spawn_create_impl(
             client=job.client_cfg,
             worktree=job.worktree,
-            # The PR number stays the command argument. The rules follow: the
-            # session is already isolated (#4595), and headless=False leaves
-            # cw guard-host-kill off it (#4062).
+            # The PR number stays the command argument. The rules follow because
+            # this session gets them from nowhere else (#4595, #4062).
             prompt=f"/address-review {job.pr_number}\n\n{rules}",
             label=f"address-review-{job.pr_number}",
             # Why: /address-review emits no AUTO_DEV_RESULT and owns no dev-queue

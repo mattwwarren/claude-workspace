@@ -29,7 +29,7 @@ from __future__ import annotations
 #     spawn still in flight parks under its own disposition instead of the
 #     generic phantom_surface).
 # v6: added `lane` (#1946 — the dispatch lane this worker's task sits in, so
-#     the `cw guard-busy-wait` PreToolUse hook can resolve its per-lane config
+#     a PreToolUse hook (`cw agent-spawn-pre`) can resolve its per-lane config
 #     override from inside the hook subprocess. The hook has no cw session or
 #     queue row in hand, only this file; without the key every worker would
 #     resolve the global default and the per-lane knob would be unreachable.

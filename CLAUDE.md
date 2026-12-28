@@ -165,7 +165,7 @@ for interactive contributors only: install it separately with
 `uv run pre-commit install --hook-type pre-push`. With no hook installed,
 `git commit` runs no checks at all and the first failure is in CI; a codex
 fix-cycle commit once shipped unformatted code that way.
-A dispatched worker must not run `pre-commit install` or `pre-commit uninstall`, and never from inside a ticket worktree: hooks are installed only from the main checkout (the shared clone), by the operator, with `uv run pre-commit install --hook-type pre-commit`. `cw guard-hook-install` enforces this for Claude-hosted workers. Codex and opencode workers write no `settings.local.json`, so for them there is no preventive guard; enforcement is the post-hoc `hook-install-python/<client>` check in `cw doctor`, which reports a missing or worker-venv interpreter after the fact.
+A dispatched worker must not run `pre-commit install` or `pre-commit uninstall`, and never from inside a ticket worktree: hooks are installed only from the main checkout (the shared clone), by the operator, with `uv run pre-commit install --hook-type pre-commit`. cw does not refuse the command. The `hook-install-python/<client>` check in `cw doctor` reports a missing or worker-venv interpreter after the fact.
 Both commands rewrite the `.git/hooks` every worktree shares and pin
 `INSTALL_PYTHON` to the venv of the checkout that ran them. `pre-commit install`
 refuses while `core.hooksPath` is set, so unset it first
@@ -705,11 +705,9 @@ stash you never recover silently loses yours.
 - If a stash is unavoidable: `git stash push -u -m "<unique-tag>"`, capture your
   entry's SHA with `git stash list --format='%H %gs'`, restore with
   `git stash apply <sha>` (never `pop`), then re-find the entry by tag and drop it.
-- `cw guard-git-stash` enforces this for Claude-hosted headless workers by
-  refusing the unsafe forms in their Bash calls. Codex and opencode workers
-  write no `settings.local.json`, so for them the rule is prompt-only (the
-  shared stage preamble and the codex fix-prompt scope rules). See
-  [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md#shared-stash-guard-1418).
+- cw does not refuse these forms; workers get the rule from the shared stage
+  preamble and the codex fix-prompt scope rules. See
+  [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md#shared-git-stash-1418).
 
 ### Host-wide kills reach other worktrees (#4062)
 
@@ -721,12 +719,9 @@ worktree's test run, and nothing in that worker's session reports it.
   `$(git rev-parse --show-toplevel)/.cw/` (`mkdir -p` it first) and `kill` that
   pid. Do not keep that file under `$TMPDIR`, which workers can share (#4154).
   `pkill -P <pid>` signals that process's children.
-- `cw guard-host-kill` enforces this for Claude-hosted headless workers by
-  refusing `killall` and unscoped `pkill` in their Bash calls. Codex and
-  opencode workers write no `settings.local.json`, so for them the rule is
-  prompt-only (the shared stage preamble and the codex fix-prompt scope
-  rules). See
-  [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md#host-wide-kill-guard-4062).
+- cw does not refuse these commands; workers get the rule from the shared stage
+  preamble and the codex fix-prompt scope rules. See
+  [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md#host-wide-kills-4062).
 
 ---
 

@@ -93,7 +93,7 @@ Everything else runs to completion or exits with a structured error.
 - When this rule downgrades the status, set `health.downgrade_applied: true` in the structured output. (Distinct from `health.fix_loop_escalated` which signals fix-loop escalation events — see Step 3b.5.)
 
 <!-- el: orch.agent-spawn-typing-rule -->
-**Agent spawn typing rule (#2211):** every spawn at every stage MUST name an explicit `subagent_type` (`"general-purpose"` for real work, `"Read Only Helper"` for an extraction or lookup that must not be able to write). **Never fork.** An unnamed or forked subagent takes no `cw` roster entry, so cw can neither see it start nor stop it (#2017); a fork additionally inherits the parent's tools and its mandate, which is how #2211's read-only helper ended up committing and pushing to a live branch. In a headless worker `cw agent-spawn-pre` refuses an explicit fork outright (exit 2), and refuses an omitted type on the same terms now that every command file's spawn sites are typed (#2253 settled that `review-sweep.md`'s six roles stay prompt-defined `general-purpose` roles, not registered agents).
+**Agent spawn typing rule:** every spawn at every stage MUST name an explicit `subagent_type` (`"general-purpose"` for real work, `"Read Only Helper"` for an extraction or lookup that must not be able to write). **Never fork.** An unnamed or forked subagent takes no `cw` roster entry, so cw can neither see it start nor stop it; a fork additionally inherits the parent's tools and its mandate, so a fork meant only to read can commit and push. This is a rule for you to follow: cw does not check the type. `review-sweep.md`'s six roles are prompt-defined `general-purpose` roles, not registered agents.
 
 <!-- el: orch.agent-spawn-rule -->
 **Agent spawn rule:** every agent prompt in headless mode MUST include BOTH the Friction Protocol block AND the Health Check block. Implementation and fix-loop agents MUST additionally include the Completion Artifacts block (see Subagent Reliability Mitigations section). No spawn has a wall-clock limit: a spawn that returns an error or no result is `agent_block`, and a running agent is never ended because time passed.
@@ -349,8 +349,7 @@ Bash call. Both are covered by rule 3 below.
    unavoidable, use `git stash push -u -m "<unique-tag>"`, capture your
    entry's SHA with `git stash list --format='%H %gs'`, restore with
    `git stash apply <sha>` (never `pop`), then re-find the entry by tag and
-   drop it. `cw guard-git-stash` refuses the unsafe forms in a Claude-hosted
-   headless worker's Bash call (#1418).
+   drop it.
 5. Never wait in a `while` or `until` loop on `pgrep` or `pidof`. Both match
    every process on the host, so another worktree's identical test run keeps
    the loop alive, and `pgrep -f` also matches the loop's own shell, whose
@@ -358,8 +357,7 @@ Bash call. Both are covered by rule 3 below.
    gate job (rule 8), and any other command in the foreground (rules 1 and
    3). If you must wait on something you started,
    wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside
-   a loop is fine. `cw guard-busy-wait` refuses these loops in a Claude-hosted
-   worker's Bash call (#3029).
+   a loop is fine.
 6. Never improvise a Bash command that can stop on a permission prompt. A
    headless session has nobody to answer the prompt, so it sits there until
    the orchestrator closes it: the lane slot stays held and the only way out
@@ -524,8 +522,7 @@ Bash call. Both are covered by rule 3 below.
    worktree's test run dies with yours. Record `$!` in a file under
    `$(git rev-parse --show-toplevel)/.cw/` (`mkdir -p` it first) when you start
    a process, and `kill` that pid. Do not keep that file under `$TMPDIR`, which
-   workers can share. `cw guard-host-kill` refuses `killall` and unscoped
-   `pkill` in a Claude-hosted headless worker's Bash call.
+   workers can share.
 
 `auto-dev-review.md`'s Step 3a dispatch-shape section carries a sibling
 instance of rule 3's principle for reviewer dispatch: a teammate/agent-team

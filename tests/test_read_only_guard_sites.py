@@ -32,10 +32,6 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
         WRITE_ROLE,
         'The "exec" literal checks an existing command prefix. No process runs here.',
     ),
-    ("cli/guard_host_kill.py", "<module>"): (
-        WRITE_ROLE,
-        'not a launch: "exec" is the shell builtin in the wrapper table',
-    ),
     ("codex_review/_roles.py", "_run_codex_with_audit_degrade"): (
         GUARDED,
         "reviewer roles, the engine aggregator and the one-turn engine turn "

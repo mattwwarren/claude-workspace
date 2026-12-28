@@ -2,8 +2,7 @@
 
 The opencode prompts (:mod:`cw.opencode_runner`) and the codex contract renders
 (:mod:`cw.contract_manifest._render`) both open with :func:`_stage_preamble`.
-Its rules reach every runner that has no PreToolUse hook to enforce them. The
-review recipes and the codex fix loop quote single rules from here.
+The review recipes and the codex fix loop quote single rules from here.
 
 Text only: this module imports nothing from ``cw``.
 """
@@ -14,7 +13,7 @@ from typing import Final
 
 # #1418: the one shared-stash rule sentence. It rides the preamble, which the
 # opencode prompts and the codex contract renders (contract_manifest._render)
-# both reuse, so every runner without a PreToolUse hook still gets it. The
+# both reuse, so the opencode and codex workers get it too. The
 # stash stack is one reflog shared by every worktree, hence "pop" is unsafe.
 GIT_STASH_RULE: Final = (
     "Never run `git stash`, `git stash pop` or `git stash clear`: the stash "

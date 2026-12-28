@@ -16,9 +16,9 @@ from typing import TYPE_CHECKING, Any
 import click
 import pytest
 from scripts import inventory_cw_usage as inv
+from scripts.shell_scan import MAX_NESTING
 
 import cw
-from cw.cli._shell_scan import MAX_NESTING
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence

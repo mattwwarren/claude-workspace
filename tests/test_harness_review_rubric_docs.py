@@ -35,14 +35,12 @@ _PRINCIPLE_NEEDLES = (
     "restricts what a harness can do",
     "is solved in this repository "
     "(a reviewer, review extras, repository config), not in cw",
-    "to a new launch site is not a new layer",
     "It does not change the operator gates.",
 )
 _ANTI_PATTERN_NEEDLES = (
     "17. Restricting the harness from inside cw",
     "new or widened cw-side sandbox",
     "because this repository develops cw",
-    "to a new launch site is not a new layer",
 )
 _RUBRIC_NEEDLES = (
     "Applies only when the diff touches a file under",

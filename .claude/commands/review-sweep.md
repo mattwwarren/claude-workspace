@@ -136,8 +136,7 @@ Each additional agent gets the same diff and output rules.
 names above exists in `.claude/agents/` — they are prompt-defined roles, and
 every one of them already ran as an implicitly-general-purpose agent. Naming
 `general-purpose` explicitly is therefore behavior-preserving, and it is what
-makes this file's spawn sites legible to `cw agent-spawn-pre`, which refuses an
-unnamed spawn in a headless worker. The **Focus**/**When to Spawn** cell stays
+states what each of this file's spawns is allowed to do. The **Focus**/**When to Spawn** cell stays
 the spawn prompt; the role name goes in the prompt too, not in `subagent_type`.
 #2253 decided that all six stay prompt-defined roles on `general-purpose`. Do not
 mint agent files for them, and do not write a role in kebab-case, which reads as

@@ -469,9 +469,8 @@ cites one of these.
     configuration and skills, so a change adds no cw-side sandbox, guard or
     hardening layer that restricts what a harness can do; a problem that only
     arises because this repository develops cw is solved in this repository (a
-    reviewer, review extras, repository config), not in cw. Extending a guard
-    that this repository's tests already require to a new launch site is not a
-    new layer. It does not change the operator gates. — Source: GitHub #4328
+    reviewer, review extras, repository config), not in cw. It does not change
+    the operator gates. — Source: GitHub #4328
 18. A new PR workflow leaves its PR open with auto-merge off for a human to
     merge unless the owner opts that repository into unattended merge, and
     relaxing a stage stop never opts it in; this applies to new setups only
@@ -599,9 +598,8 @@ principle, grounded in the same source document.
     hardening layer that narrows what a harness can do; or a change under
     `src/cw/` whose only motivating problem arises because this repository
     develops cw, where a reviewer, review extras or repository config would
-    have solved it. Extending a guard that this repository's tests already
-    require to a new launch site is not a new layer. The operator gates are not
-    an instance of this. — Source: GitHub #4328
+    have solved it. The operator gates are not an instance of this. — Source:
+    GitHub #4328
 18. Silently enabling auto-merge while relaxing a stage stop, making unattended
     merge a default for new setups, or having the orchestrator or pipeline
     merge a PR that a new setup left for a human. An existing setup that keeps

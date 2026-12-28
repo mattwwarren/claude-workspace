@@ -43,7 +43,7 @@ _USER_SETTINGS_FILENAMES = ("settings.json", "settings.local.json")
 # Matches every spelling of the injected command: the legacy bare
 # ``cw signal-stop``, the #2226 shell-guarded form, and an absolute-path
 # invocation such as ``/opt/bin/cw signal-stop``. Deliberately narrow — sibling
-# user-level cw hooks (``cw guard-cwd``, ``cw orchestrate status``) are
+# user-level cw hooks (``cw agent-spawn-pre``, ``cw orchestrate status``) are
 # legitimate config and must not match.
 _STOP_HOOK_PATTERN = re.compile(r"\bcw\s+signal-stop\b")
 

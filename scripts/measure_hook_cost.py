@@ -1,4 +1,4 @@
-"""Measure wall-clock cost of cw's four dispatch-worktree hook commands (#2229).
+"""Measure wall-clock cost of cw's two dispatch-worktree hook commands (#2229).
 
 Run: uv run python scripts/measure_hook_cost.py --worktree "$PWD" \
     --cw-bin "$PWD/.venv/bin" --iterations 30 --out .cw/hook-cost-before.txt
@@ -28,7 +28,7 @@ MS_PER_S = 1000.0
 CTX = Path(".claude/cw-context.json")
 STATE = Path(".local/share/cw/sessions.json")
 CONFIGS = (Path(".config/cw/clients.yaml"), Path(".claude-workspace/orchestrator.yaml"))
-SUFFIXES = ("signal-stop", "guard-cwd", "guard-busy-wait", "agent-spawn-pre")
+SUFFIXES = ("signal-stop", "agent-spawn-pre")
 HEADLESS = "stop: headless no-sentinel"
 # (label, command, payload extras, context session_id); "@@" -> call index
 Case = tuple[str, str, dict[str, object], str | None]
@@ -44,11 +44,8 @@ def _cases(worktree: Path, tuid: str) -> list[Case]:
     hooks = [h["command"] for g in cfg["hooks"].values() for e in g for h in e["hooks"]]
     cmd = {s: next((h for h in hooks if h.endswith(s)), "") for s in SUFFIXES}
     if not all(cmd.values()):
-        msg = "settings.local.json lacks one of the four cw hook commands"
+        msg = "settings.local.json lacks one of the two cw hook commands"
         raise SystemExit(msg)
-    fg = {"tool_name": "Bash", "tool_input": {"command": "echo @@"}}
-    bg_in = {"command": "ls", "run_in_background": True}
-    bg = {"tool_name": "Bash", "tool_input": bg_in}
     stop = cmd["signal-stop"]
     return [
         ("python -c pass", "python -c pass", {}, None),
@@ -56,9 +53,6 @@ def _cases(worktree: Path, tuid: str) -> list[Case]:
         ("stop: deferral turn", stop, {"background_tasks": [{"id": "t1"}]}, None),
         ("stop: no-op turn", stop, {}, "no-such-session"),
         (HEADLESS, stop, {"session_id": tuid}, None),
-        ("guard-cwd", cmd["guard-cwd"], fg, None),
-        ("guard-busy-wait fg", cmd["guard-busy-wait"], fg, None),
-        ("guard-busy-wait bg", cmd["guard-busy-wait"], bg, None),
         ("agent-spawn-pre", cmd["agent-spawn-pre"], {"tool_name": "Agent"}, None),
     ]
 
@@ -119,14 +113,10 @@ def _measure(args: argparse.Namespace, worktree: Path, tmp: Path) -> str:
     out = [f"{head}  sessions={count}  transcript={TRANSCRIPT_BYTES} bytes"]
     out += [f"hook: {cmd}" for cmd in sorted({c[1] for c in cases[2:]})]
     out.append(f"{'case':28} {'med ms':>8} {'p95 ms':>8}  (every hook exit is 0)")
-    medians = {}
     for label, command, extra, _sid in cases:
         cmd = command.replace(str(worktree / CTX), str(scratch[label] / CTX))
         row = _time_case(extra, scratch[label], cmd, env, args.iterations)
-        medians[label] = float(row.split()[0])
         out.append(f"{label:28} {row}")
-    total = medians["guard-cwd"] + medians["guard-busy-wait fg"]
-    out.append(f"{'Bash-call total (sequential)':28} {total:8.1f}")
     return "\n".join(out).replace(str(worktree), "<worktree>") + "\n"
 
 

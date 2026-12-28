@@ -795,44 +795,6 @@
      ],
      "default": null
     },
-    "busy_wait_guard_enabled": {
-     "anyOf": [
-      {
-       "type": "boolean"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Busy Wait Guard Enabled"
-    },
-    "busy_wait_guard_repeat_threshold": {
-     "anyOf": [
-      {
-       "minimum": 2,
-       "type": "integer"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Busy Wait Guard Repeat Threshold"
-    },
-    "busy_wait_guard_window_seconds": {
-     "anyOf": [
-      {
-       "minimum": 1,
-       "type": "integer"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Busy Wait Guard Window Seconds"
-    },
     "disposition_drift_check_enabled": {
      "anyOf": [
       {
@@ -856,18 +818,6 @@
      ],
      "default": null,
      "title": "Subagent Spawn Guard Enabled"
-    },
-    "background_tool_guard_enabled": {
-     "anyOf": [
-      {
-       "type": "boolean"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Background Tool Guard Enabled"
     },
     "pipeline": {
      "anyOf": [
@@ -1634,23 +1584,6 @@
      "$ref": "#/$defs/ReapPolicy",
      "default": "signal_only"
     },
-    "busy_wait_guard_enabled": {
-     "default": true,
-     "title": "Busy Wait Guard Enabled",
-     "type": "boolean"
-    },
-    "busy_wait_guard_repeat_threshold": {
-     "default": 3,
-     "minimum": 2,
-     "title": "Busy Wait Guard Repeat Threshold",
-     "type": "integer"
-    },
-    "busy_wait_guard_window_seconds": {
-     "default": 300,
-     "minimum": 1,
-     "title": "Busy Wait Guard Window Seconds",
-     "type": "integer"
-    },
     "disposition_drift_check_enabled": {
      "default": true,
      "title": "Disposition Drift Check Enabled",
@@ -1659,11 +1592,6 @@
     "subagent_spawn_guard_enabled": {
      "default": true,
      "title": "Subagent Spawn Guard Enabled",
-     "type": "boolean"
-    },
-    "background_tool_guard_enabled": {
-     "default": true,
-     "title": "Background Tool Guard Enabled",
      "type": "boolean"
     },
     "sentinel_unrouted_check_seconds": {
@@ -2115,44 +2043,6 @@
        ],
        "default": null
       },
-      "busy_wait_guard_enabled": {
-       "anyOf": [
-        {
-         "type": "boolean"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Busy Wait Guard Enabled"
-      },
-      "busy_wait_guard_repeat_threshold": {
-       "anyOf": [
-        {
-         "minimum": 2,
-         "type": "integer"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Busy Wait Guard Repeat Threshold"
-      },
-      "busy_wait_guard_window_seconds": {
-       "anyOf": [
-        {
-         "minimum": 1,
-         "type": "integer"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Busy Wait Guard Window Seconds"
-      },
       "disposition_drift_check_enabled": {
        "anyOf": [
         {
@@ -2176,18 +2066,6 @@
        ],
        "default": null,
        "title": "Subagent Spawn Guard Enabled"
-      },
-      "background_tool_guard_enabled": {
-       "anyOf": [
-        {
-         "type": "boolean"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Background Tool Guard Enabled"
       },
       "pipeline": {
        "anyOf": [
@@ -3671,23 +3549,6 @@
      "$ref": "#/$defs/ReapPolicy",
      "default": "signal_only"
     },
-    "busy_wait_guard_enabled": {
-     "default": true,
-     "title": "Busy Wait Guard Enabled",
-     "type": "boolean"
-    },
-    "busy_wait_guard_repeat_threshold": {
-     "default": 3,
-     "minimum": 2,
-     "title": "Busy Wait Guard Repeat Threshold",
-     "type": "integer"
-    },
-    "busy_wait_guard_window_seconds": {
-     "default": 300,
-     "minimum": 1,
-     "title": "Busy Wait Guard Window Seconds",
-     "type": "integer"
-    },
     "disposition_drift_check_enabled": {
      "default": true,
      "title": "Disposition Drift Check Enabled",
@@ -3696,11 +3557,6 @@
     "subagent_spawn_guard_enabled": {
      "default": true,
      "title": "Subagent Spawn Guard Enabled",
-     "type": "boolean"
-    },
-    "background_tool_guard_enabled": {
-     "default": true,
-     "title": "Background Tool Guard Enabled",
      "type": "boolean"
     },
     "sentinel_unrouted_check_seconds": {
@@ -4153,44 +4009,6 @@
      ],
      "default": null
     },
-    "busy_wait_guard_enabled": {
-     "anyOf": [
-      {
-       "type": "boolean"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Busy Wait Guard Enabled"
-    },
-    "busy_wait_guard_repeat_threshold": {
-     "anyOf": [
-      {
-       "minimum": 2,
-       "type": "integer"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Busy Wait Guard Repeat Threshold"
-    },
-    "busy_wait_guard_window_seconds": {
-     "anyOf": [
-      {
-       "minimum": 1,
-       "type": "integer"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Busy Wait Guard Window Seconds"
-    },
     "disposition_drift_check_enabled": {
      "anyOf": [
       {
@@ -4214,18 +4032,6 @@
      ],
      "default": null,
      "title": "Subagent Spawn Guard Enabled"
-    },
-    "background_tool_guard_enabled": {
-     "anyOf": [
-      {
-       "type": "boolean"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Background Tool Guard Enabled"
     },
     "pipeline": {
      "anyOf": [
@@ -4473,12 +4279,8 @@
    "event_inbox_retention_count": 2000,
    "event_archive_retention_days": 30,
    "reap_policy": "signal_only",
-   "busy_wait_guard_enabled": true,
-   "busy_wait_guard_repeat_threshold": 3,
-   "busy_wait_guard_window_seconds": 300,
    "disposition_drift_check_enabled": true,
    "subagent_spawn_guard_enabled": true,
-   "background_tool_guard_enabled": true,
    "sentinel_unrouted_check_seconds": 300,
    "max_parallel_clients": null,
    "per_client_ceiling": {},
@@ -4571,12 +4373,8 @@
    "paused": false,
    "description": "",
    "reap_policy": null,
-   "busy_wait_guard_enabled": null,
-   "busy_wait_guard_repeat_threshold": null,
-   "busy_wait_guard_window_seconds": null,
    "disposition_drift_check_enabled": null,
    "subagent_spawn_guard_enabled": null,
-   "background_tool_guard_enabled": null,
    "pipeline": null,
    "worker_profile": null,
    "signoff": null,

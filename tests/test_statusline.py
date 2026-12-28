@@ -658,7 +658,7 @@ class TestNeverRaises:
     def test_unexpected_error_degrades_to_empty(
         self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The outer guard mirrors ``cw guard-cwd``'s must-never-crash idiom."""
+        """An unexpected error renders an empty segment and never crashes."""
 
         def _boom() -> dict[str, object]:
             msg = "clients.yaml exploded"
