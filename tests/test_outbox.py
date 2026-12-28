@@ -29,13 +29,14 @@ from pydantic import ValidationError
 
 import cw.outbox as outbox_pkg
 from cw._lock_guard import (
-    CwLockOrderError,
     HeldLock,
     LockRank,
     held_locks,
 )
+from cw.atomic import atomic_write_text
 from cw.config import sessions_lock, state_dir
 from cw.dev_queue.storage import dev_queue_lock
+from cw.exceptions import CwLockOrderError
 from cw.history import _history_lock
 from cw.launch_marker import (
     LaunchOwnerState,
@@ -400,7 +401,7 @@ class TestEnqueue:
     def test_oserror_on_write_raises_outbox_record_error(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        real = _layout.atomic_write_text
+        real = atomic_write_text
 
         def fail_on_record(path: Path, text: str) -> None:
             if path.suffix == ".json":
