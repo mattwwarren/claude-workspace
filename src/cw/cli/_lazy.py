@@ -76,7 +76,7 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
     "agent-spawn-pre": LazyCommand(
         "cw.cli.agent_spawn_stamp",
         "agent_spawn_pre",
-        "Apply the spawn-shape policy, then mark the spawn unresolved.",
+        "Apply the named-spawn policy, then mark the spawn unresolved.",
     ),
     "agent-spawn-verify": LazyCommand(
         "cw.cli.agent_spawn_verify",

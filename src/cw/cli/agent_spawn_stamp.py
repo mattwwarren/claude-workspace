@@ -144,14 +144,13 @@ def _adjust_unresolved_count(delta: int, payload: dict[str, object] | None) -> N
 
 @main.command(name="agent-spawn-pre")
 def agent_spawn_pre() -> None:
-    """Apply the spawn-shape policy, then mark the spawn unresolved.
+    """Apply the named-spawn policy, then mark the spawn unresolved.
 
     Reads the PreToolUse hook JSON from stdin **once** and hands it to both
     :func:`cw.cli._subagent_policy.classify_spawn` and the stamp. Exits 0 in
-    every case except a refused spawn shape — an explicit fork, no
-    ``subagent_type`` named at all, or a non-blank ``name`` (#2688) — which
-    exits 2; see module docstring. A refusal writes only the stderr reason:
-    no stamp, no event.
+    every case except a spawn with a non-blank ``name`` (#2688), which exits
+    2; see module docstring. A refusal writes only the stderr reason: no
+    stamp, no event.
 
     :func:`~cw.cli._hook_io.enforce` signals that refusal with
     ``sys.exit(2)``, i.e. ``SystemExit``, which is not an ``Exception`` and
