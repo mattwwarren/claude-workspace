@@ -544,9 +544,9 @@ def _write_hook_context(
         # to canonicalize symlinks, matching check_not_main_checkout's compare.
         "worktree_path": str(worktree.resolve()),
         # Why (#766): the operator's main checkout — the FORBIDDEN path for any
-        # git mutation from a dispatch worker. A PreToolUse hook or guard script
-        # reads this to block git commit/push when the resolved repo root matches
-        # this path, preventing the isolation breach proven in the #766 transcript.
+        # git mutation from a dispatch worker. The stage docs run
+        # check_not_main_checkout.py, which reads this and fails when the current
+        # repo root matches it: the isolation breach in the #766 transcript.
         "workspace_path": str(workspace_path.resolve())
         if workspace_path is not None
         else None,

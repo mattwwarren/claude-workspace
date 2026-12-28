@@ -5234,9 +5234,9 @@ class TestCwContextWorkspacePath:
     """Tests for the workspace_path field added to cw-context.json (#766).
 
     The field carries the operator's main checkout path — the FORBIDDEN
-    destination for any git mutation from a dispatch worker.  A guard script
-    or PreToolUse hook reads it to block git commit/push when the resolved
-    repo root matches this path.
+    destination for any git mutation from a dispatch worker.
+    ``check_not_main_checkout.py`` reads it and fails when the current repo
+    root matches this path.
     """
 
     def test_workspace_path_written_from_client(
