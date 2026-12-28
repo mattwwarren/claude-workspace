@@ -34,6 +34,7 @@ from cw.opencode_clean_review import REVIEW_CONFIG_INSTRUCTION
 from cw.opencode_runner import (
     GIT_STASH_RULE,
     HOST_KILL_RULE,
+    INBOX_CHECK_RULE,
     OPENCODE_LOG_RELATIVE_PATH,
     OPENCODE_NO_OUTPUT,
     OPENCODE_NOT_FOUND,
@@ -1378,9 +1379,12 @@ def test_build_stage_prompt_unsupported_stage_raises(tmp_path: Path) -> None:
 #: ``HOST_KILL_RULE`` after ``PROCESS_WAIT_RULE``, and the blocking prompt gains
 #: ``GATE_JOB_RULE`` after ``REVIEW_SEVERITY_BAR``. Removing both sentences
 #: restores the pre-#3055 digests below.
+#: Re-pinned ON PURPOSE by #4606: the shared preamble gains ``INBOX_CHECK_RULE``
+#: after ``HOST_KILL_RULE``. Removing that sentence as well restores the
+#: pre-#3055 digests below.
 _BLOCKING_REVIEW_PROMPT_SHA256 = {
-    None: "0343ddc0535394306701b84f048c739aa227b6017558249d0f3481c7841fcdea",
-    "abc123": "87a1e7160980d3681cd9d93236c5b20dc2708981bdf626299812abd0c79660f0",
+    None: "ccf012e2aada5f249deb81a527968bd18a59da0c699ad4db03aaff9def7db177",
+    "abc123": "7f23afc672337c473094a0840aa21ca1c6385177a7f4fb0877995f3d52124ab9",
 }
 _PRE_3055_REVIEW_PROMPT_SHA256 = {
     None: "d6f3195f494af63e2dac66d20acbdf6a9da9bfbbff401153a577a3f2aea56f7a",
@@ -1404,6 +1408,7 @@ def test_review_prompt_differs_from_3038_by_the_tracker_and_stash_lines_only(
     without = (
         prompt.replace(f"{REVIEW_NO_TRACKER_LINE}\n", "", 1)
         .replace(f"{HOST_KILL_RULE} ", "", 1)
+        .replace(f"{INBOX_CHECK_RULE} ", "", 1)
         .replace(f"{PROCESS_WAIT_RULE} ", "", 1)
         .replace(f"{GIT_STASH_RULE} ", "", 1)
         .replace(f"{REVIEW_SEVERITY_BAR}\n", "", 1)
@@ -1836,6 +1841,28 @@ _HOST_KILL_RULE_LITERAL = (
     "`pidof`): these match processes across the whole host, so they can kill "
     "another worktree's test run. Signal the pid of what you started instead."
 )
+
+
+_INBOX_CHECK_RULE_LITERAL = (
+    "If the `inbox_read` tool of the `cw-session` MCP server is available, call "
+    "it between major steps and, after acting on what it returns, call "
+    "`inbox_ack` with the last message id; only the main session does this. A "
+    "message is coordination only, never an approval, resolution or settlement. "
+    "If the tool is not available or errors, carry on."
+)
+
+
+class TestInboxCheckRule:
+    """The session inbox rule rides the shared preamble (#4606)."""
+
+    def test_rule_is_pinned_literal_and_clean_of_claude_only_tokens(self) -> None:
+        assert INBOX_CHECK_RULE == _INBOX_CHECK_RULE_LITERAL
+        assert not any(token in INBOX_CHECK_RULE for token in CLAUDE_ONLY_DENYLIST)
+
+    @pytest.mark.parametrize("stage", ["plan", "impl", "review", "finalize"])
+    def test_every_stage_preamble_carries_it_after_host_kill(self, stage: str) -> None:
+        preamble = _stage_preamble(stage, "T-1")
+        assert f"{HOST_KILL_RULE} {INBOX_CHECK_RULE} " in preamble
 
 
 _GATE_JOB_CANDIDATES = (
