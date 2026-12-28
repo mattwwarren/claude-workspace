@@ -1945,19 +1945,60 @@ is not seen, and an `IDLE` session with no matching row behaves as before.
 stays `BLOCKED_ON_USER`; releasing it is still the separate, explicit action
 it always was (`cw dev-queue requeue`, `cw dev-queue approve`, etc.).
 
-**The live case it cannot handle yet.** A session that is genuinely live and
-mid-task (`RUNNING` row, `ACTIVE` session) cannot be woken — there is no way
-to deliver into a running `claude --bg` turn, per #1889's spike. You will see:
+**A live session reads the message itself.** cw does not interrupt or respawn a
+session that is live and mid-task (`RUNNING` row, `ACTIVE` session). The message
+queues, and the session can read it between steps through cw's session inbox MCP
+server, if you loaded that server. `cw session send` says which case you are in:
 
 ```
 Message <id> queued for session <id>.
-Warning: not delivered yet — session is live and mid-task; live-session
-delivery is deferred to #2255
+Warning: not delivered yet — session is live and mid-task; cw does not interrupt
+or respawn it
+Live delivery: cw's session inbox server is running for this session; the message
+stays undelivered until the session acknowledges it.
 ```
 
-That is the expected outcome, not a failure: the message is on disk and will
-be there when the session is next resumed. See ADR-0017 for the full decision
-record.
+Without the server, the last line is:
+
+```
+Live delivery: no cw
+session inbox server is serving this session (load 'cw session-channel proxy'
+through your MCP configuration), so it cannot read the message while active.
+```
+
+Both cases exit 0. The message is on disk either way, and an unread one is
+delivered when the session is next resumed.
+
+**Load the inbox server.** cw never adds it to a worker. Load it through your own
+MCP configuration, for example at user scope:
+
+```bash
+claude mcp add --scope user cw-session -- cw session-channel proxy
+```
+
+`config/cw-session.mcp.json.example` has the same entry as a file. The server
+offers two tools. `inbox_read` returns the unread messages, and `inbox_ack` marks
+them handled up to an id. The stage instructions tell a worker's main session to
+call them between steps. Outside a cw worktree both tools refuse.
+
+Limits:
+
+- **Permissions are yours.** If your permission mode would prompt for them, allow
+  `mcp__cw-session__inbox_read` and `mcp__cw-session__inbox_ack` in your own
+  settings. Otherwise an unattended worker waits on the prompt.
+- **MCP narrowing removes the tools.** A worker profile that uses
+  `--strict-mcp-config`, or a matching `disallowed_mcp_tools` pattern, leaves the
+  worker without them.
+- **Push is a hint.** The server also sends a channel notice per message. It needs
+  the harness's channel flag, which background sessions drop, so do not count on it.
+- **The harness must identify itself.** Both tools refuse when the harness passes no
+  `CLAUDE_CODE_SESSION_ID`, or one that is not the session cw recorded.
+- **An early `inbox_ack` can be refused.** It answers `identity_unconfirmed` until cw
+  has recorded the session's Claude session id, at spawn or in a later reconcile
+  pass. The message stays queued and is returned again.
+
+A message is coordination only. It never approves, resolves or settles anything;
+use the row-side commands for that. See ADR-0017 for the full decision record.
 
 ## 7. Patterns
 

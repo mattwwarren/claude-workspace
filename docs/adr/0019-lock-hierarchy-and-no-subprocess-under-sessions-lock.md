@@ -144,6 +144,10 @@ keeps that order and extends it to every other state-file lock.
     lock, which guards only short record writes. No subprocess runs under
     any lock: gh calls hold only this lease, never the `outbox` lock or
     `sessions_lock`.
+  - `session_inbox.hold_server_presence`: a per-server liveness marker held
+    for the MCP server's life (#4606), on a file only its holder locks
+    exclusively. The prober (`server_present`) takes `LOCK_SH | LOCK_NB` while
+    holding nothing, so neither side can wait on the other.
 
 ## Consequences
 

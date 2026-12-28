@@ -512,6 +512,9 @@ running.
 `cw-operator` topic) and `cw pr-channel serve` (default `127.0.0.1:8788`) push events into
 subscribed Claude sessions; `cw up` runs both next to the dispatch loop. Wire
 `cw queue-channel proxy`, `cw pr-channel proxy`, and `cw operator-channel proxy` into `.mcp.json` (examples in `config/*.mcp.json.example`).
+`cw session-channel proxy` is different: it needs no server and gives an active session the
+tools `inbox_read` and `inbox_ack` for the messages you queue with `cw session send`. cw adds
+it to no worker; load it in your own MCP configuration and allow the two tools there.
 `cw orchestrator-start` wires `cw-operator` per session and writes no hook or context
 files. That launch is `claude --bg`, and push delivery in it is unconfirmed (#4031): do not
 rely on its pushes alone; read `cw dev-queue tasks -c <client>`. To attach one session by
