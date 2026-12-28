@@ -41,6 +41,7 @@ from cw.ticket_snapshot._fetch import snapshot_from_github
 from cw.ticket_snapshot._models import (
     SnapshotComment,
     SnapshotRowMovedError,
+    SnapshotUnreadableError,
     SnapshotUntrustedError,
     TicketSnapshot,
 )
@@ -58,6 +59,7 @@ ROW_MOVED_ATTEMPTS = 3
 _ROW_MOVED_MESSAGE = (
     "the queue row's snapshot kept changing while this one was compared with it"
 )
+_UNREADABLE_MESSAGE = "the queue row's snapshot could not be read for comparison"
 
 
 @dataclass(frozen=True)
@@ -341,11 +343,16 @@ def carry_conflicts(stale: TicketSnapshot) -> None:
     A document that arrives too late to be the row's snapshot still restrains:
     a comment id it reported with another author is flagged on the current one.
     The current snapshot keeps its ``fetched_at`` and is never overwritten by an
-    older copy; :class:`SnapshotRowMovedError` is raised when the row keeps
-    changing. Nothing to compare with is nothing to carry.
+    older copy. An absent row, or a row with no snapshot, is nothing to carry.
+
+    Raises :class:`SnapshotUnreadableError` when the row or its stored snapshot
+    cannot be read, and :class:`SnapshotRowMovedError` when the row keeps
+    changing: the caller keeps the document and tries again.
     """
     for _ in range(ROW_MOVED_ATTEMPTS):
         current = previous_snapshot_status(stale.ticket_id, stale.client)
+        if not current.readable:
+            raise SnapshotUnreadableError(_UNREADABLE_MESSAGE)
         if current.snapshot is None:
             return
         flagged, newly = flag_author_conflicts(current.snapshot, stale)

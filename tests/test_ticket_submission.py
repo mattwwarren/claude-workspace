@@ -39,6 +39,7 @@ from cw.ticket_snapshot import (
     record_snapshot,
     remove_pending,
     snapshot_from_document,
+    snapshot_path,
     write_snapshot,
 )
 from cw.ticket_snapshot._pending import MAX_SUBMISSION_BYTES, REJECTED_DIR_NAME
@@ -68,7 +69,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from cw.models import OrchestratorEvent
+    from cw.models import OrchestratorEvent, TicketTask
     from cw.ticket_snapshot import SnapshotRecord
 
 SID = "sess-run"
@@ -528,10 +529,38 @@ def test_carry_conflicts_gives_up_after_three_moves_and_keeps_the_file(
     assert [c.author_conflict for c in _stored().comments] == [False]
 
 
-def test_carry_conflicts_has_nothing_to_flag_without_a_row_snapshot() -> None:
-    seed_queue([make_task()])
+@pytest.mark.usefixtures("linear_client")
+def test_an_unreadable_row_snapshot_keeps_the_superseded_submission(
+    worktree: Path,
+) -> None:
+    seeded_row(_snapshot("u1", at=NOW))
+    digest = queue_row(ACME_TICKET).snapshot_digest
+    assert digest is not None
+    stored_file = snapshot_path(ACME, digest)
+    original = stored_file.read_bytes()
+    stored_file.write_bytes(b"{}")
+    _write(worktree, _envelope(_document(("c1", "u2")), at=OLD), at=OLD)
+
+    _ingest(worktree)
+
+    (name,) = list_pending(worktree)
+    assert name.endswith(".retry.json")
+    assert [p["reason"] for p in _degraded()] == ["record_failed"]
+
+    stored_file.write_bytes(original)
+    _ingest(worktree)
+
+    assert list_pending(worktree) == []
+    assert [c.author_conflict for c in _stored().comments] == [True]
+
+
+@pytest.mark.parametrize("rows", [[], [make_task()]], ids=["no_row", "no_snapshot"])
+def test_carry_conflicts_has_nothing_to_flag_without_a_row_snapshot(
+    rows: list[TicketTask],
+) -> None:
+    seed_queue(rows)
     carry_conflicts(_snapshot("u2", at=OLD))
-    assert queue_row(ACME_TICKET).snapshot_digest is None
+    assert events_of(OrchestratorEventType.TICKET_SNAPSHOT_RECORDED) == []
 
 
 # --- bounds ---
