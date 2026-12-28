@@ -110,9 +110,11 @@ def _history(
     sessions: list[Session],
     *,
     now: str = NOW,
-    **extra: object,
+    row_ends_at: datetime | None = None,
 ) -> ReviewHistory:
-    return history_for(task, tmp_path, sessions=sessions, now=now, **extra)
+    return history_for(
+        task, tmp_path, sessions=sessions, now=now, row_ends_at=row_ends_at
+    )
 
 
 def _history_without_now(
