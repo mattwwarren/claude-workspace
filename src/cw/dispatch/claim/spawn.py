@@ -33,6 +33,7 @@ from cw.dev_queue.stage_entry import PlanSignatureHoldError, enter_stage
 from cw.dispatch.claim.claimed_row import _stamp_spawn_success
 from cw.dispatch.claim.events import _emit_worktree_occupied_skip_event
 from cw.dispatch.claim.outcome import _SpawnOutcome, park_before_spawn
+from cw.dispatch.claim.plan_copy import park_plan_copy, restore_impl_plan
 from cw.dispatch.claim.preflight_reach import preflight_before_spawn
 from cw.dispatch.claim.worktree_setup import run_worktree_setup
 from cw.events import record_event
@@ -59,6 +60,7 @@ from cw.models.scope_recovery import (
     PLAN_SIGNATURE_HOLD_DISPOSITION,
     awaits_plan_signature,
 )
+from cw.plan_copy import PlanCopyRefusedError, PlanCopyWriteError
 from cw.pr_hydrate import _resolve_repo_slug
 from cw.queue_rows import (
     _park_running_task_blocked_on_user,
@@ -254,6 +256,7 @@ def _apply_plan_bypass_if_available(
         # executor.spawn(stage=task.stage, ...) below builds the IMPL
         # prompt, not PLAN.
         enter_stage(task, stored_task.stage, entered_at=stored_task.stage_entered_at)
+        task.plan_copy_fingerprint = stored_task.plan_copy_fingerprint
         _log.info(
             "dispatch: %r has an approved, signed-off plan already"
             " on disk (%s) -- bypassing Stage 1 and spawning at"
@@ -305,6 +308,8 @@ def _handle_claim_refusal(
     client: ClientConfig,
     exc: (
         HookContextConflictError
+        | PlanCopyRefusedError
+        | PlanCopyWriteError
         | PlanSignatureHoldError
         | WorktreeSetupClaimLostError
         | WorktreeSetupError
@@ -314,12 +319,15 @@ def _handle_claim_refusal(
 ) -> _SpawnOutcome:
     """Route the refusals that must never reach the spawn-error path.
 
-    A hook-context conflict, a missed plan signature, a failed
+    A hook-context conflict, a missed plan signature, a plan copy cw could not
+    write or would not trust (#4600), a failed
     ``worktree_setup`` command (parked, uncharged), and a claim lost while
     setup ran (#4445), whose row belongs to another process and is not touched.
     """
     if isinstance(exc, PlanSignatureHoldError):
         return _park_missed_signature_mover(task, client, exc)
+    if isinstance(exc, (PlanCopyRefusedError, PlanCopyWriteError)):
+        return park_plan_copy(task, client, exc)
     if isinstance(exc, WorktreeSetupClaimLostError):
         _log.warning("dispatch_tick: %s; not spawning", exc)
         return _SpawnOutcome()
@@ -827,6 +835,7 @@ def _spawn_claimed_task(
 
         if task.stage == Stage.PLAN:
             _apply_plan_bypass_if_available(task, client, worktree_path)
+        restore_impl_plan(task, worktree_path)
         # #3772: re-derive the scope-drift transport from the verified ledger.
         # IMPL only (a no-op otherwise); runs after the plan bypass has
         # settled the in-memory stage. The slug is a git read, so it is taken
@@ -895,6 +904,8 @@ def _spawn_claimed_task(
         )
     except (
         HookContextConflictError,
+        PlanCopyRefusedError,
+        PlanCopyWriteError,
         PlanSignatureHoldError,
         WorktreeSetupClaimLostError,
         WorktreeSetupError,
