@@ -1880,7 +1880,7 @@ class TestAgeNeverDecides:
 
 
 class TestWaitingRows:
-    """#4636: an idle session with an observed wait is a PEEK, never a STOP."""
+    """#4636: an idle stall with an observed wait is a PEEK, never a STOP."""
 
     def _session(
         self, tmp_path: Path, records: list[dict[str, Any]]
