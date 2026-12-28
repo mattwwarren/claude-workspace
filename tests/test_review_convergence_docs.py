@@ -1313,12 +1313,12 @@ def test_runbook_carries_the_single_uncharged_sentence() -> None:
     assert runbook.count(BACKEND_UNAVAILABLE_HEADLINE) == 1
 
 
-def test_queue_peek_skill_carries_the_clean_mode_exemption() -> None:
+def test_queue_peek_skill_states_no_age_rule_or_session_timeout() -> None:
+    """#4636: peek has no age verdict and cw enforces no session timeout."""
     skill = _read(".claude/skills/cw-queue-peek/SKILL.md")
-    window = _after(skill, "**Clean-mode convergence exemption (#2787).**", span=1500)
-    assert "`queue_peek_convergence`" in window
-    assert "age rules (3 and 7)" in window
-    assert "liveness gate" in window
+    for gone in ("60-min", "age_min", "age rules", "queue_peek_convergence"):
+        assert gone not in skill, gone
+    assert "waiting on" in skill
 
 
 def test_events_doc_names_operator_settle_as_a_second_settled_emitter() -> None:

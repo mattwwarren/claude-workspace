@@ -280,7 +280,7 @@ these; adjudicate it.)
 When the event is `session.timed_out`, check the `branch_state` field:
 `"absent_no_merged_pr"` means the worker died before push (an anomaly worth
 investigating); absent key means the branch is present or the check was
-unavailable (ordinary slow timeout).
+unavailable. Only old events carry the field: cw no longer times sessions out.
 See [`session-disposition.md §5a`](../../docs/session-disposition.md#5a-branch-absence-anomaly-on-session_timed_out-808).
 
 Resume the monitoring loop after handling any attention signal.
@@ -313,7 +313,7 @@ cw queue peek --client <CLIENT>
 ```
 
 Follow `/cw-queue-peek`: act on STOP / STOP-OR-PEEK rows (stuck post-PR-merge,
-retry loop, approaching the 60-min ceiling) per its ladder, using the close
+retry loop, long idle stall) per its ladder, using the close
 form and death checks it names (`cw spawn close --confirmed-dead <session_id>`
 only for a verified-dead session). Always close the session **before**
 `cw dev-queue remove`.
