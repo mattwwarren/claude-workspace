@@ -4,6 +4,8 @@ Parallel to the opencode runner seam. The codex review delegates each
 per-role ``codex exec`` invocation to a CodexRunner so tests can drive every
 disposition (exit code, timeout, stderr) without spawning a real subprocess.
 
+:func:`build_codex_exec_argv` is the one builder of a stage turn's argv (#4594).
+
 A second, distinct seam lives here too (RFC 0014 A2, #2388): the job launcher
 ``RealCodexJobRunner`` plus ``build_codex_run_argv``/``build_codex_run_env``,
 which ``CodexExecutor.spawn()`` uses to start the whole review as a detached
@@ -40,6 +42,70 @@ _CODEX_DRIVER_LOG_RELATIVE_PATH: Path = Path(".cw", "codex_driver.log")
 # Mirrors ``cw.codex_driver.STAGE_REVIEW``; not imported, to keep this module
 # (imported by ``cw.executor.codex``) from ever reaching ``cw.codex_driver``.
 _CODEX_RUN_STAGE_REVIEW = "review"
+
+# The JSONL event stream and the no-rollout flags, emitted together by every
+# argv that wants its usage read (#3063). One definition for the stage builder
+# below and the tracker-IO builder; the flag-rejection retries strip exactly
+# this pair. A fix turn takes ``_JSON_FLAG`` alone: it keeps its rollouts.
+_JSON_FLAG = "--json"
+_EPHEMERAL_FLAG = "--ephemeral"
+_AUDIT_ARGV_FLAGS = (_JSON_FLAG, _EPHEMERAL_FLAG)
+
+
+def _reasoning_effort_argv(reasoning_effort: str | None) -> list[str]:
+    """Return the ``-c model_reasoning_effort=<value>`` pin, or nothing.
+
+    A ``-c`` override beats ``~/.codex/config.toml``; ``None`` emits nothing, so
+    the effort the developer's codex configuration sets (or codex's built-in
+    default) applies.
+    """
+    if reasoning_effort is None:
+        return []
+    return ["-c", f"model_reasoning_effort={reasoning_effort}"]
+
+
+def build_codex_exec_argv(
+    *,
+    model: str | None,
+    reasoning_effort: str | None,
+    schema_path: Path | None = None,
+    output_path: Path | None = None,
+    add_dir: str | None = None,
+    ephemeral: bool = True,
+) -> list[str]:
+    """Return the ``codex exec`` argv of one stage turn (the prompt goes on stdin).
+
+    The one builder for every codex stage launch (#4594, RFC 0028 S1): PLAN,
+    IMPL, FINALIZE, reviewer roles, plan stations, the engine turns and the fix
+    loop. Only the tracker courier (:mod:`cw.tracker_io`) builds its own.
+
+    The turn runs under the developer's own codex configuration: cw passes no
+    ``--sandbox`` or approval override (#4253) and no MCP server, app or tool
+    override, so the project instructions, MCP servers and feature settings that
+    configuration loads are the ones the turn gets. *model* and
+    *reasoning_effort* are passed only when set.
+
+    ``--json`` prints the JSONL event stream the usage and failure readers
+    parse. *ephemeral* adds ``--ephemeral``, which keeps a one-shot turn from
+    persisting a resumable session file; a fix cycle passes ``False`` to keep
+    its rollout. *schema_path* and *output_path* add ``--output-schema`` and
+    ``-o``; a turn whose result is a file or a worktree edit leaves both unset.
+    *add_dir* grants one more writable directory. No ``--skip-git-repo-check``:
+    every stage turn runs in the ticket worktree.
+    """
+    argv = ["codex", "exec", _JSON_FLAG]
+    if ephemeral:
+        argv.append(_EPHEMERAL_FLAG)
+    argv += _reasoning_effort_argv(reasoning_effort)
+    if schema_path is not None:
+        argv += ["--output-schema", str(schema_path)]
+    if output_path is not None:
+        argv += ["-o", str(output_path)]
+    if model:
+        argv += ["-m", model]
+    if add_dir is not None:
+        argv += ["--add-dir", add_dir]
+    return argv
 
 
 def build_codex_run_argv(

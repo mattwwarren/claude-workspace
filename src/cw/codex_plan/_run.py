@@ -46,19 +46,10 @@ from cw.auto_dev_result.schema._vocab import (
     DEFERRED_STUB_UNRESOLVED_BLOCKER_REASON,
     PLAN_MISSING_CONTEXT_BLOCKER_REASON,
 )
-from cw.backend_mcp_config import (
-    McpState,
-    declared_server_names,
-    is_codex_app,
-    read_backend_mcp,
-)
+from cw.backend_mcp_config import McpState, read_backend_mcp
 from cw.bindings_block import bindings_block_for, effective_tickets_system
 from cw.codex_plan._approval import NO_APPROVAL, ApprovalFacts, approval_facts
-from cw.codex_plan._argv import (
-    build_plan_argv,
-    read_tools_for,
-    require_plan_approval_argv,
-)
+from cw.codex_plan._argv import require_plan_approval_argv
 from cw.codex_plan._decisions import note_answered_decisions
 from cw.codex_plan._exits import (
     _complete,
@@ -116,6 +107,7 @@ from cw.codex_review import (
     _codex_scratch_dir,
 )
 from cw.codex_review_signals import record_event_best_effort
+from cw.codex_runner import build_codex_exec_argv
 from cw.codex_stage_completion import (
     complete_session_through_door,
     flush_late_usage,
@@ -141,7 +133,7 @@ from cw.ticket_snapshot import context_for_client, record_snapshot_from_github
 from cw.tolerated_paths import tolerated_paths
 from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 from cw.tracker_io import TrackerIoConfigError
-from cw.tracker_io._argv import check_tool_access, validate_server_name
+from cw.tracker_io._argv import validate_server_name
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -193,7 +185,6 @@ class _McpTarget:
     """The turn's tracker read path: GitHub prefetch, or one MCP server."""
 
     server: str | None = None
-    tools: tuple[str, str] | None = None
 
     @property
     def github(self) -> bool:
@@ -303,7 +294,6 @@ class _Run:
         server = tickets.mcp_server(CODEX_BACKEND) or ""
         try:
             validate_server_name(server)
-            tools = read_tools_for(tracker, tickets, CODEX_BACKEND)
         except TrackerIoConfigError as exc:
             return self._mcp_blocked(f"tracker {tracker!r}: {exc}")
         reading = read_backend_mcp(CODEX_BACKEND, server, self.client.workspace_path)
@@ -312,7 +302,7 @@ class _Run:
             return self._mcp_blocked(
                 f"codex MCP server {server!r} is {state}: {reading.reason}"
             )
-        return _McpTarget(server=server, tools=tools)
+        return _McpTarget(server=server)
 
     def _mcp_blocked(self, details: str) -> _Exit:
         return self.blocked(
@@ -367,7 +357,7 @@ class _Run:
     def turn(
         self,
         prompt: str,
-        target: _McpTarget,
+        _target: _McpTarget,
         *,
         schema: dict[str, Any] = PLAN_TURN_SCHEMA,
     ) -> CodexRunResult | _Exit:
@@ -375,33 +365,20 @@ class _Run:
 
         *schema* is the strict ``-o`` schema: the scan's by default, the
         revision turn's for :func:`cw.codex_plan._revise.revise_plan`. The
-        turn runs under the read-only guard (:meth:`_guarded_run`).
+        turn runs under the read-only guard (:meth:`_guarded_run`). *_target*
+        no longer shapes the launch (#4594): the turn has the developer's own
+        MCP servers, and only the prompt names the tracker path.
         """
         scratch = _codex_scratch_dir(uuid.uuid4().hex)
         try:
             schema_path = scratch / _SCHEMA_NAME
             schema_path.write_text(json.dumps(schema), encoding="utf-8")
-            try:
-                servers = declared_server_names(CODEX_BACKEND, self.worktree) or ()
-                if target.server and target.tools:
-                    check_tool_access(
-                        target.server,
-                        target.tools,
-                        self.worktree,
-                        app=is_codex_app(target.server)
-                        and target.server not in servers,
-                    )
-                argv = build_plan_argv(
-                    schema_path=schema_path,
-                    output_path=scratch / _OUTPUT_NAME,
-                    model=self.model,
-                    reasoning_effort=self.reasoning_effort,
-                    mcp_server=target.server,
-                    read_tools=target.tools,
-                    other_servers=servers,
-                )
-            except TrackerIoConfigError as exc:
-                return self._mcp_blocked(str(exc))
+            argv = build_codex_exec_argv(
+                schema_path=schema_path,
+                output_path=scratch / _OUTPUT_NAME,
+                model=self.model,
+                reasoning_effort=self.reasoning_effort,
+            )
             require_plan_approval_argv(argv)
             return self._guarded_run(argv, prompt)
         finally:

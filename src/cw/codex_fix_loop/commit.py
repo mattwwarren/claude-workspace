@@ -58,11 +58,10 @@ from cw.codex_review import (
     FIX_CYCLE_COMMIT_PREFIX,
     _classify_codex_failure,
     _is_codex_usage_limit_error,
-    _reasoning_effort_argv,
     _terminal_message_detail,
 )
-from cw.codex_review._const import _JSON_FLAG
-from cw.stage_preamble import HOST_KILL_RULE
+from cw.codex_runner import build_codex_exec_argv
+from cw.stage_preamble import CW_POSTS_RULE, HOST_KILL_RULE
 from cw.stage_verification.baseline import (
     CycleBaseline,
     DirtyStart,
@@ -120,18 +119,10 @@ def _build_fix_codex_argv(
     Like reviewer turns, fix turns inherit the developer's sandbox. They
     omit ``--output-schema`` and ``-o`` because the result is a worktree edit.
     """
-    argv = [
-        "codex",
-        "exec",
-        # Fix cycles retain the host's mutation-safety policy (#1711).
-        # JSONL stdout so the turn's token usage can be read (#3063). No
-        # ``--ephemeral``: a fix cycle keeps its rollout under ~/.codex.
-        _JSON_FLAG,
-        *_reasoning_effort_argv(reasoning_effort),
-    ]
-    if model:
-        argv += ["-m", model]
-    return argv
+    # Not ephemeral: a fix cycle keeps its rollout under ~/.codex.
+    return build_codex_exec_argv(
+        model=model, reasoning_effort=reasoning_effort, ephemeral=False
+    )
 
 
 # Standing fix-scope rules (#2485, #2492): every fix prompt carries them, so a
@@ -193,8 +184,7 @@ def _build_fix_prompt(
     file fence (#2485) follow the context, so the fix sees the same limits
     :func:`~cw.stage_verification.fence.check_fix_fence` enforces afterwards.
     ``constraints_section`` (#2633, the operator's binding resolutions) sits
-    between the scope rules and the fence; without it the prompt is
-    byte-identical to the pre-#2633 one.
+    between the scope rules and the fence; without it the section is absent.
     """
     parts = [
         f"# Codex Fix Cycle {cycle}",
@@ -203,6 +193,7 @@ def _build_fix_prompt(
             "minimal change on the current worktree, then stop. Do not refactor "
             "unrelated code and do not create a commit — cw commits your changes."
         ),
+        CW_POSTS_RULE,
     ]
     if ticket_text:
         parts.append(f"## Ticket Context\n{ticket_text}")
@@ -245,6 +236,7 @@ def _build_repair_prompt(
             "(`noqa`, `type: ignore`). If the output is truncated, re-run the "
             "named check (not `git commit`) to see the rest."
         ),
+        CW_POSTS_RULE,
         *standing_sections,
         f"## Hook Output\n{excerpt}",
     ]

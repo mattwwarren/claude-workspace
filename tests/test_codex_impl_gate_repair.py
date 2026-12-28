@@ -27,6 +27,7 @@ from cw.dev_queue import load_dev_queue
 from cw.models import ClientConfig, StageExecutorConfig
 from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.usage import UsageStage
+from cw.stage_preamble import CW_POSTS_RULE
 from cw.stage_verification.impl_block import RefusalKind
 from tests._codex_review_helpers import (
     _install_pre_commit_hook,
@@ -285,6 +286,7 @@ def test_the_repair_prompt_has_diagnostics_fence_and_bindings_only(
     assert BINDINGS_BEGIN in prompt
     for rule in ("git add", "CI config", "suppression", ".cw/"):
         assert rule in prompt
+    assert prompt.count(CW_POSTS_RULE) == 1
     assert "Adopted Assumptions" not in prompt
     assert "Widgets are blue" not in prompt
     assert IMPL_TURN not in prompt

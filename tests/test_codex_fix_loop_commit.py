@@ -32,6 +32,7 @@ from cw.codex_review import (
 )
 from cw.codex_runner import CodexRunResult
 from cw.executor_diagnostics import diagnostics_bundle_dir
+from cw.stage_preamble import CW_POSTS_RULE
 from cw.stage_verification import fence
 from cw.stage_verification.baseline import CycleBaseline, DirtyStart
 from cw.stage_verification.fence import (
@@ -1199,6 +1200,32 @@ class TestFixPromptHostKillRule:
         )
 
         assert _HOST_KILL_BULLET in prompt
+
+
+class TestFixPromptPostingRule:
+    """#4594: a fix turn has the user's tracker tools, so it is told cw posts."""
+
+    def test_fix_prompt_carries_it_once(self) -> None:
+        prompt = _build_fix_prompt(
+            [_make_finding(file="new.py", summary="MFA")],
+            plan_text=None,
+            ticket_text=None,
+            cycle=1,
+        )
+
+        assert prompt.count(CW_POSTS_RULE) == 1
+
+    def test_repair_prompt_carries_it_once_and_still_ends_with_the_output(
+        self,
+    ) -> None:
+        prompt = _build_repair_prompt(
+            "hook said no",
+            cycle=1,
+            standing_sections=_repair_standing_sections(None, None),
+        )
+
+        assert prompt.count(CW_POSTS_RULE) == 1
+        assert prompt.endswith("hook said no")
 
 
 def _ruff_gate_plan(*, autofix: bool) -> GatePlan:

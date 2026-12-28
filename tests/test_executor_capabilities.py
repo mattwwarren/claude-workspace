@@ -17,7 +17,6 @@ from types import ModuleType
 import pytest
 
 import cw.models as models_pkg
-from cw.codex_impl._argv import build_impl_argv
 from cw.executor import codex as codex_mod
 from cw.executor import core as core_mod
 from cw.executor import opencode as opencode_mod
@@ -287,14 +286,6 @@ def test_plan_station_evidence_names_who_proves_the_stations_ran(
     assert plan_station_evidence(backend) == expected
 
 
-def test_codex_impl_still_narrows_mcp(tmp_path: Path) -> None:
-    """Implementation restricts MCP even though reviewers inherit native settings."""
+def test_codex_declares_no_mcp_narrowing() -> None:
+    """Every codex stage turn loads the developer's own MCP servers (#4594)."""
     assert CODEX_CAPABILITIES.mcp_context_narrowing is ContextNarrowing.NONE
-    argv = build_impl_argv(
-        schema_path=tmp_path / "s.json",
-        output_path=tmp_path / "o.json",
-        model=None,
-        reasoning_effort=None,
-        other_servers=("notion",),
-    )
-    assert "mcp_servers.notion.enabled=false" in argv

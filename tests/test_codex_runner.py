@@ -16,6 +16,8 @@ from cw.codex_runner import (
     FakeCodexRunner,
     RealCodexJobRunner,
     RealCodexRunner,
+    _reasoning_effort_argv,
+    build_codex_exec_argv,
     build_codex_run_argv,
     build_codex_run_env,
 )
@@ -23,6 +25,63 @@ from cw.worktree import resolve_worker_tmpdir
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+# ---------------------------------------------------------------------------
+# build_codex_exec_argv: the one ``codex exec`` launch builder (#4594)
+# ---------------------------------------------------------------------------
+
+
+class TestBuildCodexExecArgv:
+    def test_bare(self) -> None:
+        assert build_codex_exec_argv(model=None, reasoning_effort=None) == [
+            "codex",
+            "exec",
+            "--json",
+            "--ephemeral",
+        ]
+
+    def test_every_argument_in_its_pinned_order(self, tmp_path: Path) -> None:
+        schema, output = tmp_path / "s.json", tmp_path / "o.json"
+        argv = build_codex_exec_argv(
+            model="gpt-5",
+            reasoning_effort="max",
+            schema_path=schema,
+            output_path=output,
+            add_dir="/scratch",
+        )
+        assert argv == [
+            "codex",
+            "exec",
+            "--json",
+            "--ephemeral",
+            "-c",
+            "model_reasoning_effort=max",
+            "--output-schema",
+            str(schema),
+            "-o",
+            str(output),
+            "-m",
+            "gpt-5",
+            "--add-dir",
+            "/scratch",
+        ]
+
+    def test_a_turn_that_keeps_its_rollout_omits_ephemeral(self) -> None:
+        argv = build_codex_exec_argv(model="m", reasoning_effort=None, ephemeral=False)
+        assert argv == ["codex", "exec", "--json", "-m", "m"]
+
+    def test_add_dir_without_a_model(self) -> None:
+        argv = build_codex_exec_argv(
+            model=None, reasoning_effort=None, add_dir="/scratch"
+        )
+        assert argv[-2:] == ["--add-dir", "/scratch"]
+        assert "-m" not in argv
+
+    def test_the_none_level_is_an_explicit_pin(self) -> None:
+        # "none" is a real codex level, distinct from the unpinned None.
+        assert _reasoning_effort_argv("none") == ["-c", "model_reasoning_effort=none"]
+        assert _reasoning_effort_argv(None) == []
 
 
 # ---------------------------------------------------------------------------

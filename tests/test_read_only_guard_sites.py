@@ -3,8 +3,9 @@
 The shared :mod:`tests._launch_site_scan` finds every ``(file, function)`` that
 launches a turn (an ``"exec"`` argv literal or a ``*runner.run(...)`` call).
 Each must be listed in :data:`_SITES` as GUARDED (a read-only role whose turn
-runs under :mod:`cw.read_only_guard`) or WRITE_ROLE (a role that is meant to
-write, with the reason). For a GUARDED runner call the test also asserts the
+runs under :mod:`cw.read_only_guard`), WRITE_ROLE (a role that is meant to
+write, with the reason) or ARGV_ONLY (the shared argv builder, which serves
+both and launches nothing). For a GUARDED runner call the test also asserts the
 shape (#4249): the call sits in the body of a ``try`` whose ``finally`` calls
 ``<guard>.verify()``, and the named function calls ``<guard>.before()`` first.
 
@@ -25,6 +26,7 @@ from tests._launch_site_scan import SRC, is_launch_node, parse_module, scan_laun
 
 GUARDED: Final = "guarded"
 WRITE_ROLE: Final = "write_role"
+ARGV_ONLY: Final = "argv_only"
 
 # (file, enclosing function) -> (classification, note)
 _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
@@ -37,14 +39,12 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
         "reviewer roles, the engine aggregator and the one-turn engine turn "
         "(#4332); one before/verify spans the audit-flag retry",
     ),
-    ("codex_review/_roles.py", "_build_generic_codex_argv"): (
-        GUARDED,
-        "argv of the guarded reviewer, aggregator and engine-turn launch",
+    ("codex_runner.py", "build_codex_exec_argv"): (
+        ARGV_ONLY,
+        "the shared argv of guarded and write roles; launches nothing (#4594)",
     ),
     ("codex_plan/_run.py", "_guarded_run"): (GUARDED, "PLAN scan/revision turn"),
-    ("codex_plan/_argv.py", "build_plan_argv"): (GUARDED, "PLAN argv"),
     ("codex_finalize/_run.py", "turn"): (GUARDED, "FINALIZE turn"),
-    ("codex_finalize/_argv.py", "build_finalize_argv"): (GUARDED, "FINALIZE argv"),
     ("tracker_io/_turn.py", "_run_guarded_turn"): (
         GUARDED,
         "tracker courier turn (scratch guard)",
@@ -52,7 +52,6 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
     ("tracker_io/_argv.py", "build_tracker_io_argv"): (GUARDED, "courier argv"),
     ("claude_review/_roles.py", "_guarded_turn"): (GUARDED, "claude reviewer role"),
     ("codex_impl/_run.py", "turn"): (WRITE_ROLE, "IMPL writes the change"),
-    ("codex_impl/_argv.py", "build_impl_argv"): (WRITE_ROLE, "IMPL argv"),
     ("codex_fix_loop/commit.py", "_run_fix_and_commit"): (
         WRITE_ROLE,
         "a fix cycle writes and commits",
@@ -60,10 +59,6 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
     ("codex_fix_loop/commit.py", "_run_repair_turn"): (
         WRITE_ROLE,
         "the repair turn writes",
-    ),
-    ("codex_fix_loop/commit.py", "_build_fix_codex_argv"): (
-        WRITE_ROLE,
-        "fix argv",
     ),
 }
 
@@ -126,7 +121,14 @@ def test_the_table_has_no_stale_entries() -> None:
 
 
 def test_classifications_are_known_values() -> None:
-    assert {kind for kind, _note in _SITES.values()} <= {GUARDED, WRITE_ROLE}
+    kinds = {kind for kind, _note in _SITES.values()}
+    assert kinds <= {GUARDED, WRITE_ROLE, ARGV_ONLY}
+
+
+def test_only_the_shared_builder_is_argv_only() -> None:
+    """A real launch cannot hide from the guard behind the argv-only kind."""
+    argv_only = {site for site, (kind, _note) in _SITES.items() if kind == ARGV_ONLY}
+    assert argv_only == {("codex_runner.py", "build_codex_exec_argv")}
 
 
 def test_every_guarded_runner_call_is_checked_for_shape() -> None:

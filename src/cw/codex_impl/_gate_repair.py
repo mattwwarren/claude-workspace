@@ -33,6 +33,7 @@ from cw.codex_plan._prompt import _section
 from cw.codex_runner import relabeled
 from cw.models.bindings import Harness
 from cw.models.usage import UsageStage
+from cw.stage_preamble import CW_POSTS_RULE
 from cw.stage_verification.impl_block import (
     GATE_REPAIR_FRICTION_PREFIX,
     REPAIRABLE_KINDS,
@@ -69,6 +70,7 @@ _RULES: Final = (
     "- Do not edit lint, type-check, test or CI config, or the mypy baseline file.\n"
     "- Do not add suppression comments (`noqa`, `type: ignore` and the like).\n"
     "- Do not touch `.cw/`.\n"
+    f"- {CW_POSTS_RULE}\n"
     "- Your final message is not read: edit the files, then stop."
 )
 
@@ -79,7 +81,7 @@ class GateRepairOutcome(StrEnum):
     REPAIRED = "repaired"
     #: A post-repair guard, gate or commit refused.
     REFUSED = "refused"
-    #: The launch failed (launch, tracker config or capacity).
+    #: The turn failed (launch, usage limit or capacity).
     TURN_FAILED = "turn_failed"
     HEAD_MOVED = "head_moved"
     PLAN_RESTORE_FAILED = "plan_restore_failed"
@@ -135,12 +137,10 @@ def _prompt(run: _Run, block: ImplBlock, allowed: frozenset[str]) -> str:
 def _turn_refusal(
     run: _Run,
     flow: _Flow,
-    turn: CodexRunResult | ImplBlock,
+    turn: CodexRunResult,
     plan_block: ImplBlock | None,
 ) -> tuple[ImplBlock, GateRepairOutcome, bool] | None:
     """What is wrong with the turn: ``(block, outcome, preserve)``, or ``None``."""
-    if isinstance(turn, ImplBlock):
-        return turn, GateRepairOutcome.TURN_FAILED, True
     moved = run.head_block(flow)
     if moved is not None:
         return moved, GateRepairOutcome.HEAD_MOVED, False

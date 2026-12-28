@@ -13,7 +13,6 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import patch
 
 import pytest
 
@@ -729,28 +728,6 @@ def test_user_diff_config_does_not_break_the_apply(
 # --- every exit after a restore leaves a clean tree ----------------------------------
 
 
-def test_the_argv_build_block_after_a_restore_leaves_a_clean_tree(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    start = h.head()
-    pinned = _pin(h)
-    h.turn(files={})
-
-    with patch("cw.codex_impl._run.declared_server_names", return_value=("bad.name",)):
-        result = h.run()
-
-    _assert_block(result, "tracker_mcp_unavailable_pre_dispatch")
-    assert "impl_restore:restored" in result.friction_highlights
-    assert git_in(h.worktree, "status", "--porcelain") == ""
-    assert h.head() == start
-    newest = latest_preserved_ref(h.worktree, TICKET)
-    assert newest is not None
-    assert newest != pinned
-    assert _valid(h.worktree, newest).record.final_kind is RefusalKind.OTHER
-    assert h.runner.calls == []
-
-
 def _raise_os_error(_argv: list[str], _stdin: str | None) -> CodexRunResult:
     fault = "turn fault"
     raise OSError(fault)
@@ -804,10 +781,9 @@ def test_a_discard_that_cannot_reset_is_logged(
     monkeypatch.setattr(
         "cw.codex_impl._run.preserve_and_reset", lambda *_a, **_k: stuck
     )
-    h.turn(files={})
+    h.turn(files={}, result=CodexRunResult(returncode=2, stdout="", stderr="boom"))
 
-    with patch("cw.codex_impl._run.declared_server_names", return_value=("bad.name",)):
-        h.run()
+    h.run()
 
     assert "discard-stuck" in caplog.text
 
