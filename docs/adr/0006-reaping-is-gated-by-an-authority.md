@@ -341,6 +341,26 @@ the #2630 "terminal or absent" wording does not hold for this sweep either.
 The sweep writes no queue row; the existing fix-dispatch completions phase
 unparks the row on the same tick.
 
+## Amendment (#4597)
+
+The idle-teammate completion (`cw.reconcile.idle_teammate_completion`) is a
+further ungated evidence act that stops a roster-live worker. It completes a
+session (COMPLETED/NORMAL, one `session.completed` with
+`reason: "idle_teammates"`) and queues its daemon stop past `sessions_lock`,
+when the session's result is already routed and the harness shows that only idle
+teammates hold it open. It is limited to sessions a teammate strands; every
+other routed session stays page-only or goes to the shipped release. It is not
+gated by `reap_policy` and has no lane switch. It writes no queue row. The
+evidence, the fail-closed cases and the authority are in ADR-0014
+`Clarification (#4597)`.
+
+**Overlap with the shipped release (#2715).** This sweep runs first. A
+teammate-stranded `shipped` session that meets its conditions is therefore
+closed without the own-PR lookup, the drain-stamp age check or the transcript
+grace. Its event carries no `pr_url`, and no `reap_reason` is set, so the
+queue-events poller broadcasts no `queue.session_reaped` for it. The shipped
+release still handles every session this sweep spares.
+
 ## Alternatives considered
 
 - **Rely on ADR-0005 alone.** Rejected. The state lock stops *lost* writes

@@ -304,6 +304,32 @@ text did not already permit it.
 - **What stays forbidden.** This authorizes no other timer. Codex FINALIZE and
   every Python path still have no wait.
 
+## Clarification (#4597): sessions only idle teammates hold open
+
+An idle teammate stays in `background_tasks`, so a worker whose result is staged
+or routed never completes. Two paths now complete it, the Stop hook and a
+reconcile backstop. Both act on observed state plus a recorded result, never on
+elapsed time.
+
+- **Evidence, Stop hook.** This session's own headless Stop, a staged or routed
+  result, only teammate entries in the payload, and a job state in which every
+  agent and shell has finished.
+- **Evidence, backstop.** A routed result, a roster entry with
+  `status == "idle"` and nothing awaited, and a job state read on that tick that
+  shows a teammate in flight, `tempo == "idle"`, and at least one agent, all
+  finished. The fresh `tempo` spares a lead woken after the roster capture.
+- **The 2 s second read can only delay.** It must agree with the first read, so
+  it can withhold a completion and never causes one. The backstop reads no clock
+  and no transcript age. Its roster-age check only spares a session the roster
+  capture may be too old to describe.
+- **Fails closed.** A missing or unexpected field, file or roster entry leaves
+  the session as it was.
+- **Authority.** The backstop is an automatic disposition. It rests on the
+  operator's two resolutions on #4597 (2026-12-28): the first directs the
+  backstop and its evidence, the second adds the `tempo` check and limits it to
+  sessions stranded by a teammate. Every other consumed result stays page-only.
+- **What stays forbidden.** This authorizes no timer and no other disposition.
+
 ## Alternatives considered
 
 - **Keep timers but route everything through `signal_only`.** Rejected: the

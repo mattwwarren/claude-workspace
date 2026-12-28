@@ -9,8 +9,8 @@ looks up reported comment ids (#4598), emits ``SESSION_COMPLETED``, pages
 ``get_native_daemon_client().stop(...)`` calls live here, outside the lock.
 Every early return is recorded through ``early_return`` (#4034). Imports
 ``_constants``, ``payload``, ``agent_stamp``, ``staged_emit``,
-``early_return``, ``gate_wait`` and ``locked``; never ``sessions_lock`` or
-``load_state``.
+``early_return``, ``gate_wait``, ``idle_teammates`` and ``locked``; never
+``sessions_lock`` or ``load_state``.
 Split out of the flat ``cli/stop_hook.py`` (#2496).
 """
 
@@ -40,6 +40,7 @@ from cw.cli.stop_hook.early_return import (
     record_stop_early_return,
 )
 from cw.cli.stop_hook.gate_wait import block_for_live_gate_job
+from cw.cli.stop_hook.idle_teammates import idle_teammates_only
 from cw.cli.stop_hook.locked import (
     _is_foreign_hook,
     _peek_session_for_stop,
@@ -99,6 +100,12 @@ def signal_stop() -> None:
     backstop acts. The one exception is a BlockedResult that lands the task
     terminal-FAILED, which stops the provably-leaked daemon worker at once.
 
+    A named subagent is an in-process teammate that never leaves
+    ``background_tasks``. Once the session's result is staged or routed and
+    every remaining entry is a teammate the harness's job state shows finished,
+    those entries count as drained, so the session completes on this Stop
+    (:mod:`cw.cli.stop_hook.idle_teammates`, #4597).
+
     Blocks the turn end (the ``block`` decision on stdout) while a gate job
     is live in a headless session's worktree and nothing is staged, whatever
     ``background_tasks`` holds (#4267): a gate job has no time limit and is
@@ -122,8 +129,13 @@ def signal_stop() -> None:
         hook_payload, context, cwd_value, cw_session_id, bg_count
     )
     snapshot = _peek_session_for_stop(cw_session_id)
+    # #4597: what still holds the session open. *bg_count* stays the raw count
+    # for the audit identity and the landed_terminal log.
+    blocking_count = (
+        0 if idle_teammates_only(hook_payload, context, snapshot) else bg_count
+    )
     skip = _pre_resolve_skip(
-        hook_payload, context, cwd_value, bg_count, snapshot=snapshot
+        hook_payload, context, cwd_value, blocking_count, snapshot=snapshot
     )
     if skip is not None:
         record_stop_early_return(skip, identity, snapshot)
@@ -136,7 +148,7 @@ def signal_stop() -> None:
     # untouched exactly as before. Backstops if no further Stop ever
     # fires: the idle sweep routes a staged emit_cli result; the phantom
     # sweep handles a daemon that has exited.
-    if bg_count and not _peek_staged_emit_result(context):
+    if blocking_count and not _peek_staged_emit_result(context):
         # #4034: the likeliest stranding site, so it is recorded. The
         # lockless snapshot keeps unknown sessions log-only.
         record_stop_early_return(
@@ -149,7 +161,7 @@ def signal_stop() -> None:
         context,
         cwd_value=cwd_value,
         cw_session_id=cw_session_id,
-        complete_session=not bg_count,
+        complete_session=not blocking_count,
     )
     if isinstance(locked, _StopSkipped):
         record_stop_early_return(locked.reason, identity, locked.session)
@@ -160,19 +172,20 @@ def signal_stop() -> None:
     if resolution.rescued is None:
         _record_unrouted_early_return(identity, session, resolution)
         _handle_unrouted_stop(session, context, resolution, bg_count)
-        if resolution.continuation_candidate and not bg_count:
+        if resolution.continuation_candidate and not blocking_count:
             maybe_continue_headless_turn(
                 session, context, hook_payload, cwd_value, claude_session_id
             )
         return
 
-    if bg_count:
+    if blocking_count:
         # #2458: the staged result has routed the task; the session stays
         # live (and its daemon running) for the background work still in
         # flight. A later Stop with background_tasks drained completes it.
-        # If none ever fires, reconcile's stranded-routed-result sweep pages
+        # If none ever fires, reconcile completes a session only idle teammates
+        # hold (#4597); for any other, its stranded-routed-result sweep pages
         # the operator once (#2524) and the operator closes it (cw doctor
-        # --reap or cw spawn close); the idle sweep no longer routes it.
+        # --reap or cw spawn close). The idle sweep no longer routes it.
         record_stop_early_return(
             StopEarlyReturn.ROUTED_BACKGROUND_TASKS_PENDING, identity, session
         )
@@ -233,7 +246,7 @@ def _pre_resolve_skip(
     hook_payload: dict[str, object],
     context: dict[str, object],
     cwd_value: str,
-    bg_count: int,
+    blocking_count: int,
     *,
     snapshot: Session | None,
 ) -> StopEarlyReturn | None:
@@ -241,7 +254,9 @@ def _pre_resolve_skip(
 
     In order: the foreign-hook check, the ``agent_spawn_stamp`` write and the
     live-gate-job block. A missing or unreadable session (*snapshot* ``None``)
-    is not foreign, so its stamp is still written.
+    is not foreign, so its stamp is still written. *blocking_count* is the
+    background work that still holds the session: 0 also when only idle
+    teammates remain (#4597), which clears the stamp.
     """
     # #4595: another Claude process (a `claude -p` reviewer, a stale worker)
     # must not touch the owner's stamp or be held on the owner's gate job.
@@ -250,7 +265,7 @@ def _pre_resolve_skip(
     ):
         return StopEarlyReturn.STALE_CLAUDE_SESSION
 
-    if bg_count:
+    if blocking_count:
         # Turn boundary with pending background work — leave the session
         # in its current status; another Stop hook will fire when the bg
         # work drains (the contract `claude --bg + run_in_background: true`
@@ -277,10 +292,12 @@ def _pre_resolve_skip(
         entries = _summarize_background_tasks(hook_payload.get("background_tasks"))
         _write_cw_context_locked(
             cwd_value,
-            lambda ctx: _snapshot_agent_spawn_stamp(ctx, bg_count, entries=entries),
+            lambda ctx: _snapshot_agent_spawn_stamp(
+                ctx, blocking_count, entries=entries
+            ),
         )
     elif not _agent_spawn_stamp_is_clear(context):
-        # #1947: this Stop has background_tasks empty/absent -- clear any
+        # #1947: nothing in this Stop's background_tasks blocks -- clear any
         # stale agent_spawn_stamp snapshot a prior deferred turn left behind.
         # Fires even when no session in state.sessions matches the context's
         # session id (an unknown session is not foreign); fails open silently,

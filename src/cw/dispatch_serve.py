@@ -25,6 +25,7 @@ from cw.dispatch_reexec import (
     supervised_by_parent,
 )
 from cw.exceptions import (
+    ConfigValidationError,
     DispatchLoopLockedError,
     DispatchServeError,
     VersionDriftError,
@@ -171,7 +172,7 @@ def _serve_with_restarts(
             _exit_for_reexec_if_supervised(control)
             time.sleep(_SERVE_INITIAL_BACKOFF_SECONDS)
             return
-        except Exception:  # noqa: BLE001 — supervisor must survive any loop crash to self-heal via backoff/restart; see module docstring
+        except Exception as exc:  # noqa: BLE001 — supervisor must survive any loop crash to self-heal via backoff/restart; see module docstring
             run_duration = time.monotonic() - run_start
             now = time.time()
             crash_times.append(now)
@@ -179,9 +180,12 @@ def _serve_with_restarts(
             restart_count += 1
 
             _log.error(
-                "dispatch_serve: loop crashed (restart #%d, run_duration=%.1fs)",
+                "dispatch_serve: loop crashed (restart #%d, run_duration=%.1fs)%s",
                 restart_count,
                 run_duration,
+                # #4597: name the rejected key; no other exception's text is
+                # known safe to log.
+                f": {exc}" if isinstance(exc, ConfigValidationError) else "",
             )
 
             # Crash-window cap — too many crashes in a short window.

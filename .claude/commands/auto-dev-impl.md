@@ -409,12 +409,11 @@ orchestrator can neither see it start nor stop it.
 
 <!-- el: impl.never-set-name-on-agent -->
 **Never set `name` on an Agent spawn (#2688).** `name` turns the spawn into an
-addressable in-process teammate: it goes idle instead of returning, stays registered in
-the Stop hook's `background_tasks`, and strands this worker's session (daemon never
-stopped, next stage blocked on `worktree_occupied`). A plain, unnamed subagent spawn
-reports back through the ordinary completion notification. In a headless worker
-`cw agent-spawn-pre` refuses a named spawn with exit 2; retry the same call without
-`name`.
+addressable in-process teammate: it goes idle instead of returning and stays registered
+in the Stop hook's `background_tasks`. cw finishes a session that only idle teammates
+hold, but only once its result is recorded and it can read that they are idle; until
+then the next stage waits. A plain, unnamed subagent spawn reports back through the
+ordinary completion notification.
 
 **Spawn shape depends on mode AND dispatch context** (all variants pass `model: $IMPL_MODEL`
 resolved above — Sonnet unless tier Large, `large_diff` or `scope_hint: large`, then Opus):

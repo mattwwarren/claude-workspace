@@ -884,17 +884,7 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: not-applicable, reason: "there is no spawned agent on codex"}
       opencode: {disposition: not-applicable, reason: "names Claude Code-only machinery (Agent tool, Skill tool, hooks); opencode prompts are self-contained (see the shared-fragment note in src/cw/opencode_runner.py)"}
-  impl.gate-config:
-    cells:
-      claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "it configures the Agent-spawn guard (src/cw/cli/_subagent_policy.py), and codex IMPL spawns no agent"}
-      opencode: {disposition: not-applicable, reason: "names Claude Code-only machinery (Agent tool, Skill tool, hooks); opencode prompts are self-contained (see the shared-fragment note in src/cw/opencode_runner.py)"}
   impl.named-spawns-idle-teammates:
-    cells:
-      claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "there is no spawned agent on codex"}
-      opencode: {disposition: not-applicable, reason: "names Claude Code-only machinery (Agent tool, Skill tool, hooks); opencode prompts are self-contained (see the shared-fragment note in src/cw/opencode_runner.py)"}
-  impl.capturing-teammate-entry:
     cells:
       claude-native: {disposition: implemented}
       codex: {disposition: not-applicable, reason: "there is no spawned agent on codex"}
