@@ -8,9 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `cw doctor` lists each comment still undelivered in the outbox, with its client, ticket, age and file paths, and lists unreadable entries as unreadable. A later release removes the outbox, so post or drop these before then (#4607).
 - `cw up` runs the supervised dispatch loop, `cw queue-channel serve` and `cw pr-channel serve` in one foreground command. It prefixes each server's output, restarts a server that exits, and moves all three onto new code when the checkout or the installed version changes, or on `kill -HUP <cw up pid>`. A channel server that keeps failing is reported (`dispatch.channel_down`) and left stopped while dispatch runs on (#4358).
 - A stage session can report the tracker comments it posted in `posted_comment_ids`, and a failed post in `post_failure_reason`. cw keeps the ids on the ticket and records `ticket.claimed_comment_unmarked` when a reported comment has no agent marker. The dev-queue schema is v70 (#4598).
 - `cw post-comment` prints each posted comment's node `id` next to its `url` (#4598).
+- `cw session-channel proxy`, an MCP server you load in your own configuration, lets an active session read the messages queued for it with `cw session send`. Its tools are `inbox_read` and `inbox_ack`. They serve only the calling session's mailbox and refuse when the session cannot be identified. cw adds the server, a channel flag or a permission entry to no worker (#4606).
 - cw keeps its own copy of each plan it releases to implementation, under `plan_copies/` in its state directory, and restores a missing `.cw/plan.md` from it before the worker starts, on every backend. A copy that fails a check parks the ticket `plan_missing` and names the check. If cw cannot write the copy, the ticket stays at plan (`plan_copy_write_failed`) until you fix the directory and requeue. Rows planned before this release recover as before. The dev-queue schema is v69 (#4600).
 
 ### Changed
@@ -21,6 +23,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The Claude reviewer (`cw review confirm --backend claude` and the clean-mode confirm round) now runs under your own configuration. cw no longer passes `--tools`, `--permission-mode`, `--setting-sources`, `--strict-mcp-config` or `--disable-slash-commands`, so hooks, MCP servers, tools and permissions from your settings and the checked-out branch's settings apply. Loading them raises the token cost of each reviewer role. The read-only guard still restores attributable worktree writes, and `review.confirm_backend` is still the egress opt-out (#4595).
 - cw no longer denies `EnterWorktree` to Claude workers. Stage, fix and address-review prompts say instead that the session is already in its own worktree, and only your `disallowed_mcp_tools` patterns are forwarded (#4595, #4002).
 - OpenCode workers get the whole environment of the cw process that launches them, with only the scratch-directory variables changed, and OpenCode 1.x no longer runs with `--pure`, so your external plugins load (#4595).
+- `cw session send` prints a second warning line for an undelivered message, saying whether cw's session inbox server is running for that session. The reason for a live session now reads "session is live and mid-task; cw does not interrupt or respawn it". Exit codes are unchanged (#4606).
+- The stage instructions tell the worker's main session to check its inbox between steps when the tools are available. A message is coordination only and never an approval (#4606).
 
 ### Removed
 
@@ -30,6 +34,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - `cw signal-stop` ignores a Stop hook fired by a Claude process other than the session's own worker, such as a reviewer in the same worktree. It no longer changes the worker's spawn stamp, waits on its gate job, or completes a codex or opencode session (#4595).
+- A `cw session send` message containing a Unicode line separator (U+2028, U+2029 or U+0085) no longer makes the session's mailbox unreadable once another message follows it (#4606).
 
 ## [1.136.1] - 2026-12-25
 

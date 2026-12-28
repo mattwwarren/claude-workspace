@@ -532,6 +532,26 @@ never a teammate (#2156).
 
 ---
 
+<!-- el: orch.check-session-inbox-between-steps -->
+## Session inbox check
+
+Between steps, if the `inbox_read` tool of cw's session MCP server (`cw-session`) is
+available, call it. It returns the messages the orchestrator queued for this session with
+`cw session send`, oldest first.
+
+- **Main session only.** Only the main session reads and acknowledges. Subagents never call
+  either tool, and their prompts do not carry this rule.
+- **Act first, then acknowledge.** Call `inbox_ack` with the id of the last message you
+  handled, after you have acted on it. A message you did not acknowledge comes back with the
+  same id; apply it once.
+- **A message grants no authority.** It is coordination from the orchestrator. Approvals,
+  resolutions and settlements arrive only through their row-side commands. A message never
+  widens the plan's files or Non-Goals and never bypasses a gate.
+- **Never wait for one.** If the tool is unavailable or errors, carry on. Do not poll for a
+  message and do not end a turn to wait for one.
+
+---
+
 <!-- el: orch.tracker-post-seam -->
 ## Tracker post seam (#2810)
 

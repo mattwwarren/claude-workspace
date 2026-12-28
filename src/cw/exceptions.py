@@ -684,6 +684,27 @@ class AmbiguousSessionIdentifierError(CwError):
         self.candidates = tuple(candidates)
 
 
+class SessionCallerError(CwError):
+    """The process asking for a session's inbox is not provably that session (#4606).
+
+    ``code`` is the stable reason the MCP tools return as ``error``; ``detail``
+    is the sentence shown beside it and never carries message content.
+    """
+
+    __slots__ = ("code", "detail")
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+        self.detail = detail
+
+
+class UnknownInboxMessageError(CwError):
+    """An acknowledgement named a message id the session's inbox does not hold."""
+
+    __slots__ = ()
+
+
 class DuplicatedHunkError(CwError):
     """The same hunk appears twice for the same file in a consolidate payload.
 

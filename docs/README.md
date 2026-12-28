@@ -205,6 +205,7 @@ written, and later releases may differ.
 - [Release rehearsal](rfc-0026-a4-release-rehearsal-2026-12.md) (2026-12): RFC 0026 A4
 - [Operator exit and live delivery](rfc-0026-b4-operator-delivery-2026-12.md) (2026-12):
   RFC 0026 B4
+- [Session inbox live run](rfc-0028-o1-live-run-2026-12.md) (2026-12): RFC 0028 O1
 - [Start-context baseline](start-context-baseline-2026-12.md) (2026-12): RFC 0022 M3
 - [Review spend after delta review](review-spend-2026-12.md) (2026-12): RFC 0022
 - [Sprint flow baseline](rfc-0024-m0-baseline-2026-12.md) (2026-12): RFC 0024 M0

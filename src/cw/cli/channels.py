@@ -1,10 +1,20 @@
-"""MCP channel server commands (``pr-channel`` and ``queue-channel`` groups)."""
+"""MCP channel server commands.
+
+The ``pr-channel``, ``queue-channel``, ``operator-channel`` and
+``session-channel`` groups.
+"""
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import click
 
-from cw.cli._base import main
+from cw.cli._base import SESSION_ENV_VAR, main
+
+# Set by the harness for the MCP servers it starts: the session's project root.
+_PROJECT_DIR_ENV = "CLAUDE_PROJECT_DIR"
 
 
 @main.group(name="pr-channel")
@@ -150,8 +160,6 @@ def operator_continuity(client_id: str, ticket: str, adapter: str) -> None:
     is unsupported there. Opt into claude only with an enabled Claude channel
     and the queue-channel server running. Reconnect after a grant changes.
     """
-    import os
-
     from cw.exceptions import CwError
     from cw.operator_continuity import Operator
 
@@ -167,3 +175,43 @@ def operator_continuity(client_id: str, ticket: str, adapter: str) -> None:
         msg = "Operator grant unavailable."
         raise click.ClickException(msg) from exc
     run_proxy(operator, adapter=adapter)
+
+
+@main.group(name="session-channel")
+def session_channel() -> None:
+    """Session channel: the calling session's inbox over MCP."""
+
+
+def _context_session_id() -> str | None:
+    """The cw session id of the nearest context, from the project dir, then cwd.
+
+    The harness may start the server from a directory other than the worktree,
+    so its own statement of the project root is read first.
+    """
+    from cw.cli._hook_io import context_identity
+
+    project_dir = os.environ.get(_PROJECT_DIR_ENV)
+    if project_dir:
+        session_id = context_identity(Path(project_dir)).session_id
+        if session_id is not None:
+            return session_id
+    return context_identity(Path.cwd()).session_id
+
+
+@session_channel.command(name="proxy")
+def session_channel_proxy() -> None:
+    """Serve this session's inbox tools over MCP stdio.
+
+    Load it through your own MCP configuration. It offers inbox_read and
+    inbox_ack for the messages queued with cw session send, only to the session
+    whose worktree it runs in. cw does not add it to any worker.
+    """
+    try:
+        from cw.session_inbox_mcp import run_proxy
+    except ImportError as exc:
+        msg = "Install cw[mcp] for the session inbox tools."
+        raise click.ClickException(msg) from exc
+    run_proxy(
+        read_context_session_id=_context_session_id,
+        harness_session_id=os.environ.get(SESSION_ENV_VAR) or None,
+    )

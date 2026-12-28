@@ -11,6 +11,8 @@ so the module imports without the ``[mcp]`` extra.
 - ``run_with_client``: runs a proxy with an in-memory stdio client beside it,
   and fails if the proxy exits before the client script finishes.
 - ``ProxyClient``: the stdio client end (handshake, next message, close stdin).
+- ``_rpc``, ``_call_tool``: one JSON-RPC request, or one tool call, from the
+  client end, returning its own reply.
 - ``scripted_sse``: a fake ``sse_client`` driven by a list of steps.
 - ``capture_sse_url``: records the URL the proxy connects to.
 - ``record_sleeps``: records ``anyio.sleep`` delays without real waiting.
@@ -27,6 +29,7 @@ so the module imports without the ``[mcp]`` extra.
 
 from __future__ import annotations
 
+import itertools
 import json
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -62,6 +65,8 @@ _ROUTE_DEADLINE_SECONDS = 10.0
 _CLIENT_BUDGET_SECONDS = 5.0
 # How long the broadcast marker may take to reach the route's body.
 _DELIVERY_TIMEOUT_SECONDS = 5.0
+# Ids for `_rpc` requests, clear of the ids in the captured handshake frames.
+_REQUEST_IDS = itertools.count(10)
 
 
 def _noop_build_meta(_data: dict[str, Any]) -> dict[str, str]:
@@ -163,6 +168,41 @@ def _client_frame(index: int) -> Any:
 
     line = _CLIENT_FRAMES.read_text(encoding="utf-8").splitlines()[index]
     return SessionMessage(message=types.jsonrpc_message_adapter.validate_json(line))
+
+
+async def _rpc(
+    client: ProxyClient, method: str, params: dict[str, Any], skipped: list[Any] | None
+) -> Any:
+    """Send one JSON-RPC request; return its reply, setting notifications aside."""
+    from mcp import types
+    from mcp.shared.message import SessionMessage
+
+    request_id = next(_REQUEST_IDS)
+    await client.send(
+        SessionMessage(
+            message=types.JSONRPCRequest(
+                jsonrpc="2.0", id=request_id, method=method, params=params
+            )
+        )
+    )
+    while True:
+        message = await client.next_message()
+        if getattr(message, "id", None) == request_id:
+            return message
+        if skipped is not None:
+            skipped.append(message)
+
+
+async def _call_tool(
+    client: ProxyClient, name: str, arguments: dict[str, Any]
+) -> tuple[dict[str, Any], bool]:
+    """Call a tool; return its parsed JSON text and its ``isError`` flag."""
+    reply = await _rpc(
+        client, "tools/call", {"name": name, "arguments": arguments}, skipped=None
+    )
+    result = reply.result
+    parsed: dict[str, Any] = json.loads(result["content"][0]["text"])
+    return parsed, bool(result.get("isError"))
 
 
 def run_with_client(

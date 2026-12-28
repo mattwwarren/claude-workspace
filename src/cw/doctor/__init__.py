@@ -70,6 +70,8 @@ re-exports. Submodules:
   convergence ledger (#2797); WARN for an all-codex lane whose confirm round
   defaults to ``claude -p`` (moved from the retired ``all_codex_lane`` check,
   RFC 0018 D1 #3064, #3744).
+- ``outbox_undelivered`` — one advisory row per comment still undelivered in
+  the outbox, and per unreadable record or directory (#4607).
 - ``merge_gate`` — clients with ``merge_gate_enabled: false`` (the Stage 4a
   merge gate switched off) listed as advisory warnings (#2851).
 - ``bindings`` — per-client ``bindings/<client>``: ``bindings.tickets.system``
@@ -147,6 +149,7 @@ from cw.doctor.loop_health import (
     _reap_session_by_selector,
 )
 from cw.doctor.merge_gate import _check_merge_gate_disabled
+from cw.doctor.outbox_undelivered import _check_outbox_undelivered
 from cw.doctor.repo_bare import _check_repo_bare
 from cw.doctor.report import format_report, format_report_json
 from cw.doctor.review_convergence import _check_review_convergence
@@ -216,6 +219,7 @@ __all__ = [
     "_check_loop_liveness",
     "_check_merge_gate_disabled",
     "_check_orchestrator_config",
+    "_check_outbox_undelivered",
     "_check_project_configs",
     "_check_repo_bare",
     "_check_review_convergence",

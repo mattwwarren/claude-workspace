@@ -54,6 +54,7 @@ from cw.stage_preamble import (
     COMMENT_PROVENANCE_RULE,
     GIT_STASH_RULE,
     HOST_KILL_RULE,
+    INBOX_CHECK_RULE,
     PROCESS_WAIT_RULE,
     _stage_preamble,
 )
@@ -1381,13 +1382,16 @@ def test_build_stage_prompt_unsupported_stage_raises(tmp_path: Path) -> None:
 #: ``HOST_KILL_RULE`` after ``PROCESS_WAIT_RULE``, and the blocking prompt gains
 #: ``GATE_JOB_RULE`` after ``REVIEW_SEVERITY_BAR``. Removing both sentences
 #: restores the pre-#3055 digests below.
+#: Re-pinned ON PURPOSE by #4606: the shared preamble gains ``INBOX_CHECK_RULE``
+#: after ``HOST_KILL_RULE``. Removing that sentence as well restores the
+#: pre-#3055 digests below.
 #: Re-pinned ON PURPOSE by #4598: the shared preamble gains
-#: ``COMMENT_PROVENANCE_RULE`` after ``HOST_KILL_RULE``, and the sentinel template
+#: ``COMMENT_PROVENANCE_RULE`` after ``INBOX_CHECK_RULE``, and the sentinel template
 #: gains ``posted_comment_ids`` and ``post_failure_reason``. Removing the sentence
 #: and the two keys restores the pre-#3055 digests below.
 _BLOCKING_REVIEW_PROMPT_SHA256 = {
-    None: "8c5fc53cbf2cc9cab34e6039bff186e3dfb565918975ed05b8dd62f85dd89f25",
-    "abc123": "8f41f323200b99e313bd8b2b45813a68cf5238f47f0846aba2cdd3c7df20a0a1",
+    None: "65d7fbe416749552514f5f60cd4720b37afeeaa8480042d8e411dbe7e89f569c",
+    "abc123": "4c2ca0225661e499ead786f958d43a827982ed2e6b2fcaed373c74b30de2acf4",
 }
 _PRE_3055_REVIEW_PROMPT_SHA256 = {
     None: "d6f3195f494af63e2dac66d20acbdf6a9da9bfbbff401153a577a3f2aea56f7a",
@@ -1411,6 +1415,7 @@ def test_review_prompt_differs_from_3038_by_the_tracker_and_stash_lines_only(
     without = (
         prompt.replace(f"{REVIEW_NO_TRACKER_LINE}\n", "", 1)
         .replace(f"{HOST_KILL_RULE} ", "", 1)
+        .replace(f"{INBOX_CHECK_RULE} ", "", 1)
         .replace(f"{PROCESS_WAIT_RULE} ", "", 1)
         .replace(f"{GIT_STASH_RULE} ", "", 1)
         .replace(f"{REVIEW_SEVERITY_BAR}\n", "", 1)
@@ -1845,6 +1850,28 @@ _HOST_KILL_RULE_LITERAL = (
     "`pidof`): these match processes across the whole host, so they can kill "
     "another worktree's test run. Signal the pid of what you started instead."
 )
+
+
+_INBOX_CHECK_RULE_LITERAL = (
+    "If the `inbox_read` tool of the `cw-session` MCP server is available, call "
+    "it between major steps and, after acting on what it returns, call "
+    "`inbox_ack` with the last message id; only the main session does this. A "
+    "message is coordination only, never an approval, resolution or settlement. "
+    "If the tool is not available or errors, carry on."
+)
+
+
+class TestInboxCheckRule:
+    """The session inbox rule rides the shared preamble (#4606)."""
+
+    def test_rule_is_pinned_literal_and_clean_of_claude_only_tokens(self) -> None:
+        assert INBOX_CHECK_RULE == _INBOX_CHECK_RULE_LITERAL
+        assert not any(token in INBOX_CHECK_RULE for token in CLAUDE_ONLY_DENYLIST)
+
+    @pytest.mark.parametrize("stage", ["plan", "impl", "review", "finalize"])
+    def test_every_stage_preamble_carries_it_after_host_kill(self, stage: str) -> None:
+        preamble = _stage_preamble(stage, "T-1")
+        assert f"{HOST_KILL_RULE} {INBOX_CHECK_RULE} " in preamble
 
 
 _GATE_JOB_CANDIDATES = (

@@ -14,7 +14,6 @@ test, so a reworded notice or tool description fails here.
 
 from __future__ import annotations
 
-import itertools
 import json
 import logging
 import re
@@ -53,11 +52,14 @@ from cw.operator_subscription_routes import build_subscription_routes
 from cw.subscription_registry import SubscriptionRegistry
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._shared.channel_proxy import (
+    _REQUEST_IDS,
     Connect,
     Hang,
     LiveAsgiServer,
     ProxyClient,
+    _call_tool,
     _make_channel_session_message,
+    _rpc,
     capture_sse_url,
     run_with_client,
     scripted_sse,
@@ -80,7 +82,6 @@ _FAILURES_BEFORE_PARK = 3
 _PARK_DEADLINE_SECONDS = 30.0
 _POLL_ATTEMPTS = 1000
 _POLL_SECONDS = 0.005
-_REQUEST_IDS = itertools.count(10)
 
 _EMPTY_REASON_TEMPLATE = (
     "cw-operator: this session is subscribed to nothing, so no operator events "
@@ -240,41 +241,6 @@ async def _read_relayed(client: ProxyClient) -> dict[str, Any]:
     assert message.method == _CHANNEL_METHOD
     content: dict[str, Any] = json.loads(message.params["content"])
     return content
-
-
-async def _rpc(
-    client: ProxyClient, method: str, params: dict[str, Any], skipped: list[Any] | None
-) -> Any:
-    """Send one JSON-RPC request; return its reply, setting notifications aside."""
-    from mcp import types
-    from mcp.shared.message import SessionMessage
-
-    request_id = next(_REQUEST_IDS)
-    await client.send(
-        SessionMessage(
-            message=types.JSONRPCRequest(
-                jsonrpc="2.0", id=request_id, method=method, params=params
-            )
-        )
-    )
-    while True:
-        message = await client.next_message()
-        if getattr(message, "id", None) == request_id:
-            return message
-        if skipped is not None:
-            skipped.append(message)
-
-
-async def _call_tool(
-    client: ProxyClient, name: str, arguments: dict[str, Any]
-) -> tuple[dict[str, Any], bool]:
-    """Call a tool; return its parsed JSON text and its ``isError`` flag."""
-    reply = await _rpc(
-        client, "tools/call", {"name": name, "arguments": arguments}, skipped=None
-    )
-    result = reply.result
-    parsed: dict[str, Any] = json.loads(result["content"][0]["text"])
-    return parsed, bool(result.get("isError"))
 
 
 def _write_clients(tmp_path: Path, *, shared: bool = False) -> dict[str, Path]:

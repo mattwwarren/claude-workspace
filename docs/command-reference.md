@@ -134,6 +134,7 @@ The `/sprint-buildout` skill wraps this pair end-to-end — presenting the one a
 | `cw event record/tail/wait/prune` | Record, read, block-until, or prune events on the orchestrator bus |
 | `cw review register <pr-url>` | Register a PR you were asked to review as a watched PR |
 | `cw pr-channel` / `cw queue-channel` / `cw operator-channel` | MCP notification servers — wired into a session's `.mcp.json` to push PR/queue/operator events into Claude Code |
+| `cw session-channel` | MCP server for the calling session's own inbox: unlike the three above, it serves tools (`inbox_read`, `inbox_ack`) for messages queued with `cw session send`. You load it in your own MCP configuration ([runbook](dispatch-runbook.md#6a-answer-a-paused-session-cw-session-send)) |
 
 `cw pr-channel proxy --client-id <client>` forwards only PR events for the
 repo that client resolves to, and fails closed (forwards nothing, logging the
