@@ -631,7 +631,7 @@ elements:
   impl.orientation:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/ticket_snapshot/_plan.py, symbol: recover_plan}, note: "a plan-absent non-repair row recovers the plan from the outbox entry or the snapshot; else plan_missing"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/ticket_snapshot/_plan.py, symbol: recover_plan}, note: "a plan-absent row carrying plan_copy_fingerprint restores the plan from cw's state-directory copy (a failed check is plan_missing); a non-repair row with no fingerprint recovers from the outbox entry or the snapshot, else plan_missing"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   impl.comments-are-live-not-cached:
     cells:
