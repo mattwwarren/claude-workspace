@@ -151,7 +151,7 @@ def test_step1a_excludes_blocking_findings_header_from_plan_detection() -> None:
     docs/headless-contract.md section 14.
     """
     section = _step1a_section()
-    window = _after(section, "Pipeline-authored comment exclusion (#1650):", span=500)
+    window = _after(section, "Pipeline-authored comment exclusion:", span=500)
     assert "**pipeline fixed header**" in window
     for header in PIPELINE_HEADERS:
         assert f"`{header}`" in window, header
