@@ -47,6 +47,7 @@ from cw.reconcile._shared import (
     find_live_sessions_for_ticket,
     resolve_session_for_task,
 )
+from cw.ticket_snapshot import ingest_for_events
 
 if TYPE_CHECKING:
     from cw.models import Session, TicketTask
@@ -134,6 +135,8 @@ def _consume_pending_bounded(session_id: str) -> bool:
             f" untouched ({target_index} event(s)): {prefix}; routing only the"
             " requested completion and leaving the dispatch cursor unchanged"
         )
+    # A ticket document the session left must be on the row before it advances.
+    ingest_for_events([events[target_index]])
     with dev_queue_lock(bounded=True):
         # Do not consume the shared cursor: an operator action for one row
         # must not route or acknowledge unrelated tenants' earlier events.

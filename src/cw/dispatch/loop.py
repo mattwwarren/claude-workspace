@@ -58,6 +58,7 @@ from cw.review_debt_filing import CloseOutcome, DebtCloseState, sweep_debt_close
 from cw.session_auto_prune import auto_prune_sessions
 from cw.shipped_pr_signal import scan_shipped_red_prs
 from cw.sprint import GhClient
+from cw.ticket_snapshot import ingest_for_events
 from cw.worker_tmp_retention import auto_sweep_fallback_tmp
 from cw.worktree import TickFetchGate, _git_dir
 
@@ -139,6 +140,7 @@ def consume_completed_sessions() -> int:
     events = read_pending_completions()
     if not events:
         return 0
+    ingest_for_events(events)
     with tip_sweep_scope(events) as batch:
         conflicts = _conflicting_branches_lock_free(batch)
         with dev_queue_lock(), precomputed_branch_conflicts(conflicts):

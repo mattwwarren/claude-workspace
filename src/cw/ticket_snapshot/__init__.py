@@ -15,10 +15,14 @@ Submodule DAG (patch the submodule, not this package):
 - ``_record``: store write, author-conflict flag, event and row stamp under
   ``dev_queue_lock``.
 - ``_refresh``: stage-entry refresh and current-row fallback (uses ``_record``).
+- ``_pending``: ticket documents a session left in its worktree, recorded later
+  (uses ``_record`` and ``_refresh``).
 - ``_binding``: the one trust evaluator and ``SnapshotContext`` (uses
   ``_refresh``).
 - ``_plan``: plan-of-record recovery (uses ``_binding``). NOT re-exported here:
   it imports ``cw.codex_plan._post``, whose package imports this one.
+- ``_trust``: the per-comment trust report of ``cw ticket snapshot`` (uses
+  ``_binding``). NOT re-exported here, for the same reason.
 
 Threat model: see ``_models``. Trust: see ``_binding``.
 """
@@ -56,6 +60,17 @@ from cw.ticket_snapshot._models import (
     TicketSnapshot,
     digest_or_none,
     normalize_ticket_id,
+)
+from cw.ticket_snapshot._pending import (
+    append_pending,
+    claimed_pending,
+    ingest_for_events,
+    ingest_for_session,
+    ingest_pending,
+    keep_failed,
+    list_pending,
+    record_submission,
+    remove_pending,
 )
 from cw.ticket_snapshot._record import (
     PreviousSnapshot,
@@ -106,13 +121,20 @@ __all__ = [
     "StdinComment",
     "StdinDocument",
     "TicketSnapshot",
+    "append_pending",
     "approved_plan_text",
     "binding_reason",
     "bound_comments",
     "carry_conflicts",
+    "claimed_pending",
     "context_for_client",
     "digest_or_none",
     "flag_author_conflicts",
+    "ingest_for_events",
+    "ingest_for_session",
+    "ingest_pending",
+    "keep_failed",
+    "list_pending",
     "normalize_ticket_id",
     "parse_stdin_document",
     "previous_snapshot_status",
@@ -121,7 +143,9 @@ __all__ = [
     "read_for_stage",
     "record_snapshot",
     "record_snapshot_from_github",
+    "record_submission",
     "refresh_snapshot",
+    "remove_pending",
     "render_context",
     "render_for_task",
     "snapshot_for_stage",

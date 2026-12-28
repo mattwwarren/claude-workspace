@@ -4,7 +4,8 @@
 "signal-stop")``): it handles the ``background_tasks`` deferral and the
 ``agent_spawn_stamp`` writes, delegates the ``sessions_lock`` window to
 ``locked._resolve_stop_under_lock``, and then -- after the lock releases --
-looks up reported comment ids (#4598), emits ``SESSION_COMPLETED``, pages
+looks up reported comment ids (#4598), records ticket submissions the session
+left (#4599), emits ``SESSION_COMPLETED``, pages
 ``sentinel_unroutable`` and stops the native daemon worker. Both
 ``get_native_daemon_client().stop(...)`` calls live here, outside the lock.
 Every early return is recorded through ``early_return`` (#4034). Imports
@@ -56,6 +57,7 @@ from cw.native_daemon import get_native_daemon_client
 from cw.posted_comments import look_up_pending_claims
 from cw.reconcile import holds_staged_emit_result
 from cw.spawn_hooks import remove_main_checkout_hook_files
+from cw.ticket_snapshot import ingest_for_session
 
 if TYPE_CHECKING:
     from cw.cli.stop_hook.headless import _HeadlessResolution
@@ -156,6 +158,10 @@ def signal_stop() -> None:
         return
     session, claude_session_id, resolution = locked
     _look_up_claimed_comments(session, context)
+    if stopped_ticket := _context_str(context, "ticket_id"):
+        # ``sessions_lock`` is released, so a GitHub ticket may be fetched. Also
+        # retries what the routing step above could not record (#4599).
+        ingest_for_session(session, stopped_ticket, allow_fetch=True)
 
     if resolution.rescued is None:
         _record_unrouted_early_return(identity, session, resolution)

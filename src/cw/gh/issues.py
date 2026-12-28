@@ -25,9 +25,12 @@ _PLAN_MARKER = "<!-- plan-spec-reviewed"
 # written through post_issue_comment therefore carries this marker unless the
 # caller is relaying a decision the operator made themselves (today only
 # `cw dev-queue approve --post-marker`, which passes operator_authored=True).
-# The consumer-side trust rule lives in .claude/commands/auto-dev.md
-# ("Comment provenance rule"); this constant is the machine-readable half.
+# The consumer-side trust rule lives in docs/headless-contract.md section 14
+# ("Comment provenance"); this constant is the machine-readable half.
 AGENT_COMMENT_MARKER = "<!-- cw-agent-authored -->"
+#: The start of the audit comment ``cw dev-queue approve --post-marker`` queues,
+#: with or without a draft fingerprint. It records an approval; it is not one.
+PLAN_APPROVED_AUDIT_PREFIX = "<!-- auto-dev-plan-approved"
 #: The header of the comment a park posts with blocking review findings: the
 #: REVIEW park saves its body for a regressed IMPL (#3762) and the codex PLAN
 #: revision cycle posts one on exhaustion (#3464).
@@ -44,8 +47,8 @@ PIPELINE_FIXED_HEADERS = (
 # Fail-closed fallback for a comment that carries no marker but says in its own
 # text that an agent wrote or relayed it (#2617: an orchestrator relayed operator
 # words through the tracker MCP, unmarked). The phrase set is closed and narrow;
-# the prose list in .claude/commands/auto-dev.md "Comment provenance rule" is
-# drift-guarded against it. Bare "on behalf of the user" is excluded on purpose.
+# the prose list in docs/headless-contract.md section 14 is drift-guarded
+# against it. Bare "on behalf of the user" is excluded on purpose.
 _AGENT_NOUN = r"(?:(?:an?|the)\s+)?(?:orchestrator|agent|assistant|claude|ai)\b"
 _OPERATOR_S = "operator(?:['\u2019]s)?"
 _SELF_DISCLOSURE_RE = re.compile(
