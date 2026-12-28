@@ -18,15 +18,10 @@ alone: no ``agent_spawn_stamp`` still draining, and a transcript quiet for
 roster entry, a missing ``state`` or ``sessionId``, an unknown transcript
 age, or a session newer than the roster capture.
 
-The act: a ``session.completed`` (``reason: "fix_turn_ended"``) recorded first,
-then COMPLETED/NORMAL and one ``save_state``, with the surface stop queued on
-*deferred* (it runs after ``sessions_lock`` releases, #1232). A named emit
-failure is logged by type and the session still completes. Any other emit
-exception propagates before any session's status is changed or saved, so the
-in-memory state is untouched; each session's stop is queued inside the emit,
-so stops already queued for earlier sessions still run (``reconcile()`` drains
-the deferred jobs from a ``finally``), and the affected session stays ACTIVE
-for the next tick to re-find. The sweep writes no queue row; the existing
+The act is :func:`cw.reconcile.evidenced_completion.complete_on_evidence` with
+``reason: "fix_turn_ended"``: event first, then COMPLETED/NORMAL and one
+``save_state``, with the surface stop queued to run after ``sessions_lock``
+releases (#1232). The sweep writes no queue row; the existing
 ``_act_on_fix_dispatch_completions`` unparks the row on the same tick. The
 event completes no row in the dispatch consumer, which matches rows by
 ``session_id`` (the review session's id). Not gated by ``reap_policy``
@@ -39,16 +34,9 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from pydantic import ValidationError
-
-from cw.config import save_state
-from cw.events import record_event
 from cw.models import (
-    CompletionReason,
-    OrchestratorEventType,
     QueueItemStatus,
     SessionPurpose,
-    SessionStatus,
 )
 from cw.reconcile._shared import (
     _LIVE_STATUSES,
@@ -58,7 +46,10 @@ from cw.reconcile._shared._roster import (
     fix_dispatch_row_for_session,
     session_may_postdate_roster,
 )
-from cw.reconcile.deferred import defer_surface_stop
+from cw.reconcile.evidenced_completion import (
+    EvidencedCompletion,
+    complete_on_evidence,
+)
 from cw.reconcile.idle._detect import _background_work_still_draining
 
 if TYPE_CHECKING:
@@ -71,10 +62,6 @@ _log = logging.getLogger(__name__)
 
 FIX_TURN_ENDED_REASON = "fix_turn_ended"
 _HARNESS_DONE_STATE = "done"
-# What ``record_event`` can raise for a SESSION_COMPLETED payload: OSError from
-# the inbox lock and append (locks raise TimeoutError, an OSError subclass),
-# ValueError and its pydantic subclass ValidationError from building the event.
-_EMIT_FAILURES = (OSError, ValueError, ValidationError)
 
 
 def _candidate_row(
@@ -118,42 +105,6 @@ def _settled(session: Session, *, now: datetime, config: OrchestratorConfig) -> 
     return age >= config.sentinel_unrouted_check_seconds
 
 
-def _emit_completion(
-    session: Session,
-    row: TicketTask,
-    surface_ref: str,
-    *,
-    deferred: DeferredReconcileJobs,
-) -> None:
-    """Record ``session.completed`` and queue the surface stop.
-
-    The named failures (``_EMIT_FAILURES``) are logged by type name only and the
-    session still completes: the completion is recorded as lost, not the
-    session. Any other exception propagates before *this* session's stop is
-    queued; stops queued by earlier sessions in the same sweep stay queued.
-    """
-    try:
-        record_event(
-            OrchestratorEventType.SESSION_COMPLETED,
-            {
-                "session_id": session.id,
-                "session_name": session.name,
-                "client": session.client,
-                "ticket_id": row.ticket_id,
-                "claude_session_id": session.claude_session_id,
-                "crashed": False,
-                "reason": FIX_TURN_ENDED_REASON,
-            },
-        )
-    except _EMIT_FAILURES as exc:
-        _log.warning(
-            "session.completed for finished fix session %s not recorded: %s",
-            session.id,
-            type(exc).__name__,
-        )
-    defer_surface_stop(deferred, surface_ref)
-
-
 def sweep_finished_fix_sessions(
     state: CwState,
     *,
@@ -174,7 +125,7 @@ def sweep_finished_fix_sessions(
     by_session_id = {
         sid: a for a in agents if isinstance(sid := a.get("sessionId"), str)
     }
-    completed: list[tuple[Session, TicketTask, str]] = []
+    completed: list[EvidencedCompletion] = []
     for session in state.sessions:
         surface_ref = session.surface_ref
         if not surface_ref:
@@ -187,24 +138,7 @@ def sweep_finished_fix_sessions(
             continue
         if not _settled(session, now=now, config=config):
             continue
-        completed.append((session, row, surface_ref))
-    if not completed:
-        return []
-    # Audit before persist (#4034 MUST_FIX): a crash after save_state but before
-    # the event would leave a completion with no record. The reverse crash leaves
-    # the session live, and the next tick re-finds and re-audits it. Status is
-    # set only after every emit, so an unnamed emit failure propagates with the
-    # in-memory state untouched and no later save can persist an unaudited
-    # COMPLETED. Each stop is queued inside its emit, ahead of the status loop
-    # and save_state: stops already queued for earlier sessions still run if a
-    # later emit raises (reconcile() drains the deferred jobs from a finally),
-    # and every queued stop runs if save_state raises. The affected session
-    # stays ACTIVE in sessions.json; the next tick re-finds it.
-    for session, row, surface_ref in completed:
-        _emit_completion(session, row, surface_ref, deferred=deferred)
-    for session, _row, _ref in completed:
-        session.status = SessionStatus.COMPLETED
-        session.completed_at = now
-        session.completed_reason = CompletionReason.NORMAL
-    save_state(state)
-    return [session.id for session, _row, _ref in completed]
+        completed.append(EvidencedCompletion(session, row.ticket_id, surface_ref))
+    return complete_on_evidence(
+        state, completed, reason=FIX_TURN_ENDED_REASON, now=now, deferred=deferred
+    )

@@ -31,6 +31,7 @@ from cw.models import (
     SessionStatus,
     TicketTask,
 )
+from cw.reconcile import evidenced_completion
 from cw.reconcile import fix_session_finished as ffs
 from cw.reconcile.deferred import DeferredReconcileJobs, is_surface_stop_queued
 from cw.reconcile.dirty_checks import normalize_roster
@@ -135,7 +136,9 @@ def save_calls(monkeypatch: pytest.MonkeyPatch) -> list[CwState]:
     """
     calls: list[CwState] = []
     monkeypatch.setattr(
-        ffs, "save_state", lambda st: calls.append(st.model_copy(deep=True))
+        evidenced_completion,
+        "save_state",
+        lambda st: calls.append(st.model_copy(deep=True)),
     )
     return calls
 
@@ -428,11 +431,11 @@ class TestEventFailure:
             message = "inbox full"
             raise OSError(message)
 
-        monkeypatch.setattr(ffs, "record_event", _boom)
+        monkeypatch.setattr(evidenced_completion, "record_event", _boom)
         _stamp(tmp_path)
         session = _fix_session(tmp_path)
         deferred = DeferredReconcileJobs()
-        caplog.set_level(logging.WARNING, logger=ffs.__name__)
+        caplog.set_level(logging.WARNING, logger=evidenced_completion.__name__)
 
         assert _sweep(CwState(sessions=[session]), deferred=deferred) == ["fix-sess"]
 
@@ -463,7 +466,7 @@ class TestMustFixRegressions:
         def _boom(*_a: object, **_k: object) -> None:
             raise make_error()
 
-        monkeypatch.setattr(ffs, "record_event", _boom)
+        monkeypatch.setattr(evidenced_completion, "record_event", _boom)
         _stamp(tmp_path)
         session = _fix_session(tmp_path)
         deferred = DeferredReconcileJobs()
@@ -486,7 +489,7 @@ class TestMustFixRegressions:
             message = "unexpected"
             raise RuntimeError(message)
 
-        monkeypatch.setattr(ffs, "record_event", _boom)
+        monkeypatch.setattr(evidenced_completion, "record_event", _boom)
         _stamp(tmp_path)
         session = _fix_session(tmp_path)
         deferred = DeferredReconcileJobs()
@@ -505,9 +508,13 @@ class TestMustFixRegressions:
     ) -> None:
         order: list[str] = []
         monkeypatch.setattr(
-            ffs, "record_event", lambda *_a, **_k: order.append("event")
+            evidenced_completion,
+            "record_event",
+            lambda *_a, **_k: order.append("event"),
         )
-        monkeypatch.setattr(ffs, "save_state", lambda _s: order.append("save"))
+        monkeypatch.setattr(
+            evidenced_completion, "save_state", lambda _s: order.append("save")
+        )
         _stamp(tmp_path)
         session = _fix_session(tmp_path)
 
