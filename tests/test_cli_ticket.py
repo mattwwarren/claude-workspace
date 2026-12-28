@@ -27,6 +27,7 @@ from cw.ticket_snapshot import (
     append_pending,
     list_pending,
     read,
+    record_snapshot,
 )
 from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
 from tests._shared.ticket_client_fixtures import bind_operators
@@ -214,7 +215,7 @@ def test_client_falls_back_to_cw_context(
 def record_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Spy on ``cw.cli.ticket.record_snapshot``; delegates to the real one."""
     calls: list[dict[str, Any]] = []
-    real = cli_ticket.record_snapshot
+    real = record_snapshot
 
     def _spy(snapshot: Any, **kwargs: Any) -> SnapshotRecord:
         calls.append(kwargs)
@@ -688,7 +689,7 @@ def test_a_claim_stored_during_the_run_still_subtracts(
 ) -> None:
     row = make_task(ticket_id=GH_TICKET)
     seed_queue([row])
-    real = cli_ticket.record_snapshot
+    real = record_snapshot
 
     def _record_then_claim(snapshot: Any, **kwargs: Any) -> SnapshotRecord:
         record = real(snapshot, **kwargs)

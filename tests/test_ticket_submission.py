@@ -39,6 +39,7 @@ from cw.ticket_snapshot import (
     record_snapshot,
     remove_pending,
     snapshot_from_document,
+    write_snapshot,
 )
 from cw.ticket_snapshot._pending import MAX_SUBMISSION_BYTES, REJECTED_DIR_NAME
 from tests._shared.session_seeding import _plan_pending_payload
@@ -229,7 +230,7 @@ def test_a_file_appended_during_ingest_survives(
 ) -> None:
     seed_queue([make_task()])
     _write(worktree, _envelope())
-    real = _pending.record_snapshot
+    real = record_snapshot
 
     def _append_then_record(snapshot: TicketSnapshot, **kwargs: Any) -> SnapshotRecord:
         append_pending(
@@ -429,7 +430,7 @@ def test_flags_are_recomputed_when_the_row_moves_before_the_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seed_queue([make_task()])
-    real = _record.write_snapshot
+    real = write_snapshot
     moves = iter([_snapshot("u1", at=OLD)])
 
     def _write_while_the_row_moves(snapshot: TicketSnapshot) -> str:
@@ -475,7 +476,7 @@ def _move_row_during_carry(
     monkeypatch: pytest.MonkeyPatch, snapshots: list[TicketSnapshot]
 ) -> None:
     """Record each of *snapshots* between one read and the write after it."""
-    real = _record.write_snapshot
+    real = write_snapshot
     pending = list(snapshots)
 
     def _write(snapshot: TicketSnapshot) -> str:
@@ -658,7 +659,7 @@ def test_an_unreadable_file_is_left(
             raise PermissionError(13, "denied")
         return real(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(_pending.os, "open", _denied)
+    monkeypatch.setattr(os, "open", _denied)
     _ingest(worktree)
     monkeypatch.undo()
     assert len(list_pending(worktree)) == 1
@@ -760,7 +761,7 @@ def test_remove_pending_reports_what_it_cannot_remove(
 def test_append_leaves_nothing_behind_when_it_fails(
     worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_pending.os, "rename", _raise(OSError("full")))
+    monkeypatch.setattr(os, "rename", _raise(OSError("full")))
     with pytest.raises(OSError, match="full"):
         append_pending(
             worktree, client=ACME, ticket_id=ACME_TICKET, session_id=None, document=None
@@ -903,7 +904,7 @@ def test_routing_a_result_ingests_before_the_row_advances(
     _seed_running(worktree)
     _write(worktree, _envelope())
     seen: list[QueueItemStatus] = []
-    real = _pending.record_snapshot
+    real = record_snapshot
 
     def _spy(snapshot: TicketSnapshot, **kwargs: Any) -> SnapshotRecord:
         seen.append(queue_row(ACME_TICKET).status)
