@@ -84,6 +84,13 @@ _FAKE_ROSTER_PATH = Path("/fake/claude/daemon/roster.json")
 # session). See RFC 0001 Row 8 and GitHub issue #519.
 _JOBS_PATH = Path.home() / ".claude" / "jobs"
 
+# Values the harness writes into that file (#4597). Undocumented; observed on
+# Claude Code 2.1.358.
+_FAN_AGENT_KIND = "agent"
+_FAN_SHELL_KIND = "shell"
+_FAN_DONE_KEY = "doneAt"
+_TEAMMATE_IN_FLIGHT_KIND = "in_process_teammate"
+
 # Regex that matches the short session id Claude prints on a successful
 # ``claude --bg`` invocation: ``backgrounded · <8 hex chars>``.
 _BG_STDOUT_PATTERN = re.compile(
@@ -900,3 +907,65 @@ def read_supervisor_needs(
         return None
     value = data.get("needs")
     return value if isinstance(value, str) else None
+
+
+class SupervisorFan(NamedTuple):
+    """What one job state says about a session's background work (#4597).
+
+    ``agents`` maps each agent id to whether its turn has ended. ``open_shell``
+    is true while any background shell has not finished. ``tempo`` is ``None``
+    when absent or not a string.
+    """
+
+    agents: dict[str, bool]
+    open_shell: bool
+    tempo: str | None
+    teammate_in_flight: bool
+
+
+def _teammate_in_flight(in_flight: object) -> bool:
+    kinds = in_flight.get("kinds") if isinstance(in_flight, dict) else None
+    return isinstance(kinds, list) and _TEAMMATE_IN_FLIGHT_KIND in kinds
+
+
+def read_supervisor_fan(
+    short_id: str, *, jobs_path: Path | None = None
+) -> SupervisorFan | None:
+    """Return the background work in *short_id*'s job state, or None.
+
+    ``None`` means "assume it is working": the file cannot be read, or its
+    ``fan`` list does not have the observed shape. A missing or malformed
+    ``tempo`` or ``inFlight`` keeps the fan and reads as ``None`` / ``False``.
+
+    An entry is finished when it *has* ``doneAt``: the value is 0 for a
+    teammate and epoch milliseconds for an ordinary subagent. Entries of other
+    kinds are ignored. The file also holds a credential (``providerEnv``), so
+    nothing else from it leaves this function (#4597).
+    """
+    data = _read_supervisor_state(short_id, jobs_path)
+    if data is None:
+        return None
+    entries = data.get("fan")
+    if not isinstance(entries, list):
+        return None
+    agents: dict[str, bool] = {}
+    open_shell = False
+    for entry in entries:
+        kind = entry.get("kind") if isinstance(entry, dict) else None
+        if not isinstance(kind, str):
+            return None
+        done = _FAN_DONE_KEY in entry
+        if kind == _FAN_SHELL_KIND:
+            open_shell = open_shell or not done
+        elif kind == _FAN_AGENT_KIND:
+            agent_id = entry.get("id")
+            if not isinstance(agent_id, str) or not agent_id or agent_id in agents:
+                return None
+            agents[agent_id] = done
+    tempo = data.get("tempo")
+    return SupervisorFan(
+        agents=agents,
+        open_shell=open_shell,
+        tempo=tempo if isinstance(tempo, str) else None,
+        teammate_in_flight=_teammate_in_flight(data.get("inFlight")),
+    )

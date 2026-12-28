@@ -468,6 +468,7 @@ LOGGING_SUBMODULES = [
     "command",
     "continuation",
     "early_return",
+    "idle_teammates",
     "locked",
     "payload",
     "sentinel",

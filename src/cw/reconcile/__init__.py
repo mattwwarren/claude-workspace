@@ -67,6 +67,9 @@ re-exports. Submodules:
   whose harness roster entry reports ``state == "done"`` and whose row still
   names it, after settle delays (#4034, ADR-0014 Clarification (#4034)); the
   existing fix-dispatch completions phase then unparks the row.
+- ``idle_teammate_completion`` — completes a session whose result is already
+  routed and that only idle teammates still hold open, from the roster status
+  and the harness job state (#4597, ADR-0014 Clarification (#4597)).
 - ``evidenced_completion`` — the shared act of a sweep that completes a live
   session on evidence: event, status, one save, then a post-lock stop (#4597).
 - ``liveness`` — transcript-staleness bucket sweep + operator distress

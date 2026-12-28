@@ -15,21 +15,27 @@ from cw.exceptions import ClaudeBinaryNotFoundError, CwError
 from cw.native_daemon import (
     FakeNativeDaemonClient,
     RealNativeDaemonClient,
+    SupervisorFan,
     WorkerHome,
     _is_native_surface_ref,
     daemon_worker_tmpdir_env,
     get_native_daemon_client,
+    read_supervisor_fan,
     read_supervisor_needs,
     read_supervisor_resume_session_id,
     resolve_permission_mode,
     wait_for_roster_presence,
 )
 from cw.worktree import resolve_worker_tmpdir
-from tests._shared.claude_home_files import write_job_state
+from tests._shared.claude_home_files import (
+    load_teammate_capture,
+    nested_subagent_job_state,
+    write_job_state,
+)
 from tests._tool_fakes import path_with_stub
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
 # Fixed-offset aware clock the ``_local_now`` seam is pinned to (#1409).
 # Deliberately NOT ``freeze_time``: under freezegun
@@ -1875,3 +1881,158 @@ class TestReadSupervisorNeeds:
     def test_non_dict_payload_is_none(self, tmp_path: Path) -> None:
         self._write(tmp_path, "abcdef12", b'["needs"]')
         assert read_supervisor_needs("abcdef12", jobs_path=tmp_path) is None
+
+
+class TestReadSupervisorFan:
+    """``read_supervisor_fan`` over the idle-teammate captures (#4597)."""
+
+    _SHORT = "abcdef12"
+
+    def _read(self, tmp_path: Path, state: dict[str, object]) -> SupervisorFan | None:
+        write_job_state(tmp_path, self._SHORT, state)
+        return read_supervisor_fan(self._SHORT, jobs_path=tmp_path)
+
+    @pytest.mark.parametrize(
+        ("scenario", "expected"),
+        [
+            (
+                "slow_still_working",
+                SupervisorFan({"id3": True, "id4": False}, True, "active", True),
+            ),
+            (
+                "both_idle",
+                SupervisorFan({"id3": True, "id4": True}, False, "idle", True),
+            ),
+            (
+                "idle_teammate_with_running_shell",
+                SupervisorFan({"id14": True}, True, "idle", True),
+            ),
+        ],
+    )
+    def test_reads_each_captured_job_state(
+        self, tmp_path: Path, scenario: str, expected: SupervisorFan
+    ) -> None:
+        state = load_teammate_capture()[scenario]["job_state"]
+
+        assert self._read(tmp_path, state) == expected
+
+    @pytest.mark.parametrize(
+        ("moment", "expected"),
+        [
+            (
+                "lead_stop_subagent_running",
+                SupervisorFan({"n1": True, "n2": False}, True, "active", True),
+            ),
+            # The finished subagent's doneAt is epoch ms, the teammate's is 0.
+            (
+                "last_lead_stop_after_finish",
+                SupervisorFan({"n1": True, "n2": True}, False, "idle", True),
+            ),
+        ],
+    )
+    def test_reads_the_nested_subagent_capture(
+        self, tmp_path: Path, moment: str, expected: SupervisorFan
+    ) -> None:
+        assert self._read(tmp_path, nested_subagent_job_state(moment)) == expected
+
+    def test_a_finished_shell_is_not_open(self, tmp_path: Path) -> None:
+        state = load_teammate_capture()["idle_teammate_with_running_shell"]["job_state"]
+        state["fan"][1]["doneAt"] = 0
+
+        fan = self._read(tmp_path, state)
+
+        assert fan is not None
+        assert fan.open_shell is False
+
+    def test_an_unknown_kind_is_ignored(self, tmp_path: Path) -> None:
+        state = load_teammate_capture()["both_idle"]["job_state"]
+        state["fan"].append({"id": "id3", "kind": "monitor"})
+
+        fan = self._read(tmp_path, state)
+
+        assert fan is not None
+        assert fan.agents == {"id3": True, "id4": True}
+        assert fan.open_shell is False
+
+    @pytest.mark.parametrize("value", [None, 7, ["idle"]])
+    def test_malformed_tempo_is_none(self, tmp_path: Path, value: object) -> None:
+        state = load_teammate_capture()["both_idle"]["job_state"]
+        state["tempo"] = value
+
+        fan = self._read(tmp_path, state)
+
+        assert fan is not None
+        assert fan.tempo is None
+
+    @pytest.mark.parametrize(
+        "value",
+        [None, "in_process_teammate", {}, {"kinds": "in_process_teammate"}],
+    )
+    def test_malformed_in_flight_reads_no_teammate(
+        self, tmp_path: Path, value: object
+    ) -> None:
+        state = load_teammate_capture()["both_idle"]["job_state"]
+        state["inFlight"] = value
+
+        fan = self._read(tmp_path, state)
+
+        assert fan is not None
+        assert fan.teammate_in_flight is False
+
+    def test_missing_tempo_and_in_flight_keep_the_fan(self, tmp_path: Path) -> None:
+        state = load_teammate_capture()["both_idle"]["job_state"]
+        del state["tempo"], state["inFlight"]
+
+        assert self._read(tmp_path, state) == SupervisorFan(
+            {"id3": True, "id4": True}, False, None, False
+        )
+
+    def test_other_kinds_in_flight_are_no_teammate(self, tmp_path: Path) -> None:
+        state = load_teammate_capture()["both_idle"]["job_state"]
+        state["inFlight"]["kinds"] = ["local_agent"]
+
+        fan = self._read(tmp_path, state)
+
+        assert fan is not None
+        assert fan.teammate_in_flight is False
+
+    @pytest.mark.parametrize(
+        "corrupt",
+        [
+            pytest.param(lambda s: s.pop("fan"), id="fan-missing"),
+            pytest.param(lambda s: s.update(fan={}), id="fan-not-a-list"),
+            pytest.param(lambda s: s["fan"].append("id9"), id="element-not-a-dict"),
+            pytest.param(lambda s: s["fan"][0].pop("kind"), id="kind-missing"),
+            pytest.param(lambda s: s["fan"][0].update(kind=3), id="kind-not-str"),
+            pytest.param(lambda s: s["fan"][0].pop("id"), id="id-missing"),
+            pytest.param(lambda s: s["fan"][0].update(id=""), id="id-empty"),
+            pytest.param(lambda s: s["fan"][0].update(id=["x"]), id="id-not-str"),
+            pytest.param(lambda s: s["fan"][0].update(id="id4"), id="id-duplicated"),
+        ],
+    )
+    def test_an_unexpected_shape_is_none(
+        self, tmp_path: Path, corrupt: Callable[[dict[str, object]], object]
+    ) -> None:
+        state = load_teammate_capture()["both_idle"]["job_state"]
+        corrupt(state)
+
+        assert self._read(tmp_path, state) is None
+
+    def test_a_missing_file_is_none(self, tmp_path: Path) -> None:
+        assert read_supervisor_fan(self._SHORT, jobs_path=tmp_path) is None
+
+    @pytest.mark.parametrize("raw", [b"{", b'{"fan": "\xff"}', b"[]"])
+    def test_an_unparsable_file_is_none(self, tmp_path: Path, raw: bytes) -> None:
+        write_job_state(tmp_path, self._SHORT, {}).write_bytes(raw)
+
+        assert read_supervisor_fan(self._SHORT, jobs_path=tmp_path) is None
+
+    def test_nothing_from_provider_env_is_returned(self, tmp_path: Path) -> None:
+        marker = "PROVIDER-ENV-MARKER-4597"
+        state = load_teammate_capture()["both_idle"]["job_state"]
+        state["providerEnv"] = {"TOKEN": marker}
+
+        fan = self._read(tmp_path, state)
+
+        assert fan is not None
+        assert marker not in repr(fan)

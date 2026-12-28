@@ -29,8 +29,6 @@ from cw.dispatch.routing.cost import _accumulate_task_cost
 from cw.events import read_events
 from cw.models import (
     HOOK_CONTEXT_RELATIVE_PATH,
-    STAGED_EMIT_RESULT_KEY,
-    LastResultSource,
     OrchestratorEventType,
     QueueItemStatus,
     Session,
@@ -40,13 +38,13 @@ from cw.models import (
 from cw.models.usage import SessionUsage, UsageState, UsageUnavailableReason
 from tests._clients_yaml import staged_client, write_clients_yaml
 from tests._queue_peek_helpers import make_transcript
-from tests._reconcile_helpers import _stage_complete_payload
 from tests._shared.session_seeding import _make_ticket_task, _usage
 from tests._shared.stop_hook_context import (
     _invoke_hook_command,
     _read_context,
     _seed_running_row,
     _seed_session,
+    _stage_emitted_result,
     _stop_payload,
     _write_hook_context_file,
 )
@@ -126,18 +124,6 @@ def _usage_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]
 def _never_called(*_args: object, **_kwargs: object) -> Any:
     msg = "the transcript reader must not run on this path"
     raise AssertionError(msg)
-
-
-def _stage_emitted_result(session: Session, worktree: Path) -> None:
-    """Persist a routable ``cw result emit`` stage_complete on the session."""
-    payload = _stage_complete_payload()
-    payload["ticket_id"] = _TICKET
-    state = load_state()
-    target = next(s for s in state.sessions if s.id == session.id)
-    target.last_result = payload
-    target.last_result_source = LastResultSource.EMIT_CLI
-    save_state(state)
-    assert worktree.is_dir()
 
 
 def _seed_routed(tmp_path: Path) -> tuple[Session, Path]:
@@ -222,11 +208,6 @@ def test_partial_route_with_background_tasks_counts_no_tokens(
 ) -> None:
     """Known limit: a ``complete_session=False`` route carries no prepared usage."""
     session, worktree = _seed_routed(tmp_path)
-    context_path = worktree / HOOK_CONTEXT_RELATIVE_PATH
-    context = _read_context(worktree)
-    context[STAGED_EMIT_RESULT_KEY] = True
-    context_path.write_text(json.dumps(context), encoding="utf-8")
-
     _stop(worktree, background_tasks=[{"id": "t-1", "description": "bg"}])
 
     assert _row().status is QueueItemStatus.PENDING

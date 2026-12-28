@@ -16,7 +16,9 @@ from cw.dev_queue import save_dev_queue
 from cw.models import (
     AGENT_SPAWN_STAMP_KEY,
     HOOK_CONTEXT_RELATIVE_PATH,
+    STAGED_EMIT_RESULT_KEY,
     DevQueueStore,
+    LastResultSource,
     QueueItemStatus,
     Session,
     Stage,
@@ -204,6 +206,30 @@ def _seed_running_row(
                 )
             ]
         )
+    )
+
+
+def _stage_emitted_result(session: Session, worktree: Path) -> None:
+    """Persist a routable ``cw result emit`` stage_complete on *session*.
+
+    Also sets the staged flag in *worktree*'s context, as the real emit does.
+    Hoisted from ``tests/test_cli_stop_hook_usage_prepare.py`` (#4597).
+    """
+    # Imported here: tests._reconcile_helpers imports this module.
+    from tests._reconcile_helpers import _stage_complete_payload
+
+    context = _read_context(worktree)
+    state = load_state()
+    target = next(s for s in state.sessions if s.id == session.id)
+    target.last_result = {
+        **_stage_complete_payload(),
+        "ticket_id": context["ticket_id"],
+    }
+    target.last_result_source = LastResultSource.EMIT_CLI
+    save_state(state)
+    context[STAGED_EMIT_RESULT_KEY] = True
+    (worktree / HOOK_CONTEXT_RELATIVE_PATH).write_text(
+        json.dumps(context), encoding="utf-8"
     )
 
 

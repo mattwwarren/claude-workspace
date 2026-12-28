@@ -285,6 +285,49 @@ narrows Invariant 1 and records the consequences.
   orchestrators. The ticket asks for this reach. It is accepted, and no new
   narrowing mechanism is added.
 
+## Amendment (#4597)
+
+A named subagent runs as an in-process teammate. It goes idle instead of
+returning and stays in `background_tasks` while the session lives, so under
+Invariant 3 as written the worker's session never completes.
+
+- **What now counts as drained.** When a headless session's result is staged or
+  already routed, `background_tasks` holds only `type: "teammate"` entries, and
+  the harness's job state shows every agent and every background shell
+  finished, the Stop hook treats the list as empty: it completes the session
+  and stops the daemon worker on that Stop. Two reads at least 2 s apart must
+  agree. Any other entry type, any unfinished agent (listed or not), and any
+  job state that cannot be read or has an unexpected shape means "working", and
+  Invariant 3 applies unchanged. Reconcile has a backstop for what no Stop
+  reports (ADR-0006 amendment and ADR-0014 clarification, both #4597).
+- **The fields are undocumented.** The Stop payload reads
+  `type: "teammate"`, `status: "running"` for an idle and a working teammate
+  alike. The evidence is in `~/.claude/jobs/<short id>/state.json`: a `fan[]`
+  entry with `kind: "agent"` gains the key `doneAt` when its turn ends and loses
+  it when it is woken. The value is `0` for a teammate and epoch milliseconds
+  for an ordinary subagent, so only its presence is tested. The backstop also
+  reads `tempo`, `inFlight.kinds` and the roster's `status`. All were observed
+  on Claude Code 2.1.358 (`tests/fixtures/stop_payload_teammate_capture.json`).
+  A Stop that lists a teammate the job state does not show logs
+  `idle_teammate_rule job_state_unexpected`, so a harness change is visible.
+- **That file holds a credential** under `providerEnv`. cw reads the fields
+  above and never logs, stamps, persists or copies the rest.
+- **A teammate's own subagent.** When a finished one is resumed with
+  `SendMessage` it runs in the background while the teammate reads done.
+  Meanwhile the Stop payload holds a `subagent` entry, `fan[]` holds an agent
+  entry without `doneAt`, and the roster reads busy. The harness rejects a named
+  nested spawn.
+- **`SubagentStop` is not a completion signal.** It fired more than once before
+  the subagent finished.
+- **A teammate's background shell.** It holds the Stop hook through its `fan[]`
+  entry. That entry was also seen left open after the shell ended, so the
+  backstop ignores shells and relies on the roster status alone to hold off a
+  live one (`tempo` read idle in that capture).
+- **Not observed.** A directly backgrounded nested launch, a message racing a
+  teammate's idle transition, the tmux backend, and models other than haiku. A
+  backend that records another `inFlight` kind leaves the backstop inert, and
+  the session stays page-only.
+
 ## Alternatives considered
 
 - **Continue parsing the wrapper buffer for daemon sessions.** Rejected.
@@ -309,4 +352,4 @@ narrows Invariant 1 and records the consequences.
 
 ## Referenced by
 
-- #147, #151, #165, #176, #184, #225, #2226, #2382, #2439, ADR-0002
+- #147, #151, #165, #176, #184, #225, #2226, #2382, #2439, #4597, ADR-0002
