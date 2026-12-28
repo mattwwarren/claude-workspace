@@ -342,6 +342,29 @@ def test_module_never_stops_a_worker_inline() -> None:
     assert names & {"stop", "subprocess", "get_native_daemon_client"} == set()
 
 
+def test_tick_spares_a_surface_bound_after_the_roster_capture(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    jobs: Path,
+    daemon: FakeNativeDaemonClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tick hands the sweep its capture time, so a fresh bind is not judged."""
+    write_clients_yaml(staged_client("client-a", tmp_path / "ws"))
+    session = _session(tmp_path)
+    session.started_at = datetime.now(UTC)
+    save_state(CwState(sessions=[session]))
+    daemon._live.add(_SHORT)
+    monkeypatch.setattr(
+        "cw.reconcile.core._claude_agents_json", lambda: [agent_entry(status="idle")]
+    )
+
+    reconcile()
+
+    assert load_state().sessions[0].status is SessionStatus.ACTIVE
+    assert daemon.stop_calls == []
+
+
 @pytest.mark.parametrize("teammate", [True, False])
 def test_tick_closes_a_teammate_stranded_session_instead_of_paging_it(
     tmp_config_dir: Path,

@@ -594,6 +594,29 @@ class TestOtherHolds:
         assert len(_events(OrchestratorEventType.SENTINEL_STAGE_MISMATCH)) == 1
 
 
+def test_a_routed_session_with_no_new_result_reaches_the_continuation_check(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_native_daemon: FakeNativeDaemonClient,
+) -> None:
+    """Idle teammates do not suppress the #2348 check, as an empty list does not."""
+    world = _seed_world(tmp_path, monkeypatch, mock_native_daemon, staged=False)
+    state = load_state()
+    state.sessions[0].last_result = {"sentinel_partial_route_consumed": True}
+    save_state(state)
+    world.write_job(_idle_state())
+    continued: list[str] = []
+    monkeypatch.setattr(
+        "cw.cli.stop_hook.command.maybe_continue_headless_turn",
+        lambda session, *_a: continued.append(session.id),
+    )
+
+    world.stop(_idle_tasks())
+
+    assert continued == [_SESSION_ID]
+
+
 def test_no_provider_env_value_leaves_the_job_state(
     world: _World, tmp_config_dir: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
