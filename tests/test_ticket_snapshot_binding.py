@@ -354,6 +354,74 @@ def test_the_github_operator_text_rule_does_not_decide_an_approval() -> None:
     assert _bound(snapshot, ctx, Purpose.APPROVAL_COMMENT) == []
 
 
+# --- the whole table at once: which ids bind, per rule set and claim state ---
+
+_TABLE_CLAIMED = ("reported", "plan")
+
+
+def _table_snapshot() -> TicketSnapshot:
+    return _snapshot(
+        make_comment("op"),
+        make_comment("stranger", author_id="stranger"),
+        make_comment("anon", author_id=None, author=None),
+        make_comment("conflict", author_conflict=True),
+        make_comment("agent", agent_authored=True),
+        make_comment("blank", body=" \n"),
+        make_comment("plan", body=PLAN_BODY),
+        make_comment("reported"),
+    )
+
+
+_EVERY_ID = ["op", "stranger", "anon", "conflict", "agent", "blank", "plan", "reported"]
+_GITHUB_TEXT = ["op", "stranger", "anon", "conflict", "plan", "reported"]
+_IDENTITY = ["op", "plan", "reported"]
+_IDENTITY_OR_BLANK = ["op", "blank", "plan", "reported"]
+
+
+@pytest.mark.parametrize(
+    ("github", "purpose", "plain", "claimed", "held"),
+    [
+        (True, Purpose.OPERATOR_TEXT, _GITHUB_TEXT, _GITHUB_TEXT, _GITHUB_TEXT),
+        (True, Purpose.VOIDED_AND_SETTLE, _EVERY_ID, _EVERY_ID, _EVERY_ID),
+        (True, Purpose.CONSTRAINTS, _EVERY_ID, _EVERY_ID, _EVERY_ID),
+        (True, Purpose.APPROVED_PLAN, ["plan"], ["plan"], ["plan"]),
+        (True, Purpose.APPROVAL_COMMENT, _IDENTITY, ["op"], []),
+        (False, Purpose.OPERATOR_TEXT, _IDENTITY, _IDENTITY, _IDENTITY),
+        (
+            False,
+            Purpose.VOIDED_AND_SETTLE,
+            _IDENTITY_OR_BLANK,
+            ["op", "blank"],
+            _IDENTITY_OR_BLANK,
+        ),
+        (
+            False,
+            Purpose.CONSTRAINTS,
+            _IDENTITY_OR_BLANK,
+            _IDENTITY_OR_BLANK,
+            _IDENTITY_OR_BLANK,
+        ),
+        (False, Purpose.APPROVED_PLAN, ["plan"], ["plan"], ["plan"]),
+        (False, Purpose.APPROVAL_COMMENT, _IDENTITY, ["op"], _IDENTITY),
+    ],
+)
+def test_bound_ids_per_rule_set_purpose_and_claim_state(
+    github: bool,
+    purpose: Purpose,
+    plain: list[str],
+    claimed: list[str],
+    held: list[str],
+) -> None:
+    ctx = _github(OPERATOR) if github else _mcp(OPERATOR)
+    snapshot = _table_snapshot()
+    assert _ids(_bound(snapshot, ctx, purpose, gh_login=OPERATOR)) == plain
+    assert (
+        _ids(_bound(snapshot, ctx, purpose, claimed=_TABLE_CLAIMED, gh_login=OPERATOR))
+        == claimed
+    )
+    assert _ids(_bound(snapshot, ctx, purpose, hold=True, gh_login=OPERATOR)) == held
+
+
 # --- B13: legacy dict shape and casefold scope ---
 
 
