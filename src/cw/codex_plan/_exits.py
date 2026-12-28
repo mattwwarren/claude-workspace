@@ -283,6 +283,7 @@ def _park(
         mismatch=check.mismatch is not None,
         open_findings=open_findings,
         advisory_failures=failures,
+        comments=run.approval_notes,
     )
     exit_ = _Exit(result, comment, run.worktree / PLAN_DRAFT_RELATIVE_PATH, "park")
     return _with_station_record(exit_, stations)
@@ -322,6 +323,7 @@ def _consolidated_block(
         note=note,
         open_findings=open_findings,
         advisory_failures=failures,
+        comments=run.approval_notes,
     )
     exit_ = run.blocked(
         STAGE_SCAN_COMPLETE,

@@ -96,6 +96,7 @@ def _parked(
         advisory_findings=(),
         open_findings=open_finding_lines(run, exclude={r.id for r in records}),
         decision_ordinal=ordinal,
+        comments=run.approval_notes,
     )
     return result, comment
 

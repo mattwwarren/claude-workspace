@@ -36,7 +36,7 @@ from cw.codex_plan._settle import unlabelled
 from cw.context_queue_metadata import operator_resolutions_source
 from cw.gh import _PLAN_MARKER, PIPELINE_FIXED_HEADERS
 from cw.plan_fingerprint import compute_body_sha, format_last_evaluated
-from cw.ticket_snapshot import Purpose, bound_comments
+from cw.ticket_snapshot import BindReason, Purpose, binding_reason, bound_comments
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
@@ -98,6 +98,9 @@ class TrackerObservation:
     granting_comments: tuple[dict[str, object], ...] = ()
     #: An unresolved claim holds every comment grant (GitHub rules only).
     held: bool = False
+    #: ``(body, reason)`` of each comment a person may have written that cannot
+    #: approve, oldest first; the reason is the evaluator's.
+    unapproving: tuple[tuple[str, str], ...] = ()
 
     @property
     def operator_comment(self) -> str:
@@ -226,6 +229,30 @@ def _authority_stream(
     return tuple(stream)
 
 
+def _unapproving(
+    snapshot: TicketSnapshot,
+    ctx: SnapshotContext,
+    *,
+    claimed_ids: Collection[str],
+    claim_hold: bool,
+) -> tuple[tuple[str, str], ...]:
+    """Why each comment cannot approve, pipeline and agent comments left out."""
+    pairs: list[tuple[str, str]] = []
+    for comment in snapshot.comments:
+        if comment.agent_authored or has_pipeline_header(comment.body):
+            continue
+        reason = binding_reason(
+            comment,
+            ctx,
+            Purpose.APPROVAL_COMMENT,
+            claimed_ids=claimed_ids,
+            claim_hold=claim_hold,
+        )
+        if reason is not BindReason.BOUND:
+            pairs.append((comment.body, reason.value))
+    return tuple(pairs)
+
+
 def observe_tracker(
     snapshot: TicketSnapshot | None,
     ctx: SnapshotContext,
@@ -255,6 +282,9 @@ def observe_tracker(
         ),
         granting_comments=_not_pipeline(granting),
         held=ctx.applies_claim_hold and claim_hold,
+        unapproving=_unapproving(
+            snapshot, ctx, claimed_ids=claimed_ids, claim_hold=claim_hold
+        ),
     )
 
 

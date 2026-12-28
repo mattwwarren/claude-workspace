@@ -76,6 +76,18 @@ def has_approval_token(body: str) -> bool:
     )
 
 
+def unbound_token_reason(observation: TrackerObservation) -> str | None:
+    """Why the newest token comment that cannot approve did not bind, if any."""
+    return next(
+        (
+            reason
+            for body, reason in reversed(observation.unapproving)
+            if has_approval_token(body)
+        ),
+        None,
+    )
+
+
 def no_authority_delta(
     approved_at: datetime | None, observation: TrackerObservation
 ) -> bool:
@@ -229,4 +241,5 @@ __all__ = [
     "is_stale",
     "no_authority_delta",
     "persisted_body_sha",
+    "unbound_token_reason",
 ]

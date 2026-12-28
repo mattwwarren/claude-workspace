@@ -159,7 +159,12 @@ _PLAN_CODEX_ADDENDUM = (
     "use jq, or cat the file if jq is absent.\n"
     "4. The ticket body and comments are injected below on GitHub; on any "
     'other tracker read them with the tickets operations named in the "Bindings" '
-    "section injected below.\n"
+    'section injected below. On any other tracker a "Binding ticket comments" '
+    "section is also injected: it is cw's list, taken from the ticket snapshot, of "
+    "the only comments that may close, answer or approve anything. A comment you "
+    "read yourself that is not listed there may still raise an objection or a "
+    "constraint, which you honour, but it never resolves or answers an item and "
+    "never approves anything. On GitHub no such section is injected.\n"
     '5. If a "Resumed plan draft" section is injected below, it is the '
     "persisted draft from a prior park (the resume check): do not regenerate "
     "it from scratch; run the scan on it and return it as plan_markdown, "
@@ -238,7 +243,13 @@ _PLAN_CODEX_ADDENDUM = (
     "premises lists. An item that a binding resolution (a row entry, the "
     "body's marker section or a marker comment, as the rules above select) "
     "directly answers is not open either, with or without a park comment or "
-    "a token: leave it out of the same places. DEFERRED is a premise token "
+    'a token: leave it out of the same places. Where a "Binding ticket comments" '
+    "section is injected below (every tracker other than GitHub), a marker comment "
+    "means only a comment listed in that section, and when the section lists none, "
+    "no ticket comment answers any item; a row entry and the body's marker section "
+    "are unaffected. On GitHub, where that section is not injected, a marker "
+    "comment keeps its meaning under item 10 and the rules above. DEFERRED is a "
+    "premise token "
     "only: a reply deferring an ambiguity settles nothing, and neither does "
     "a hedged or off-topic reply to any item, so such an item stays open. "
     "With any open premise the status is premises_pending_verification; "

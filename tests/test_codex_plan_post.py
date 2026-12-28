@@ -14,6 +14,7 @@ from cw.auto_dev_result.parse import extract_block
 from cw.codex_plan._approval import APPROVAL_LINE, has_approval_token
 from cw.codex_plan._post import (
     PARK_HEADER,
+    CommentNotes,
     PlanCommentKind,
     post_plan_comment,
     render_park_comment,
@@ -404,6 +405,61 @@ class TestParkComment:
         assert "bindings.tickets.operator_ids" in section
         assert "operator-authority alternate" in section
         assert "not available on the codex PLAN lane" not in section
+
+    def _park(self, tmp_path: Path, notes: CommentNotes, status: str) -> str:
+        items = status != "plan_pending_approval"
+        result = _result(
+            tmp_path,
+            tier="large",
+            status=status,
+            ambiguities=[{"question": "Which store?"}] if items else [],
+            next_actions=["user_resolve_ambiguities" if items else "user_approve_plan"],
+        )
+        return render_park_comment(
+            ticket_id=_TICKET,
+            client_name="acme",
+            result=result,
+            draft_body="DRAFT",
+            approved_fingerprint=None,
+            advisory_findings=[],
+            comments=notes,
+        )
+
+    @pytest.mark.parametrize("need_snapshot", [True, False], ids=["other", "github"])
+    def test_how_to_answer_says_which_comments_close_an_item(
+        self, tmp_path: Path, need_snapshot: bool
+    ) -> None:
+        notes = CommentNotes(comments_need_snapshot=need_snapshot)
+        text = self._park(tmp_path, notes, "ambiguities_pending_resolution")
+        section = text.split("### How to answer", 1)[1].split("###", 1)[0]
+        assert f"`cw dev-queue resolve {_TICKET} -c acme`" in section
+        assert ("no snapshot on the row no comment closes" in section) is need_snapshot
+        assert ("Pre-flight Resolutions comment or" in section) is not need_snapshot
+        assert "auto-dev-preflight-resolutions" not in text
+
+    def test_no_operator_ids_offers_no_comment_approval(self, tmp_path: Path) -> None:
+        notes = CommentNotes(comment_path=False, unbound_reason="no_operator_ids")
+        section = self._park(tmp_path, notes, "plan_pending_approval").split(
+            "### Approval requested", 1
+        )[1]
+        assert APPROVAL_LINE not in section
+        assert "A comment approval counts" not in section
+        assert (
+            "`bindings.tickets.operator_ids` is empty, so no comment can approve; "
+            f"run `cw dev-queue approve {_TICKET} -c acme`." in section
+        )
+
+    def test_an_unbound_token_comment_is_explained(self, tmp_path: Path) -> None:
+        notes = CommentNotes(unbound_reason="author_not_operator")
+        section = self._park(tmp_path, notes, "plan_pending_approval").split(
+            "### Approval requested", 1
+        )[1]
+        assert APPROVAL_LINE in section
+        assert (
+            "A comment carrying the approval token did not bind: "
+            "`author_not_operator`. Check `bindings.tickets.operator_ids`, or run "
+            f"`cw dev-queue approve {_TICKET} -c acme`." in section
+        )
 
     def test_the_park_text_never_carries_the_token_as_its_own_line(
         self, tmp_path: Path
