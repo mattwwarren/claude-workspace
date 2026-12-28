@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING
 from cw._lock_guard import LockRank, lock_guard
 from cw.atomic import atomic_write_text
 from cw.config import state_dir
-from cw.exceptions import CwError
+from cw.exceptions import CwError, UnknownInboxMessageError
 from cw.models import SessionInboxMessage
 
 if TYPE_CHECKING:
@@ -154,11 +154,16 @@ def _parse_lines(lines: list[str]) -> list[SessionInboxMessage]:
     return messages
 
 
+def _read_raw(session_id: str) -> str:
+    """Return the inbox file's text ("" when absent). The caller holds the lock."""
+    path = inbox_path(session_id)
+    return path.read_text() if path.exists() else ""
+
+
 def read_messages(session_id: str) -> list[SessionInboxMessage]:
     """Return every message in *session_id*'s inbox, oldest first."""
-    path = inbox_path(session_id)
     with _inbox_lock(session_id):
-        raw_text = path.read_text() if path.exists() else ""
+        raw_text = _read_raw(session_id)
     if not raw_text:
         return []
     return _parse_lines(raw_text.splitlines())
@@ -179,6 +184,9 @@ def advance_cursor(session_id: str, message_id: str) -> None:
     Writes the cursor file only; the inbox itself is append-only and is never
     rewritten by consumption. That asymmetry is what makes replay idempotent
     -- re-applying a consumed message changes this file, not the record.
+
+    The bare write: it takes no lock, accepts any id and can move the cursor
+    backwards. Consumers call :func:`acknowledge` instead.
     """
     path = _cursor_path(session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -186,6 +194,29 @@ def advance_cursor(session_id: str, message_id: str) -> None:
         path,
         json.dumps({"cursor": message_id, "updated_at": datetime.now(UTC).isoformat()}),
     )
+
+
+def acknowledge(session_id: str, message_id: str) -> str:
+    """Mark *session_id*'s messages consumed through *message_id*.
+
+    Cumulative, and never moves the cursor backwards: a session has more than
+    one consumer (its own MCP server and the resume trigger), so a late
+    acknowledgement of an older message must not replay a newer one. Returns
+    the resulting cursor, which is newer than *message_id* in that case.
+
+    Raises :class:`~cw.exceptions.UnknownInboxMessageError`, with the cursor
+    unchanged, when the inbox does not hold *message_id*.
+    """
+    with _inbox_lock(session_id):
+        ids = [m.id for m in _parse_lines(_read_raw(session_id).splitlines())]
+        if message_id not in ids:
+            msg = f"No message {message_id!r} in session {session_id}'s inbox."
+            raise UnknownInboxMessageError(msg)
+        cursor = load_cursor(session_id)
+        if cursor in ids and ids.index(cursor) >= ids.index(message_id):
+            return cursor
+        advance_cursor(session_id, message_id)
+    return message_id
 
 
 def read_unconsumed(session_id: str) -> list[SessionInboxMessage]:
@@ -210,3 +241,71 @@ def read_unconsumed(session_id: str) -> list[SessionInboxMessage]:
         session_id,
     )
     return messages
+
+
+def _servers_dir(session_id: str) -> Path:
+    """Return the directory of a session's inbox-server presence markers."""
+    return session_inbox_dir(session_id) / "servers"
+
+
+@contextlib.contextmanager
+def hold_server_presence(session_id: str) -> Iterator[None]:
+    """Show, while the block runs, that an inbox server serves *session_id*.
+
+    A liveness signal, not a state lock: it protects no data, takes neither
+    ``_inbox_lock`` nor ``lock_guard``, and never waits, because it locks a
+    file only it creates (ADR-0019, unguarded by design). The kernel drops the
+    lock when the process dies, so a killed server cannot read as present.
+
+    The marker is locked before it gets its ``*.lock`` name and unlinked before
+    it is unlocked, so an unlocked ``*.lock`` file is always dead and
+    :func:`server_present` may delete it. A ``.tmp`` left by a kill before the
+    rename is never matched.
+    """
+    servers = _servers_dir(session_id)
+    servers.mkdir(parents=True, exist_ok=True)
+    name = uuid.uuid4().hex
+    unpublished = servers / f".{name}.tmp"
+    marker = servers / f"{name}.lock"
+    with unpublished.open("w") as fd:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            unpublished.rename(marker)
+            yield
+        finally:
+            unpublished.unlink(missing_ok=True)
+            marker.unlink(missing_ok=True)
+
+
+def _marker_is_live(marker: Path) -> bool:
+    """Whether a server holds *marker*; deletes the marker when none does."""
+    try:
+        # Read-only, so the probe can never create a marker.
+        fd = marker.open("rb")
+    except FileNotFoundError:
+        return False
+    with fd:
+        try:
+            # Shared, so two concurrent probes do not take each other for a server.
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        with contextlib.suppress(OSError):
+            marker.unlink(missing_ok=True)
+    return False
+
+
+def server_present(session_id: str) -> bool:
+    """Whether a live inbox server is serving *session_id* right now.
+
+    Probes each :func:`hold_server_presence` marker without waiting, and
+    removes the ones killed servers left behind. A liveness signal only: it
+    says nothing about whether the session reads its messages.
+    """
+    try:
+        entries = list(_servers_dir(session_id).iterdir())
+    except FileNotFoundError:
+        return False
+    # Probe every marker before answering, so one call clears all the dead ones.
+    live = [_marker_is_live(entry) for entry in entries if entry.suffix == ".lock"]
+    return any(live)

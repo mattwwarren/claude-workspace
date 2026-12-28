@@ -2,19 +2,17 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import threading
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
 from cw import session_inbox
-from cw.exceptions import CwError
+from cw.exceptions import CwError, UnknownInboxMessageError
 from cw.models import SessionInboxMessage
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 _SESSION = "abc12345"
 
@@ -202,6 +200,171 @@ class TestCursor:
         session_inbox.advance_cursor("aaaa1111", first.id)
         assert session_inbox.read_unconsumed("aaaa1111") == []
         assert [m.body for m in session_inbox.read_unconsumed("bbbb2222")] == ["b"]
+
+
+def _append_three() -> list[SessionInboxMessage]:
+    return [
+        session_inbox.append_message(_SESSION, author="m", body=body)
+        for body in ("one", "two", "three")
+    ]
+
+
+def _cursor_file() -> Path:
+    return session_inbox.session_inbox_dir(_SESSION) / "cursor.json"
+
+
+class TestAcknowledge:
+    def test_acknowledge_advances_cursor_cumulatively(
+        self, tmp_config_dir: Path
+    ) -> None:
+        _first, second, third = _append_three()
+        assert session_inbox.acknowledge(_SESSION, second.id) == second.id
+        assert [m.id for m in session_inbox.read_unconsumed(_SESSION)] == [third.id]
+
+    def test_acknowledge_unknown_id_is_refused_and_cursor_unchanged(
+        self, tmp_config_dir: Path
+    ) -> None:
+        first, _second, _third = _append_three()
+        session_inbox.acknowledge(_SESSION, first.id)
+        with pytest.raises(UnknownInboxMessageError):
+            session_inbox.acknowledge(_SESSION, "nosuchid")
+        assert session_inbox.load_cursor(_SESSION) == first.id
+
+    def test_acknowledge_never_rewinds(self, tmp_config_dir: Path) -> None:
+        first, _second, third = _append_three()
+        session_inbox.acknowledge(_SESSION, third.id)
+        assert session_inbox.acknowledge(_SESSION, first.id) == third.id
+        assert session_inbox.load_cursor(_SESSION) == third.id
+
+    def test_acknowledge_repeat_is_noop(self, tmp_config_dir: Path) -> None:
+        first, _second, _third = _append_three()
+        session_inbox.acknowledge(_SESSION, first.id)
+        before = _cursor_file().read_bytes()
+        assert session_inbox.acknowledge(_SESSION, first.id) == first.id
+        assert _cursor_file().read_bytes() == before
+
+    def test_acknowledge_over_a_stale_cursor_writes_the_target(
+        self, tmp_config_dir: Path
+    ) -> None:
+        first, _second, _third = _append_three()
+        session_inbox.advance_cursor(_SESSION, "pruned-id")
+        assert session_inbox.acknowledge(_SESSION, first.id) == first.id
+        assert session_inbox.load_cursor(_SESSION) == first.id
+
+    def test_unacknowledged_message_is_redelivered_with_same_id(
+        self, tmp_config_dir: Path
+    ) -> None:
+        sent = [m.id for m in _append_three()]
+        assert [m.id for m in session_inbox.read_unconsumed(_SESSION)] == sent
+        assert [m.id for m in session_inbox.read_unconsumed(_SESSION)] == sent
+
+    def test_acknowledge_leaves_inbox_jsonl_unchanged(
+        self, tmp_config_dir: Path
+    ) -> None:
+        _first, second, _third = _append_three()
+        before = session_inbox.inbox_path(_SESSION).read_bytes()
+        session_inbox.acknowledge(_SESSION, second.id)
+        assert session_inbox.inbox_path(_SESSION).read_bytes() == before
+
+
+def _servers_dir() -> Path:
+    return session_inbox.session_inbox_dir(_SESSION) / "servers"
+
+
+def _plant_marker(name: str) -> Path:
+    _servers_dir().mkdir(parents=True, exist_ok=True)
+    marker = _servers_dir() / name
+    marker.touch()
+    return marker
+
+
+class TestServerPresence:
+    def test_server_present_false_without_marker(self, tmp_config_dir: Path) -> None:
+        assert session_inbox.server_present(_SESSION) is False
+        assert not session_inbox.session_inbox_dir(_SESSION).exists()
+
+    def test_server_present_true_while_held_false_after_release(
+        self, tmp_config_dir: Path
+    ) -> None:
+        with session_inbox.hold_server_presence(_SESSION):
+            assert session_inbox.server_present(_SESSION) is True
+            # The probe itself must not have removed the live marker.
+            assert session_inbox.server_present(_SESSION) is True
+        assert list(_servers_dir().iterdir()) == []
+        assert session_inbox.server_present(_SESSION) is False
+
+    def test_server_present_with_two_holders_stays_true_after_one_releases(
+        self, tmp_config_dir: Path
+    ) -> None:
+        with session_inbox.hold_server_presence(_SESSION):
+            with session_inbox.hold_server_presence(_SESSION):
+                assert len(list(_servers_dir().iterdir())) == 2
+            assert session_inbox.server_present(_SESSION) is True
+        assert session_inbox.server_present(_SESSION) is False
+
+    def test_server_present_removes_a_stale_marker(self, tmp_config_dir: Path) -> None:
+        marker = _plant_marker("dead.lock")
+        assert session_inbox.server_present(_SESSION) is False
+        assert not marker.exists()
+
+    def test_server_present_clears_every_dead_marker_beside_a_live_one(
+        self, tmp_config_dir: Path
+    ) -> None:
+        dead = [_plant_marker(f"dead{i}.lock") for i in range(3)]
+        with session_inbox.hold_server_presence(_SESSION):
+            assert session_inbox.server_present(_SESSION) is True
+            assert not any(marker.exists() for marker in dead)
+
+    def test_server_present_ignores_an_unpublished_marker(
+        self, tmp_config_dir: Path
+    ) -> None:
+        marker = _plant_marker(".half.tmp")
+        with marker.open("w") as fd:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            assert session_inbox.server_present(_SESSION) is False
+        assert session_inbox.server_present(_SESSION) is False
+        assert marker.exists()
+
+    def test_server_present_not_fooled_by_another_prober(
+        self, tmp_config_dir: Path
+    ) -> None:
+        marker = _plant_marker("dead.lock")
+        with marker.open("rb") as other:
+            fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            assert session_inbox.server_present(_SESSION) is False
+
+    def test_server_present_tolerates_a_marker_removed_mid_probe(
+        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The holder may unlink its marker between the listing and the open."""
+        marker = _plant_marker("gone.lock")
+        real_iterdir = Path.iterdir
+
+        def _list_then_remove(path: Path) -> list[Path]:
+            entries = list(real_iterdir(path))
+            marker.unlink(missing_ok=True)
+            return entries
+
+        monkeypatch.setattr(Path, "iterdir", _list_then_remove)
+        assert session_inbox.server_present(_SESSION) is False
+
+    def test_marker_is_locked_before_it_is_published(
+        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_rename = Path.rename
+        seen: list[str] = []
+
+        def _spy(source: Path, target: Path) -> Path:
+            with source.open("rb") as probe, pytest.raises(BlockingIOError):
+                fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            seen.append(target.name)
+            return real_rename(source, target)
+
+        monkeypatch.setattr(Path, "rename", _spy)
+        with session_inbox.hold_server_presence(_SESSION):
+            assert [p.name for p in _servers_dir().iterdir()] == seen
+        assert len(seen) == 1
+        assert seen[0].endswith(".lock")
 
 
 class TestSessionInboxMessageModel:
