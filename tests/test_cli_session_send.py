@@ -17,6 +17,7 @@ from cw.models import (
     SessionStatus,
 )
 from cw.session_resume_trigger import (
+    DEFERRED_LIVE_DELIVERY_REASON,
     FakeResumeTriggerAdapter,
     NativeDaemonResumeTriggerAdapter,
     ResumeTriggerResult,
@@ -177,7 +178,7 @@ class TestNonDeliveryIsStillExitZero:
         _persist(_session(sample_client, status=SessionStatus.ACTIVE))
         refusal = ResumeTriggerResult(
             delivered=False,
-            reason="session is live and mid-task; deferred to #2255",
+            reason=DEFERRED_LIVE_DELIVERY_REASON,
         )
 
         code, output, _fake = _invoke(
@@ -188,8 +189,7 @@ class TestNonDeliveryIsStillExitZero:
 
         assert code == 0
         assert [m.body for m in session_inbox.read_messages(_SESSION_ID)] == ["hi"]
-        assert "#2255" in output
-        assert "Warning" in output
+        assert f"Warning: not delivered yet — {DEFERRED_LIVE_DELIVERY_REASON}" in output
 
     def test_adapter_failure_warns_but_exits_zero(
         self, sample_client: ClientConfig, runner: CliRunner
@@ -213,7 +213,9 @@ class TestNonDeliveryIsStillExitZero:
         self, sample_client: ClientConfig, runner: CliRunner
     ) -> None:
         _persist(_session(sample_client, status=SessionStatus.ACTIVE))
-        refusal = ResumeTriggerResult(delivered=False, reason="deferred to #2255")
+        refusal = ResumeTriggerResult(
+            delivered=False, reason=DEFERRED_LIVE_DELIVERY_REASON
+        )
         with patch("cw.cli.session_send.record_event") as mock_record:
             _invoke(
                 runner,
@@ -221,6 +223,81 @@ class TestNonDeliveryIsStillExitZero:
                 adapter=FakeResumeTriggerAdapter(result=refusal),
             )
         assert mock_record.call_count == 1
+
+
+_WARNING_LINE = f"Warning: not delivered yet — {DEFERRED_LIVE_DELIVERY_REASON}"
+
+
+class TestLiveDeliveryLine:
+    """The second stderr line names whether the session can read it (#4606)."""
+
+    def _send_undelivered(
+        self, sample_client: ClientConfig, runner: CliRunner
+    ) -> list[str]:
+        """Send to an ACTIVE session; return stderr's lines after exit 0."""
+        _persist(_session(sample_client, status=SessionStatus.ACTIVE))
+        refused = ResumeTriggerResult(
+            delivered=False, reason=DEFERRED_LIVE_DELIVERY_REASON
+        )
+        with patch(
+            "cw.cli.session_send.get_resume_trigger_adapter",
+            return_value=FakeResumeTriggerAdapter(result=refused),
+        ):
+            result = runner.invoke(main, ["session", "send", _SESSION_ID, "hi"])
+        assert result.exit_code == 0
+        return result.stderr.splitlines()
+
+    def test_undelivered_without_server_reports_reason_and_exits_zero(
+        self, sample_client: ClientConfig, runner: CliRunner
+    ) -> None:
+        assert self._send_undelivered(sample_client, runner) == [
+            _WARNING_LINE,
+            "Live delivery: no cw session inbox server is serving this session "
+            "(load 'cw session-channel proxy' through your MCP configuration), so "
+            "it cannot read the message while active.",
+        ]
+
+    def test_undelivered_with_server_present_says_so(
+        self, sample_client: ClientConfig, runner: CliRunner
+    ) -> None:
+        with session_inbox.hold_server_presence(_SESSION_ID):
+            lines = self._send_undelivered(sample_client, runner)
+        assert lines == [
+            _WARNING_LINE,
+            "Live delivery: cw's session inbox server is running for this session; "
+            "the message stays undelivered until the session acknowledges it.",
+        ]
+
+    def test_presence_probe_oserror_still_exits_zero(
+        self, sample_client: ClientConfig, runner: CliRunner
+    ) -> None:
+        # A file where the marker directory belongs: the listing raises OSError.
+        inbox_dir = session_inbox.session_inbox_dir(_SESSION_ID)
+        inbox_dir.mkdir(parents=True)
+        (inbox_dir / "servers").touch()
+        assert self._send_undelivered(sample_client, runner) == [
+            _WARNING_LINE,
+            "Live delivery: could not check for cw's session inbox server; the "
+            "message stays queued.",
+        ]
+        assert len(session_inbox.read_unconsumed(_SESSION_ID)) == 1
+
+    def test_delivered_resume_prints_no_live_delivery_line(
+        self, sample_client: ClientConfig, runner: CliRunner
+    ) -> None:
+        _persist(_session(sample_client))
+        code, output, _fake = _invoke(runner, [_SESSION_ID, "hi"])
+        assert code == 0
+        assert "Session resumed" in output
+        assert "Live delivery" not in output
+
+    def test_send_never_acknowledges(
+        self, sample_client: ClientConfig, runner: CliRunner
+    ) -> None:
+        with session_inbox.hold_server_presence(_SESSION_ID):
+            self._send_undelivered(sample_client, runner)
+        assert [m.body for m in session_inbox.read_unconsumed(_SESSION_ID)] == ["hi"]
+        assert session_inbox.load_cursor(_SESSION_ID) is None
 
 
 class TestRefusals:
