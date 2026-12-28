@@ -6,6 +6,8 @@ import re
 
 import pytest
 
+from cw.contract_manifest._stages import scope_stage
+from cw.models.orchestrator_config.constants import CODEX_BACKEND
 from tests._shared.workflow_text import _COMMANDS_ROOT
 
 _TAG = "<!-- el: orch.check-session-inbox-between-steps -->"
@@ -69,3 +71,9 @@ def test_no_command_doc_grants_the_inbox_tools_in_allowed_tools() -> None:
     ]
     assert grants
     assert [g for g in grants if "inbox" in g[1] or "cw-session" in g[1]] == []
+
+
+def test_codex_follows_the_rule_in_impl_not_review() -> None:
+    """The codex review prompt does not carry the rule, so review may not claim it."""
+    element = "orch.check-session-inbox-between-steps"
+    assert scope_stage(element, CODEX_BACKEND) == "impl"

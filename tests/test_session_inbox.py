@@ -348,6 +348,31 @@ class TestServerPresence:
         monkeypatch.setattr(Path, "iterdir", _list_then_remove)
         assert session_inbox.server_present(_SESSION) is False
 
+    def test_server_present_answers_when_a_stale_marker_cannot_be_removed(
+        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _plant_marker("dead.lock")
+
+        def _denied(_path: Path, *, missing_ok: bool = False) -> None:
+            raise PermissionError
+
+        monkeypatch.setattr(Path, "unlink", _denied)
+        assert session_inbox.server_present(_SESSION) is False
+
+    def test_failed_publication_leaves_no_file_behind(
+        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _fail(_source: Path, _target: Path) -> Path:
+            raise PermissionError
+
+        monkeypatch.setattr(Path, "rename", _fail)
+        with (
+            pytest.raises(PermissionError),
+            session_inbox.hold_server_presence(_SESSION),
+        ):
+            pytest.fail("the block must not run without a published marker")
+        assert list(_servers_dir().iterdir()) == []
+
     def test_marker_is_locked_before_it_is_published(
         self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
