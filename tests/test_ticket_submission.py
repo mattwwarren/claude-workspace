@@ -579,13 +579,14 @@ def test_each_ingest_is_bounded_and_the_rest_waits(
 def _fifo(worktree: Path) -> Path:
     path = _write(worktree, "")
     path.unlink()
-    os.mkfifo(path)
+    os.mkfifo(path, 0o600)
     return path
 
 
 def _symlink(worktree: Path) -> Path:
     target = worktree / "elsewhere.json"
     target.write_text(json.dumps(_envelope()), encoding="utf-8")
+    target.chmod(0o600)
     path = _write(worktree, "")
     path.unlink()
     path.symlink_to(target)
