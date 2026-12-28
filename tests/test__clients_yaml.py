@@ -150,7 +150,7 @@ class TestRoundTrip:
             "priority": 5,
             "reap_policy": ReapPolicy.AUTO,
             "gate_recipes": {"auto_approve_clean_review": True},
-            "subagent_spawn_guard_enabled": False,
+            "disposition_drift_check_enabled": False,
             "park_on_abandoned_exit": {"park_on_abandoned_exit": True},
         }
         lane: LaneConfig | dict[str, object] = (
@@ -162,7 +162,7 @@ class TestRoundTrip:
 
         assert loaded == [LaneConfig.model_validate(fields)]
         assert loaded[0].reap_policy is ReapPolicy.AUTO
-        assert loaded[0].subagent_spawn_guard_enabled is False
+        assert loaded[0].disposition_drift_check_enabled is False
 
     def test_extra_raw_keys(self) -> None:
         write_clients_yaml(

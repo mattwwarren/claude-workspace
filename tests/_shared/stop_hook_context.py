@@ -122,10 +122,8 @@ def _write_hook_context_file(
     hand-written JSON literal) is deliberate: it keeps every hook test reading
     the exact context shape production writes, including new schema fields.
 
-    *lane* (#1946) forwards to the real writer's new ``lane`` parameter so
-    ``cw agent-spawn-pre``'s per-lane config tests read the same ``"lane"``
-    key production stamps — an ad hoc parallel JSON writer in the test file
-    is exactly the fixture drift this helper's hoist exists to prevent.
+    *lane* (#1946) forwards to the real writer's ``lane`` parameter, so a test
+    reads the same ``"lane"`` key production stamps.
 
     *stamp* (#2229) overrides the seeded ``agent_spawn_stamp`` after the real
     writer runs: ``_STAMP_ABSENT`` deletes the key, any other non-default
@@ -236,11 +234,8 @@ def _stage_emitted_result(session: Session, worktree: Path) -> None:
 def _headless_worktree(tmp_path: Path, name: str = "wt") -> Path:
     """A worktree whose context marks it a headless dispatch worker (#2211).
 
-    The precondition for every ``cw agent-spawn-pre`` spawn-shape test, since
-    the policy applies to headless workers and nowhere else. Lives here rather
-    than in either test file because both ``test_cli_agent_spawn_stamp.py``
-    and ``test_cli_subagent_policy.py`` need it, and they had grown identical
-    private copies.
+    Used by ``test_cli_agent_spawn_stamp.py`` to show each spawn shape is
+    counted in a dispatched worker.
     """
     worktree = tmp_path / name
     worktree.mkdir()
@@ -312,8 +307,7 @@ def _write_global_toggle(tmp_config_dir: Path, toggle: str, value: str) -> None:
 
     The global half of a per-lane guard override (a lane mapping such as
     ``{"name": "fast", toggle: False}`` written with
-    :func:`tests._clients_yaml.write_clients_yaml`): the shared guard-toggle
-    resolver's tests and both guards' kill-switch tests need it.
+    :func:`tests._clients_yaml.write_clients_yaml`).
     """
     orchestrator_path = tmp_config_dir / ".claude-workspace" / "orchestrator.yaml"
     orchestrator_path.parent.mkdir(parents=True, exist_ok=True)
