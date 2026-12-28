@@ -301,10 +301,7 @@ def _claim(fd: int, spool_fd: int, name: str) -> bool:
 
 
 def _read_submission(fd: int) -> tuple[PendingSubmission, int]:
-    """Parse the claimed file, size-checked first, and return its byte count."""
-    if os.fstat(fd).st_size > MAX_SUBMISSION_BYTES:
-        why = "too large"
-        raise _InvalidSubmissionError(why)
+    """Parse the claimed file and return its byte count; never parse past the cap."""
     with os.fdopen(os.dup(fd), "rb") as handle:
         raw = handle.read(MAX_SUBMISSION_BYTES + 1)
     if len(raw) > MAX_SUBMISSION_BYTES:

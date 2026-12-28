@@ -488,6 +488,15 @@ def test_an_unreadable_queue_withholds_grants_and_keeps_objections(
     assert entry["bindings"]["operator_grant"]["reason"] == "undetermined"
 
 
+def test_unreadable_claims_withhold_grants_of_a_recorded_run(
+    operator_client: Path, worktree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_ticket, "load_dev_queue", _raise(OSError("denied")))
+    payload = _report(stdin=_stdin_doc())
+    assert payload["recorded"] is True
+    assert _grants(payload) == []
+
+
 def test_a_row_that_became_unreadable_during_the_run_withholds_grants(
     operator_client: Path, worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -563,6 +572,16 @@ def test_refused_input_writes_nothing(
     result = _invoke(GH_TICKET, "-c", ACME, "--from-json", "-", stdin=stdin)
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
+    assert not (worktree / ".cw").exists()
+
+
+def test_a_document_over_a_cap_is_never_left_for_later(
+    linear_client: Path, worktree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _refuse_record(monkeypatch, "store_write")
+    over = _doc(*(_comment(id=f"c{i}") for i in range(MAX_COMMENTS + 1)))
+    result = _invoke(GH_TICKET, "-c", ACME, "--from-json", "-", stdin=over)
+    assert result.exit_code == 1
     assert not (worktree / ".cw").exists()
 
 

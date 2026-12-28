@@ -326,27 +326,58 @@ def test_a_file_locked_by_another_process_is_skipped(worktree: Path) -> None:
 
 
 @pytest.mark.usefixtures("linear_client")
-@pytest.mark.parametrize("finished", [True, False], ids=["unlinked", "renamed"])
+@pytest.mark.parametrize("fate", ["unlinked", "renamed", "replaced"])
 def test_a_file_another_consumer_dealt_with_is_skipped(
-    worktree: Path, monkeypatch: pytest.MonkeyPatch, finished: bool
+    worktree: Path, monkeypatch: pytest.MonkeyPatch, fate: str
 ) -> None:
-    """Between the open and the lock, another consumer finished or renamed it."""
+    """Between the open and the lock, the name stopped meaning the open file."""
     seed_queue([make_task()])
     path = _write(worktree, _envelope())
     real = _pending._open_submission
 
     def _open_then_lose_it(spool_fd: int, name: str) -> int | None:
         fd = real(spool_fd, name)
-        if finished:
-            path.unlink()
-        else:
+        if fate == "renamed":
             path.rename(path.with_name(_name(retry=True)))
+        else:
+            path.unlink()
+        if fate == "replaced":
+            path.write_text("{}", encoding="utf-8")
         return fd
 
     monkeypatch.setattr(_pending, "_open_submission", _open_then_lose_it)
     _ingest(worktree)
     assert queue_row(ACME_TICKET).snapshot_digest is None
     assert _degraded() == []
+    assert path.exists() is (fate == "replaced")
+
+
+@pytest.mark.usefixtures("linear_client")
+def test_a_submission_that_failed_twice_is_still_recorded(
+    worktree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_queue([make_task()])
+    _write(worktree, _envelope())
+    with monkeypatch.context() as patch:
+        patch.setattr(_pending, "record_snapshot", _raise(OSError("disk")))
+        _ingest(worktree)
+        _ingest(worktree)
+    _ingest(worktree)
+    assert list_pending(worktree) == []
+    assert queue_row(ACME_TICKET).snapshot_digest is not None
+
+
+@pytest.mark.usefixtures("linear_client")
+def test_a_fifo_with_a_writer_does_not_stop_the_ingest(worktree: Path) -> None:
+    """Reading one that is open for writing yields no bytes, not an end of file."""
+    seed_queue([make_task()])
+    fifo = _fifo(worktree)
+    writer = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        _ingest(worktree)
+    finally:
+        os.close(writer)
+    assert [p["reason"] for p in _degraded()] == ["invalid"]
 
 
 # --- staleness ---
@@ -585,9 +616,8 @@ def test_an_invalid_file_is_set_aside(
 
 
 @pytest.mark.usefixtures("linear_client")
-@pytest.mark.parametrize("grew", [False, True], ids=["by-size", "while-reading"])
 def test_an_oversize_file_is_never_parsed(
-    worktree: Path, monkeypatch: pytest.MonkeyPatch, grew: bool
+    worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed_queue([make_task()])
     path = _write(worktree, "")
@@ -598,16 +628,6 @@ def test_an_oversize_file_is_never_parsed(
         "model_validate_json",
         _raise(AssertionError("parsed")),
     )
-    if grew:
-        real = os.fstat
-
-        def _smaller(fd: int) -> os.stat_result:
-            values = list(real(fd))
-            values[6] = 0
-            return os.stat_result(values)
-
-        monkeypatch.setattr(_pending.os, "fstat", _smaller)
-        monkeypatch.setattr(_pending.os.path, "samestat", lambda *_a: True)
     _ingest(worktree)
     assert [p["reason"] for p in _degraded()] == ["invalid"]
 

@@ -103,7 +103,6 @@ def _binding(
 
 def _holds(
     comment: SnapshotComment,
-    ctx: SnapshotContext,
     operator_text: Mapping[str, object],
     *,
     pipeline_written: bool,
@@ -112,11 +111,8 @@ def _holds(
         return False
     if operator_text["binds"]:
         return True
-    return (
-        not ctx.github
-        and not comment.agent_authored
-        and operator_text["reason"] in _IDENTITY_REASONS
-    )
+    # GitHub checks no author for operator text, so it never gives these reasons.
+    return not comment.agent_authored and operator_text["reason"] in _IDENTITY_REASONS
 
 
 def build_trust_report(
@@ -163,7 +159,6 @@ def build_trust_report(
                 "plan_of_record": plan,
                 "holds": _holds(
                     comment,
-                    ctx,
                     bindings[Purpose.OPERATOR_TEXT],
                     pipeline_written=header or plan,
                 ),
