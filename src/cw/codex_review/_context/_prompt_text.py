@@ -127,15 +127,16 @@ _OUTPUT_SCHEMA_RULES = _build_output_schema_rules(
     limitation="sandbox",
 )
 
-# Claude returns its document through the `--json-schema` envelope and holds
-# only the read-only Read/Grep/Glob tools (#2808).
+# Claude returns its document through the `--json-schema` envelope (#2808). Its
+# tools come from the user's and the branch's settings (#4595), so the posture
+# is codex's: told not to write, and cw verifies the checkout afterwards.
 _CLAUDE_OUTPUT_SCHEMA_RULES = _build_output_schema_rules(
     output_channel=(
         "as your final structured response (the `--json-schema` envelope "
         "returns it; write no file)"
     ),
     tool_posture=(
-        "You have only the read-only `Read`, `Grep` and `Glob` tools and no shell"
+        "Do not write; cw verifies and refuses any change. This is a review turn"
     ),
     limitation="tool",
 )

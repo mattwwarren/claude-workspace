@@ -266,7 +266,7 @@ class TestPlanBypass:
 
         dispatch_tick(simple_config, native_daemon=mock_native_daemon)
 
-        assert mock_native_daemon.spawn_calls[0][1] == prompt
+        assert mock_native_daemon.spawn_calls[0][1].splitlines()[0] == prompt
         assert load_dev_queue().tasks[0].stage is stage
 
 
@@ -293,7 +293,7 @@ class TestMixedClients:
         for _ in range(3):
             dispatch_tick(config, native_daemon=mock_native_daemon)
 
-        prompts = [call[1] for call in mock_native_daemon.spawn_calls]
+        prompts = [call[1].splitlines()[0] for call in mock_native_daemon.spawn_calls]
         assert prompts == ["/auto-dev-impl M-1 --headless"]
         stored = {task.ticket_id: task for task in load_dev_queue().tasks}
         assert stored["T-1"].status is QueueItemStatus.BLOCKED_ON_USER
@@ -533,7 +533,8 @@ class _Loop:
             dispatch_tick(self.config, native_daemon=self.daemon)
 
     def prompts(self) -> list[str]:
-        return [prompt for _, prompt in self.daemon.spawn_calls]
+        """Each spawned worker's command line, the first line of its prompt."""
+        return [prompt.splitlines()[0] for _, prompt in self.daemon.spawn_calls]
 
     def finish(self, ticket_id: str = _TICKET, reached: str | None = None) -> str:
         """The row's worker reports success and ends; returns its session id."""

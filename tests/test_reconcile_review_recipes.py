@@ -119,6 +119,7 @@ from cw.worktree import (
     create_worktree,
     worktree_path_for,
 )
+from cw.worktree._git import _run_git
 from tests import _git_sandbox
 from tests._changelog_repair_helpers import config as _config
 from tests._changelog_repair_helpers import enabling_clients_for
@@ -126,6 +127,7 @@ from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._reconcile_helpers import (
     ADDRESS_REVIEW_PROMPT_42,
     HOST_KILL_SENTENCE,
+    WORKTREE_ISOLATION_SENTENCE,
     act_then_dispatch,
     capture_repo_slugs,
     interrupting_spawn,
@@ -161,7 +163,7 @@ _SKILL_PATH = (
 )
 
 
-def _cr_task(**kwargs: Any) -> Any:
+def _cr_task(**kwargs: Any) -> TicketTask:
     """A changes_requested candidate task: pr_url + non-terminal PR state."""
     kwargs.setdefault("pr_url", "https://github.com/acme/widgets/pull/42")
     kwargs.setdefault(
@@ -1921,7 +1923,12 @@ def test_act_auto_fix_ci_stale_row_silent_skip(
     )
     save_dev_queue(DevQueueStore(tasks=[task]))
     called: list[Any] = []
-    monkeypatch.setattr("cw.dev_queue.add_ticket", lambda t: called.append(t) or True)
+
+    def _add_ticket(ticket: object) -> bool:
+        called.append(ticket)
+        return True
+
+    monkeypatch.setattr("cw.dev_queue.add_ticket", _add_ticket)
 
     acted = act_then_dispatch(
         _act_auto_fix_ci,
@@ -2651,14 +2658,13 @@ class TestCommitFiredLatch:
         )
         jobs = _act(RECIPE_ADDRESS_REVIEW, [c1, c2])
 
-        real_load = _shared.load_dev_queue
         monkeypatch.setattr(_shared, "load_dev_queue", _undecodable_queue)
 
         assert _dispatch(RECIPE_ADDRESS_REVIEW, jobs) == ["GEN-1", "GEN-2"]
 
         assert len(stub_spawn.calls) == 2
         assert _events(OrchestratorEventType.PR_ACTION_FAILED) == []
-        monkeypatch.setattr(_shared, "load_dev_queue", real_load)
+        monkeypatch.setattr(_shared, "load_dev_queue", load_dev_queue)
         assert _latch(RECIPE_ADDRESS_REVIEW, "GEN-1") is None
         assert _latch(RECIPE_ADDRESS_REVIEW, "GEN-2") is None
 
@@ -2948,7 +2954,7 @@ def _acme_workspace_repo(make_git_repo: Any, remote_url: str) -> Path:
     auto_fix_ci guard resolves the client's ``workspace_path`` origin remote,
     so it needs a real repo with a settable origin. Returns the repo path.
     """
-    repo = make_git_repo("acme-ws")
+    repo: Path = make_git_repo("acme-ws")
     _set_origin(repo, remote_url)
     write_clients_yaml(ClientSpec("acme", repo, default_branch="main"))
     return repo
@@ -4580,7 +4586,8 @@ class TestRecordPrActionTaken:
             "42",
             RECIPE_ADDRESS_REVIEW,
             config=cfg,
-            repeat_fire_counts=counts,
+            # The 2-tuple key is the illegal shape under test.
+            repeat_fire_counts=typing.cast("dict[tuple[str, str, str], int]", counts),
             lane="default",
         )
         # Tenant A's own count (absent from the ("acme", "42", recipe) key)
@@ -4639,7 +4646,7 @@ class TestRecipeFiredAtGetters:
     )
     def test_getters_read_the_correct_field(self, recipe: str, field: str) -> None:
         stamp = datetime(2026, 7, 17, tzinfo=UTC)
-        task = _make_task(**{field: stamp})
+        task = _make_task().model_copy(update={field: stamp})
         assert RECIPE_FIRED_AT_GETTERS[recipe](task) == stamp
         # A row with no latch set reads None (catches a copy-paste field mixup).
         assert RECIPE_FIRED_AT_GETTERS[recipe](_make_task()) is None
@@ -5039,17 +5046,11 @@ def _expected_fix_prompt(
 ) -> str:
     """Expected fix prompt: the worktree preamble wording, then ``rest`` (#3957).
 
-    The preamble is spelled out literally here so the test pins its wording.
+    The rule is spelled out literally in ``_reconcile_helpers`` so the test pins
+    its wording.
     """
     wt = worktree_path_for(client, branch)
-    preamble = (
-        "You are already isolated: cw started this session inside its own git "
-        f"worktree, `{wt}`. The background-session instruction to call "
-        "`EnterWorktree` before editing does not apply here, even though this path "
-        "is not under `.claude/worktrees/`. Edit, commit and push in this directory. "
-        "`EnterWorktree` is denied for cw workers; do not call it or create another "
-        "worktree."
-    )
+    preamble = f"{WORKTREE_ISOLATION_SENTENCE} The worktree is `{wt}`."
     return f"{preamble}\n\n{HOST_KILL_SENTENCE}\n\n{rest}"
 
 
@@ -5531,12 +5532,11 @@ def _merge_argv_recorder(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...
     """Record every ``_run_git`` argv the fix agent issues (real git still runs)."""
     from cw.reconcile.review_recipes import fix_agent as fix_agent_mod
 
-    real_run_git = fix_agent_mod._run_git
     calls: list[tuple[str, ...]] = []
 
     def _record(*args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(args)
-        return real_run_git(*args, **kwargs)
+        return _run_git(*args, **kwargs)
 
     monkeypatch.setattr(fix_agent_mod, "_run_git", _record)
     return calls
@@ -5969,7 +5969,6 @@ def _stub_fix_fetch(
     """
     import cw.worktree._tick_fetch as tick_fetch_mod
 
-    real = tick_fetch_mod._run_git
     timeouts: list[object] = []
 
     def _fake(
@@ -5979,7 +5978,7 @@ def _stub_fix_fetch(
             timeouts.append(timeout)
             if outcome is not None:
                 raise outcome
-        return real(*args, cwd=cwd, check=check, timeout=timeout)
+        return _run_git(*args, cwd=cwd, check=check, timeout=timeout)
 
     monkeypatch.setattr(tick_fetch_mod, "_run_git", _fake)
     return timeouts

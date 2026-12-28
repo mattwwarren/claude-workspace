@@ -36,6 +36,7 @@ from cw.models import (
     SessionPurpose,
     resolve_base_branch,
 )
+from cw.models.worktree_isolation_rule import WORKTREE_ISOLATION_RULE
 from cw.native_daemon import get_native_daemon_client
 from cw.opencode_runner import HOST_KILL_RULE
 from cw.worktree import (
@@ -138,16 +139,6 @@ def _resolve_fix_remote_ref(
     return None
 
 
-_FIX_WORKTREE_PREAMBLE = (
-    "You are already isolated: cw started this session inside its own git "
-    "worktree, `{worktree}`. The background-session instruction to call "
-    "`EnterWorktree` before editing does not apply here, even though this path "
-    "is not under `.claude/worktrees/`. Edit, commit and push in this directory. "
-    "`EnterWorktree` is denied for cw workers; do not call it or create another "
-    "worktree."
-)
-
-
 def _fix_worktree_preamble(worktree: Path) -> str:
     """Tell a fix session it already sits in its own worktree (#3957).
 
@@ -156,7 +147,9 @@ def _fix_worktree_preamble(worktree: Path) -> str:
     ``~/.cw/wt/`` worktrees. It also carries the host-kill rule (#4062): the
     session is ``headless=False``, so ``cw guard-host-kill`` does not cover it.
     """
-    return f"{_FIX_WORKTREE_PREAMBLE.format(worktree=worktree)}\n\n{HOST_KILL_RULE}"
+    return (
+        f"{WORKTREE_ISOLATION_RULE} The worktree is `{worktree}`.\n\n{HOST_KILL_RULE}"
+    )
 
 
 def dispatch_fix_agent(

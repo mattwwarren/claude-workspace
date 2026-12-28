@@ -3053,7 +3053,11 @@ means persisted for a known session):
 - `session_not_found` (WARNING, event) means the hook names a missing session.
 - `session_settled` (INFO, event) means the
   session is already COMPLETED, TIMED_OUT or IDLE.
-- `stale_claude_session` (INFO, event): the #285 stale-hook guard.
+- `stale_claude_session` (INFO, event): the hook came from a Claude process
+  other than the session's own worker. That is a stale worker's late hook
+  (#285), a `claude -p` reviewer, or any Claude Stop hook in a worktree that a
+  codex or opencode session owns (#4595). It is checked before the spawn-stamp
+  writes and the gate-job block, and nothing is changed.
 - `routed_background_tasks_pending` (INFO, event): a staged result routed
   while `background_tasks` was still pending (#2458).
 - `landed_terminal` (INFO, event), `parked_abandoned` (INFO, event),

@@ -238,6 +238,27 @@ class TestStopHookBlock:
         if bg_count:
             assert _read_stamp(worktree)[AGENT_SPAWN_UNRESOLVED_COUNT_KEY] == bg_count
 
+    def test_foreign_hook_is_not_held_on_the_owners_job(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        gate_jobs: GateJobs,
+        make_git_repo: Callable[..., Path],
+    ) -> None:
+        """A ``claude -p`` reviewer in the worktree does not wait (#4595)."""
+        worktree = _session_repo(tmp_path, make_git_repo)
+        gate_jobs.start(worktree, "tests", gate_jobs.command("foreign"))
+        state = load_state()
+        session = next(s for s in state.sessions if s.id == SESSION_ID)
+        session.surface_ref = "abcdef12"
+        save_state(state)
+
+        result = _invoke_hook_command("signal-stop", _stop_payload(worktree))
+
+        assert result.exit_code == 0, result.output
+        assert result.output == ""
+        assert _early_return_reasons() == [StopEarlyReturn.STALE_CLAUDE_SESSION.value]
+
     def test_event_reason_is_gate_job_running(
         self,
         tmp_config_dir: Path,

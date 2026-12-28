@@ -707,7 +707,7 @@ def _finish_round(
     show_default=True,
     help=(
         "Reviewer backend: codex (codex exec per role) or claude (claude -p "
-        "per role, read-only tools, the independent confirm for a codex loop)."
+        "per role, the independent confirm for a codex loop)."
     ),
 )
 @click.option(

@@ -778,7 +778,7 @@ class TestSignalStop:
 
         hook_stdin = json.dumps(
             {
-                "session_id": "claude-uuid-bg",
+                "session_id": "claude-short-id-uuid",
                 "cwd": str(worktree),
                 "hook_event_name": "Stop",
                 "background_tasks": [
@@ -5230,8 +5230,9 @@ class TestSignalStop:
         # #2458: nothing staged -> the lock-free peek must resolve from the
         # cw-context.json flag alone; it must never fall through to a
         # fleet-wide sessions.json load to answer "is anything staged".
-        # #4034: the one lockless read is the early-return record's origin
-        # lookup, made after the peek answered; the peek itself reads none.
+        # #4034/#4595: the one lockless read is the session snapshot taken
+        # before the peek (foreign-hook check, early-return record); the peek
+        # itself reads none.
         assert load_state_call_count == 1
 
         post = next(s for s in load_state().sessions if s.id == session.id)

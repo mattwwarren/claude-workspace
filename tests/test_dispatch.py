@@ -362,7 +362,7 @@ class TestDispatchTickSpawnsSession:
 
         assert len(daemon.spawn_calls) == 1
         _cwd, prompt = daemon.spawn_calls[0]
-        assert prompt == "/auto-dev-plan GEN-300 --headless"
+        assert prompt.splitlines()[0] == "/auto-dev-plan GEN-300 --headless"
 
     def test_dispatch_tick_links_workers_to_parent(
         self,
@@ -2578,7 +2578,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-impl GEN-BYPASS --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-impl GEN-BYPASS --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
@@ -2624,7 +2627,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
 
         spawned_2 = dispatch_tick(simple_config, native_daemon=daemon).spawned
         assert spawned_2 == 1
-        assert daemon.spawn_calls[1][1] == "/auto-dev-impl GEN-BYPASS --headless"
+        assert (
+            daemon.spawn_calls[1][1].splitlines()[0]
+            == "/auto-dev-impl GEN-BYPASS --headless"
+        )
 
         bypass_events_after = [p for _, p, cid in stage_changed if cid == "GEN-BYPASS"]
         assert len(bypass_events_after) == 1
@@ -2666,7 +2672,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-LEDGER --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-LEDGER --headless"
+        )
         (running,) = load_dev_queue().running()
         assert running.stage == Stage.PLAN
 
@@ -2700,7 +2709,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-FRESH --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-FRESH --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
@@ -2728,7 +2740,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-UNSIGNED --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-UNSIGNED --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
@@ -2814,7 +2829,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-REGRESS --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-REGRESS --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
@@ -2861,7 +2879,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-NOIMPL --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-NOIMPL --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
@@ -2920,7 +2941,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-LANENOIMPL --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-LANENOIMPL --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
@@ -2984,7 +3008,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-RACE --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-RACE --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
