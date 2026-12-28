@@ -79,7 +79,7 @@ State is stored at `~/.local/share/cw/` (or `$XDG_DATA_HOME/cw/`).
 | `impl_gate` | `manual` \| null | `null` | Stop every ticket of this client before implementation until a person approves it (#4420). A lane can add this stop but cannot turn it off. See [Stage Stops](#stage-stops-4420). |
 | `review_gate` | `manual` \| null | `null` | The same stop before review (#4420). See [Stage Stops](#stage-stops-4420). |
 | `finalize_gate` | `manual` \| null | `null` | Stop every ticket of this client before finalize until a person approves it. A lane can add this stop but cannot turn it off; `null` falls back to `default_finalize_gate`. See [Stage Stops](#stage-stops-4420). |
-| `lanes` | list[LaneConfig] | `[]` | Named dispatch lanes (a scheduling boundary for dev-queue tickets; manage with `cw lane add/ls/pause/resume/rm/set` — `cw lane set` (alias `cw config lane set`, #2697) writes only `max_parallel` and `attempt_ceiling`, keeps the file's comments, refuses every other key and refuses inside a dispatch worker — target with `cw dev-queue add --lane` / `cw dev-queue move`). Each lane has `name` (required), `max_parallel: int = 1`, `priority: int = 0`, `paused: bool = false`, `description: str = ""`, `reap_policy: "signal_only" | "auto" | null = null` (null inherits the global `reap_policy` from `orchestrator.yaml`), `pipeline: PipelineConfig | null = null` (per-lane per-stage executor override — see [Pipeline Configuration](#pipeline-configuration--per-stage-model-pinning) below), `worker_profile: WorkerProfile | null = null` (RFC 0022 P1, #4104; replaces the client block wholesale, and opts the lane in even when the client has no block — see [Worker profile](#worker-profile) below), `signoff: "operator" | null = null` (RFC 0007 Phase 3 — see [Operator Signoff Gates](#operator-signoff-gates-rfc-0007-phase-3) below), `impl_gate: "manual" | null = null` and `review_gate: "manual" | null = null` (#4420, a stop before implementation or review; null inherits the client's key; see [Stage Stops](#stage-stops-4420) below), `gate_recipes: dict[str,bool] | null = null` (RFC 0009 Phase 4 — per-lane gate-recipe enablement; see [Gate Recipe Enablement](#gate-recipe-enablement-rfc-0009-phase-4) below), `review_recipes: dict[str,bool] | null = null` (RFC 0010 Phase 3 — per-lane review-recipe enablement; see [Review Recipe Enablement](#review-recipe-enablement-rfc-0010-phase-3) below), `park_on_abandoned_exit: dict[str,bool] | null = null` (#2135 — per-lane enablement of the Stop-hook abandoned-exit park; see [Abandoned-Exit Park Enablement](#abandoned-exit-park-enablement-github-2135) below), `large_tier_release: "approval" | "attestation" | "off" | null = null` (#4209 — what clears finalize's large-tier ship check for the lane; `null` defers to the client's `large_tier_release`, then to `approval`; see [Large-Tier Release](#large-tier-release-4209) below), `codex_review_tiers: dict[str,bool] | null = null` (#2210 — per-lane enablement for the codex review ledger's optional matching tiers; the one recognised key is `claim_suppression`; an unrecognised key fails loud at config load; see [Codex Claim-Match Suppression Gate](#codex-claim-match-suppression-gate-2210) below), `codex_fix_loop_enabled: bool | null = null` (#1553, #2541 — lane override for the codex backend's autonomous MUST_FIX fix loop; `true` opts the lane in, `false` opts the lane out of a globally enabled `default_codex_fix_loop_enabled`, `null` defers to the global `default_codex_fix_loop_enabled` in `orchestrator.yaml`; see [Codex Fix-Loop Gate](#codex-fix-loop-gate-1465) below), `codex_fix_loop_growth_guard_enabled: bool | null = null` / `codex_fix_loop_stall_cycles: int | null = null` (#2633 — lane overrides for the fix loop's heuristic growth guards and its divergence stall count; `null` defers to the matching global in `orchestrator.yaml`; see [Codex Fix-Loop Guards](#codex-fix-loop-guards-2633) below), `attempt_ceiling: int | false | null = null` (#1751 — lane override for the global attempt ceiling; `null` defers to `global_attempt_ceiling` in `orchestrator.yaml`, `false` disables the ceiling for this lane; see [Per-Lane Attempt Ceiling](#per-lane-attempt-ceiling-1751) below), `subagent_spawn_guard_enabled: bool | null = null` (#2211 — lane override for the `cw agent-spawn-pre` named-spawn refusal; `null` defers to the global default in `orchestrator.yaml`; see [Subagent Spawn Guard](#subagent-spawn-guard-2211) below), `disposition_drift_check_enabled: bool | null = null` (#2232 — lane override for the review ledger's drift check; `null` defers to the global default in `orchestrator.yaml`; setting it `false` also refuses to arm this lane's claim tier; see [Disposition Drift Check Gate](#disposition-drift-check-gate-2232) below). When no lanes are declared, a single implicit `default` lane is synthesized. |
+| `lanes` | list[LaneConfig] | `[]` | Named dispatch lanes (a scheduling boundary for dev-queue tickets; manage with `cw lane add/ls/pause/resume/rm/set` — `cw lane set` (alias `cw config lane set`, #2697) writes only `max_parallel` and `attempt_ceiling`, keeps the file's comments, refuses every other key and refuses inside a dispatch worker — target with `cw dev-queue add --lane` / `cw dev-queue move`). Each lane has `name` (required), `max_parallel: int = 1`, `priority: int = 0`, `paused: bool = false`, `description: str = ""`, `reap_policy: "signal_only" | "auto" | null = null` (null inherits the global `reap_policy` from `orchestrator.yaml`), `pipeline: PipelineConfig | null = null` (per-lane per-stage executor override — see [Pipeline Configuration](#pipeline-configuration--per-stage-model-pinning) below), `worker_profile: WorkerProfile | null = null` (RFC 0022 P1, #4104; replaces the client block wholesale, and opts the lane in even when the client has no block — see [Worker profile](#worker-profile) below), `signoff: "operator" | null = null` (RFC 0007 Phase 3 — see [Operator Signoff Gates](#operator-signoff-gates-rfc-0007-phase-3) below), `impl_gate: "manual" | null = null` and `review_gate: "manual" | null = null` (#4420, a stop before implementation or review; null inherits the client's key; see [Stage Stops](#stage-stops-4420) below), `gate_recipes: dict[str,bool] | null = null` (RFC 0009 Phase 4 — per-lane gate-recipe enablement; see [Gate Recipe Enablement](#gate-recipe-enablement-rfc-0009-phase-4) below), `review_recipes: dict[str,bool] | null = null` (RFC 0010 Phase 3 — per-lane review-recipe enablement; see [Review Recipe Enablement](#review-recipe-enablement-rfc-0010-phase-3) below), `park_on_abandoned_exit: dict[str,bool] | null = null` (#2135 — per-lane enablement of the Stop-hook abandoned-exit park; see [Abandoned-Exit Park Enablement](#abandoned-exit-park-enablement-github-2135) below), `large_tier_release: "approval" | "attestation" | "off" | null = null` (#4209 — what clears finalize's large-tier ship check for the lane; `null` defers to the client's `large_tier_release`, then to `approval`; see [Large-Tier Release](#large-tier-release-4209) below), `codex_review_tiers: dict[str,bool] | null = null` (#2210 — per-lane enablement for the codex review ledger's optional matching tiers; the one recognised key is `claim_suppression`; an unrecognised key fails loud at config load; see [Codex Claim-Match Suppression Gate](#codex-claim-match-suppression-gate-2210) below), `codex_fix_loop_enabled: bool | null = null` (#1553, #2541 — lane override for the codex backend's autonomous MUST_FIX fix loop; `true` opts the lane in, `false` opts the lane out of a globally enabled `default_codex_fix_loop_enabled`, `null` defers to the global `default_codex_fix_loop_enabled` in `orchestrator.yaml`; see [Codex Fix-Loop Gate](#codex-fix-loop-gate-1465) below), `codex_fix_loop_growth_guard_enabled: bool | null = null` / `codex_fix_loop_stall_cycles: int | null = null` (#2633 — lane overrides for the fix loop's heuristic growth guards and its divergence stall count; `null` defers to the matching global in `orchestrator.yaml`; see [Codex Fix-Loop Guards](#codex-fix-loop-guards-2633) below), `attempt_ceiling: int | false | null = null` (#1751 — lane override for the global attempt ceiling; `null` defers to `global_attempt_ceiling` in `orchestrator.yaml`, `false` disables the ceiling for this lane; see [Per-Lane Attempt Ceiling](#per-lane-attempt-ceiling-1751) below), `disposition_drift_check_enabled: bool | null = null` (#2232 — lane override for the review ledger's drift check; `null` defers to the global default in `orchestrator.yaml`; setting it `false` also refuses to arm this lane's claim tier; see [Disposition Drift Check Gate](#disposition-drift-check-gate-2232) below). When no lanes are declared, a single implicit `default` lane is synthesized. |
 | `pipeline` | PipelineConfig | standard 4-stage pipeline, no per-stage models | Per-stage executor configuration (RFC 0005): `stages` (default `[plan, impl, review, finalize]`) and `executors` (default `{}`). See [Pipeline Configuration](#pipeline-configuration--per-stage-model-pinning) below. |
 
 \* Either `workspace_path` OR both `repo_path` + `branch` must be set.
@@ -1747,54 +1747,24 @@ moves onto new code by itself. The `orchestrator.yaml` that cw generated set all
 four, so most installs need this edit. The old hook commands in a running
 worker's settings file still exist and do nothing.
 
-### Subagent Spawn Guard (#2211)
+### Removed subagent spawn guard (#4597)
 
-`cw agent-spawn-pre` is the PreToolUse hook on the `^(Agent|Task)$` matcher in
-every dispatched worktree. It stamps an unresolved spawn, and in a **headless**
-worker it refuses one shape: a spawn whose top-level `name` is a non-blank
-string (#2688), whatever its `subagent_type`.
+cw no longer refuses a subagent spawn that sets `name`. The key
+`subagent_spawn_guard_enabled` was removed with the refusal, and setting it, in
+either file and with any value, fails config load with a message naming it.
 
-`name` makes the spawn an addressable in-process teammate: it goes idle instead
-of returning, stays registered in the Stop hook's `background_tasks`, and so the
-worker's session is never completed (daemon never stopped, next stage blocked on
-`worktree_occupied`). The refusal tells the caller to retry the same call
-without `name`; a plain subagent spawn reports back through the ordinary
-completion notification. A blank or `null` `name` allows, and a non-string
-`name` warns and allows. The Stop-hook reap rule for a teammate that gets past
-this (a guard-off lane) is deferred to #2710, which also owns widening the
-`agent_spawn_stamp.entries` capture once a teammate entry is observed.
+Before you install or pull the version that removes it: drain or stop dispatch,
+then delete the key from `~/.claude-workspace/orchestrator.yaml` and from any
+lane in `~/.config/cw/clients.yaml`. A running `cw up` moves onto new code by
+itself, and with the key still set its dispatch loop stops. The
+`orchestrator.yaml` that cw generated sets the key, so most installs need this
+edit.
 
-A fork, a blank `subagent_type` and an omitted one are allowed. Forks and
-untyped spawns take no `cw` roster entry (#2017), so the stage docs tell workers
-not to use them, but cw does not refuse them (#4596).
-
-Interactive sessions are never affected, and any cwd with no ancestor
-`.claude/cw-context.json` is structurally exempt.
-
-```yaml
-# ~/.claude-workspace/orchestrator.yaml
-subagent_spawn_guard_enabled: true     # default
-```
-
-```yaml
-# ~/.config/cw/clients.yaml
-clients:
-  my-project:
-    workspace_path: /home/user/projects/my-project
-    lanes:
-      # A lane whose workers may name a spawn.
-      - name: experiment
-        subagent_spawn_guard_enabled: false
-```
-
-The override is bidirectional: `true` or `false` on the lane wins over the
-global, and `null` (or an omitted key) inherits it. Config is re-read when a
-named spawn is checked, so an edit takes effect on the next one with no worker
-restart.
-
-The guard fails open on every unexpected condition. See
-`.claude/commands/auto-dev-impl-appendix.md`, section "Read-only helper spawns:
-capability, not instruction (#2211)".
+`cw agent-spawn-pre` still runs before every subagent spawn, to count it. The
+stage docs still tell workers not to set `name`: the spawn becomes a teammate
+that goes idle instead of returning. cw finishes a session that only idle
+teammates hold open once its result is recorded; see
+[session disposition](../docs/session-disposition.md), section 6i.
 
 ### Shared git stash (#1418)
 
