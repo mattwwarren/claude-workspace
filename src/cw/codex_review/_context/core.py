@@ -191,7 +191,7 @@ def _load_operator_comments(
         claimed_ids=claimed,
         claim_hold=hold,
     )
-    held = ctx.github and hold
+    held = ctx.applies_claim_hold and hold
     rendered: list[str] = []
     for comment in comments:
         body = comment.get("body")

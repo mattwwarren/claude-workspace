@@ -238,7 +238,7 @@ def observe_tracker(
         for comment in _operator_text(snapshot, ctx)
         if not is_pipeline_authored(_body(comment))
     )
-    held = ctx.github and claim_hold
+    held = ctx.applies_claim_hold and claim_hold
     granting = () if held else tuple(c for c in comments if c["id"] not in claimed_ids)
     return TrackerObservation(
         observed=True,

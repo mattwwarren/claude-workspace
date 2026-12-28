@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
+from cw.bindings_block import reads_through_gh
 from cw.branch_git_facts import GitFacts, git_facts
 from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates
 from cw.codex_impl._resume import bound_operator_comments, resume_note
@@ -49,7 +50,6 @@ from cw.ticket_snapshot._plan import (
     plan_identity_unresolved,
     recover_plan,
 )
-from cw.ticket_snapshot._refresh import is_github
 from cw.tolerated_paths import tolerated_paths
 from cw.tracker_io import courier_refresher
 
@@ -194,7 +194,7 @@ def _resume_note(run: _Run, reentry: ReentryPlan | None, facts: GitFacts) -> str
         facts,
         files or (),
         claimed_ids=claimed_ids(run.task),
-        held=is_github(run.client) and claim_hold(run.task),
+        held=reads_through_gh(run.client) and claim_hold(run.task),
     )
 
 

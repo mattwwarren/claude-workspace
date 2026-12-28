@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 
 from cw._lock_guard import held_locks
+from cw.bindings_block import reads_through_gh
 from cw.config import load_effective_clients
 from cw.context_queue_metadata import build_queue_metadata
 from cw.dev_queue import dev_queue_lock, load_dev_queue
@@ -26,17 +28,21 @@ from cw.dispatch.claimed_comments import (
 )
 from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import OrchestratorEventType, QueueItemStatus
+from cw.models.bindings import Bindings
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.posted_comments import claim_hold, claimed_ids
 from cw.ticket_snapshot import (
     Purpose,
     SnapshotContext,
     bound_comments,
+    context_for_client,
     record_snapshot,
 )
+from cw.tracker import TRACKER_GITHUB_ISSUES
 from tests._clients_yaml import write_clients_yaml
 from tests._doctor_helpers import make_client
 from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
+from tests._shared.cli_preflight import _write_tracker_config
 from tests._shared.plan_approval_builders import token_comment
 from tests._shared.session_seeding import _make_ticket_task
 from tests._shared.ticket_context import (
@@ -51,7 +57,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.models import ClientConfig, OrchestratorConfig, TicketTask
-    from cw.models.bindings import Bindings
 
 _CLIENT = "client-a"
 _NODE = "IC_kwDORXDxKc8AAAAB5JTa6A"
@@ -352,6 +357,53 @@ def test_an_unreadable_stored_snapshot_settles_the_claims(
     assert "stored snapshot unreadable" in caplog.text
     (row,) = load_dev_queue().tasks
     assert row.posted_comments[0].looked_up is True
+
+
+# --- the lookup and the hold readers agree on the tracker ---
+
+
+def test_linear_binding_on_a_github_project_is_never_left_held(
+    tmp_path: Path, gh: FakeGhCli
+) -> None:
+    clients = _register(tmp_path, bindings_linear_mcp())
+    _write_tracker_config(tmp_path, TRACKER_GITHUB_ISSUES)
+    seed_queue([_row(_URL)])
+    ctx = context_for_client(clients[_CLIENT], tmp_path, resolve_login=False)
+    assert (ctx.github, ctx.applies_claim_hold) == (True, False)
+
+    sweep_claimed_comments(clients)
+
+    assert gh.records == []
+    (row,) = load_dev_queue().tasks
+    assert not claim_hold(row)
+    assert "posted_comment_hold" not in build_queue_metadata(row)
+
+
+def test_unset_tracker_holds_for_readers_while_the_lookup_fails(
+    tmp_path: Path, gh: FakeGhCli
+) -> None:
+    clients = _register(tmp_path, Bindings())
+    seed_queue([_row(_URL)])
+
+    sweep_claimed_comments(clients)
+
+    assert _looked_up(gh) == ["7"]
+    (row,) = load_dev_queue().tasks
+    assert claim_hold(row)
+    client = clients[_CLIENT]
+    assert reads_through_gh(client)
+    ctx = context_for_client(client, tmp_path, resolve_login=False)
+    assert (ctx.github, ctx.applies_claim_hold) == (False, True)
+    assert (
+        bound_comments(
+            make_snapshot_from([token_comment(_NODE, author="op")]),
+            replace(ctx, operator_ids=("op",)),
+            Purpose.APPROVAL_COMMENT,
+            claimed_ids=claimed_ids(row),
+            claim_hold=claim_hold(row),
+        )
+        == []
+    )
 
 
 # --- a failed lookup, then a spawn ---

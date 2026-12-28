@@ -75,7 +75,7 @@ def unresolved_claims(task: TicketTask) -> tuple[str, ...]:
     return tuple(
         claim.comment_id
         for claim in task.posted_comments
-        if not is_node_id(claim.comment_id) and not claim.no_match
+        if not is_node_id(claim.comment_id) and not claim.looked_up
     )
 
 

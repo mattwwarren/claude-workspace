@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Any, Final
 from cw._git import git_output
 from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
 from cw.backend_mcp_config import declared_server_names
-from cw.bindings_block import bindings_block_for
+from cw.bindings_block import bindings_block_for, reads_through_gh
 from cw.branch_git_facts import git_facts
 from cw.codex_finalize._argv import (
     build_finalize_argv,
@@ -144,7 +144,6 @@ from cw.stage_verification.finalize_result import (
 )
 from cw.stage_verification.finalize_review_artifacts import adjudication_section
 from cw.ticket_snapshot import snapshot_for_stage
-from cw.ticket_snapshot._refresh import is_github
 from cw.tolerated_paths import tolerated_paths
 from cw.tracker_io import courier_refresher
 
@@ -333,7 +332,7 @@ def _document(
         ticket_text_from_snapshot(
             snapshot,
             claimed_ids=claimed_ids(run.task),
-            held=is_github(run.client) and claim_hold(run.task),
+            held=reads_through_gh(run.client) and claim_hold(run.task),
         )
         if snapshot is not None
         else None

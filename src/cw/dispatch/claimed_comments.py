@@ -32,14 +32,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
-from cw.bindings_block import effective_tickets_system
+from cw.bindings_block import reads_through_gh
 from cw.config import load_effective_clients
 from cw.dev_queue import dev_queue_lock, load_dev_queue, save_dev_queue
 from cw.exceptions import CwError
 from cw.gh import fetch_issue_comments
 from cw.posted_comments import merge_claim, report_unmarked, ticket_rows
 from cw.ticket_snapshot import read
-from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 from cw.worktree import _git_dir
 
 if TYPE_CHECKING:
@@ -103,17 +102,6 @@ def _pending_groups(store: DevQueueStore) -> list[_Group]:
         for (client, ticket_id), ids in claims.items()
     ]
     return sorted(groups, key=lambda group: group.last_attempt_at)
-
-
-def _reads_gh(client: ClientConfig) -> bool:
-    """Whether *client*'s tickets are read through ``gh``; an unset tracker is.
-
-    The binding-first system, like the codex PLAN stage's ``mcp_target``.
-    """
-    system = effective_tickets_system(
-        client.bindings.tickets, resolve_tracker(client.workspace_path) or None
-    )
-    return system in (None, TRACKER_GITHUB_ISSUES)
 
 
 def _matching_id(value: str, comments: Sequence[Mapping[str, object]]) -> str | None:
@@ -256,7 +244,7 @@ def resolve_ticket_claims(client_name: str, ticket_id: str) -> None:
             None,
         )
         client = load_effective_clients().get(client_name) if group else None
-        gh = client is not None and _reads_gh(client)
+        gh = client is not None and reads_through_gh(client)
     except (OSError, ValueError, CwError) as exc:
         _log.warning(
             "claimed comment lookup skipped ticket_id=%s client=%s error=%s",
@@ -283,7 +271,7 @@ def sweep_claimed_comments(
             client = clients.get(group.client)
             if client is None:
                 continue
-            gh = _reads_gh(client)
+            gh = reads_through_gh(client)
             if gh and clock() - started >= CLAIM_SWEEP_BUDGET_SECONDS:
                 deferred += 1
                 continue

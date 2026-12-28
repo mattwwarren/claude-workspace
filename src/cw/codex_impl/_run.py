@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Final
 from cw._git import git_output
 from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
 from cw.backend_mcp_config import declared_server_names
-from cw.bindings_block import bindings_block_for
+from cw.bindings_block import bindings_block_for, reads_through_gh
 from cw.codex_fix_loop.cycle_restore import preserve_and_reset
 from cw.codex_fix_loop.provenance import (
     ProvenanceSeed,
@@ -109,7 +109,6 @@ from cw.stage_verification.impl_gates import fence_block, staged_totals
 from cw.stage_verification.impl_plan_pin import pin_plan, restore_plan
 from cw.stage_verification.impl_resume import Disposition
 from cw.stage_verification.posted_text import redact_and_cap
-from cw.ticket_snapshot._refresh import is_github
 from cw.tracker_io import TrackerIoConfigError
 
 if TYPE_CHECKING:
@@ -339,7 +338,7 @@ class _Run:
         ticket = ticket_text_from_snapshot(
             snapshot,
             claimed_ids=claimed_ids(self.task),
-            held=is_github(self.client) and claim_hold(self.task),
+            held=reads_through_gh(self.client) and claim_hold(self.task),
         )
         try:
             return render_impl_prompt(

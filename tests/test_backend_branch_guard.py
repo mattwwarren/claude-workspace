@@ -101,8 +101,9 @@ _TRACKER_ALLOWLIST: Final[dict[str, tuple[int, str]]] = {
         "adopt-PR refuses a non-GitHub tracker; PR-to-ticket linkage is GitHub-only",
     ),
     "cw/bindings_block.py": (
-        3,
-        "binding-first effective tickets system picks the gh versus MCP prompt block",
+        4,
+        "binding-first effective tickets system picks the gh versus MCP prompt block"
+        " and, in reads_through_gh, the claim lookup and hold",
     ),
     "cw/cli/review/_settle_store.py": (
         1,
@@ -129,11 +130,6 @@ _TRACKER_ALLOWLIST: Final[dict[str, tuple[int, str]]] = {
     "cw/dispatch/claim/preflight_reach.py": (
         1,
         "GitHub needs no MCP binding; unset fails open",
-    ),
-    "cw/dispatch/claimed_comments.py": (
-        1,
-        "claim lookup: GitHub or unset reads gh, other trackers read the stored"
-        " snapshot",
     ),
     "cw/dispatch/ticket_state_gate.py": (
         1,

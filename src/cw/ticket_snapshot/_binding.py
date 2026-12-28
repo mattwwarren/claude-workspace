@@ -27,8 +27,9 @@ and has a non-blank body, so on GitHub too a drive-by commenter cannot approve.
 A comment a session reported posting (``cw.posted_comments``, #4598) grants
 nothing, whoever its author is: a claimed id never binds as an approval on either
 rule set, nor for voided and settle text off GitHub (GitHub binds those from every
-comment, marked or not). An unresolved claim on GitHub could name any comment, so
-while one is held no approval comment binds. Operator text, constraints and the
+comment, marked or not). An unresolved claim on a ticket read through ``gh``
+(:attr:`SnapshotContext.applies_claim_hold`) could name any comment, so while one
+is held no approval comment binds. Operator text, constraints and the
 plan of record ignore claims: those reads also carry objections, and a claim must
 never remove one. Readers that grant from operator text subtract the ids
 themselves.
@@ -49,6 +50,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from cw.bindings_block import reads_through_gh
 from cw.gh import _PLAN_MARKER
 from cw.operator_identity import resolve_operator_login
 from cw.ticket_snapshot._refresh import is_github, read_for_stage, snapshot_for_stage
@@ -88,6 +90,13 @@ class SnapshotContext:
     operator_login: str | None = None
     github: bool = False
     resolve: SnapshotResolver = read_for_stage
+    #: ``reads_through_gh`` of the client; None (no client) follows *github*.
+    holds_claims: bool | None = None
+
+    @property
+    def applies_claim_hold(self) -> bool:
+        """True where an unresolved claim holds comment grants."""
+        return self.github if self.holds_claims is None else self.holds_claims
 
     @property
     def comments_readable(self) -> bool:
@@ -129,6 +138,7 @@ def context_for_client(
         operator_login=resolve_operator_login(client) if resolve_login else None,
         github=is_github(client),
         resolve=resolve,
+        holds_claims=reads_through_gh(client),
     )
 
 
@@ -219,7 +229,7 @@ def bound_comments(
     """
     if snapshot is None:
         return []
-    if purpose is Purpose.APPROVAL_COMMENT and ctx.github and claim_hold:
+    if purpose is Purpose.APPROVAL_COMMENT and ctx.applies_claim_hold and claim_hold:
         return []
     if purpose is Purpose.APPROVAL_COMMENT:
         kept = [c for c in snapshot.comments if _approval_binds(c, ctx)]
