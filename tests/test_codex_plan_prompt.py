@@ -35,8 +35,8 @@ from cw.gh import (
     _PLAN_MARKER,
     AGENT_COMMENT_MARKER,
     PIPELINE_FIXED_HEADERS,
-    PLAN_APPROVED_AUDIT_PREFIX,
 )
+from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX
 from cw.models import CODEX_BACKEND, Stage
 from cw.models.bindings import Harness
 from cw.models.posted_comment import ClaimedComment

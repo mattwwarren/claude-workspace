@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Final
 
 from cw.codex_plan._tracker import has_pipeline_header
 from cw.dev_queue.lifecycle import _PLAN_SOUNDNESS_MARKER, _PLAN_SPEC_MARKER
-from cw.gh import PLAN_APPROVED_AUDIT_PREFIX
+from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX
 from cw.ticket_snapshot._binding import (
     BindReason,
     Purpose,
