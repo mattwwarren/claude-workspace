@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -15,17 +16,25 @@ from freezegun import freeze_time
 from cw import queue_peek
 from cw._util import claude_project_dir
 from cw.cli import main
-from cw.models import PrState, QueueItemStatus, Stage, TicketTask
+from cw.models import (
+    PrState,
+    QueueItemStatus,
+    Stage,
+    TicketTask,
+)
 from cw.queue_peek import locate
 from tests._opencode_helpers import write_opencode_log
 from tests._queue_peek_helpers import (
     NOW,
+    bash_create_use,
     count_state_reads,
+    hold_gate_job,
     make_ticket_task,
     make_transcript,
     redirect_peek_paths,
     sentinel_payload,
     sentinel_text,
+    write_agent_stamp,
     write_sessions,
 )
 from tests._shared.session_seeding import _make_ticket_task
@@ -1492,8 +1501,8 @@ class TestSessionsStateReadOnce:
 # #2935: byte-identical ``cw queue peek --json`` output across the refactor
 # ---------------------------------------------------------------------------
 
-_GOLDEN_STOP_REASON = (
-    "age 61min exceeded 60-min timeout \u2014 stop or hand off; "
+_GOLDEN_WAIT_REASON = (
+    "idle 5min \u2014 below the stall thresholds; "
     "child subagent active 5.0m ago \u2014 waiting on it, not idle"
 )
 # The one reason string too long for a source line is spliced in as JSON.
@@ -1510,8 +1519,8 @@ _GOLDEN_PEEK_JSON = r"""[
     "status": null,
     "pr": null,
     "pr_state": null,
-    "recommend": "STOP",
-    "reason": __STOP_REASON__,
+    "recommend": "WAIT",
+    "reason": __WAIT_REASON__,
     "signal_source": "transcript",
     "jsonl_idle_min": null,
     "stage_high_water": null,
@@ -1575,7 +1584,7 @@ _GOLDEN_PEEK_JSON = r"""[
     "pipeline_stage": "plan"
   }
 ]
-""".replace("__STOP_REASON__", json.dumps(_GOLDEN_STOP_REASON))
+""".replace("__WAIT_REASON__", json.dumps(_GOLDEN_WAIT_REASON))
 
 
 def _golden_fixture(tmp_path: Path) -> list[TicketTask]:
@@ -1820,3 +1829,144 @@ class TestFixAgentRows:
             rows = queue_peek.build_peek_rows(None, NOW)
         assert mock_find.call_count == 0
         assert rows[0]["recommend"] == "WAIT"
+
+
+def _ago(minutes: float) -> str:
+    return (NOW - dt.timedelta(minutes=minutes)).isoformat()
+
+
+class TestAgeNeverDecides:
+    """#4636: with the same evidence, age changes the column and nothing else."""
+
+    @pytest.mark.parametrize(
+        "evidence",
+        [
+            pytest.param({"last_asst_ts": _ago(1)}, id="active"),
+            pytest.param({"last_asst_ts": _ago(8)}, id="moderate-idle"),
+            pytest.param({"last_asst_ts": _ago(20)}, id="long-idle"),
+            pytest.param({"last_asst_ts": None}, id="no-activity"),
+            pytest.param(
+                {
+                    "last_asst_ts": _ago(20),
+                    "last_pr_number": 7,
+                    "last_pr_state": "OPEN",
+                },
+                id="open-pr",
+            ),
+        ],
+    )
+    def test_verdict_is_identical_at_every_age(self, evidence: dict[str, Any]) -> None:
+        rows = [
+            queue_peek.format_row(
+                make_ticket_task(), {**evidence, "claim_started_at": _ago(age)}, NOW
+            )
+            for age in (21, 46, 56, 61, 600, 6000)
+        ]
+        assert len({row["age_min"] for row in rows}) == len(rows)
+        assert len({(row["recommend"], row["reason"]) for row in rows}) == 1
+
+    def test_activity_without_an_age_is_still_scored_on_idle(self) -> None:
+        """An opencode log has an mtime but no first-user or claim time."""
+        row = queue_peek.format_row(
+            make_ticket_task(), {"last_asst_ts": _ago(1), "first_user_ts": None}, NOW
+        )
+        assert row["age_min"] is None
+        assert row["recommend"] == "WAIT"
+
+    def test_no_timestamps_at_all_is_a_peek(self) -> None:
+        row = queue_peek.format_row(make_ticket_task(), {}, NOW)
+        assert row["recommend"] == "PEEK"
+        assert "no transcript timestamps" in row["reason"]
+
+
+class TestWaitingRows:
+    """#4636: an idle stall with an observed wait is a PEEK, never a STOP."""
+
+    def _session(
+        self, tmp_path: Path, records: list[dict[str, Any]]
+    ) -> tuple[TicketTask, Path]:
+        """A dispatch row: the worktree is known only from the session refs."""
+        task, worktree = _transcript_session(tmp_path, 1)
+        assert task.worktree_path is None
+        csid = f"{task.session_id}-0000-0000-0000-000000000000"
+        make_transcript(claude_project_dir(worktree) / f"{csid}.jsonl", records)
+        write_sessions(locate.CW_STATE, [_session_row(task, worktree)])
+        return task, worktree
+
+    def _assistant(self, minutes_ago: float) -> dict[str, Any]:
+        return {
+            "type": "assistant",
+            "timestamp": _ago(minutes_ago),
+            "message": {"content": [{"type": "text", "text": "working"}]},
+        }
+
+    def _peek(self, task: TicketTask) -> dict[str, Any]:
+        with patch("cw.queue_peek.rows.load_attention_tasks", return_value=[task]):
+            (row,) = queue_peek.build_peek_rows(None, NOW)
+        return row
+
+    def test_running_gate_job_is_never_a_suggested_stop(
+        self, patched_peek: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        task, worktree = self._session(tmp_path, [self._assistant(20)])
+        assert self._peek(task)["recommend"] == "STOP-OR-PEEK"
+
+        with hold_gate_job(worktree, "tests"):
+            row = self._peek(task)
+
+        assert row["idle_min"] == pytest.approx(20.0)
+        assert row["recommend"] == "PEEK"
+        assert row["reason"] == "idle 20min, no PR — waiting on gate job `tests`"
+        queue_peek.print_table([row])
+        assert "cw spawn close" not in capsys.readouterr().out
+
+    def test_open_tool_call_is_a_peek(self, patched_peek: None, tmp_path: Path) -> None:
+        task, _ = self._session(
+            tmp_path, [bash_create_use("tu1", "make test", ts=_ago(20))]
+        )
+        row = self._peek(task)
+        assert row["recommend"] == "PEEK"
+        assert row["reason"].endswith("waiting on tool call `Bash`")
+
+    def test_stale_transcript_tool_call_is_not_a_wait(self, tmp_path: Path) -> None:
+        """idle > age: the open call belongs to an earlier session."""
+        info: dict[str, Any] = {
+            "claim_started_at": _ago(5),
+            "last_asst_ts": _ago(99),
+            "pending_tools": ["Bash"],
+            "worktree_path": str(tmp_path),
+        }
+        with hold_gate_job(tmp_path, "tests"):
+            row = queue_peek.format_row(make_ticket_task(), info, NOW)
+        assert "tool call" not in row["reason"]
+        assert "waiting on gate job `tests`" in row["reason"]
+        assert info["pending_tools"] == ["Bash"]
+
+    def test_stale_transcript_does_not_date_the_background_stamp(
+        self, tmp_path: Path
+    ) -> None:
+        write_agent_stamp(tmp_path, minutes_ago=10)
+        info: dict[str, Any] = {
+            "claim_started_at": _ago(5),
+            "last_asst_ts": _ago(99),
+            "worktree_path": str(tmp_path),
+        }
+        row = queue_peek.format_row(make_ticket_task(), info, NOW)
+        assert "background work" not in row["reason"]
+
+    def test_active_child_keeps_the_parent_idle_for_the_stamp(
+        self, tmp_path: Path
+    ) -> None:
+        """The stamp is dated against the parent's idle time, not the child's."""
+        write_agent_stamp(tmp_path, minutes_ago=19)
+        info: dict[str, Any] = {
+            "claim_started_at": _ago(60),
+            "last_asst_ts": _ago(20),
+            "subagent_last_asst_ts": _ago(8),
+            "worktree_path": str(tmp_path),
+        }
+        row = queue_peek.format_row(make_ticket_task(), info, NOW)
+        assert row["idle_min"] == pytest.approx(8.0)
+        assert row["recommend"] == "PEEK"
+        assert "waiting on background work" in row["reason"]
+        assert "child subagent active" in row["reason"]

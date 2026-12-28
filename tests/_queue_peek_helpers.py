@@ -12,16 +12,30 @@ re-exports are snapshots: patching them there no longer reaches any reader.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cw.models import DEFAULT_STAGE, QueueItemStatus, Stage, TicketTask
+from freezegun import freeze_time
+
+from cw.cli.stop_hook.agent_stamp import _snapshot_agent_spawn_stamp
+from cw.gate_job_marker import GATE_JOBS_DIRNAME
+from cw.models import (
+    DEFAULT_STAGE,
+    HOOK_CONTEXT_RELATIVE_PATH,
+    QueueItemStatus,
+    Stage,
+    TicketTask,
+)
 from cw.queue_peek import locate
+from tests._shared.lock_helpers import _hold_flock
 from tests._shared.session_seeding import _make_ticket_task as _cw_make_ticket_task
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     import pytest
 
 NOW = dt.datetime(2026, 6, 20, 12, 0, 0, tzinfo=dt.UTC)
@@ -119,7 +133,7 @@ def make_ticket_task(
     )
 
 
-def tool_result_record(content: object, tool_use_id: str = "tu1") -> dict[str, Any]:
+def tool_result_record(content: object, tool_use_id: object = "tu1") -> dict[str, Any]:
     """A user record holding one ``tool_result`` block for *tool_use_id*."""
     return {
         "type": "user",
@@ -150,6 +164,41 @@ def bash_create_use(
             ]
         },
     }
+
+
+@contextlib.contextmanager
+def hold_gate_job(worktree: Path, name: str, job_id: str = "a" * 32) -> Iterator[Path]:
+    """A live gate job in *worktree*: its ``job.json`` plus a really held lock.
+
+    Yields the job directory, so a test can write ``exit.json`` to end the job.
+    ``tests/test_gate_job_cw_hooks.py`` pins this layout against the real script.
+    """
+    directory = worktree / GATE_JOBS_DIRNAME / job_id
+    directory.mkdir(parents=True)
+    (directory / "job.json").write_text(
+        json.dumps({"name": name, "script": "/x/gate_job.py", "started": 1.0})
+    )
+    with _hold_flock(directory / "lock"):
+        yield directory
+
+
+def write_agent_stamp(
+    worktree: Path,
+    *,
+    minutes_ago: float,
+    count: int = 1,
+    session_id: str | None = "abc12345",
+) -> None:
+    """Write the Stop hook's own ``agent_spawn_stamp`` snapshot in *worktree*.
+
+    The default *session_id* is the one ``make_ticket_task`` gives its row.
+    """
+    context: dict[str, object] = {"session_id": session_id}
+    with freeze_time(NOW - dt.timedelta(minutes=minutes_ago)):
+        context = _snapshot_agent_spawn_stamp(context, count)
+    path = worktree / HOOK_CONTEXT_RELATIVE_PATH
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(context), encoding="utf-8")
 
 
 def make_transcript(path: Path, records: list[dict[str, Any]]) -> None:

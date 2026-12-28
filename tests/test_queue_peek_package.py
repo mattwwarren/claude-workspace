@@ -21,18 +21,14 @@ The behavioral suite cannot see four things the move must keep true:
 from __future__ import annotations
 
 import ast
-import datetime as dt
 import importlib
 import inspect
 from pathlib import Path
 from typing import TYPE_CHECKING
-from unittest.mock import patch
 
 import pytest
 
 import cw.queue_peek
-from cw.models import QueueItemStatus
-from tests._shared.session_seeding import _make_ticket_task
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -64,10 +60,6 @@ _OWNER: dict[str, str] = {
     "_pr_create_ref": _PARSE,
     "parse_transcript": _PARSE,
     "parse_opencode_transcript": _PARSE,
-    "WAIT_AGE_MIN": _LADDER,
-    "PEEK_AGE_MIN": _LADDER,
-    "STOP_AGE_MIN": _LADDER,
-    "STOP_CEILING_MIN": _LADDER,
     "IDLE_PEEK_MIN": _LADDER,
     "IDLE_STALL_MIN": _LADDER,
     "IDLE_POST_PR_MIN": _LADDER,
@@ -111,10 +103,6 @@ _CONSTANTS = frozenset(
         "CLAUDE_PROJECTS",
         "CW_STATE",
         "_EPOCH",
-        "WAIT_AGE_MIN",
-        "PEEK_AGE_MIN",
-        "STOP_AGE_MIN",
-        "STOP_CEILING_MIN",
         "IDLE_PEEK_MIN",
         "IDLE_STALL_MIN",
         "IDLE_POST_PR_MIN",
@@ -148,7 +136,7 @@ _SEAMS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("_load_session_refs", _ROWS, ("build_peek_rows",)),
     ("_load_session_refs_index", _ROWS, ("build_peek_rows",)),
     ("parse_transcript", _ROWS, ("build_peek_rows",)),
-    ("convergence_peek_override", _ROWS, ("format_row",)),
+    ("describe_wait", _ROWS, ("format_row",)),
 )
 
 #: CLAUDE.md's "Module Size" yellow flag; the flat module was 1012 lines.
@@ -172,7 +160,7 @@ def _package_files() -> list[Path]:
 
 def test_owner_table_covers_constants() -> None:
     """The owner and constant tables describe the same names."""
-    assert len(_OWNER) == 52
+    assert len(_OWNER) == 48
     assert _CONSTANTS.issubset(_OWNER)
 
 
@@ -224,19 +212,6 @@ def test_patch_seam_is_bound_where_it_is_read(
         fn = vars(module)[reader]
         assert inspect.isfunction(fn)
         assert fn.__globals__ is vars(module)
-
-
-def test_format_row_calls_the_rows_convergence_override() -> None:
-    """A patch on ``rows.convergence_peek_override`` reaches ``format_row``."""
-    task = _make_ticket_task(ticket_id="T-1", status=QueueItemStatus.RUNNING)
-    now = dt.datetime(2026, 6, 20, 12, 0, 0, tzinfo=dt.UTC)
-    with patch(
-        "cw.queue_peek.rows.convergence_peek_override",
-        return_value=("WAIT", "pinned"),
-    ) as override:
-        row = cw.queue_peek.format_row(task, {}, now)
-    override.assert_called_once()
-    assert row["reason"] == "pinned"
 
 
 # ---------------------------------------------------------------------------

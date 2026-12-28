@@ -690,17 +690,13 @@ When bumping, update this doc, `commands/auto-dev.md`, and the cw parser in lock
 
 `QueueItemStatus.BLOCKED_ON_USER` marks a ticket task that parked for the orchestrator to triage (ADR-0020) rather than completing or failing. It differs from `PENDING` (retry-eligible) — the dispatch loop never blindly auto-retries BLOCKED_ON_USER tasks.
 
-**Three trigger conditions:**
+**Trigger conditions (the third is historical):**
 
 1. **Paused sentinel** — the dispatch sentinel router (`apply_staged_decision` in `cw.dispatch`) receives an `AutoDevResult` with `status` in `{ambiguities_pending_resolution, premises_pending_verification}`, or `status=blocked` with `next_actions` containing a `user_resolve_*/user_decide_*/user_verify_*` item. A `session.needs_attention` event fires.
 
 2. **Silent exit** — the consume path sees headless exit code 0 but no AUTO_DEV_RESULT sentinel in stdout (the child self-backgrounded a subagent and exited early). A `session.needs_attention` event fires.
 
-3. **Watchdog** — `reconcile()` finds a DAEMON RUNNING session with no `last_result`, surface still live in the native daemon, and `(now - started_at) > budget`. `flag_silently_idle_daemon_sessions` fires. The budget follows a four-level lookup via `resolve_idle_watchdog_budget`:
-   - **Per-ticket** (`TicketTask.idle_watchdog_override`) — explicit escape hatch; beats everything.
-   - **Per-tier** (`OrchestratorConfig.idle_watchdog_by_tier[task.scope_hint]`) — keyed by `TicketTask.scope_hint`. Default config ships `{"large": 3600}` so large-tier sessions, which can legitimately stall on slow tests/mypy, get a 60-minute window.
-   - **Operator-tunable global** (`OrchestratorConfig.idle_watchdog_seconds`) — applies when no per-ticket or per-tier budget resolves; unset (`null`) falls through to the constant below.
-   - **Hardcoded fallback** (`IDLE_WATCHDOG_SECONDS = 900`) — used when no task is found or scope_hint is unset and no global is configured. NB: on first dispatch attempt `scope_hint` is always `None` (only retries inherit it from the prior sentinel), so attempt 1 uses the global/fallback budget.
+3. **Watchdog (historical, ADR-0014)** — no longer produced. An idle watchdog used to park a live session that passed a time budget. That sweep and its budgets are gone: cw never dispositions a session on elapsed time. A quiet but live worker is now reported by the liveness distress signal (`session.needs_attention` with `paused_status=session_unresponsive`) and is never dispositioned automatically.
 
 ### SESSION_NEEDS_ATTENTION Event
 

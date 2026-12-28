@@ -507,9 +507,8 @@ be read in light of that arithmetic — it is not evidence of "N real failures."
   yourself.)
 - **Long review stage on a clean-mode client** (`review.convergence: clean`,
   #2787) → a long review stage with a falling new-finding count is healthy:
-  `/cw-queue-peek`'s clean-mode convergence exemption stops the age rules from
-  flagging a live session, so do not stop it for age alone. A stalled or idle
-  one is still a peek signal. A clean-mode ticket must be dispatched through
+  `/cw-queue-peek` never flags a session for its age, so do not stop it for age
+  either. A stalled or idle one is still a peek signal. A clean-mode ticket must be dispatched through
   `cw dev-queue` (`cw dev-queue add <T> -c <C> --lane <lane>`): an interactive
   `/auto-dev` or `/auto-dev-review` on that client refuses. The parks it can
   land on each have a release command in the `cw-orchestration` skill's state

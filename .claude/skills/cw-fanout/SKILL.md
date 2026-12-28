@@ -112,9 +112,9 @@ cw dev-queue run --max-parallel <N>   # omit --max-parallel to use the configure
 ```
 
 `cw dev-queue run` (without `--once`) **loops forever** — it does not exit when
-the queue drains. Each tick it `reconcile()`s (which drives the idle/timeout
-watchdog and emits the attention events), spawns workers up to the concurrency
-cap, and consumes completion events. So:
+the queue drains. Each tick it `reconcile()`s (which emits the attention
+events), spawns workers up to the concurrency cap, and consumes completion
+events. So:
 
 - **Launch it in the background** and capture the moment you started it as the
   event-bus cursor for Step 4.
@@ -280,7 +280,7 @@ these; adjudicate it.)
 When the event is `session.timed_out`, check the `branch_state` field:
 `"absent_no_merged_pr"` means the worker died before push (an anomaly worth
 investigating); absent key means the branch is present or the check was
-unavailable (ordinary slow timeout).
+unavailable. Only old events carry the field: cw no longer times sessions out.
 See [`session-disposition.md §5a`](../../docs/session-disposition.md#5a-branch-absence-anomaly-on-session_timed_out-808).
 
 Resume the monitoring loop after handling any attention signal.
@@ -313,7 +313,7 @@ cw queue peek --client <CLIENT>
 ```
 
 Follow `/cw-queue-peek`: act on STOP / STOP-OR-PEEK rows (stuck post-PR-merge,
-retry loop, approaching the 60-min ceiling) per its ladder, using the close
+retry loop, long idle stall) per its ladder, using the close
 form and death checks it names (`cw spawn close --confirmed-dead <session_id>`
 only for a verified-dead session). Always close the session **before**
 `cw dev-queue remove`.
@@ -412,7 +412,7 @@ fanout: client=claude-workspace wave=[204,205,206] → all shipped; 0 need atten
   check is `ticket_open`, `no_open_pr_for_ticket`, `not_already_queued`,
   `agents_present`, `client_repo_resolved`, or `repo_resolved`. State the
   checks and the benign evidence in the warning banner.
-- **Dispatch loop not running** — the watchdog only ticks while `cw dev-queue
+- **Dispatch loop not running** — reconcile only ticks while `cw dev-queue
   run` is alive; if it was killed, the wave stalls silently. Re-launch
   it (Step 3) and note the gap.
 - **A ticket sits `pending` forever** — concurrency cap is saturated by other

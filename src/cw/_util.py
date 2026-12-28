@@ -93,9 +93,9 @@ def claude_project_dir(path: str | Path) -> Path:
 
     Using only ``.replace("/", "-")`` — which was the original single-replace
     — produces ``-home-u-.cw-wt-abc``, a path that does not exist on disk,
-    causing all transcript-based liveness checks to return ``False`` and the
-    idle watchdog to falsely reap active sessions whose worktrees live under a
-    dotted directory such as ``~/.cw/``.  See GitHub issue #463.
+    causing all transcript-based liveness checks to return ``False`` for active
+    sessions whose worktrees live under a dotted directory such as ``~/.cw/``.
+    See GitHub issue #463.
     """
     encoded = str(path).replace("/", "-").replace(".", "-")
     return Path.home() / ".claude" / "projects" / encoded

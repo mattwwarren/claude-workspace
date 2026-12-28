@@ -6,10 +6,11 @@ model: haiku
 
 # cw Queue Peek
 
-Inspection of in-flight dev-queue sessions. Surfaces stalls and stuck
-sessions before they hit the 60-min hard timeout, so the orchestrator can
-stop wasteful work early (running `cw spawn close` itself once the STOP
-evidence holds) and re-dispatch productively.
+Inspection of in-flight dev-queue sessions. Surfaces stalled and stuck
+sessions, so the orchestrator can stop wasteful work early (running
+`cw spawn close` itself once the STOP evidence holds) and re-dispatch
+productively. cw enforces no session timeout, so nothing else ends a stuck
+session, and a session's age alone is never a reason to stop it.
 
 This skill is the **in-flight** counterpart to the orchestrator event bus
 (`cw event tail --type session.needs_attention --type session.timed_out`,
@@ -21,7 +22,7 @@ sessions.
 ## When to use
 
 - Watching a parallel dispatch wave where one or more tickets are running long
-- A session is past its expected wall-clock and you want to know if it's still progressing
+- A session has run longer than you expected and you want to know if it's still progressing
 - A PR was merged but the worker session is still alive (the canonical "stuck post-create" pattern)
 - A check during orchestration of a queue ("anything need attention?"), run
   at a checkpoint, not on a timer; with the `cw orchestrate watch` Monitor
@@ -34,17 +35,17 @@ Do **not** use this skill for:
 - Post-mortem on a session that already ended — tail the event bus
   (`cw event tail --type session.needs_attention --type session.timed_out`)
   for its exit/attention state, or use `cw-validate-result` for the sentinel
-  content. For timed-out sessions, check the `branch_state` field on the
-  `session.timed_out` event: `"absent_no_merged_pr"` flags a worker that died
-  before push (an anomaly); absent key means ordinary slow timeout.
-  See [`session-disposition.md §5a`](../../docs/session-disposition.md#5a-branch-absence-anomaly-on-session_timed_out-808).
+  content. cw no longer times sessions out; for a `branch_state` field in an old
+  `session.timed_out` event, see
+  [`session-disposition.md §5a`](../../docs/session-disposition.md#5a-branch-absence-anomaly-on-session_timed_out-808).
 - Deciding what to do with the sentinel result — use `cw-followup`
 
 ## Required tool
 
 The skill calls `cw queue peek`, which reads `~/.local/share/cw/dev_queue.json`,
 locates each RUNNING task's claude transcript jsonl, parses last-emitted sentinel
-+ last activity timestamps, and calls `gh pr view` to resolve PR state.
++ last activity timestamps, looks for a running gate job, open tool call or
+pending background work, and calls `gh pr view` to resolve PR state.
 
 The `cw queue peek` command never stops sessions itself — it only reports. The
 orchestrator closes the session itself once the report's STOP evidence holds
@@ -66,7 +67,7 @@ Output is a table with one row per RUNNING task, plus one row per parked task an
 | `ticket` | Ticket ID |
 | `session` | First 12 chars of the cw session ID |
 | `att` | Attempt counter (≥2 means dispatcher retried) |
-| `age_m` | Minutes since the worker's first message in the transcript |
+| `age_m` | Minutes since the session was claimed (since its first transcript message when no claim time is known). Display only: it never changes `recommend` |
 | `idle_m` | Minutes since the worker's last assistant message |
 | `stage` | `stage_reached` from the last emitted sentinel |
 | `status` | `status` from the last emitted sentinel |
@@ -112,53 +113,46 @@ The command's recommendation is computed from this ladder. Higher rules win:
 2. **Healthy Stage-5 wait**: `status == shipped` and `pr_state == OPEN`:
    - `idle_min ≤ 15` → **WAIT** (auto-merge waiting for CI)
    - `idle_min > 15` → **PEEK** (CI may be hung; check `gh pr checks <n>`)
-3. **Approaching timeout**: `age_min > 55` → **STOP** (60-min hard ceiling
-   imminent — close cleanly or accept the auto-timeout).
-4. **Retry loop**: `unproductive_attempts ≥ 3` → **STOP** (systemic, not
-   transient). Reads `unproductive_attempts`, not raw `attempts` — mirroring
-   the dispatch admission gate's #1750 signal, since raw claim count no
-   longer implies failure (#1727/#1768).
-5. **Long stall without PR**: `idle_min > 15` and no PR → **STOP-OR-PEEK**
+3. **Retry loop**: `unproductive_attempts ≥ 3` → **STOP** (systemic, not
+   transient). Reads `unproductive_attempts`, not raw `attempts`, mirroring
+   the dispatch admission gate: the raw claim count does not imply failure.
+4. **No activity on record**: the transcript has no assistant message from this
+   session → **PEEK** ("no assistant activity on record"). A blind signal, not
+   a stall: verify the session is alive.
+5. **Long stall with a PR**: `idle_min > 15` and a PR that is not covered by
+   rules 1-2 → **PEEK** (check the session; never a STOP).
+6. **Long stall without PR**: `idle_min > 15` and no PR → **STOP-OR-PEEK**
    (inspect the transcript tail before stopping — could be tool denial or
    model-side hang).
-6. **Moderate stall without PR**: `idle_min > 7` and no PR → **PEEK** (check
+7. **Moderate stall without PR**: `idle_min > 7` and no PR → **PEEK** (check
    for tool denial or rate-limit).
-7. **Mature session**: `age_min > 45` → **PEEK** (verify still progressing).
-8. **Normal range**: `age_min > 30` → **WAIT** (in expected range).
-9. **Early**: anything else → **WAIT** (early/healthy).
+8. **Below the stall thresholds**: anything else → **WAIT**.
+9. **Observed wait (idle rules only)**: when the session is observably waiting
+   on something, rule 6 gives **PEEK** instead of STOP-OR-PEEK, and the PEEK
+   reasons of rules 2 and 4-7 say "waiting on ...". Rules 1 and 3 ignore the
+   wait: a merged PR or a retry loop is still **STOP**. A wait is a gate job
+   still running in the worktree, a subagent or other tool call with no result
+   yet, or background work (a subagent or shell) still pending when the
+   session's last turn ended. A PEEK here is not a claim of health: a
+   permission prompt or a dead session also leaves a tool call open, so check
+   which one it is.
 10. **Liveness gate (applied last, to every STOP above)**: if `idle_min ≤ 2`,
     any STOP verdict from rules 1-9 above is downgraded to **PEEK** with a
     caveat appended — a session demonstrably writing to its transcript is
     never told to stop, regardless of which rule fired. `idle_min` unknown
     (`None`) does not trigger this — same "no signal ≠ healthy" rule as the
-    stage-high-water gate. Fixed in #2044 after rules 3 and 4 were each
-    found capable of STOPping a live session (rule 3 read no idle signal at
-    all; rule 4's pre-#2044 form only checked subagent activity, not the
-    main session's own `idle_min`).
+    stage-high-water gate.
 
-**Clean-mode convergence exemption (#2787).** A ticket on a client configured
-`review.convergence: clean` runs a review stage that is long by design: full
-re-review after every fix cycle, then an independent confirmation round. The
-age rules (3 and 7) therefore do not apply while the new-finding curve falls
-and the session is demonstrably live (idle at or below the peek idle threshold,
-7 minutes). The exemption mirrors `queue_peek_convergence` in the code and is
-restricted to the age-based verdicts: the idle-stall rules (5 and 6) and the
-retry-loop rule (4) still fire, and the liveness gate in rule 10 is kept. A long
-review stage with a falling new-finding count is healthy; a stalled or idle one
-is still a PEEK or STOP signal. A stalled confirmation round is a peek signal,
-never a cw-imposed timeout.
-
-Rule 3's STOP reason text says "approaches" when `age_min` is still below
-the referenced 60-min ceiling and "exceeded" once it's at or past it — same
-rule, wording reflects how far past the trigger the session actually is.
+No rule reads age. A long session that keeps writing is **WAIT** at any age, and
+so is a long clean-mode review stage.
 
 ## Cost framing
 
 - Peek is free (~30s, no API calls beyond `gh pr view`).
 - Per-session worker burn: roughly $0.05-0.15/min when actively producing.
-- 30-min wasted ≈ $2-5; 60-min wasted ≈ $4-10.
+- 30 wasted minutes ≈ $2-5; 60 wasted minutes ≈ $4-10.
 - False-positive STOP cost: lose WIP, re-dispatch ≈ $2-5 + 30 min. The
-  liveness gate (rule 10, #2044) exists specifically to head off this cost
+  liveness gate (rule 10) exists specifically to head off this cost
   on live sessions.
 
 Bias: peek aggressively (free), stop conservatively (real cost on false
@@ -200,7 +194,7 @@ compute:
 A live, writing session that also passes roster corroboration is **WAIT**,
 never a wedge — closing it destroys real in-progress work to "fix" a state
 mismatch that was never broken. Only read the mismatch as a true wedge when
-`idle_m` crosses the ladder's existing stall thresholds (rules 5/6 above) OR
+`idle_m` crosses the ladder's existing stall thresholds (rules 6/7 above) OR
 the session is absent from the roster altogether — the same evidence the
 ladder's rule 10 liveness gate already requires before any STOP.
 
@@ -276,9 +270,9 @@ Full contract: `docs/session-disposition.md §4`.
 ## Related skills
 
 - `cw event tail --type session.needs_attention --type session.timed_out` —
-  durable exit/attention state for finished or stalled sessions. The bus is
-  emitted automatically by reconcile (idle/timeout
-  watchdog), so it supersedes a dedicated session-watch skill.
+  durable exit/attention state for finished or stalled sessions. Reconcile
+  emits the attention events automatically, so the bus supersedes a dedicated
+  session-watch skill.
 - `cw-validate-result` — post-mortem sentinel + PR inspection
 - `cw-followup` — react to a finished session's sentinel result
 - `cw-smoke-test` — end-to-end dogfood validation

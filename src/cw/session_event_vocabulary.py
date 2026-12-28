@@ -26,8 +26,8 @@ from typing import Final
 # message with no sentinel (#2324). One value serves both fields.
 USAGE_LIMITED_MID_TURN: Final[str] = "usage_limited_mid_turn"
 
-# ``session.timed_out`` ``cause`` when the idle watchdog finds a Claude
-# session/usage-limit message in the transcript (#486).
+# ``session.timed_out`` ``cause`` for a Claude session/usage-limit message in
+# the transcript (#486). Set by the removed idle watchdog (ADR-0014).
 CAUSE_USAGE_LIMIT_CUTOFF: Final[str] = "usage_limit_cutoff"
 
 # ``session.completed`` ``reason`` when a phantom/stalled/idle session's PR was

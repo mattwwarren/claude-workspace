@@ -426,7 +426,7 @@ replayed and may not have been sent, so read state again after
 (#3975). A `cancelled` transition also forwards through the channel but
 always carries `disposition: null`; handle it as its own case ("cancelled, no
 disposition to report"), not an error. The channel also pushes everything
-the `cw orchestrate watch` attention view pages on (timeouts, reap proposals,
+the `cw orchestrate watch` attention view pages on (reap proposals,
 stage retries, phantom reverts, stale liveness), with the watch's repeat
 suppression and a `next_command` key, plus a `task.pending_stuck` push for a
 PENDING row stuck 15 minutes (#3976); see the operator channel doc's "Parity
@@ -488,10 +488,10 @@ this path. Use the purpose-built monitor skills:
   skill for the exit-event classification.
 - **Post-mortem the sentinel a finished session produced** → the
   **`cw-validate-result`** skill.
-- **`session.timed_out` with `branch_state: absent_no_merged_pr`** — the
-  worker died before pushing (or the branch was force-deleted); this is an
-  anomaly, not an ordinary slow timeout. Investigate the worker before letting
-  it churn through retries. See [`session-disposition.md §5a`](session-disposition.md)
+- **`session.timed_out` with `branch_state: absent_no_merged_pr`** (old events
+  only; cw no longer times sessions out) — the worker died before pushing (or
+  the branch was force-deleted). Investigate the worker before letting it
+  churn through retries. See [`session-disposition.md §5a`](session-disposition.md)
   for the full `branch_state` vocabulary.
 
 If you are scripting a long-running monitor loop, prefer driving it off `cw
@@ -1090,8 +1090,13 @@ Read `idle_m` (minutes since the session's last transcript **record**) against
 - `idle_m` well below `age_m` → the worker is producing output. Healthy.
 - `idle_m ≈ age_m` → it has done nothing since spawning. This is the signature
   of a stalled or dead worker regardless of what the queue row says.
-- Peek renders its own `WAIT` / `STOP-OR-PEEK` / `STOP` recommendation from
-  these, plus branch and PR state.
+- Peek renders its own `WAIT` / `PEEK` / `STOP-OR-PEEK` / `STOP` recommendation
+  from `idle_m`, PR state, failed attempts and what the session is waiting on.
+  `age_m` is display only: no recommendation depends on it (#4636).
+- A session with a running gate job, an open tool call or subagent, or
+  background work pending at its last turn end is never recommended `STOP` for
+  being idle. Its reason line says what it is waiting on. A merged PR or a
+  retry loop is still a `STOP`, whatever the session is waiting on.
 
 Run it at checkpoints — after a gate, after a merge, before reporting that a
 wave is healthy — not on a timer. Event-driven monitoring covers the named
@@ -1134,9 +1139,8 @@ is no longer the only line of defense.
 
 A long clean-mode review stage (a client configured `review.convergence:
 clean`, #2787) is not a stalled worker while its new-finding count keeps
-falling: `peek` exempts a live session from the age-only `PEEK` and `STOP`
-verdicts there (see "Clean-mode review convergence" under "Review Finding Dispositions"). A stalled
-confirmation round is still a `peek` signal, never a cw-imposed timeout.
+falling, and `peek` never flags a session for its age (see "Clean-mode review
+convergence" under "Review Finding Dispositions"). A stalled confirmation round is still a `peek` signal, never a cw-imposed timeout.
 
 > **Do not hand-roll a liveness check.** `peek` already computes `idle_m`
 > correctly from parsed transcript records. Substitutes based on file mtimes
@@ -2642,7 +2646,7 @@ so dispatch the ticket through `cw dev-queue` (`cw dev-queue add <T> -c <C>
 --lane <lane>`); a headless run without a ticket id is refused the same way,
 with a `blocked` / `agent_block` sentinel whose `details` carry that
 instruction. A long review stage with a falling new-finding count is healthy;
-the peek ladder does not apply its age-only verdicts to a live session there.
+the peek ladder has no age verdicts, so it does not flag one for running long.
 
 A clean-mode stop is terminal until released. Each stop, the reason it exits
 with, and its release:

@@ -31,6 +31,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - OpenCode workers get the whole environment of the cw process that launches them, with only the scratch-directory variables changed, and OpenCode 1.x no longer runs with `--pure`, so your external plugins load (#4595).
 - `cw session send` prints a second warning line for an undelivered message, saying whether cw's session inbox server is running for that session. The reason for a live session now reads "session is live and mid-task; cw does not interrupt or respawn it". Exit codes are unchanged (#4606).
 - The stage instructions tell the worker's main session to check its inbox between steps when the tools are available. A message is coordination only and never an approval (#4606).
+- `cw queue peek` no longer recommends anything because of a session's age, and no longer mentions a 60-minute timeout, which cw does not enforce. A session with a running gate job, an open tool call or subagent, or background work pending at its last turn end is no longer recommended `STOP` for being idle: it is a `PEEK` whose reason names the wait. A merged PR or a retry loop is still a `STOP`. A session idle for more than 15 minutes with a PR, or with no assistant activity on record, is now a `PEEK` (#4636).
 
 ### Removed
 

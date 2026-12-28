@@ -545,7 +545,7 @@ cw `session_id` → `sessions.json` `surface_ref` / `claude_session_id` →
 4. **Dispatch**: `cw dev-queue add <id> -c <client> -s large` → `cw dev-queue run --once`
    (or `serve` for a self-healing loop). `--base <epic-branch>` merges the row into an epic base instead of the default branch (RFC 0020). The `cw-fanout` skill does steps 4–6 for a whole
    batch in one motion.
-5. **Watch**: `cw dev-queue wait <id>` / `cw board` / `cw queue peek` (status + >25-min
+5. **Watch**: `cw dev-queue wait <id>` / `cw board` / `cw queue peek` (status + >15-min
    transcript silence). Gates park as BLOCKED_ON_USER — adjudicate them and clear with
    `cw dev-queue approve` (opted-in human gates — `signoff: operator`, a finalize hold, `scope_hint: large` — you notify the human about instead).
    After a MUST_FIX override, if the ticket or lane has a finalize hold, operator signoff or
