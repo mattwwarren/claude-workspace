@@ -548,14 +548,15 @@ def test_seam_section_states_the_linear_residual() -> None:
 
 
 def test_seam_section_names_the_known_unrouted_in_package_posters() -> None:
-    """Advisory soundness note 3: the two former direct posters now enqueue."""
+    """No ``cw dev-queue`` command posts or queues a comment (RFC 0028 D-2)."""
     block = _flat(_seam_block("**Known unrouted in-package posters.**", "\n---"))
     assert "codex_review_persist._post_review_comment" not in block
-    assert "cw dev-queue resolve --post" in block
-    assert "cw dev-queue approve --post-marker" in block
-    assert "enqueue their text through the outbox" in block
-    assert "outbox drain delivers it on any tracker" in block
-    assert "known unrouted path" not in block
+    assert "None." in block
+    assert "`cw dev-queue approve` and `cw dev-queue resolve` print" in block
+    assert "post and queue nothing" in block
+    assert "with its own tracker tool" in block
+    assert "--post" not in block
+    assert "outbox" not in block
 
 
 def test_seam_marker_is_appended_by_the_command() -> None:

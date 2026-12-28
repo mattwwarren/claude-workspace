@@ -27,6 +27,7 @@ from cw._git import FULL_COMMIT_ID_RE
 from cw.models.enums import QueueItemStatus, Stage
 from cw.models.events import PrState, ShippedRedEpisode
 from cw.models.gate_block import GateBlockBackoff
+from cw.models.gate_release import GateRelease
 from cw.models.merge_prerequisite import MergePrerequisite
 from cw.models.operator_constraint import OperatorConstraint
 from cw.models.operator_resolution import OperatorResolution
@@ -266,10 +267,10 @@ class TicketTask(BaseModel):
     # into the worker's cw-context.json queue_metadata at spawn (spawn.py).
     # auto-dev-plan.md's Checkpoint 1 reads it as operator approval evidence
     # alongside an approving tracker reply, so a Linear-tracked ticket (whose
-    # tracker the GitHub-only `--post-marker` comment cannot reach) no longer
-    # re-parks at plan_pending_approval on every re-dispatch. Cleared only by
+    # comments cw's GitHub fetches cannot reach) no longer re-parks at
+    # plan_pending_approval on every re-dispatch. Cleared only by
     # _stage_regress into Stage.PLAN (a re-plan revokes it, #2102); otherwise
-    # durable, like the GitHub marker comment it stands in for.
+    # durable.
     plan_approved_at: datetime | None = None
     # The fingerprint of the draft plan_approved_at above was given for (v36,
     # #2102) — read from the approving session's sentinel
@@ -765,6 +766,12 @@ class TicketTask(BaseModel):
     # and regress, and add_ticket carries it into a new row of the same ticket.
     # Written only under dev_queue_lock.
     posted_comments: list[ClaimedComment] = Field(default_factory=list)
+    # GitHub #4605 (RFC 0028 P5) — the approval gates a gate recipe released on
+    # this row, oldest first, each with the predicate values that licensed it.
+    # Append-only, no clear site: survives requeue and regress, like the
+    # gate.auto_approved events it mirrors. Written only by
+    # cw.dev_queue.approval_audit, in the same save as the approval.
+    gate_releases: list[GateRelease] = Field(default_factory=list)
     # GitHub #1713 — durable detection latch for
     # cw.reconcile.tasks.release_stale_gated_tasks: stamped when a
     # BLOCKED_ON_USER row's gate condition is observed to have cleared (its

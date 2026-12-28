@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
     import pytest
 
-    from cw.events import OrchestratorEvent
+    from cw.models import OrchestratorEvent
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 

@@ -39,7 +39,6 @@ if TYPE_CHECKING:
 
 _APPROVE_MODES: dict[str, tuple[str, ...]] = {
     "plain": (),
-    "post-marker": ("--post-marker",),
     "scope-drift": ("--scope-drift", "a.py,b.py"),
     "override-must-fix": ("--override-must-fix", "--reason", "x"),
 }
@@ -49,11 +48,6 @@ _APPROVE_MODES: dict[str, tuple[str, ...]] = {
 def _operator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_acme_client(tmp_path, monkeypatch)
     _enter_operator_machine(monkeypatch, tmp_path)
-
-
-def _no_enqueue(*_a: object, **_k: object) -> None:
-    msg = "the outbox must not be written from a refused approve"
-    raise AssertionError(msg)
 
 
 def _seed_parked(last_result: dict[str, object], stage: Stage) -> None:
@@ -70,10 +64,6 @@ def _approve(*extra: str) -> Result:
 
 
 class TestApproveWorkerRefusal:
-    @pytest.fixture(autouse=True)
-    def _no_outbox_enqueue(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("cw.cli.dev_queue.approve.enqueue_prose", _no_enqueue)
-
     def _assert_refused(self, result: Result, queue_before: bytes) -> None:
         assert result.exit_code != 0
         assert "dispatch worker" in result.output
@@ -127,7 +117,7 @@ class TestApproveWorkerRefusal:
         _seed_parked(PLAN_PENDING, Stage.PLAN)
         _write_session_context(tmp_path, headless=True)
         before = dev_queue_file().read_bytes()
-        result = _approve("--scope-drift", "x", "--post-marker")
+        result = _approve("--scope-drift", "x", "--override-must-fix")
         self._assert_refused(result, before)
         assert "mutually exclusive" not in result.output
 

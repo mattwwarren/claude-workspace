@@ -105,9 +105,9 @@ def _stamp_plan_approval(
     either means the operator (or an enabled gate recipe) released this row's
     ``plan_pending_approval`` gate. ``spawn.py`` threads it into the worker's
     ``queue_metadata`` so ``auto-dev-plan.md``'s Checkpoint 1 can honor it as
-    approval evidence on a tracker the GitHub-only ``--post-marker`` comment
-    never reaches (Linear). Runs before ``save_dev_queue`` so it lands in the
-    same durable write as the status transition. Extracted from
+    approval evidence on any tracker, with no comment involved. Runs before
+    ``save_dev_queue`` so it lands in the same durable write as the status
+    transition. Extracted from
     ``_approve_ticket_locked`` to keep that function under the PLR0915
     statement ceiling, like its sibling helpers above.
 

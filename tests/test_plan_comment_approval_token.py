@@ -50,11 +50,13 @@ def test_checkpoint1_never_names_audit_marker_literal() -> None:
 
 
 def test_checkpoint1_token_distinct_from_audit_marker() -> None:
-    """The new token is described as distinct from the write-only #2194 CLI
-    marker, without repeating that marker's literal HTML-comment grammar."""
+    """The new token is described as distinct from the #2194 comment that
+    `cw dev-queue approve` prints, without repeating that marker's literal
+    HTML-comment grammar."""
     section = _checkpoint1_section()
     window = _after(section, _APPROVAL_MARKER, span=500)
-    assert "post-marker" in window
+    assert "`cw dev-queue approve` prints" in window
+    assert "--post-marker" not in window
     assert "audit-only" in window
     assert "never comment-path evidence" in window
     assert "auto-dev-plan-approved" not in window

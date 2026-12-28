@@ -24,6 +24,7 @@ from cw.models import (
     SCOPE_DRIFT_APPROVED_EXTRA_FILES_KEY,
     SCOPE_DRIFT_APPROVED_HEAD_KEY,
 )
+from cw.models.gate_release import GATE_RELEASES_KEY
 from cw.models.operator_resolution import OPERATOR_RESOLUTIONS_KEY
 from cw.models.review_attestation import REVIEW_ATTESTATION_KEY
 from cw.models.review_feedback import REVIEW_FEEDBACK_KEY
@@ -230,6 +231,12 @@ def build_queue_metadata(task: TicketTask) -> dict[str, object]:
         # v25 (#4042): set only for an open scope drift retry at IMPL; the
         # worker rechecks head and base against it before its first write.
         SCOPE_RETRY_KEY: _scope_retry(task),
+        # v29 (#4605): every gate a gate recipe released on this row, oldest
+        # first ([] when none). The worker names its stage's release in its own
+        # ticket comment; nothing is decided from it.
+        GATE_RELEASES_KEY: [
+            release.model_dump(mode="json") for release in task.gate_releases
+        ],
     }
 
 

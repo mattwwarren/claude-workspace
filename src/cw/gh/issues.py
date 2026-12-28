@@ -23,13 +23,14 @@ _PLAN_MARKER = "<!-- plan-spec-reviewed"
 # operator typed -- a later stage read exactly such a comment as a binding
 # operator directive and exited on an invented blocker reason. Every comment
 # written through post_issue_comment therefore carries this marker unless the
-# caller is relaying a decision the operator made themselves (today only
-# `cw dev-queue approve --post-marker`, which passes operator_authored=True).
+# caller passes operator_authored=True, and so does every comment an operator
+# command prints for its caller to post (approve, resolve, review settle).
 # The consumer-side trust rule lives in docs/headless-contract.md section 14
 # ("Comment provenance"); this constant is the machine-readable half.
 AGENT_COMMENT_MARKER = "<!-- cw-agent-authored -->"
-#: The start of the audit comment ``cw dev-queue approve --post-marker`` queues,
-#: with or without a draft fingerprint. It records an approval; it is not one.
+#: The start of the audit comment ``cw dev-queue approve`` prints, with or
+#: without a draft fingerprint. It records an approval; it is not one. An older
+#: cw posted it without the agent marker, so the prefix is still checked.
 PLAN_APPROVED_AUDIT_PREFIX = "<!-- auto-dev-plan-approved"
 #: The header of the comment a park posts with blocking review findings: the
 #: REVIEW park saves its body for a regressed IMPL (#3762) and the codex PLAN

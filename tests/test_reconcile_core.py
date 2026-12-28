@@ -23,6 +23,7 @@ import pytest
 from cw._lock_guard import LockRank, is_rank_held
 from cw.auto_dev_result import AutoDevResult
 from cw.config import (
+    load_clients,
     load_state,
     save_state,
     sessions_lock,
@@ -47,6 +48,7 @@ from cw.models import (
     UsageLimitAct,
 )
 from cw.native_daemon import FakeNativeDaemonClient
+from cw.pr_hydrate import _resolve_repo_slug
 from cw.reconcile import (
     SPAWN_GRACE_SECONDS,
     ReconcileReport,
@@ -58,15 +60,18 @@ from cw.reconcile import core as reconcile_core
 from cw.reconcile._shared import (
     ProposedAction,
     ReapCandidate,
+    _looks_like_daemon_outage,
 )
 from cw.reconcile._shared._roster import ROSTER_REGISTRATION_SLACK_SECONDS
 from cw.reconcile.deferred import DeferredReconcileJobs
+from cw.reconcile.prepasses import _capture_closing_prepasses, _capture_dirty_checks
 from cw.reconcile.review_recipes import (
     RECIPE_ADDRESS_REVIEW,
     RECIPE_AUTO_FIX_CI,
     RECIPE_REQUEST_REVIEWER,
     DeferredReviewDispatch,
-    _shared,
+    dispatch_deferred_review_jobs,
+    run_review_recipes,
 )
 from cw.reconcile.review_recipes._shared import RepoSlugs
 from cw.reconcile.roster_skip_streak import ROSTER_SKIP_STREAK_STATUS
@@ -537,8 +542,8 @@ def test_reconcile_forwards_warned_blocks_to_locked_body_and_prepasses(
         lambda: [{"sessionId": "abcd1234-1111-2222-3333-444455556666"}],
     )
     seen: dict[str, object] = {}
-    real_dirty = reconcile_core._capture_dirty_checks
-    real_closing = reconcile_core._capture_closing_prepasses
+    real_dirty = _capture_dirty_checks
+    real_closing = _capture_closing_prepasses
     real_locked = reconcile_core._reconcile_locked
 
     def _dirty(**kwargs: Any) -> Any:
@@ -678,8 +683,6 @@ def test_reconcile_sweeps_a_leaked_daemon_worker(
     """#2480: reconcile() stops a roster worker whose session already
     COMPLETED, before the daemon-outage guard -- and regardless of it, since
     this sweep reads the roster directly rather than ``claude agents --json``."""
-    from cw.events import OrchestratorEventType
-
     daemon = FakeNativeDaemonClient()
     short_id = daemon.seed_live_worker(Path("/tmp/leaked-wt"))
     monkeypatch.setattr("cw.reconcile._deps.get_native_daemon_client", lambda: daemon)
@@ -816,7 +819,7 @@ class TestCodexLiveWriterRepark:
     ) -> list[dict[str, ClientConfig]]:
         """Record every clients mapping reconcile() loads, delegating."""
         loaded: list[dict[str, ClientConfig]] = []
-        real = reconcile_core.load_clients
+        real = load_clients
 
         def _spy() -> dict[str, ClientConfig]:
             clients = real()
@@ -1063,9 +1066,9 @@ class TestRosterSnapshotTick:
             subprocess.TimeoutExpired(cmd=["claude", "agents", "--json"], timeout=10)
         )
         monkeypatch.setattr("cw.reconcile.core._claude_agents_json", reader)
-        outage = MagicMock(wraps=reconcile_core._looks_like_daemon_outage)
+        outage = MagicMock(wraps=_looks_like_daemon_outage)
         monkeypatch.setattr(reconcile_core, "_looks_like_daemon_outage", outage)
-        post_guard = MagicMock(wraps=reconcile_core._run_post_guard_sweeps)
+        post_guard = MagicMock(wraps=locked_sweeps._run_post_guard_sweeps)
         monkeypatch.setattr(reconcile_core, "_run_post_guard_sweeps", post_guard)
 
         report = reconcile()
@@ -1081,8 +1084,8 @@ class TestRosterSnapshotTick:
     def test_daemon_errored_is_redundant_with_an_empty_roster(self, live: bool) -> None:
         status = SessionStatus.ACTIVE if live else SessionStatus.COMPLETED
         state = CwState(sessions=[_mk_session("s1", "r1", status=status)])
-        errored = reconcile_core._looks_like_daemon_outage(state, True, set())
-        assert errored == reconcile_core._looks_like_daemon_outage(state, False, set())
+        errored = _looks_like_daemon_outage(state, True, set())
+        assert errored == _looks_like_daemon_outage(state, False, set())
         assert errored is live
 
     def test_stale_snapshot_skips_the_roster_dependent_sweeps(
@@ -1090,9 +1093,9 @@ class TestRosterSnapshotTick:
     ) -> None:
         monkeypatch.setattr("cw.reconcile.core.load_orchestrator_config", _auto_config)
         save_state(CwState(sessions=[_mk_session("s1", "missing-ref")]))
-        pre_guard = MagicMock(wraps=reconcile_core._run_pre_guard_sweeps)
+        pre_guard = MagicMock(wraps=locked_sweeps._run_pre_guard_sweeps)
         monkeypatch.setattr(reconcile_core, "_run_pre_guard_sweeps", pre_guard)
-        post_guard = MagicMock(wraps=reconcile_core._run_post_guard_sweeps)
+        post_guard = MagicMock(wraps=locked_sweeps._run_post_guard_sweeps)
         monkeypatch.setattr(reconcile_core, "_run_post_guard_sweeps", post_guard)
         stale = aged_roster_snapshot(_DECOY_ROSTER, age_seconds=21.0)
 
@@ -1116,7 +1119,7 @@ class TestRosterSnapshotTick:
     ) -> None:
         monkeypatch.setattr("cw.reconcile.core.load_orchestrator_config", _auto_config)
         save_state(CwState(sessions=[_mk_session("s1", "missing-ref")]))
-        post_guard = MagicMock(wraps=reconcile_core._run_post_guard_sweeps)
+        post_guard = MagicMock(wraps=locked_sweeps._run_post_guard_sweeps)
         monkeypatch.setattr(reconcile_core, "_run_post_guard_sweeps", post_guard)
 
         report = _run_locked(None)
@@ -1135,7 +1138,7 @@ class TestRosterSnapshotTick:
         dropped kwarg falls back to ``None`` and silently disables the spare."""
         monkeypatch.setattr("cw.reconcile.core.load_orchestrator_config", _auto_config)
         save_state(CwState(sessions=[_mk_session("s1", "missing-ref")]))
-        post_guard = MagicMock(wraps=reconcile_core._run_post_guard_sweeps)
+        post_guard = MagicMock(wraps=locked_sweeps._run_post_guard_sweeps)
         monkeypatch.setattr(reconcile_core, "_run_post_guard_sweeps", post_guard)
         snap = fresh_roster_snapshot(_DECOY_ROSTER)
         assert snap.captured_at is not None
@@ -1647,7 +1650,7 @@ class TestReviewRecipeDispatchRunsPostLock:
         self._enable_recipes(monkeypatch)
         held_at_prepare: list[bool] = []
         held_at_spawn: list[bool] = []
-        real_prepare = locked_sweeps.run_review_recipes
+        real_prepare = run_review_recipes
 
         def _prepare_spy(
             *,
@@ -1745,6 +1748,15 @@ class TestReviewRecipeDispatchRunsPostLock:
         exception in a later step would never retry this episode
         (run_fix_dispatch, by contrast, re-detects every tick)."""
         order: list[str] = []
+
+        def _complete_merged() -> list[str]:
+            order.append("complete_merged")
+            return completions
+
+        def _fix_dispatch(**_kw: object) -> list[str]:
+            order.append("fix_dispatch")
+            return []
+
         monkeypatch.setattr(
             "cw.reconcile.core.run_post_lock_jobs",
             lambda _jobs: order.append("post_lock_drain"),
@@ -1754,13 +1766,9 @@ class TestReviewRecipeDispatchRunsPostLock:
             lambda _sink: order.append("review_dispatch"),
         )
         monkeypatch.setattr(
-            "cw.reconcile.core.complete_timed_out_merged_tasks",
-            lambda: order.append("complete_merged") or completions,
+            "cw.reconcile.core.complete_timed_out_merged_tasks", _complete_merged
         )
-        monkeypatch.setattr(
-            "cw.reconcile.core.run_fix_dispatch",
-            lambda **_kw: order.append("fix_dispatch") or [],
-        )
+        monkeypatch.setattr("cw.reconcile.core.run_fix_dispatch", _fix_dispatch)
 
         report = reconcile(dispatch_review_jobs=True)
 
@@ -2179,7 +2187,7 @@ class TestReviewRecipeDispatchRunsPostLock:
         self._enable_recipes(monkeypatch)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr("cw.spawn.get_native_daemon_client", lambda: daemon)
-        real_dispatch = reconcile_core.dispatch_deferred_review_jobs
+        real_dispatch = dispatch_deferred_review_jobs
 
         def _killed(_sink: DeferredReviewDispatch) -> list[str]:
             raise _HardKill
@@ -2311,7 +2319,7 @@ def _spy_slug_resolver(
 ) -> list[tuple[Path, bool]]:
     """Wrap the pre-pass's real slug resolver; record (git_dir, lock_held)."""
     calls: list[tuple[Path, bool]] = []
-    real_resolve = _shared._resolve_repo_slug
+    real_resolve = _resolve_repo_slug
 
     def _spy(git_dir: Path) -> str | None:
         calls.append((git_dir, _sessions_lock_held()))
@@ -3583,8 +3591,8 @@ def test_reconcile_without_review_flag_still_drains_post_lock_jobs_once(
 def _seed_gate_and_reviewer_rows(
     tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """GEN-1: a clean review gate the auto-approve recipe releases (one audit
-    comment). GEN-2: a no_reviewer PR the request_reviewer recipe acts on."""
+    """GEN-1: a clean review gate the auto-approve recipe releases (no gh
+    call). GEN-2: a no_reviewer PR the request_reviewer recipe acts on."""
     write_clients_yaml(
         ClientSpec("acme", tmp_config_dir, default_branch="main", lanes=_GATE_LANES)
     )
@@ -3633,22 +3641,22 @@ def test_reconcile_recipe_gh_calls_run_with_sessions_lock_free(
     monkeypatch: pytest.MonkeyPatch,
     dispatch_review_jobs: bool,
 ) -> None:
-    """A real reconcile(): the gate recipe's audit comment and the reviewer
-    request both reach gh only after sessions_lock releases, in the order the
-    recipes queued them. The reviewer request fires from a read-only call too
-    (no dispatch_review_jobs): its one-shot latch is stamped in-lock either
-    way, so the sink it lands on is always built and drained."""
+    """A real reconcile(): the reviewer request reaches gh only after
+    sessions_lock releases, and the gate recipe posts nothing. The reviewer
+    request fires from a read-only call too (no dispatch_review_jobs): its
+    one-shot latch is stamped in-lock either way, so the sink it lands on is
+    always built and drained."""
     _seed_gate_and_reviewer_rows(tmp_config_dir, monkeypatch)
     gh_calls = _record_gh_lock_state(monkeypatch)
 
     reconcile(dispatch_review_jobs=dispatch_review_jobs)
 
-    # The gate recipe's audit comment is queued on the outbox, not sent to gh,
-    # so the only gh call left is the reviewer request's PR edit (#3754 O3b).
+    # The gate release is recorded on the row, not posted (#4605), so the only
+    # gh call left is the reviewer request's PR edit.
     assert gh_calls == [(("gh", "pr", "edit"), True)]
-    queued = entries_for("acme", ticket="GEN-1", producer="gate-recipe")
-    assert len(queued) == 1
+    assert entries_for("acme") == []
     rows = {t.ticket_id: t for t in load_dev_queue().tasks}
+    assert len(rows["GEN-1"].gate_releases) == 1
     assert rows["GEN-1"].stage == Stage.FINALIZE
     assert rows["GEN-2"].request_reviewer_fired_at is not None
     assert read_events(event_types=[OrchestratorEventType.PR_ACTION_FAILED]) == []

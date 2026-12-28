@@ -4,8 +4,9 @@ A row approval bound to a fingerprint the draft has since drifted from still
 approves while no operator-authority comment is newer than it and the ticket
 body is unchanged (the persisted ``body_sha``). Every case runs through
 ``resume_gate`` against the scripted runner and ``gh``: the alternate takes the
-fast path (no turn); a newer operator comment, in either form of the
-``--post-marker`` audit comment included, sends the round to the scan and a
+fast path (no turn), and so does a newer copy of the audit comment ``approve``
+prints, which carries the agent marker; a newer operator comment, an unmarked
+audit comment from an older cw included, sends the round to the scan and a
 mismatch park; a row delta never takes it.
 """
 
@@ -22,6 +23,7 @@ from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH, write_plan_draft
 from cw.codex_plan._resume import APPROVED_FINGERPRINT_MATCH, OPERATOR_APPROVAL_NO_DELTA
 from cw.codex_plan._revise import REVISION_HEADER
 from cw.events import read_events
+from cw.gh import agent_marked_body
 from cw.models import OrchestratorEventType
 from cw.models.operator_resolution import OperatorResolution
 from cw.plan_fingerprint import (
@@ -132,6 +134,26 @@ def test_an_operator_comment_older_than_the_approval_keeps_the_alternate(
     assert [e["reason"] for e in _skipped()] == [OPERATOR_APPROVAL_NO_DELTA]
 
 
+@pytest.mark.parametrize(
+    "fingerprint",
+    [compute_plan_draft_fingerprint(LARGE_PLAN), None],
+    ids=["bound", "bare"],
+)
+@freeze_time(_NOW)
+def test_the_printed_audit_comment_never_ends_the_alternate(
+    harness: Callable[..., Harness], fingerprint: str | None
+) -> None:
+    """#4605: posting what ``approve`` prints does not undo the approval."""
+    comment = agent_marked_body(_plan_approved_marker(fingerprint))
+    h = harness(task_updates=_approval())
+    _drifted(h, comments=(("c1", comment, _AFTER),))
+    add_stations(h.runner)
+    result = h.run()
+    assert h.plan_calls == []
+    assert result.status == "stage_complete"
+    assert [e["reason"] for e in _skipped()] == [OPERATOR_APPROVAL_NO_DELTA]
+
+
 def _assert_scan_then_mismatch_park(h: Harness) -> None:
     result = h.run()
     assert _skipped() == []
@@ -151,16 +173,15 @@ def _assert_scan_then_mismatch_park(h: Harness) -> None:
         pytest.param("a later operator note", id="operator-comment"),
         pytest.param(
             _plan_approved_marker(compute_plan_draft_fingerprint(LARGE_PLAN)),
-            id="post-marker-bound",
+            id="unmarked-audit-comment",
         ),
-        pytest.param(_plan_approved_marker(None), id="post-marker-bare"),
     ],
 )
 @freeze_time(_NOW)
 def test_a_newer_operator_comment_ends_the_alternate(
     harness: Callable[..., Harness], comment: str
 ) -> None:
-    """A ``--post-marker`` audit comment is an operator comment: parity with claude."""
+    """An audit comment an older cw posted unmarked still reads as the operator's."""
     h = harness(task_updates=_approval())
     _drifted(h, comments=(("c1", comment, _AFTER),))
     add_stations(add_turn(h.runner, LARGE_PLAN, tier="large"))

@@ -55,9 +55,9 @@ _RECOMMENDATION_PROCEED = "PROCEED"
 # The only sentinel status the plan recipe fires on.
 _PLAN_PENDING_APPROVAL = "plan_pending_approval"
 
-# predicate_snapshot dict keys (R3) — named once so the producer
-# (_clean_plan_snapshot) and consumer (_post_auto_adopt_comment) can't drift
-# via a typo'd string literal at one site only.
+# predicate_snapshot dict keys (R3) — named once so the producers
+# (_plan_gate_snapshot, _clean_plan_snapshot) and the readers in gate_recipes
+# can't drift via a typo'd string literal at one site only.
 _SNAPSHOT_KEY_SPEC = "plan_spec_reviewed"
 _SNAPSHOT_KEY_SOUNDNESS = "plan_soundness_reviewed"
 _SNAPSHOT_KEY_REVIEWED = "plan_reviewed"

@@ -8,8 +8,8 @@ the row is requeued by composing ``dev_queue_requeue`` through
 two steps take the non-reentrant dev-queue lock separately, so a refused
 requeue leaves the resolution recorded and says so.
 
-The relay block printed last is a mirror: ``--post`` queues it on the outbox for
-the ticket's tracker. The row is what the plan stage reads.
+The relay block printed last is a mirror for the caller to post; this command
+posts and queues nothing. The row is what the plan stage reads.
 """
 
 from __future__ import annotations
@@ -21,20 +21,12 @@ from typing import TYPE_CHECKING
 import click
 
 from cw.cli._base import handle_errors
+from cw.cli._caller_comment import echo_comment_for_caller, removed_option
 from cw.cli._worker_guard import refuse_inside_dispatch_worker
 from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
 from cw.config import load_orchestrator_config
 from cw.dev_queue import record_operator_resolution, resolve_client
 from cw.exceptions import CwError
-from cw.gh import AGENT_COMMENT_MARKER
-from cw.outbox_producer import (
-    SKIP_ALREADY_POSTED,
-    SKIP_ENQUEUE_FAILED,
-    EnqueueOutcome,
-    enqueue_prose,
-    entry_state_label,
-    try_content_marker,
-)
 
 from ._group import dev_queue
 from ._loop_warning import warn_if_dispatch_loop_stale
@@ -182,48 +174,6 @@ def _relay_body(record: OperatorResolutionRecord, text: str) -> str:
     )
 
 
-def _emit_relay_block(record: OperatorResolutionRecord, text: str) -> None:
-    """Print the ready-to-post relay block, agent marker last."""
-    click.echo("")
-    click.echo("Relay block (post as a comment on the ticket; optional):")
-    click.echo(f"{_relay_body(record, text)}\n\n{AGENT_COMMENT_MARKER}")
-
-
-def _post_relay_block(record: OperatorResolutionRecord, text: str) -> None:
-    """``--post``: queue the relay block on the outbox for the ticket's tracker.
-
-    The drain delivers it on any tracker (RFC 0019 O3b). A failed enqueue
-    prints to stderr and never changes the exit status: the row, not the
-    comment, is what the plan stage reads. The marker is the body's content
-    digest, so a rerun of the same resolutions echoes the existing entry.
-    """
-    ticket, client = record["ticket_id"], record["client"]
-    body = _relay_body(record, text)
-    marker = try_content_marker(f"resolve-r{record['round']}", body)
-    if marker is None:
-        outcome = EnqueueOutcome(None, False, SKIP_ENQUEUE_FAILED)
-    else:
-        outcome = enqueue_prose(client, ticket, "resolve-post", marker, (body,))
-    if outcome.created:
-        click.echo(
-            f"--post: queued the relay block for {ticket} ({client})"
-            f" (outbox entry {outcome.entry_id})."
-        )
-    elif outcome.skipped_reason == SKIP_ALREADY_POSTED:
-        state = entry_state_label(client, outcome.entry_id or "")
-        click.echo(
-            f"--post: the relay block for {ticket} ({client}) is already queued"
-            f" (entry {outcome.entry_id}, state {state}) — no duplicate queued."
-        )
-    else:
-        click.echo(
-            f"--post: could not queue the relay block for {ticket} ({client})"
-            f" ({outcome.skipped_reason}); the resolution is recorded on the row"
-            " regardless.",
-            err=True,
-        )
-
-
 @dev_queue.command(name="resolve")
 @click.argument("ticket_id")
 @click.option("--client", "-c", default=None, help="Client name.")
@@ -256,16 +206,10 @@ def _post_relay_block(record: OperatorResolutionRecord, text: str) -> None:
         " unchanged; otherwise it revokes it and asks again."
     ),
 )
-@click.option(
+@removed_option(
     "--post",
-    is_flag=True,
-    default=False,
-    help=(
-        "Also queue the relay block as a comment on the ticket through the"
-        " outbox (any tracker; the drain posts it; a failure to queue prints"
-        " to stderr and exits 0). The post is an audit mirror:"
-        " the ticket proceeds identically whether or not it is posted."
-    ),
+    "--post was removed: `cw dev-queue resolve` posts and queues nothing. It"
+    " prints the relay block; post that text with your tracker's own tool.",
 )
 @click.pass_context
 @handle_errors
@@ -275,7 +219,6 @@ def dev_queue_resolve(
     client: str | None,
     decisions_file: Path,
     approve: bool,
-    post: bool,
 ) -> None:
     """Record the operator's answers to a plan park on the row, then requeue it.
 
@@ -287,7 +230,7 @@ def dev_queue_resolve(
     resolutions, with the same authority as a
     <!-- auto-dev-preflight-resolutions --> comment, and the row is requeued
     at the same stage with its lane and priority unchanged. The tracker is
-    never read; --post queues the relay block on the outbox for it.
+    never read or written.
 
     Re-running with a file identical to the latest entry records nothing new
     (no duplicate entry, event or queue save) and goes on to the requeue.
@@ -300,8 +243,8 @@ def dev_queue_resolve(
 
     Prints the requeued row, then a ready-to-post relay block: the decisions,
     the <!-- auto-dev-preflight-resolutions --> marker and the
-    <!-- cw-agent-authored --> provenance marker. --post queues the same
-    block to the ticket's tracker through the outbox.
+    <!-- cw-agent-authored --> provenance marker. Posting it is an optional
+    mirror, done with your tracker's own tool.
 
     --approve also stamps plan approval, but only through the gate
     `cw dev-queue approve` applies: the row must be at an approval gate, the
@@ -346,6 +289,7 @@ def dev_queue_resolve(
     finally:
         # The resolution is recorded either way, so the mirror is valid even
         # when the requeue was refused.
-        _emit_relay_block(record, text)
-        if post:
-            _post_relay_block(record, text)
+        echo_comment_for_caller(
+            _relay_body(record, text),
+            heading="Relay block (post as a comment on the ticket; optional):",
+        )

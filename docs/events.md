@@ -3720,6 +3720,11 @@ plan's `tier`, `files`, `lines_estimate`, `forbidden_touched: bool`,
 marker-version strings `plan_spec_reviewed` and `plan_soundness_reviewed`
 (`null` when the plan is unreviewed).
 
+The approval also appends `{recipe, from_stage, session_id, predicate_snapshot,
+released_at}` to the row's `gate_releases` in the same save, with the same
+`predicate_snapshot` and `released_at` equal to `approved_at`. cw posts no
+comment; the next worker reads the list from `queue_metadata.gate_releases`.
+
 `correlation_id` is the `ticket_id`.
 
 ### `gate.auto_approve_failed`
@@ -3772,7 +3777,7 @@ carries an armed proactive finalize hold (`--hold-finalize` /
 raised and nothing is broken, the gate deliberately held, and no
 `TicketTask.gate_recipe_failed_at` latch is stamped. The ticket is left exactly
 as parked (`BLOCKED_ON_USER` / `finalize_gate_held`), is not reported as
-approved, and gets no audit comment. Forwarded to the operator-attention
+approved, and records nothing on `gate_releases`. Forwarded to the operator-attention
 channel by default, for the same reason as `gate.auto_approve_failed`: the
 row needs the operator who armed the hold (a gate the human opted into,
 ADR-0020).

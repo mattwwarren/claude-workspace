@@ -23,6 +23,7 @@ from cw.cli import main
 from cw.cli.review.dispositions import _age_cell
 from cw.dev_queue import load_dev_queue
 from cw.events import read_events
+from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import (
     HOOK_CONTEXT_RELATIVE_PATH,
     OrchestratorConfig,
@@ -1001,12 +1002,10 @@ class TestReviewSettle:
         )
 
     @staticmethod
-    def _block(ticket: str = _SETTLE_TICKET) -> str:
-        """The disposition block the settle queued for *ticket* (one part)."""
-        produced = entries_for(_SETTLE_CLIENT, ticket=ticket, producer="review-settle")
-        assert len(produced) == 1
-        (part,) = produced[0].parts
-        return part
+    def _block(result: Result) -> str:
+        """The disposition block *result* printed; nothing is queued."""
+        assert entries_for(_SETTLE_CLIENT) == []
+        return result.stdout
 
     def _only_entry(self, block: str) -> FindingDisposition:
         return next(iter(parse_finding_disposition_block([block])[0].values()))
@@ -1046,19 +1045,20 @@ class TestReviewSettle:
         assert entry.outcome == "REJECTED"
         assert (
             self._row().finding_dispositions
-            == (parse_finding_disposition_block([self._block()])[0])
+            == (parse_finding_disposition_block([self._block(result)])[0])
         )
 
-    def test_success_is_silent_on_stderr(self, runner: CliRunner) -> None:
+    def test_success_warns_of_nothing_and_says_to_post_the_block(
+        self, runner: CliRunner
+    ) -> None:
         result = self._invoke(runner, _settle_payload())
 
         assert result.exit_code == 0, result.output
-        assert result.stderr == ""
-        assert result.stdout.startswith(
-            f"settle: queued the disposition marker for {_SETTLE_TICKET}"
-            f" ({_SETTLE_CLIENT}) (outbox entry "
-        )
-        assert self._block().startswith("## Review Finding Dispositions")
+        assert "WARNING" not in result.stderr
+        assert "Note:" not in result.stderr
+        assert "Post the block on stdout" in result.stderr
+        assert self._block(result).startswith("## Review Finding Dispositions")
+        assert result.stdout.endswith(f"{AGENT_COMMENT_MARKER}\n")
 
     def test_events_are_correlated_to_the_ticket(self, runner: CliRunner) -> None:
         result = self._invoke(runner, _settle_payload())
@@ -1106,13 +1106,12 @@ class TestReviewSettle:
         assert "Client that owns the ticket's dev-queue row." in text
         assert "-c, --client" in text
 
-    def test_happy_path_renders_the_queued_marker(self, runner: CliRunner) -> None:
+    def test_happy_path_prints_the_marker(self, runner: CliRunner) -> None:
         result = self._invoke(runner, _settle_payload())
 
         assert result.exit_code == 0, result.output
-        assert "## Review Finding Dispositions" not in result.output
-        assert self._block().startswith("## Review Finding Dispositions")
-        ledger, refused = parse_finding_disposition_block([self._block()])
+        assert self._block(result).startswith("## Review Finding Dispositions")
+        ledger, refused = parse_finding_disposition_block([self._block(result)])
         assert refused == []
         assert list(ledger) == [_disposition_key("src/cw/foo.py", "Bug here")]
         assert next(iter(ledger.values())).outcome == "REJECTED"
@@ -1129,7 +1128,7 @@ class TestReviewSettle:
         result = self._invoke(runner, _settle_payload())
 
         assert result.exit_code == 0, result.output
-        ledger, refused = parse_finding_disposition_block([self._block()])
+        ledger, refused = parse_finding_disposition_block([self._block(result)])
         assert refused == []
         ((key, entry),) = ledger.items()
         assert entry.summary == "Bug here"
@@ -1154,7 +1153,7 @@ class TestReviewSettle:
         result = self._invoke(runner, _settle_payload())
 
         assert result.exit_code == 0, result.output
-        entry = self._only_entry(self._block())
+        entry = self._only_entry(self._block(result))
         assert entry.actor == _OPERATOR
         assert entry.recorded_at == "2026-09-20T12:00:00Z"
         assert entry.reviewed_sha == "abc1234"
@@ -1198,7 +1197,9 @@ class TestReviewSettle:
         )
 
         assert result.exit_code == 0, result.output
-        assert self._only_entry(self._block()).rationale == "this one specifically"
+        assert (
+            self._only_entry(self._block(result)).rationale == "this one specifically"
+        )
 
     def test_operator_supplied_recorded_at_is_refused(self, runner: CliRunner) -> None:
         """``recorded_at`` is audit data, so only the CLI clock may set it."""
@@ -1237,13 +1238,13 @@ class TestReviewSettle:
         )
 
         assert result.exit_code == 0, result.output
-        assert self._only_entry(self._block()).reviewed_sha == "deadbee"
+        assert self._only_entry(self._block(result)).reviewed_sha == "deadbee"
 
     def test_entry_sha_wins_over_the_option(self, runner: CliRunner) -> None:
         result = self._invoke(runner, _settle_payload(), "--reviewed-sha", "deadbee")
 
         assert result.exit_code == 0, result.output
-        assert self._only_entry(self._block()).reviewed_sha == "abc1234"
+        assert self._only_entry(self._block(result)).reviewed_sha == "abc1234"
 
     def test_unresolvable_actor_is_refused_and_writes_nothing(
         self, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -1377,7 +1378,7 @@ class TestReviewSettle:
         )
 
         assert result.exit_code == 0, result.output
-        ledger, refused = parse_finding_disposition_block([self._block()])
+        ledger, refused = parse_finding_disposition_block([self._block(result)])
         assert refused == []
         assert len(ledger) == 1
         assert next(iter(ledger.values())).rationale == "newer"
@@ -1415,7 +1416,7 @@ class TestReviewSettle:
         result = self._invoke(runner, _settle_payload())
 
         assert result.exit_code == 0, result.output
-        assert "REVIEW-FINDING-DISPOSITIONS" in self._block()
+        assert "REVIEW-FINDING-DISPOSITIONS" in self._block(result)
 
     def test_a_reversed_outcome_renders_a_marker(self, runner: CliRunner) -> None:
         """#2232: rollback is settle with a third outcome, not a new command."""
@@ -1424,7 +1425,7 @@ class TestReviewSettle:
         )
 
         assert result.exit_code == 0, result.output
-        ledger, refused = parse_finding_disposition_block([self._block()])
+        ledger, refused = parse_finding_disposition_block([self._block(result)])
         assert refused == []
         assert list(ledger) == [_disposition_key("src/cw/foo.py", "Bug here")]
         assert next(iter(ledger.values())).outcome == "REVERSED"
@@ -1547,7 +1548,7 @@ class TestReviewSettle:
         result = self._invoke(runner, _settle_payload())
 
         assert result.exit_code == 0, result.output
-        assert "REVIEW-FINDING-DISPOSITIONS" in self._block()
+        assert "REVIEW-FINDING-DISPOSITIONS" in self._block(result)
         assert len(read_events()) == 1
 
     def test_no_context_outside_any_repository_proceeds(
@@ -1563,7 +1564,7 @@ class TestReviewSettle:
         result = self._invoke(runner, _settle_payload())
 
         assert result.exit_code == 0, result.output
-        assert "REVIEW-FINDING-DISPOSITIONS" in self._block()
+        assert "REVIEW-FINDING-DISPOSITIONS" in self._block(result)
         assert len(read_events()) == 1
 
     def test_no_context_in_a_main_checkout_proceeds(
@@ -1584,7 +1585,7 @@ class TestReviewSettle:
         result = self._invoke(runner, _settle_payload())
 
         assert result.exit_code == 0, result.output
-        assert "REVIEW-FINDING-DISPOSITIONS" in self._block()
+        assert "REVIEW-FINDING-DISPOSITIONS" in self._block(result)
 
     def test_no_context_in_a_linked_worktree_proceeds(
         self,
@@ -1608,7 +1609,7 @@ class TestReviewSettle:
         result = self._invoke(runner, _settle_payload())
 
         assert result.exit_code == 0, result.output
-        assert "REVIEW-FINDING-DISPOSITIONS" in self._block()
+        assert "REVIEW-FINDING-DISPOSITIONS" in self._block(result)
 
     def test_a_worker_tmpdir_refuses_even_after_changing_directory(
         self,
@@ -1735,7 +1736,7 @@ class TestReviewSettle:
 
         result = self._invoke(runner, payloads[0])
         assert result.exit_code == 0, result.output
-        ledger, refused = parse_finding_disposition_block([self._block()])
+        ledger, refused = parse_finding_disposition_block([self._block(result)])
         assert refused == []
         assert next(iter(ledger.values())).reviewed_sha == "sha"
 

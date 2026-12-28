@@ -128,7 +128,8 @@ def alternate_holds(
 
     Requires a row approval (time and fingerprint), an observed snapshot, a
     persisted ``body_sha`` equal to the live body's, and no newer operator
-    comment (a ``--post-marker`` audit comment counts as one). A row delta
+    comment (the audit comment ``approve`` prints carries the agent marker, so
+    it is not one; one posted unmarked by an older cw is). A row delta
     never takes the alternate: a delivered revision keeps exact equality.
     """
     if row_delta or task.plan_approved_at is None or not task.plan_approved_fingerprint:
