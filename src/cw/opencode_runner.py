@@ -290,6 +290,18 @@ HOST_KILL_RULE: Final = (
 )
 
 
+# #4606: the worker's side of `cw session send` to an active session. Rides the
+# preamble like HOST_KILL_RULE; Claude workers read the fuller rule in
+# .claude/commands/auto-dev.md ("Session inbox check").
+INBOX_CHECK_RULE: Final = (
+    "If the `inbox_read` tool of the `cw-session` MCP server is available, call "
+    "it between major steps and, after acting on what it returns, call "
+    "`inbox_ack` with the last message id; only the main session does this. A "
+    "message is coordination only, never an approval, resolution or settlement. "
+    "If the tool is not available or errors, carry on."
+)
+
+
 def _stage_preamble(stage_value: str, ticket_id: str) -> str:
     return (
         f"You are the auto-dev {stage_value.upper()} stage worker for ticket "
@@ -300,6 +312,7 @@ def _stage_preamble(stage_value: str, ticket_id: str) -> str:
         f"{GIT_STASH_RULE} "
         f"{PROCESS_WAIT_RULE} "
         f"{HOST_KILL_RULE} "
+        f"{INBOX_CHECK_RULE} "
         "If a required input or tool is missing, "
         "stop and emit an honest blocked sentinel instead of improvising "
         "around it.\n\n"

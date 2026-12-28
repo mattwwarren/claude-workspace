@@ -7,12 +7,16 @@ inspection, and ``send`` is a mutation.
 
 Exit-code contract: **exit 0 whenever the message was durably queued**, even
 when the resume trigger declines or fails. Queuing, not delivery, is this
-command's reliability bar -- and a gate refusal is routine (a live session
-until #2255 lands, or a session parked for a reason a message cannot clear,
-#2287), so treating it as an error would make the command look broken on
+command's reliability bar -- and a gate refusal is routine (a live session,
+which cw does not interrupt, or a session parked for a reason a message cannot
+clear, #2287), so treating it as an error would make the command look broken on
 every such attempt. Exit 1 is reserved for failures
 where nothing was queued at all: unknown session, terminal session, bad
 flags, inbox write failure.
+
+An undelivered message can still be read by an active session that runs cw's
+inbox MCP server (#4606). The command says whether one is running; it never
+waits for, or performs, an acknowledgement.
 """
 
 from __future__ import annotations
@@ -99,6 +103,27 @@ def _ambiguous_matches(state: CwState, prefix: str) -> list[Session]:
     ]
 
 
+def _live_delivery_line(session_id: str) -> str:
+    """Say whether *session_id* can read an undelivered message while active."""
+    try:
+        present = session_inbox.server_present(session_id)
+    except OSError:
+        return (
+            "Live delivery: could not check for cw's session inbox server; the"
+            " message stays queued."
+        )
+    if present:
+        return (
+            "Live delivery: cw's session inbox server is running for this session;"
+            " the message stays undelivered until the session acknowledges it."
+        )
+    return (
+        "Live delivery: no cw session inbox server is serving this session (load"
+        " 'cw session-channel proxy' through your MCP configuration), so it cannot"
+        " read the message while active."
+    )
+
+
 @session_group.command(name="send")
 @click.argument("session_ref")
 @click.argument("message_arg", required=False, default=None, metavar="[MESSAGE]")
@@ -135,13 +160,15 @@ def session_send(
     --message / --message-file; pass exactly one.
 
     The message is appended to the session's durable inbox first, then a
-    resume is attempted. A session that is genuinely live and mid-task cannot
-    be woken yet (deferred to #2255). A session whose task is parked for a
+    resume is attempted. A session that is live and mid-task is never
+    interrupted or respawned: it reads the message itself, if it runs cw's
+    session inbox MCP server (cw session-channel proxy, loaded through your own
+    MCP configuration). A session whose task is parked for a
     reason a message cannot clear (dirty worktree, merge gate, attempt cap,
     ...) is not respawned either: only a park waiting on an operator answer
     resumes (#2287). In both cases the message still queues, and the command
     still exits 0, with the reason (naming the park's disposition) printed as
-    a warning.
+    a warning, then a line saying whether an inbox server is running.
     """
     body = _resolve_body(message, message_file, message_arg)
 
@@ -210,3 +237,4 @@ def session_send(
         click.echo(f"Session resumed: {result.reason}")
     else:
         click.echo(f"Warning: not delivered yet — {result.reason}", err=True)
+        click.echo(_live_delivery_line(session.id), err=True)

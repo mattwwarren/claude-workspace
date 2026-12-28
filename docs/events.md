@@ -2210,8 +2210,12 @@ body is deliberately **not** in the payload: the event bus is a fleet-wide
 coordination stream, and the body lives in the session's own
 `inboxes/<session_id>/inbox.jsonl`. No `correlation_id` is set.
 
-Until #2255 lands, the common outcome for a session that is genuinely live
-and mid-task is queued-but-not-delivered. A session whose owning task is
+cw does not interrupt a session that is live and mid-task, so this event alone
+means queued, not delivered. Such a session can read the message itself through
+the `cw session-channel proxy` MCP server, when the user has loaded it (#4606).
+There is no acknowledgement event: the session's mailbox cursor
+(`inboxes/<session_id>/cursor.json`) is the only record that it handled the
+message. A session whose owning task is
 `BLOCKED_ON_USER` for a park a message cannot clear (a mechanical disposition
 such as `merge_gate_blocked`, or no recorded disposition) is likewise queued
 but not respawned, with a reason naming the disposition (#2287); see ADR-0017.

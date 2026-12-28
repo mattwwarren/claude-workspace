@@ -19,11 +19,12 @@ waiting on an operator answer resumes; a mechanical park (dirty worktree,
 merge gate, attempt cap, ...) is refused with a reason naming the
 disposition, because respawning it only wastes a run -- the message stays
 queued. ``SessionStatus.IDLE`` does not override a row's park; it gates
-only a session no ``BLOCKED_ON_USER`` row owns. Delivering to a genuinely
-live session is deferred to **#2255**, and
-:func:`ResumeTriggerAdapter.trigger` returns before touching the daemon at
-all in either refusal case. The restriction is not polish deferred for
-later: ``SessionStatus`` carries no signal finer than ACTIVE/IDLE, so nothing
+only a session no ``BLOCKED_ON_USER`` row owns. A genuinely live session is
+never interrupted or respawned here: it reads its own mailbox through the
+session inbox MCP server when the user loads it (:mod:`cw.session_inbox_mcp`,
+#4606). :func:`ResumeTriggerAdapter.trigger` returns before touching the
+daemon at all in either refusal case. The restriction is not polish deferred
+for later: ``SessionStatus`` carries no signal finer than ACTIVE/IDLE, so nothing
 today distinguishes "mid-tool-call" from "paused, safe to interrupt," and
 this module does not invent one. See ``docs/adr/0017-session-inbox-and-
 resume-trigger.md`` for the decision record.
@@ -56,7 +57,7 @@ from cw.models import (
     SessionStatus,
 )
 from cw.native_daemon import get_native_daemon_client, resolve_permission_mode
-from cw.session_inbox import advance_cursor, read_unconsumed, session_inbox_dir
+from cw.session_inbox import acknowledge, read_unconsumed, session_inbox_dir
 from cw.spawn import (
     _ROSTER_POLL_INTERVAL_SECS,
     _ROSTER_POLL_TIMEOUT_SECS,
@@ -76,7 +77,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFERRED_LIVE_DELIVERY_REASON = (
-    "session is live and mid-task; live-session delivery is deferred to #2255"
+    "session is live and mid-task; cw does not interrupt or respawn it"
 )
 _NO_TRANSCRIPT_REASON = (
     "session has no claude_session_id, so there is no transcript to resume"
@@ -264,8 +265,8 @@ def _gate_refusal(session: Session) -> str | None:
       :func:`_park_is_message_resolvable`; otherwise the refusal names the
       disposition.
     - No row, or a row in another status: IDLE is eligible (an ad hoc
-      session has no row at all); anything else is live and
-      deferred to #2255.
+      session has no row at all); anything else is live, and cw does not
+      interrupt or respawn it.
     """
     task = _owning_task(session)
     if task is not None and task.status is QueueItemStatus.BLOCKED_ON_USER:
@@ -426,13 +427,22 @@ class NativeDaemonResumeTriggerAdapter:
             # (#2212 review finding 1). Falls back to the triggering
             # message itself only if the inbox somehow shows nothing
             # unconsumed (e.g. a caller that never durably queued it).
-            unconsumed = read_unconsumed(fresh.id) or [message]
+            unconsumed = read_unconsumed(fresh.id)
 
             new_short_id = self._spawn_and_verify(
-                daemon, session.id, session_cwd, unconsumed, extra_args, permission_mode
+                daemon,
+                session.id,
+                session_cwd,
+                unconsumed or [message],
+                extra_args,
+                permission_mode,
             )
             self._commit_resume(daemon, session, fresh, new_short_id)
-            return self._finalize_post_commit(session, fresh, unconsumed, new_short_id)
+            # The fallback message is not in the inbox, so nothing acknowledges it.
+            last_read_id = unconsumed[-1].id if unconsumed else None
+            return self._finalize_post_commit(
+                session, fresh, last_read_id, new_short_id
+            )
 
     def _recheck_gate(
         self, session_id: str, daemon: NativeDaemonClient
@@ -592,10 +602,14 @@ class NativeDaemonResumeTriggerAdapter:
         self,
         session: Session,
         fresh: Session,
-        unconsumed: list[SessionInboxMessage],
+        last_read_id: str | None,
         new_short_id: str,
     ) -> ResumeTriggerResult:
-        """Record the history event and advance the cursor after a commit.
+        """Record the history event and acknowledge the messages after a commit.
+
+        *last_read_id* is the last inbox message the resume prompt carried, or
+        None when it carried none. The acknowledgement never rewinds past one
+        the session's own MCP server made meanwhile (#4606).
 
         Past this point state IS committed: surface_ref/status/surface_bound_at
         point at the new, genuinely-live process. A failure in the history
@@ -609,6 +623,7 @@ class NativeDaemonResumeTriggerAdapter:
         and reconcile's safety net instead: log loudly and surface it in
         the returned reason, but the session did genuinely resume.
         """
+        failure: str | None = None
         try:
             # The history-bus SESSION_RESUMED record every daemon respawn
             # already emits (the deleted cw.session respawn). Distinct from
@@ -625,28 +640,33 @@ class NativeDaemonResumeTriggerAdapter:
                     purpose=session.purpose,
                 ),
             )
-            advance_cursor(fresh.id, unconsumed[-1].id)
-        except OSError as exc:
-            logger.exception(
-                "session %s resumed (surface %s) but the post-commit"
-                " history event or mailbox cursor write failed -- state is"
-                " authoritative and the surface is genuinely live, so it"
-                " was not stopped; the cursor may replay this message on a"
-                " future resume (at-least-once)",
-                session.id,
-                new_short_id,
-            )
+            if last_read_id is not None:
+                acknowledge(fresh.id, last_read_id)
+        except (OSError, CwError, ValueError) as exc:
+            # The type only: a pydantic error's text quotes the message body.
+            failure = type(exc).__name__
+        if failure is None:
             return ResumeTriggerResult(
-                delivered=True,
-                reason=(
-                    f"{_DELIVERED_REASON}; post-commit event/cursor write"
-                    f" failed, see logs: {exc}"
-                ),
-                surface_ref=new_short_id,
+                delivered=True, reason=_DELIVERED_REASON, surface_ref=new_short_id
             )
 
+        logger.error(
+            "session %s resumed (surface %s) but the post-commit history event or"
+            " the acknowledgement of message %s failed (%s) -- state is"
+            " authoritative and the surface is genuinely live, so it was not"
+            " stopped; the message may be delivered again (at-least-once)",
+            session.id,
+            new_short_id,
+            last_read_id,
+            failure,
+        )
         return ResumeTriggerResult(
-            delivered=True, reason=_DELIVERED_REASON, surface_ref=new_short_id
+            delivered=True,
+            reason=(
+                f"{_DELIVERED_REASON}; post-commit event/cursor write"
+                f" failed, see logs: {failure}"
+            ),
+            surface_ref=new_short_id,
         )
 
 

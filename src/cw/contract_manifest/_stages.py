@@ -29,6 +29,7 @@ ORCH_GOVERNS: dict[str, str] = {
     "orch.sentinel-review": "review",
     "orch.sentinel-ambiguities": "plan",
     "orch.sentinel-premises": "plan",
+    "orch.check-session-inbox-between-steps": "impl",
 }
 
 STAGES: tuple[str, ...] = ("plan", "impl", "review", "finalize")

@@ -284,6 +284,11 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "Inspect cw session state.",
         also_import=("cw.cli.session_prune", "cw.cli.session_send"),
     ),
+    "session-channel": LazyCommand(
+        "cw.cli.channels",
+        "session_channel",
+        "Session channel: the calling session's inbox over MCP.",
+    ),
     "signal-park": LazyCommand(
         "cw.cli.signal_park",
         "signal_park",

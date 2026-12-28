@@ -9,9 +9,11 @@ from unittest.mock import patch
 
 import pytest
 
+from cw import session_inbox
 from cw.auto_dev_result import KNOWN_BLOCKER_REASONS, PAUSED_FOR_USER_INPUT_STATUSES
 from cw.config import load_state, orchestrator_config_file, save_state
 from cw.dev_queue import _derive_disposition
+from cw.exceptions import CwError
 from cw.models import (
     CwState,
     QueueItemStatus,
@@ -21,6 +23,7 @@ from cw.models import (
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.reconcile._shared import _STOPPED_WITHOUT_SENTINEL_REASON
 from cw.session_resume_trigger import (
+    _DELIVERED_REASON,
     _MESSAGE_RESOLVABLE_DISPOSITIONS,
     DEFERRED_LIVE_DELIVERY_REASON,
     FakeResumeTriggerAdapter,
@@ -131,7 +134,9 @@ class TestGate:
 
         assert result.delivered is False
         assert result.reason == DEFERRED_LIVE_DELIVERY_REASON
-        assert "#2255" in result.reason
+        assert result.reason == (
+            "session is live and mid-task; cw does not interrupt or respawn it"
+        )
         # Regression guard: the deferred case must never reach the daemon.
         assert mock_native_daemon.spawn_calls == []
         assert mock_native_daemon.stop_calls == []
@@ -343,7 +348,6 @@ class TestParkDispositionGate:
         assert "stays queued" in result.reason
         assert "cw dev-queue show 2287 -c test-client" in result.reason
         assert DEFERRED_LIVE_DELIVERY_REASON not in result.reason
-        assert "#2255" not in result.reason
 
     @pytest.mark.parametrize(
         ("blocked_reason", "wording"),
@@ -749,8 +753,8 @@ class TestNativeDaemonResumeTriggerAdapter:
 
 # ---------------------------------------------------------------------------
 # The mailbox reader wiring (#2212 review finding 1): _respawn is the
-# production consumer of read_unconsumed/advance_cursor, and delivery is
-# proven without ever hand-calling advance_cursor -- that would just be
+# production consumer of read_unconsumed/acknowledge, and delivery is
+# proven without ever hand-calling acknowledge -- that would just be
 # re-simulating the consumer this section exists to exercise for real.
 # ---------------------------------------------------------------------------
 
@@ -767,8 +771,6 @@ class TestMailboxReaderWiring:
         No hand-advance of the cursor anywhere in this test -- delivery is
         proven by ``_respawn`` alone.
         """
-        from cw import session_inbox
-
         write_clients_yaml(sample_client)
         session = _eligible_session(sample_client)
         _persist(session)
@@ -792,8 +794,6 @@ class TestMailboxReaderWiring:
         mock_native_daemon: FakeNativeDaemonClient,
     ) -> None:
         """A message queued before the session became eligible is not lost."""
-        from cw import session_inbox
-
         write_clients_yaml(sample_client)
         session = _eligible_session(sample_client)
         _persist(session)
@@ -823,6 +823,57 @@ class TestMailboxReaderWiring:
         self._trigger(tmp_config_dir, sample_client, mock_native_daemon, session)
         _cwd, prompt = mock_native_daemon.spawn_calls[0]
         assert _MESSAGE.body in prompt
+
+    def test_fallback_message_not_in_inbox_leaves_cursor_and_reports_plain_delivery(
+        self,
+        tmp_config_dir: Path,
+        sample_client: ClientConfig,
+        mock_native_daemon: FakeNativeDaemonClient,
+    ) -> None:
+        """The fallback message was never queued, so there is nothing to ack."""
+        session = _eligible_session(sample_client)
+        consumed = session_inbox.append_message(session.id, author="m", body="old")
+        session_inbox.acknowledge(session.id, consumed.id)
+
+        result = self._trigger(
+            tmp_config_dir, sample_client, mock_native_daemon, session
+        )
+
+        assert result.delivered is True
+        assert result.reason == _DELIVERED_REASON
+        assert session_inbox.load_cursor(session.id) == consumed.id
+
+    def test_respawn_does_not_rewind_a_newer_ack(
+        self,
+        tmp_config_dir: Path,
+        sample_client: ClientConfig,
+        mock_native_daemon: FakeNativeDaemonClient,
+    ) -> None:
+        """A message queued and acknowledged during the spawn stays consumed."""
+        write_clients_yaml(sample_client)
+        session = _eligible_session(sample_client)
+        _persist(session)
+        queued = session_inbox.append_message(session.id, author="m", body="first")
+        newer: list[str] = []
+
+        def _ack_newer(*_args: object, **_kwargs: object) -> None:
+            message = session_inbox.append_message(session.id, author="m", body="next")
+            session_inbox.acknowledge(session.id, message.id)
+            newer.append(message.id)
+
+        adapter = NativeDaemonResumeTriggerAdapter(native_daemon=mock_native_daemon)
+        with (
+            patch("cw.session_resume_trigger.list_tickets", return_value=[]),
+            patch(
+                "cw.session_resume_trigger._verify_roster_registration",
+                side_effect=_ack_newer,
+            ),
+        ):
+            result = adapter.trigger(session, queued)
+
+        assert result.delivered is True
+        assert [session_inbox.load_cursor(session.id)] == newer
+        assert session_inbox.read_unconsumed(session.id) == []
 
     def _trigger(
         self,
@@ -1074,33 +1125,45 @@ class TestPostSpawnCompensation:
         assert updated.status == SessionStatus.ACTIVE
         assert updated.surface_ref == result.surface_ref
 
-    def test_post_commit_cursor_write_failure_does_not_stop_the_surface(
+    @pytest.mark.parametrize(
+        "failure",
+        [OSError("quoted body"), CwError("quoted body"), ValueError("quoted body")],
+        ids=lambda exc: type(exc).__name__,
+    )
+    def test_post_commit_ack_failure_still_reports_delivered(
         self,
         tmp_config_dir: Path,
         sample_client: ClientConfig,
         mock_native_daemon: FakeNativeDaemonClient,
+        caplog: pytest.LogCaptureFixture,
+        failure: Exception,
     ) -> None:
-        """Same as the history-event case, but the failure is in the
-        mailbox cursor write instead -- both live in the same try block and
-        must both be tolerated post-commit."""
+        """Same as the history-event case, but the failure is the mailbox
+        acknowledgement. Its text may quote a message body (a pydantic error
+        does), so neither the log nor the reason may carry it."""
         write_clients_yaml(sample_client)
         session = _eligible_session(sample_client)
         _persist(session)
+        queued = session_inbox.append_message(session.id, author="matt", body="go")
         adapter = NativeDaemonResumeTriggerAdapter(native_daemon=mock_native_daemon)
 
         with (
             patch("cw.session_resume_trigger.list_tickets", return_value=[]),
-            patch(
-                "cw.session_resume_trigger.advance_cursor",
-                side_effect=OSError("cursor disk full"),
-            ),
+            patch("cw.session_resume_trigger.acknowledge", side_effect=failure),
         ):
-            result = adapter.trigger(session, _MESSAGE)
+            result = adapter.trigger(session, queued)
 
         assert result.delivered is True
         assert "post-commit" in result.reason
+        assert type(failure).__name__ in result.reason
         assert mock_native_daemon.stop_calls == []
         assert load_state().sessions[0].status == SessionStatus.ACTIVE
+        (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert record.exc_info is None
+        for text in (session.id, queued.id, type(failure).__name__):
+            assert text in record.getMessage()
+        assert "quoted body" not in record.getMessage()
+        assert "quoted body" not in result.reason
 
 
 # ---------------------------------------------------------------------------
