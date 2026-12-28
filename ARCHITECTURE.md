@@ -324,12 +324,21 @@ and the stage stops (`read_only_role_wrote`). One exception (#4397): an
 advisory codex plan station whose write was verifiably restored (the git state
 and the `.cw/` artifacts read back equal) keeps the park, which lists the
 write; its output is discarded. The tracker courier runs in
-a scratch directory under a git-free scratch guard. Codex reviewers inherit
-the developer's Codex settings and run directly without a filesystem probe.
+a scratch directory under a git-free scratch guard. Codex reviewers run
+directly without a filesystem probe.
 On an unchanged checkout one before and one after snapshot suffice. Recovery
 rechecks a changed checkout for concurrent edits before restoring anything.
 `tests/test_read_only_guard_sites.py` classifies every launch site from the
 shared scan as guarded or a write role, so an unguarded new launch fails CI.
+
+**One codex launch policy (#4594, RFC 0028 S1).** Every codex stage turn
+gets its argv from `cw.codex_runner.build_codex_exec_argv` and runs under the
+developer's own Codex configuration, MCP servers and tools included. cw adds
+only the output plumbing and a model or effort the operator set. Codex prompts
+say that cw posts the tracker comments (`cw.stage_preamble.CW_POSTS_RULE`). The
+tracker courier (`cw.tracker_io`) is the one exception: it builds its own
+narrowed argv. `tests/test_codex_launch_argv.py` drives every caller, so a
+launch that bypasses the builder fails CI.
 
 **Worker permissions.** Codex selects the sandbox and approval policy for
 each launch. Claude background sessions use Claude's permission mode unless

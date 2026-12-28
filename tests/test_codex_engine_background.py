@@ -28,6 +28,7 @@ from cw.review_engine.constants import (
     ENGINE_ROLE,
     ENGINE_ROLE_PREAMBLE,
 )
+from cw.stage_preamble import CW_POSTS_RULE
 from tests._claude_review_helpers import RoleAwareClaudeRunner, review_envelope
 from tests._codex_review_helpers import _doc_json
 from tests._review_engine_helpers import (
@@ -132,6 +133,10 @@ class TestEngineRoundMakesNoClaudeCall:
         assert len(stdins) == 3
         assert stdins[2].startswith(ENGINE_AGGREGATOR_PREAMBLE)
         assert ENGINE_ROLE_PREAMBLE in stdins[0]
+        # The engine preambles already forbid posting, so the rule is not added.
+        for stdin in stdins:
+            assert "push or post anything" in stdin
+            assert CW_POSTS_RULE not in stdin
         assert outcome.result.status == "stage_complete"
         assert outcome.result.blocker is None
         assert outcome.verdict is not None

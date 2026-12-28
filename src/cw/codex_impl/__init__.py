@@ -8,8 +8,8 @@ the touched Python files, #3531), the one commit (carrying
 the ``Auto-Dev-Stage: impl-complete`` trailer), the push and tip verification,
 the cw-stamped sentinel, the stage events and the completion door.
 
-Modules: :mod:`._argv` (the launch site), :mod:`._prompt` (the rendered prompt
-and its injected sections), :mod:`._result` (the turn document, the stamper,
+Modules: :mod:`._argv` (the launch policy check), :mod:`._prompt` (the rendered
+prompt and its injected sections), :mod:`._result` (the turn document, the stamper,
 blocked results and the commit message), :mod:`._resume` (the resume prompt note
 and the advance sentinel), :mod:`._post` (the early and final result stamping),
 :mod:`cw.stage_verification.impl_resume` (the re-entry classification, staleness
@@ -33,11 +33,7 @@ neither ``_run_fix_and_commit`` nor ``_commit_fix_cycle``.
 
 from __future__ import annotations
 
-from cw.codex_impl._argv import (
-    ImplArgvPolicyError,
-    build_impl_argv,
-    require_impl_approval_argv,
-)
+from cw.codex_impl._argv import ImplArgvPolicyError, require_impl_approval_argv
 from cw.codex_impl._prompt import render_impl_prompt
 from cw.codex_impl._result import (
     IMPL_COMPLETE_TRAILER,
@@ -61,7 +57,6 @@ __all__ = [
     "IMPL_STATUSES",
     "PLAN_MISSING",
     "ImplArgvPolicyError",
-    "build_impl_argv",
     "render_impl_prompt",
     "require_impl_approval_argv",
     "run_impl_stage_and_complete",

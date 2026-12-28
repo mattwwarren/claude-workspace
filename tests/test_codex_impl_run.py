@@ -29,10 +29,8 @@ from cw.codex_driver import run_codex_impl_stage
 from cw.codex_fix_loop.cycle_restore import REF_ROOT
 from cw.codex_impl import _pre_turn as impl_pre_turn
 from cw.codex_impl._argv import ImplArgvPolicyError
-from cw.codex_plan._argv import build_plan_argv
 from cw.codex_review import _CODEX_IMPL_BLOCKED_NEXT_ACTIONS
-from cw.codex_review._roles import _build_generic_codex_argv
-from cw.codex_runner import CodexRunResult
+from cw.codex_runner import CodexRunResult, build_codex_exec_argv
 from cw.config import get_client, load_state, state_dir
 from cw.contract_manifest import RenderError
 from cw.dev_queue import load_dev_queue, save_dev_queue
@@ -444,23 +442,13 @@ def test_every_stage_turn_inherits_policy(
     assert isinstance(argv, list)
     assert not any(a.startswith("approval_policy=") for a in argv)
     assert "--sandbox" not in argv
-    plan_argv = build_plan_argv(
-        schema_path=tmp_path / "s",
-        output_path=tmp_path / "o",
-        model=None,
-        reasoning_effort=None,
-        mcp_server=None,
-        read_tools=None,
-        other_servers=(),
-    )
-    assert not any(a.startswith("approval_policy=") for a in plan_argv)
-    reviewer = _build_generic_codex_argv(
+    shared = build_codex_exec_argv(
         model=None,
         reasoning_effort=None,
         schema_path=tmp_path / "s",
         output_path=tmp_path / "o",
     )
-    assert not any(a.startswith("approval_policy=") for a in reviewer)
+    assert not any(a.startswith("approval_policy=") for a in shared)
     tracker_io = build_tracker_io_argv(
         server="linear",
         tools=comment_tools_for(TRACKER_LINEAR),
@@ -469,7 +457,7 @@ def test_every_stage_turn_inherits_policy(
         other_servers=(),
     )
     assert not any(a.startswith("approval_policy=") for a in tracker_io)
-    for turn in (argv, plan_argv, reviewer, tracker_io):
+    for turn in (argv, shared, tracker_io):
         assert "--sandbox" not in turn
         assert turn.count("approval_policy=never") == 0
 
@@ -627,7 +615,7 @@ def test_the_refresh_does_not_depend_on_the_impl_harness_having_the_tracker_mcp(
     assert (
         'mcp_servers.linear.enabled_tools=["get_issue","list_comments"]' in refresh_argv
     )
-    assert "mcp_servers.linear.enabled=false" in impl_argv
+    assert not any("mcp_servers" in arg for arg in impl_argv)
 
 
 @pytest.mark.usefixtures("project_walk_stops_at_state_dir")
@@ -800,15 +788,19 @@ def test_a_render_error_is_plan_missing_context(
     assert h.runner.calls == []
 
 
-def test_an_undisableable_mcp_server_name_blocks_before_the_turn(
+def test_an_mcp_server_name_cw_could_not_override_does_not_block_the_turn(
     harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """#4594: cw overrides no server, so its name need not fit a ``-c`` key."""
+    stage_mcp_config(monkeypatch, tmp_path, "codex", "enabled", server='"bad.name"')
     h = harness()
     h.turn()
-    with patch("cw.codex_impl._run.declared_server_names", return_value=("bad.name",)):
-        result = h.run()
-    _assert_block(result, "tracker_mcp_unavailable_pre_dispatch")
-    assert h.runner.calls == []
+    result = h.run()
+    assert result.status == "stage_complete"
+    (call,) = h.impl_calls
+    assert not any("mcp_servers" in arg for arg in _argv_of(call))
 
 
 def test_dirty_start_blocks_with_impl_text_and_no_turn(

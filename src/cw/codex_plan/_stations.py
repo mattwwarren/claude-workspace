@@ -80,6 +80,7 @@ from cw.plan_review._plan_schema import (
 )
 from cw.plan_review._verdict import VerdictReason
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
+from cw.stage_preamble import CW_POSTS_RULE
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -254,7 +255,7 @@ def build_station_prompt(
     return (
         f"You are the {role}, reviewing an implementation plan before any code "
         "is written. This is one turn. Do not write; cw verifies and refuses any "
-        "change.\n\n"
+        f"change. {CW_POSTS_RULE}\n\n"
         f"## Agent Specification\n\n{spec_section}\n\n"
         f"## Plan Under Review\n\n{plan_text.rstrip()}\n\n"
         f"{ledger}{instructions}"

@@ -2066,7 +2066,7 @@ def test_the_finalize_refresh_does_not_depend_on_the_stage_having_the_tracker_mc
     assert 'mcp_servers.linear.enabled_tools=["get_issue","list_comments"]' in _argv_of(
         refresh
     )
-    assert "mcp_servers.linear.enabled=false" in _argv_of(turn)
+    assert not any("mcp_servers" in arg for arg in _argv_of(turn))
 
 
 @pytest.mark.usefixtures("project_walk_stops_at_state_dir")

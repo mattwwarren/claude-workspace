@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING
 
 from cw.atomic import atomic_write_text
 from cw.codex_review._roles import (
-    _build_generic_codex_argv,
     _codex_scratch_dir,
     _parse_codex_output,
     _process_failure_reason,
@@ -30,6 +29,7 @@ from cw.codex_review._roles import (
     _run_codex_with_audit_degrade,
 )
 from cw.codex_review._shard import ReviewInputTooLargeError
+from cw.codex_runner import build_codex_exec_argv
 from cw.read_only_guard import AGGREGATOR_ROLE
 from cw.review_engine.aggregate import (
     EngineAggregationOutput,
@@ -126,7 +126,7 @@ def _run_turn(
                 "codex aggregation schema write failed: %s", schema_path, exc_info=True
             )
             return _no_summary(summary_path)
-        argv = _build_generic_codex_argv(
+        argv = build_codex_exec_argv(
             model=model,
             reasoning_effort=reasoning_effort,
             schema_path=schema_path,

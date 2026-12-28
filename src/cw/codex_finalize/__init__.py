@@ -16,7 +16,7 @@ the PR-link comment, the cw-stamped sentinel and the stage events.
 
 Submodules:
 
-- ``_argv`` — the argv and its approval-policy check.
+- ``_argv`` — the turn's launch policy check.
 - ``_prompt`` — the rendered contract plus cw's injected sections.
 - ``cw.stage_verification.finalize_result`` — the turn document, the block value and
   the result builders.
@@ -39,7 +39,6 @@ Submodules:
 
 from cw.codex_finalize._argv import (
     FinalizeArgvPolicyError,
-    build_finalize_argv,
     require_finalize_approval_argv,
 )
 from cw.codex_finalize._run import run_finalize_stage_and_complete
@@ -58,7 +57,6 @@ __all__ = [
     "FinalizeArgvPolicyError",
     "FinalizeBlock",
     "FinalizeTurnDocument",
-    "build_finalize_argv",
     "require_finalize_approval_argv",
     "run_finalize_stage_and_complete",
 ]

@@ -38,6 +38,7 @@ from cw.codex_plan._result import (
 from cw.codex_plan._text_turn import RevisionOutcome, plan_text_turn
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH
 from cw.plan_review import BlockingSection, render_blocking_comment
+from cw.stage_preamble import CW_POSTS_RULE
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -152,7 +153,7 @@ def render_revision_prompt(
     parts = [
         f"{REVISION_HEADER}.\n\n"
         "You revise one plan. You write no files and run no state-changing "
-        f"command; cw validates and writes your answer. {answer}\n",
+        f"command; cw validates and writes your answer. {CW_POSTS_RULE} {answer}\n",
         "Keep every one of these headings: "
         + ", ".join((*REQUIRED_HEADINGS, *ACCUMULATOR_HEADINGS))
         + " (the last four only when the draft has them). Carry every "

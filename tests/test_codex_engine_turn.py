@@ -12,12 +12,12 @@ import dataclasses
 import logging
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 
 import pytest
 
-from cw.codex_review._roles import _AUDIT_ARGV_FLAGS, _role_message_detail
-from cw.codex_runner import CodexRunResult
+from cw.codex_review._roles import _role_message_detail
+from cw.codex_runner import _AUDIT_ARGV_FLAGS, CodexRunResult
 from cw.codex_usage import UsageAccumulator
 from cw.models.review_engine_summary import REVIEW_ENGINE_SUMMARY_SCHEMA_VERSION
 from cw.models.usage import UsageStage
@@ -32,6 +32,7 @@ from cw.review_engine.constants import (
 )
 from cw.review_engine.materialize import engine_paths
 from cw.review_engine.prior import DELTA_INSTRUCTIONS, round_input_path
+from cw.stage_preamble import CW_POSTS_RULE
 from tests._review_engine_helpers import (
     EngineRepo,
     StubEngine,
@@ -103,6 +104,14 @@ def _stdin(runner: ScriptedCodexRunner) -> str:
     return str(call["stdin"])
 
 
+def _argv(runner: ScriptedCodexRunner) -> list[str]:
+    """The argv of the one turn *runner* answered."""
+    (call,) = runner.calls
+    argv = call["argv"]
+    assert isinstance(argv, list)
+    return [str(arg) for arg in argv]
+
+
 def _summary_file(repo: EngineRepo, round_id: str = ROUND_ID) -> Path:
     return engine_paths(repo.worktree, round_id).summary_path
 
@@ -143,21 +152,20 @@ class TestOneTurnRound:
         runner = _runner(skill)
         assert run_pass(skill_repo, runner).result.status == "stage_complete"
         assert engine_tmpdir.get() is None
-        assert not Path(runner.calls[0]["argv"][-1]).exists()
+        assert not Path(_argv(runner)[-1]).exists()
 
     def test_scratch_unavailable(
         self, skill_repo: EngineRepo, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import tempfile
 
-        original = tempfile.TemporaryDirectory
+        class _Unavailable(tempfile.TemporaryDirectory[str]):
+            def __new__(cls, *_args: object, **kwargs: object) -> Self:
+                if kwargs.get("prefix") == "cw-engine-":
+                    raise PermissionError
+                return super().__new__(cls)
 
-        def unavailable(*args, **kwargs):
-            if kwargs.get("prefix") == "cw-engine-":
-                raise PermissionError
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(tempfile, "TemporaryDirectory", unavailable)
+        monkeypatch.setattr(tempfile, "TemporaryDirectory", _Unavailable)
         runner = _runner(_turn(skill_repo))
         assert (
             blocked_details(run_pass(skill_repo, runner), retry=False)
@@ -201,9 +209,12 @@ class TestOneTurnRound:
         assert _stdin(runner) == (
             f"{ENGINE_PREAMBLE}\n\n"
             f"{ENGINE_SKILL_INSTRUCTION.format(skill_md=skill_md)}\n\n"
-            f"scratch_dir={runner.calls[0]['argv'][-1]}\n\n"
+            f"scratch_dir={_argv(runner)[-1]}\n\n"
             f"{args_line}"
         )
+        # The preamble already forbids posting, so CW_POSTS_RULE is not added.
+        assert "post anything" in _stdin(runner)
+        assert CW_POSTS_RULE not in _stdin(runner)
 
     @pytest.mark.parametrize(
         ("model", "effort", "expected"),
@@ -224,8 +235,7 @@ class TestOneTurnRound:
 
         run_pass(skill_repo, runner, inputs=inputs)
 
-        (call,) = runner.calls
-        assert list(call["argv"])[:-1] == [*expected, "--add-dir"]
+        assert _argv(runner)[:-1] == [*expected, "--add-dir"]
         assert set(_AUDIT_ARGV_FLAGS) <= set(expected)
 
     def test_the_turn_runs_in_the_worktree_under_the_wall_clock_budget(

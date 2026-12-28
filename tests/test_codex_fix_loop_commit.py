@@ -32,8 +32,13 @@ from cw.codex_review import (
 )
 from cw.codex_runner import CodexRunResult
 from cw.executor_diagnostics import diagnostics_bundle_dir
+from cw.stage_preamble import CW_POSTS_RULE
 from cw.stage_verification import fence
-from cw.stage_verification.baseline import CycleBaseline, DirtyStart
+from cw.stage_verification.baseline import (
+    CycleBaseline,
+    DirtyStart,
+    capture_cycle_baseline,
+)
 from cw.stage_verification.fence import (
     StagedSetMismatchError,
     scope_violation_breach,
@@ -195,7 +200,7 @@ class TestCleanStartInvariant:
     ) -> None:
         worktree = _worktree(make_git_repo, "wt-invariant")
         seen: list[CycleBaseline | DirtyStart] = []
-        real = commit.capture_cycle_baseline
+        real = capture_cycle_baseline
 
         def _spy(
             path: Path, *, tolerated: frozenset[str]
@@ -436,7 +441,7 @@ class TestToleratedPaths:
     ) -> None:
         worktree = self._tolerated_worktree(make_git_repo, "wt-tol-begin")
         seen: list[frozenset[str]] = []
-        real = commit.capture_cycle_baseline
+        real = capture_cycle_baseline
 
         def _spy(
             path: Path, *, tolerated: frozenset[str]
@@ -490,21 +495,28 @@ class TestToleratedPaths:
         assert "left uncommitted edits" not in out.blocker.details
 
 
+def _then_staging_race_py[**P, R](
+    real: Callable[P, R], worktree: Path
+) -> Callable[P, R]:
+    """*real*, which stages an unmeasured ``race.py`` right after it returns."""
+
+    def _racing(*args: P.args, **kwargs: P.kwargs) -> R:
+        result = real(*args, **kwargs)
+        _write(worktree / "race.py", "r = 1\n")
+        git_in(worktree, "add", "race.py")
+        return result
+
+    return _racing
+
+
 class TestStagedSetGuard:
     def test_extra_staged_path_parks_uncommitted(
         self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         worktree = _worktree(make_git_repo, "wt-staged-extra")
         head = git_in(worktree, "rev-parse", "HEAD")
-        real = commit._cycle_breach
-
-        def _racing(*args: object, **kwargs: object) -> object:
-            result = real(*args, **kwargs)
-            _write(worktree / "race.py", "r = 1\n")
-            git_in(worktree, "add", "race.py")
-            return result
-
-        monkeypatch.setattr(commit, "_cycle_breach", _racing)
+        racing = _then_staging_race_py(commit._cycle_breach, worktree)
+        monkeypatch.setattr(commit, "_cycle_breach", racing)
         runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[_editor()])
 
         out, _ = _run_loop(runner, worktree, session_id="s-staged-extra")
@@ -817,7 +829,7 @@ class TestInvocationFailure:
         self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         worktree = _worktree(make_git_repo, "wt-timeout-probe-fail")
-        real = commit.capture_cycle_baseline
+        real = capture_cycle_baseline
         calls: list[Path] = []
 
         def _second_call_fails(
@@ -1199,6 +1211,32 @@ class TestFixPromptHostKillRule:
         )
 
         assert _HOST_KILL_BULLET in prompt
+
+
+class TestFixPromptPostingRule:
+    """#4594: a fix turn has the user's tracker tools, so it is told cw posts."""
+
+    def test_fix_prompt_carries_it_once(self) -> None:
+        prompt = _build_fix_prompt(
+            [_make_finding(file="new.py", summary="MFA")],
+            plan_text=None,
+            ticket_text=None,
+            cycle=1,
+        )
+
+        assert prompt.count(CW_POSTS_RULE) == 1
+
+    def test_repair_prompt_carries_it_once_and_still_ends_with_the_output(
+        self,
+    ) -> None:
+        prompt = _build_repair_prompt(
+            "hook said no",
+            cycle=1,
+            standing_sections=_repair_standing_sections(None, None),
+        )
+
+        assert prompt.count(CW_POSTS_RULE) == 1
+        assert prompt.endswith("hook said no")
 
 
 def _ruff_gate_plan(*, autofix: bool) -> GatePlan:

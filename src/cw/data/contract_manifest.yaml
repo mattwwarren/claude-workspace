@@ -360,7 +360,7 @@ elements:
   plan.comments-and-body-are-live:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "cw prefetches the ticket body and comments on GitHub; on any other tracker the turn reads them through the MCP read allowlist (_argv.py::build_plan_argv)"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "cw prefetches the ticket body and comments on GitHub; on any other tracker the turn reads them through the tracker's MCP server in the operator's codex configuration"}
       opencode: {disposition: implemented, ref: {kind: prompt, stage: plan, needle: "body and ALL comments"}}
   plan.returned-plan:
     cells:
@@ -370,7 +370,7 @@ elements:
   plan.check-for-existing-plan:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "cw prefetches the ticket body and comments on GitHub; on any other tracker the turn reads them through the MCP read allowlist (_argv.py::build_plan_argv)"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "cw prefetches the ticket body and comments on GitHub; on any other tracker the turn reads them through the tracker's MCP server in the operator's codex configuration"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.resume-check:
     cells:
@@ -380,7 +380,7 @@ elements:
   plan.tracked-tickets:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "cw prefetches the ticket body and comments on GitHub; on any other tracker the turn reads them through the MCP read allowlist (_argv.py::build_plan_argv)"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "cw prefetches the ticket body and comments on GitHub; on any other tracker the turn reads them through the tracker's MCP server in the operator's codex configuration"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.setup-pre-flight-resolution-pre-extraction:
     cells:

@@ -140,12 +140,10 @@ from cw.codex_review._role_persist import (
 from cw.codex_review._roles import (
     _FLAG_REJECTION_MARKERS,
     _TERMINAL_EVENTS,
-    _build_generic_codex_argv,
     _classify_codex_failure,
     _classify_codex_output_failure,
     _codex_scratch_dir,
     _is_audit_flag_rejection,
-    _reasoning_effort_argv,
     _run_codex_role,
     _slug,
     run_codex_roles,
@@ -167,6 +165,7 @@ from cw.codex_review._verdict import (
     synthesize_codex_review_result,
 )
 from cw.codex_review.core import run_prepared_roles, run_review
+from cw.codex_runner import _reasoning_effort_argv
 
 __all__ = [
     "BACKEND_DOWN_REASONS",
@@ -237,7 +236,6 @@ __all__ = [
     "_RuffLintConfig",
     "_SensitiveHit",
     "_branch_diff_totals",
-    "_build_generic_codex_argv",
     "_build_reviewer_prompt",
     "_capture_delta_diff",
     "_capture_diff",

@@ -355,10 +355,11 @@ bindings:
 
 A realization may name the MCP tool behind each ticket operation with
 `tools`, keyed by `get`, `list_comments`, `comment`, `close` and `create`.
-The codex PLAN turn and the tracker-IO turn read `get`/`list_comments` and
-`comment`/`list_comments` from it; a tool it does not name keeps the built-in
-Linear default (`get_issue`, `list_comments`, `create_comment`). Names are
-`[A-Za-z0-9_-]+`. Example for a host whose Linear plugin exposes these names:
+Stage prompts name these tools to the worker. The tracker courier also limits
+itself to the ones it needs; there, a tool the map does not name keeps the
+built-in Linear default (`get_issue`, `list_comments`, `create_comment`). The
+map does not limit a codex stage turn, which has every tool your Codex
+configuration enables. Names are `[A-Za-z0-9_-]+`. Example for a host whose Linear plugin exposes these names:
 
 ```yaml
 bindings:
@@ -477,8 +478,8 @@ entry or a duplicate entry fails. It does not check that a server is declared
 in any backend config, and it reads no home-directory file.
 
 **Ceiling.** The profile is a ceiling, never a grant: it only ever narrows
-what a worker loads. Codex reviewer turns inherit their MCP settings from Codex.
-Worker profiles do not change them.
+what a worker loads. Codex reviewer turns inherit their MCP settings from Codex,
+as every codex stage turn does. Worker profiles do not change them.
 
 **Compatibility.** An older cw rejects the `worker_profile` key
 (`extra="forbid"`), so roll the cw upgrade out before adding the block.
@@ -968,19 +969,30 @@ clients:
               reasoning_effort: max
 ```
 
-### Codex reviewer settings
+### Codex launch settings
 
-Review and confirm roles use the developer's Codex configuration (#4393).
-Codex loads project instructions, hooks, MCP servers, plugins, memories and
-subagents according to that configuration. Review the tools and hooks enabled
-for unattended use. The checkout check cannot undo external side effects.
-Dedicated tracker calls still restrict which servers they load.
+Every codex stage turn uses the developer's Codex configuration (#4393, #4594):
+PLAN and its review stations, IMPL and its gate repair, the review and confirm
+roles, the engine turns, the fix loop and FINALIZE. Codex loads project
+instructions, hooks, MCP servers, plugins, memories and subagents according to
+that configuration, and cw disables no server and limits no tool. Review the
+tools and hooks enabled for unattended use. The checkout check cannot undo
+external side effects.
 
-cw supplies the role, diff, review policy and output schema. It requests JSON
-events and ephemeral sessions, passes model and reasoning effort when set,
-and keeps the [headless approval policy](#headless-approval-policy).
-The reviewer evaluates the diff directly. There is no separate filesystem
-probe or cached choice of review mode.
+The tracker courier (the short turn that reads or posts ticket comments on a
+non-GitHub tracker) is the one exception: it still loads only the tracker's
+server and the tools it needs.
+
+A stage turn may therefore hold tracker write tools. Its prompt says that cw
+posts the stage's comments, and that anything the turn posts anyway must end
+with the `<!-- cw-agent-authored -->` line. This is an instruction, not a block.
+
+cw supplies the prompt and, where the turn answers with a document, its output
+schema. It requests JSON events, passes model and reasoning effort when set,
+and keeps the [headless approval policy](#headless-approval-policy). Sessions
+are ephemeral except fix cycles, which keep their rollout under `~/.codex`.
+A reviewer evaluates the diff directly. There is no separate filesystem probe
+or cached choice of review mode.
 
 ### Model Prices and Usage Accounting
 
