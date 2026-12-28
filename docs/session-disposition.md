@@ -502,7 +502,8 @@ A `PreToolUse` hook (`cw agent-spawn-pre`, matched on
 sub-agent spawn starts. At the end of each turn the Stop hook (`cw signal-stop`)
 sets the count to the number of entries in its payload's `background_tasks`
 list, which is Claude Code's own record of what is still running, and sets it to
-zero when that list is empty (`src/cw/cli/stop_hook/agent_stamp.py`). If the
+zero when that list is empty or only finished teammates hold the session (§6i)
+(`src/cw/cli/stop_hook/agent_stamp.py`). If the
 worker dies before a Stop with nothing running, the count stays above zero
 **on disk, in its own worktree** — durable state, not an inference.
 The phantom sweep reads it via `reconcile._shared._read_unresolved_subagent_spawn`
@@ -694,7 +695,8 @@ authorities can route that staged result to the dev-queue row:
   event for a DAEMON session (ADR-0003, Amendment (#4034)). With
   a staged result, the task is routed immediately, but the session's own
   completion (`SESSION_COMPLETED`, daemon stop) waits until the background work
-  drains. The one exception is a `BlockedResult` that lands the row
+  drains. Teammates that have finished count as drained (§6i). The one
+  exception is a `BlockedResult` that lands the row
   terminal-`FAILED` (#1273). That worker is provably leaked, so its daemon is
   stopped at once.
 - **The idle sweep (backstop).** A live DAEMON session holding a staged
@@ -723,14 +725,16 @@ the event inbox is unwritable the append is skipped and only the logged
   staged result while `background_tasks` was still non-empty, it merges a
   `sentinel_partial_route_consumed` marker into `last_result`. From then on
   neither the idle sweep (the result is no longer "staged and routable") nor
-  the stalled sweep (which skips emit_cli results) completes the session; only
-  a later Stop does. If that Stop never fires, the session stays ACTIVE,
+  the stalled sweep (which skips emit_cli results) completes the session. A
+  later Stop does, or the idle-teammate completion when only finished teammates
+  hold it (§6i). Otherwise the session stays ACTIVE,
   holding a ceiling slot and its worktree. Reconcile pages it **once**
   (`session.needs_attention`, `paused_status=routed_result_session_stranded`)
   when its worker is still in the roster, no RUNNING/BLOCKED_ON_USER/
   AWAITING_OPERATOR_SIGNOFF row is bound to it, its transcript sits in the
-  30m/45m liveness bucket and no background work is still draining. Nothing
-  closes it automatically, under any `reap_policy`. `cw doctor` reports it as
+  30m/45m liveness bucket and no background work is still draining. Apart from
+  §6i and the shipped release (#2715), nothing closes it automatically, under
+  any `reap_policy`. `cw doctor` reports it as
   `wedge/active-routed-result-stranded`; close it with
   `cw spawn close --confirmed-dead <id>` (this one session) or
   `cw doctor --reap` (every session of the class; in a non-TTY session use
@@ -935,6 +939,44 @@ DAEMON session (`reason` names the branch: `gate_job_running`, `background_tasks
 `session_id`). The full reason list is in
 [`docs/events.md`](events.md#sessionstop_hook_early_return).
 
+### 6i. Sessions only idle teammates hold open (#4597)
+
+A subagent spawned with `name` is an in-process teammate. It goes idle instead
+of returning and stays in the Stop payload's `background_tasks` while the
+session lives. An idle and a working teammate look the same there, so cw reads
+the harness's job state (`~/.claude/jobs/<short id>/state.json`), where an
+agent's entry has `doneAt` once its turn has ended.
+
+**The Stop hook.** With the session's result staged or already routed, a Stop
+counts as drained when `background_tasks` holds only teammates and the job state
+shows every agent and every background shell finished, on two reads 2 s apart.
+The session completes and its daemon worker is stopped on that Stop. A gate job
+still blocks as before.
+
+**The backstop.** `cw.reconcile.idle_teammate_completion` covers a session no
+further Stop will finish. It completes the session (COMPLETED/NORMAL,
+`session.completed` with `reason: "idle_teammates"`) and queues its surface stop
+when all of these hold:
+
+- its result is already routed (§6d), and it is not an orchestrator or a
+  local-executor session;
+- the harness roster entry reads `status == "idle"` with no `waitingFor`, and
+  the session is not newer than the roster capture;
+- the job state, read on that tick, shows a teammate in flight, `tempo` `idle`,
+  and at least one agent, all of them finished.
+
+It covers only sessions a teammate strands. Any other routed session is still
+paged once, or closed by the shipped release. It writes no queue row and is not
+gated by `reap_policy`. The authority is ADR-0014 `Clarification (#4597)`.
+
+**When it does not fire.** Anything missing or unexpected leaves the session
+running. On the `cw.cli.stop_hook` logger, `idle_teammate_rule
+job_state_unexpected` (WARNING) means the job state could not be read or does
+not list a teammate, which is what a harness change would look like.
+`idle_teammate_rule waiting` (DEBUG) means something is still working. For the
+backstop, `idle_teammate_completion spared` (DEBUG) names the reason. The job
+state file holds a credential: do not paste it into a ticket.
+
 ## 7. Cross-references
 
 - [`docs/dispatch-runbook.md`](dispatch-runbook.md) — full end-to-end dispatch procedure.
@@ -947,6 +989,7 @@ DAEMON session (`reason` names the branch: `gate_job_running`, `background_tasks
 - `src/cw/cli/stop_hook/command.py:_page_sentinel_unroutable` — the §6d page; `src/cw/cli/stop_hook/staged_emit.py:_peek_staged_emit_result` — the lock-free staged-result peek on the `background_tasks` path.
 - `src/cw/reconcile/idle/_detect.py:_staged_emit_candidate` — the §6d idle-sweep backstop producer.
 - `src/cw/reconcile/fix_session_finished.py:sweep_finished_fix_sessions` — the §6h finished fix-session completion; `src/cw/cli/stop_hook/early_return.py:record_stop_early_return` — the §6h Stop-hook early-return trail.
+- `src/cw/cli/stop_hook/idle_teammates.py:idle_teammates_only`, `src/cw/reconcile/idle_teammate_completion.py:sweep_idle_teammate_sessions` — the §6i rule and its backstop.
 - `src/cw/reconcile/emitted_result.py:route_emitted_result` — the shared staged-result router (#2704); `src/cw/cli/spawn.py:_route_staged_emit_result` is `cw spawn close`'s caller of it.
 - `src/cw/models/park_comment_marker.py` — the marker model and its reader.
 - `src/cw/reconcile/_shared/_transcripts.py:_locate_session_transcript` — transcript path resolver.

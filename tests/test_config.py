@@ -4099,6 +4099,13 @@ _REMOVED_GUARD_KEYS = (
     "busy_wait_guard_window_seconds",
     "background_tool_guard_enabled",
 )
+_SPAWN_GUARD_KEY = "subagent_spawn_guard_enabled"
+_SPAWN_GUARD_REMOVED = (
+    "the 'subagent_spawn_guard_enabled' setting was removed (#4597, RFC 0028 G2):"
+    " cw no longer refuses a named subagent spawn; delete this key from"
+    " orchestrator.yaml, or from the lane in clients.yaml. cw wrote this line into"
+    " the orchestrator.yaml it generated, so deleting it is safe"
+)
 
 
 @pytest.mark.parametrize("key", _REMOVED_GUARD_KEYS)
@@ -4158,8 +4165,52 @@ def test_every_removed_guard_key_is_named_in_one_error(tmp_config_dir: Path) -> 
     assert all(f"'{key}'" in str(excinfo.value) for key in _REMOVED_GUARD_KEYS)
 
 
-def test_default_orchestrator_yaml_loads(tmp_config_dir: Path) -> None:
-    assert load_orchestrator_config().subagent_spawn_guard_enabled is True
+class TestRemovedSpawnGuardKey:
+    """#4597 (RFC 0028 G2): the named-spawn switch fails to load, by name."""
+
+    @pytest.mark.parametrize("value", ["true", "false", "null", "5"])
+    def test_orchestrator_yaml_setting_the_key_does_not_load(
+        self, tmp_config_dir: Path, value: str
+    ) -> None:
+        _write_global_toggle(tmp_config_dir, _SPAWN_GUARD_KEY, value)
+
+        with pytest.raises(ConfigValidationError) as excinfo:
+            load_orchestrator_config()
+
+        message = str(excinfo.value)
+        assert _SPAWN_GUARD_REMOVED in message
+        assert "Extra inputs are not permitted" not in message
+
+    @pytest.mark.parametrize("value", [True, False, None, 5])
+    def test_lane_setting_the_key_does_not_load(
+        self, tmp_config_dir: Path, value: object
+    ) -> None:
+        write_clients_yaml(
+            ClientSpec(
+                "acme",
+                tmp_config_dir / "ws",
+                lanes=[{"name": "fast", _SPAWN_GUARD_KEY: value}],
+            ),
+            ensure_workspaces=True,
+        )
+
+        with pytest.raises(ConfigValidationError) as excinfo:
+            load_clients()
+
+        message = str(excinfo.value)
+        assert _SPAWN_GUARD_REMOVED in message
+        assert "Extra inputs are not permitted" not in message
+
+
+def test_default_orchestrator_yaml_loads_without_the_spawn_guard_key(
+    tmp_config_dir: Path,
+) -> None:
+    from cw.config import _DEFAULT_ORCHESTRATOR_YAML
+
+    assert _SPAWN_GUARD_KEY not in _DEFAULT_ORCHESTRATOR_YAML
+    load_orchestrator_config()
+    generated = tmp_config_dir / ".claude-workspace" / "orchestrator.yaml"
+    assert generated.read_text() == _DEFAULT_ORCHESTRATOR_YAML
 
 
 # ---------------------------------------------------------------------------
@@ -4303,62 +4354,6 @@ class TestCodexFixLoopGrowthGuardConfig:
             LaneConfig.model_validate(
                 {"name": "fast", "codex_fix_loop_growth_guard_enabled": "maybe"}
             )
-
-
-# ---------------------------------------------------------------------------
-# TestSubagentSpawnGuardConfig
-# ---------------------------------------------------------------------------
-
-
-class TestSubagentSpawnGuardConfig:
-    """The #2211 spawn-shape guard's per-lane-with-global-default kill switch."""
-
-    def test_global_default_is_on(self) -> None:
-        """Default-on: a named spawn is refused unless an operator opts out."""
-        from cw.models import OrchestratorConfig
-
-        assert OrchestratorConfig().subagent_spawn_guard_enabled is True
-
-    def test_lane_override_defaults_to_none(self) -> None:
-        """None on a lane means "inherit"."""
-        from cw.models import LaneConfig
-
-        assert LaneConfig(name="fast").subagent_spawn_guard_enabled is None
-
-    def test_global_override_round_trips(self) -> None:
-        from cw.models import OrchestratorConfig
-
-        config = OrchestratorConfig.model_validate(
-            {"subagent_spawn_guard_enabled": False}
-        )
-
-        assert config.subagent_spawn_guard_enabled is False
-
-    def test_lane_override_round_trips_via_clients_yaml(
-        self, tmp_config_dir: Path
-    ) -> None:
-        """A lane block in clients.yaml loads the override independently."""
-        ws_dir = tmp_config_dir / "ws"
-        ws_dir.mkdir()
-        clients_path = tmp_config_dir / ".config" / "cw" / "clients.yaml"
-        clients_path.write_text(
-            "clients:\n"
-            "  acme:\n"
-            f"    workspace_path: {ws_dir}\n"
-            "    lanes:\n"
-            "      - name: fast\n"
-            "        subagent_spawn_guard_enabled: false\n"
-        )
-
-        lane = load_clients()["acme"].lanes[0]
-
-        assert lane.subagent_spawn_guard_enabled is False
-
-    def test_default_template_documents_the_key(self) -> None:
-        """A fresh orchestrator.yaml names the kill switch inline."""
-        from cw.config import _DEFAULT_ORCHESTRATOR_YAML
-
-        assert "subagent_spawn_guard_enabled: true" in _DEFAULT_ORCHESTRATOR_YAML
 
 
 # ---------------------------------------------------------------------------

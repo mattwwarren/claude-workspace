@@ -263,12 +263,6 @@ class OrchestratorConfig(BaseModel):
     # what keeps a stale settle from silently suppressing a re-raised finding once
     # the fuzzy tier is live (ADR-0016).
     disposition_drift_check_enabled: bool = True
-    # Global default for the `cw agent-spawn-pre` named-spawn refusal (#2688),
-    # overridable per lane (LaneConfig.subagent_spawn_guard_enabled).
-    # Default-ON: a spawn that sets `name` goes idle instead of returning and
-    # strands the worker's session, and the check fails open on every shape it
-    # cannot classify.
-    subagent_spawn_guard_enabled: bool = True
     # Elapsed seconds before reconcile attempts to route an emitted-but-unrouted
     # sentinel (signal_stop never fired). A re-check delay, not a disposition
     # timer: an emitted sentinel is positive evidence the worker completed.

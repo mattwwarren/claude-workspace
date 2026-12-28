@@ -1,7 +1,5 @@
 """Doc-structure guards for the #2211 read-only-helper rule and spawn typing.
 
-Pairs the code-level guard (``tests/test_cli_subagent_policy.py``) with the
-prose half, mirroring ``tests/test_impl_guard_staleness_docs.py``'s pattern.
 Two distinct things are pinned here:
 
 1. the ``Read Only Helper`` agent's tool allowlist, which is the *capability*
@@ -22,8 +20,8 @@ is behavior-preserving. Registering any of the six as real agents was #2253's
 question, and #2253 decided they stay prompt-defined roles;
 ``TestReviewSweepSitesAreTyped`` pins that decision.
 
-Typing a spawn and never forking are advice (#4596, RFC 0028 G1). cw refuses
-only a named spawn (#2688).
+Typing a spawn, never forking and never setting ``name`` are advice (#4596,
+#4597, RFC 0028). cw refuses no spawn.
 """
 
 from __future__ import annotations
@@ -105,14 +103,12 @@ class TestImplDocSpawnRules:
 
         assert "Read-only helper spawns: capability, not instruction (#2211)" in content
 
-    def test_appendix_states_fork_and_untyped_are_not_refused(self) -> None:
-        """#4596 removed both refusals; the docs must not promise them."""
-        section = _norm(_appendix_refusal_section())
+    def test_appendix_states_no_spawn_is_refused(self) -> None:
+        """#4596 and #4597 removed every refusal; the docs must not promise one."""
+        content = _norm(_appendix("impl"))
 
-        assert "A fork, a blank `subagent_type` and an omitted one are allowed" in (
-            section
-        )
-        assert "→ **refused**" not in section
+        assert "`cw agent-spawn-pre` counts a spawn and refuses none" in content
+        assert "refused, exit 2" not in content
 
     def test_appendix_drops_the_open_2253_phrasing(self) -> None:
         content = _appendix("impl")
@@ -120,35 +116,28 @@ class TestImplDocSpawnRules:
         assert "ordered behind this ticket" not in content
         assert "gets its own answer rather than a" not in content
 
-    def test_appendix_documents_the_config_kill_switch(self) -> None:
-        assert "subagent_spawn_guard_enabled" in _appendix("impl")
+    @pytest.mark.parametrize("stage", ["impl", "review"])
+    def test_no_doc_names_the_removed_kill_switch(self, stage: str) -> None:
+        assert "subagent_spawn_guard_enabled" not in _appendix(stage)
+        assert "subagent_spawn_guard_enabled" not in _cmd(f"auto-dev-{stage}.md")
 
-    def test_appendix_states_the_residual_gaps(self) -> None:
-        content = _appendix("impl")
-
-        for gap in ("R1", "R4"):
-            assert gap in content
+    def test_appendix_states_the_residual_gap(self) -> None:
+        assert "**R1 — " in _appendix("impl")
 
     def test_appendix_points_at_the_deferred_half(self) -> None:
         assert "#2248" in _appendix("impl")
 
 
-def _appendix_refusal_section() -> str:
-    """The impl appendix's "What `cw agent-spawn-pre` refuses" section."""
-    return _section_between(
-        _appendix("impl"),
-        "### What `cw agent-spawn-pre` refuses",
-        "### The config gate",
-    )
-
-
 class TestNamedSpawnDocs:
-    """#2688: a named spawn is an idle teammate that strands the session."""
+    """#2688: a named spawn is an idle teammate; the advice against it stays."""
 
     def test_impl_doc_forbids_a_named_spawn(self) -> None:
         content = _cmd("auto-dev-impl.md")
 
         assert "Never set `name` on an Agent spawn (#2688)" in content
+
+    def test_impl_doc_claims_no_named_spawn_refusal(self) -> None:
+        assert "refuses a named spawn" not in _cmd("auto-dev-impl.md")
 
     def test_impl_doc_says_untyped_not_unnamed(self) -> None:
         """ "Unnamed" meant "no ``subagent_type``"; with the ``name`` rule it
@@ -158,23 +147,27 @@ class TestNamedSpawnDocs:
         assert "An untyped or forked spawn takes no `cw` roster entry" in content
         assert "An unnamed or forked spawn" not in content
 
-    def test_appendix_refusal_list_names_the_named_spawn(self) -> None:
-        section = _appendix_refusal_section()
+    def test_appendix_says_when_a_teammate_stops_holding_the_session(self) -> None:
+        section = _norm(
+            _section_between(
+                _appendix("impl"),
+                "### Named spawns / idle teammates (#2688)",
+                "### Residual gaps",
+            )
+        )
 
-        assert "non-blank `name`" in section
-        assert "refused, exit 2" in section
+        assert "result is staged or routed" in section
+        assert "not yet captured" not in section
+        assert "Backstop" in section
 
-    def test_appendix_carries_the_named_spawn_subsection(self) -> None:
-        content = _appendix("impl")
+    @pytest.mark.parametrize("appendix", [True, False])
+    def test_review_docs_do_not_say_the_session_never_completes(
+        self, *, appendix: bool
+    ) -> None:
+        text = _norm(_appendix("review") if appendix else _cmd("auto-dev-review.md"))
 
-        assert "Named spawns / idle teammates (#2688)" in content
-        assert "#2710" in content
-
-    def test_appendix_still_states_the_kill_switch(self) -> None:
-        content = _appendix("impl")
-        start = content.index("Named spawns / idle teammates (#2688)")
-
-        assert "subagent_spawn_guard_enabled" in content[start:]
+        assert "session is never completed either" not in text
+        assert "until its result is routed" in text
 
 
 class TestAgentSpawnRule:

@@ -139,10 +139,8 @@ def _build_hook_settings(context_path: Path) -> dict[str, dict[str, list[object]
             # The one PreToolUse hook (#1646): stamp an unresolved-subagent-
             # spawn marker before the spawn starts. The matching PostToolUse
             # decrement was removed by #1947 -- see the re-verification note
-            # above _AGENT_TOOL_MATCHER. In a headless worker the same command
-            # refuses a spawn that sets `name` (#2688), unless
-            # subagent_spawn_guard_enabled is off. No other hook refuses a tool
-            # call: RFC 0028 D-11 leaves restrictions to the harness.
+            # above _AGENT_TOOL_MATCHER. No hook cw writes refuses a tool call:
+            # RFC 0028 D-11 leaves restrictions to the harness.
             "PreToolUse": [
                 {
                     "matcher": _AGENT_TOOL_MATCHER,

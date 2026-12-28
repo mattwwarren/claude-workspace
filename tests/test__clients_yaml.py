@@ -150,7 +150,7 @@ class TestRoundTrip:
             "priority": 5,
             "reap_policy": ReapPolicy.AUTO,
             "gate_recipes": {"auto_approve_clean_review": True},
-            "subagent_spawn_guard_enabled": False,
+            "disposition_drift_check_enabled": False,
             "park_on_abandoned_exit": {"park_on_abandoned_exit": True},
         }
         lane: LaneConfig | dict[str, object] = (
@@ -162,7 +162,7 @@ class TestRoundTrip:
 
         assert loaded == [LaneConfig.model_validate(fields)]
         assert loaded[0].reap_policy is ReapPolicy.AUTO
-        assert loaded[0].subagent_spawn_guard_enabled is False
+        assert loaded[0].disposition_drift_check_enabled is False
 
     def test_extra_raw_keys(self) -> None:
         write_clients_yaml(
@@ -281,27 +281,36 @@ class TestCodexFixLoopEnabledTriState:
 
 
 _FIDELITY_CASES = {
-    "tracker_gate": ClientConfig(
-        name="gated",
-        workspace_path=Path("/tmp/ws-gated"),
-        tracker_mcp_gate=TrackerMcpGateConfig(enabled=True, plugin_id="tracker@mkt"),
+    # ``tracker_mcp_gate`` is accepted on input only, so these validate a mapping.
+    "tracker_gate": ClientConfig.model_validate(
+        {
+            "name": "gated",
+            "workspace_path": Path("/tmp/ws-gated"),
+            "tracker_mcp_gate": TrackerMcpGateConfig(
+                enabled=True, plugin_id="tracker@mkt"
+            ),
+        }
     ),
     # #3055: a servers-only gate (no plugin_id) and a plugin_id+servers gate.
-    "tracker_gate_servers_only": ClientConfig(
-        name="gated-servers",
-        workspace_path=Path("/tmp/ws-gated-servers"),
-        tracker_mcp_gate=TrackerMcpGateConfig(
-            enabled=True, servers={"opencode": "linear"}
-        ),
+    "tracker_gate_servers_only": ClientConfig.model_validate(
+        {
+            "name": "gated-servers",
+            "workspace_path": Path("/tmp/ws-gated-servers"),
+            "tracker_mcp_gate": TrackerMcpGateConfig(
+                enabled=True, servers={"opencode": "linear"}
+            ),
+        }
     ),
-    "tracker_gate_plugin_and_servers": ClientConfig(
-        name="gated-both",
-        workspace_path=Path("/tmp/ws-gated-both"),
-        tracker_mcp_gate=TrackerMcpGateConfig(
-            enabled=True,
-            plugin_id="tracker@mkt",
-            servers={"opencode": "linear", "codex": "linear"},
-        ),
+    "tracker_gate_plugin_and_servers": ClientConfig.model_validate(
+        {
+            "name": "gated-both",
+            "workspace_path": Path("/tmp/ws-gated-both"),
+            "tracker_mcp_gate": TrackerMcpGateConfig(
+                enabled=True,
+                plugin_id="tracker@mkt",
+                servers={"opencode": "linear", "codex": "linear"},
+            ),
+        }
     ),
     "occupancy_false": ClientConfig(
         name="occ", workspace_path=Path("/tmp/ws-occ"), occupancy_gate_enabled=False

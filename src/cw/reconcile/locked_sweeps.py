@@ -9,9 +9,9 @@ straight-line from ``_reconcile_locked`` in a fixed order:
   snapshot ``reconcile()`` captured, #2550).
 - ``_run_post_guard_sweeps`` — after the outage guard: session-id backfill
   and supervisor check, the RUNNING-row advisories, the emitted-sentinel
-  router, the finished fix-session completion (#4034), liveness, the
-  permission-wait page, the shipped release and routed-result page, and the
-  mid-turn usage-limit sweep.
+  router, the finished fix-session completion (#4034), the idle-teammate
+  completion (#4597), liveness, the permission-wait page, the shipped release
+  and routed-result page, and the mid-turn usage-limit sweep.
 - ``_run_terminal_backstops_and_sweeps`` — both terminal tails (with and
   without phantoms): the TicketTask backstops and the RFC 0008 capstone
   sweeps.
@@ -42,6 +42,7 @@ from cw.reconcile.escalation import run_escalation_sweep
 from cw.reconcile.fix_session_finished import sweep_finished_fix_sessions
 from cw.reconcile.gate_recipes import run_gate_recipes
 from cw.reconcile.idle import _act_on_idle_candidates, _detect_idle_candidates
+from cw.reconcile.idle_teammate_completion import sweep_idle_teammate_sessions
 from cw.reconcile.leaked_workers import sweep_leaked_daemon_workers
 from cw.reconcile.liveness import record_session_liveness_changes
 from cw.reconcile.local import (
@@ -190,9 +191,9 @@ def _run_post_guard_sweeps(
     snapshot's capture time (#2550); it goes to the mid-turn usage-limit sweep
     so an in-flight act does not read a session spawned or resumed after the
     capture as stopped (its ref may postdate the roster), and to the finished
-    fix-session completion for the same reason. ``None`` (the default) spares
-    no session. *agents* is the unfiltered roster entries of
-    that same tick snapshot; the permission-wait page reads them for the
+    fix-session and idle-teammate completions for the same reason. ``None``
+    (the default) spares no session. *agents* is the unfiltered roster entries
+    of that same tick snapshot; the permission-wait page reads them for the
     fields *native_live* / *surface_to_full* drop. A failed roster read that
     does not stop the tick leaves all three empty. Returns the tickets the
     mid-turn usage-limit sweep reverted to PENDING.
@@ -232,6 +233,20 @@ def _run_post_guard_sweeps(
         tasks=tasks,
         now=now,
         config=config,
+        deferred=deferred,
+        roster_captured_at=roster_captured_at,
+    )
+
+    # Idle-teammate completion (#4597): a session whose result is already routed
+    # and that only idle teammates hold open. Evidence from the roster status
+    # and a fresh job-state read (ADR-0014 Clarification (#4597)); not
+    # reap_policy-gated (ADR-0006 amendment). Runs before the shipped release
+    # and the routed-result page, so neither sees a session it closed.
+    sweep_idle_teammate_sessions(
+        state,
+        agents=agents,
+        surface_to_full=surface_to_full,
+        now=now,
         deferred=deferred,
         roster_captured_at=roster_captured_at,
     )

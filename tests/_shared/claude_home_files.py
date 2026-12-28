@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 _CLAUDE_HOME_FIXTURES = (
     Path(__file__).resolve().parent.parent / "fixtures" / "claude_home"
 )
+_TEAMMATE_CAPTURE = _CLAUDE_HOME_FIXTURES.parent / "stop_payload_teammate_capture.json"
 #: The project key the captured ``claude.json`` fixture redacts.
 _FIXTURE_PROJECT_KEY = "<PROJECT_ROOT>"
 _REGISTRY_RELPATH = Path(".claude") / "plugins" / "installed_plugins.json"
@@ -192,6 +193,28 @@ def write_context_files(
         rule_path = claude_dir / "rules" / f"{rel}.md"
         rule_path.parent.mkdir(parents=True, exist_ok=True)
         rule_path.write_text(text, encoding="utf-8")
+
+
+def load_teammate_capture() -> dict[str, Any]:
+    """A fresh parse of the idle-teammate capture (#4597, Claude Code 2.1.358).
+
+    Holds the Stop payloads and job states of a session whose teammates work,
+    idle, or idle with something of their own still running. Values are
+    redacted; no key was added, removed or retyped. ``Any`` is the captured
+    external JSON being returned as written.
+    """
+    capture: dict[str, Any] = json.loads(_TEAMMATE_CAPTURE.read_text(encoding="utf-8"))
+    return capture
+
+
+def nested_subagent_job_state(moment: str) -> dict[str, Any]:
+    """The job state at *moment* of the nested-subagent capture (#4597).
+
+    That capture stores ``fan`` beside a trimmed ``job_state``; the harness
+    keeps both in one file.
+    """
+    block = load_teammate_capture()["idle_teammate_with_running_subagent"][moment]
+    return {**block["job_state"], "fan": block["fan"]}
 
 
 def write_job_state(

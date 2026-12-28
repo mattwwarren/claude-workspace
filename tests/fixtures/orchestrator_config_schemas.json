@@ -807,18 +807,6 @@
      "default": null,
      "title": "Disposition Drift Check Enabled"
     },
-    "subagent_spawn_guard_enabled": {
-     "anyOf": [
-      {
-       "type": "boolean"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Subagent Spawn Guard Enabled"
-    },
     "pipeline": {
      "anyOf": [
       {
@@ -1589,11 +1577,6 @@
      "title": "Disposition Drift Check Enabled",
      "type": "boolean"
     },
-    "subagent_spawn_guard_enabled": {
-     "default": true,
-     "title": "Subagent Spawn Guard Enabled",
-     "type": "boolean"
-    },
     "sentinel_unrouted_check_seconds": {
      "default": 300,
      "title": "Sentinel Unrouted Check Seconds",
@@ -2054,18 +2037,6 @@
        ],
        "default": null,
        "title": "Disposition Drift Check Enabled"
-      },
-      "subagent_spawn_guard_enabled": {
-       "anyOf": [
-        {
-         "type": "boolean"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Subagent Spawn Guard Enabled"
       },
       "pipeline": {
        "anyOf": [
@@ -3554,11 +3525,6 @@
      "title": "Disposition Drift Check Enabled",
      "type": "boolean"
     },
-    "subagent_spawn_guard_enabled": {
-     "default": true,
-     "title": "Subagent Spawn Guard Enabled",
-     "type": "boolean"
-    },
     "sentinel_unrouted_check_seconds": {
      "default": 300,
      "title": "Sentinel Unrouted Check Seconds",
@@ -4021,18 +3987,6 @@
      "default": null,
      "title": "Disposition Drift Check Enabled"
     },
-    "subagent_spawn_guard_enabled": {
-     "anyOf": [
-      {
-       "type": "boolean"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Subagent Spawn Guard Enabled"
-    },
     "pipeline": {
      "anyOf": [
       {
@@ -4280,7 +4234,6 @@
    "event_archive_retention_days": 30,
    "reap_policy": "signal_only",
    "disposition_drift_check_enabled": true,
-   "subagent_spawn_guard_enabled": true,
    "sentinel_unrouted_check_seconds": 300,
    "max_parallel_clients": null,
    "per_client_ceiling": {},
@@ -4374,7 +4327,6 @@
    "description": "",
    "reap_policy": null,
    "disposition_drift_check_enabled": null,
-   "subagent_spawn_guard_enabled": null,
    "pipeline": null,
    "worker_profile": null,
    "signoff": null,

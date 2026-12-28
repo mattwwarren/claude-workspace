@@ -87,14 +87,18 @@ the default. The daemon stops that are not gated (including the merged-PR,
 routed-sentinel and foreign-result completions and the leaked-worker sweep) act
 on workers whose owning session is terminal, or absent and evidenced orphaned
 (#2670: older than the 180 s grace and homed inside a configured client's cw
-worktree base; an unevidenced worker is spared). Two exceptions stop a
+worktree base; an unevidenced worker is spared). Three exceptions stop a
 worker whose session was live at detect time. The shipped release (#2715,
 ADR-0006 amendment) acts only on a recorded `shipped` result whose own PR is
 OPEN or MERGED, and fails closed on an absent, unreadable or foreign drain
 stamp. The finished fix-session completion (#4034, ADR-0006 amendment and
 ADR-0014 `Clarification (#4034)`) acts only on a FIX-purpose session whose
 harness roster entry reports `state == "done"` and that a RUNNING row still
-names as its fix dispatch, and fails closed on every unevidenced case. Callers must count `BLOCKED_ON_USER`/`REAP_PROPOSED` sessions as
+names as its fix dispatch, and fails closed on every unevidenced case. The
+idle-teammate completion (#4597, ADR-0006 amendment and ADR-0014
+`Clarification (#4597)`) acts only on a session whose result is already routed
+and that the harness roster and job state show held open by idle teammates
+alone, and fails closed the same way. Callers must count `BLOCKED_ON_USER`/`REAP_PROPOSED` sessions as
 occupying capacity — a stalled, signal-only session does not free its slot
 just because it stopped making progress. That sentence now governs the
 per-client (session) ceiling: `counts_toward_client_ceiling`
@@ -130,7 +134,9 @@ evidence-triggered exceptions where an age is one of the gates:
 `state == "done"` is the trigger and the transcript quiet time only delays).
 A third, `Clarification (#4539)`, is not evidence-triggered: an operator ruling
 bounds the finalize CI-evidence wait by the clock, and expiry only ends the wait
-in the park the run would have taken anyway.
+in the park the run would have taken anyway. `Clarification (#4597)` (sessions
+only idle teammates hold open) compares no age: it records an automatic
+completion that rests on harness state and a routed result.
 
 See `docs/adr/0006-reaping-is-gated-by-an-authority.md`,
 `docs/adr/0009-branch-absence-is-diagnostic-not-completion.md`, and
@@ -439,7 +445,9 @@ cites one of these.
     sweep's age gate (ADR-0014 `Clarification (#3256)`) and the finished
     fix-session completion's settle delay (ADR-0014
     `Clarification (#4034)`), and the finalize CI-evidence wait's bound
-    (ADR-0014 `Clarification (#4539)`, operator ruling). — Source:
+    (ADR-0014 `Clarification (#4539)`, operator ruling). The idle-teammate
+    completion (ADR-0014 `Clarification (#4597)`) is evidence-triggered and
+    reads no age. — Source:
     `docs/adr/0014-timers-never-destroy-work.md`
 14. Lock discipline: state-file locks are acquired in non-decreasing rank
     (`sessions_lock`, then STATE locks, then the review ledger lock, then a
