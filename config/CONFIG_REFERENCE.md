@@ -1430,8 +1430,8 @@ lanes:
   login, so a resolutions comment it writes (without the
   `<!-- cw-agent-authored -->` marker) counts as operator-written; the
   mechanism is unchanged (ADR-0020), and for plan approvals the orchestrator
-  posts the audit comment `cw dev-queue approve` prints, which carries the marker. Sentences such as "do not add `foo_bar`" or
-  "no new lock" become forbidden tokens or detector kinds, and a cycle that
+  posts the audit comment `cw dev-queue approve` prints, which carries the
+  marker. Sentences such as "do not add `foo_bar`" or "no new lock" become forbidden tokens or detector kinds, and a cycle that
   **introduces** one in non-test source (a new file at that path, a new
   identifier, or a net-new lock or state file) parks. Mentioning a token in
   documentation never parks, and a token the file already contained never parks
