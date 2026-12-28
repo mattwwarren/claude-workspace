@@ -27,6 +27,7 @@ from cw.models import (
     ReapReason,
     SessionStatus,
 )
+from cw.posted_comments import store_result_claims
 from cw.queue_rows import _is_backstop_exempt
 from cw.reconcile._shared import (
     _DIRTY_WORKTREE_REASON,
@@ -194,6 +195,9 @@ def _apply_phantom_queue_mutations(
                 salvaged_result = salvaged_result_by_ticket[task.ticket_id]
                 last_result = salvaged_result.model_dump(mode="json")
                 reason = _result_blocker_reason(salvaged_result)
+                store_result_claims(
+                    store.tasks, task, last_result, session_id=task.session_id
+                )
                 transition_task_status(
                     task,
                     _queue_status_for_salvaged(salvaged_result),

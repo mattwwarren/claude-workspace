@@ -1826,6 +1826,41 @@ class TestParkMarkerPoisonClearDoorRefusal:
         assert recovered == ["GEN-1"]
         return load_dev_queue().tasks[0]
 
+    @pytest.mark.parametrize("arm", ["salvage", "refusal"])
+    @pytest.mark.parametrize("row_session_id", ["sess-1", None])
+    def test_stores_posted_ids_on_every_row(
+        self,
+        tmp_config_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        arm: str,
+        row_session_id: str | None,
+    ) -> None:
+        from cw.reconcile.concierge import _act_on_park_marker_poison_candidates
+
+        task = _make_task(disposition=None, attempts=1, session_id=row_session_id)
+        sibling = _make_task(disposition=None, attempts=1, session_id=None)
+        sibling.status = QueueItemStatus.CANCELLED
+        save_dev_queue(DevQueueStore(tasks=[task, sibling]))
+        save_state(CwState(sessions=[]))
+        payload = _shipped_salvage_payload()
+        payload["posted_comment_ids"] = ["IC_claim"]
+        closed = (
+            (True, AutoDevResult.model_validate(payload), None)
+            if arm == "salvage"
+            else (False, None, self._refusal(payload))
+        )
+        monkeypatch.setattr(
+            f"{_PARK_MARKER_POISON}._close_confirmed_dead_session",
+            lambda *_a, **_kw: closed,
+        )
+
+        _act_on_park_marker_poison_candidates([self._candidate()], now=_NOW)
+
+        assert [
+            [(claim.comment_id, claim.session_id) for claim in row.posted_comments]
+            for row in load_dev_queue().tasks
+        ] == [[("IC_claim", "sess-1")], [("IC_claim", "sess-1")]]
+
     def test_routes_routable_foreign_autodev_result(
         self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

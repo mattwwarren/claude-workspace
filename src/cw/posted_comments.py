@@ -184,6 +184,22 @@ def union_posted_comments(
     return bool(added)
 
 
+def store_result_claims(
+    rows: Iterable[TicketTask],
+    task: TicketTask,
+    result: Mapping[str, object],
+    *,
+    session_id: str | None,
+) -> None:
+    """Keep *result*'s reported ids on *task* and its sibling rows.
+
+    For a route that moves a row off a result it already holds the lock for.
+    Call before the row advances. No I/O: the caller saves.
+    """
+    union_posted_comments(task, result, session_id=session_id or "")
+    spread_posted_comments(rows, task)
+
+
 def _row_for_session(
     store: DevQueueStore, ticket_id: str, session: Session
 ) -> TicketTask | None:
