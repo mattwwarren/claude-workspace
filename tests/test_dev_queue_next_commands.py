@@ -375,6 +375,12 @@ _SHIP_CAVEAT = (
 )
 _GUIDED = {
     "worktree_setup_failed": ("A worktree_setup command failed, so no worker started."),
+    "plan_copy_write_failed": (
+        "cw could not write its copy of .cw/plan.md, so the ticket was not advanced"
+        " past plan. The blocked reason names the path and the error. Fix the cw"
+        " state directory (space, ownership, permissions), then `cw dev-queue"
+        " requeue`."
+    ),
     "review_capability_unmet": (
         "The REVIEW lane's runner does not declare every runtime capability the"
         " client's review.engine requires, so the row was refused before any"

@@ -2287,6 +2287,18 @@
      "default": null,
      "title": "Plan Approved Fingerprint"
     },
+    "plan_copy_fingerprint": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Plan Copy Fingerprint"
+    },
     "scope_drift_approved_extra_files": {
      "anyOf": [
       {
@@ -5390,6 +5402,18 @@
        ],
        "default": null,
        "title": "Plan Approved Fingerprint"
+      },
+      "plan_copy_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Copy Fingerprint"
       },
       "scope_drift_approved_extra_files": {
        "anyOf": [
@@ -8590,6 +8614,18 @@
        "default": null,
        "title": "Plan Approved Fingerprint"
       },
+      "plan_copy_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Copy Fingerprint"
+      },
       "scope_drift_approved_extra_files": {
        "anyOf": [
         {
@@ -9648,7 +9684,7 @@
    "description": "Persisted dev-queue state holding TicketTasks.",
    "properties": {
     "schema_version": {
-     "default": 68,
+     "default": 69,
      "title": "Schema Version",
      "type": "integer"
     },
@@ -12148,6 +12184,18 @@
      ],
      "default": null,
      "title": "Plan Approved Fingerprint"
+    },
+    "plan_copy_fingerprint": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Plan Copy Fingerprint"
     },
     "scope_drift_approved_extra_files": {
      "anyOf": [
@@ -15252,6 +15300,18 @@
        "default": null,
        "title": "Plan Approved Fingerprint"
       },
+      "plan_copy_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Copy Fingerprint"
+      },
       "scope_drift_approved_extra_files": {
        "anyOf": [
         {
@@ -16309,7 +16369,7 @@
    "description": "Persisted dev-queue state holding TicketTasks.",
    "properties": {
     "schema_version": {
-     "default": 68,
+     "default": 69,
      "title": "Schema Version",
      "type": "integer"
     },

@@ -32,6 +32,7 @@ from cw.dev_queue.dispositions import (
     GATE_TIMEOUT_DISPOSITION,
     HOLD_DISPOSITIONS,
     LEGACY_ADOPT_PR_NOT_GREEN_DISPOSITION,
+    PLAN_COPY_WRITE_FAILED_DISPOSITION,
     REVIEW_APPROVAL_GATE_DISPOSITION,
     REVIEW_CAPABILITY_UNMET_DISPOSITION,
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
@@ -129,6 +130,8 @@ _GATED: list[tuple[str, str | None]] = [
     (REVIEW_CAPABILITY_UNMET_DISPOSITION, None),
     # #4445: a failed worktree_setup command waits on a fix and a requeue.
     (WORKTREE_SETUP_FAILED_DISPOSITION, None),
+    # #4600: a plan copy cw could not write waits on a state-directory fix.
+    (PLAN_COPY_WRITE_FAILED_DISPOSITION, None),
     # #3216: an unsupported review backend waits on a config or manifest fix.
     (REVIEW_ENGINE_UNSUPPORTED_DISPOSITION, None),
     # #3055: the pre-dispatch tracker-MCP gate park waits on a config fix
@@ -927,6 +930,13 @@ def test_doctor_help_lists_the_gate_timeout_park() -> None:
 
     assert result.exit_code == 0
     assert "gate_timeout" in result.output
+
+
+def test_doctor_help_lists_the_plan_copy_write_failed_park() -> None:
+    result = CliRunner().invoke(main, ["doctor", "--help"])
+
+    assert result.exit_code == 0
+    assert "plan_copy_write_failed" in result.output
 
 
 def test_doctor_help_lists_the_gate_not_run_park() -> None:

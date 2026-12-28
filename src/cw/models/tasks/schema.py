@@ -329,11 +329,19 @@ from cw.models.enums import Stage
 #      carried obligations the old ledger held (the file stays on disk but
 #      nothing points at it). Take the next free number at merge if another
 #      PR takes v68 first.
+# v69: added TicketTask.plan_copy_fingerprint (GitHub #4600, RFC 0028 H3) — the
+#      fingerprint of the plan cw released past PLAN and copied into its state
+#      directory (cw.plan_copy). A `| None` field with a None default and no
+#      migration filler, so a pre-v69 row loads null and a missing plan is
+#      recovered as before. DOWNGRADE HAZARD: an older cw that re-saves the
+#      queue drops the field, and the row returns to that legacy recovery
+#      (outbox entry, then ticket comment). Take the next free number at merge
+#      if another PR takes v69 first.
 # #4331 (no version bump): removed TicketTask.review_engine_allows; a row
 #      carrying it loads and the key is dropped at the next save.
 # #4506 (no version bump): OperatorResolution.parked_session_id; an older cw
 #      drops it on save and the decision re-parks as before.
-DEV_QUEUE_SCHEMA_VERSION = 68
+DEV_QUEUE_SCHEMA_VERSION = 69
 # Provenance of a v48 review approval: the human `approve` or the gate recipe.
 ReviewApproverKind = Literal["operator", "recipe"]
 DEFAULT_LANE: str = "default"
