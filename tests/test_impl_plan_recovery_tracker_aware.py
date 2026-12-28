@@ -63,9 +63,7 @@ def test_orientation_puts_cws_own_copy_before_the_tracker_fallback() -> None:
     """#4600: the fallback serves only rows cw holds no plan copy for."""
     section = _orientation_section()
     assert CW_COPY_SENTENCE in section
-    assert section.index(CW_COPY_SENTENCE) < section.index(
-        "Fall back to the tracker (#943)"
-    )
+    assert section.index(CW_COPY_SENTENCE) < section.index("Fall back to the tracker")
 
 
 def test_orientation_branches_by_tracker_for_plan_recovery() -> None:

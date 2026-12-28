@@ -227,7 +227,7 @@ def test_no_cw_session_keyed_tmp_path_remains_in_impl_docs() -> None:
 # stale=true bullets pass exactly that one post, as labelled evidence.
 # ---------------------------------------------------------------------------
 
-CARVE_OUT_ANCHOR = "**Regress findings carve-out (#2794):**"
+CARVE_OUT_ANCHOR = "**Regress findings carve-out:**"
 CARVE_OUT_END = "since the existing parts are still passed"
 EXISTING_AGENT_SENTENCE = (
     "An agent-authored comment postdating `HEAD_COMMIT_AT` alone does not "

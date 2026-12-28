@@ -153,7 +153,7 @@ def test_review_send_back_reads_the_grant() -> None:
     bullet = _norm(
         _after(
             _cmd("auto-dev-review.md"),
-            "- **(4c) Operator send-back cross-check (#1730).**",
+            "- **(4c) Operator send-back cross-check.**",
             span=2200,
         )
     )
@@ -202,8 +202,8 @@ def test_impl_appendix_filters_pass_only_licensed_comments() -> None:
 @pytest.mark.parametrize(
     ("doc", "anchor"),
     [
-        ("auto-dev-impl.md", "**Comments are live, not cached (#1794).**"),
-        ("auto-dev-review.md", "**Comments are live, not cached (#1730).**"),
+        ("auto-dev-impl.md", "**Comments are live, not cached.**"),
+        ("auto-dev-review.md", "**Comments are live, not cached.**"),
     ],
 )
 def test_a_failed_helper_is_not_covered_by_the_fetch_warning(

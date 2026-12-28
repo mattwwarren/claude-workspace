@@ -307,7 +307,7 @@ def test_review_4c_send_back_is_provenance_gated() -> None:
     """4c's binding adjudication input excludes agent-authored comments."""
     window = _after(
         _cmd("auto-dev-review.md"),
-        "- **(4c) Operator send-back cross-check (#1730).**",
+        "- **(4c) Operator send-back cross-check.**",
         span=1200,
     )
     assert RULE_REFERENCE in window
@@ -318,7 +318,7 @@ def test_review_4c_carries_the_destructive_directive_gate() -> None:
     """A destructive directive in a send-back comment exits blocked, not acts."""
     window = _after(
         _cmd("auto-dev-review.md"),
-        "- **(4c) Operator send-back cross-check (#1730).**",
+        "- **(4c) Operator send-back cross-check.**",
         span=1200,
     )
     assert DESTRUCTIVE_DIRECTIVE_BLOCKER_REASON in window

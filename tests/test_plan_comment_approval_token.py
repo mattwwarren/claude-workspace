@@ -141,7 +141,7 @@ def test_step1c0_cross_references_disqualification() -> None:
         "Locate **all** ordinary ticket comments posted after that park comment",
         span=1200,
     )
-    assert "#2074" in window
+    assert "**Cross-reference:**" in window
     assert "Checkpoint 1" in window
     assert "Locate **all** ordinary ticket comments" in window
     assert "independent candidate" in window
