@@ -287,10 +287,12 @@ def _prompt(
 # prompt no longer claims a read-only sandbox. #4393 replaced both probe
 # variants with a common conditional repository-read instruction. The claude
 # entry was re-captured by #4595: its prompt no longer claims a tool limit.
+# The codex entry was re-captured on purpose by #4594: its prompt now carries
+# ``CW_POSTS_RULE``, and nothing else in it changed.
 _GOLDEN = {
     "codex": (
-        4413,
-        "67167b9f67b687efdad3047368ca111dfce8a54d1f8ab84af0c1345d601e49d4",
+        4807,
+        "d3850c963b9da2532f82edd7de8dfe3cd1a02751870fa4367f42efe6a39357ae",
     ),
     "claude": (
         4475,
