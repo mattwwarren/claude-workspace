@@ -64,6 +64,7 @@ from cw.doctor.loop_health import (
     _check_timed_out_merged,
 )
 from cw.doctor.merge_gate import _check_merge_gate_disabled
+from cw.doctor.outbox_undelivered import _check_outbox_undelivered
 from cw.doctor.pending_skip_wedge import _check_wedge_pending_worktree_occupied
 from cw.doctor.repo_bare import _check_repo_bare
 from cw.doctor.review_convergence import _check_review_convergence
@@ -485,7 +486,9 @@ def run_doctor(
     report.checks.extend(_check_loop_health())
     report.checks.extend(_check_loop_liveness())
     report.checks.append(_check_loop_code_identity())
-    report.checks.extend([_check_inbox_size(), _check_event_archives()])
+    report.checks.extend(
+        [_check_inbox_size(), _check_event_archives(), *_check_outbox_undelivered()]
+    )
     report.checks.extend(
         [_check_sessions_size(), _check_lock_holds(), _check_sessions_auto_prune()]
     )
