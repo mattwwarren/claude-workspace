@@ -22,8 +22,8 @@ def test_a_blob_without_the_field_loads() -> None:
     assert TicketTask.model_validate(blob).plan_ledger_digest is None
 
 
-def test_schema_version_is_70() -> None:
-    assert DEV_QUEUE_SCHEMA_VERSION == 70
+def test_schema_version_is_71() -> None:
+    assert DEV_QUEUE_SCHEMA_VERSION == 71
 
 
 def test_plan_ledger_digest_sits_after_snapshot_fetched_at() -> None:
