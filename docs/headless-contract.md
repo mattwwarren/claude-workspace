@@ -2572,6 +2572,13 @@ GitHub the file is only a marker: cw never reads it, and the Stop hook or the ne
 helper run fetches the issue again. A file that is not a readable submission moves
 to `.cw/ticket-submissions-rejected/` and records `ticket.snapshot_degraded`.
 
+cw creates the directory with mode 0700 and each file with mode 0600. A file
+with any group or other permission bit is moved aside the same way, and a
+directory with one is refused and left alone, so a file that arrived with a
+branch checkout is not taken as a session's submission. The limit: a checkout
+made under a 077 umask has no such bit, and cw cannot tell its files from its
+own.
+
 ### When the helper fails
 
 A non-zero exit, output that is not JSON, or output without `trust` is

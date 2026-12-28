@@ -135,10 +135,11 @@ def _write(
     retry: bool = False,
 ) -> Path:
     """One spool file, as a session (or anything else in the worktree) writes it."""
-    _spool(worktree).mkdir(parents=True, exist_ok=True)
+    _spool(worktree).mkdir(mode=0o700, parents=True, exist_ok=True)
     path = _spool(worktree) / _name(at, retry=retry)
     text = content if isinstance(content, str) else json.dumps(content)
     path.write_text(text, encoding="utf-8")
+    path.chmod(0o600)
     return path
 
 
@@ -169,6 +170,19 @@ def _raise(error: BaseException) -> Callable[..., Any]:
         raise error
 
     return _fail
+
+
+@pytest.fixture(params=["github_client", "linear_client"])
+def any_client(request: pytest.FixtureRequest) -> str:
+    """The ``acme`` client on GitHub, then on Linear."""
+    request.getfixturevalue(request.param)
+    return str(request.param)
+
+
+def _fetch_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        _fetch, "fetch_issue_snapshot", lambda *_a, **_k: observed_issue_envelope()
+    )
 
 
 # --- recording ---
@@ -665,20 +679,48 @@ def test_an_unreadable_file_is_left(
     assert len(list_pending(worktree)) == 1
 
 
+@pytest.mark.usefixtures("linear_client")
+@pytest.mark.parametrize("mode", [0o644, 0o664, 0o604])
+def test_a_file_cw_did_not_write_is_set_aside(worktree: Path, mode: int) -> None:
+    """A checked-out file has group or other bits; cw's own never does."""
+    seed_queue([make_task()])
+    path = _write(worktree, _envelope())
+    path.chmod(mode)
+    _ingest(worktree)
+    assert queue_row(ACME_TICKET).snapshot_digest is None
+    assert _names_in(worktree / ".cw" / REJECTED_DIR_NAME) == [path.name]
+    assert [p["reason"] for p in _degraded()] == ["invalid"]
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o750, 0o701])
+@pytest.mark.usefixtures("any_client")
+def test_a_shared_spool_directory_is_refused(
+    worktree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    mode: int,
+) -> None:
+    _fetch_ok(monkeypatch)
+    seed_queue([make_task()])
+    path = _write(worktree, _envelope())
+    _spool(worktree).chmod(mode)
+
+    assert list_pending(worktree) == []
+    _ingest(worktree, allow_fetch=True)
+    with pytest.raises(PermissionError, match="group or other access"):
+        append_pending(
+            worktree,
+            client=ACME,
+            ticket_id=ACME_TICKET,
+            session_id=None,
+            document=None,
+        )
+    assert _names_in(_spool(worktree)) == [path.name]
+    assert queue_row(ACME_TICKET).snapshot_digest is None
+    assert "ticket submission directory refused" in caplog.text
+
+
 # --- links and names, on every tracker ---
-
-
-@pytest.fixture(params=["github_client", "linear_client"])
-def any_client(request: pytest.FixtureRequest) -> str:
-    """The ``acme`` client on GitHub, then on Linear."""
-    request.getfixturevalue(request.param)
-    return str(request.param)
-
-
-def _fetch_ok(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        _fetch, "fetch_issue_snapshot", lambda *_a, **_k: observed_issue_envelope()
-    )
 
 
 @pytest.mark.usefixtures("any_client")

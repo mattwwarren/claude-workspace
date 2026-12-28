@@ -19,6 +19,11 @@ names of the submission form are looked at. A file is opened without following
 or blocking, must be regular, and is size-checked before it is parsed. A file
 that fails is moved to ``ticket-submissions-rejected`` beside the spool.
 
+cw creates the spool 0700 and each file 0600. A spool or a file with any group
+or other permission bit was not written by cw, such as one that arrived with a
+branch checkout, and is refused. A checkout under a 077 umask has no such bit
+and is not told apart.
+
 **Concurrency.** A writer only creates new names. A consumer claims a file with
 a non-blocking ``flock`` on the file itself and skips one held elsewhere. A file
 is unlinked only while claimed and only after its own record returned.
@@ -70,6 +75,7 @@ _SUFFIX: Final = ".json"
 _RETRY_SUFFIX: Final = ".retry.json"
 _DIR_MODE: Final = 0o700
 _FILE_MODE: Final = 0o600
+_SHARED_BITS: Final = stat.S_IRWXG | stat.S_IRWXO
 _SCHEMA_VERSION: Final = 1
 
 #: One file: the largest snapshot plus the envelope around it.
@@ -107,7 +113,10 @@ class _InvalidSubmissionError(Exception):
 
 @contextlib.contextmanager
 def _open_dir(worktree: Path, leaf: str, *, create: bool = False) -> Iterator[int]:
-    """A descriptor of ``<worktree>/.cw/<leaf>``; an ``OSError`` for a link."""
+    """A descriptor of ``<worktree>/.cw/<leaf>``.
+
+    An ``OSError`` for a link, and for a spool with group or other bits.
+    """
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
     with contextlib.ExitStack() as stack:
         fd = os.open(worktree, flags)
@@ -118,6 +127,9 @@ def _open_dir(worktree: Path, leaf: str, *, create: bool = False) -> Iterator[in
                     os.mkdir(name, _DIR_MODE, dir_fd=fd)
             fd = os.open(name, flags | os.O_NOFOLLOW, dir_fd=fd)
             stack.callback(os.close, fd)
+        if leaf == SPOOL_DIR_NAME and os.fstat(fd).st_mode & _SHARED_BITS:
+            why = "group or other access"
+            raise PermissionError(errno.EPERM, why)
         yield fd
 
 
@@ -328,8 +340,12 @@ def _claim_one(
         if fd is None:
             return None
         own.callback(os.close, fd)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
             why = "not a regular file"
+            raise _InvalidSubmissionError(why)
+        if mode & _SHARED_BITS:
+            why = "group or other access"
             raise _InvalidSubmissionError(why)
         if not _claim(fd, spool_fd, name):
             return None
