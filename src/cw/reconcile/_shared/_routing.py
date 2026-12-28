@@ -433,8 +433,8 @@ def _apply_sentinel_to_task(
     The lookup matches a RUNNING task (live completion) or a BLOCKED_ON_USER /
     AWAITING_OPERATOR_SIGNOFF task that still carries this session_id (an
     idle-parked or signoff-parked session whose late Stop-hook sentinel
-    finally arrived, #918, #990). A parked task retains its session_id (the
-    idle watchdog does not clear it), so the rescue can re-find it. Returns a
+    finally arrived, #918, #990). A parked task retains its session_id
+    (parking does not clear it), so the rescue can re-find it. Returns a
     ``SentinelRouteOutcome`` -- see its docstring for ``rescued``/``routed``.
 
     A parked row this session owns whose disposition is ``branch_behind_main``

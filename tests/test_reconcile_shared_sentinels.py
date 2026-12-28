@@ -935,6 +935,21 @@ def test_detect_dangling_tool_use_ignores_agent_and_task_tool_names(
     assert _detect_dangling_tool_use(sess) is None
 
 
+def test_apply_tool_use_block_tracks_subagent_spawns_only_when_asked() -> None:
+    """#4636: queue peek opts in to Agent/Task calls; the default skips them."""
+    from cw.reconcile._shared._detectors import _apply_tool_use_block
+
+    block: dict[str, object] = {"type": "tool_use", "id": "tu1", "name": "Agent"}
+    default: dict[str, tuple[str, dict[str, object]]] = {}
+    opted_in: dict[str, tuple[str, dict[str, object]]] = {}
+
+    _apply_tool_use_block(default, block)
+    _apply_tool_use_block(opted_in, block, include_subagent_spawns=True)
+
+    assert default == {}
+    assert opted_in == {"tu1": ("Agent", block)}
+
+
 def test_detect_dangling_tool_use_handles_tool_without_command_input(
     tmp_config_dir: Path,
     tmp_path: Path,
@@ -2065,18 +2080,14 @@ def test_salvage_dispatch_hold_membership_is_single_source_of_truth() -> None:
     from typing import get_args
 
     from cw.auto_dev_result import SALVAGE_HOLD_STATUSES, Status
-    from cw.dispatch.routing import (
-        PAUSED_FOR_USER_INPUT_STATUSES as _DISPATCH_PAUSED,
-    )
-    from cw.dispatch.routing import (
-        SCOPE_GATED_APPROVAL_STATUSES as _DISPATCH_SCOPE_GATED,
-    )
-    from cw.dispatch.routing import STAGE_FAILURE_STATUSES as _DISPATCH_STAGE_FAILURE
+    from cw.dispatch import routing
 
+    # Dispatch's own bindings, which routing imports but does not re-export.
+    dispatch: dict[str, frozenset[str]] = vars(routing)
     dispatch_hold_statuses = (
-        _DISPATCH_SCOPE_GATED
-        | _DISPATCH_PAUSED
-        | _DISPATCH_STAGE_FAILURE
+        dispatch["SCOPE_GATED_APPROVAL_STATUSES"]
+        | dispatch["PAUSED_FOR_USER_INPUT_STATUSES"]
+        | dispatch["STAGE_FAILURE_STATUSES"]
         | frozenset({"merge_pending"})
     )
     for status in get_args(Status):

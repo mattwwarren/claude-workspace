@@ -295,7 +295,7 @@ followup: #170 → merge_gate_blocked, rebased to origin/main, PR #194 opened
 
 The recurring case the sentinel statuses don't cover (#578): the worker
 pushed its branch and emitted a clean sentinel (or finished gates), but the
-session wedged before/at turn-end — task left RUNNING, or watchdog-reverted
+session wedged before/at turn-end — task left RUNNING, or reverted
 to PENDING, while the work is done. Symptoms: transcript silent >20 min with
 the sentinel (or "gates green") as the last event, session still `working`
 in the daemon roster, no PR.

@@ -598,8 +598,9 @@ class SpawnUnregisteredError(CwError):
     After ``claude --bg`` returns a short session id, cw polls the daemon
     roster to verify the supervisor actually adopted the worker. When the id
     is absent after the polling window elapses, this error is raised instead
-    of leaving a phantom RUNNING session that burns a 30-minute idle cycle
-    before the watchdog reaps it.
+    of leaving a phantom RUNNING session for reconcile to find: under the
+    default ``reap_policy: signal_only`` that only proposes a reap and parks
+    the task for the operator.
 
     The caller (dispatch loop) handles it the same as any broad spawn
     failure: revert the task to PENDING for retry. A distinct

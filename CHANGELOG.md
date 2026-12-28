@@ -38,6 +38,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A failed ticket helper run always stops the stage as `ticket helper failed`: an approval gate parks with its gate status, anything else exits `blocked` with `blocker.reason: ticket_helper_failed`. It grants nothing and is never reported as a missing approval or plan. A ticket over a snapshot size cap fails on every run; cut it down first, because `cw dev-queue resolve` and `approve` do not get past a failing helper (#4599).
 - REVIEW and IMPL make a fix edit on a comment's word only when the comment grants `operator_grant` or is a claimed or held send-back (#4599).
 - Codex PLAN off GitHub: no ticket comment closes a park item until the ticket has a snapshot on the row. The ticket-body section and `cw dev-queue resolve` still do (#4599, #4367).
+- `cw queue peek` no longer recommends anything because of a session's age, and no longer mentions a 60-minute timeout, which cw does not enforce. A session with a running gate job, an open tool call or subagent, or background work pending at its last turn end is no longer recommended `STOP` for being idle: it is a `PEEK` whose reason names the wait. A merged PR or a retry loop is still a `STOP`. A session idle for more than 15 minutes with a PR, or with no assistant activity on record, is now a `PEEK` (#4636).
 
 ### Removed
 

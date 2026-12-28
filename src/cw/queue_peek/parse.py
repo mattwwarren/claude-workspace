@@ -2,8 +2,8 @@
 
 Walks a claude-jsonl transcript (or an opencode log) for first/last activity
 timestamps, the last ``AUTO_DEV_RESULT`` sentinel, the sentinel PR, the
-unverified ``gh pr create`` PR candidate and the usage-limit signal. Reads only
-the file it is given.
+unverified ``gh pr create`` PR candidate, the tool calls still without a result
+and the usage-limit signal. Reads only the file it is given.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from cw.auto_dev_result import AutoDevResult, parse_last_block
 from cw.exceptions import USAGE_LIMIT_RE
 from cw.opencode_runner import parse_last_sentinel
 from cw.pr_hydrate import _PR_URL_RE
+from cw.reconcile._shared._detectors import _apply_tool_use_block
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -127,18 +128,33 @@ def _pr_create_ref(
     return ref
 
 
+def _track_pending_tools(
+    record: dict[str, Any], pending: dict[str, tuple[str, dict[str, object]]]
+) -> None:
+    """Apply one record's ``tool_use`` / ``tool_result`` blocks to *pending*."""
+    message = record.get("message")
+    contents = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(contents, list):
+        return
+    for block in contents:
+        if isinstance(block, dict):
+            _apply_tool_use_block(pending, block, include_subagent_spawns=True)
+
+
 def parse_transcript(path: Path) -> dict[str, Any]:
     """Walk the jsonl, return first/last activity timestamps + last sentinel status.
 
     Uses ``auto_dev_result.parse_last_block`` per assistant text block for
     sentinel parsing so the same framing and coercion rules apply here as in
-    the rest of the pipeline.
+    the rest of the pipeline. ``pending_tools`` names the tool calls no
+    ``tool_result`` has answered yet, in transcript order.
     """
     first_user_ts: str | None = None
     last_asst_ts: str | None = None
     last_sentinel: AutoDevResult | None = None
     pr_create_ref: tuple[str, int] | None = None
     create_ids: set[str] = set()
+    pending_tools: dict[str, tuple[str, dict[str, object]]] = {}
     usage_limit_detected = False
 
     try:
@@ -148,6 +164,7 @@ def parse_transcript(path: Path) -> dict[str, Any]:
                     d = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                _track_pending_tools(d, pending_tools)
                 entry_type = d.get("type")
                 ts = d.get("timestamp")
                 if entry_type == "user":
@@ -177,6 +194,7 @@ def parse_transcript(path: Path) -> dict[str, Any]:
             last_sentinel.pr.number if last_sentinel and last_sentinel.pr else None
         ),
         "pr_create_ref": pr_create_ref,
+        "pending_tools": [name for name, _ in pending_tools.values()],
         "usage_limit_detected": usage_limit_detected,
     }
 
@@ -206,6 +224,7 @@ def parse_opencode_transcript(path: Path, ticket_id: str) -> dict[str, Any]:
             "last_sentinel_stage": None,
             "last_pr_number": None,
             "pr_create_ref": None,
+            "pending_tools": [],
             "usage_limit_detected": False,
         }
 
@@ -230,5 +249,6 @@ def parse_opencode_transcript(path: Path, ticket_id: str) -> dict[str, Any]:
             last_sentinel.pr.number if last_sentinel and last_sentinel.pr else None
         ),
         "pr_create_ref": None,
+        "pending_tools": [],
         "usage_limit_detected": False,
     }

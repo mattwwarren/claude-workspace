@@ -465,8 +465,8 @@ def _has_terminal_sentinel(session: Session) -> bool:
     A real AUTO_DEV sentinel dump always carries a ``"status"`` key; the park
     markers (``silently_idle``/``needs_salvage``) carry ``"paused_status"`` and
     no ``"status"``. Key presence — not value — is the structural discriminant,
-    so a parked session is correctly NOT treated as terminal and the idle
-    watchdog re-checks it for a late terminal sentinel. See #418, #497.
+    so a parked session is correctly NOT treated as terminal and a late
+    terminal sentinel can still land on it. See #418, #497.
 
     Thin delegation onto ``cw.result.has_terminal_result`` (RFC 0012 S2,
     #1456), which now owns this predicate since the emit_result_locked door

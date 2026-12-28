@@ -135,7 +135,7 @@ Both are idempotent. `discover` returns `{"registered": [...], "skipped": [...],
 
 ### Step 0.6: Orphaned-Auto-Dev PR Fast-Path
 
-**Why this exists:** when an `/auto-dev` worker hits the `merge_conflict_post_push` blocker (or, worse, times out without emitting any sentinel — see global-claude issue #13), the open PR is left in a `CONFLICTING` / `DIRTY` state with no further worker activity. Until this monitor's next cycle picks it up via the normal flow, the PR sits orphaned. This fast-path identifies and prioritizes those PRs so the cycle that *does* notice them addresses them first, shrinking the orphan-window even on slow cron cadences.
+**Why this exists:** when an `/auto-dev` worker hits the `merge_conflict_post_push` blocker (or, worse, ends without emitting any sentinel), the open PR is left in a `CONFLICTING` / `DIRTY` state with no further worker activity. Until this monitor's next cycle picks it up via the normal flow, the PR sits orphaned. This fast-path identifies and prioritizes those PRs so the cycle that *does* notice them addresses them first, shrinking the orphan-window even on slow cron cadences.
 
 This step is the consumer side of auto-dev's Step 4c.5 (`merge_conflict_post_push` blocker emission). The contract: auto-dev attempts one merge of `origin/<base>` (resolving the conflict) before giving up, where `<base>` is the PR's own `baseRefName` (the merge target: a per-ticket PR into an RFC 0020 epic base merges that base, not `main`); this monitor takes over from there. A PR that is merely `BEHIND` is not a reason to act (the default-branch merge policy, #2979): GitHub merges a clean branch, and a clean merge never causes a review.
 
@@ -578,7 +578,7 @@ When `auto_fix_ok == true` AND any of:
 
 **BEHIND does not mask an actionable signal (#2996).** `merge_blocked` attention is reserved for DIRTY conflicts, so a BEHIND PR with `ci_ok == false` reports `ci_failing`, and one with a change request reports `changes_requested`; dispatch the fix for that cause. Skip merge-main work unless `merge_state_status == "DIRTY"`. Note `behind_default_no_action` for the BEHIND merge state; never merge or rebase main just because a PR is BEHIND.
 
-**Dispatch ordering:** Process PRs from Step 0.6's `priority_set` (orphaned auto-dev PRs left CONFLICTING after a `merge_conflict_post_push` blocker or worker timeout) BEFORE other auto-fix candidates this cycle. The rationale is in Step 0.6; the mechanic is simply: sort the auto-fix queue with `pr_number in priority_set` as the primary key, then existing ordering. Same dispatch limits apply — the priority set jumps the line, it doesn't expand the cap.
+**Dispatch ordering:** Process PRs from Step 0.6's `priority_set` (orphaned auto-dev PRs left CONFLICTING after a `merge_conflict_post_push` blocker or a worker that ended without a sentinel) BEFORE other auto-fix candidates this cycle. The rationale is in Step 0.6; the mechanic is simply: sort the auto-fix queue with `pr_number in priority_set` as the primary key, then existing ordering. Same dispatch limits apply — the priority set jumps the line, it doesn't expand the cap.
 
 The script enforces draft-skipping at the source: `auto_fix_ok` is `false` whenever `is_draft == true` (with `auto_fix_blocked_reason` populated as `"draft"` or `"draft stacked on '<base>'"`). Drafts are WIP by definition; stacked drafts would also merge the wrong base. Note the reason in the cycle summary and move on.
 
