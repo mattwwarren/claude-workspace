@@ -1966,8 +1966,14 @@ session inbox server is serving this session (load 'cw session-channel proxy'
 through your MCP configuration), so it cannot read the message while active.
 ```
 
-Both cases exit 0. The message is on disk either way, and an unread one is
-delivered when the session is next resumed.
+Both cases exit 0, and the message is on disk either way. An unread message
+stays in that session's mailbox. It is read only by that session's inbox server,
+or carried by the resume that a later `cw session send` to the same session
+triggers while it is paused. Other resume paths do not deliver it: a requeue, an
+approve or the next stage starts no delivery, and a later stage starts a new
+session that does not see it. If the session finishes, give the instruction
+again through the row-side command, such as `cw dev-queue resolve` at a plan
+park or `cw review constrain` for a change to the implementation.
 
 **Load the inbox server.** cw never adds it to a worker. Load it through your own
 MCP configuration, for example at user scope:
