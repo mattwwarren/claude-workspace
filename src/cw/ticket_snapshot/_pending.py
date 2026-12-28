@@ -77,6 +77,7 @@ _DIR_MODE: Final = 0o700
 _FILE_MODE: Final = 0o600
 _SHARED_BITS: Final = stat.S_IRWXG | stat.S_IRWXO
 _SCHEMA_VERSION: Final = 1
+_REASON_RECORD_FAILED: Final = "record_failed"
 
 #: One file: the largest snapshot plus the envelope around it.
 MAX_SUBMISSION_BYTES: Final = MAX_SNAPSHOT_BYTES + 64 * 1024
@@ -443,7 +444,7 @@ def keep_failed(claimed: ClaimedSubmission, exc: BaseException) -> None:
         type(exc).__name__,
     )
     claimed.keep_for_retry()
-    _degrade(submission.client, submission.ticket_id, "record_failed")
+    _degrade(submission.client, submission.ticket_id, _REASON_RECORD_FAILED)
 
 
 def _ingest_documents(worktree: Path, client: str, ticket_id: str) -> None:
@@ -474,7 +475,7 @@ def _refetch(worktree: Path, client: ClientConfig, ticket_id: str) -> None:
             client.name,
             type(exc).__name__,
         )
-        _degrade(client.name, ticket_id, "record_failed")
+        _degrade(client.name, ticket_id, _REASON_RECORD_FAILED)
         return
     remove_pending(worktree, names)
     _log.info(
