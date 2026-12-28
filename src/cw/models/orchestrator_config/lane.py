@@ -83,12 +83,6 @@ class LaneConfig(BaseModel):
     # check that defaults on. Turning it off for a lane REFUSES to arm that lane's
     # claim tier; see cw.exceptions.ClaimTierArmingError.
     disposition_drift_check_enabled: bool | None = None
-    # Lane-level override for the `cw agent-spawn-pre` named-spawn refusal
-    # (#2688). Same bidirectional shape as disposition_drift_check_enabled
-    # above: None = inherit the OrchestratorConfig default. Resolved by
-    # cw.cli._hook_io.resolve_guard_enabled (a GuardToggle: renaming this field
-    # means renaming it there too).
-    subagent_spawn_guard_enabled: bool | None = None
     pipeline: StagePipelineConfig | None = None
     # RFC 0022 P1 (#4104): replaces the client's worker_profile block wholesale;
     # no per-lane opt-out. A block opts the lane in even when the client has none.

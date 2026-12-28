@@ -61,6 +61,18 @@ _RUBRIC_NEEDLES = (
     "principle 17",
     "to a new launch site is not a new layer",
 )
+_WORKFLOW_POST_NEEDLES = (
+    "except an authorized workflow post",
+    "is not a finding and needs no waiver",
+    "the ticket or pull request the session was run on",
+    "a team chat channel (such as Slack)",
+    "as they stand on the default branch",
+    "do not set `evidence_gap`",
+    "An approval, merge, close or edit is not a post",
+    "the other checks in this list still apply",
+    "Any other destination is one the user did not choose",
+    "Respect the user's operating choices",
+)
 
 
 def test_principle_17_is_in_section_7() -> None:
@@ -79,6 +91,16 @@ def test_harness_reviewer_section_pins_scope_checks_and_waiver() -> None:
     harness_section = _slice(_RUBRIC, "## Harness reviewer")
     for needle in _RUBRIC_NEEDLES:
         assert needle in harness_section, needle
+
+
+def test_harness_reviewer_exempts_only_workflow_posts() -> None:
+    checks = _slice(
+        _RUBRIC,
+        "### Skills, commands and agent definitions",
+        "### Trusting the harness",
+    )
+    for needle in _WORKFLOW_POST_NEEDLES:
+        assert needle in checks, needle
 
 
 def test_removal_matcher_flags_a_quoted_removed_line_as_not_degraded() -> None:

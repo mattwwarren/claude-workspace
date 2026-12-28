@@ -120,7 +120,8 @@ def _defining_module(value: object) -> str | None:
     is that of the callback underneath ``handle_errors``.
     """
     if isinstance(value, click.Command) and value.callback is not None:
-        return inspect.unwrap(value.callback).__module__
+        module: str = inspect.unwrap(value.callback).__module__
+        return module
     if inspect.isfunction(value) or inspect.isclass(value):
         return value.__module__
     return None
@@ -468,6 +469,7 @@ LOGGING_SUBMODULES = [
     "command",
     "continuation",
     "early_return",
+    "idle_teammates",
     "locked",
     "payload",
     "sentinel",

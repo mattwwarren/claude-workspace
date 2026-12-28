@@ -13,8 +13,7 @@ now owns clearing/snapshotting the counter instead, driven off the hook
 payload's own ``background_tasks`` list.
 
 ``agent-spawn-pre`` fails open: unreadable stdin, a missing/malformed context,
-or a contended lock all yield a silent exit 0. Its one refusal is a spawn that
-sets ``name`` in a headless worker (#2688).
+or a contended lock all yield a silent exit 0. It refuses no spawn (#4597).
 
 Hook payload fixtures in this file are redacted copies of a **real** captured
 ``PreToolUse`` payload (captured 2026-08-12 against Claude Code via a
@@ -386,14 +385,11 @@ def test_pre_hook_stamps_an_omitted_subagent_type(tmp_path: Path) -> None:
     assert _read_count(worktree) == 1
 
 
-@pytest.mark.parametrize("key", ["busy_wait_guard_enabled", "not_a_setting"])
+@pytest.mark.parametrize("key", ["subagent_spawn_guard_enabled", "not_a_setting"])
 def test_pre_hook_stamps_an_allowed_spawn_when_the_config_does_not_load(
     tmp_path: Path, tmp_config_dir: Path, key: str
 ) -> None:
-    """The toggle is read only for a spawn that would be refused.
-
-    A config error fails open, and it must not take the counter with it.
-    """
+    """The hook reads no config, so a config error cannot stop the count."""
     _write_global_toggle(tmp_config_dir, key, "true")
     worktree = _headless_worktree(tmp_path)
 
@@ -418,14 +414,10 @@ def test_pre_hook_allows_a_fork_in_a_non_headless_worker(tmp_path: Path) -> None
 def test_pre_hook_reads_stdin_exactly_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The classifier and the stamp share ONE stdin read (#2211 MUST_FIX).
+    """stdin is read once and the stamp gets that payload (#2211 MUST_FIX).
 
-    stdin is consumable exactly once per process. A second
-    ``sys.stdin.read()`` on this path would return an empty string in
-    production — the stamp would silently stop finding its ``cwd`` — so the
-    regression is invisible to an exit-code assertion alone. This stub makes
-    the second read loud instead: it raises, and the surrounding fail-open
-    ``except Exception`` would turn the refusal into a silent exit 0.
+    stdin is consumable exactly once per process, so a second read would
+    return an empty string and the stamp would silently lose its ``cwd``.
     """
     worktree = _headless_worktree(tmp_path)
     reads: list[int] = []
@@ -440,26 +432,21 @@ def test_pre_hook_reads_stdin_exactly_once(
 
     monkeypatch.setattr("sys.stdin", _OnceStdin())
 
-    with pytest.raises(SystemExit) as excinfo:
-        main.main(["agent-spawn-pre"], standalone_mode=False)
+    main.main(["agent-spawn-pre"], standalone_mode=False)
 
-    assert excinfo.value.code == 2
     assert reads == [1]
+    assert _read_count(worktree) == 1
 
 
-def test_pre_hook_refuses_a_named_spawn(tmp_path: Path) -> None:
-    """#2688: a named spawn is an addressable teammate — exit 2, no stamp.
-
-    The spawn never happens, so the counter must not advance: left at 1 it
-    would make the worker look like it died mid-spawn.
-    """
+def test_pre_hook_stamps_a_named_spawn_in_a_headless_worker(tmp_path: Path) -> None:
+    """#4597: a named spawn is no longer refused, so it is counted."""
     worktree = _headless_worktree(tmp_path)
 
     result = _invoke_hook_command("agent-spawn-pre", _named_payload(worktree))
 
-    assert result.exit_code == 2
-    assert "#2688" in result.output
-    assert _read_count(worktree) == 0
+    assert result.exit_code == 0
+    assert result.output == ""
+    assert _read_count(worktree) == 1
 
 
 def test_pre_hook_allows_a_named_spawn_in_a_non_headless_worker(

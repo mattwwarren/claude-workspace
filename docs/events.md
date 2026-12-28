@@ -121,6 +121,10 @@ reports `state == "done"` (#4034; `ticket_id` is the row's). The dispatch
 consumer completes no row for it: it matches rows by `session_id`, which holds
 the review session's id, and the fix-dispatch completions phase unparks the
 row instead.
+`reason: "idle_teammates"` (with `crashed: false`) when reconcile completes a
+session whose result was already routed and that only idle teammates held open
+(#4597; `ticket_id` comes from the session name). The sweep writes no queue row.
+A Stop hook that finishes such a session itself emits the ordinary payload.
 
 The boot pass over crash-orphaned codex reviews
 (`reap_orphaned_codex_sessions_at_boot` in `cw.reconcile.codex_boot`, #2285)
@@ -3012,7 +3016,7 @@ called from `signal_stop` (`cw.cli.stop_hook.command`) (#4034)
   string.
 - `claude_session_id`: the Stop-hook payload's `session_id`, or null.
 - `background_task_count`: `len(background_tasks)` from the hook payload, 0
-  when it carries none.
+  when it carries none. Idle teammates are counted.
 - `cwd`: the hook payload's `cwd`.
 
 `correlation_id` is the `ticket_id`, else the `session_id`.
@@ -3028,7 +3032,9 @@ means persisted for a known session):
   (#4267).
 - `background_tasks_pending` (INFO, event): the pre-lock deferral while
   `background_tasks` is non-empty and nothing is staged. Session identity comes from
-  a lockless `sessions.json` read.
+  a lockless `sessions.json` read. Not recorded when the result is already
+  routed and only finished teammates remain (#4597): that Stop completes the
+  session.
 - `session_not_found` (WARNING, event) means the hook names a missing session.
 - `session_settled` (INFO, event) means the
   session is already COMPLETED, TIMED_OUT or IDLE.
@@ -3038,7 +3044,8 @@ means persisted for a known session):
   codex or opencode session owns (#4595). It is checked before the spawn-stamp
   writes and the gate-job block, and nothing is changed.
 - `routed_background_tasks_pending` (INFO, event): a staged result routed
-  while `background_tasks` was still pending (#2458).
+  while `background_tasks` was still pending (#2458). A list holding only
+  finished teammates is not pending (#4597).
 - `landed_terminal` (INFO, event), `parked_abandoned` (INFO, event),
   `stage_mismatch_refused` (WARNING, event), `sentinel_unroutable` (WARNING,
   event), `no_sentinel_deferred` (INFO, event): the `rescued is None` bails,

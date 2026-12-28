@@ -28,12 +28,10 @@ from __future__ import annotations
 #     and read by the phantom sweep, so a worker that died with a sub-agent
 #     spawn still in flight parks under its own disposition instead of the
 #     generic phantom_surface).
-# v6: added `lane` (#1946 — the dispatch lane this worker's task sits in, so
-#     a PreToolUse hook (`cw agent-spawn-pre`) can resolve its per-lane config
-#     override from inside the hook subprocess. The hook has no cw session or
-#     queue row in hand, only this file; without the key every worker would
-#     resolve the global default and the per-lane knob would be unreachable.
-#     Null for legacy sessions with no lane.)
+# v6: added `lane` (#1946 — the dispatch lane this worker's task sits in. A
+#     hook subprocess has no cw session or queue row in hand, only this file.
+#     The per-lane spawn guard it was added for was removed by #4597. Null for
+#     legacy sessions with no lane.)
 # v7: added `queue_metadata.plan_approved_at` (dev-queue schema v35 — the
 #     tracker-neutral record that `cw dev-queue approve` released this row's
 #     PLAN-stage approval gate, as an ISO-8601 timestamp or null. Read by

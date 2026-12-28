@@ -28,11 +28,14 @@ are called only from those commands; ``cw doctor --reap --routed-session-id``
 (#2708) selects a named session through :func:`select_named_routed_sessions`
 and the same split, without the transcript-staleness bucket, and
 :func:`routed_marker_rejection` says why a named session is not a candidate.
-One automatic close exists, outside this module: ``cw.reconcile.shipped_release``
-(#2715, ADR-0006 amendment, the Option B decision) closes the subset whose
-emitted result is ``shipped`` with its own OPEN or MERGED PR and a quiesced,
-session-bound drain stamp, reusing :func:`find_stranded_routed_sessions` as
-its population and running just before this page sweep. Every other consumed
+Two automatic closes exist, outside this module.
+``cw.reconcile.idle_teammate_completion`` (#4597, ADR-0006 amendment) closes a
+session that only idle teammates strand, and runs first.
+``cw.reconcile.shipped_release`` (#2715, ADR-0006 amendment, the Option B
+decision) closes the subset whose emitted result is ``shipped`` with its own
+OPEN or MERGED PR and a quiesced, session-bound drain stamp, reusing
+:func:`find_stranded_routed_sessions` as its population and running just
+before this page sweep. Every other consumed
 result stays page-only. Nothing in this module ever mutates a session's status
 or a queue row, emits ``session.completed``, stops a daemon worker, runs a
 subprocess, or calls ``gh``; the only state written is the existing

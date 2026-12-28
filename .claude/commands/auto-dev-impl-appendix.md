@@ -397,106 +397,46 @@ fetches first** (the list-comments operation, written to `.cw/<name>.json`) and
 hands over a file path. That asymmetry is the design, not a limitation to work
 around: the fetch is the parent's authority, the extraction is the helper's.
 
-### What `cw agent-spawn-pre` refuses
+### cw refuses no spawn
 
-In a **headless** worker (`.claude/cw-context.json` with `headless: true`),
-with the guard enabled:
-
-- a non-blank `name`, whatever the `subagent_type` → refused, exit 2.
-  The spawn does not happen and no stamp is written. A blank or `null` `name`
-  allows; a non-string `name` warns and allows. See the named-spawns section
-  below.
-- anything else, any non-headless session, any cwd with no ancestor
-  cw-context.json → allowed, no verdict.
-
-A fork, a blank `subagent_type` and an omitted one are allowed. "Never fork"
-and "always name a `subagent_type`" are rules for the worker to follow.
+`cw agent-spawn-pre` counts a spawn and refuses none. "Never fork", "always
+name a `subagent_type`" and "never set `name`" are rules for the worker to
+follow.
 
 `review-sweep.md` lists six roles — `Bug Hunter`, `CLAUDE.md Auditor`,
 `Context Checker`, `Silent Failure Hunter`, `PR Test Analyzer`,
 `Type Design Analyzer` — that are not registered agent types. They are
 prompt-defined roles that run on `general-purpose`, with no agent files.
 
-<!-- el: impl.gate-config -->
-### The config gate
-
-`subagent_spawn_guard_enabled` is a global default-on bool in
-`orchestrator.yaml`, with a bidirectional per-lane override in
-`clients.yaml`. It gates the named-spawn refusal and nothing else. A guard that
-can refuse work needs a kill switch that does not require a code release.
-
-```yaml
-# ~/.claude-workspace/orchestrator.yaml — disable everywhere
-subagent_spawn_guard_enabled: false
-```
-
-```yaml
-# ~/.config/cw/clients.yaml — disable for one lane only
-clients:
-  acme:
-    lanes:
-      - name: fast
-        subagent_spawn_guard_enabled: false
-```
-
-See `config/CONFIG_REFERENCE.md`, section "Subagent Spawn Guard (#2211)".
-
 <!-- el: impl.named-spawns-idle-teammates -->
 ### Named spawns / idle teammates (#2688)
 
-**The observed failure.** A headless worker made an `Agent` spawn with a
-top-level `name` (redacted transcripts show the shape as
-`"subagent_type":"general-purpose","name":"impl-44"`). `name` makes the spawn an addressable in-process
-teammate. The teammate finished its work and went idle instead of returning;
-the worker emitted its `stage_complete` result and the Stop hook routed it,
-but `background_tasks` was still non-empty at that Stop, so `cw signal-stop`
-deferred `SESSION_COMPLETED`. The daemon was never stopped, and the next
-stage's dispatch blocked on `worktree_occupied`. What the teammate's
-`background_tasks` entry looks like is **not yet captured**.
+**What happens.** A top-level `name` on an `Agent` spawn makes it an
+addressable in-process teammate. When its work is done it goes idle instead of
+returning, and it stays in the Stop hook's `background_tasks` for the life of
+the session.
 
-**The fix here is prevention.** `cw agent-spawn-pre` refuses a named spawn in
-a headless worker (exit 2, "retry WITHOUT `name`"). No cw-authored spawn site
-in `.claude/commands/*.md` sets `name`, so the plain retry is always
-available. A refusal emits only the stderr reason in the worker's own
-transcript: no stamp and no durable event (the event is #2248's).
+**How the session still finishes.** Once the session's result is staged
+or routed, `cw signal-stop` reads the harness's job state. When every remaining
+`background_tasks` entry is a teammate and every agent and background shell has
+finished, on two reads 2 s apart, it completes the session and stops the
+worker. Anything else still holds the session: another entry type, an agent
+still working, or a job state it cannot read. A staged result moves the row
+either way; only the session, its worktree and its ceiling slot wait.
 
-**The capture.** On every deferring Stop, `cw signal-stop` now also writes
-`agent_spawn_stamp.entries` into `.claude/cw-context.json` and logs one
-`agent_spawn_stamp snapshot:` INFO line. Per entry (first 8 only; the true
-count stays in `unresolved_count`) it records key names, value type names, and
-values only for an allow-list of structural keys (`type`, `status`, `id`,
-timestamps and close variants) holding a short scalar. Every other value is
-dropped, never truncated, so no free text (`name`, `description`, `prompt`,
-...) reaches disk. A spawn increment rewrites the stamp and drops `entries`
-until the next Stop.
+**Backstop.** When no further Stop fires, reconcile completes a routed session
+whose harness roster and job state show only idle teammates left. A session the
+backstop spares is paged once, not closed. See `docs/session-disposition.md`,
+section 6i.
 
-<!-- el: impl.capturing-teammate-entry -->
-**Capturing a teammate entry (guard-off canary lane, owned by #2710).** With
-the guard on, a named spawn never registers, so the capture only ever sees
-ordinary subagent entries. To capture a teammate: set
-`subagent_spawn_guard_enabled: false` on one canary lane in `clients.yaml`,
-dispatch one impl ticket whose worker makes a named spawn, then read
-`agent_spawn_stamp.entries` from that worktree's `.claude/cw-context.json`
-(the INFO line is secondary evidence). #2710 then widens the allow-list and
-writes the reap rule against the real shape.
+**Why the rule against `name` stays.** The evidence is an undocumented harness
+file, and a teammate that never finishes still holds the session. A plain spawn
+needs neither.
 
-**Residual gaps.**
-
-- The Stop-hook reap rule (complete a session whose only remaining
-  `background_tasks` are idle teammates) is **not** shipped here; it is
-  #2710, gated on the capture above.
-- A lane with `subagent_spawn_guard_enabled: false` keeps the old failure
-  mode. The #2524 stranded-routed-result page is the backstop there; it pages
-  and does not reap.
-- `cw doctor --reap --routed-session-id <id>` closes the named routed-result
-  session immediately, without the 30-minute transcript-staleness bucket
-  (#2708): it stops the worker and confirms it gone before the flip, and
-  refuses (exit 1, reason on stderr) when the session is pinned, draining or
-  its stop is unconfirmed. The unnamed sweep and the page still wait for the
-  bucket.
-- Headless workers can load user-level skills outside this repo's spawn-site
-  inventory. A skill that names a spawn is refused by the same policy; the
-  kill switch (`subagent_spawn_guard_enabled`) is the remedy.
+**The stamp.** On every deferring Stop, `cw signal-stop` writes
+`agent_spawn_stamp.entries` into `.claude/cw-context.json` for an operator to
+read: key names, value type names, and short scalar values for an allow-list of
+structural keys. No free text reaches disk.
 
 ### Residual gaps
 
@@ -506,10 +446,6 @@ writes the reap rule against the real shape.
   which is an improvement in legibility, not in observability: cw still cannot
   see or stop them. Closing this needs the `dispatch_fix_agent` migration
   #2017 applied to the review fix loop, applied here — a separate ticket.
-- **R4 — a cwd outside any cw context escapes the policy.** A subagent that
-  `cd`s into a directory with no ancestor `.claude/cw-context.json` (a
-  detached `$TMPWT` gate worktree, a nested `isolation: "worktree"` spawn)
-  fails open.
 
 <!-- el: impl.deferred-half -->
 ### The deferred half — #2248

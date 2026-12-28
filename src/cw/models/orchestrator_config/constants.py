@@ -87,16 +87,30 @@ def _removed_guard_key_message(key: str) -> str:
     )
 
 
-# Worker guard keys that were removed (#4596). Read by the before-validators of
+def _removed_spawn_guard_key_message(key: str) -> str:
+    return (
+        f"the '{key}' setting was removed (#4597, RFC 0028 G2): cw no longer"
+        " refuses a named subagent spawn; delete this key from"
+        " orchestrator.yaml, or from the lane in clients.yaml. cw wrote this"
+        " line into the orchestrator.yaml it generated, so deleting it is safe"
+    )
+
+
+_SPAWN_GUARD_KEY = "subagent_spawn_guard_enabled"
+
+# Worker guard keys that were removed (#4596, #4597). Read by the before-validators of
 # ``OrchestratorConfig`` and ``LaneConfig``, the two models that declared them.
 REMOVED_GUARD_KEYS: Mapping[str, str] = {
-    key: _removed_guard_key_message(key)
-    for key in (
-        "busy_wait_guard_enabled",
-        "busy_wait_guard_repeat_threshold",
-        "busy_wait_guard_window_seconds",
-        "background_tool_guard_enabled",
-    )
+    **{
+        key: _removed_guard_key_message(key)
+        for key in (
+            "busy_wait_guard_enabled",
+            "busy_wait_guard_repeat_threshold",
+            "busy_wait_guard_window_seconds",
+            "background_tool_guard_enabled",
+        )
+    },
+    _SPAWN_GUARD_KEY: _removed_spawn_guard_key_message(_SPAWN_GUARD_KEY),
 }
 
 

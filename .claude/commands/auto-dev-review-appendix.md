@@ -35,11 +35,10 @@ asymmetry rules out `SendMessage`/agent-teams teammate messaging for reviewer
 dispatch, for a sharper reason than the raw-Bash case above: a teammate reply
 message has no completion-notification path that resumes a coordinator, so a
 coordinator that ends its turn expecting a second teammate message is never
-woken. Registration is a separate matter and makes it worse, not better: a
-named in-process teammate (an `Agent` spawn that set `name`) **does** keep the
-Stop hook's `background_tasks` non-empty after it goes idle, so the
-coordinator's session is never completed either (#2688; what that entry looks
-like is not yet captured). This is why
+woken. Registration does not help: a named in-process teammate (an `Agent`
+spawn that set `name`) stays in the Stop hook's `background_tasks` after it goes
+idle, so it holds the coordinator's session until its result is routed,
+and a coordinator that is never woken emits no result. This is why
 `.claude/commands/auto-dev-review.md`'s Step 3a dispatch-shape section states
 review stations are Agent-tool subagent spawns only, never a teammate.
 

@@ -521,10 +521,9 @@ def _write_hook_context(
         "session_id": session_id,
         "session_name": session_name,
         CLIENT_CONTEXT_KEY: client,
-        # Why (#1946): the `cw agent-spawn-pre` PreToolUse hook runs as a bare
-        # subprocess with only this file for context — it has no cw session or
-        # dev_queue row to read the lane from. Stamping it here is what makes
-        # the per-lane LaneConfig.subagent_spawn_guard_enabled resolvable at all.
+        # Why (#1946): a hook runs as a bare subprocess with only this file for
+        # context, so it has no cw session or dev_queue row to read the lane
+        # from.
         "lane": lane,
         # RFC 0020 A1 (#3781): always present, never under world_state_snapshot.
         BASE_BRANCH_KEY: context_base_branch(base_branch, default_branch),

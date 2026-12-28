@@ -29,15 +29,15 @@ _APPENDIX_SUFFIX: Final = "-appendix.md"
 CORE_PINS: Final[dict[str, int]] = {
     "auto-dev-intake.md": 18382,
     "auto-dev-plan.md": 148159,
-    "auto-dev-impl.md": 107981,
-    "auto-dev-review.md": 169164,
+    "auto-dev-impl.md": 107929,
+    "auto-dev-review.md": 169119,
     "auto-dev-finalize.md": 183819,
 }
 APPENDIX_PINS: Final[dict[str, int]] = {
     "auto-dev-intake-appendix.md": 14924,
     "auto-dev-plan-appendix.md": 51427,
-    "auto-dev-impl-appendix.md": 47586,
-    "auto-dev-review-appendix.md": 36114,
+    "auto-dev-impl-appendix.md": 44458,
+    "auto-dev-review-appendix.md": 36070,
     "auto-dev-finalize-appendix.md": 55454,
 }
 
@@ -220,7 +220,7 @@ def test_every_deviation_is_reported_sorted(tmp_path: Path) -> None:
     _write(commands, "auto-dev-review.md", 8)  # unpinned
     problems = size_pin_problems(
         commands,
-        {"auto-dev-plan.md": 1, "auto-dev-impl.md": 5, "auto-dev-zzz.md": 3},
+        {"auto-dev-plan.md": 148159, "auto-dev-impl.md": 107929, "auto-dev-zzz.md": 3},
         {},
     )
     assert len(problems) == 4

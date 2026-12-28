@@ -46,9 +46,13 @@ on ``main``. Submodules, in dependency order:
   lockless usage step (#4101) that precedes the lock; the only submodule that
   imports ``sessions_lock`` or ``load_state``. Imports ``_constants``,
   ``headless``, ``sentinel`` and ``usage_prepare``.
+- ``idle_teammates`` -- the #4597 rule that counts teammates whose turn has
+  ended as drained, from two job-state reads. Imports ``_constants``,
+  ``locked`` and ``staged_emit`` (plus ``cw.native_daemon``).
 - ``command`` -- the ``signal-stop`` click command and its post-lock actions.
   Imports ``_constants``, ``payload``, ``agent_stamp``, ``staged_emit``,
-  ``early_return``, ``locked``, ``continuation`` and ``gate_wait``.
+  ``early_return``, ``locked``, ``idle_teammates``, ``continuation`` and
+  ``gate_wait``.
 
 Every submodule logs under the pinned name ``cw.cli.stop_hook`` (never
 ``__name__``), so the emitted logger name is unchanged by the split.

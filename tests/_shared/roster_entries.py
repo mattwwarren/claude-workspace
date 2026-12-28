@@ -19,10 +19,27 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import TypedDict, Unpack
 
 _FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 FINISHED_JOB_FIXTURE = _FIXTURES / "claude_agents_finished_job.json"
 WAITING_PERMISSION_FIXTURE = _FIXTURES / "claude_agents_waiting_permission.json"
+
+
+class _WaitingOverrides(TypedDict, total=False):
+    """The captured permission-wait entry's keys, each overridable (typing only)."""
+
+    id: object
+    cwd: object
+    kind: object
+    name: object
+    pid: object
+    sessionId: object
+    startedAt: object
+    status: object
+    state: object
+    tempo: object
+    waitingFor: object
 
 
 def agent_entry(
@@ -44,6 +61,6 @@ def agent_entry(
     return entry
 
 
-def waiting_agent(**overrides: object) -> dict[str, object]:
+def waiting_agent(**overrides: Unpack[_WaitingOverrides]) -> dict[str, object]:
     """The permission-wait entry with *overrides* applied."""
     return agent_entry(fixture=WAITING_PERMISSION_FIXTURE, **overrides)
