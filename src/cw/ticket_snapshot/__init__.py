@@ -25,9 +25,11 @@ Threat model: see ``_models``. Trust: see ``_binding``.
 
 from cw.ticket_snapshot._binding import (
     DEFAULT_SNAPSHOT_CONTEXT,
+    BindReason,
     Purpose,
     SnapshotContext,
     approved_plan_text,
+    binding_reason,
     bound_comments,
     context_for_client,
 )
@@ -81,6 +83,7 @@ __all__ = [
     "MAX_SNAPSHOT_BYTES",
     "REFRESH_REASONS",
     "SNAPSHOT_SCHEMA_VERSION",
+    "BindReason",
     "Purpose",
     "RefreshError",
     "RefreshReason",
@@ -96,6 +99,7 @@ __all__ = [
     "StdinDocument",
     "TicketSnapshot",
     "approved_plan_text",
+    "binding_reason",
     "bound_comments",
     "context_for_client",
     "digest_or_none",

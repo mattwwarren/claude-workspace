@@ -156,6 +156,12 @@ def has_pipeline_header(body: str) -> bool:
     return text.startswith(PIPELINE_FIXED_HEADERS)
 
 
+def _not_pipeline(
+    comments: Sequence[dict[str, object]],
+) -> tuple[dict[str, object], ...]:
+    return tuple(c for c in comments if not is_pipeline_authored(_body(c)))
+
+
 def _operator_text(
     snapshot: TicketSnapshot, ctx: SnapshotContext
 ) -> list[dict[str, object]]:
@@ -233,22 +239,22 @@ def observe_tracker(
     """
     if snapshot is None or not ctx.comments_readable:
         return TrackerObservation(observed=False)
-    comments = tuple(
-        comment
-        for comment in _operator_text(snapshot, ctx)
-        if not is_pipeline_authored(_body(comment))
+    granting = bound_comments(
+        snapshot,
+        ctx,
+        Purpose.OPERATOR_GRANT,
+        claimed_ids=claimed_ids,
+        claim_hold=claim_hold,
     )
-    held = ctx.applies_claim_hold and claim_hold
-    granting = () if held else tuple(c for c in comments if c["id"] not in claimed_ids)
     return TrackerObservation(
         observed=True,
-        comments=comments,
+        comments=_not_pipeline(_operator_text(snapshot, ctx)),
         body=snapshot.body,
         authority_stream=_authority_stream(
             snapshot, ctx, claimed_ids=claimed_ids, claim_hold=claim_hold
         ),
-        granting_comments=granting,
-        held=held,
+        granting_comments=_not_pipeline(granting),
+        held=ctx.applies_claim_hold and claim_hold,
     )
 
 
