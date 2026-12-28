@@ -36,7 +36,7 @@ from cw.reconcile import fix_session_finished as ffs
 from cw.reconcile.deferred import DeferredReconcileJobs, is_surface_stop_queued
 from cw.reconcile.dirty_checks import normalize_roster
 from tests._reconcile_helpers import _stamp_transcript_age, _write_agent_spawn_stamp
-from tests._shared.roster_entries import agent_entry
+from tests._shared.roster_entries import FINISHED_JOB_FIXTURE, agent_entry
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 
 if TYPE_CHECKING:
@@ -184,7 +184,7 @@ class TestCompletes:
         _stamp(tmp_path)
         state = CwState(sessions=[_fix_session(tmp_path)])
 
-        agents = [agent_entry(drop=drop, **overrides)]
+        agents = [agent_entry(fixture=FINISHED_JOB_FIXTURE, drop=drop, **overrides)]
 
         assert _sweep(state, agents=agents) == ["fix-sess"]
 
@@ -226,7 +226,9 @@ class TestEvidenceGuards:
         assert (
             _sweep(
                 CwState(sessions=[session]),
-                agents=[agent_entry(drop=drop, **overrides)],
+                agents=[
+                    agent_entry(fixture=FINISHED_JOB_FIXTURE, drop=drop, **overrides)
+                ],
             )
             == []
         )

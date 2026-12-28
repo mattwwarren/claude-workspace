@@ -43,7 +43,7 @@ from tests._shared.claude_home_files import (
     nested_subagent_job_state,
     write_job_state,
 )
-from tests._shared.roster_entries import agent_entry
+from tests._shared.roster_entries import FINISHED_JOB_FIXTURE, agent_entry
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -201,7 +201,10 @@ class TestSparedOnTheRoster:
         overrides: dict[str, object],
         drop: tuple[str, ...],
     ) -> None:
-        _assert_spared(_session(tmp_path), agents=[agent_entry(drop=drop, **overrides)])
+        _assert_spared(
+            _session(tmp_path),
+            agents=[agent_entry(fixture=FINISHED_JOB_FIXTURE, drop=drop, **overrides)],
+        )
 
     def test_no_roster_entry(self, tmp_path: Path, jobs: Path) -> None:
         other = agent_entry(

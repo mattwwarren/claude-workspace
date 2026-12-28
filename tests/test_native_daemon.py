@@ -1340,7 +1340,9 @@ class TestRealNativeDaemonClientWorkerHomes:
         del entry["procStart"]
         roster = tmp_path / "roster.json"
         roster.write_text(json.dumps({"workers": {"44ab3d1b": entry}}))
-        (home,) = RealNativeDaemonClient(roster_path=roster).list_live_worker_homes()
+        homes = RealNativeDaemonClient(roster_path=roster).list_live_worker_homes()
+        assert homes is not None
+        (home,) = homes
         assert home.pid is None
         assert home.proc_start is None
 

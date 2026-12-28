@@ -21,12 +21,14 @@ from typing import Any
 import pytest
 
 from cw._lock_guard import held_locks
+from cw._transcript import locate_transcript
 from cw._util import claude_project_dir
+from cw.claude_usage import read_transcript_usage
 from cw.config import load_effective_clients, load_state, save_state
 from cw.dev_queue import dev_queue_lock, load_dev_queue
 from cw.dispatch import _apply_events_to_store
 from cw.dispatch.routing.cost import _accumulate_task_cost
-from cw.events import read_events
+from cw.events import read_events, record_event
 from cw.models import (
     HOOK_CONTEXT_RELATIVE_PATH,
     OrchestratorEventType,
@@ -271,13 +273,12 @@ def test_usage_is_set_before_session_completed_is_recorded(
     from cw.cli.stop_hook import command
 
     _session, worktree = _seed(tmp_path)
-    real_record = command.record_event
     seen: list[SessionUsage | None] = []
 
     def _spy(event_type: OrchestratorEventType, *args: Any, **kwargs: Any) -> Any:
         if event_type is OrchestratorEventType.SESSION_COMPLETED:
             seen.append(_reload().usage)
-        return real_record(event_type, *args, **kwargs)
+        return record_event(event_type, *args, **kwargs)
 
     monkeypatch.setattr(command, "record_event", _spy)
 
@@ -294,18 +295,16 @@ def test_the_transcript_is_read_once_with_no_lock_held(
     from cw.cli.stop_hook import usage_prepare
 
     _session, worktree = _seed(tmp_path)
-    real_reader = usage_prepare.read_transcript_usage
-    real_locator = usage_prepare.locate_transcript
     reads: list[tuple[object, ...]] = []
     locates: list[tuple[object, ...]] = []
 
     def _reader(*args: Any, **kwargs: Any) -> SessionUsage:
         reads.append(held_locks())
-        return real_reader(*args, **kwargs)
+        return read_transcript_usage(*args, **kwargs)
 
     def _locator(*args: Any, **kwargs: Any) -> Any:
         locates.append(held_locks())
-        return real_locator(*args, **kwargs)
+        return locate_transcript(*args, **kwargs)
 
     monkeypatch.setattr(usage_prepare, "read_transcript_usage", _reader)
     monkeypatch.setattr(usage_prepare, "locate_transcript", _locator)
@@ -498,13 +497,12 @@ def test_snapshot_failure_fails_open_and_warns_once(
     from cw.cli.stop_hook import locked
 
     session, worktree = _seed(tmp_path)
-    real_load = locked.load_state
 
     def _fail_pre_lock() -> Any:
         if held_locks() == ():
             msg = "pre-lock sessions.json read failed"
             raise OSError(msg)
-        return real_load()
+        return load_state()
 
     monkeypatch.setattr(locked, "load_state", _fail_pre_lock)
 
@@ -532,13 +530,12 @@ def test_snapshot_failure_keeps_the_prior_usage_record(
 
     prior = _usage(1, 1)
     session, worktree = _seed(tmp_path, prior=prior)
-    real_load = locked.load_state
 
     def _fail_pre_lock() -> Any:
         if held_locks() == ():
             msg = "pre-lock sessions.json read failed"
             raise OSError(msg)
-        return real_load()
+        return load_state()
 
     monkeypatch.setattr(locked, "load_state", _fail_pre_lock)
 

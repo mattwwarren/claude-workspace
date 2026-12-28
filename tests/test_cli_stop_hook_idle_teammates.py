@@ -60,6 +60,7 @@ _TICKET = "4597"
 _LOGGER = "cw.cli.stop_hook"
 _MARKER = "PROVIDER-ENV-MARKER-4597"
 _MIN_DELAY_SECONDS = 2.0
+_SLEEP = "cw.cli.stop_hook.idle_teammates.time.sleep"
 
 
 class _World(NamedTuple):
@@ -146,7 +147,7 @@ def _seed_world(
         "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
     )
     sleeps: list[float] = []
-    monkeypatch.setattr(idle_teammates.time, "sleep", sleeps.append)
+    monkeypatch.setattr(_SLEEP, sleeps.append)
     return _World(session, worktree, jobs, daemon, sleeps)
 
 
@@ -538,7 +539,7 @@ class TestSecondRead:
                 state["fan"].append(captured["job_state"]["fan"][1])
             world.write_job(state)
 
-        monkeypatch.setattr(idle_teammates.time, "sleep", _wake)
+        monkeypatch.setattr(_SLEEP, _wake)
 
         world.stop(_idle_tasks())
 

@@ -203,7 +203,8 @@ def load_teammate_capture() -> dict[str, Any]:
     redacted; no key was added, removed or retyped. ``Any`` is the captured
     external JSON being returned as written.
     """
-    return json.loads(_TEAMMATE_CAPTURE.read_text(encoding="utf-8"))
+    capture: dict[str, Any] = json.loads(_TEAMMATE_CAPTURE.read_text(encoding="utf-8"))
+    return capture
 
 
 def nested_subagent_job_state(moment: str) -> dict[str, Any]:
