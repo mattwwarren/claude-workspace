@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from cw.dev_queue import dev_queue_lock, load_dev_queue, save_dev_queue
 from cw.exceptions import CwError, WorkerLaunchedError
 from cw.models import resolve_base_branch
+from cw.models.worktree_isolation_rule import WORKTREE_ISOLATION_RULE
 from cw.opencode_runner import HOST_KILL_RULE
 from cw.pr_hydrate import _parse_pr_url
 from cw.reconcile.review_recipes._shared import (
@@ -277,13 +278,14 @@ def _dispatch_address_review(job: _DispatchJob) -> str | None:
     from cw.spawn import spawn_create_impl
 
     acted: str | None = job.ticket_id
+    rules = f"{WORKTREE_ISOLATION_RULE}\n\n{HOST_KILL_RULE}"
     try:
         spawn_create_impl(
             client=job.client_cfg,
             worktree=job.worktree,
-            # The PR number stays the command argument. The rule follows because
-            # this session gets it from nowhere else (#4062).
-            prompt=f"/address-review {job.pr_number}\n\n{HOST_KILL_RULE}",
+            # The PR number stays the command argument. The rules follow because
+            # this session gets them from nowhere else (#4595, #4062).
+            prompt=f"/address-review {job.pr_number}\n\n{rules}",
             label=f"address-review-{job.pr_number}",
             # Why: /address-review emits no AUTO_DEV_RESULT and owns no dev-queue
             # row. Since ADR-0014 a headless session without a sentinel defers

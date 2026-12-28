@@ -127,13 +127,12 @@ def _resume_spawn_args(
     Mirrors the ``spawn_create_impl`` chokepoint. ``--resume <uuid>`` re-enters
     the Claude transcript when available. Forward
     ``--model`` from ``client.worker_model`` (#248), forward ``--effort``
-    from ``client.worker_effort`` (#2350), forward any
-    ``worker_disallowed_tools_arg`` deny (cw's ``EnterWorktree`` deny, #3957,
-    plus the operator's ``OrchestratorConfig.disallowed_mcp_tools``; registered
-    orchestrators get only the operator's patterns), forward the worker
-    profile's MCP narrowing for the session's lane (RFC 0022 P3, #4106; none
-    for an orchestrator or an ``ORCHESTRATE`` purpose). Claude selects the
-    permission mode.
+    from ``client.worker_effort`` (#2350), forward the operator's
+    ``OrchestratorConfig.disallowed_mcp_tools`` through
+    ``worker_disallowed_tools_arg`` (cw adds no deny of its own, #4595),
+    forward the worker profile's MCP narrowing for the session's lane (RFC
+    0022 P3, #4106; none for an orchestrator or an ``ORCHESTRATE`` purpose).
+    Claude selects the permission mode.
     """
     extra_args: list[str] = []
     if session.claude_session_id:
@@ -147,7 +146,7 @@ def _resume_spawn_args(
     ]
     extra_args = [
         *extra_args,
-        *worker_disallowed_tools_arg(orchestrator=session.is_orchestrator),
+        *worker_disallowed_tools_arg(),
         *worker_profile_args(
             client,
             lane=session.lane,

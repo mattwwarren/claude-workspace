@@ -96,35 +96,21 @@ def test_opencode_available_returns_bool() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_build_argv_with_model(tmp_path: Path) -> None:
-    """build_argv includes --model when provided; v2 omits --pure/--dir (#2654)."""
-    argv = build_argv("genhealth/glm-5.2", tmp_path, "do the thing", v1_flags=False)
-    assert argv[0] == "opencode"
-    assert argv[1] == "run"
-    assert "--format" in argv
-    assert "json" in argv
-    assert "--auto" not in argv
+@pytest.mark.parametrize("model", [None, "genhealth/glm-5.2"])
+@pytest.mark.parametrize("v1_flags", [True, False])
+def test_build_argv_is_exact(tmp_path: Path, model: str | None, v1_flags: bool) -> None:
+    """Only 1.x gets ``--dir``; no version gets ``--pure`` (#2654, #4595)."""
+    argv = build_argv(model, tmp_path, "do the thing", v1_flags=v1_flags)
+    assert argv == [
+        "opencode",
+        "run",
+        "--format",
+        "json",
+        *(["--dir", str(tmp_path)] if v1_flags else []),
+        *(["--model", model] if model is not None else []),
+        "do the thing",
+    ]
     assert "--pure" not in argv
-    assert "--dir" not in argv
-    assert str(tmp_path) not in argv
-    assert "--model" in argv
-    assert "genhealth/glm-5.2" in argv
-    assert argv[-1] == "do the thing"
-
-
-def test_build_argv_without_model(tmp_path: Path) -> None:
-    """build_argv omits --model when None."""
-    argv = build_argv(None, tmp_path, "do the thing", v1_flags=False)
-    assert "--model" not in argv
-    assert argv[-1] == "do the thing"
-
-
-def test_build_argv_v1_flags(tmp_path: Path) -> None:
-    """opencode 1.x keeps --pure and --dir <worktree>."""
-    argv = build_argv(None, tmp_path, "p", v1_flags=True)
-    assert "--pure" in argv
-    assert "--auto" not in argv
-    assert argv[argv.index("--dir") + 1] == str(tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -151,10 +137,11 @@ def test_supports_v1_flags_probe_failure_assumes_v2() -> None:
     _supports_v1_flags.cache_clear()
 
 
-def test_build_argv_default_probes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("supported", [True, False])
+def test_build_argv_default_probes(tmp_path: Path, supported: bool) -> None:
     """v1_flags=None defers to the probe."""
-    with patch("cw.opencode_runner._supports_v1_flags", return_value=False):
-        assert "--pure" not in build_argv(None, tmp_path, "p")
+    with patch("cw.opencode_runner._supports_v1_flags", return_value=supported):
+        assert ("--dir" in build_argv(None, tmp_path, "p")) is supported
 
 
 def test_build_argv_default_probe_ignores_a_host_opencode(
@@ -176,7 +163,7 @@ def test_build_argv_default_probe_ignores_a_host_opencode(
         )
         _supports_v1_flags.cache_clear()
 
-        assert "--pure" not in build_argv(None, tmp_path, "p")
+        assert "--dir" not in build_argv(None, tmp_path, "p")
         assert _supports_v1_flags() is False
 
     _supports_v1_flags.cache_clear()
@@ -187,33 +174,37 @@ def test_build_argv_default_probe_ignores_a_host_opencode(
 # ---------------------------------------------------------------------------
 
 
-def test_build_env_filters_secrets(tmp_path: Path) -> None:
-    """build_env excludes non-allowlisted vars (e.g. AWS_SECRET_KEY)."""
-    slack_id_key = "SLACK_MCP_CLIENT_ID"
-    slack_secret_key = "SLACK_MCP_" + "CLIENT_SECRET"
-    env_patch = {
-        "AWS_SECRET_KEY": "leaked",
-        "XDG_CONFIG_HOME": "/tmp/config",
-        "OPENCODE_CONFIG": "/tmp/custom.json",
-        "HOME": "/tmp",
-        slack_id_key: "test-id",
-        slack_secret_key: "test-secret-value",
-    }
-    with patch.dict("os.environ", env_patch, clear=False):
+@pytest.mark.parametrize(
+    "optional",
+    [
+        {},
+        {
+            "OPENCODE_CONFIG": "/cfg/custom.json",
+            "XDG_CONFIG_HOME": "/cfg",
+            "SLACK_MCP_CLIENT_ID": "dummy-id",
+            "AWS_SECRET_KEY": "dummy-value",
+        },
+    ],
+    ids=["optional-absent", "optional-present"],
+)
+def test_build_env_is_the_parent_environment_plus_scratch_dirs(
+    tmp_path: Path, optional: dict[str, str]
+) -> None:
+    """#4595: nothing is dropped and nothing else is added."""
+    base = {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"]}
+    scratch = str(resolve_worker_tmpdir(tmp_path))
+    with patch.dict("os.environ", {**base, **optional}, clear=True):
         env = build_env(tmp_path)
-    assert "AWS_SECRET_KEY" not in env
-    assert env["HOME"] == "/tmp"
-    assert env["OPENCODE_CONFIG"] == "/tmp/custom.json"
-    assert env["XDG_CONFIG_HOME"] == "/tmp/config"
-    assert env[slack_id_key] == "test-id"
-    assert env[slack_secret_key] == "test-secret-value"
+        parent = dict(os.environ)
+    assert parent == {**base, **optional}
+    assert env == {**parent, "TMPDIR": scratch, "TMP": scratch, "TEMP": scratch}
 
 
 def test_build_env_delegates_tmpdir_to_shared_helper(tmp_path: Path) -> None:
     """An ambient TMPDIR is overridden by the per-worktree one (#2470).
 
-    Before #2470 the allowlist passed the orchestrator's own TMPDIR straight
-    through -- the regression this asserts against.
+    The parent environment is passed whole, so without the override the
+    orchestrator's own TMPDIR would reach the worker.
     """
     with patch.dict("os.environ", {"TMPDIR": "/var/folders/xx/T/"}, clear=False):
         env = build_env(tmp_path)
@@ -673,9 +664,9 @@ def test_synthesize_propagated_blocker_carries_task_stage(
 
     _assert_reason(result, BLOCKER_REASON_VALIDATION_FAILED)
     assert result.blocker is not None
+    assert result.blocker.stage != "unknown"
     assert result.stage_reached == expected_marker
     assert result.blocker.stage == expected_marker
-    assert result.blocker.stage != "unknown"
     if stage is Stage.PLAN:
         assert result.scope.lines_actual is None
 

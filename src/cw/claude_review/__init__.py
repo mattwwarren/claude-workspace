@@ -9,7 +9,7 @@ lane-specific.
 Submodules, each importing only the ones above it:
 
 - ``_runner`` -- the ``claude -p`` seam (:class:`ClaudeRunner`,
-  :class:`RealClaudeRunner`, :class:`FakeClaudeRunner`), the fixed posture
+  :class:`RealClaudeRunner`, :class:`FakeClaudeRunner`), the reviewer
   argv (:func:`build_claude_review_argv`) and the ``_which_claude`` seam.
 - ``_roles`` -- :func:`run_claude_roles`, the per-role loop with the
   shared deadline and the worktree-unchanged check (G4).
@@ -25,7 +25,6 @@ from cw.claude_review._roles import (
 )
 from cw.claude_review._runner import (
     CLAUDE_BINARY,
-    CLAUDE_REVIEW_TOOLS,
     ClaudeRunner,
     ClaudeRunResult,
     FakeClaudeRunner,
@@ -45,7 +44,6 @@ __all__ = [
     "CLAUDE_BACKEND_DETAILS_PREFIX",
     "CLAUDE_BINARY",
     "CLAUDE_REVIEWER_LABEL",
-    "CLAUDE_REVIEW_TOOLS",
     "CONFIRM_SESSION_ID_PREFIX",
     "ClaudeReviewRound",
     "ClaudeRolesOutcome",

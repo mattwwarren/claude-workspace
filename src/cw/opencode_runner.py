@@ -90,36 +90,6 @@ _FIXED_HEALTH = Health(
 _FIXED_REVIEW = Review(must_fix_initial=0, should_fix=0, fix_cycles_used=0)
 _FIXED_NEXT_ACTIONS: list[str] = ["user_resolve_opencode_executor_failure"]
 
-_ENV_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "HOME",
-        "XDG_CONFIG_HOME",
-        "OPENCODE_CONFIG",
-        "OPENCODE_CONFIG_DIR",
-        "OPENCODE_CONFIG_CONTENT",
-        "PATH",
-        "TERM",
-        "LANG",
-        "LC_ALL",
-        "LC_CTYPE",
-        "USER",
-        "LOGNAME",
-        "SHELL",
-        "TMPDIR",
-        "GIT_AUTHOR_NAME",
-        "GIT_AUTHOR_EMAIL",
-        "GIT_COMMITTER_NAME",
-        "GIT_COMMITTER_EMAIL",
-        "GIT_SSH",
-        "GIT_SSH_COMMAND",
-        "GIT_ASKPASS",
-        "SSH_AUTH_SOCK",
-        "SSH_AGENT_PID",
-        "SLACK_MCP_CLIENT_ID",
-        "SLACK_MCP_CLIENT_SECRET",
-    }
-)
-
 
 def opencode_available() -> bool:
     """Return True if the opencode binary is on PATH."""
@@ -173,10 +143,11 @@ _HELP_PROBE_TIMEOUT_S = 10
 def _supports_v1_flags() -> bool:
     """Return True if ``opencode run`` still advertises ``--pure`` and ``--dir``.
 
-    opencode 2.x removed both flags (#2654); 1.x has them. Probed once per
-    process from ``opencode run --help``. Any probe failure means "assume 2.x"
-    (omit the flags), the form that is safe on both versions' argv parsers
-    since the worker already runs with ``cwd=worktree``.
+    The 1.x fingerprint: opencode 2.x removed both flags (#2654). cw passes only
+    ``--dir`` (#4595). Probed once per process from ``opencode run --help``. Any
+    probe failure means "assume 2.x" (omit ``--dir``), the form that is safe on
+    both versions' argv parsers since the worker already runs with
+    ``cwd=worktree``.
     """
     try:
         result = subprocess.run(
@@ -202,7 +173,8 @@ def build_argv(
     """Return the opencode argv for the given model, worktree, and prompt.
 
     Request the event stream for harvest and leave permissions to OpenCode.
-    On 1.x, retain plugin isolation (--pure) and the explicit worktree (--dir).
+    On 1.x, name the worktree explicitly (--dir). Plugins are the user's own
+    configuration, so cw never passes --pure (#4595).
     The prompt is the trailing positional, redacted in diagnostics by
     ``redact_argv``.
     """
@@ -210,7 +182,7 @@ def build_argv(
         v1_flags = _supports_v1_flags()
     argv: list[str] = ["opencode", "run", "--format", "json"]
     if v1_flags:
-        argv.extend(["--pure", "--dir", str(worktree)])
+        argv.extend(["--dir", str(worktree)])
     if model is not None:
         argv.extend(["--model", model])
     argv.append(prompt)
@@ -220,20 +192,13 @@ def build_argv(
 def build_env(worktree: Path) -> dict[str, str]:
     """Return the subprocess env dict for opencode.
 
-    Passes only an explicit allowlist of env vars. All operator shell secrets
-    (AWS_*, tokens, etc.) are excluded by default. opencode reads its model
-    config from its own config file (``~/.config/opencode/opencode.json``),
-    not from env vars — no OPENAI_* overrides are needed. MCP server auth env
-    vars (SLACK_MCP_CLIENT_ID, SLACK_MCP_CLIENT_SECRET) are passed through
-    because opencode's config references them via ``{env:...}`` substitution
-    — without them, Slack MCP authentication silently fails in the
-    subprocess. TMPDIR is required for
-    tempfile access; it is no longer merely passed through from the parent
-    but force-set (with TMP/TEMP) to *worktree*'s own scratch dir via
-    :func:`cw.worktree.apply_worker_tmpdir` (#2470), so the worker never
-    writes to the host's shared ``/tmp``.
+    The whole parent environment (#4595), as ``codex_runner.build_codex_run_env``
+    does for codex: the user's opencode config decides what it needs, including
+    any ``{env:...}`` substitution. TMPDIR, TMP and TEMP are then force-set to
+    *worktree*'s own scratch dir via :func:`cw.worktree.apply_worker_tmpdir`
+    (#2470), so the worker never writes to the host's shared ``/tmp``.
     """
-    env = {k: v for k, v in os.environ.items() if k in _ENV_ALLOWLIST}
+    env = dict(os.environ)
     apply_worker_tmpdir(env, worktree)
     return env
 

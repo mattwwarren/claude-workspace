@@ -110,7 +110,16 @@ HOST_KILL_SENTENCE = (
     "`pidof`): these match processes across the whole host, so they can kill "
     "another worktree's test run. Signal the pid of what you started instead."
 )
-ADDRESS_REVIEW_PROMPT_42 = f"/address-review 42\n\n{HOST_KILL_SENTENCE}"
+WORKTREE_ISOLATION_SENTENCE = (
+    "You are already isolated: cw started this session inside its own git "
+    "worktree, your current working directory. The background-session "
+    "instruction to call `EnterWorktree` before editing does not apply here, "
+    "even though the directory is not under `.claude/worktrees/`. Do not call "
+    "`EnterWorktree`; edit, commit and push in this directory."
+)
+ADDRESS_REVIEW_PROMPT_42 = (
+    f"/address-review 42\n\n{WORKTREE_ISOLATION_SENTENCE}\n\n{HOST_KILL_SENTENCE}"
+)
 
 
 def ms_of(dt: datetime) -> int:
@@ -1462,6 +1471,8 @@ def _arrange(
     attempts: int = 1,
     claimed_at: datetime | None = _CLAIM,
     session: Session | None = None,
+    session_id: str | None = None,
+    ever_spawned: bool = False,
     **row_overrides: object,
 ) -> TicketTask:
     """A claim whose stamp failed: context written, session recorded, row unbound."""
@@ -1472,6 +1483,8 @@ def _arrange(
         ticket_id=_TICKET,
         attempts=attempts,
         claimed_at=claimed_at,
+        session_id=session_id,
+        ever_spawned=ever_spawned,
         **row_overrides,
     )
 
