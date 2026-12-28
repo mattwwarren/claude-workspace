@@ -40,19 +40,19 @@ def test_removed_option_is_a_usage_error_before_the_command_runs() -> None:
     assert "ran" not in result.stdout
 
 
-def test_removed_option_is_reported_before_a_missing_required_option() -> None:
-    """Eager: an old command line learns about the flag, not about ``--file``."""
+def test_removed_option_is_reported_before_an_earlier_bad_option() -> None:
+    """Eager: an old command line learns about the flag first."""
 
     @click.command()
-    @click.option("--file", "file_", required=True)
+    @click.option("--count", type=int)
     @removed_option("--gone", _REMOVED)
-    def _needs_file(file_: str) -> None:
-        click.echo(file_)
+    def _counts(count: int) -> None:
+        click.echo(count)
 
-    result = CliRunner().invoke(_needs_file, ["--gone"])
+    result = CliRunner().invoke(_counts, ["--count", "nope", "--gone"])
 
     assert _REMOVED in result.stderr
-    assert "--file" not in result.stderr
+    assert "--count" not in result.stderr
 
 
 def test_removed_option_is_absent_from_help_and_from_the_callback() -> None:
