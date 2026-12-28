@@ -138,7 +138,10 @@ def test_plan_prompt_forges_no_review_signoff(block: str | None) -> None:
     assert "plan-spec-reviewed" not in plan
     assert "plan-soundness-reviewed" not in plan
     assert "write no review sign-off marker of any kind" in plan
-    assert set(_MARKER_RE.findall(plan)) == {PLAN_AUDIT_MARKER}
+    assert set(_MARKER_RE.findall(plan)) == {
+        PLAN_AUDIT_MARKER,
+        "<!-- cw-agent-authored",
+    }
 
 
 @pytest.mark.parametrize("block", _BLOCKS, ids=_BLOCK_IDS)
@@ -148,6 +151,7 @@ def test_impl_prompt_markers_all_have_a_writer(block: str | None) -> None:
     assert set(_MARKER_RE.findall(impl)) == {
         PLAN_AUDIT_MARKER,
         "<!-- plan-spec-reviewed",
+        "<!-- cw-agent-authored",
     }
 
 
