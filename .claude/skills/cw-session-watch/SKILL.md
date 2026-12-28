@@ -240,10 +240,10 @@ result`):
 - **If the session `status` is `timed_out` and no sentinel was recorded**:
   this is a legacy row; the session never emitted a sentinel.
   **Before recommending re-dispatch, check the impl branch for un-PR'd
-  commits** — sessions routinely complete impl + push + run gates, then time
-  out at the Stage 3/4 boundary (between reviewers finishing and `gh pr
-  create`). Salvage path in that case is for the orchestrator to finalize the
-  PR itself, not redispatch. See "Salvaging timed-out impl" below.
+  commits** — such a row often had impl pushed and gates run, with only the PR
+  step lost (between reviewers finishing and `gh pr create`). Salvage path in
+  that case is for the orchestrator to finalize the PR itself, not redispatch.
+  See "Salvaging timed-out impl" below.
   Additionally, inspect the `branch_state` field on the `session.timed_out`
   event (via `cw event tail --type session.timed_out --json`):
   - `"absent_no_merged_pr"` — **anomaly**: worker died before push or branch
