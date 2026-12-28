@@ -17,12 +17,14 @@ import pytest
 
 from cw.config import state_dir
 from cw.dev_queue import load_dev_queue, save_dev_queue
+from cw.exceptions import CwError
 from cw.models import DEV_QUEUE_SCHEMA_VERSION, DevQueueStore, Stage, TicketTask
 from cw.models.repair_entry import is_adopted_repair_entry
 from cw.models.review_feedback import ReviewFeedback
 from cw.plan_copy import (
     PlanCopyRefusedError,
     PlanCopyWriteError,
+    bind_release_copy,
     plan_copy_path,
     restore_plan_copy,
     write_release_copy,
@@ -143,6 +145,45 @@ def test_round_trip_keeps_every_byte_and_private_modes(tmp_path: Path) -> None:
     row = plan_row(tmp_path, ticket_id="12", plan_copy_fingerprint=fingerprint)
     assert restore_plan_copy(row, tmp_path) is True
     assert plan.read_bytes() == text.encode("utf-8")
+
+
+def test_loose_store_directories_are_tightened(tmp_path: Path) -> None:
+    write_plan(tmp_path)
+    store = plan_copy_path(CLIENT, TICKET).parent
+    store.mkdir(parents=True)
+    for directory in (store.parent, store):
+        directory.chmod(0o755)
+
+    release(plan_row(tmp_path))
+
+    for directory in (store.parent, store):
+        assert directory.stat().st_mode & 0o777 == 0o700
+
+
+def test_a_write_under_the_real_state_directory_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1017's guard is a test-isolation fault, not a write failure to park on."""
+    write_plan(tmp_path)
+    monkeypatch.setattr("cw.config._REAL_STATE_DIR", state_dir())
+    with pytest.raises(CwError, match="refusing real-state write") as caught:
+        release(plan_row(tmp_path))
+    assert not isinstance(caught.value, PlanCopyWriteError)
+    assert not plan_copy_path(CLIENT, TICKET).exists()
+
+
+def test_a_move_that_did_not_cross_plan_keeps_the_binding() -> None:
+    row = plan_row(None, stage=Stage.REVIEW, plan_copy_fingerprint="a" * 64)
+    bind_release_copy(row, STAGES, Stage.IMPL, None)
+    assert row.plan_copy_fingerprint == "a" * 64
+
+
+def test_restore_recreates_the_cw_directory(tmp_path: Path) -> None:
+    row = stored_row(tmp_path / "old")
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    assert restore_plan_copy(row, fresh) is True
+    assert (fresh / ".cw" / "plan.md").read_text(encoding="utf-8") == plan_body()
 
 
 def test_a_second_release_replaces_the_copy(tmp_path: Path) -> None:
