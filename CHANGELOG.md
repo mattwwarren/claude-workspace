@@ -29,6 +29,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - `cw signal-stop` ignores a Stop hook fired by a Claude process other than the session's own worker, such as a reviewer in the same worktree. It no longer changes the worker's spawn stamp, waits on its gate job, or completes a codex or opencode session (#4595).
+- A `cw session send` message containing a Unicode line separator (U+2028, U+2029 or U+0085) no longer makes the session's mailbox unreadable once another message follows it (#4606).
 
 ## [1.136.1] - 2026-12-25
 
