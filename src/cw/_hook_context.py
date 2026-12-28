@@ -7,10 +7,10 @@ importing upward into ``cw.cli`` (``cw.cli`` imports ``cw.result``, not the
 other way round). Depends only on ``cw.atomic`` and ``cw.models``.
 
 ``_context_lock``/``_write_cw_context_locked`` (#1947) are the
-lock-then-read-then-mutate-then-atomic-write discipline every writer of this
-file shares: ``cw agent-spawn-pre``'s stamp, ``cw signal-stop``'s
-``background_tasks`` snapshot, ``cw guard-busy-wait``, ``cw signal-park`` and
-``cw result emit`` all mutate the same file from independent processes.
+lock-then-read-then-mutate-then-atomic-write discipline every writer of this file
+shares: ``cw agent-spawn-pre``'s stamp, ``cw signal-stop``'s ``background_tasks``
+snapshot, ``cw signal-park`` and ``cw result emit`` all mutate the same file from
+independent processes.
 """
 
 from __future__ import annotations

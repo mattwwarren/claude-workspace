@@ -14,7 +14,7 @@ The command is kept as a standalone operator diagnostic and as the shared
 transcript-resolution leaf ``cw queue peek`` builds on (#2028), so the
 behaviour asserted below is unchanged.
 
-Unlike the hook commands (``cw guard-cwd``, ``cw agent-spawn-pre``) this is an
+Unlike the hook commands (``cw signal-stop``, ``cw agent-spawn-pre``) this is an
 operator/orchestrator-facing command with **no** fail-open contract: an
 unreadable or missing project dir must exit 1 with a diagnostic, not exit 0.
 """

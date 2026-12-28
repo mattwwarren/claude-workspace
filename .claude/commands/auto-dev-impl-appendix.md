@@ -397,55 +397,33 @@ fetches first** (the list-comments operation, written to `.cw/<name>.json`) and
 hands over a file path. That asymmetry is the design, not a limitation to work
 around: the fetch is the parent's authority, the extraction is the helper's.
 
-### What `cw agent-spawn-pre` now refuses
-
-The hook already ran on the `^(Agent|Task)$` matcher in every dispatched
-worktree, so the policy folded into it at zero additional interpreter cost,
-and already-provisioned worktrees pick it up on a `cw` upgrade.
+### What `cw agent-spawn-pre` refuses
 
 In a **headless** worker (`.claude/cw-context.json` with `headless: true`),
 with the guard enabled:
 
-- `subagent_type` explicitly `fork` (any case) or blank → **refused**, exit 2.
-  The spawn does not happen and no stamp is written.
-- `subagent_type` **not named at all** → **refused**, exit 2, same as a fork.
-- a non-blank `name` (any type) → **refused**, exit 2 (#2688). Checked after
-  the type, so a named fork or a named untyped spawn is refused for its #2211
-  reason. A blank or `null` `name` allows; a non-string `name` warns and
-  allows. See "Named spawns / idle teammates (#2688)" below.
-- any named type → allowed silently.
-- anything it cannot classify, any non-headless session, any cwd with no
-  ancestor cw-context.json → allowed, no verdict.
+- a non-blank `name`, whatever the `subagent_type` → refused, exit 2.
+  The spawn does not happen and no stamp is written. A blank or `null` `name`
+  allows; a non-string `name` warns and allows. See the named-spawns section
+  below.
+- anything else, any non-headless session, any cwd with no ancestor
+  cw-context.json → allowed, no verdict.
 
-**Why the omitted case was gated behind an inventory.** Refusing a caller that
-has nothing correct to retry with is an outage, not a guard — so denial waited
-until every `.claude/commands/*.md` spawn site named a type. Round 1 stalled on
-`review-sweep.md`, which lists six roles — `Bug Hunter`, `CLAUDE.md Auditor`,
-`Context Checker`, `silent-failure-hunter`, `pr-test-analyzer`,
-`type-design-analyzer` — that are not registered agent types, and read that as
-"no correct type exists yet".
+A fork, a blank `subagent_type` and an omitted one are allowed. "Never fork"
+and "always name a `subagent_type`" are rules for the worker to follow.
 
-The resolution was that they are not types at all. They are prompt-defined
-roles, and every one already ran as an implicitly-general-purpose agent, so
-naming `general-purpose` explicitly is behavior-preserving and mints no new
-agent definitions. A seventh site in the same file, the confidence-scoring
-Haiku agent, was bare too and is typed now. **#2253** then decided that the six stay
-prompt-defined roles. The three that carried plugin-style kebab-case names were
-re-styled to Title Case, and no agent files were minted for any of them.
-
-`review.md` needed no edit: its Step 3 table already names a concrete
-registered `Agent Type` for all nine reviewers. With the inventory closed, the
-refusal is actionable and ships. If a site is ever missed, the symptom is an
-exit-2 refusal naming the shape, and the config gate below is the remedy.
+`review-sweep.md` lists six roles — `Bug Hunter`, `CLAUDE.md Auditor`,
+`Context Checker`, `Silent Failure Hunter`, `PR Test Analyzer`,
+`Type Design Analyzer` — that are not registered agent types. They are
+prompt-defined roles that run on `general-purpose`, with no agent files.
 
 <!-- el: impl.gate-config -->
 ### The config gate
 
 `subagent_spawn_guard_enabled` is a global default-on bool in
 `orchestrator.yaml`, with a bidirectional per-lane override in
-`clients.yaml` — the same shape as `busy_wait_guard_enabled` (#1946). A
-guard that can refuse work on a seam every dispatched worktree crosses needs
-a kill switch that does not require a code release.
+`clients.yaml`. It gates the named-spawn refusal and nothing else. A guard that
+can refuse work needs a kill switch that does not require a code release.
 
 ```yaml
 # ~/.claude-workspace/orchestrator.yaml — disable everywhere
@@ -518,8 +496,7 @@ writes the reap rule against the real shape.
   bucket.
 - Headless workers can load user-level skills outside this repo's spawn-site
   inventory. A skill that names a spawn is refused by the same policy; the
-  kill switch (`subagent_spawn_guard_enabled`) is the remedy, and it is
-  coarse: it also turns off the #2211 fork and omitted-type refusals.
+  kill switch (`subagent_spawn_guard_enabled`) is the remedy.
 
 ### Residual gaps
 
@@ -532,29 +509,20 @@ writes the reap rule against the real shape.
 - **R4 — a cwd outside any cw context escapes the policy.** A subagent that
   `cd`s into a directory with no ancestor `.claude/cw-context.json` (a
   detached `$TMPWT` gate worktree, a nested `isolation: "worktree"` spawn)
-  fails open. Same limitation `cw guard-cwd` has today, carried forward.
-- **R7 — CLOSED.** The spawn-site inventory was incomplete in round 1, which
-  is why the omitted-`subagent_type` case originally shipped record-only
-  (allowed with a `WARN`). It is complete now, and that case refuses. Kept
-  listed rather than deleted so the record shows what unblocked the flip —
-  see "Why the omitted case was gated behind an inventory" above. The
-  inventory covers `.claude/commands/*.md`; a spawn written ad hoc by a worker
-  is covered by the guard at runtime, not by this sweep.
+  fails open.
 
 <!-- el: impl.deferred-half -->
 ### The deferred half — #2248
 
 The other half of #2211 is **not** implemented: `classify_git_mutation` (a
 classifier refusing `git commit`/`git push` from a non-writer subagent), its
-enforcement in `cw guard-cwd`, and the durable `guard.subagent_action` event
+enforcement in a Bash hook, and the durable `guard.subagent_action` event
 that would record every subagent push.
 
 That half is a fail-closed guard on the seam every headless `Bash` call
 crosses, with unresolved regex false positives (`echo git push`,
 `grep "git push"`), and it rests on an "`agent_id` is subagent-only"
-assumption never empirically captured in this repo. #2248 owns it, and
-requires its own Phase-0 capture and toggle before it ships.
+assumption never empirically captured in this repo. Tool restrictions belong
+to the harness, so cw does not build it.
 
-Until then, the ticket's third acceptance bullet — *a push from an unrostered
-agent is refused, or at minimum recorded* — is **not satisfied**. Nothing in
-the shipped scope refuses or records a subagent's push.
+Nothing in cw refuses or records a subagent's push.

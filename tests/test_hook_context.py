@@ -3,9 +3,9 @@
 Moved from ``tests/test_cli_hook_io.py`` with the primitives themselves
 (#2458), which left ``cw.cli._hook_io`` for a module below ``cw.cli`` so
 ``cw.result`` can share them. Every writer of the file -- ``cw agent-spawn-pre``,
-``cw signal-stop``, ``cw guard-busy-wait``, ``cw signal-park``, ``cw result
-emit`` -- goes through these, so a change to the shared discipline fails here
-first rather than in whichever consumer happens to cover the affected branch.
+``cw signal-stop``, ``cw signal-park``, ``cw result emit`` -- goes through
+these, so a change to the shared discipline fails here first rather than
+in whichever consumer happens to cover the affected branch.
 """
 
 from __future__ import annotations

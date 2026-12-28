@@ -48,7 +48,16 @@ from pydantic import ValidationError
 
 import cw
 from cw.cli import main as cw_main
-from cw.cli._shell_scan import (
+from cw.config import parse_clients_text
+from cw.exceptions import CwError
+from cw.models import OrchestratorConfig
+from cw.skills_bundle import is_project_scoped, load_bundle, read_exclusions
+
+# Running this file directly puts only ``scripts/`` on the path; the repo root
+# makes the scanner importable under the same name the tests use.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.shell_scan import (
     MAX_NESTING,
     basename,
     is_gate_job_token,
@@ -56,10 +65,6 @@ from cw.cli._shell_scan import (
     nested_scripts,
     without_redirects,
 )
-from cw.config import parse_clients_text
-from cw.exceptions import CwError
-from cw.models import OrchestratorConfig
-from cw.skills_bundle import is_project_scoped, load_bundle, read_exclusions
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -167,7 +172,7 @@ def _strip_heredocs(command: str) -> str:
     """Drop heredoc bodies, except one fed to a shell, which is a script.
 
     A ``<<`` in quotes, a comment or arithmetic opens nothing. One inside
-    ``"$(...)"`` does, which ``_shell_scan`` does not recognise.
+    ``"$(...)"`` does, which ``shell_scan`` does not recognise.
     """
     kept: list[str] = []
     stack: list[str] = []

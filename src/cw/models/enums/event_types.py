@@ -161,21 +161,10 @@ class OrchestratorEventType(StrEnum):
     # RFC 0008 W2 liveness producer (#1001): latched transcript-staleness
     # bucket crossings from the reconcile idle-watchdog pass.
     SESSION_LIVENESS_CHANGED = "session.liveness_changed"
-    # #1946 -- emitted by the `cw guard-busy-wait` PreToolUse hook subprocess
-    # every time it blocks a Bash call. A block is a refusal the worker sees
-    # only as stderr inside its own transcript; without a durable record a
-    # false positive is invisible to the operator and indistinguishable from
-    # a worker that simply never made the call. Same emitter class as
-    # `cw signal-stop` (cli/stop_hook/command.py), which already records from a hook
-    # subprocess. See docs/events.md.
+    # No longer emitted: the `cw guard-busy-wait` (#1946) and
+    # `cw background-tool-guard-pre` (#2303) hooks were removed by #4596. The
+    # values stay so event history written before then still loads.
     GUARD_BUSY_WAIT_BLOCKED = "guard.busy_wait_blocked"
-    # #2303 -- emitted by the `cw background-tool-guard-pre` PreToolUse hook
-    # subprocess every time it refuses a backgrounded Bash call
-    # (run_in_background: true) or the Monitor tool in a headless worker. Same
-    # emitter class and observability rationale as GUARD_BUSY_WAIT_BLOCKED
-    # immediately above: a refusal is visible to the worker only as its own
-    # stderr, so without a durable record it is indistinguishable from a call
-    # the worker never made. See docs/events.md.
     GUARD_BACKGROUND_TOOL_REFUSED = "guard.background_tool_refused"
     # RFC 0008 capstone (#1015) — daemon-side gate concierge. CONCIERGE_RECOVERED
     # is the mechanical-recovery-reactor's audit trail (emitted before every

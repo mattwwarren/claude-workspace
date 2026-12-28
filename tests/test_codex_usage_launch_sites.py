@@ -69,14 +69,6 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
         UNREACHABLE,
         'The "exec" literal checks an existing command prefix. No process runs here.',
     ),
-    # Not a launch (#4062): the module-level "exec" key of the guard's wrapper
-    # table names the shell builtin a Bash command may use. The guard classifies
-    # a command string and never runs one.
-    ("cli/guard_host_kill.py", "<module>"): (
-        UNREACHABLE,
-        "wrapper-name table key (shell builtin 'exec'), not a launch; the guard "
-        "classifies a Bash string and runs nothing",
-    ),
 }
 
 # Each RECORDED stage must still be wired: (file, snippet that must appear).

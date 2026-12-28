@@ -29,7 +29,7 @@ no-pruning policy, and is treated exactly like an unknown session.
 
 :func:`render_work_segment` must never raise (R3): it is invoked on every
 assistant message, so it carries an outer ``except Exception`` that degrades to
-the empty string, mirroring ``cw guard-cwd``'s silent must-never-crash idiom.
+the empty string.
 """
 
 from __future__ import annotations

@@ -262,7 +262,7 @@ def resolve_finalize_command_file(worktree: Path) -> Path:
 
 # #1418: the one shared-stash rule sentence. It rides the preamble, which the
 # opencode prompts and the codex contract renders (contract_manifest._render)
-# both reuse, so every runner without a PreToolUse hook still gets it. The
+# both reuse, so the opencode and codex workers get it too. The
 # stash stack is one reflog shared by every worktree, hence "pop" is unsafe.
 GIT_STASH_RULE: Final = (
     "Never run `git stash`, `git stash pop` or `git stash clear`: the stash "

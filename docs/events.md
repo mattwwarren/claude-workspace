@@ -2648,10 +2648,8 @@ not integer) used elsewhere in this file, derived from
 
 ### `guard.busy_wait_blocked`
 
-**Emitter:** the `cw guard-busy-wait` PreToolUse hook subprocess
-(`cw.cli.guard_busy_wait`), running inside the dispatched worker — the same
-emitter class as `cw signal-stop`, which already records `session.completed`
-from a hook subprocess.
+**No longer emitted (#4596):** the `cw guard-busy-wait` hook that emitted this
+was removed. The type stays so event history written before then still loads.
 **Payload:**
 ```json
 {
@@ -2663,36 +2661,21 @@ from a hook subprocess.
   "window_seconds": "<int | null>"
 }
 ```
-**Semantics:** Emitted every time the guard blocks a Bash tool call (exit 2).
-`reason` names which rule tripped: `bare_noop` for a bare `true`/`:`,
-`bare_sleep` for a bare `sleep N` with no follow-on work, and
-`repeat_threshold` for the same command repeated past the configured count
-inside the rolling window, and `process_scan_wait` (#3029) for a `while`/`until`
-loop that calls `pgrep` or `pidof`, in a foreground or backgrounded call.
-`repeat_threshold`/`window_seconds` carry the resolved values that tripped, and
-are `null` for the three stateless reasons.
+**Semantics:** One event per Bash call the guard blocked. `reason` names the
+rule: `bare_noop` for a bare `true`/`:`, `bare_sleep` for a bare `sleep N`,
+`repeat_threshold` for the same command repeated past the configured count, and
+`process_scan_wait` (#3029) for a `while`/`until` loop that called `pgrep` or
+`pidof`. `repeat_threshold` and `window_seconds` are `null` for the other three
+reasons. `command_hash` is a truncated SHA-256 of the whitespace-normalized
+command, not its text.
 
-`command_hash` is a truncated SHA-256 of the whitespace-normalized command,
-**not** the command text — shell commands routinely embed secrets inline, and
-neither the guard nor this record needs anything but equality. Two events
-carrying the same hash blocked the same command.
-
-The block itself is the enforcement; this event is the observability half. A
-block that only reached the worker's own stderr would leave a false positive
-indistinguishable from a call the worker never made, so the record is emitted
-best-effort in its own isolated `try`/`except`: a failure to write it never
-suppresses the block. Nothing consumes this event — it exists for the operator
-and for `cw event tail`.
-
-`correlation_id` is the worker's cw `session_id` from its
-`.claude/cw-context.json`, or `null` when the context is unreadable.
+`correlation_id` is the worker's cw `session_id`, or `null`.
 
 ### `guard.background_tool_refused`
 
-**Emitter:** the `cw background-tool-guard-pre` PreToolUse hook subprocess
-(`cw.cli.background_tool_guard_pre`), running inside the dispatched
-worker — same emitter class as `guard.busy_wait_blocked` and
-`cw signal-stop`'s `session.completed`.
+**No longer emitted (#4596):** the `cw background-tool-guard-pre` hook that
+emitted this was removed. The type stays so event history written before then
+still loads.
 **Payload:**
 ```json
 {
@@ -2703,32 +2686,12 @@ worker — same emitter class as `guard.busy_wait_blocked` and
   "agent_id": "<str>"
 }
 ```
-**Semantics:** Emitted every time the guard refuses a backgrounded Bash
-call (`run_in_background: true`) or the Monitor tool in a headless
-worker (exit 2). `tool_name` names which of the two tripped. `agent_id`
-is present only when the PreToolUse payload's own `agent_id` field is a
-non-empty string — the identifier of the calling agent/subagent, a real
-field observed in the Agent-tool capture in
-`tests/test_cli_agent_spawn_stamp.py`'s `_PRE_PAYLOAD`
-(`"agent_id": "0000000000000000a"`) — and omitted entirely otherwise.
+**Semantics:** One event per backgrounded Bash call (`run_in_background: true`)
+or Monitor call the guard refused in a headless worker. `tool_name` names the
+tool. `agent_id` is the calling subagent's id, and is omitted when the payload
+had none.
 
-Same observability rationale as `guard.busy_wait_blocked`: the refusal
-is enforced via the PreToolUse exit code and reaches the worker only as
-its own stderr, so without this record a refusal (or a false positive)
-is invisible to the operator. Recorded best-effort in its own isolated
-`try`/`except` — a failure to write the event must never suppress the
-refusal.
-
-This event is #2303's production-observability commitment standing in
-for a live-subagent integration test (see the round-3 operator note):
-the orchestrator watches for this event, and for any recurrence of the
-#2250/#2280/#2275 wedge signature with **no** matching refusal event,
-after release. A recurrence with no refusal event means the premise —
-that injected PreToolUse hooks intercept a subagent's own tool calls —
-failed, and a follow-up ticket gets filed then.
-
-`correlation_id` is the worker's cw `session_id` from its
-`.claude/cw-context.json`, or `null` when the context is unreadable.
+`correlation_id` is the worker's cw `session_id`, or `null`.
 
 ### `concierge.recovered`
 

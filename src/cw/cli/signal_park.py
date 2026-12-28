@@ -6,15 +6,14 @@ immediately before it emits its exit sentinel; the CONSUMER is
 ``cw signal-stop`` (``cli/stop_hook/park.py``), which reads the marker back on the
 next Stop and may park the dev-queue row when no sentinel landed.
 
-Best-effort and fail-open throughout, mirroring ``cw agent-spawn-pre`` and
-``cw guard-cwd``: an unresolvable current directory, no readable context, no
-string ids, no RUNNING row, an unreadable dev queue, or a contended context
-lock each print one reason line to stderr, write nothing, and exit 0. A worker
-MUST be able to ignore this call entirely -- including an unknown-command error
-from a ``cw`` that predates it -- and still emit the sentinel it was already
-going to emit. The whole feature is worth less than one wrongly-diverted exit,
-so every failure here costs at most a Stop-hook deferral, which is what
-happened before #2135 anyway.
+Best-effort and fail-open throughout, mirroring ``cw agent-spawn-pre``: an
+unresolvable current directory, no readable context, no string ids, no RUNNING row,
+an unreadable dev queue, or a contended context lock each print one reason line to
+stderr, write nothing, and exit 0. A worker MUST be able to ignore this call
+entirely -- including an unknown-command error from a ``cw`` that predates it -- and
+still emit the sentinel it was already going to emit. The whole feature is worth
+less than one wrongly-diverted exit, so every failure here costs at most a Stop-hook
+deferral, which is what happened before #2135 anyway.
 
 It emits no event and writes no audit row: the marker is fallback evidence for
 exactly one Stop-hook decision, and the parked row already emits
@@ -107,10 +106,9 @@ def signal_park() -> None:
     Run it from the directory holding ``.claude/cw-context.json``; from a
     subdirectory it finds no context and fails open.
     """
-    # ``Path.cwd()`` raises when the worktree directory has been removed out
-    # from under the process; ``guard_cwd`` wraps its body for the same reason.
-    # Only this call is guarded, so an unrelated ``OSError`` is never reported
-    # under the cwd reason string.
+    # ``Path.cwd()`` raises when the worktree directory has been removed out from
+    # under the process. Only this call is guarded, so an unrelated ``OSError`` is
+    # never reported under the cwd reason string.
     try:
         cwd_value = str(Path.cwd())
     except OSError:

@@ -14,9 +14,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - The README is now a short landing page. The one-issue walkthrough moved to [Work one issue](docs/work-one-issue.md) and the stage explanation to [How cw splits a ticket](docs/how-cw-splits-a-ticket.md). A new [docs index](docs/README.md) lists every page by audience, and [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, gates and pull requests (#4583).
+- `cw agent-spawn-pre` refuses only a subagent spawn that sets `name`. A forked spawn, or one with no `subagent_type`, is no longer refused in a headless worker, and `subagent_spawn_guard_enabled` gates only the named-spawn refusal (#4596).
 - The Claude reviewer (`cw review confirm --backend claude` and the clean-mode confirm round) now runs under your own configuration. cw no longer passes `--tools`, `--permission-mode`, `--setting-sources`, `--strict-mcp-config` or `--disable-slash-commands`, so hooks, MCP servers, tools and permissions from your settings and the checked-out branch's settings apply. Loading them raises the token cost of each reviewer role. The read-only guard still restores attributable worktree writes, and `review.confirm_backend` is still the egress opt-out (#4595).
 - cw no longer denies `EnterWorktree` to Claude workers. Stage, fix and address-review prompts say instead that the session is already in its own worktree, and only your `disallowed_mcp_tools` patterns are forwarded (#4595, #4002).
 - OpenCode workers get the whole environment of the cw process that launches them, with only the scratch-directory variables changed, and OpenCode 1.x no longer runs with `--pure`, so your external plugins load (#4595).
+
+### Removed
+
+- The worker guard hooks `guard-cwd`, `guard-busy-wait`, `background-tool-guard-pre`, `guard-hook-install`, `guard-git-stash` and `guard-host-kill`: cw no longer refuses a worker's Bash or Monitor calls. The old hook commands in a running worker's settings file still exist and do nothing (#4596).
+- The config keys `busy_wait_guard_enabled`, `busy_wait_guard_repeat_threshold`, `busy_wait_guard_window_seconds` and `background_tool_guard_enabled`. **Before you install or pull this version: drain or stop dispatch, then delete these four keys from `~/.claude-workspace/orchestrator.yaml` and from any lane in `~/.config/cw/clients.yaml`.** The new code rejects them as soon as it is installed or the checkout is updated, before any restart, and a running `cw up` moves onto new code by itself. A config that still sets one does not load, and the error names the key. The `orchestrator.yaml` that cw generates set all four, so most installs need this edit (#4596).
 
 ### Fixed
 

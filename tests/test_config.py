@@ -40,6 +40,7 @@ from cw.config import (
     get_client,
     init_client,
     load_clients,
+    load_orchestrator_config,
     load_state,
     mutate_state,
     refuse_real_state_write,
@@ -51,6 +52,7 @@ from cw.config import (
 from cw.dev_queue import dev_queue_lock
 from cw.exceptions import (
     CLIENTS_LOCK_NAME,
+    ConfigValidationError,
     CwError,
     CwLockReentrancyError,
     SessionsLockTimeoutError,
@@ -74,6 +76,7 @@ from tests._shared.lock_helpers import (
     _RecordingLockPath,
 )
 from tests._shared.session_seeding import _make_daemon_session
+from tests._shared.stop_hook_context import _write_global_toggle
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -4090,73 +4093,73 @@ class TestOrchestratorConfigOperatorGithubLoginByRepo:
             )
 
 
-class TestBusyWaitGuardConfigFields:
-    """The #1946 busy-wait guard's per-lane-with-global-default knobs."""
+_REMOVED_GUARD_KEYS = (
+    "busy_wait_guard_enabled",
+    "busy_wait_guard_repeat_threshold",
+    "busy_wait_guard_window_seconds",
+    "background_tool_guard_enabled",
+)
 
-    def test_global_defaults_are_on(self) -> None:
-        """Default-on: the guard fires unless an operator opts out."""
-        from cw.models import OrchestratorConfig
 
-        config = OrchestratorConfig()
-        assert config.busy_wait_guard_enabled is True
-        assert config.busy_wait_guard_repeat_threshold == 3
-        assert config.busy_wait_guard_window_seconds == 300
+@pytest.mark.parametrize("key", _REMOVED_GUARD_KEYS)
+class TestRemovedGuardKeys:
+    """#4596 (RFC 0028 G1): a config still setting a removed guard key fails."""
 
-    def test_lane_overrides_default_to_none(self) -> None:
-        """None on a lane means "inherit", mirroring LaneConfig.reap_policy."""
-        from cw.models import LaneConfig
-
-        lane = LaneConfig(name="fast")
-        assert lane.busy_wait_guard_enabled is None
-        assert lane.busy_wait_guard_repeat_threshold is None
-        assert lane.busy_wait_guard_window_seconds is None
-
-    def test_global_overrides_round_trip(self) -> None:
-        from cw.models import OrchestratorConfig
-
-        config = OrchestratorConfig.model_validate(
-            {
-                "busy_wait_guard_enabled": False,
-                "busy_wait_guard_repeat_threshold": 7,
-                "busy_wait_guard_window_seconds": 60,
-            }
-        )
-        assert config.busy_wait_guard_enabled is False
-        assert config.busy_wait_guard_repeat_threshold == 7
-        assert config.busy_wait_guard_window_seconds == 60
-
-    def test_lane_overrides_round_trip_via_clients_yaml(
-        self, tmp_config_dir: Path
+    @pytest.mark.parametrize("value", ["true", "false", "null", "5"])
+    def test_orchestrator_yaml_setting_the_key_does_not_load(
+        self, tmp_config_dir: Path, key: str, value: str
     ) -> None:
-        """A lane block in clients.yaml loads the three overrides."""
-        ws_dir = tmp_config_dir / "ws"
-        ws_dir.mkdir()
-        clients_path = tmp_config_dir / ".config" / "cw" / "clients.yaml"
-        clients_path.write_text(
-            "clients:\n"
-            "  acme:\n"
-            f"    workspace_path: {ws_dir}\n"
-            "    lanes:\n"
-            "      - name: fast\n"
-            "        busy_wait_guard_enabled: false\n"
-            "        busy_wait_guard_repeat_threshold: 2\n"
-            "        busy_wait_guard_window_seconds: 120\n"
+        _write_global_toggle(tmp_config_dir, key, value)
+
+        with pytest.raises(ConfigValidationError) as excinfo:
+            load_orchestrator_config()
+
+        message = str(excinfo.value)
+        assert f"'{key}'" in message
+        assert "removed (#4596, RFC 0028 G1)" in message
+        assert "orchestrator.yaml" in message
+        # The removal message replaces the generic unknown-key error.
+        assert "Extra inputs are not permitted" not in message
+
+    @pytest.mark.parametrize("value", [True, False, None, 5])
+    def test_lane_setting_the_key_does_not_load(
+        self, tmp_config_dir: Path, key: str, value: object
+    ) -> None:
+        write_clients_yaml(
+            ClientSpec(
+                "acme", tmp_config_dir / "ws", lanes=[{"name": "fast", key: value}]
+            ),
+            ensure_workspaces=True,
         )
 
-        lane = load_clients()["acme"].lanes[0]
-        assert lane.busy_wait_guard_enabled is False
-        assert lane.busy_wait_guard_repeat_threshold == 2
-        assert lane.busy_wait_guard_window_seconds == 120
+        with pytest.raises(ConfigValidationError) as excinfo:
+            load_clients()
 
-    def test_wrong_type_raises_validation_error(self) -> None:
-        from pydantic import ValidationError
+        message = str(excinfo.value)
+        assert f"'{key}'" in message
+        assert "removed (#4596, RFC 0028 G1)" in message
+        assert "Extra inputs are not permitted" not in message
 
-        from cw.models import OrchestratorConfig
+    def test_default_orchestrator_yaml_omits_the_key(self, key: str) -> None:
+        from cw.config import _DEFAULT_ORCHESTRATOR_YAML
 
-        with pytest.raises(ValidationError):
-            OrchestratorConfig.model_validate(
-                {"busy_wait_guard_repeat_threshold": "many"}
-            )
+        assert key not in _DEFAULT_ORCHESTRATOR_YAML
+
+
+def test_every_removed_guard_key_is_named_in_one_error(tmp_config_dir: Path) -> None:
+    """The operator can delete all four in one edit."""
+    path = tmp_config_dir / ".claude-workspace" / "orchestrator.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{key}: 5\n" for key in _REMOVED_GUARD_KEYS))
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        load_orchestrator_config()
+
+    assert all(f"'{key}'" in str(excinfo.value) for key in _REMOVED_GUARD_KEYS)
+
+
+def test_default_orchestrator_yaml_loads(tmp_config_dir: Path) -> None:
+    assert load_orchestrator_config().subagent_spawn_guard_enabled is True
 
 
 # ---------------------------------------------------------------------------
@@ -4167,10 +4170,10 @@ class TestBusyWaitGuardConfigFields:
 class TestDispositionDriftCheckConfigFields:
     """#2232's drift-check gate: per-lane override over a default-ON global.
 
-    Shaped on ``busy_wait_guard_enabled``, not on
-    ``codex_claim_suppression_enabled``: this is a CHECK presumed wanted, not
-    a feature presumed unwanted, so there is no master kill switch and no
-    hardcoded-off floor — a lane override wins, otherwise the global.
+    Not shaped on ``codex_claim_suppression_enabled``: this is a CHECK
+    presumed wanted, not a feature presumed unwanted, so there is no master
+    kill switch and no hardcoded-off floor — a lane override wins, otherwise
+    the global.
     """
 
     def test_global_default_is_on(self) -> None:
@@ -4179,7 +4182,7 @@ class TestDispositionDriftCheckConfigFields:
         assert OrchestratorConfig().disposition_drift_check_enabled is True
 
     def test_lane_override_defaults_to_none(self) -> None:
-        """None on a lane means "inherit", mirroring busy_wait_guard_enabled."""
+        """None on a lane means "inherit"."""
         from cw.models import LaneConfig
 
         assert LaneConfig(name="fast").disposition_drift_check_enabled is None
@@ -4311,13 +4314,13 @@ class TestSubagentSpawnGuardConfig:
     """The #2211 spawn-shape guard's per-lane-with-global-default kill switch."""
 
     def test_global_default_is_on(self) -> None:
-        """Default-on: an explicit fork is refused unless an operator opts out."""
+        """Default-on: a named spawn is refused unless an operator opts out."""
         from cw.models import OrchestratorConfig
 
         assert OrchestratorConfig().subagent_spawn_guard_enabled is True
 
     def test_lane_override_defaults_to_none(self) -> None:
-        """None on a lane means "inherit", mirroring busy_wait_guard_enabled."""
+        """None on a lane means "inherit"."""
         from cw.models import LaneConfig
 
         assert LaneConfig(name="fast").subagent_spawn_guard_enabled is None
@@ -4356,64 +4359,6 @@ class TestSubagentSpawnGuardConfig:
         from cw.config import _DEFAULT_ORCHESTRATOR_YAML
 
         assert "subagent_spawn_guard_enabled: true" in _DEFAULT_ORCHESTRATOR_YAML
-
-
-class TestBackgroundToolGuardConfig:
-    """The #2303 background-tool guard's per-lane-with-global-default switch."""
-
-    def test_global_default_is_on(self) -> None:
-        """Default-on: a headless backgrounded Bash/Monitor call is refused."""
-        from cw.models import OrchestratorConfig
-
-        assert OrchestratorConfig().background_tool_guard_enabled is True
-
-    def test_lane_override_defaults_to_none(self) -> None:
-        """None on a lane means "inherit", mirroring subagent_spawn_guard_enabled."""
-        from cw.models import LaneConfig
-
-        assert LaneConfig(name="fast").background_tool_guard_enabled is None
-
-    def test_global_override_round_trips(self) -> None:
-        from cw.models import OrchestratorConfig
-
-        config = OrchestratorConfig.model_validate(
-            {"background_tool_guard_enabled": False}
-        )
-
-        assert config.background_tool_guard_enabled is False
-
-    def test_lane_override_round_trips_via_clients_yaml(
-        self, tmp_config_dir: Path
-    ) -> None:
-        """A lane block in clients.yaml loads the override independently."""
-        write_clients_yaml(
-            ClientSpec(
-                "acme",
-                tmp_config_dir / "ws",
-                lanes=[{"name": "fast", "background_tool_guard_enabled": False}],
-            ),
-            ensure_workspaces=True,
-        )
-
-        lane = load_clients()["acme"].lanes[0]
-
-        assert lane.background_tool_guard_enabled is False
-
-    def test_wrong_type_raises_validation_error(self) -> None:
-        from pydantic import ValidationError
-
-        from cw.models import OrchestratorConfig
-
-        with pytest.raises(ValidationError):
-            OrchestratorConfig.model_validate(
-                {"background_tool_guard_enabled": "not-a-bool"}
-            )
-
-    def test_default_template_documents_the_key(self) -> None:
-        """A fresh orchestrator.yaml names the kill switch inline."""
-        from cw.config import _DEFAULT_ORCHESTRATOR_YAML
-
-        assert "background_tool_guard_enabled: true" in _DEFAULT_ORCHESTRATOR_YAML
 
 
 # ---------------------------------------------------------------------------

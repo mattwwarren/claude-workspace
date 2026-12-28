@@ -34,12 +34,17 @@ _COMPLETION_HELP_LIMIT = 45
 # Click's ``Group.format_commands`` spacing allowance: limit = width - 6 - name.
 _HELP_COLUMN_ALLOWANCE = 6
 
-GUARD_HOOK_INSTALL_NAME: Final = "guard-hook-install"
-GUARD_HOOK_INSTALL_COMMAND: Final = f"cw {GUARD_HOOK_INSTALL_NAME}"
-GUARD_GIT_STASH_NAME: Final = "guard-git-stash"
-GUARD_GIT_STASH_COMMAND: Final = f"cw {GUARD_GIT_STASH_NAME}"
-GUARD_HOST_KILL_NAME: Final = "guard-host-kill"
-GUARD_HOST_KILL_COMMAND: Final = f"cw {GUARD_HOST_KILL_NAME}"
+# Worker guard hooks removed by #4596 (RFC 0028 G1). Settings files written by an
+# older cw still name them, so each stays a hidden no-op command
+# (``cw.cli.retired_guards``), and ``cw.spawn_hooks`` still counts them as cw's.
+RETIRED_GUARD_NAMES: Final = (
+    "background-tool-guard-pre",
+    "guard-busy-wait",
+    "guard-cwd",
+    "guard-git-stash",
+    "guard-hook-install",
+    "guard-host-kill",
+)
 
 
 def truncate_short_help(text: str, limit: int) -> str:
@@ -63,13 +68,15 @@ class LazyCommand(NamedTuple):
     """``cmd.get_short_help_str(10**6)``: first sentence, untruncated."""
     also_import: tuple[str, ...] = ()
     """Modules that register sub-commands onto this command from outside it."""
+    hidden: bool = False
+    """The command's own ``hidden``: left out of ``--help`` and completion."""
 
 
 LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
     "agent-spawn-pre": LazyCommand(
         "cw.cli.agent_spawn_stamp",
         "agent_spawn_pre",
-        "Apply the spawn-shape policy, then mark the spawn unresolved.",
+        "Apply the named-spawn policy, then mark the spawn unresolved.",
     ),
     "agent-spawn-verify": LazyCommand(
         "cw.cli.agent_spawn_verify",
@@ -77,9 +84,10 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "Verify an async subagent spawn actually produced a transcript.",
     ),
     "background-tool-guard-pre": LazyCommand(
-        "cw.cli.background_tool_guard_pre",
+        "cw.cli.retired_guards",
         "background_tool_guard_pre",
-        "Refuse a backgrounded Bash call or a Monitor call in a headless worker.",
+        "Retired (#4596): does nothing and exits 0.",
+        hidden=True,
     ),
     "board": LazyCommand(
         "cw.cli.maintenance",
@@ -132,31 +140,34 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "Set or show what this session is working on.",
     ),
     "guard-busy-wait": LazyCommand(
-        "cw.cli.guard_busy_wait",
+        "cw.cli.retired_guards",
         "guard_busy_wait",
-        "Block a Bash tool call that is busy-waiting rather than doing work.",
+        "Retired (#4596): does nothing and exits 0.",
+        hidden=True,
     ),
     "guard-cwd": LazyCommand(
-        "cw.cli.guard",
+        "cw.cli.retired_guards",
         "guard_cwd",
-        "Block a Bash tool call when the worker cwd is the operator main checkout.",
+        "Retired (#4596): does nothing and exits 0.",
+        hidden=True,
     ),
-    GUARD_GIT_STASH_NAME: LazyCommand(
-        "cw.cli.guard_git_stash",
+    "guard-git-stash": LazyCommand(
+        "cw.cli.retired_guards",
         "guard_git_stash",
-        "Refuse bare git stash, stash pop and other shared-stack stash use from a "
-        "headless worker's Bash call.",
+        "Retired (#4596): does nothing and exits 0.",
+        hidden=True,
     ),
-    GUARD_HOOK_INSTALL_NAME: LazyCommand(
-        "cw.cli.guard_hook_install",
+    "guard-hook-install": LazyCommand(
+        "cw.cli.retired_guards",
         "guard_hook_install",
-        "Refuse pre-commit install or uninstall from a headless worker's Bash call.",
+        "Retired (#4596): does nothing and exits 0.",
+        hidden=True,
     ),
-    GUARD_HOST_KILL_NAME: LazyCommand(
-        "cw.cli.guard_host_kill",
+    "guard-host-kill": LazyCommand(
+        "cw.cli.retired_guards",
         "guard_host_kill",
-        "Refuse pkill and killall by name or pattern from a headless worker's Bash "
-        "call.",
+        "Retired (#4596): does nothing and exits 0.",
+        hidden=True,
     ),
     "guide": LazyCommand(
         "cw.cli.sessions",
@@ -395,12 +406,12 @@ class LazyGroup(click.Group):
         self._resolved.add(cmd_name)
 
     def _listed_names(self, ctx: click.Context) -> list[str]:
-        """Names shown in help and completion: mapped, or eager and visible."""
-        return [
-            name
-            for name in self.list_commands(ctx)
-            if name in self.lazy_commands or not self.commands[name].hidden
-        ]
+        """Visible names for help and completion, read without an import."""
+        return [name for name in self.list_commands(ctx) if not self._is_hidden(name)]
+
+    def _is_hidden(self, name: str) -> bool:
+        spec = self.lazy_commands.get(name)
+        return spec.hidden if spec is not None else self.commands[name].hidden
 
     def _summary(self, name: str, limit: int) -> str:
         spec = self.lazy_commands.get(name)

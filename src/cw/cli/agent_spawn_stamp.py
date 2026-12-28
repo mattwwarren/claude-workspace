@@ -28,24 +28,21 @@ distinguish "this surface vanished" (generic ``phantom_surface``) from "this
 surface died mid-spawn, so committed work may sit behind a verification tail
 that never ran".
 
-Fail-open throughout, mirroring ``cw guard-cwd``: unreadable stdin, a missing
+Fail-open throughout: unreadable stdin, a missing
 or malformed context, a contended lock, or any unexpected error all yield a
 silent exit 0. The stamp itself never blocks a tool call — a missed stamp
 costs only disposition precision on a crash that may not happen.
 
-#2211 added the one exception to "this hook never blocks". The same hook now
-also applies :mod:`cw.cli._subagent_policy`'s spawn-shape policy, which in a
-headless worker refuses both an explicitly-forked subagent and one that names
-no ``subagent_type`` at all — neither enters cw's session roster, so cw can
-neither see it nor stop it (#2017), and a fork additionally inherits the
-parent's implementation mandate. #2688 added a third refusal: a spawn that
-sets a non-blank ``name`` is an addressable in-process teammate that goes
-idle instead of returning, stays in the Stop hook's ``background_tasks``, and
-strands the worker's session. Those refusals are default-on but gated by
-``subagent_spawn_guard_enabled``; every other shape allows. The policy runs
-*before* the stamp so a refused spawn leaves no unresolved count behind — the
-spawn never happens, and a count left at 1 would make the worker look like it
-died mid-spawn.
+There is one exception to "this hook never blocks". The same hook also
+applies :mod:`cw.cli._subagent_policy`, which in a headless worker refuses a
+spawn that sets a non-blank ``name`` (#2688): that spawn is an addressable
+in-process teammate that goes idle instead of returning, stays in the Stop
+hook's ``background_tasks``, and strands the worker's session. The refusal is
+default-on but gated by ``subagent_spawn_guard_enabled``; every other shape
+allows, forks and untyped spawns included (#4596). The policy runs *before* the
+stamp so a refused spawn leaves no unresolved count behind — the spawn never
+happens, and a count left at 1 would make the worker look like it died
+mid-spawn.
 
 The hook payload is read from stdin exactly once, in
 :func:`agent_spawn_pre`, and passed by value to both the policy and the
@@ -96,7 +93,7 @@ def _hook_cwd(payload: dict[str, object] | None) -> str | None:
     """Return *payload*'s ``cwd`` string, or None when it is absent/unusable.
 
     Takes the already-parsed payload rather than reading stdin itself
-    (#2211): the spawn-shape policy needs the same payload, and stdin can
+    (#2211): the spawn policy needs the same payload, and stdin can
     only be consumed once per process.
     """
     cwd_value = payload.get("cwd") if payload is not None else None
@@ -147,14 +144,13 @@ def _adjust_unresolved_count(delta: int, payload: dict[str, object] | None) -> N
 
 @main.command(name="agent-spawn-pre")
 def agent_spawn_pre() -> None:
-    """Apply the spawn-shape policy, then mark the spawn unresolved.
+    """Apply the named-spawn policy, then mark the spawn unresolved.
 
     Reads the PreToolUse hook JSON from stdin **once** and hands it to both
     :func:`cw.cli._subagent_policy.classify_spawn` and the stamp. Exits 0 in
-    every case except a refused spawn shape — an explicit fork, no
-    ``subagent_type`` named at all, or a non-blank ``name`` (#2688) — which
-    exits 2; see module docstring. A refusal writes only the stderr reason:
-    no stamp, no event.
+    every case except a spawn with a non-blank ``name`` (#2688), which exits
+    2; see module docstring. A refusal writes only the stderr reason: no
+    stamp, no event.
 
     :func:`~cw.cli._hook_io.enforce` signals that refusal with
     ``sys.exit(2)``, i.e. ``SystemExit``, which is not an ``Exception`` and
