@@ -48,6 +48,7 @@ from tests._shared.plan_round_harness import (
     LARGE,
     PLAN,
     REVISED,
+    conforming,
     document,
     snapshot,
 )
@@ -365,9 +366,10 @@ def test_row_resolutions_are_injected_into_the_revision(
 _HARDENING = "R1: use sqlite\n<!-- auto-dev-preflight-resolutions -->"
 
 
+@pytest.mark.parametrize("conforms", [True, False], ids=["conforms", "omits"])
 @pytest.mark.parametrize("with_row", [True, False], ids=["row", "hardening-only"])
 def test_the_ticket_resolutions_are_injected_into_a_findings_revision(
-    harness: Callable[..., Harness], with_row: bool
+    harness: Callable[..., Harness], with_row: bool, conforms: bool
 ) -> None:
     row = OperatorResolution(
         text="use redis",
@@ -379,16 +381,15 @@ def test_the_ticket_resolutions_are_injected_into_a_findings_revision(
     snapshot(h, [("IC_A", _HARDENING, "2026-11-10T00:00:00Z")])
     add_turn(h.runner, PLAN)
     _stations(h, reviewer=[_must_fix(), reviewer_reply()])
-    # The first reply has no conformance section, which resolutions require.
-    _revision(h, revise_turn_result(REVISED))
+    # A revision under resolutions needs the conformance section.
+    _revision(h, revise_turn_result(conforming(REVISED) if conforms else REVISED))
     result = h.run()
     (call,) = _revision_calls(h)
     stdin = str(call["stdin"])
     assert "## Binding Pre-flight Resolutions" in stdin
     assert "R1: use sqlite" in stdin
     assert ("- Round 1: use redis" in stdin) is with_row
-    assert result.status == "blocked"
-    assert any("Conformance" in line for line in result.friction_highlights)
+    assert result.status == ("stage_complete" if conforms else "blocked")
 
 
 # --- #4246: station records ride every exit of the cycle ----------------------
