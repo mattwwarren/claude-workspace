@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import subprocess
 from datetime import date
@@ -13,6 +14,7 @@ import pytest
 from cw.auto_dev_result.parse import extract_block
 from cw.codex_plan._approval import APPROVAL_LINE, has_approval_token
 from cw.codex_plan._post import (
+    ASSOCIATION_UNKNOWN_HINT,
     PARK_HEADER,
     CommentNotes,
     PlanCommentKind,
@@ -434,7 +436,16 @@ class TestParkComment:
         section = text.split("### How to answer", 1)[1].split("###", 1)[0]
         assert f"`cw dev-queue resolve {_TICKET} -c acme`" in section
         assert ("no snapshot on the row no comment closes" in section) is need_snapshot
-        assert ("Pre-flight Resolutions comment or" in section) is not need_snapshot
+        assert ("owner, member or collaborator" in section) is not need_snapshot
+        assert ("binds whoever wrote it" in section) is need_snapshot
+        assert "The dev-queue row wins point by point over either." in section
+        assert ASSOCIATION_UNKNOWN_HINT not in section
+        hinted = dataclasses.replace(notes, body_association_unknown=True)
+        text = self._park(tmp_path, hinted, "ambiguities_pending_resolution")
+        assert (
+            "The ticket body's Pre-flight Resolutions section did not bind: "
+            f"{ASSOCIATION_UNKNOWN_HINT}." in text
+        )
         assert "auto-dev-preflight-resolutions" not in text
 
     def test_no_operator_ids_offers_no_comment_approval(self, tmp_path: Path) -> None:

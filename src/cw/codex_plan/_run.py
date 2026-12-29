@@ -69,6 +69,7 @@ from cw.codex_plan._preflight import origin_sync_block
 from cw.codex_plan._prompt import (
     PLAN_TURN_SCHEMA,
     ResumeFacts,
+    TicketText,
     command_docs_root,
     prefetch_ticket,
     render_plan_prompt,
@@ -106,6 +107,7 @@ from cw.codex_plan._settle import (
     unresolved_stubs,
     validate_settlements,
 )
+from cw.codex_plan._tracker import hardening_text, resolutions_section_text
 from cw.codex_review import (
     STAGE1_PLAN,
     _classify_turn_failure,
@@ -142,12 +144,12 @@ from cw.tracker_io import TrackerIoConfigError
 from cw.tracker_io._argv import validate_server_name
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
     from pathlib import Path
     from typing import Any
 
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_plan._result import ResumeDraft
+    from cw.codex_plan._tracker import TrackerObservation
     from cw.codex_runner import CodexRunner, CodexRunResult
     from cw.models import ClientConfig, TicketTask
     from cw.plan_review import PlanSettlement
@@ -159,7 +161,10 @@ _log = logging.getLogger(__name__)
 def _record_ticket_snapshot(
     ticket_id: str, client_name: str, cwd: Path
 ) -> TicketSnapshot | None:
-    """Fetch and record this run's GitHub snapshot; ``None`` on failure (non-fatal).
+    """Fetch and record this run's GitHub snapshot; ``None`` on failure.
+
+    A failure is not fatal by itself: the run goes on without the ticket's
+    resolutions, and parks when the ticket carries their marker (#4653).
 
     The returned snapshot is the one the resume gate reads (#3464): never the
     row's stored snapshot, which has no freshness check and after a failed
@@ -221,6 +226,11 @@ class _Run:
     answered_decisions: set[str] = field(default_factory=set)
     #: What the park text says a ticket comment can do; set once the tracker is read.
     approval_notes: CommentNotes = field(default_factory=CommentNotes)
+    #: The ticket's own binding resolutions (its body section or one comment),
+    #: verbatim; empty when none binds. Set once the tracker is read (#4653).
+    hardening: str = ""
+    #: This GitHub run could not record the ticket snapshot (#4653).
+    snapshot_missing: bool = False
 
     # -- events -------------------------------------------------------------
 
@@ -318,12 +328,48 @@ class _Run:
             STAGE_PLAN_GENERATED, _PRE_DISPATCH_TRACKER_MCP_REASON, details
         )
 
+    def fetch_ticket(self) -> TicketText | _Exit:
+        """The prefetched GitHub ticket, or its retryable missing-context block.
+
+        Blocks too when the snapshot is missing and the ticket carries the
+        resolutions marker (:meth:`unrecorded_block`).
+        """
+        ticket = prefetch_ticket(
+            self.task.ticket_id,
+            cwd=self.client.workspace_path,
+            claimed_ids=claimed_ids(self.task),
+            held=claim_hold(self.task),
+        )
+        if ticket is None:
+            return self.blocked(
+                STAGE_PLAN_GENERATED,
+                PLAN_MISSING_CONTEXT_BLOCKER_REASON,
+                f"gh could not fetch ticket {self.task.ticket_id} body/comments",
+                retry_eligible=True,
+            )
+        return self.unrecorded_block(ticket) or ticket
+
+    def unrecorded_block(self, ticket: TicketText) -> _Exit | None:
+        """The park for resolutions cw cannot judge without a snapshot (#4653)."""
+        if not (self.snapshot_missing and ticket.has_resolutions_marker):
+            return None
+        return self.blocked(
+            STAGE_PLAN_GENERATED,
+            PLAN_MISSING_CONTEXT_BLOCKER_REASON,
+            f"cw could not record a ticket snapshot of {self.task.ticket_id} for this "
+            "run, and the ticket carries the pre-flight resolutions marker, so cw "
+            "cannot tell which resolutions bind. No plan was written. The `codex "
+            "plan: ticket snapshot not recorded` warning in the dispatch log names "
+            "the error; re-dispatch once it is cleared.",
+            retry_eligible=True,
+        )
+
     def prompt(
         self,
         target: _McpTarget,
         resume: ResumeDraft | None,
         facts: ResumeFacts,
-        granting: Sequence[dict[str, object]],
+        observation: TrackerObservation,
     ) -> str | _Exit:
         """The rendered prompt, or a ``plan_missing_context`` block."""
         docs_root = command_docs_root()
@@ -334,20 +380,9 @@ class _Run:
                 "cw's command-doc tree (packaged cw/data/commands or the cw "
                 "source checkout's .claude/commands) is not available",
             )
-        ticket = None
-        if target.github:
-            ticket = prefetch_ticket(
-                self.task.ticket_id,
-                cwd=self.client.workspace_path,
-                claimed_ids=claimed_ids(self.task),
-                held=claim_hold(self.task),
-            )
-            if ticket is None:
-                return self.blocked(
-                    STAGE_PLAN_GENERATED,
-                    PLAN_MISSING_CONTEXT_BLOCKER_REASON,
-                    f"gh could not fetch ticket {self.task.ticket_id} body/comments",
-                )
+        ticket = self.fetch_ticket() if target.github else None
+        if isinstance(ticket, _Exit):
+            return ticket
         try:
             return render_plan_prompt(
                 ticket_id=self.task.ticket_id,
@@ -364,9 +399,12 @@ class _Run:
                 if target.github
                 else [
                     comment
-                    for comment in granting
+                    for comment in observation.granting_comments
                     if PLAN_APPROVED_AUDIT_PREFIX not in str(comment["body"])
                 ],
+                resolutions_section=resolutions_section_text(
+                    self.task.operator_resolutions, self.hardening, observation
+                ),
             )
         except RenderError as exc:
             return self.blocked(
@@ -467,7 +505,7 @@ def _settle_claims(
         round_.settlements,
         park=state.park,
         settled=run.book.block.settled,
-        comment_ids=[str(c["id"]) for c in state.observation.granting_comments],
+        comment_ids=state.observation.settling_comment_ids,
         row_rounds=[resolution.round for resolution in run.task.operator_resolutions],
     )
     run.book.update(settled=(*run.book.block.settled, *outcome.settled_entries()))
@@ -611,8 +649,7 @@ def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
         settled_ids=tuple(e.partition(": ")[0] for e in run.book.block.settled),
         scan_round=run.book.block.scan_round,
     )
-    granting = round_.state.observation.granting_comments
-    prompt = run.prompt(target, round_.resume, facts, granting)
+    prompt = run.prompt(target, round_.resume, facts, round_.state.observation)
     if isinstance(prompt, _Exit):
         return prompt
     turn = run.turn(prompt, target)
@@ -644,6 +681,27 @@ def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
     return _after_turn(run, repaired, parsed.result, round_)
 
 
+def _resumed(run: _Run, round_: _Round, resume: ResumeDraft) -> _Exit:
+    """The resume gate, then the fast path or the scan."""
+    target = round_.target
+    if run.snapshot_missing:
+        # Before the gate: a delta or the fast path would act on resolutions cw
+        # could not judge.
+        ticket = run.fetch_ticket()
+        if isinstance(ticket, _Exit):
+            return ticket
+    gate = resume_gate(run, target, resume, round_.state)
+    if isinstance(gate, _Exit):
+        return gate
+    run = gate.run
+    round_ = replace(round_, row_delta=gate.row_delta)
+    if gate.body != resume.body:
+        round_ = replace(round_, resume=replace(resume, body=gate.body))
+    if gate.fast_path:
+        return _fast_path(run, gate, round_)
+    return _scan(run, target, round_)
+
+
 def _plan(run: _Run) -> _Exit:
     """Step 0 (origin sync), steps 1-2 (tracker state, resume gate), then the scan."""
     behind = origin_sync_block(
@@ -659,27 +717,25 @@ def _plan(run: _Run) -> _Exit:
         # The binding-first target read the ticket from GitHub (an unset
         # tracker included), so its live snapshot binds by the GitHub rules.
         ctx = replace(ctx, github=True)
-    state = tracker_state(_tracker_snapshot(run, target, ctx), ctx, run.task)
+    snapshot = _tracker_snapshot(run, target, ctx)
+    state = tracker_state(snapshot, ctx, run.task)
     notes = CommentNotes(
         comments_need_snapshot=not target.github,
         comment_path=bool(ctx.operator_ids),
         unbound_reason=unbound_token_reason(state.observation),
+        body_association_unknown=state.observation.body_association_unknown,
     )
-    run = replace(run, approval_notes=notes)
+    run = replace(
+        run,
+        approval_notes=notes,
+        hardening=hardening_text(state.observation),
+        snapshot_missing=target.github and snapshot is None,
+    )
     resume = read_resume_draft(run.worktree)
     round_ = _Round(state=state, resume=resume, target=target)
     if resume is None:
         return _scan(run, target, round_)
-    gate = resume_gate(run, target, resume, state)
-    if isinstance(gate, _Exit):
-        return gate
-    run = gate.run
-    round_ = replace(round_, row_delta=gate.row_delta)
-    if gate.body != resume.body:
-        round_ = replace(round_, resume=replace(resume, body=gate.body))
-    if gate.fast_path:
-        return _fast_path(run, gate, round_)
-    return _scan(run, target, round_)
+    return _resumed(run, round_, resume)
 
 
 def _execute(run: _Run) -> None:

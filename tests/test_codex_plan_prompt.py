@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,6 +18,7 @@ from cw.codex_plan._approval import APPROVAL_LINE
 from cw.codex_plan._prompt import (
     AGENT_ANALYSIS_LABEL,
     BINDING_COMMENTS_SECTION,
+    RESOLUTIONS_SECTION,
     RESUME_SECTION,
     TICKET_SECTION,
     TICKET_TEXT_MAX_CHARS,
@@ -39,11 +41,17 @@ from cw.gh import (
 from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX
 from cw.models import CODEX_BACKEND, Stage
 from cw.models.bindings import Harness
+from cw.models.operator_resolution import OperatorResolution
 from cw.models.posted_comment import ClaimedComment
 from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
 from cw.ticket_snapshot import record_snapshot
 from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
-from tests._shared.plan_round_harness import PLAN, gap_and_decision, stations
+from tests._shared.plan_round_harness import (
+    PLAN,
+    gap_and_decision,
+    snapshot,
+    stations,
+)
 from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._tool_fakes import FakeGhCli
 from tests.test_codex_plan_run import (
@@ -570,12 +578,22 @@ def test_the_plan_turn_labels_a_claimed_comment(
 
 _BINDING_BEGIN = f"=== BEGIN CW-INJECTED: {BINDING_COMMENTS_SECTION} ==="
 _BINDING_END = f"=== END CW-INJECTED: {BINDING_COMMENTS_SECTION} ==="
-_NONE_BIND = "None: no ticket comment closes, answers or approves anything."
+_NONE_BIND = (
+    "None: apart from the binding pre-flight resolutions, no ticket comment closes, "
+    "answers or approves anything."
+)
 
 
 def _binding_section(prompt: str) -> str:
     """The section's text; the addendum above also names its title."""
     return prompt.split(_BINDING_BEGIN, 1)[1].split(_BINDING_END, 1)[0]
+
+
+def _resolutions_section(prompt: str) -> str:
+    """The binding pre-flight resolutions section's text."""
+    begin = f"=== BEGIN CW-INJECTED: {RESOLUTIONS_SECTION} ==="
+    end = f"=== END CW-INJECTED: {RESOLUTIONS_SECTION} ==="
+    return prompt.split(begin, 1)[1].split(end, 1)[0]
 
 
 class TestBindingComments:
@@ -678,7 +696,7 @@ def test_a_linear_turn_is_given_only_the_comments_that_bind(
     [(False, ("operator",)), (True, ())],
     ids=["no-snapshot", "no-operator-ids"],
 )
-def test_a_linear_turn_with_nothing_bound_is_told_none(
+def test_a_linear_turn_with_no_operator_comment_is_told_none(
     linear_run: Callable[..., PlanHarness],
     snapshot: bool,
     operator_ids: tuple[str, ...],
@@ -686,6 +704,48 @@ def test_a_linear_turn_with_nothing_bound_is_told_none(
     comments = [make_comment("c1", body=RESOLUTIONS_MARKER)] if snapshot else None
     prompt = _plan_prompt(linear_run(comments, operator_ids=operator_ids))
     assert _binding_section(prompt).strip() == _NONE_BIND
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+@pytest.mark.parametrize("operator_ids", [(), ("operator",)], ids=["no-ids", "ids"])
+def test_a_linear_turn_gets_any_commenters_resolutions(
+    linear_run: Callable[..., PlanHarness], operator_ids: tuple[str, ...]
+) -> None:
+    body = f"R1: BOUND\n{RESOLUTIONS_MARKER}"
+    comment = make_comment("c1", body=body, author_id="stranger")
+    h = linear_run([comment], operator_ids=operator_ids)
+    prompt = _plan_prompt(h)
+    assert _resolutions_section(prompt).strip() == body
+    assert "R1: BOUND" not in _binding_section(prompt)
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+@pytest.mark.parametrize("rows", [False, True], ids=["alone", "with-a-row"])
+def test_a_linear_turn_with_no_snapshot_still_reads_the_body_itself(
+    linear_run: Callable[..., PlanHarness], rows: bool
+) -> None:
+    resolution = OperatorResolution(
+        text="use red",
+        recorded_at=datetime(2026, 11, 9, tzinfo=UTC),
+        actor="o",
+        round=1,
+    )
+    updates = {"operator_resolutions": [resolution] if rows else []}
+    h = linear_run(None, task_updates=updates)
+    add_stations(add_turn(h.runner))
+    result = h.run()
+    unread = (
+        "cw could not read a ticket snapshot: no ticket comment binds this turn. The "
+        "ticket body's pre-flight resolutions marker section, which you read yourself, "
+        "still binds; row entries win where they conflict with it."
+    )
+    (call,) = h.plan_calls
+    section = _resolutions_section(str(call["stdin"])).strip()
+    assert section == (f"- Round 1: use red\n\n{unread}" if rows else unread)
+    assert (
+        "preflight-resolutions-unread: no ticket snapshot; no ticket comment binds "
+        "this turn; the ticket body's marker section still binds"
+    ) in result.friction_highlights
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")
@@ -774,4 +834,26 @@ def test_a_github_park_keeps_its_answer_text(
         )
     )
     h.run()
-    assert "is also read as a resolutions source" in " ".join(park_text(h).split())
+    text = " ".join(park_text(h).split())
+    assert "comment by an owner, member or collaborator of the repository" in text
+    assert "did not bind" not in text
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+def test_a_github_park_says_the_body_association_lookup_may_have_failed(
+    harness: Callable[..., PlanHarness],
+) -> None:
+    h = harness()
+    snapshot(h, body=f"R1: X\n{RESOLUTIONS_MARKER}", association=None)
+    add_stations(
+        add_turn(
+            h.runner,
+            status="ambiguities_pending_resolution",
+            ambiguities=[{"question": "Blue or red?"}],
+            next_actions=["user_resolve_ambiguities"],
+        )
+    )
+    h.run()
+    text = " ".join(park_text(h).split())
+    assert "Pre-flight Resolutions section did not bind: no author association" in text
+    assert "the lookup may have failed" in text

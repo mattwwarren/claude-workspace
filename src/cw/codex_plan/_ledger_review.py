@@ -33,6 +33,7 @@ from cw.auto_dev_result.schema._vocab import (
 )
 from cw.codex_plan._result import draft_body
 from cw.codex_plan._stations import PLAN_REVIEWER, StationBlock
+from cw.codex_plan._tracker import join_resolutions
 from cw.codex_review import CODEX_ERROR
 from cw.exceptions import CwError
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
@@ -69,10 +70,9 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 
-def row_resolutions(run: _Run) -> str | None:
-    """The row's operator resolutions, oldest first, as ``- Round N:`` lines."""
-    ordered = sorted(run.task.operator_resolutions, key=lambda r: r.round)
-    return "\n".join(f"- Round {r.round}: {r.text}" for r in ordered) or None
+def binding_resolutions(run: _Run) -> str | None:
+    """The binding resolutions of the ticket and the row; ``None`` without any."""
+    return join_resolutions(run.task.operator_resolutions, run.hardening) or None
 
 
 def not_recorded(run: _Run, exc: Exception) -> None:
@@ -111,7 +111,7 @@ def reviewer_context(run: _Run, plan_text: str) -> str:
             f"{PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX}{type(exc).__name__}"
         )
         return ""
-    return view.reviewer_context(ledger, plan_text, row_resolutions(run))
+    return view.reviewer_context(ledger, plan_text, binding_resolutions(run))
 
 
 def open_finding_lines(run: _Run, *, exclude: Collection[str] = ()) -> list[str]:
@@ -339,6 +339,7 @@ def record_revision_disputes(
 
 __all__ = [
     "advisory_failure_lines",
+    "binding_resolutions",
     "ledger_verdict",
     "not_recorded",
     "open_finding_lines",
@@ -346,5 +347,4 @@ __all__ = [
     "resolve_command",
     "reviewer_context",
     "reviewer_gate",
-    "row_resolutions",
 ]

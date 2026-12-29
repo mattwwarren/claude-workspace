@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 from freezegun import freeze_time
 
+from cw.codex_plan._approval import APPROVAL_LINE
 from cw.codex_plan._exits import _Exit
 from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
 from cw.codex_plan._reemit import REEMIT_HEADER
@@ -71,7 +72,9 @@ from tests._review_convergence_helpers import codex_audit_fixture
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.ticket_context import (
     _AUTHORED_BODY,
+    issue_api_args,
     issue_envelope_json,
+    issue_object_json,
     make_comment,
     make_snapshot_from,
 )
@@ -146,9 +149,13 @@ def _book(h: Harness) -> LeadingBlock:
 
 
 def _snap(
-    h: Harness, comments: tuple[tuple[str, str, str], ...] = (), body: str | None = None
+    h: Harness,
+    comments: tuple[tuple[str, str, str], ...] = (),
+    body: str | None = None,
+    association: str | None = "OWNER",
 ) -> None:
     h.gh.reply(*_VIEW, stdout=issue_envelope_json(comments, body=body))
+    h.gh.reply(*issue_api_args(TICKET), stdout=issue_object_json(association))
 
 
 def _approve(body: str = BODY) -> dict[str, object]:
@@ -1071,7 +1078,8 @@ def test_the_row_route_unblocks_an_unobserved_park(
 # --- unit-level resume_gate --------------------------------------------------------
 
 
-_MCP = SnapshotContext(github=False, operator_ids=("operator",))
+_MCP = SnapshotContext(operator_ids=("operator",), holds_claims=False)
+_MCP_NO_IDS = SnapshotContext(holds_claims=False)
 
 
 def _unit_run(tmp_path: Path, block: LeadingBlock) -> _Run:
@@ -1100,11 +1108,11 @@ def _resume_draft() -> ResumeDraft:
 @pytest.mark.parametrize(
     ("comment", "ctx"),
     [
-        (make_comment("A", body=f"x\n{MARKER}", author_id="someone"), _MCP),
         (make_comment("A", body=f"x\n{MARKER}", author_conflict=True), _MCP),
-        (make_comment("A", body=f"x\n{MARKER}"), SnapshotContext(github=False)),
+        (make_comment("A", body="x"), _MCP),
+        (make_comment("A", body=f"x\n{MARKER}"), SnapshotContext()),
     ],
-    ids=["foreign-author", "author-conflict", "unreadable"],
+    ids=["author-conflict", "marker-gone", "unconfigured"],
 )
 def test_an_unbound_applied_comment_parks_on_a_non_github_tracker(
     tmp_path: Path, comment: Any, ctx: SnapshotContext
@@ -1118,7 +1126,7 @@ def test_an_unbound_applied_comment_parks_on_a_non_github_tracker(
     assert out.result.blocker.retry_eligible is True
 
 
-@pytest.mark.parametrize("ctx", [_MCP, SnapshotContext(github=False)])
+@pytest.mark.parametrize("ctx", [_MCP, _MCP_NO_IDS])
 def test_an_unobserved_applied_body_parks(tmp_path: Path, ctx: SnapshotContext) -> None:
     run = _unit_run(tmp_path, LeadingBlock(applied="body:" + "a" * 64))
     snapshot = make_snapshot_from([make_comment("B", body=f"x\n{MARKER}")])
@@ -1129,12 +1137,14 @@ def test_an_unobserved_applied_body_parks(tmp_path: Path, ctx: SnapshotContext) 
     assert out.result.blocker.retry_eligible is True
 
 
+@pytest.mark.parametrize("ctx", [_MCP, _MCP_NO_IDS], ids=["other-ids", "no-ids"])
 def test_an_observed_applied_comment_with_no_change_takes_the_fast_path(
-    tmp_path: Path,
+    tmp_path: Path, ctx: SnapshotContext
 ) -> None:
+    """Any commenter's resolutions stay applied on a declared non-GitHub tracker."""
     run = _unit_run(tmp_path, LeadingBlock(applied="comment:A"))
-    snapshot = make_snapshot_from([make_comment("A", body=f"x\n{MARKER}")])
-    state = tracker_state(snapshot, _MCP, run.task)
+    comment = make_comment("A", body=f"x\n{MARKER}", author_id="someone")
+    state = tracker_state(make_snapshot_from([comment]), ctx, run.task)
     out = resume_gate(run, _McpTarget(server="tracker"), _resume_draft(), state)
     assert not isinstance(out, _Exit)
     assert out.fast_path
@@ -1400,3 +1410,206 @@ def test_hold_records_no_applied_source_for_a_first_resume(
     h.run()
     assert _book(h).applied == "none"
     assert _revision_calls(h) == []
+
+
+# --- the row beside the ticket's own resolutions (RFC 0028 C1a, #4653) ----------
+
+_BODY_SECTION = f"# Ticket\n\n## Answers\nR1: use redis\n{MARKER}\n"
+_LOOKUP_HINT = "the lookup may have failed"
+
+
+@freeze_time(_NOW)
+def test_a_row_delta_revises_from_the_row_and_the_hardening(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates=_rows("use redis"))
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h, (_marker_comment("IC_A", _OLD),))
+    _revision(h)
+    add_stations(add_turn(h.runner, REVISED, tier="large", **_PARK_TURN))
+    h.run()
+    (call,) = _revision_calls(h)
+    stdin = str(call["stdin"])
+    assert stdin.index("R1: use redis") < stdin.index("win point by point")
+    assert stdin.index("win point by point") < stdin.index("- Round 1: use redis")
+    assert _book(h).applied == _row_source()
+
+
+@freeze_time("2026-11-20 12:00:00")
+@pytest.mark.parametrize(
+    ("created", "stale"),
+    [("2026-11-11T00:00:00Z", True), ("2026-11-01T00:00:00Z", False)],
+    ids=["newer", "older"],
+)
+def test_a_hardening_comment_newer_than_the_row_approval_is_named(
+    harness: Callable[..., Harness], created: str, stale: bool
+) -> None:
+    h = harness(task_updates={**_approve(), **_rows("use redis")})
+    _seed(h, LeadingBlock(applied=_row_source()))
+    _snap(h, (_marker_comment("IC_A", created),))
+    add_stations(h.runner)
+    result = h.run()
+    assert _revision_calls(h) == []
+    line = (
+        "hardening-newer-than-approval: comment IC_A may not be in the approved "
+        "plan; record it with cw dev-queue resolve"
+    )
+    assert (line in result.friction_highlights) is stale
+
+
+@pytest.mark.parametrize("updates", [_approve(), _rows("use redis")])
+def test_no_stale_line_without_both_an_approval_and_a_row(
+    updates: dict[str, object],
+) -> None:
+    task = make_task(ticket_id=TICKET).model_copy(update=updates)
+    comment = make_comment(
+        "IC_A", body=f"x\n{MARKER}", created_at="2026-11-30T00:00:00Z"
+    )
+    state = tracker_state(make_snapshot_from([comment]), _MCP, task)
+    assert state.source.friction == ()
+
+
+def test_an_untrusted_applied_body_parks_as_unobserved(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates=_approve())
+    applied = "body:" + "a" * 64
+    _seed(h, LeadingBlock(applied=applied))
+    before = h.draft_path().read_text(encoding="utf-8")
+    _snap(h, body=_BODY_SECTION, association="NONE")
+    result = h.run()
+    _assert_parked_unobserved(h, result, applied, before)
+    assert result.blocker is not None
+    assert _LOOKUP_HINT not in result.blocker.details
+
+
+def test_an_applied_body_with_a_failed_lookup_says_the_lookup_may_have_failed(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates=_approve())
+    applied = "body:" + "a" * 64
+    _seed(h, LeadingBlock(applied=applied))
+    before = h.draft_path().read_text(encoding="utf-8")
+    _snap(h, body=_BODY_SECTION)
+    h.gh.reply(*issue_api_args(TICKET), returncode=1)
+    result = h.run()
+    _assert_parked_unobserved(h, result, applied, before)
+    assert len([r for r in h.gh.records if "api" in r.argv]) == 2
+    assert result.blocker is not None
+    assert _LOOKUP_HINT in result.blocker.details
+    (line,) = [
+        f
+        for f in result.friction_highlights
+        if f.startswith("resolutions-source-unobserved: ")
+    ]
+    assert _LOOKUP_HINT in line
+
+
+def test_an_unobserved_comment_source_gives_no_body_hint(tmp_path: Path) -> None:
+    run = _unit_run(tmp_path, LeadingBlock(applied="comment:A"))
+    snapshot = make_snapshot_from([], body=_BODY_SECTION, author_association=None)
+    state = tracker_state(snapshot, SnapshotContext(github=True), run.task)
+    out = resume_gate(run, _McpTarget(), _resume_draft(), state)
+    assert isinstance(out, _Exit)
+    assert out.result.blocker is not None
+    assert _LOOKUP_HINT not in out.result.blocker.details
+
+
+@freeze_time(_NOW)
+@pytest.mark.parametrize("claimed", [False, True], ids=["own", "claimed"])
+def test_a_settlement_from_the_hardening_comment_needs_it_unclaimed(
+    harness: Callable[..., Harness], claimed: bool
+) -> None:
+    claims = _claims("IC_A") if claimed else []
+    h = harness(task_updates={**_rows("use redis"), "posted_comments": claims})
+    _seed(h, LeadingBlock(applied=_row_source()))
+    _snap(h, (("p1", _PARK_BODY, _OLD), _marker_comment("IC_A", _NEW)))
+    _settling_turn(h, [{"item_id": "A1", "token": "ADOPTED", "source": "IC_A"}])
+    add_stations(h.runner)
+    result = h.run()
+    assert result.resolution_consumed is not claimed
+    stdin = str(h.plan_calls[0]["stdin"])
+    section = stdin.split("BEGIN CW-INJECTED: Binding pre-flight resolutions", 1)[1]
+    section = section.split("END CW-INJECTED", 1)[0]
+    assert ("R1: use redis" in section) is not claimed
+
+
+# --- the snapshot could not be recorded --------------------------------------------
+
+
+def _unrecorded(h: Harness, *, marked: bool = True) -> None:
+    """The ticket still fetches, its snapshot does not (no envelope reply)."""
+    body = _BODY_SECTION if marked else "plain"
+    h.gh.reply(
+        *("issue", "view", TICKET, "--json", "body"), stdout=json.dumps({"body": body})
+    )
+    h.gh.reply(*_VIEW, returncode=1)
+
+
+@pytest.mark.parametrize("fast_path", [False, True], ids=["row-delta", "fast-path"])
+def test_an_unrecorded_snapshot_parks_a_resumed_draft_before_the_gate(
+    harness: Callable[..., Harness], fast_path: bool
+) -> None:
+    h = harness(task_updates={**_approve(), **_rows("use redis")})
+    _seed(h, LeadingBlock(applied=_row_source() if fast_path else "none"))
+    before = h.draft_path().read_text(encoding="utf-8")
+    _unrecorded(h)
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "plan_missing_context"
+    assert result.blocker.retry_eligible is True
+    assert "could not record a ticket snapshot" in result.blocker.details
+    assert h.runner.calls == []
+    assert _revoked() == []
+    assert _row().plan_approved_at is not None
+    assert h.draft_path().read_text(encoding="utf-8") == before
+
+
+def test_an_unrecorded_snapshot_without_the_marker_keeps_the_fast_path(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates={**_approve(), **_rows("use redis")})
+    _seed(h, LeadingBlock(applied=_row_source()))
+    _unrecorded(h, marked=False)
+    add_stations(h.runner)
+    assert h.run().status == "stage_complete"
+    assert h.plan_calls == []
+
+
+def test_a_failed_prefetch_of_a_resumed_draft_is_the_same_retryable_block(
+    harness: Callable[..., Harness],
+) -> None:
+    """With no snapshot and no ticket text, nothing says whether a marker is there."""
+    h = harness(task_updates={**_approve(), **_rows("use redis")})
+    _seed(h, LeadingBlock(applied="none"))
+    h.gh.reply("issue", "view", TICKET, returncode=1)
+    h.gh.reply("issue", "view", TICKET, "--json", "body", returncode=1)
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "plan_missing_context"
+    assert result.blocker.retry_eligible is True
+    assert "gh could not fetch ticket" in result.blocker.details
+    assert h.runner.calls == []
+    assert _revoked() == []
+
+
+@freeze_time(_NOW)
+def test_an_approval_token_before_the_park_does_not_approve_a_hardened_row(
+    harness: Callable[..., Harness],
+) -> None:
+    """The resolutions comment binds; it approves nothing, nor does an old token."""
+    h = harness(task_updates=_rows("use redis"))
+    _seed(h, LeadingBlock(applied=_row_source()))
+    token = f"ok\n\n{APPROVAL_LINE}\n"
+    _snap(
+        h,
+        (
+            ("t1", token, "2026-10-31T00:00:00Z"),
+            ("p1", _PARK_BODY, _OLD),
+            ("IC_A", f"{token}\n{MARKER}\nR1: use redis", _NEW),
+        ),
+    )
+    add_stations(add_turn(h.runner, BODY, tier="large"))
+    result = h.run()
+    assert result.status == "plan_pending_approval"
+    assert _row().plan_approved_at is None

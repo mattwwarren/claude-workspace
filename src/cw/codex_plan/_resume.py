@@ -42,8 +42,13 @@ from typing import TYPE_CHECKING, Any, Final
 from cw.auto_dev_result import AutoDevResult, Health
 from cw.auto_dev_result.schema._vocab import AGENT_BLOCK_BLOCKER_REASON
 from cw.codex_plan._approval import alternate_holds
-from cw.codex_plan._decisions import applied_source_claimed, reemit_unanswered
+from cw.codex_plan._decisions import (
+    applied_source_claimed,
+    reemit_unanswered,
+    stale_hardening_friction,
+)
 from cw.codex_plan._exits import _Exit, _with_friction
+from cw.codex_plan._post import ASSOCIATION_UNKNOWN_HINT
 from cw.codex_plan._result import (
     PLAN_AMBIGUITIES_PENDING,
     PLAN_PREMISES_PENDING,
@@ -60,8 +65,8 @@ from cw.codex_plan._tracker import (
     COMMENT_SOURCE_PREFIX,
     ROW_SOURCE_PREFIX,
     SOURCE_NONE,
-    body_resolutions_section,
     discover_resolutions_source,
+    join_resolutions,
     observe_tracker,
     source_observed,
 )
@@ -145,9 +150,11 @@ def tracker_state(
         claimed_ids=claimed_ids(task),
         claim_hold=claim_hold(task),
     )
+    source = discover_resolutions_source(task.operator_resolutions, observation)
+    stale = stale_hardening_friction(task, observation)
     return TrackerState(
         observation=observation,
-        source=discover_resolutions_source(task.operator_resolutions, observation),
+        source=dataclasses.replace(source, friction=(*source.friction, *stale)),
         park=park_state(snapshot),
     )
 
@@ -302,24 +309,8 @@ def _reserve(run: _Run, source: str, body: str) -> _Exit | None:
     return _checkpoint(run, body)
 
 
-def _resolutions_text(run: _Run, state: TrackerState, source: str) -> str:
-    """The resolutions the revision applies, verbatim from their channel."""
-    if source.startswith(ROW_SOURCE_PREFIX):
-        ordered = sorted(run.task.operator_resolutions, key=lambda r: r.round)
-        return "\n".join(f"- Round {r.round}: {r.text}" for r in ordered)
-    if source.startswith(BODY_SOURCE_PREFIX):
-        return body_resolutions_section(state.observation.body) or ""
-    comment_id = source.removeprefix(COMMENT_SOURCE_PREFIX)
-    bodies = [
-        str(c.get("body", ""))
-        for c in state.observation.granting_comments
-        if str(c["id"]) == comment_id
-    ]
-    return bodies[-1] if bodies else ""
-
-
 def _revise_for_resolutions(
-    run: _Run, target: _McpTarget, body: str, state: TrackerState, source: str
+    run: _Run, target: _McpTarget, body: str, source: str
 ) -> str | _Exit:
     """The lease, then the one revision turn; the revised body or an exit."""
     prior = run.book.block.attempted
@@ -327,7 +318,10 @@ def _revise_for_resolutions(
     if reserved is not None:
         return reserved
     outcome = revise_plan(
-        run, target, body=body, resolutions=_resolutions_text(run, state, source)
+        run,
+        target,
+        body=body,
+        resolutions=join_resolutions(run.task.operator_resolutions, run.hardening),
     )
     if outcome.text is not None:
         return outcome.text
@@ -379,13 +373,13 @@ def _applied(run: _Run, revised: str, source: str, **book: Any) -> _Exit | None:
 
 
 def _non_row_delta(
-    run: _Run, target: _McpTarget, body: str, state: TrackerState, source: str
+    run: _Run, target: _McpTarget, body: str, source: str
 ) -> GateOutcome | _Exit:
     """Revoke first, then revise, then record the applied source."""
     revoked = _revoke_approval(run)
     if isinstance(revoked, _Exit):
         return revoked
-    revised = _revise_for_resolutions(revoked, target, body, state, source)
+    revised = _revise_for_resolutions(revoked, target, body, source)
     if isinstance(revised, _Exit):
         return revised
     written = _applied(revoked, revised, source)
@@ -413,16 +407,25 @@ def finish_row_delta(run: _Run, revised: str, source: str) -> GateOutcome | _Exi
 
 
 def _row_delta(
-    run: _Run, target: _McpTarget, body: str, state: TrackerState, source: str
+    run: _Run, target: _McpTarget, body: str, source: str
 ) -> GateOutcome | _Exit:
-    revised = _revise_for_resolutions(run, target, body, state, source)
+    revised = _revise_for_resolutions(run, target, body, source)
     if isinstance(revised, _Exit):
         return revised
     return finish_row_delta(run, revised, source)
 
 
-def _unobserved_park(run: _Run, applied: str) -> _Exit:
-    """The fail-closed park for an applied source this snapshot does not show."""
+def _unobserved_park(run: _Run, applied: str, observation: TrackerObservation) -> _Exit:
+    """The fail-closed park for an applied source this snapshot does not show.
+
+    A body source whose author association is unknown says so: the lookup may have
+    failed, so a re-dispatch can be enough.
+    """
+    unknown = (
+        applied.startswith(BODY_SOURCE_PREFIX) and observation.body_association_unknown
+    )
+    details_hint = f" The body section: {ASSOCIATION_UNKNOWN_HINT}." if unknown else ""
+    friction_hint = f"; {ASSOCIATION_UNKNOWN_HINT}" if unknown else ""
     exit_ = run.blocked(
         STAGE_PLAN_GENERATED,
         AGENT_BLOCK_BLOCKER_REASON,
@@ -430,13 +433,13 @@ def _unobserved_park(run: _Run, applied: str) -> _Exit:
         "ticket snapshot, so cw cannot tell whether the operator changed it. The "
         "plan approval stands. To unblock: re-dispatch once the ticket snapshot "
         "is readable again, or record a row resolution with cw dev-queue "
-        "resolve (a new row source takes the normal delta path).",
+        f"resolve (a new row source takes the normal delta path).{details_hint}",
         retry_eligible=True,
         plan_draft_fingerprint=draft_fingerprint_on_disk(run.worktree),
     )
     token = (
         f"{UNOBSERVED_FRICTION_PREFIX}{applied} not shown by this round's snapshot "
-        "— approval left standing, parked for the operator"
+        f"— approval left standing, parked for the operator{friction_hint}"
     )
     return dataclasses.replace(exit_, result=_with_friction(exit_.result, [token]))
 
@@ -500,11 +503,11 @@ def _channel_gate(
     applied = run.book.block.applied
     channel = _is_channel_source(applied)
     if channel and not source_observed(str(applied), state.observation):
-        return _unobserved_park(run, str(applied))
+        return _unobserved_park(run, str(applied), state.observation)
     if current != SOURCE_NONE:
         if channel and current == applied:
             return None
-        return _non_row_delta(run, target, body, state, current)
+        return _non_row_delta(run, target, body, current)
     # A claimed applied source is revoked whatever else is held or newer.
     claimed = applied_source_claimed(applied, claimed_ids(run.task))
     if state.observation.held and not claimed:
@@ -540,11 +543,11 @@ def resume_gate(
     body = resume.body
     if current is None:
         if _is_channel_source(applied):
-            return _unobserved_park(run, str(applied))
+            return _unobserved_park(run, str(applied), state.observation)
         return GateOutcome(run, body, "resolutions_source_unobserved")
     if current.startswith(ROW_SOURCE_PREFIX):
         if applied != current:
-            return _row_delta(run, target, body, state, current)
+            return _row_delta(run, target, body, current)
     else:
         delta = _channel_gate(run, target, body, state, current)
         if delta is not None:

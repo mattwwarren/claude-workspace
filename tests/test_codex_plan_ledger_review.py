@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -22,6 +23,7 @@ from cw.auto_dev_result.schema._vocab import (
 from cw.codex_plan._exits import _advisory_stations
 from cw.codex_plan._ledger_review import (
     advisory_failure_lines,
+    binding_resolutions,
     ledger_verdict,
     not_recorded,
     open_finding_lines,
@@ -29,7 +31,6 @@ from cw.codex_plan._ledger_review import (
     resolve_command,
     reviewer_context,
     reviewer_gate,
-    row_resolutions,
 )
 from cw.codex_plan._result import FindingDispute
 from cw.codex_plan._revise import REVISION_HEADER, render_revision_prompt
@@ -389,6 +390,18 @@ def test_context_carries_the_row_resolutions_oldest_first(
     assert reviewer_context(_run(alone), PLAN) == expected
 
 
+def test_context_carries_the_ticket_resolutions_beside_the_row(
+    harness: Callable[..., Harness],
+) -> None:
+    rows = [_resolution(1, "use redis")]
+    run = _run(_seeded(harness, _preset(baseline=None), resolutions=rows))
+    context = reviewer_context(replace(run, hardening="R1: use sqlite"), PLAN)
+    assert context == (
+        "## Operator Resolutions\n\nR1: use sqlite\n\nRow entries win point by point "
+        "where they conflict with the above:\n\n- Round 1: use redis"
+    )
+
+
 def test_resolutions_follow_the_ledger_sections(
     harness: Callable[..., Harness],
 ) -> None:
@@ -457,13 +470,13 @@ def test_the_reviewer_prompt_carries_the_context(
     assert "## Findings Ledger" not in soundness_stdin
 
 
-# --- row_resolutions, not_recorded, resolve_command -----------------------------
+# --- binding_resolutions, not_recorded, resolve_command -----------------------------
 
 
-def test_row_resolutions_is_none_without_entries(
+def test_binding_resolutions_is_none_without_any(
     harness: Callable[..., Harness],
 ) -> None:
-    assert row_resolutions(_run(harness())) is None
+    assert binding_resolutions(_run(harness())) is None
 
 
 def test_the_resolve_command_names_the_ticket_and_client(

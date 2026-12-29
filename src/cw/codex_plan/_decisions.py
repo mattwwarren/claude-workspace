@@ -64,6 +64,8 @@ if TYPE_CHECKING:
     from cw.codex_plan._resume import TrackerState
     from cw.codex_plan._run import _Run
     from cw.codex_plan._settle import SettleOutcome
+    from cw.codex_plan._tracker import TrackerObservation
+    from cw.models import TicketTask
     from cw.plan_ledger import DecisionPark, LedgerFinding
 
 
@@ -216,6 +218,26 @@ def reemit_unanswered(
     return _Exit(result, post, run.worktree / PLAN_DRAFT_RELATIVE_PATH, "park")
 
 
+def stale_hardening_friction(
+    task: TicketTask, observation: TrackerObservation
+) -> tuple[str, ...]:
+    """A line for each resolutions comment newer than the approval of a row draft.
+
+    Once the row holds an entry it is the source identity, so such a comment is no
+    delta: the approved draft may not reflect it, and nothing revises the draft.
+    """
+    approved = task.plan_approved_at
+    if approved is None or not task.operator_resolutions:
+        return ()
+    times = source_times((), observation.resolutions_comments)
+    return tuple(
+        f"hardening-newer-than-approval: comment {comment_id} may not be in the "
+        "approved plan; record it with cw dev-queue resolve"
+        for comment_id, created in times.items()
+        if created > _utc(approved)
+    )
+
+
 def note_answered_decisions(
     run: _Run, outcome: SettleOutcome, state: TrackerState
 ) -> None:
@@ -233,7 +255,11 @@ def note_answered_decisions(
     park = ledger.decision_park
     if park is None:
         return
-    times = source_times(run.task.operator_resolutions, state.observation.comments)
+    observation = state.observation
+    times = source_times(
+        run.task.operator_resolutions,
+        (*observation.comments, *observation.resolutions_comments),
+    )
     run.answered_decisions.update(
         answered_decision_ids(park, outcome.accepted, times, state.park.newest_body)
     )
@@ -244,4 +270,5 @@ __all__ = [
     "note_answered_decisions",
     "park_exit",
     "reemit_unanswered",
+    "stale_hardening_friction",
 ]
