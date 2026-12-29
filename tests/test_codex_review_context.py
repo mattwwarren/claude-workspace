@@ -54,8 +54,9 @@ from cw.codex_review._context._prompt_text import (
     _TRANSITIVE_IMPACT_RESPONSIBILITY,
 )
 from cw.config import dev_queue_file
+from cw.dev_queue import load_dev_queue
 from cw.gh import AGENT_COMMENT_MARKER
-from cw.models import HOOK_CONTEXT_RELATIVE_PATH, Stage
+from cw.models import HOOK_CONTEXT_RELATIVE_PATH, QueueItemStatus, Stage
 from cw.models.operator_constraint import OperatorConstraint
 from cw.models.posted_comment import ClaimedComment
 from cw.plan_files import SMALL_TIER_MAX_FILES
@@ -3218,8 +3219,15 @@ class TestPrepareReviewPassFindingDispositions:
         self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#4654: the marker comments a pass reads are not copied to the queue."""
-        _seed_review_row("T-1", "test", ledger=_disposition_ledger())
+        row = _seed_review_row(
+            "T-1",
+            "test",
+            ledger=_disposition_ledger(),
+            status=QueueItemStatus.RUNNING,
+        )
         store = dev_queue_file()
+        (stored,) = load_dev_queue().tasks
+        assert (stored.status, stored.created_at) == (row.status, row.created_at)
         before = (store.read_bytes(), store.stat().st_mtime_ns, store.stat().st_ino)
         other = _disposition_ledger("mod.py", "Another bug")
         served = _serve_comments(
@@ -3236,7 +3244,11 @@ class TestPrepareReviewPassFindingDispositions:
         result, verdict = run_review(
             runner=_SequencedRunner([_ok_result() for _ in range(20)]),
             task=_make_ticket_task(
-                ticket_id="T-1", client="test", stage=Stage.REVIEW, scope_hint="small"
+                ticket_id="T-1",
+                client="test",
+                stage=Stage.REVIEW,
+                scope_hint="small",
+                created_at=row.created_at,
             ),
             worktree=self._repo(make_git_repo, "wt-4654-no-row-write"),
             default_branch="main",
