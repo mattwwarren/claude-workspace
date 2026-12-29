@@ -35,7 +35,7 @@ _MARKER_DOCS = (
     "docs/command-reference.md",
     "docs/dispatch-runbook.md",
     "docs/session-disposition.md",
-    ".claude/commands/auto-dev.md",
+    "docs/headless-contract.md",
 )
 
 _COMMANDS_PREFIX = ".claude/commands/"
@@ -174,7 +174,9 @@ def test_provenance_rule_excludes_marker_from_evidence() -> None:
     """The comment-provenance rule is where the exclusion has to live: the
     marker is an unmarked operator-authored comment posted right after a park
     comment, so Checkpoint 1's comment path could plausibly read it."""
-    window = _after(_cmd("auto-dev.md"), _PLAN_APPROVED_MARKER_NAME, span=900)
+    window = _after(
+        _doc_text("docs/headless-contract.md"), _PLAN_APPROVED_MARKER_NAME, span=900
+    )
     assert "never plan-approval evidence" in window
 
 

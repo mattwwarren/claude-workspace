@@ -87,7 +87,7 @@ def test_s2_implementing_stale_true_applies_operator_authority_filter() -> None:
     bullet = _s2_implementing_bullet()
     assert "operator-authority comment" in bullet
     assert "coarse, unfiltered superset" in bullet
-    assert "## Comment provenance rule (#2097)" in bullet
+    assert "`## Comment provenance rule`" in bullet
 
 
 def test_past_s2_stale_true_also_forbids_deterministic_repark() -> None:
@@ -104,7 +104,7 @@ def test_past_s2_stale_true_applies_operator_authority_filter() -> None:
     bullet = _past_s2_stale_true_bullet()
     assert "operator-authority comment" in bullet
     assert "coarse, unfiltered superset" in bullet
-    assert "## Comment provenance rule (#2097)" in bullet
+    assert "`## Comment provenance rule`" in bullet
 
 
 def test_past_s2_stale_false_path_unchanged() -> None:

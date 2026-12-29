@@ -51,6 +51,14 @@ class SnapshotRefusedError(SnapshotError):
     """Input refused before anything is written. Messages never carry input values."""
 
 
+class SnapshotRowMovedError(SnapshotError):
+    """The queue row's snapshot kept changing while this record was computed."""
+
+
+class SnapshotUnreadableError(SnapshotError):
+    """The row or its stored snapshot could not be read for a comparison."""
+
+
 class SnapshotUntrustedError(SnapshotError):
     """A stored snapshot failed a read check; ``reason`` names which one."""
 

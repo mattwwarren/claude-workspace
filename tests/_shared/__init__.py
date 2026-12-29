@@ -67,6 +67,9 @@ Concern -> module:
   (``default_path``): ``default_paths``
 - anyio memory-object stream pairs closed at teardown (non-autouse
   ``memory_stream`` fixture): ``memory_streams`` (plugin)
+- the ``acme`` client on GitHub or Linear and the worktree its ``cw ticket``
+  commands run in (``github_client``, ``linear_client``, ``worktree``):
+  ``ticket_client_fixtures`` (plugin)
 - codex usage-limit turn results over the hand-authored stream fixture
   (``usage_limit_result``, ``USAGE_LIMIT_MESSAGE``): ``codex_limit_streams``
 - scripted child processes for the supervisor and ``cw up`` tests

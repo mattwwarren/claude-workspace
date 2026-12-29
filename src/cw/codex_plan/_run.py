@@ -48,7 +48,12 @@ from cw.auto_dev_result.schema._vocab import (
 )
 from cw.backend_mcp_config import McpState, read_backend_mcp
 from cw.bindings_block import bindings_block_for, effective_tickets_system
-from cw.codex_plan._approval import NO_APPROVAL, ApprovalFacts, approval_facts
+from cw.codex_plan._approval import (
+    NO_APPROVAL,
+    ApprovalFacts,
+    approval_facts,
+    unbound_token_reason,
+)
 from cw.codex_plan._argv import require_plan_approval_argv
 from cw.codex_plan._decisions import note_answered_decisions
 from cw.codex_plan._exits import (
@@ -59,7 +64,7 @@ from cw.codex_plan._exits import (
     _park,
     _with_friction,
 )
-from cw.codex_plan._post import post_plan_comment
+from cw.codex_plan._post import CommentNotes, post_plan_comment
 from cw.codex_plan._preflight import origin_sync_block
 from cw.codex_plan._prompt import (
     PLAN_TURN_SCHEMA,
@@ -118,6 +123,7 @@ from cw.codex_usage import NO_USAGE, UsageAccumulator
 from cw.contract_manifest import RenderError
 from cw.dev_queue import _PRE_DISPATCH_TRACKER_MCP_REASON
 from cw.exceptions import CwError
+from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX
 from cw.models import CODEX_BACKEND, OrchestratorEventType
 from cw.models.bindings import Harness, TicketsBinding
 from cw.models.enums import StageIdentifier
@@ -136,6 +142,7 @@ from cw.tracker_io import TrackerIoConfigError
 from cw.tracker_io._argv import validate_server_name
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
     from typing import Any
 
@@ -212,6 +219,8 @@ class _Run:
     #: Decision ids an attributed settlement answered in this dispatch
     #: (#4256); shared by every copy of the run, like ``ledger_friction``.
     answered_decisions: set[str] = field(default_factory=set)
+    #: What the park text says a ticket comment can do; set once the tracker is read.
+    approval_notes: CommentNotes = field(default_factory=CommentNotes)
 
     # -- events -------------------------------------------------------------
 
@@ -310,7 +319,11 @@ class _Run:
         )
 
     def prompt(
-        self, target: _McpTarget, resume: ResumeDraft | None, facts: ResumeFacts
+        self,
+        target: _McpTarget,
+        resume: ResumeDraft | None,
+        facts: ResumeFacts,
+        granting: Sequence[dict[str, object]],
     ) -> str | _Exit:
         """The rendered prompt, or a ``plan_missing_context`` block."""
         docs_root = command_docs_root()
@@ -346,6 +359,14 @@ class _Run:
                 ),
                 facts=facts,
                 claimed_ids=claimed_ids(self.task),
+                # cw's approval audit comment is evidence of nothing in this turn.
+                binding_comments=None
+                if target.github
+                else [
+                    comment
+                    for comment in granting
+                    if PLAN_APPROVED_AUDIT_PREFIX not in str(comment["body"])
+                ],
             )
         except RenderError as exc:
             return self.blocked(
@@ -590,7 +611,8 @@ def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
         settled_ids=tuple(e.partition(": ")[0] for e in run.book.block.settled),
         scan_round=run.book.block.scan_round,
     )
-    prompt = run.prompt(target, round_.resume, facts)
+    granting = round_.state.observation.granting_comments
+    prompt = run.prompt(target, round_.resume, facts, granting)
     if isinstance(prompt, _Exit):
         return prompt
     turn = run.turn(prompt, target)
@@ -638,6 +660,12 @@ def _plan(run: _Run) -> _Exit:
         # tracker included), so its live snapshot binds by the GitHub rules.
         ctx = replace(ctx, github=True)
     state = tracker_state(_tracker_snapshot(run, target, ctx), ctx, run.task)
+    notes = CommentNotes(
+        comments_need_snapshot=not target.github,
+        comment_path=bool(ctx.operator_ids),
+        unbound_reason=unbound_token_reason(state.observation),
+    )
+    run = replace(run, approval_notes=notes)
     resume = read_resume_draft(run.worktree)
     round_ = _Round(state=state, resume=resume, target=target)
     if resume is None:

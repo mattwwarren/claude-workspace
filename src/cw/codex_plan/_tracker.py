@@ -10,6 +10,10 @@ tracker) are the evaluator's, not ours. On top of it cw drops the comments
 that are pipeline-authored without the agent marker: a pipeline fixed header
 or a plan of record. ``minimized`` is never consulted.
 
+Grants use :func:`is_pipeline_written`, the definition ``cw ticket snapshot``
+reports with (either plan sign-off marker). Objections and staleness keep the
+narrower :func:`is_pipeline_authored`, so no objection is lost.
+
 Snapshot order is oldest first, as the tracker returned it; "newest" is the
 LAST qualifying comment in that order, never a timestamp max.
 
@@ -34,12 +38,13 @@ from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
 from cw.codex_plan._post import PARK_HEADER
 from cw.codex_plan._settle import unlabelled
 from cw.context_queue_metadata import operator_resolutions_source
+from cw.dev_queue.lifecycle import _PLAN_SOUNDNESS_MARKER, _PLAN_SPEC_MARKER
 from cw.gh import _PLAN_MARKER, PIPELINE_FIXED_HEADERS
 from cw.plan_fingerprint import compute_body_sha, format_last_evaluated
-from cw.ticket_snapshot import Purpose, bound_comments
+from cw.ticket_snapshot import BindReason, Purpose, binding_reason, bound_comments
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Callable, Collection, Sequence
 
     from cw.models.operator_resolution import OperatorResolution
     from cw.ticket_snapshot import SnapshotContext, TicketSnapshot
@@ -98,6 +103,9 @@ class TrackerObservation:
     granting_comments: tuple[dict[str, object], ...] = ()
     #: An unresolved claim holds every comment grant (GitHub rules only).
     held: bool = False
+    #: ``(body, reason)`` of each comment a person may have written that cannot
+    #: approve, oldest first; the reason is the evaluator's.
+    unapproving: tuple[tuple[str, str], ...] = ()
 
     @property
     def operator_comment(self) -> str:
@@ -156,6 +164,22 @@ def has_pipeline_header(body: str) -> bool:
     return text.startswith(PIPELINE_FIXED_HEADERS)
 
 
+def is_plan_of_record(body: str) -> bool:
+    """Either sign-off marker; the ``approved_plan`` purpose reads only the first."""
+    return _PLAN_SPEC_MARKER in body or _PLAN_SOUNDNESS_MARKER in body
+
+
+def is_pipeline_written(body: str) -> bool:
+    """A comment that grants nothing: a fixed header or a plan of record."""
+    return has_pipeline_header(body) or is_plan_of_record(body)
+
+
+def _without(
+    comments: Sequence[dict[str, object]], excluded: Callable[[str], bool]
+) -> tuple[dict[str, object], ...]:
+    return tuple(c for c in comments if not excluded(_body(c)))
+
+
 def _operator_text(
     snapshot: TicketSnapshot, ctx: SnapshotContext
 ) -> list[dict[str, object]]:
@@ -212,12 +236,38 @@ def _authority_stream(
                 id=comment.id,
                 body=comment.body,
                 operator=operator,
-                approver=operator and comment.id in approver_ids,
+                approver=operator
+                and comment.id in approver_ids
+                and not is_pipeline_written(comment.body),
                 header=header,
                 park=index == 1 and text.startswith(PARK_HEADER),
             )
         )
     return tuple(stream)
+
+
+def _unapproving(
+    snapshot: TicketSnapshot,
+    ctx: SnapshotContext,
+    *,
+    claimed_ids: Collection[str],
+    claim_hold: bool,
+) -> tuple[tuple[str, str], ...]:
+    """Why each comment cannot approve, pipeline and agent comments left out."""
+    pairs: list[tuple[str, str]] = []
+    for comment in snapshot.comments:
+        if comment.agent_authored or has_pipeline_header(comment.body):
+            continue
+        reason = binding_reason(
+            comment,
+            ctx,
+            Purpose.APPROVAL_COMMENT,
+            claimed_ids=claimed_ids,
+            claim_hold=claim_hold,
+        )
+        if reason is not BindReason.BOUND:
+            pairs.append((comment.body, reason.value))
+    return tuple(pairs)
 
 
 def observe_tracker(
@@ -233,22 +283,25 @@ def observe_tracker(
     """
     if snapshot is None or not ctx.comments_readable:
         return TrackerObservation(observed=False)
-    comments = tuple(
-        comment
-        for comment in _operator_text(snapshot, ctx)
-        if not is_pipeline_authored(_body(comment))
+    granting = bound_comments(
+        snapshot,
+        ctx,
+        Purpose.OPERATOR_GRANT,
+        claimed_ids=claimed_ids,
+        claim_hold=claim_hold,
     )
-    held = ctx.applies_claim_hold and claim_hold
-    granting = () if held else tuple(c for c in comments if c["id"] not in claimed_ids)
     return TrackerObservation(
         observed=True,
-        comments=comments,
+        comments=_without(_operator_text(snapshot, ctx), is_pipeline_authored),
         body=snapshot.body,
         authority_stream=_authority_stream(
             snapshot, ctx, claimed_ids=claimed_ids, claim_hold=claim_hold
         ),
-        granting_comments=granting,
-        held=held,
+        granting_comments=_without(granting, is_pipeline_written),
+        held=ctx.applies_claim_hold and claim_hold,
+        unapproving=_unapproving(
+            snapshot, ctx, claimed_ids=claimed_ids, claim_hold=claim_hold
+        ),
     )
 
 
@@ -361,6 +414,8 @@ __all__ = [
     "discover_resolutions_source",
     "has_pipeline_header",
     "is_pipeline_authored",
+    "is_pipeline_written",
+    "is_plan_of_record",
     "observe_tracker",
     "source_observed",
 ]

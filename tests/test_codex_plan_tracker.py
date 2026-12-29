@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
+from cw.codex_plan._approval import APPROVAL_LINE, unbound_token_reason
 from cw.codex_plan._tracker import (
     SOURCE_NONE,
     TrackerObservation,
@@ -274,3 +275,88 @@ class TestReportedComments:
         assert discover_resolutions_source(rows, observation).current == (
             operator_resolutions_source(rows)
         )
+
+
+class TestPipelineCommentsNeverGrant:
+    """#4599: the helper and codex PLAN leave the same comments out of grants."""
+
+    @pytest.mark.parametrize("ctx", [_GITHUB, _MCP], ids=["github", "mcp"])
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "## Pending Verification Scan\n\nA1",
+            "<!-- plan-spec-reviewed: x -->\nplan",
+            "<!-- plan-soundness-reviewed: x -->\nplan",
+        ],
+        ids=["header", "plan-of-record", "soundness-only"],
+    )
+    def test_a_pipeline_comment_is_not_a_granting_comment(
+        self, ctx: SnapshotContext, body: str
+    ) -> None:
+        snapshot = make_snapshot_from(
+            [make_comment("c1"), make_comment("c2", body=body)]
+        )
+        observation = _observe(snapshot, ctx)
+        assert [c["id"] for c in observation.granting_comments] == ["c1"]
+
+    def test_a_soundness_only_comment_cannot_approve_but_still_counts(self) -> None:
+        body = f"<!-- plan-soundness-reviewed: x -->\nwait\n\n{APPROVAL_LINE}\n"
+        snapshot = make_snapshot_from([make_comment("c1", body=body)])
+        observation = _observe(snapshot, _MCP)
+        assert [c["id"] for c in observation.comments] == ["c1"]
+        (entry,) = observation.authority_stream
+        assert entry.operator
+        assert not entry.approver
+
+
+_TOKEN = f"ok\n\n{APPROVAL_LINE}\n"
+
+
+class TestUnboundApprovalToken:
+    """#4599: why a comment that carries the token could not approve."""
+
+    def test_the_newest_token_comment_that_did_not_bind_gives_the_reason(self) -> None:
+        snapshot = make_snapshot_from(
+            [
+                make_comment("a", body=_TOKEN, author_id=None),
+                make_comment("b", body=_TOKEN, author_id="stranger"),
+                make_comment("c", body="no token", author_id=None),
+            ]
+        )
+        observation = _observe(snapshot, _MCP)
+        assert observation.unapproving == (
+            (_TOKEN, "author_id_missing"),
+            (_TOKEN, "author_not_operator"),
+            ("no token", "author_id_missing"),
+        )
+        assert unbound_token_reason(observation) == "author_not_operator"
+
+    def test_an_approving_comment_is_not_recorded(self) -> None:
+        snapshot = make_snapshot_from([make_comment("a", body=_TOKEN)])
+        observation = _observe(snapshot, _MCP)
+        assert observation.unapproving == ()
+        assert unbound_token_reason(observation) is None
+
+    def test_pipeline_and_agent_comments_are_not_recorded(self) -> None:
+        """A park comment quotes the token; its author did not try to approve."""
+        snapshot = make_snapshot_from(
+            [
+                make_comment(
+                    "p", body=f"## Pending Verification Scan\n\n{_TOKEN}", author_id="x"
+                ),
+                make_comment("m", body=_TOKEN, author_id="x", agent_authored=True),
+            ]
+        )
+        assert _observe(snapshot, _MCP).unapproving == ()
+
+    @pytest.mark.parametrize(
+        ("claimed", "hold", "reason"),
+        [(["a"], False, "claimed"), ([], True, "claim_held")],
+    )
+    def test_claims_are_a_reason(
+        self, claimed: list[str], hold: bool, reason: str
+    ) -> None:
+        ctx = SnapshotContext(github=True, operator_ids=("operator",))
+        snapshot = make_snapshot_from([make_comment("a", body=_TOKEN)])
+        observation = _observe(snapshot, ctx, claimed=claimed, hold=hold)
+        assert unbound_token_reason(observation) == reason

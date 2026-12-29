@@ -17,8 +17,10 @@ from cw.models import ClientConfig
 from cw.models.bindings import Bindings
 from cw.ticket_snapshot import (
     DEFAULT_SNAPSHOT_CONTEXT,
+    BindReason,
     Purpose,
     SnapshotContext,
+    binding_reason,
     bound_comments,
     context_for_client,
     read_for_stage,
@@ -354,6 +356,74 @@ def test_the_github_operator_text_rule_does_not_decide_an_approval() -> None:
     assert _bound(snapshot, ctx, Purpose.APPROVAL_COMMENT) == []
 
 
+# --- the whole table at once: which ids bind, per rule set and claim state ---
+
+_TABLE_CLAIMED = ("reported", "plan")
+
+
+def _table_snapshot() -> TicketSnapshot:
+    return _snapshot(
+        make_comment("op"),
+        make_comment("stranger", author_id="stranger"),
+        make_comment("anon", author_id=None, author=None),
+        make_comment("conflict", author_conflict=True),
+        make_comment("agent", agent_authored=True),
+        make_comment("blank", body=" \n"),
+        make_comment("plan", body=PLAN_BODY),
+        make_comment("reported"),
+    )
+
+
+_EVERY_ID = ["op", "stranger", "anon", "conflict", "agent", "blank", "plan", "reported"]
+_GITHUB_TEXT = ["op", "stranger", "anon", "conflict", "plan", "reported"]
+_IDENTITY = ["op", "plan", "reported"]
+_IDENTITY_OR_BLANK = ["op", "blank", "plan", "reported"]
+
+
+@pytest.mark.parametrize(
+    ("github", "purpose", "plain", "claimed", "held"),
+    [
+        (True, Purpose.OPERATOR_TEXT, _GITHUB_TEXT, _GITHUB_TEXT, _GITHUB_TEXT),
+        (True, Purpose.VOIDED_AND_SETTLE, _EVERY_ID, _EVERY_ID, _EVERY_ID),
+        (True, Purpose.CONSTRAINTS, _EVERY_ID, _EVERY_ID, _EVERY_ID),
+        (True, Purpose.APPROVED_PLAN, ["plan"], ["plan"], ["plan"]),
+        (True, Purpose.APPROVAL_COMMENT, _IDENTITY, ["op"], []),
+        (False, Purpose.OPERATOR_TEXT, _IDENTITY, _IDENTITY, _IDENTITY),
+        (
+            False,
+            Purpose.VOIDED_AND_SETTLE,
+            _IDENTITY_OR_BLANK,
+            ["op", "blank"],
+            _IDENTITY_OR_BLANK,
+        ),
+        (
+            False,
+            Purpose.CONSTRAINTS,
+            _IDENTITY_OR_BLANK,
+            _IDENTITY_OR_BLANK,
+            _IDENTITY_OR_BLANK,
+        ),
+        (False, Purpose.APPROVED_PLAN, ["plan"], ["plan"], ["plan"]),
+        (False, Purpose.APPROVAL_COMMENT, _IDENTITY, ["op"], _IDENTITY),
+    ],
+)
+def test_bound_ids_per_rule_set_purpose_and_claim_state(
+    github: bool,
+    purpose: Purpose,
+    plain: list[str],
+    claimed: list[str],
+    held: list[str],
+) -> None:
+    ctx = _github(OPERATOR) if github else _mcp(OPERATOR)
+    snapshot = _table_snapshot()
+    assert _ids(_bound(snapshot, ctx, purpose, gh_login=OPERATOR)) == plain
+    assert (
+        _ids(_bound(snapshot, ctx, purpose, claimed=_TABLE_CLAIMED, gh_login=OPERATOR))
+        == claimed
+    )
+    assert _ids(_bound(snapshot, ctx, purpose, hold=True, gh_login=OPERATOR)) == held
+
+
 # --- B13: legacy dict shape and casefold scope ---
 
 
@@ -656,3 +726,109 @@ def test_hold_denies_approval_github_only() -> None:
     assert _ids(_bound(snapshot, _mcp(OPERATOR), purpose, hold=True)) == ["op"]
     voided = _bound(snapshot, _github(OPERATOR), Purpose.VOIDED_AND_SETTLE, hold=True)
     assert _ids(voided) == ["op"]
+
+
+# --- why a comment binds or not (#4599) ---
+
+
+def _reason(
+    comment: SnapshotComment,
+    ctx: SnapshotContext,
+    purpose: Purpose,
+    *,
+    claimed: Collection[str] = (),
+    hold: bool = False,
+    gh_login: str | None = None,
+) -> BindReason:
+    return binding_reason(
+        comment,
+        ctx,
+        purpose,
+        claimed_ids=frozenset(claimed),
+        claim_hold=hold,
+        gh_login=gh_login,
+    )
+
+
+_BOTH = [_github(OPERATOR), _mcp(OPERATOR)]
+_CLAIM_PURPOSES = [Purpose.APPROVAL_COMMENT, Purpose.OPERATOR_GRANT]
+
+
+def test_identity_reasons_are_checked_in_a_fixed_order() -> None:
+    purpose = Purpose.OPERATOR_TEXT
+    conflicted = make_comment(author_id=None, author_conflict=True)
+    assert _reason(conflicted, _mcp(), purpose) is BindReason.AUTHOR_CONFLICT
+    missing = make_comment(author_id=" ")
+    assert _reason(missing, _mcp(), purpose) is BindReason.AUTHOR_ID_MISSING
+    named = make_comment(author_id="stranger", agent_authored=True)
+    assert _reason(named, _mcp(), purpose) is BindReason.NO_OPERATOR_IDS
+    assert _reason(named, _mcp(OPERATOR), purpose) is BindReason.AUTHOR_NOT_OPERATOR
+
+
+@pytest.mark.parametrize("ctx", _BOTH, ids=["gh", "mcp"])
+@pytest.mark.parametrize("purpose", [Purpose.OPERATOR_TEXT, *_CLAIM_PURPOSES])
+def test_text_reasons(purpose: Purpose, ctx: SnapshotContext) -> None:
+    agent = make_comment(body="", agent_authored=True)
+    assert _reason(agent, ctx, purpose) is BindReason.AGENT_AUTHORED
+    assert _reason(make_comment(body=" \n"), ctx, purpose) is BindReason.BODY_BLANK
+    assert _reason(make_comment(), ctx, purpose) is BindReason.BOUND
+
+
+def test_agent_authored_is_the_reason_for_mcp_non_plan_purposes() -> None:
+    agent = make_comment(agent_authored=True)
+    for purpose in (Purpose.VOIDED_AND_SETTLE, Purpose.CONSTRAINTS):
+        assert _reason(agent, _mcp(OPERATOR), purpose) is BindReason.AGENT_AUTHORED
+
+
+def test_approved_plan_reasons() -> None:
+    purpose = Purpose.APPROVED_PLAN
+    plan = make_comment(body=PLAN_BODY)
+    for ctx in _BOTH:
+        reason = _reason(make_comment(), ctx, purpose, gh_login=OPERATOR)
+        assert reason is BindReason.NOT_PLAN_OF_RECORD
+    github = _github()
+    assert _reason(plan, github, purpose) is BindReason.LOGIN_UNRESOLVED
+    assert _reason(plan, github, purpose, gh_login="else") is BindReason.NOT_PLAN_AUTHOR
+
+
+@pytest.mark.parametrize("ctx", _BOTH, ids=["gh", "mcp"])
+@pytest.mark.parametrize("purpose", _CLAIM_PURPOSES)
+def test_claimed_reason_on_both_rule_sets(
+    purpose: Purpose, ctx: SnapshotContext
+) -> None:
+    claimed = [_CLAIMED]
+    assert (
+        _reason(make_comment(_CLAIMED), ctx, purpose, claimed=claimed)
+        is BindReason.CLAIMED
+    )
+    # What the comment itself is comes first.
+    agent = make_comment(_CLAIMED, agent_authored=True)
+    assert (
+        _reason(agent, ctx, purpose, claimed=claimed, hold=True)
+        is BindReason.AGENT_AUTHORED
+    )
+
+
+@pytest.mark.parametrize("purpose", _CLAIM_PURPOSES)
+def test_claim_held_reason_follows_the_hold_rule(purpose: Purpose) -> None:
+    comment = make_comment("op")
+    assert (
+        _reason(comment, _github(OPERATOR), purpose, hold=True) is BindReason.CLAIM_HELD
+    )
+    assert _reason(comment, _mcp(OPERATOR), purpose, hold=True) is BindReason.BOUND
+    # The hold is decided by how the client reads tickets, not by the rule set.
+    ctx = SnapshotContext(operator_ids=(OPERATOR,), github=True, holds_claims=False)
+    assert _reason(comment, ctx, purpose, hold=True) is BindReason.BOUND
+
+
+@pytest.mark.parametrize("ctx", _BOTH, ids=["gh", "mcp"])
+def test_operator_grant_is_operator_text_minus_claims(ctx: SnapshotContext) -> None:
+    snapshot = _table_snapshot()
+    text = _ids(_bound(snapshot, ctx, Purpose.OPERATOR_TEXT))
+    grant = Purpose.OPERATOR_GRANT
+    assert _ids(_bound(snapshot, ctx, grant)) == text
+    assert _ids(_bound(snapshot, ctx, grant, claimed=_TABLE_CLAIMED)) == [
+        comment_id for comment_id in text if comment_id not in _TABLE_CLAIMED
+    ]
+    held = [] if ctx.github else text
+    assert _ids(_bound(snapshot, ctx, grant, hold=True)) == held

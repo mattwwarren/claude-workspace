@@ -12,8 +12,11 @@ import pytest
 import cw
 import cw.codex_plan._prompt as prompt_module
 from cw.bindings_block import BINDINGS_BEGIN, render_bindings_block
+from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
+from cw.codex_plan._approval import APPROVAL_LINE
 from cw.codex_plan._prompt import (
     AGENT_ANALYSIS_LABEL,
+    BINDING_COMMENTS_SECTION,
     RESUME_SECTION,
     TICKET_SECTION,
     TICKET_TEXT_MAX_CHARS,
@@ -25,22 +28,38 @@ from cw.codex_plan._prompt import (
     ticket_text_from_snapshot,
 )
 from cw.codex_plan._result import ResumeDraft
+from cw.codex_plan._settle import DEFERRED_STUB
 from cw.contract_manifest import CLAUDE_ONLY_DENYLIST, RenderError, render_stage_prompt
 from cw.contract_manifest._render import _PLAN_CODEX_ADDENDUM, _STAGE_DOCS
-from cw.gh import _PLAN_MARKER, AGENT_COMMENT_MARKER, PIPELINE_FIXED_HEADERS
+from cw.gh import (
+    _PLAN_MARKER,
+    AGENT_COMMENT_MARKER,
+    PIPELINE_FIXED_HEADERS,
+)
+from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX
 from cw.models import CODEX_BACKEND, Stage
 from cw.models.bindings import Harness
 from cw.models.posted_comment import ClaimedComment
 from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
-from tests._shared.bindings_builders import bindings_github_cli
+from cw.ticket_snapshot import record_snapshot
+from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
+from tests._shared.plan_round_harness import PLAN, gap_and_decision, stations
 from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._tool_fakes import FakeGhCli
-from tests.test_codex_plan_run import add_stations, add_turn, harness
+from tests.test_codex_plan_run import (
+    LARGE_PLAN,
+    TICKET,
+    _other_tracker,
+    add_stations,
+    add_turn,
+    harness,
+    park_text,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from cw.ticket_snapshot import TicketSnapshot
+    from cw.ticket_snapshot import SnapshotComment, TicketSnapshot
     from tests.test_codex_plan_run import Harness as PlanHarness
 
 __all__ = ["harness"]
@@ -71,6 +90,7 @@ def _render(
     ticket: prompt_module.TicketText | None = None,
     resume: ResumeDraft | None = None,
     facts: ResumeFacts | None = None,
+    binding_comments: list[dict[str, object]] | None = None,
 ) -> str:
     return render_plan_prompt(
         ticket_id=_TICKET,
@@ -79,6 +99,7 @@ def _render(
         resume=resume,
         bindings_block=_BLOCK,
         facts=facts,
+        binding_comments=binding_comments,
     )
 
 
@@ -300,6 +321,7 @@ class TestTicketText:
                 for header in PIPELINE_FIXED_HEADERS
             ),
             pytest.param(f"Plan\n\n{_PLAN_MARKER}", id="plan-of-record"),
+            pytest.param("Plan\n\n<!-- plan-soundness-reviewed", id="soundness-only"),
             pytest.param(
                 "This note was written by an agent for the operator.",
                 id="self-disclosure",
@@ -544,3 +566,212 @@ def test_the_plan_turn_labels_a_claimed_comment(
     h.run()
     (call,) = h.plan_calls
     assert f"ship it\n\n{CLAIMED_COMMENT_LABEL}\n" in str(call["stdin"])
+
+
+_BINDING_BEGIN = f"=== BEGIN CW-INJECTED: {BINDING_COMMENTS_SECTION} ==="
+_BINDING_END = f"=== END CW-INJECTED: {BINDING_COMMENTS_SECTION} ==="
+_NONE_BIND = "None: no ticket comment closes, answers or approves anything."
+
+
+def _binding_section(prompt: str) -> str:
+    """The section's text; the addendum above also names its title."""
+    return prompt.split(_BINDING_BEGIN, 1)[1].split(_BINDING_END, 1)[0]
+
+
+class TestBindingComments:
+    """#4367: off GitHub the prompt lists the only comments that may answer."""
+
+    @staticmethod
+    def _comment(comment_id: str, body: str) -> dict[str, object]:
+        return {
+            "id": comment_id,
+            "body": body,
+            "author": {"login": "op"},
+            "createdAt": "2026-11-10T00:00:00Z",
+        }
+
+    def test_absent_empty_and_listed(self) -> None:
+        assert _BINDING_BEGIN not in _render()
+        assert _binding_section(_render(binding_comments=[])).strip() == _NONE_BIND
+        listed = _binding_section(
+            _render(binding_comments=[self._comment("c1", "R1: do X\n")])
+        )
+        assert listed == "\n### Comment c1 by op at 2026-11-10T00:00:00Z\n\nR1: do X\n"
+
+    def test_unknown_author_and_time_are_named(self) -> None:
+        bare: dict[str, object] = {"id": "c1", "body": "x", "author": None}
+        assert "### Comment c1 by unknown at unknown" in _render(
+            binding_comments=[bare]
+        )
+
+    def test_over_the_cap_the_oldest_are_dropped_with_a_note(self) -> None:
+        big = "z" * (TICKET_TEXT_MAX_CHARS // 2)
+        section = _binding_section(
+            _render(binding_comments=[self._comment(f"c{i}", big) for i in range(3)])
+        )
+        assert (
+            "[2 older binding comment(s) omitted by cw; they close nothing in this"
+            " turn]" in section
+        )
+        assert "### Comment c2 by" in section
+        assert "### Comment c1 by" not in section
+
+
+@pytest.fixture
+def linear_run(
+    harness: Callable[..., PlanHarness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[..., PlanHarness]:
+    """A PLAN run on Linear, with a recorded snapshot of *comments* when given."""
+
+    def _build(
+        comments: list[SnapshotComment] | None,
+        *,
+        operator_ids: tuple[str, ...] = ("operator",),
+        **harness_args: object,
+    ) -> PlanHarness:
+        h = harness(**harness_args)
+        _other_tracker(h, tmp_path, monkeypatch, servers={"codex": "linear"})
+        assert h.client is not None
+        bindings = bindings_linear_mcp(operator_ids=operator_ids)
+        h.client = h.client.model_copy(update={"bindings": bindings})
+        if comments is not None:
+            record_snapshot(
+                make_snapshot_from(comments, ticket_id=TICKET, client="test")
+            )
+        return h
+
+    return _build
+
+
+def _plan_prompt(h: PlanHarness) -> str:
+    add_stations(add_turn(h.runner))
+    h.run()
+    (call,) = h.plan_calls
+    return str(call["stdin"])
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+def test_a_linear_turn_is_given_only_the_comments_that_bind(
+    linear_run: Callable[..., PlanHarness],
+) -> None:
+    claim = ClaimedComment(comment_id="mine", session_id="s-0", stage=Stage.PLAN)
+    audit = f"{PLAN_APPROVED_AUDIT_PREFIX}: abc -->"
+    h = linear_run(
+        [
+            make_comment("binds", body=f"{RESOLUTIONS_MARKER}\nR1: BOUND"),
+            make_comment("foreign", body=RESOLUTIONS_MARKER, author_id="stranger"),
+            make_comment("mine", body=RESOLUTIONS_MARKER),
+            make_comment("audit", body=audit),
+        ],
+        task_updates={"posted_comments": [claim]},
+    )
+    section = _binding_section(_plan_prompt(h))
+    assert "R1: BOUND" in section
+    assert section.count("### Comment ") == 1
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+@pytest.mark.parametrize(
+    ("snapshot", "operator_ids"),
+    [(False, ("operator",)), (True, ())],
+    ids=["no-snapshot", "no-operator-ids"],
+)
+def test_a_linear_turn_with_nothing_bound_is_told_none(
+    linear_run: Callable[..., PlanHarness],
+    snapshot: bool,
+    operator_ids: tuple[str, ...],
+) -> None:
+    comments = [make_comment("c1", body=RESOLUTIONS_MARKER)] if snapshot else None
+    prompt = _plan_prompt(linear_run(comments, operator_ids=operator_ids))
+    assert _binding_section(prompt).strip() == _NONE_BIND
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+def test_a_github_turn_has_no_binding_comments_section(
+    harness: Callable[..., PlanHarness],
+) -> None:
+    assert _BINDING_BEGIN not in _plan_prompt(harness())
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+@pytest.mark.parametrize(
+    ("operator_ids", "expected"),
+    [
+        (("operator",), "did not bind: `author_not_operator`"),
+        ((), "`bindings.tickets.operator_ids` is empty, so no comment can approve"),
+    ],
+)
+def test_a_linear_park_says_what_a_comment_can_do(
+    linear_run: Callable[..., PlanHarness],
+    operator_ids: tuple[str, ...],
+    expected: str,
+) -> None:
+    token = make_comment("c1", body=f"ok\n{APPROVAL_LINE}", author_id="stranger")
+    h = linear_run([token], operator_ids=operator_ids)
+    add_stations(
+        add_turn(
+            h.runner,
+            LARGE_PLAN,
+            tier="large",
+            status="ambiguities_pending_resolution",
+            ambiguities=[{"question": "Blue or red?"}],
+            next_actions=["user_resolve_ambiguities"],
+        )
+    )
+    h.run()
+    text = park_text(h)
+    assert expected in text
+    assert _LINEAR_ANSWER in text
+
+
+_LINEAR_ANSWER = "On this tracker a ticket comment closes an item only when"
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+def test_a_linear_decision_park_says_what_a_comment_can_do(
+    linear_run: Callable[..., PlanHarness],
+) -> None:
+    h = linear_run([])
+    add_turn(h.runner, PLAN)
+    stations(h, reviewer=[gap_and_decision()])
+    assert h.run().status == "ambiguities_pending_resolution"
+    assert _LINEAR_ANSWER in park_text(h)
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+def test_a_linear_blocked_round_says_what_a_comment_can_do(
+    linear_run: Callable[..., PlanHarness],
+) -> None:
+    h = linear_run([])
+    stub = f"\n## Deferred Premises\n\n- X holds — {DEFERRED_STUB}\n"
+    add_stations(
+        add_turn(
+            h.runner,
+            LARGE_PLAN + stub,
+            tier="large",
+            status="ambiguities_pending_resolution",
+            ambiguities=[{"question": "Blue or red?"}],
+            next_actions=["user_resolve_ambiguities"],
+        )
+    )
+    assert h.run().status == "blocked"
+    assert _LINEAR_ANSWER in park_text(h)
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+def test_a_github_park_keeps_its_answer_text(
+    harness: Callable[..., PlanHarness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(
+            h.runner,
+            status="ambiguities_pending_resolution",
+            ambiguities=[{"question": "Blue or red?"}],
+            next_actions=["user_resolve_ambiguities"],
+        )
+    )
+    h.run()
+    assert "is also read as a resolutions source" in " ".join(park_text(h).split())

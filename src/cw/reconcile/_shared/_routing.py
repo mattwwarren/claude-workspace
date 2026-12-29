@@ -51,6 +51,7 @@ from cw.reconcile._shared._constants import (
     _STOPPED_WITHOUT_SENTINEL_REASON,
 )
 from cw.result import EmitOutcome, _record_result_emitted_audit, emit_result_on_audited
+from cw.ticket_snapshot import ingest_for_session
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -400,6 +401,20 @@ def _route_stopped_without_sentinel(ticket_id: str, session: Session) -> None:
     )
 
 
+def _store_what_the_session_left(
+    ticket_id: str, session: Session, sentinel: AutoDevResult | BlockedResult
+) -> None:
+    """Store the session's reports on the row before its result routes it.
+
+    Before the routing lock, which re-entry would raise on: a refused route saves
+    nothing, and the comments it reports were still posted (#4598). A ticket
+    document left in the worktree must be on the row before the row advances
+    (#4599). Local I/O only: the caller may hold ``sessions_lock``.
+    """
+    record_posted_comments(ticket_id, session, sentinel)
+    ingest_for_session(session, ticket_id, allow_fetch=False)
+
+
 def _apply_sentinel_to_task(
     ticket_id: str,
     session: Session,
@@ -461,9 +476,7 @@ def _apply_sentinel_to_task(
     behaviour unchanged.
     """
     cw_session_id = session.id
-    # #4598: before the routing lock, which re-entry would raise on: a refused
-    # route saves nothing, and the comments it reports were still posted.
-    record_posted_comments(ticket_id, session, sentinel)
+    _store_what_the_session_left(ticket_id, session, sentinel)
     with dev_queue_lock():
         store = load_dev_queue()
         # #1189: distinguishes "raced to terminal by a concurrent caller"

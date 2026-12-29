@@ -197,3 +197,25 @@ def test_roster_without_context_json_omits_product_manager(
     )
 
     assert prepared.roles == _SMALL_TIER_NO_TICKET
+
+
+def test_intake_runs_the_helper_with_json() -> None:
+    content = _cmd("auto-dev-intake.md")
+    assert "cw ticket snapshot <n> -c <client> --json\n" in content
+    assert "cw ticket snapshot <ID> -c <client> --json --from-json -" in content
+
+
+def test_intake_helper_failure_blocks_whatever_the_fetch_warning_says() -> None:
+    """#4599: no continue branch, unlike a comments fetch that only warned."""
+    content = _cmd("auto-dev-intake.md")
+    start = content.index("**Reading the result.**")
+    paragraph = content[start : content.index("\n", start)]
+    assert "`recorded: false` is not an error" in paragraph
+    assert (
+        "is `ticket helper failed`, whatever the comments-fetch WARN below says about"
+        " continuing: exit `blocked`"
+    ) in paragraph
+    assert '`blocker.reason: "ticket_helper_failed"`' in paragraph
+    assert "`cw dev-queue resolve <ticket> -c <client>`" in paragraph
+    assert "`cw dev-queue approve <ticket> -c <client>`" in paragraph
+    assert "A free-text ticket has no comments and runs nothing" in paragraph

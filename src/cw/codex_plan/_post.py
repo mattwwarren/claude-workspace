@@ -14,6 +14,7 @@ unconfirmed post is an event, never a row hold, and ``.cw/plan.md`` (or
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from cw.auto_dev_result import SCOPE_TIER_LARGE
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 __all__ = [
     "PARK_HEADER",
     "PLAN_COMMENT_KIND",
+    "CommentNotes",
     "PlanCommentKind",
     "post_plan_comment",
     "render_park_comment",
@@ -68,13 +70,67 @@ def _scan_items(result: AutoDevResult) -> str:
     return "\n".join(items) if items else "No open ambiguities or premises."
 
 
-def _how_to_answer(ticket_id: str, client_name: str) -> str:
+@dataclass(frozen=True)
+class CommentNotes:
+    """What the park text says a ticket comment can do on this ticket.
+
+    *comments_need_snapshot* is true off GitHub, where only a comment cw's
+    snapshot binds closes an item. *comment_path* is false when no comment can
+    approve (no ``operator_ids``); *unbound_reason* says why a token comment did
+    not bind.
+    """
+
+    comments_need_snapshot: bool = False
+    comment_path: bool = True
+    unbound_reason: str | None = None
+
+
+_DEFAULT_NOTES: Final = CommentNotes()
+
+
+def _how_to_answer(
+    ticket_id: str, client_name: str, *, comments_need_snapshot: bool
+) -> str:
+    if comments_need_snapshot:
+        return (
+            "### How to answer\n\n"
+            f"Run `cw dev-queue resolve {ticket_id} -c {client_name}` to answer each "
+            "numbered item above on the dev-queue row (no tracker comment needed). "
+            "On this tracker a ticket comment closes an item only when cw's ticket "
+            "snapshot lists it as a binding operator comment, so with no snapshot on "
+            "the row no comment closes anything. A ticket-body Pre-flight "
+            "Resolutions section is still read, but the dev-queue row outranks it."
+        )
     return (
         "### How to answer\n\n"
         f"Run `cw dev-queue resolve {ticket_id} -c {client_name}` to answer each "
         "numbered item above on the dev-queue row (no tracker comment needed). "
         "An operator Pre-flight Resolutions comment or ticket-body section is "
         "also read as a resolutions source, but the dev-queue row outranks both."
+    )
+
+
+def _comment_approval(ticket_id: str, client_name: str, notes: CommentNotes) -> str:
+    """What a comment can do for the approval, and why a token comment did not."""
+    approve = f"`cw dev-queue approve {ticket_id} -c {client_name}`"
+    if not notes.comment_path:
+        return (
+            "`bindings.tickets.operator_ids` is empty, so no comment can approve; "
+            f"run {approve}."
+        )
+    text = (
+        "A comment approval counts only when its author is in "
+        "`bindings.tickets.operator_ids`, it carries the token line "
+        f"`{APPROVAL_LINE}` as its own line directly after this park, and the draft "
+        "is unchanged since this park; a changed plan consumes it and the plan parks "
+        "again."
+    )
+    if notes.unbound_reason is None:
+        return text
+    return (
+        f"{text}\n\nA comment carrying the approval token did not bind: "
+        f"`{notes.unbound_reason}`. Check `bindings.tickets.operator_ids`, or run "
+        f"{approve}."
     )
 
 
@@ -85,6 +141,7 @@ def _approval_requested(
     approved: str | None,
     *,
     mismatch: bool,
+    notes: CommentNotes,
 ) -> str:
     revoked = (
         "The earlier approval was revoked by a **fingerprint mismatch**: the "
@@ -101,12 +158,8 @@ def _approval_requested(
         "before the next dispatch it no longer matches and the plan parks "
         "again, unless no operator-authority comment is newer than the approval "
         "and the ticket body is unchanged, in which case the approval still "
-        "stands (the operator-authority alternate). A comment approval counts "
-        "only when its author is in `bindings.tickets.operator_ids` (empty "
-        f"means row evidence only), it carries the token line `{APPROVAL_LINE}` "
-        "as its own line directly after this park, and the draft is unchanged "
-        "since this park; a changed plan consumes it and the plan parks "
-        "again.\n\n"
+        "stands (the operator-authority alternate). "
+        f"{_comment_approval(ticket_id, client_name, notes)}\n\n"
         f"- current draft fingerprint: `{current or 'none'}`\n"
         f"- approved fingerprint: `{approved or 'none'}`"
     )
@@ -125,6 +178,7 @@ def render_park_comment(
     open_findings: Sequence[str] = (),
     decision_ordinal: int | None = None,
     advisory_failures: Sequence[str] = (),
+    comments: CommentNotes = _DEFAULT_NOTES,
 ) -> str:
     """The consolidated park comment for a park exit.
 
@@ -136,7 +190,7 @@ def render_park_comment(
     #4254), what failed during the advisory run without blocking it (when
     anything did, #4397), ``### Approval requested`` (Large tier, never on a
     decision park) and the draft. It never prints the pre-flight resolutions
-    marker literal.
+    marker literal. *comments* says what a ticket comment can do here.
     """
     sections = [PARK_HEADER, _scan_items(result)]
     if decision_ordinal is not None:
@@ -147,7 +201,13 @@ def render_park_comment(
     if note is not None:
         sections.append(f"### Round blocked\n\n{note}")
     if result.ambiguities or result.premises:
-        sections.append(_how_to_answer(ticket_id, client_name))
+        sections.append(
+            _how_to_answer(
+                ticket_id,
+                client_name,
+                comments_need_snapshot=comments.comments_need_snapshot,
+            )
+        )
     if advisory_findings:
         sections.append(
             "### Advisory plan-review findings (address in the same round)\n\n"
@@ -167,6 +227,7 @@ def render_park_comment(
                 result.plan_draft_fingerprint,
                 approved_fingerprint,
                 mismatch=mismatch,
+                notes=comments,
             )
         )
     sections.append(

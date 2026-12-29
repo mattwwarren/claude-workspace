@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import cw
 from cw.codex_plan._result import PlanTurnDocument
-from cw.codex_plan._tracker import is_pipeline_authored
+from cw.codex_plan._tracker import is_pipeline_written
 from cw.contract_manifest import render_stage_prompt
 from cw.contract_manifest._render import _STAGE_DOCS
 from cw.gh import (
@@ -39,7 +39,7 @@ from cw.openai_strict_schema import to_openai_strict_schema
 from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Mapping, Sequence
 
     from cw.codex_plan._result import ResumeDraft
     from cw.ticket_snapshot import TicketSnapshot
@@ -59,6 +59,10 @@ PLAN_TURN_SCHEMA: Final[dict[str, Any]] = to_openai_strict_schema(
 TICKET_SECTION: Final = "Ticket"
 RESUME_SECTION: Final = "Resumed plan draft"
 CLAIMED_IDS_SECTION: Final = "Reported comment ids"
+BINDING_COMMENTS_SECTION: Final = "Binding ticket comments"
+_NO_BINDING_COMMENTS: Final = (
+    "None: no ticket comment closes, answers or approves anything."
+)
 
 #: What the turn is told about claimed ids when it reads the comments itself, so
 #: cw cannot label them in injected ticket text (#4598).
@@ -154,7 +158,7 @@ def _provenance_label(
     comment: dict[str, Any], text: str, claimed_ids: Collection[str], held: bool
 ) -> str | None:
     """cw's label for one comment, None for one that may be operator text."""
-    if is_agent_authored(text) or is_pipeline_authored(text):
+    if is_agent_authored(text) or is_pipeline_written(text):
         return AGENT_ANALYSIS_LABEL
     if held:
         return HELD_COMMENT_LABEL
@@ -262,6 +266,34 @@ def _claimed_ids_section(claimed_ids: Collection[str]) -> str:
     return _section(CLAIMED_IDS_SECTION, f"{_CLAIMED_IDS_RULE}\n\n{ids}")
 
 
+def _binding_comments_section(
+    comments: Sequence[Mapping[str, object]], cap: int = TICKET_TEXT_MAX_CHARS
+) -> str:
+    """The comments that may grant, oldest first, oldest dropped over *cap*."""
+    entries: list[str] = []
+    for comment in comments:
+        author = comment.get("author")
+        login = author.get("login") if isinstance(author, dict) else None
+        entries.append(
+            f"### Comment {comment.get('id')} by {login or 'unknown'} at"
+            f" {comment.get('createdAt') or 'unknown'}\n\n"
+            f"{str(comment.get('body') or '').rstrip()}"
+        )
+    dropped = 0
+    while len("\n\n".join(entries)) > cap:
+        entries.pop(0)
+        dropped += 1
+    if dropped:
+        entries.insert(
+            0,
+            f"[{dropped} older binding comment(s) omitted by cw; they close nothing"
+            " in this turn]",
+        )
+    return _section(
+        BINDING_COMMENTS_SECTION, "\n\n".join(entries) or _NO_BINDING_COMMENTS
+    )
+
+
 def render_plan_prompt(
     *,
     ticket_id: str,
@@ -271,6 +303,7 @@ def render_plan_prompt(
     bindings_block: str,
     facts: ResumeFacts | None = None,
     claimed_ids: Collection[str] = frozenset(),
+    binding_comments: Sequence[Mapping[str, object]] | None = None,
 ) -> str:
     """The PLAN turn's stdin prompt.
 
@@ -279,7 +312,9 @@ def render_plan_prompt(
     pre-delimited ``Bindings`` block from
     :func:`cw.bindings_block.bindings_block_for`; it goes last, unwrapped.
     With no *ticket* the turn reads the comments itself, so *claimed_ids* are
-    listed for it; an injected *ticket* already labels them.
+    listed for it; an injected *ticket* already labels them. *binding_comments*
+    are the only comments that may answer or approve on a tracker the turn reads
+    itself; ``None`` (GitHub) leaves the section out, an empty one says "None".
     Raises :class:`cw.contract_manifest.RenderError` when the contract cannot
     be rendered from *docs_root*. ``session_id`` is ``None``: cw, not the
     model, records the result.
@@ -296,6 +331,8 @@ def render_plan_prompt(
         parts.append("\n" + _section(TICKET_SECTION, ticket.text))
     elif claimed_ids:
         parts.append("\n" + _claimed_ids_section(claimed_ids))
+    if binding_comments is not None:
+        parts.append("\n" + _binding_comments_section(binding_comments))
     if resume is not None:
         lead = (facts or ResumeFacts()).render()
         parts.append("\n" + _section(RESUME_SECTION, f"{lead}\n\n{resume.body}"))

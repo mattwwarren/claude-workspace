@@ -41,7 +41,7 @@ def test_review_orientation_states_comments_are_live_not_cached() -> None:
     """#1730: Stage 3 must re-fetch comments, mirroring auto-dev-impl.md's own
     "live, not cached" convention — a cached array can predate the send-back."""
     content = _cmd("auto-dev-review.md")
-    assert "Comments are live, not cached (#1730)." in content
+    assert "Comments are live, not cached." in content
 
 
 def test_review_business_context_bullet_marks_comments_binding() -> None:

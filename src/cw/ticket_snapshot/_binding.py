@@ -31,8 +31,11 @@ comment, marked or not). An unresolved claim on a ticket read through ``gh``
 (:attr:`SnapshotContext.applies_claim_hold`) could name any comment, so while one
 is held no approval comment binds. Operator text, constraints and the
 plan of record ignore claims: those reads also carry objections, and a claim must
-never remove one. Readers that grant from operator text subtract the ids
-themselves.
+never remove one. :attr:`Purpose.OPERATOR_GRANT` is operator text read as a grant:
+the same rules, but a claimed id never binds and a held claim binds none.
+
+:func:`binding_reason` is the one predicate chain; :func:`bound_comments` keeps the
+comments whose reason is :attr:`BindReason.BOUND`.
 
 Snapshot order is oldest first, as the tracker returned it (the stdin
 document is documented oldest-first). On MCP, "newest" means the LAST
@@ -76,6 +79,34 @@ class Purpose(StrEnum):
     APPROVED_PLAN = "approved_plan"
     #: A plan-approval comment token (#3465): identity-bound on both rule sets.
     APPROVAL_COMMENT = "approval_token"
+    #: Operator text read as a grant (resolutions, answers, waivers): the
+    #: OPERATOR_TEXT rules, minus what a session reported posting.
+    OPERATOR_GRANT = "operator_grant"
+
+
+_OPERATOR_TEXT_PURPOSES = frozenset({Purpose.OPERATOR_TEXT, Purpose.OPERATOR_GRANT})
+#: Purposes a reported comment never binds for, and an unresolved report holds.
+_CLAIM_HELD_PURPOSES = frozenset({Purpose.APPROVAL_COMMENT, Purpose.OPERATOR_GRANT})
+
+
+class BindReason(StrEnum):
+    """Why a comment binds or not for one purpose (a closed set)."""
+
+    BOUND = "bound"
+    AUTHOR_CONFLICT = "author_conflict"
+    AUTHOR_ID_MISSING = "author_id_missing"
+    NO_OPERATOR_IDS = "no_operator_ids"
+    AUTHOR_NOT_OPERATOR = "author_not_operator"
+    AGENT_AUTHORED = "agent_authored"
+    BODY_BLANK = "body_blank"
+    NOT_PLAN_OF_RECORD = "not_plan_of_record"
+    LOGIN_UNRESOLVED = "login_unresolved"
+    NOT_PLAN_AUTHOR = "not_plan_author"
+    CLAIM_HELD = "claim_held"
+    CLAIMED = "claimed"
+    #: Reported by the trust report when the row's claims could not be read;
+    #: :func:`binding_reason` never returns it.
+    UNDETERMINED = "undetermined"
 
 
 @dataclass(frozen=True)
@@ -152,61 +183,106 @@ def _legacy(comment: SnapshotComment) -> dict[str, object]:
     }
 
 
-def _is_operator(comment: SnapshotComment, ctx: SnapshotContext) -> bool:
+def _identity_reason(comment: SnapshotComment, ctx: SnapshotContext) -> BindReason:
     """Predicate M: a non-blank ``author_id`` in ``operator_ids``, not conflicted."""
     author_id = comment.author_id
-    if author_id is None or not author_id.strip() or comment.author_conflict:
-        return False
-    return author_id.casefold() in {entry.casefold() for entry in ctx.operator_ids}
+    if comment.author_conflict:
+        return BindReason.AUTHOR_CONFLICT
+    if author_id is None or not author_id.strip():
+        return BindReason.AUTHOR_ID_MISSING
+    if not ctx.operator_ids:
+        return BindReason.NO_OPERATOR_IDS
+    if author_id.casefold() not in {entry.casefold() for entry in ctx.operator_ids}:
+        return BindReason.AUTHOR_NOT_OPERATOR
+    return BindReason.BOUND
 
 
-def _approval_binds(comment: SnapshotComment, ctx: SnapshotContext) -> bool:
+def _text_reason(comment: SnapshotComment) -> BindReason:
+    """Operator prose: not agent-authored, and it says something."""
+    if comment.agent_authored:
+        return BindReason.AGENT_AUTHORED
+    if not comment.body.strip():
+        return BindReason.BODY_BLANK
+    return BindReason.BOUND
+
+
+def _approval_reason(comment: SnapshotComment, ctx: SnapshotContext) -> BindReason:
     """An approval token binds only from an operator identity, on either rule set.
 
     The GitHub rules otherwise let any non-agent commenter bind OPERATOR_TEXT,
     so an approval must not ride that binding (#3465 R3).
     """
-    return (
-        _is_operator(comment, ctx)
-        and not comment.agent_authored
-        and bool(comment.body.strip())
-    )
+    identity = _identity_reason(comment, ctx)
+    return _text_reason(comment) if identity is BindReason.BOUND else identity
 
 
-def _github_binds(
+def _github_reason(
     comment: SnapshotComment, purpose: Purpose, gh_login: str | None
-) -> bool:
-    if purpose is Purpose.OPERATOR_TEXT:
-        return bool(comment.body.strip()) and not comment.agent_authored
+) -> BindReason:
+    if purpose in _OPERATOR_TEXT_PURPOSES:
+        return _text_reason(comment)
     if purpose is Purpose.APPROVED_PLAN:
-        return (
-            gh_login is not None
-            and _PLAN_MARKER in comment.body
-            and comment.author_id == gh_login
-        )
+        if _PLAN_MARKER not in comment.body:
+            return BindReason.NOT_PLAN_OF_RECORD
+        if gh_login is None:
+            return BindReason.LOGIN_UNRESOLVED
+        if comment.author_id != gh_login:
+            return BindReason.NOT_PLAN_AUTHOR
     # Voided/settle bodies and constraints: every comment; the constraint
     # selector applies today's login rule itself.
-    return True
+    return BindReason.BOUND
 
 
-def _mcp_binds(
+def _mcp_reason(
     comment: SnapshotComment, purpose: Purpose, ctx: SnapshotContext
-) -> bool:
-    if not _is_operator(comment, ctx):
-        return False
+) -> BindReason:
+    identity = _identity_reason(comment, ctx)
+    if identity is not BindReason.BOUND:
+        return identity
     if purpose is Purpose.APPROVED_PLAN:
         # The agent marker is ignored for a plan of record (B8).
-        return _PLAN_MARKER in comment.body
-    if comment.agent_authored:
-        return False
-    return purpose is not Purpose.OPERATOR_TEXT or bool(comment.body.strip())
+        marked = _PLAN_MARKER in comment.body
+        return BindReason.BOUND if marked else BindReason.NOT_PLAN_OF_RECORD
+    if purpose in _OPERATOR_TEXT_PURPOSES:
+        return _text_reason(comment)
+    return BindReason.AGENT_AUTHORED if comment.agent_authored else BindReason.BOUND
 
 
 def _claims_deny(purpose: Purpose, ctx: SnapshotContext) -> bool:
     """Whether a claimed id is refused for *purpose* under *ctx*'s rules."""
-    return purpose is Purpose.APPROVAL_COMMENT or (
+    return purpose in _CLAIM_HELD_PURPOSES or (
         purpose is Purpose.VOIDED_AND_SETTLE and not ctx.github
     )
+
+
+def binding_reason(
+    comment: SnapshotComment,
+    ctx: SnapshotContext,
+    purpose: Purpose,
+    *,
+    claimed_ids: Collection[str],
+    claim_hold: bool,
+    gh_login: str | None = None,
+) -> BindReason:
+    """Why *comment* does or does not bind for *purpose*; ``BOUND`` when it does.
+
+    The first failing check is named. What the comment itself is comes before
+    what a session reported, so a claim reason means the comment qualified
+    otherwise. The other arguments are those of :func:`bound_comments`.
+    """
+    if purpose is Purpose.APPROVAL_COMMENT:
+        reason = _approval_reason(comment, ctx)
+    elif ctx.github:
+        reason = _github_reason(comment, purpose, gh_login)
+    else:
+        reason = _mcp_reason(comment, purpose, ctx)
+    if reason is not BindReason.BOUND:
+        return reason
+    if purpose in _CLAIM_HELD_PURPOSES and ctx.applies_claim_hold and claim_hold:
+        return BindReason.CLAIM_HELD
+    if _claims_deny(purpose, ctx) and comment.id in claimed_ids:
+        return BindReason.CLAIMED
+    return BindReason.BOUND
 
 
 def bound_comments(
@@ -221,25 +297,28 @@ def bound_comments(
     """The comments of *snapshot* that may bind for *purpose*, oldest first.
 
     *claimed_ids* and *claim_hold* are the row's ``cw.posted_comments`` values.
-    Both are required, so no reader can forget them; they change the approval
-    and the off-GitHub voided purposes only (see the module docstring).
+    Both are required, so no reader can forget them; they change the approval,
+    the operator-grant and the off-GitHub voided purposes only (see the module
+    docstring).
 
     *gh_login* is the current gh identity, consulted only for the GitHub
     approved-plan rule. A None snapshot binds nothing.
     """
     if snapshot is None:
         return []
-    if purpose is Purpose.APPROVAL_COMMENT and ctx.applies_claim_hold and claim_hold:
-        return []
-    if purpose is Purpose.APPROVAL_COMMENT:
-        kept = [c for c in snapshot.comments if _approval_binds(c, ctx)]
-    elif ctx.github:
-        kept = [c for c in snapshot.comments if _github_binds(c, purpose, gh_login)]
-    else:
-        kept = [c for c in snapshot.comments if _mcp_binds(c, purpose, ctx)]
-    if _claims_deny(purpose, ctx):
-        kept = [c for c in kept if c.id not in claimed_ids]
-    return [_legacy(comment) for comment in kept]
+    return [
+        _legacy(comment)
+        for comment in snapshot.comments
+        if binding_reason(
+            comment,
+            ctx,
+            purpose,
+            claimed_ids=claimed_ids,
+            claim_hold=claim_hold,
+            gh_login=gh_login,
+        )
+        is BindReason.BOUND
+    ]
 
 
 def approved_plan_text(

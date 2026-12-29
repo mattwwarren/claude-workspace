@@ -72,7 +72,7 @@ def test_tool_denied_dead_session_row_gets_provenance_recipe(
     assert finding.wedge_class == _WEDGE_BLOCKED_DEAD_SESSION
     recipe = finding.recipe
     assert "tool_denied" in recipe
-    assert "Comment provenance rule" in recipe
+    assert "Comment provenance rule in docs/headless-contract.md" in recipe
     assert f"cw dev-queue resolve {ACME_TICKET} -c {ACME}" in recipe
     assert f"cw dev-queue requeue {ACME_TICKET} -c {ACME}" in recipe
     assert "3 attempt(s)" in recipe

@@ -142,16 +142,18 @@ def snapshot_from_github(ticket_id: str, client: str, cwd: Path) -> TicketSnapsh
     )
 
 
-def snapshot_from_stdin(text: str, ticket_id: str, client: str) -> TicketSnapshot:
-    """Parse the cw-owned stdin document into a snapshot; refuse anything else."""
-    normalized = normalize_ticket_id(ticket_id)
+def parse_stdin_document(text: str) -> StdinDocument:
+    """Parse the cw-owned stdin document; refuse anything else.
+
+    A refusal names field locations and error types only, never a value.
+    """
     try:
         payload: Any = json.loads(text)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         msg = "stdin document is not valid JSON"
         raise SnapshotRefusedError(msg) from exc
     try:
-        document = StdinDocument.model_validate(payload)
+        return StdinDocument.model_validate(payload)
     except ValidationError as exc:
         problems = "; ".join(
             f"{'.'.join(str(part) for part in err['loc'])}: {err['type']}"
@@ -159,24 +161,42 @@ def snapshot_from_stdin(text: str, ticket_id: str, client: str) -> TicketSnapsho
         )
         msg = f"stdin document refused ({problems})"
         raise SnapshotRefusedError(msg) from None
-    comments = [
-        SnapshotComment(
-            id=comment.id,
-            author_id=comment.author_id,
-            author=comment.author,
-            created_at=comment.created_at,
-            body=comment.body,
-            agent_authored=is_agent_authored(comment.body),
-            minimized=comment.minimized,
-        )
-        for comment in document.comments
-    ]
+
+
+def snapshot_from_document(
+    document: StdinDocument,
+    ticket_id: str,
+    client: str,
+    *,
+    fetched_at: datetime | None = None,
+) -> TicketSnapshot:
+    """Map a parsed document to a snapshot; ``agent_authored`` is computed here.
+
+    *fetched_at* defaults to now; a late submission passes when it was made.
+    """
     return TicketSnapshot(
-        ticket_id=normalized,
+        ticket_id=normalize_ticket_id(ticket_id),
         client=client,
         ticket_url=document.ticket_url,
-        fetched_at=_now(),
+        fetched_at=fetched_at if fetched_at is not None else _now(),
         title=document.title,
         body=document.body,
-        comments=comments,
+        comments=[
+            SnapshotComment(
+                id=comment.id,
+                author_id=comment.author_id,
+                author=comment.author,
+                created_at=comment.created_at,
+                body=comment.body,
+                agent_authored=is_agent_authored(comment.body),
+                minimized=comment.minimized,
+            )
+            for comment in document.comments
+        ],
     )
+
+
+def snapshot_from_stdin(text: str, ticket_id: str, client: str) -> TicketSnapshot:
+    """Parse the cw-owned stdin document into a snapshot; refuse anything else."""
+    normalized = normalize_ticket_id(ticket_id)
+    return snapshot_from_document(parse_stdin_document(text), normalized, client)

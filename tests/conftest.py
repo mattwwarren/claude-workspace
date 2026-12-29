@@ -43,4 +43,5 @@ pytest_plugins = [
     "tests._shared.engine_round_helpers",
     "tests._shared.operator_channel_fixtures",
     "tests._shared.memory_streams",
+    "tests._shared.ticket_client_fixtures",
 ]
