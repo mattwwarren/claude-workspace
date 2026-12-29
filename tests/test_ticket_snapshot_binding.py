@@ -87,6 +87,15 @@ def _ids(rows: Sequence[dict[str, object]]) -> list[object]:
 # --- B1: operator text, GitHub ---
 
 
+def test_no_purpose_reads_a_plan_or_an_approval() -> None:
+    """#4654: a comment can be text, a prohibition or the resolutions, only."""
+    assert set(ALL_PURPOSES) == {
+        Purpose.OPERATOR_TEXT,
+        Purpose.CONSTRAINTS,
+        Purpose.PREFLIGHT_RESOLUTIONS,
+    }
+
+
 def test_operator_text_github_any_author_ignores_operator_ids() -> None:
     snapshot = _snapshot(
         make_comment("op", author_id=OPERATOR),

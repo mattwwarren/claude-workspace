@@ -19,7 +19,6 @@ from cw.models.posted_comment import ClaimedComment
 from cw.ticket_snapshot import (
     MAX_COMMENTS,
     PreviousSnapshot,
-    Purpose,
     SnapshotRecord,
     StdinDocument,
     _fetch,
@@ -363,7 +362,11 @@ def test_json_keys_and_types(operator_client: Path, worktree: Path) -> None:
     assert (payload["recorded"], payload["row_found"]) == (True, True)
     trust = payload["trust"]
     assert trust["operator_ids_configured"] is True
-    assert trust["purposes"] == [purpose.value for purpose in Purpose]
+    assert trust["purposes"] == [
+        "operator_text",
+        "constraints",
+        "preflight_resolutions",
+    ]
     (entry,) = trust["comments"]
     assert entry["grants"] == []
     text = json.dumps(payload)
