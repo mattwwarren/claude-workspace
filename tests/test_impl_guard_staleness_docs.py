@@ -42,17 +42,8 @@ def test_guard_invokes_staleness_script() -> None:
     section = _guard_section()
     assert ".claude/scripts/check_impl_guard_staleness.py" in section
     assert "--head-commit-at" in section
-    assert "--comments-file" in section
+    assert "--comments-file" not in section
     assert "--regressed-into-stage" in section
-
-
-def test_guard_reads_comments_file_from_guard_root() -> None:
-    """#2315: the guard's `--comments-file` argument reads the same
-    worktree-scoped path the Orientation step wrote, not the old
-    `$CW_SESSION`-keyed `/tmp` path — and reuses the fence's already-computed
-    `$GUARD_ROOT` rather than deriving a new anchor."""
-    section = _guard_section()
-    assert '--comments-file "$GUARD_ROOT/.cw/impl-comments.json"' in section
 
 
 def test_guard_reads_regressed_into_stage_from_queue_metadata() -> None:
@@ -87,11 +78,12 @@ def test_guard_stale_comments_delivered_as_binding_instructions() -> None:
 
 def test_guard_states_the_accepted_marker_limitation() -> None:
     """#1801 evaluated and accepted the no-sentinel-death gap. The prose states
-    the limitation and its backstop."""
+    the limitation. The comment check that backed it up went with #4654."""
     section = _guard_section()
     assert "**Known limitation (accepted):**" in section
     assert "does not survive a session that dies before acting on it" in section
-    assert "the comment-staleness check above is the backstop" in section
+    assert "nothing else catches that" in section
+    assert "A ticket comment newer than HEAD does not make the branch stale." in section
 
 
 def test_guard_fails_open_on_script_exit_2() -> None:
@@ -163,8 +155,8 @@ def test_guard_greps_cw_script_version_marker_and_headless_blocks_on_stale() -> 
     """File-staleness is a hard stop, and is NOT the script's own `stale` field.
 
     The resolver's marker check (is this copy of the script current?) precedes
-    and is independent of the script's ``stale: true/false`` JSON verdict (are
-    the impl comments newer than HEAD?). The two must not collapse into one
+    and is independent of the script's ``stale: true/false`` JSON verdict (was this
+    entry reached by a regress?). The two must not collapse into one
     concept: no HEADLESS BLOCK line may also carry the fail-open verdict.
     """
     section = _guard_section()

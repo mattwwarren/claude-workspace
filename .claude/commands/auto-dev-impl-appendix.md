@@ -83,12 +83,12 @@ Reached from `### Pre-Stage Detector Guard` in the core doc, and only when
 this ticket already carries branch work. A fresh dispatch never reaches here.
 
 <!-- el: impl.staleness-regress-check-run-before-applying -->
-**Staleness/regress check (#1794) — run before applying any bullet below, on every arrival at this section, whether the detector reports `s2_implementing` or a stage past S2 (#2438 widens this from the past-S2-only gate this sentence used to read).** The "past S2, do not re-implement" premise — that HEAD's `Auto-Dev-Stage: impl-complete` trailer means nothing is left to do — holds only if nothing has asked for more work since HEAD was written, and an `s2_implementing` resume carries the identical risk: a merge-conflict BLOCK during IMPL never reaches the completion trailer, so an operator's resolution comment posted after the regress would otherwise never be checked for. Compute:
+**Staleness/regress check (#1794) — run before applying any bullet below, on every arrival at this section, whether the detector reports `s2_implementing` or a stage past S2 (#2438 widens this from the past-S2-only gate this sentence used to read).** The "past S2, do not re-implement" premise — that HEAD's `Auto-Dev-Stage: impl-complete` trailer means nothing is left to do — holds only if this entry was not reached by a regress into IMPL, and an `s2_implementing` resume carries the identical risk: a merge-conflict BLOCK during IMPL never reaches the completion trailer. A ticket comment newer than HEAD does not make the branch stale. Compute:
 
 ```bash
 HEAD_COMMIT_AT=$(git log -1 --format=%cI HEAD)
 REGRESSED_INTO_STAGE=$(jq -r '.queue_metadata.regressed_into_stage // empty' .claude/cw-context.json 2>/dev/null)
-MIN_VERSION=2  # per the script version table in auto-dev-impl.md
+MIN_VERSION=3  # per the script version table in auto-dev-impl.md
 GUARD_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")
 CTX_WORKTREE=$(jq -r '.worktree_path // empty' \
   "$GUARD_ROOT/.claude/cw-context.json" 2>/dev/null)
@@ -112,26 +112,25 @@ if [ -n "$RESOLVED" ]; then
   else
     VERDICT=$(uv run python "$RESOLVED" \
       --head-commit-at "$HEAD_COMMIT_AT" \
-      --comments-file "$GUARD_ROOT/.cw/impl-comments.json" \
       --regressed-into-stage "$REGRESSED_INTO_STAGE")
   fi
 fi
 ```
-(`$GUARD_ROOT/.cw/impl-comments.json` is the freshly live-fetched comments array from the Orientation step in the core doc, written there before this call.)
+(The `stale: true` bullets below read the comments from `$GUARD_ROOT/.cw/impl-comments.json`, which the Orientation step in the core doc wrote; the script does not.)
 
 Resolution follows "Guard-script path resolution and staleness marker (#2141)" in the core doc. Two dispositions attach to it, and neither is the script's own verdict:
 
 - **Absent from both locations** (no repo-local copy, no global install): log `"check_impl_guard_staleness: script absent, skipped"` in `friction_highlights` and treat as `stale: false` — the unchanged fail-open short-circuit. A missing file coincidentally exits 2 as well, but it is not an unparseable timestamp and must not be filed as one.
-- **Candidate found but its marker is missing or below minimum:** do NOT run it and do NOT fail open — EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Pre-Stage Detector Guard: HEADLESS BLOCK — check_impl_guard_staleness.py at <resolved-path> — missing/stale cw-script-version marker (need >= 2)"`, and STOP.
+- **Candidate found but its marker is missing or below minimum:** do NOT run it and do NOT fail open — EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Pre-Stage Detector Guard: HEADLESS BLOCK — check_impl_guard_staleness.py at <resolved-path> — missing/stale cw-script-version marker (need >= 3)"`, and STOP.
 
-**This file-staleness check is a distinct, earlier gate from the script's own `stale` output field.** The marker answers "is this copy of the script current?"; the verdict's `stale: true/false` answers "have the impl comments moved past HEAD?". A stale *script* can produce a confidently wrong *verdict*, which is exactly why the marker gate runs first and blocks rather than feeding the verdict downstream. Do not conflate the two.
+**This file-staleness check is a distinct, earlier gate from the script's own `stale` output field.** The marker answers "is this copy of the script current?"; the verdict's `stale: true/false` answers "was this entry reached by a regress into IMPL?". A stale *script* can produce a confidently wrong *verdict*, which is exactly why the marker gate runs first and blocks rather than feeding the verdict downstream. Do not conflate the two.
 
-`REGRESSED_INTO_STAGE` reads `.claude/cw-context.json` → `queue_metadata.regressed_into_stage` (written by `spawn_create_impl` from `TicketTask.regressed_into_stage`). A non-empty value means THIS impl-stage entry was reached via `_stage_regress` — the operator's `cw dev-queue requeue <T> --regress --stage impl`, the FINALIZE self-heal, or a conflict-park requeue — an explicit assertion that the stage is NOT actually complete. It is a **per-arrival** signal (cleared by dispatch the moment this session was spawned, `src/cw/dispatch/claim.py`), deliberately distinct from `TicketTask.regress_attempts` (a cumulative, never-reset-on-advance counter bounding the FINALIZE self-heal cap, which would otherwise misfire on every later IMPL entry after a single regress anywhere in the ticket's history). A missing/unreadable `queue_metadata` reads as empty, not an error. **Known limitation (accepted):** the marker is consumed and cleared at spawn time, so it does not survive a session that dies before acting on it; the comment-staleness check above is the backstop, and a bare `--regress` with no accompanying comment is not caught.
+`REGRESSED_INTO_STAGE` reads `.claude/cw-context.json` → `queue_metadata.regressed_into_stage` (written by `spawn_create_impl` from `TicketTask.regressed_into_stage`). A non-empty value means THIS impl-stage entry was reached via `_stage_regress` — the operator's `cw dev-queue requeue <T> --regress --stage impl`, the FINALIZE self-heal, or a conflict-park requeue — an explicit assertion that the stage is NOT actually complete. It is a **per-arrival** signal (cleared by dispatch the moment this session was spawned, `src/cw/dispatch/claim.py`), deliberately distinct from `TicketTask.regress_attempts` (a cumulative, never-reset-on-advance counter bounding the FINALIZE self-heal cap, which would otherwise misfire on every later IMPL entry after a single regress anywhere in the ticket's history). A missing/unreadable `queue_metadata` reads as empty, not an error. **Known limitation (accepted):** the marker is consumed and cleared at spawn time, so it does not survive a session that dies before acting on it, and nothing else catches that: the operator regresses the ticket again.
 
 <!-- el: impl.regress-into-impl-carrying-unconcluded-merge -->
 **Regress-into-IMPL carrying an unconcluded merge.** When `REGRESSED_INTO_STAGE` is `impl` and `git rev-parse --verify -q MERGE_HEAD` resolves on arrival, FINALIZE's pre-push refresh left a merge mid-flight and regressed here so it could be finished. Whichever resume bullet below applies, pass that fact to the Stage 2 agent explicitly: its first job is to resolve that merge, `git commit` it (staging alone leaves `MERGE_HEAD` set and the branch head unchanged), re-run the gates, and push — per the core doc's **Pre-completion merge guard** bullet. Never re-declare completion on top of it.
 
-On script exit 2 (`--head-commit-at` unparseable — fail open): treat as `stale: false`, proceed as the unchanged behavior below, and log `"impl_guard_staleness_check_failed"` in `friction_highlights`. A malformed or unreadable `--comments-file` does NOT trigger exit 2 (#1794 follow-up): the script still exits 0 with a computed verdict and `comments_load_failed: true`, because `REGRESSED_INTO_STAGE` is an independent queue-state-derived signal that must not be discarded over a transient comments-fetch hiccup. If the verdict's `comments_load_failed` is `true`, log `"impl_guard_comments_load_failed"` in `friction_highlights` alongside the verdict's `reasons`.
+On script exit 2 (`--head-commit-at` unparseable — fail open): treat as `stale: false`, proceed as the unchanged behavior below, and log `"impl_guard_staleness_check_failed"` in `friction_highlights`.
 
 - If `stage == "s2_implementing"`: the branch exists but the `Auto-Dev-Stage: impl-complete` trailer is absent.
   - **If the verdict's `stale` is `false`:** **Resume from current branch HEAD; do not reset.** Log the resumed-from SHA for audit, skip the worktree-create + branch-init steps in the core doc, and have the new impl agent continue on top of existing commits.

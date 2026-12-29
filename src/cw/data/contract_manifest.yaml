@@ -88,7 +88,7 @@ elements:
   orch.impl-stage-consumption:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_staleness.py, symbol: operator_comments_after}, note: "the provenance filter is the snapshot's cw-computed agent_authored and minimized booleans: only a non-agent, non-minimized comment newer than HEAD counts, and it is delivered verbatim in the resume section"}
+      codex: {disposition: not-applicable, reason: "a newer comment no longer stales cw-run IMPL; comment text reaches the prompt as context only"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   orch.gate-destructive-directive:
     covers: [destructive_directive_requires_operator]

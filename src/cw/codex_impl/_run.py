@@ -464,7 +464,7 @@ def _advance(run: _Run, pre: _Pre) -> AutoDevResult:
 
 def _impl(run: _Run, scratch: Path) -> AutoDevResult:
     """The whole flow: pre-turn, baseline, the turn and everything after it."""
-    pre = _prepare(run, scratch)
+    pre = _prepare(run)
     if isinstance(pre, ImplBlock):
         return run.blocked(pre)
     if pre.resume is not None and pre.resume.disposition is Disposition.ADVANCE:

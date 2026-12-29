@@ -1659,10 +1659,6 @@ def test_no_cell_defers_to_the_closed_detector_guard_ticket() -> None:
 
 #: The codex IMPL re-entry cells #3529 flipped, each to its code symbol.
 _C2_RESUME_CODE_CELLS = {
-    "orch.impl-stage-consumption": (
-        "src/cw/stage_verification/impl_staleness.py",
-        "operator_comments_after",
-    ),
     "impl.pre-stage-detector-guard": (
         "src/cw/stage_verification/impl_resume.py",
         "classify_entry",
@@ -2212,6 +2208,7 @@ def test_the_origin_sync_cells_point_at_their_code(
     "element_id",
     [
         "orch.fast-path-composition-requires-third-condition",
+        "orch.impl-stage-consumption",
         "orch.operator-authority-delta",
         "plan.comment-path-approval-token-grammar-closed",
         "plan.no-double-duty",

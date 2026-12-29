@@ -700,7 +700,10 @@ _IMPL_GUARD_MARKER_GOOD_CASES: tuple[tuple[str, str], ...] = (
 )
 _IMPL_GUARD_MARKER_BAD_CASES: tuple[tuple[str, str], ...] = (
     *GUARD_MARKER_BAD_CASES,
-    ("previous_minimum", GUARD_MARKER_CURRENT),
+    (
+        "previous_minimum",
+        f"# cw-script-version: {_table_minimums()[_IMPL_GUARD_SCRIPT][0] - 1}\n",
+    ),
 )
 
 
@@ -710,7 +713,7 @@ _IMPL_GUARD_MARKER_BAD_CASES: tuple[tuple[str, str], ...] = (
 # Step 2.5 gate 2
 # derives its anchor from ``git worktree list`` instead, so it runs through
 # ``_run_gate2_fence`` below — same matrix, real worktrees (#2141 round 4).
-# ``check_impl_guard_staleness.py`` moved to minimum 2 (#2438) — it still uses
+# ``check_impl_guard_staleness.py`` moved past minimum 1 (#2438, #4654) — it still uses
 # the simple ``$GUARD_ROOT`` resolver, but the shared v1 fixture is now a stale
 # case *for it specifically*, so it is exercised by its own dedicated
 # ``_IMPL_GUARD_...`` matrix below instead (same shape as gate 2's split, minus
@@ -861,7 +864,7 @@ def test_every_site_fence_prefers_the_repo_local_copy(
 def test_impl_guard_fence_hard_stops_without_invoking(
     tmp_path: Path, location: str, label: str, script_body: str
 ) -> None:
-    """check_impl_guard_staleness.py's own matrix at its table minimum (2).
+    """check_impl_guard_staleness.py's own matrix at its table minimum.
 
     Same executable proof as ``test_every_site_fence_hard_stops_without_invoking``
     above, but at this script's own minimum (#2438) rather than the shared v1 —
@@ -959,42 +962,6 @@ def test_every_site_fence_skips_when_absent_from_both_locations(
     assert result.returncode == 0, f"{script}: {result.stderr}"
     assert _INVOKED not in result.stdout
     assert "STALE:" not in result.stdout
-
-
-def test_impl_guard_comments_cache_differs_across_worktrees_sharing_cw_session(
-    tmp_path: Path,
-) -> None:
-    """#2315 AC4/AC5 for the impl-comments cache: two workers whose parent
-    shell exports an identical (simulated machine-wide/inherited) `$CW_SESSION`
-    must still resolve different `--comments-file` cache paths, because the
-    cache is keyed on `$GUARD_ROOT` (this worker's own worktree), never on
-    `$CW_SESSION`. Two `tmp_path` roots sharing a basename simulate the
-    identical-`$CW_SESSION` condition (`run_guard_fence` derives `CW_SESSION`
-    from `tmp_path.name`) while resolving to genuinely different, independently
-    `git init`'d worktree roots.
-    """
-    shared_name = "shared-session-2315"
-    tmp_path_a = tmp_path / "worker-a" / shared_name
-    tmp_path_b = tmp_path / "worker-b" / shared_name
-    result_a = _run_site_fence(
-        tmp_path_a, _IMPL_GUARD_SCRIPT, repo_local=_IMPL_GUARD_MARKER_CURRENT
-    )
-    result_b = _run_site_fence(
-        tmp_path_b, _IMPL_GUARD_SCRIPT, repo_local=_IMPL_GUARD_MARKER_CURRENT
-    )
-    assert result_a.returncode == 0, result_a.stderr
-    assert result_b.returncode == 0, result_b.stderr
-    assert tmp_path_a.name == tmp_path_b.name  # identical simulated $CW_SESSION
-
-    repo_a = tmp_path_a / "repo"
-    repo_b = tmp_path_b / "repo"
-    assert repo_a != repo_b
-
-    comments_a = f"{repo_a}/.cw/impl-comments.json"
-    comments_b = f"{repo_b}/.cw/impl-comments.json"
-    assert f"--comments-file {comments_a}" in result_a.stdout
-    assert f"--comments-file {comments_b}" in result_b.stdout
-    assert comments_a != comments_b
 
 
 _GATE2_BRANCH = "dev/gate2-fixture"

@@ -5876,13 +5876,13 @@ pushes. cw does everything else:
   entry: `fresh` (no commits ahead of the fork point), `s2_implementing`
   (commits ahead, HEAD lacks the `Auto-Dev-Stage: impl-complete` trailer) or
   `past_s2` (HEAD itself carries it). It runs `check_impl_guard_staleness.py`
-  (marker, else a regress into IMPL, else an operator comment newer than HEAD
-  makes the branch stale; an absent script is friction, a stale marker parks
+  (only a regress into IMPL makes the branch stale, never a ticket comment; an
+  absent script is friction, a stale marker parks
   `impl_failed` `Pre-Stage Detector Guard: HEADLESS BLOCK`). `s2_implementing`
   resumes: the turn runs on top of the existing commits (`impl_resumed_from`
-  friction, a `Resume (existing branch work)` prompt section, operator
-  comments newer than HEAD delivered verbatim, gate 2 also scope-checking the
-  earlier commits). `past_s2` and not stale advances with no turn: cw pushes
+  friction, a `Resume (existing branch work)` prompt section, gate 2 also
+  scope-checking the earlier commits; ticket comments are in the prompt's Ticket
+  section as context). `past_s2` and not stale advances with no turn: cw pushes
   HEAD, verifies origin's tip and stamps `stage_complete` from git facts
   (`impl_advanced_past_s2` friction, pessimistic health); stale resumes. An
   advance whose base conflicts resumes instead (#4145), and cw merges the commit

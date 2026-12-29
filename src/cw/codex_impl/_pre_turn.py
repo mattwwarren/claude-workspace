@@ -10,14 +10,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
-from cw.bindings_block import reads_through_gh
 from cw.branch_git_facts import GitFacts, git_facts
 from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates
-from cw.codex_impl._resume import bound_operator_comments, resume_note
+from cw.codex_impl._resume import resume_note
 from cw.dev_queue.next_commands import dev_queue_command
 from cw.models.branch import resolve_feature_branch
 from cw.plan_copy import PlanCopyRefusedError
-from cw.posted_comments import claim_hold, claimed_ids
 from cw.pr_hydrate import _resolve_repo_slug
 from cw.scope_grants import carry_scope_grants
 from cw.stage_verification.baseline import (
@@ -45,7 +43,7 @@ from cw.stage_verification.impl_merge_adopt import conflict_fingerprints
 from cw.stage_verification.impl_plan_pin import read_plan
 from cw.stage_verification.impl_resume import Disposition, plan_reentry
 from cw.stage_verification.impl_type_gate import PreparePin, pin_prepare
-from cw.ticket_snapshot import context_for_client, snapshot_for_stage
+from cw.ticket_snapshot import snapshot_for_stage
 from cw.ticket_snapshot._plan import (
     PLAN_RECOVERED_FRICTION,
     recover_plan,
@@ -189,13 +187,7 @@ def _resume_note(run: _Run, reentry: ReentryPlan | None, facts: GitFacts) -> str
     files = repair_allowed_files(
         run.worktree, fork_point=facts["fork_point"], approved=()
     )
-    return resume_note(
-        reentry,
-        facts,
-        files or (),
-        claimed_ids=claimed_ids(run.task),
-        held=reads_through_gh(run.client) and claim_hold(run.task),
-    )
+    return resume_note(reentry, facts, files or ())
 
 
 def _probe(run: _Run, reentry: ReentryPlan | None) -> ProbeOutcome:
@@ -290,7 +282,7 @@ def _plan_copy_block(run: _Run, exc: PlanCopyRefusedError) -> ImplBlock:
     )
 
 
-def _prepare(run: _Run, scratch: Path) -> _Pre | ImplBlock:
+def _prepare(run: _Run) -> _Pre | ImplBlock:
     """Step 1: refresh, recovery, the guards, the re-entry plan and the prompt."""
     snapshot = snapshot_for_stage(
         run.task,
@@ -309,14 +301,11 @@ def _prepare(run: _Run, scratch: Path) -> _Pre | ImplBlock:
     if isinstance(guarded, ImplBlock):
         return guarded
     plan_text, facts = guarded
-    ctx = context_for_client(run.client, run.worktree, resolve_login=False)
     reentry = plan_reentry(
         task=run.task,
         worktree=run.worktree,
         base_branch=run.base_branch,
         facts=facts,
-        comments=bound_operator_comments(snapshot, ctx),
-        scratch=scratch,
     )
     if isinstance(reentry, ImplBlock):
         return reentry
