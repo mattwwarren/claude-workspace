@@ -26,11 +26,11 @@ from cw.plan_copy import (
     PlanCopyWriteError,
     bind_release_copy,
     plan_copy_path,
+    read_plan_copy,
     restore_plan_copy,
     write_release_copy,
 )
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
-from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT
 from cw.ticket_snapshot._plan import recover_plan
 from cw.worktree import worktree_path_for
 from tests._git_sandbox import git
@@ -298,6 +298,29 @@ def test_a_row_awaiting_a_plan_signature_writes_nothing(tmp_path: Path) -> None:
     assert release(plan_row(tmp_path, plan_hold=make_plan_hold())) is None
 
 
+# --- the sign-off read ---------------------------------------------------------
+
+
+def test_read_plan_copy_returns_the_bound_text(tmp_path: Path) -> None:
+    assert read_plan_copy(stored_row(tmp_path, "the plan")) == "the plan"
+
+
+def test_read_plan_copy_of_an_unbound_row_is_silent(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    row = stored_row(tmp_path).model_copy(update={"plan_copy_fingerprint": None})
+    assert read_plan_copy(row) is None
+    assert caplog.records == []
+
+
+def test_read_plan_copy_names_the_failed_check(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    row = stored_row(tmp_path).model_copy(update={"plan_copy_fingerprint": "0" * 64})
+    assert read_plan_copy(row) is None
+    assert "check=fingerprint_mismatch" in caplog.text
+
+
 # --- the restore ---------------------------------------------------------------
 
 
@@ -322,7 +345,7 @@ def _by_store(row: TicketTask, worktree: Path) -> object:
 
 def _by_codex(row: TicketTask, worktree: Path) -> object:
     client = no_stop_client(row.client)
-    return recover_plan(row, client, worktree, None, DEFAULT_SNAPSHOT_CONTEXT)
+    return recover_plan(row, client, worktree)
 
 
 @pytest.mark.parametrize(

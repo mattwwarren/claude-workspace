@@ -39,7 +39,6 @@ from cw.stage_verification.impl_gates import (
     check_on_branch,
     check_plan_present,
     dirty_start_block,
-    note_plan_identity,
     repair_allowed_files,
 )
 from cw.stage_verification.impl_merge_adopt import conflict_fingerprints
@@ -49,7 +48,6 @@ from cw.stage_verification.impl_type_gate import PreparePin, pin_prepare
 from cw.ticket_snapshot import context_for_client, snapshot_for_stage
 from cw.ticket_snapshot._plan import (
     PLAN_RECOVERED_FRICTION,
-    plan_identity_unresolved,
     recover_plan,
 )
 from cw.tolerated_paths import tolerated_paths
@@ -287,7 +285,7 @@ def _plan_copy_block(run: _Run, exc: PlanCopyRefusedError) -> ImplBlock:
     replan = dev_queue_command("requeue", run.task, "--stage", "plan", "--regress")
     return ImplBlock(
         PLAN_MISSING,
-        f"{exc}; cw does not fall back to the outbox or ticket comment for this"
+        f"{exc}; cw does not fall back to the outbox for this"
         f" row. Re-run planning with: {replan}",
     )
 
@@ -302,18 +300,16 @@ def _prepare(run: _Run, scratch: Path) -> _Pre | ImplBlock:
         courier=courier_refresher(run.runner),
     )
     # recover_plan itself skips a present plan and an unbound repair entry.
-    ctx = context_for_client(run.client, run.worktree, resolve_login=False)
     try:
-        source = recover_plan(run.task, run.client, run.worktree, snapshot, ctx)
+        source = recover_plan(run.task, run.client, run.worktree)
     except PlanCopyRefusedError as exc:
         return _plan_copy_block(run, exc)
     recovered = [f"{PLAN_RECOVERED_FRICTION}: {source}"] if source else []
     guarded = _guards(run)
     if isinstance(guarded, ImplBlock):
-        return note_plan_identity(
-            guarded, unresolved=plan_identity_unresolved(snapshot, ctx)
-        )
+        return guarded
     plan_text, facts = guarded
+    ctx = context_for_client(run.client, run.worktree, resolve_login=False)
     reentry = plan_reentry(
         task=run.task,
         worktree=run.worktree,

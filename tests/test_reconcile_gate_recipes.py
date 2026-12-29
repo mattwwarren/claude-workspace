@@ -2747,7 +2747,11 @@ class TestDetectAdoptPlanSources:
             )
         )
 
-    def test_a_signed_copy_without_a_file_is_reviewed(self) -> None:
+    @pytest.mark.parametrize("local", [None, "# unsigned\n"])
+    def test_a_signed_copy_without_a_signed_file_is_reviewed(
+        self, monkeypatch: pytest.MonkeyPatch, local: str | None
+    ) -> None:
+        stub_local_plan(monkeypatch, local)
         task = _make_task(stage=Stage.PLAN, worktree_path=None)
         store_plan_copy(task, plan_body())
         state = CwState(sessions=[_make_session(last_result=_plan_result())])
