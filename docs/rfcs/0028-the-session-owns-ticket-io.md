@@ -1,5 +1,14 @@
 # RFC 0028 — The session owns ticket I/O
 
+## Amendment 2026-12-28: the row is the only place a decision binds
+
+Decided by the maintainer in #4646, after waves 0 and 1 had merged. It revises D-4, D-5, D-6 and D-8, adds D-19 to D-21, adds ticket C1, and narrows P1 to P4 and V1. Where a shipped ticket below (H1, H2, P5) describes comments that bind, this amendment replaces it; C1 removes that code.
+
+- An approval, a resolution of a parked row, a settlement, a void or a constraint binds only when a row command records it.
+- One comment still binds: the `/harden-ticket` pre-flight resolutions. It is part of the ticket's specification, written before any row exists, and it outlives the row.
+- Long prose belongs on the ticket. The row holds the short state that says what was decided about it.
+- The tracker is not a second copy of cw's state. A lost row is derived again: plan again, approve again.
+
 ## Summary
 
 A stage session reads its ticket with its own tools, does its work, and posts its own comments when it is done. cw receives an outcome: a status, identifiers, short summaries and the paths of files the session wrote. cw keeps what needs no agent: the queue row, human gates, GitHub pull request facts, and the code that decides whose comments carry authority.
@@ -38,9 +47,7 @@ The helper checks the document's shape, the agent marker on each comment, whethe
 
 It cannot tell that a comment was left out, that text was altered, or that an author id was misreported. The courier could not either.
 
-**If a session never calls it,** cw binds nothing new: no operator constraint, voided finding, approval token or settlement takes effect from a comment the row does not already hold. Commands that write to the row (`cw dev-queue approve`, `cw dev-queue resolve`, `cw review settle`, `cw review constrain`) work on every tracker without it. Nothing stops a model acting on text it read, which is also true today.
-
-There is one exception. Off GitHub, cw does not carry an earlier plan approval forward unless the ticket was submitted during that run, because it could not see a later objection. The row parks for the orchestrator instead. In later stages, an objection that no session submits goes unseen, so an operator who wants to stop running work uses a row-side command.
+**If a session never calls it,** cw holds no record of the hardening comment. The session still reads that comment with the rest of the ticket. Every decision is a row command (`cw dev-queue approve`, `cw dev-queue resolve`, `cw review settle`, `cw review constrain`) and works on every tracker without the helper.
 
 ### What replaces the frozen snapshot
 
@@ -49,23 +56,27 @@ Nothing replaces the guarantee that every stage saw the same bytes. A stored sna
 The costs are:
 
 - Two stages can see different versions of a ticket if someone edits it between them. The approved plan is frozen, so IMPL still builds what was approved.
-- cw does not notice a new comment partway through a review. The next session reads it when it starts. A row-side command is the way to change a running lane.
+- cw does not act on a new comment. A session reads it as context when it starts; a row-side command is the way to stop or change a lane.
 - Off GitHub, PLAN and IMPL can no longer decide before their turn that nothing changed. They run the turn.
 
 The plan gets its own durable copy, because IMPL recovers a lost plan from the outbox today (`src/cw/ticket_snapshot/_plan.py`). When PLAN completes, cw copies `.cw/plan.md` into its state directory with its fingerprint.
 
 ### Where provenance is decided
 
-cw code decides it, and this RFC does not change the binding rules. One gap closes: claude-native stage docs apply the rules in prose to comments they read live, and H1 makes them use the helper's result instead. For text a session submits, the rules are in `src/cw/ticket_snapshot/`. For the plan comment on GitHub, cw reads the ticket itself (`fetch_approved_plan_comment`). The model supplies a document and never the verdict.
+cw code decides it, in `src/cw/ticket_snapshot/`, and only for one thing: which comment is the pre-flight resolutions. The model supplies a document and never the verdict.
 
-The rules today, which stay:
+A comment is binding hardening resolutions when all of these hold:
 
-- **Off GitHub,** a comment binds only if its author id is in `operator_ids`. An agent-marked comment does not bind, except as a plan of record.
-- **On GitHub,** a plan approval needs the operator's verified login and no agent marker. Operator text binds from any unmarked commenter. Voided-finding and settlement blocks bind from any comment, because the pipeline posts them itself.
+- it carries the `<!-- auto-dev-preflight-resolutions -->` marker;
+- it carries no agent marker, and no session reported posting it;
+- on GitHub, the author's association, as `gh` reports it, is owner, member or collaborator;
+- on other trackers, any commenter qualifies, because access to the ticket is already limited to the workspace.
 
-Sessions now post under the operator's tracker account, so a forgotten marker would look like operator text. Each session therefore reports the ids of the comments it posted, and cw records them on the row. A reported id is treated as marked when the comment would grant something: an approval, a resolution, or the answer that closes a park item. It is still treated as operator text when the comment would hold something back: a constraint, or an objection that makes an approval stale. One evaluator purpose serves both uses today, so H2 splits it. A session therefore cannot silence the operator by claiming the operator's comment. cw records an event when a claimed comment has no marker.
+When several qualify, the newest wins. `operator_ids` is required for nothing. A resolutions section in the ticket body is read as it is today.
 
-A session that omits both the marker and the id is not caught. Claude-native lanes already carry that risk, and codex lanes take it on.
+No other comment binds anything. A newer comment does not make an approval stale. A session that reads something that worries it may still park and ask.
+
+Sessions post under the operator's tracker account, so each one reports the ids of the comments it posted, and cw records them on the row. A reported id never qualifies as hardening resolutions, marked or not.
 
 ### Epic I — One launch policy, no cw restrictions
 
@@ -89,7 +100,7 @@ The new path runs a real ticket end to end on a non-GitHub tracker before anythi
 |------|---------|---------|
 | 0 | H2 reported comment ids · S2 other launches | G1 delete guards |
 | 1 | S1 codex launch builder · H1 helper trust report · H3 plan copy | G2 idle teammates · P5 commands and recipes · O1 live messages |
-| 2 | P1 PLAN · P2 IMPL · P4 FINALIZE | P3 REVIEW · R1 report undelivered entries |
+| 2 | C1 remove comment authority, then P1 PLAN · P2 IMPL · P4 FINALIZE | P3 REVIEW · R1 report undelivered entries |
 | 3 | V1 proof on a non-GitHub tracker | |
 | 4 | X3 delete the per-role review path | |
 | 5 | X2 delete the ticket outbox | |
@@ -104,8 +115,9 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **Stored snapshots** stay on disk and still load. Their format does not change. #3738 still owns their garbage collection.
 - **Queued outbox entries** are not migrated. The drain keeps emptying the queue until X2. R1 makes `cw doctor` list anything still undelivered, with file paths, so it can be posted or dropped.
 - **Old events and rows** still load, including the `outbox.*` event types.
+- **Comment decisions** stop working when C1 ships. A decision recorded only in a comment no longer applies; record it with the row command.
 - **ADR-0013** stands: ticket work is agent work and cw's only tracker client is GitHub's. Its two tracker-turn updates are withdrawn. **ADR-0023** is superseded by ADR-0029, and its courier keeps running until X1 lands.
-- **Earlier RFCs:** this reverses RFC 0018 D-1's tracker turn and the REVIEW half of its D-2. In RFC 0019 it reverses D-B3 and D-B5 to D-B8 (D-B4 becomes moot), D-D1's use of the store as the record of ticket text, and D-D2. RFC 0019 D-B1 (a post is a mirror, never the record) and D-D3 (`operator_ids` binding) stand. RFC 0021 D-A5 now means that the worker posts its question and the orchestrator posts its answer.
+- **Earlier RFCs:** this reverses RFC 0018 D-1's tracker turn and the REVIEW half of its D-2. In RFC 0019 it reverses D-B3 and D-B5 to D-B8 (D-B4 becomes moot), D-D1's use of the store as the record of ticket text, and D-D2. RFC 0019 D-B1 (a post is a mirror, never the record) stands; D-D3 (`operator_ids` binding) is reversed by the amendment. RFC 0021 D-A5 now means that the worker posts its question and the orchestrator posts its answer.
 - **Open tickets:** #4547 and #4519 describe live defects in the courier: wave 2 removes its callers and X1 the code, so a fix before then is worth making only if the lane is needed sooner. #3715, #3716, #3753 and #3755 become obsolete at X2. #4155, #4159, #4160, #4288 and #4063 become obsolete at G1, as do the guard parts of #4152, #4162, #4175 and #4456. #3743 and #4173 concern ticket text cw injects into codex prompts and become obsolete as wave 2 stops injecting it. #2786 asks cw to fetch and filter comments before the model sees them, which this RFC decides against. #3317, #3318 and #2464 plan work on the per-role review path and need re-scoping against P3. #4015 needs its scope reworded. #2255 narrows to sessions without cw's MCP server. #4441 matters more, because a codex sandbox without network cannot post through `gh`.
 
 ## Resolved decisions
@@ -113,11 +125,11 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **D-1 — The session reads the ticket.** Every stage session on every harness fetches the ticket with its own tools. cw launches no agent to fetch one.
 - **D-2 — The session posts its own work.** Each session posts when it finishes. No session or daemon posts another's text. A failed post never blocks a stage; the outcome says it failed (RFC 0019 D-B1).
 - **D-3 — Structured output holds what cw branches on.** Status, enums, ids, digests, paths and one-line summaries. Plans, review write-ups and PR descriptions are files the session writes. Review findings stay structured, because the fix loop and the convergence ledger read them, but they travel in a file.
-- **D-4 — cw code decides provenance.** The evaluator in `src/cw/ticket_snapshot/` decides for submitted text, and the GitHub plan reader for the plan comment. The binding rules, the agent marker and `operator_ids` are unchanged. An uncalled evaluator binds nothing.
-- **D-5 — A reported comment id can only make cw more cautious.** It counts as agent-marked wherever the marker denies a grant, including approvals, resolutions and answers to park items. It never removes a constraint, an objection or anything else that holds work back. Where today's rules ignore the marker, it changes nothing.
-- **D-6 — A snapshot is a submission, not a precondition.** No stage needs one to launch, and no pre-turn decision off GitHub rests on one. The one place a missing submission holds work is an earlier plan approval off GitHub, which is not carried forward without one.
+- **D-4 — cw code decides which comment is the hardening comment.** The evaluator in `src/cw/ticket_snapshot/` decides nothing else. An uncalled evaluator binds nothing.
+- **D-5 — A reported comment id never binds.** A comment a session reported posting does not qualify as hardening resolutions, with or without the agent marker.
+- **D-6 — A snapshot is a submission, not a precondition.** No stage needs one to launch, and no decision rests on one. Approval lives on the row, so none is held for a missing submission.
 - **D-7 — The plan has a durable copy.** cw stores the completed plan and its fingerprint in its state directory. IMPL recovery reads that copy and never a ticket comment.
-- **D-8 — GitHub stays special for two things.** Verified author logins, and daemon work on pull requests, CI and merges. Sessions post to GitHub tickets the same way they post anywhere else.
+- **D-8 — GitHub stays special for two things.** Author associations for the hardening comment, and daemon work on pull requests, CI and merges. Sessions post to GitHub tickets the same way they post anywhere else.
 - **D-9 — cw opens the pull request, the session describes it.** cw runs `gh pr create` with its required sections before the FINALIZE turn. The session writes the title and description to a file and posts the link. cw applies the text and arms the merge only after the turn succeeds.
 - **D-10 — One codex launch builder.** It inherits user configuration and may set only model, reasoning effort, output capture and worktree. `approval_policy=never` follows RFC 0024 D-S1 wherever it is still passed.
 - **D-11 — No restriction the user did not configure.** The rule covers launch flags, stripped settings, tool denies, environment allowlists and guard hooks, on every harness. Restrictions the user opted into, such as `disallowed_mcp_tools` and the worker profile, stay.
@@ -129,6 +141,9 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **D-17 — Proof before deletion, callers before callees.** V1's record on a real non-GitHub ticket gates every deletion of courier, outbox and per-role review code.
 
 - **D-18 — A session that cannot read its ticket stops.** It reports the existing missing-context reason, naming the tool that failed, and does not work from memory or from a stored snapshot.
+- **D-19 — The row is the only place a decision binds.** Approvals, resolutions, settlements, voids and constraints bind through row commands only. The comment approval token, plan approval state read from the ticket, dispositions read back from comments, the stale-approval check and the destructive-directive park are removed.
+- **D-20 — Hardening resolutions are the one binding comment.** The author rules are under *Where provenance is decided*.
+- **D-21 — Long prose belongs on the ticket.** Plans, hardening answers and review findings are read there. The row holds status, fingerprints, approvals and settlements. cw keeps the H3 plan copy, which IMPL checks against the fingerprint approved on the row.
 
 ### Rejected approaches
 
@@ -140,8 +155,7 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **Let the FINALIZE session open the pull request.** It would need network inside a codex sandbox, which some hosts deny, where cw's own `gh` call works today.
 - **Recover the plan from the ticket comment.** That makes a mirror into a source of truth.
 - **Require the helper call before every stage may complete.** It makes a trust report into a gate and blocks lanes over a comment nobody needed.
-- **Let each session format its own park comment.** Numbered answers and stale-approval checks read the header, the numbering and the marker, so cw renders that text and the session posts it unchanged.
-- **Let a reported id cancel a comment outright.** A session could then claim the operator's objection and keep a stale approval alive.
+- **Let each session format its own park comment.** `cw dev-queue resolve` answers questions by number, so cw renders that text and the session posts it unchanged.
 - **Make the guards opt-in.** See D-12.
 - **Interrupt a live session to deliver a message** by stopping and respawning it. It can lose work in progress, which is why #2255 was deferred.
 
@@ -268,23 +282,41 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
   - A missing or mismatched copy blocks with the existing missing-plan reason, naming which check failed.
   - All repo quality gates pass with coverage floors unchanged.
 
+### C1 — Remove comment authority
+
+- **Epic:** II
+- **Wave:** 2
+- **Sprint:** 3
+- **Depends on:** H1, H2, P5
+- **Context:** A comment can still approve a plan, answer a park, settle or void a finding, constrain a lane and stale an approval. Tracked as #4646.
+- **Scope:** D-4, D-5, D-8, D-19, D-20, D-21
+- **Acceptance:**
+  - No code path or stage doc grants an approval, settlement, void or constraint from a ticket comment, or treats a newer comment as staling an approval.
+  - The hardening comment binds under the author rules above, tested for a trusted author, an untrusted GitHub author, an agent-marked comment and a reported id.
+  - A fresh row for a hardened ticket receives its pre-flight resolutions; a fresh row for a ticket with old approval comments starts unapproved.
+  - `operator_ids` still loads and is documented as unused.
+  - `destructive_directive_requires_operator` leaves the vocabulary and the stage docs, and ADR-0020 says so.
+  - `/harden-ticket` no longer answers a parked row with a marker comment; `cw dev-queue resolve` does.
+  - The upgrade note says approving by comment no longer works, names `cw dev-queue approve`, and says that decisions recorded only in comments no longer apply.
+  - All repo quality gates pass with coverage floors unchanged.
+
 ### P1 — Codex PLAN reads the ticket, writes the plan and posts it
 
 - **Epic:** II
 - **Wave:** 2
 - **Sprint:** 3
-- **Depends on:** S1, H1, H2, H3
+- **Depends on:** S1, H1, H2, H3, C1
 - **Context:** Codex PLAN returns the whole plan as a JSON string, and cw writes it to disk and queues it as a comment. The approval gate needs the plan readable on the ticket before a human decides.
 - **Scope:** D-1, D-2, D-3, D-6, D-13
 - **Acceptance:**
   - The plan and revise turns write `.cw/plan-draft.md` themselves; `plan_markdown` is gone from every PLAN output schema.
   - cw still owns the leading bookkeeping block, the sign-off markers, the fingerprint and `.cw/plan.md`, and a sign-off marker written by a session is discarded.
   - The prompt tells the session to read the ticket with its own tools and pass it to the helper; no PLAN step launches a courier or requires a stored snapshot.
-  - Off GitHub, no approval, fast path or park re-emit completes PLAN on a stored snapshot alone: a turn reads and submits the ticket first, and cw then applies the existing staleness checks. When no submission from that run exists, the row parks for the orchestrator with a typed reason and the approval is not applied. The GitHub path is unchanged.
+  - No PLAN path completes on a stored snapshot alone, and approval comes only from the row.
   - A session that cannot read the ticket stops with the existing missing-context reason, naming the tool.
   - Each session posts its own work: the plan or revision it wrote, the questions it parks on, or the blocking findings it raised.
   - cw renders the park comment, with its existing header, numbering and agent marker, from the questions the session wrote to a file, and the session posts that text unchanged.
-  - Tests show that numbered answers, comment approvals and stale-approval detection work on a park comment posted this way.
+  - Tests show that the posted park questions match what `cw dev-queue resolve` answers by number.
   - The approval binds to the draft's fingerprint on the row, as today, and each posted plan shows its fingerprint so a human can compare them.
   - If the plan post failed, the attention event for `plan_pending_approval` says the plan is not on the ticket and gives the draft's path.
   - The read-only check accepts the draft file and still refuses a changed tracked file or a moved HEAD.
@@ -296,7 +328,7 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **Epic:** II
 - **Wave:** 2
 - **Sprint:** 3
-- **Depends on:** S1, H1, H2, H3, P5
+- **Depends on:** S1, H1, H2, H3, P5, C1
 - **Context:** Codex IMPL refreshes a snapshot through the courier before its turn, blocks when there is none, and off GitHub can advance without a turn because a stored snapshot looks unchanged.
 - **Scope:** D-1, D-2, D-6, D-7
 - **Acceptance:**
@@ -304,7 +336,7 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
   - The prompt tells the session to read the ticket and its comments before editing and to pass them to the helper.
   - A session that cannot read the ticket stops with the existing missing-context reason, naming the tool.
   - Off GitHub, no path advances IMPL without a turn on the strength of a stored snapshot; the GitHub path is unchanged.
-  - Operator constraints from the row reach the prompt as today, and comment-borne ones reach cw only through the helper's record.
+  - Operator constraints from the row reach the prompt as today.
   - The session posts its own completion or blocked comment, and includes any gate-recipe release recorded on the row since the last stage.
   - All repo quality gates pass with coverage floors unchanged.
 
@@ -313,14 +345,14 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **Epic:** II
 - **Wave:** 2
 - **Sprint:** 3
-- **Depends on:** S1, H1, H2
+- **Depends on:** S1, H1, H2, C1
 - **Context:** A built-in codex review round launches one turn per role, and cw merges the documents, renders a comment and queues it. RFC 0025 A1 showed that one codex turn can follow a review skill and use subagents.
 - **Scope:** D-1, D-2, D-3, D-13, D-14
 - **Acceptance:**
   - A built-in review round is one turn that reads the ticket, runs the resolved roster as subagents, writes one findings file under `.cw/` and posts its verdict.
   - cw validates the file against the existing findings models and blocks, naming the reviewer, when a required role is missing or failed.
   - Severity rules, the convergence ledger, dispositions, the fix loop and routing give the same outcome as today for the same findings, shown by tests that feed one findings set through both paths.
-  - Voided findings and constraints from comments apply only when the helper recorded them during or before the round; the row-side commands apply always.
+  - Voided findings, settlements and constraints come from the row only.
   - The confirm round runs as one session on codex or Claude with the same file contract.
   - No review, `cw review confirm` or `delta-confirm` round launches a courier or requires a stored snapshot, and a reviewer that cannot read the ticket stops with a typed reason.
   - A round with a failed reviewer and a MUST_FIX finding is a partial round and is never replayed as a finished one (#4153).
@@ -333,7 +365,7 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **Epic:** II
 - **Wave:** 2
 - **Sprint:** 3
-- **Depends on:** S1, H1, H2, P5
+- **Depends on:** S1, H1, H2, P5, C1
 - **Context:** FINALIZE returns `pr_title`, `pr_body` and `override_section` as JSON strings, cw creates the pull request after the turn, and cw queues the link as a ticket comment.
 - **Scope:** D-1, D-2, D-3, D-6, D-8, D-9
 - **Acceptance:**
@@ -404,7 +436,7 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
   - A real ticket on a non-GitHub tracker goes from PLAN through FINALIZE on an all-codex lane with the user's own MCP configuration.
   - No courier turn and no outbox entry is created during the run, confirmed from cw's events and usage records.
   - The ticket shows the plan, the review verdict and the pull request link, each posted by the session that produced it and ending with the agent marker.
-  - An operator comment added between two stages binds through the helper, and an agent comment does not.
+  - A hardened ticket's resolutions reach PLAN, a session-posted comment carrying the same marker does not bind, and the plan is approved with `cw dev-queue approve`.
   - One failed post is exercised, and the stage still completes and reports it.
   - The record posted here holds only outcomes and cw versions, with no ticket ids, client names, tracker URLs or local paths.
   - A defect found in the run is fixed and the run repeated before this ticket closes.
@@ -483,7 +515,7 @@ Issues: [milestone 33](https://github.com/mattwwarren/claude-workspace/milestone
 
 - **Sprint 1:** #4598 (H2), #4594 (S1), #4595 (S2), #4596 (G1)
 - **Sprint 2:** #4599 (H1), #4600 (H3), #4597 (G2), #4605 (P5), #4606 (O1)
-- **Sprint 3:** #4601 (P1), #4602 (P2), #4603 (P3), #4604 (P4), #4607 (R1)
+- **Sprint 3:** #4646 (C1), then #4601 (P1), #4602 (P2), #4603 (P3), #4604 (P4); #4607 (R1)
 - **Sprint 4:** #4608 (V1)
 - **Sprint 5:** #4609 (X3), #4610 (X2), #4611 (X1)
 
