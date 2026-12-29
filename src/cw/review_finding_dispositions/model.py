@@ -38,10 +38,9 @@ _REJECTED: Outcome = "REJECTED"
 #: Withdrawn, so it is never rendered into the reviewer's binding "previously
 #: adjudicated" block — see ``codex_review._context._prompt_render``.
 #:
-#: PUBLIC, unlike its siblings (#2232). Three modules outside this one have to
-#: recognise a withdrawal — the prompt renderer that must not show it, the
-#: settle command that routes it to a distinct audit event, and the review
-#: pass that audits one arriving through the comment thread — and the choice
+#: PUBLIC, unlike its siblings (#2232). Two modules outside this one have to
+#: recognise a withdrawal — the prompt renderer that must not show it, and the
+#: settle command that routes it to a distinct audit event — and the choice
 #: is between one exported constant and either a raw ``"REVERSED"`` literal or
 #: an underscore-prefixed cross-module import. ``_REJECTED`` stays private
 #: because nothing outside this module tests for it.
@@ -72,14 +71,12 @@ class FindingDisposition(BaseModel):
     Keyed (by every holder of this model) on a stringified
     :func:`cw.review_debt.fingerprint_v1` — see :func:`_disposition_key`.
 
-    ``rationale`` is the operator's own words for why, carried so a later
-    round's reviewer and a later reader of the posted comment both see the
-    reasoning rather than a bare verdict. ``recorded_at`` is an ISO-8601
-    string rather than a ``datetime`` for the same reason
-    :attr:`cw.review_adjudication.VoidedFinding.voided_at` is: it arrives from
-    hand-authored marker JSON and may be blank when the producer had no clock
-    handy. It is never part of identity — only :func:`merge_finding_dispositions`
-    reads it, to resolve a duplicate key newest-wins.
+    ``rationale`` is the operator's own words for why, carried so a later round's
+    reviewer and a later reader of the posted comment both see the reasoning rather than
+    a bare verdict. ``recorded_at`` is an ISO-8601 string rather than a ``datetime``
+    because a row written before #2210 may carry a blank one. It is never part of
+    identity — only :func:`merge_finding_dispositions` reads it, to resolve a duplicate
+    key newest-wins.
 
     ``actor``, ``reviewed_sha`` and ``summary`` are #2210's **provenance**
     fields, and they exist because this record is a durable, blocking
@@ -87,10 +84,9 @@ class FindingDisposition(BaseModel):
     and against what code" is not an audit record. ``cw review settle`` always
     fills all three (and always stamps ``recorded_at`` from its own UTC clock —
     audit data is never operator-supplied); every one of them stays OPTIONAL
-    and defaulted so a marker or a persisted queue row written before #2210
+    and defaulted so a persisted queue row written before #2210
     still loads unchanged. Round 2 withdrew the other half of that reasoning:
-    a hand-authored marker is no longer *legal* to act on — it still parses,
-    but the reader refuses to apply it. See
+    a record without them still loads, but the reader refuses to apply it. See
     :func:`partition_enforceable_dispositions`.
 
     ``summary`` is the VERBATIM finding summary, and it is BOUND to the key: the
@@ -104,8 +100,8 @@ class FindingDisposition(BaseModel):
     half, shared by every rewording that normalises alike, so a finding could
     drift onto a different finding's record.)
 
-    Every field stays optional at the MODEL layer so a pre-#2210 marker or
-    queue row still *loads*. Loading is not applying: whether a record may be
+    Every field stays optional at the MODEL layer so a pre-#2210 queue
+    row still *loads*. Loading is not applying: whether a record may be
     acted on is decided by :func:`partition_enforceable_dispositions`, at the
     reader, on every consumption path.
     """
@@ -125,7 +121,7 @@ def _summary_digest(summary: str) -> str:
     direction is a non-match the operator can re-settle; the direction to
     refuse is a silent match against a finding nobody adjudicated. The
     ``surrogatepass`` handler keeps a lone surrogate — which ``json.loads``
-    happily produces from a hand-pasted marker — from raising inside the
+    happily produces from a hand-written payload — from raising inside the
     reader; it hashes to a stable digest like any other text.
     """
     return hashlib.sha256(summary.encode("utf-8", errors="surrogatepass")).hexdigest()

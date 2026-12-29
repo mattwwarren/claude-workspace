@@ -26,7 +26,6 @@ from cw.review_finding_dispositions import (
     FindingDisposition,
     _disposition_key,
 )
-from cw.review_markers import RefusedDisposition
 from tests._cli_review_helpers import CLAIM_ROW1_CANDIDATE, CLAIM_ROW1_RECORDED
 from tests._codex_review_helpers import (
     _all_ok,
@@ -44,7 +43,6 @@ from tests._codex_review_helpers import (
 )
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.review_builders import _make_reviewer_doc
-from tests.test_review_adjudication import _make_voided_finding
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -247,62 +245,6 @@ class TestPrepareReviewPass:
         assert prepared.review_config is not None
         assert verdict.review_config == prepared.review_config
 
-    def test_run_review_threads_prepared_voided_findings_into_synthesis(
-        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # #1814: same passthrough shape as the #1773 assertion above, for the
-        # voided-findings hop. Covers core.py's own
-        # prepared.voided_findings -> synthesize_codex_review_result threading;
-        # the suppression function itself is unit-tested elsewhere.
-        repo = make_git_repo("wt-prepare-voided-run")
-        git_in(repo, "checkout", "-b", "feature")
-        (repo / "mod.py").write_text("def broken():\n", encoding="utf-8")
-        git_in(repo, "add", "mod.py")
-        git_in(repo, "commit", "-m", "add mod.py")
-
-        monkeypatch.setattr(
-            "cw.codex_review._context.core._load_voided_findings",
-            lambda *_a, **_kw: [
-                _make_voided_finding(
-                    severity="MUST_FIX",
-                    file="mod.py",
-                    summary="Bug here",
-                    evidence="def broken():",
-                )
-            ],
-        )
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-        )
-        results = [_ok_result() for _ in prepared.roles]
-        results[0] = _ok_result(
-            findings=[
-                _finding_payload(
-                    severity="MUST_FIX", file="mod.py", line_start=1, line_end=1
-                )
-            ]
-        )
-        result, verdict = run_review(
-            runner=_SequencedRunner(results),
-            task=_task(),
-            worktree=repo,
-            default_branch="main",
-            base_branch="main",
-            model=None,
-            reasoning_effort=None,
-            wall_clock_budget_seconds=None,
-            session_id="sess-voided-run",
-            fix_loop_enabled=False,
-        )
-
-        assert verdict is not None
-        assert verdict.blocking is False
-        assert result.status == "stage_complete"
-        assert [af.disposition for af in verdict.accepted] == ["rejected"]
-
     def test_run_review_threads_prepared_finding_dispositions_into_synthesis(
         self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -319,26 +261,23 @@ class TestPrepareReviewPass:
         key = _disposition_key("mod.py", "Bug here")
         assert key is not None
         monkeypatch.setattr(
-            "cw.codex_review._context.core._load_finding_dispositions",
-            lambda *_a, **_kw: (
-                {
-                    key: FindingDisposition(
-                        outcome="REJECTED",
-                        rationale="settled in an earlier round",
-                        recorded_at="2026-08-16T00:00:00Z",
-                        # #2210 round 2: only a fully-provenanced record is
-                        # applied, so the fixture carries what the writer
-                        # records.
-                        actor="mattwwarren",
-                        # #2232: the sha this pass reviews, i.e. "settled
-                        # against exactly this code". This case is about the
-                        # ledger reaching synthesis, not about drift.
-                        reviewed_sha=git_in(repo, "rev-parse", "HEAD"),
-                        summary="Bug here",
-                    )
-                },
-                [],
-            ),
+            "cw.codex_review._context.core._current_finding_dispositions",
+            lambda _task: {
+                key: FindingDisposition(
+                    outcome="REJECTED",
+                    rationale="settled in an earlier round",
+                    recorded_at="2026-08-16T00:00:00Z",
+                    # #2210 round 2: only a fully-provenanced record is
+                    # applied, so the fixture carries what the writer
+                    # records.
+                    actor="mattwwarren",
+                    # #2232: the sha this pass reviews, i.e. "settled
+                    # against exactly this code". This case is about the
+                    # ledger reaching synthesis, not about drift.
+                    reviewed_sha=git_in(repo, "rev-parse", "HEAD"),
+                    summary="Bug here",
+                )
+            },
         )
         prepared = _prepare_review_pass(
             _task(),
@@ -373,60 +312,6 @@ class TestPrepareReviewPass:
         assert result.status == "stage_complete"
         assert [af.disposition for af in verdict.accepted] == ["rejected"]
 
-    def test_run_review_threads_refused_marker_records_onto_the_verdict(
-        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # #2210 round 3: a marker record refused at parse time is not in the
-        # ledger, so it rides beside it (prepared.refused_dispositions ->
-        # synthesize_codex_review_result) to reach the verdict. The finding it
-        # tried to silence keeps blocking.
-        repo = make_git_repo("wt-prepare-dispositions-refused")
-        git_in(repo, "checkout", "-b", "feature")
-        (repo / "mod.py").write_text("def broken():\n", encoding="utf-8")
-        git_in(repo, "add", "mod.py")
-        git_in(repo, "commit", "-m", "add mod.py")
-
-        key = _disposition_key("mod.py", "Bug here")
-        assert key is not None
-        refused = [RefusedDisposition(key=key, missing=["actor"])]
-        monkeypatch.setattr(
-            "cw.codex_review._context.core._load_finding_dispositions",
-            lambda *_a, **_kw: ({}, refused),
-        )
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-        )
-        assert prepared.refused_dispositions == refused
-        results = [_ok_result() for _ in prepared.roles]
-        results[0] = _ok_result(
-            findings=[
-                _finding_payload(
-                    severity="MUST_FIX", file="mod.py", line_start=1, line_end=1
-                )
-            ]
-        )
-        result, verdict = run_review(
-            runner=_SequencedRunner(results),
-            task=_task(),
-            worktree=repo,
-            default_branch="main",
-            base_branch="main",
-            model=None,
-            reasoning_effort=None,
-            wall_clock_budget_seconds=None,
-            session_id="sess-dispositions-refused",
-            fix_loop_enabled=False,
-        )
-
-        assert verdict is not None
-        assert verdict.blocking is True
-        assert verdict.refused_dispositions == refused
-        assert result.blocker is not None
-        assert "Disposition records refused" in result.blocker.details
-
     def _reworded_run(
         self,
         repo: Path,
@@ -440,24 +325,21 @@ class TestPrepareReviewPass:
         key = _disposition_key("mod.py", CLAIM_ROW1_RECORDED)
         assert key is not None
         monkeypatch.setattr(
-            "cw.codex_review._context.core._load_finding_dispositions",
-            lambda *_a, **_kw: (
-                {
-                    key: FindingDisposition(
-                        outcome="REJECTED",
-                        rationale="settled in an earlier round",
-                        recorded_at="2026-08-16T00:00:00Z",
-                        actor="mattwwarren",
-                        # #2232: the sha this pass reviews. These cases are
-                        # about the claim tier's gate, not drift, so the
-                        # record says the code has not moved and the drift
-                        # check short-circuits without shelling out.
-                        reviewed_sha=git_in(repo, "rev-parse", "HEAD"),
-                        summary=CLAIM_ROW1_RECORDED,
-                    )
-                },
-                [],
-            ),
+            "cw.codex_review._context.core._current_finding_dispositions",
+            lambda _task: {
+                key: FindingDisposition(
+                    outcome="REJECTED",
+                    rationale="settled in an earlier round",
+                    recorded_at="2026-08-16T00:00:00Z",
+                    actor="mattwwarren",
+                    # #2232: the sha this pass reviews. These cases are
+                    # about the claim tier's gate, not drift, so the
+                    # record says the code has not moved and the drift
+                    # check short-circuits without shelling out.
+                    reviewed_sha=git_in(repo, "rev-parse", "HEAD"),
+                    summary=CLAIM_ROW1_RECORDED,
+                )
+            },
         )
         prepared = _prepare_review_pass(
             _task(),

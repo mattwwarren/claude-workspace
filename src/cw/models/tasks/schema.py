@@ -95,12 +95,11 @@ from cw.models.enums import Stage
 #      dev-queue client is bound to exactly one repo).
 # v31: added TicketTask.finding_dispositions (GitHub #1838) — the durable
 #      cross-round adjudication ledger, keyed by a stringified
-#      cw.review_debt.fingerprint_v1. Stamped by
-#      cw.codex_background._sync_finding_dispositions_to_running_task once a
-#      review pass has merged the ticket thread's REVIEW-FINDING-DISPOSITIONS
-#      marker into it. Deliberately has NO clear site: it is durable memory,
-#      not a per-arrival marker like v27/v29 — forgetting a settled
-#      adjudication on requeue is the exact failure #1838 exists to remove.
+#      cw.review_debt.fingerprint_v1. Written by `cw review settle` and `cw review
+#      converge operator-settle`, which are its only writers since #4654. Deliberately
+#      has NO clear site: it is durable memory, not a per-arrival marker like v27/v29 —
+#      forgetting a settled adjudication on requeue is the exact failure #1838 exists to
+#      remove.
 # v32: added TicketTask.unproductive_attempts (GitHub #1750) — a second,
 #      narrower attempt counter beside the raw `attempts` claim counter. Only
 #      claims that exit RUNNING with no evidence of progress (no commits, no

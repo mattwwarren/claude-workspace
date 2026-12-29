@@ -24,19 +24,23 @@ Steps, in the order that matters:
    with the settle already saved, and re-running the same payload refreshes the
    same one-entry-per-identity ledger entries (no duplicate settle) and records
    the missing events.
-5. Look the row up again. If a worker started in between, one of two ledger
+5. For ``--outcome reject``, record each settled finding on the dev-queue row
+   too (#4654), so both review lanes and every later round see it: the row is
+   the only record that settles a finding. ``--outcome defer`` writes nothing
+   there. A failed row write prints the JSON and exits 1; re-running the same
+   payload finishes it.
+6. Look the row up again. If a worker started in between, one of two ledger
    writes may have been lost, so print a warning and exit 1; re-running is
    idempotent.
-6. Print ``{ledger, settled, unmatched, releasable, next}`` and exit 0.
-
-It writes nothing to the dev-queue row.
+7. Print ``{ledger, settled, unmatched, releasable, row_dispositions, next}``
+   and exit 0.
 """
 
 from __future__ import annotations
 
 from contextlib import ExitStack
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import click
 from pydantic import BaseModel, ConfigDict, Field
@@ -58,16 +62,23 @@ from cw.dev_queue.ledger_race import (
     require_row_not_running,
     row_started_running,
 )
+from cw.dev_queue.review_records import record_finding_dispositions
 from cw.exceptions import CwError
 from cw.models.enums import OrchestratorEventType
 from cw.review_convergence import (
     LEDGER_RELATIVE_PATH,
     SettleTarget,
+    finding_identity,
     ledger_transaction,
+    load_round_verdict,
     operator_settle,
     operator_settle_event_payload,
     release_cause,
     save_ledger,
+)
+from cw.review_finding_dispositions import (
+    FindingDisposition,
+    build_finding_disposition_ledger,
 )
 
 if TYPE_CHECKING:
@@ -76,6 +87,7 @@ if TYPE_CHECKING:
     from cw.models import TicketTask
     from cw.review_convergence import (
         ConvergenceLedger,
+        FindingIdentity,
         OperatorSettleReport,
         SettledEntry,
     )
@@ -98,6 +110,15 @@ _RACE_MESSAGE = (
     "of the two ledger writes may have been lost. Run `cw review converge "
     "status` once the ticket parks again and re-run the same operator-settle "
     "(idempotent: one entry per identity, the newest settled_at wins)."
+)
+
+
+#: The file of a finding with no diff anchor; the row ledger cannot key one.
+_NO_FILE = "N/A"
+_ROW_WRITE_FAILED = (
+    "the ledger settle was saved, but recording it on the dev-queue row for "
+    "{ticket} failed: {reason}. Until the row holds it, a later review round can "
+    "raise the finding again. Re-run the same payload (idempotent)."
 )
 
 
@@ -221,6 +242,120 @@ def _settle_locked(
     return report
 
 
+def _verbatim_summaries(
+    ledger_path: Path, entries: Sequence[SettledEntry], targets: Sequence[SettleTarget]
+) -> dict[FindingIdentity, set[str]]:
+    """Each settled identity's summaries: the payload's, plus every verbatim one.
+
+    The row key digests the summary byte for byte, but the ledger and the settle
+    payload keep the whitespace-normalized text. The persisted round verdicts
+    hold what the reviewer wrote. A round whose verdict cannot be read adds
+    nothing, and the normalized text still keys the record.
+    """
+    summaries = {e.identity: {e.identity.summary_normalized} for e in entries}
+    for target in targets:
+        known = summaries.get(
+            finding_identity(target.severity, target.file, target.summary)
+        )
+        if known is not None:
+            known.add(target.summary)
+    for recorded in require_ledger(ledger_path).rounds:
+        try:
+            verdict = load_round_verdict(ledger_path, recorded.round)
+        except (OSError, ValueError):
+            continue
+        for accepted in verdict.accepted:
+            finding = accepted.finding
+            known = summaries.get(
+                finding_identity(
+                    finding.severity,
+                    finding.file,
+                    finding.summary,
+                    fingerprint=finding.fingerprint,
+                )
+            )
+            if known is not None:
+                known.add(finding.summary)
+    return summaries
+
+
+class _RowDismissals(NamedTuple):
+    """The row records an operator reject writes, and what cannot be one."""
+
+    ledger: dict[str, FindingDisposition]
+    skipped: list[dict[str, str]]
+
+
+def _row_dismissals(
+    ledger_path: Path, report: OperatorSettleReport, targets: Sequence[SettleTarget]
+) -> _RowDismissals:
+    """Build the ``REJECTED`` row records for *report*'s rejects (#4654)."""
+    rejects = [entry for entry in report.settled if entry.outcome == "reject"]
+    skipped: list[dict[str, str]] = []
+    keyable: list[SettledEntry] = []
+    for entry in rejects:
+        reason = _unkeyable_reason(entry)
+        if reason is None:
+            keyable.append(entry)
+            continue
+        skipped.append(
+            {
+                "file": entry.identity.file,
+                "summary": entry.identity.summary_normalized,
+                "reason": reason,
+            }
+        )
+    if not keyable:
+        return _RowDismissals({}, skipped)
+    summaries = _verbatim_summaries(ledger_path, keyable, targets)
+    records = build_finding_disposition_ledger(
+        (
+            entry.identity.file,
+            summary,
+            FindingDisposition(
+                outcome="REJECTED",
+                rationale=entry.rationale.strip(),
+                recorded_at=entry.settled_at or "",
+                actor=entry.actor or "",
+                reviewed_sha=entry.reviewed_sha or "",
+                summary=summary,
+            ),
+        )
+        for entry in keyable
+        for summary in sorted(summaries[entry.identity])
+    )
+    return _RowDismissals(records, skipped)
+
+
+def _unkeyable_reason(entry: SettledEntry) -> str | None:
+    """Why *entry* cannot be a row record, or ``None`` when it can."""
+    if entry.identity.file == _NO_FILE:
+        return "no file to key on"
+    if not (entry.reviewed_sha or "").strip():
+        return "no reviewed sha"
+    return None
+
+
+def _record_row_dismissals(
+    dismissals: _RowDismissals, ticket_id: str, client: str
+) -> dict[str, object]:
+    """Write *dismissals* onto the row; the ``row_dispositions`` output.
+
+    Bounded lock: this is an operator entry point. It runs outside
+    ``ledger_transaction``, which must not enter the queue.
+    """
+    not_applied: tuple[str, ...] = ()
+    if dismissals.ledger:
+        not_applied = record_finding_dispositions(
+            ticket_id, client, dismissals.ledger, bounded=True
+        ).not_applied
+    return {
+        "recorded": sorted(set(dismissals.ledger) - set(not_applied)),
+        "not_applied": list(not_applied),
+        "skipped": dismissals.skipped,
+    }
+
+
 @converge.command(name="operator-settle")
 @click.argument("path")
 @click.option("--ticket-id", required=True, help="The parked ticket to settle for.")
@@ -280,7 +415,11 @@ def converge_operator_settle(
     way its ticket must be --ticket-id. Writes the ledger, then emits one
     `review.finding_settled` event per settled identity; if the emit fails,
     re-run the same payload (one ledger entry per identity, so nothing
-    duplicates) to record the events. Refused inside a
+    duplicates) to record the events. A reject is then recorded on the
+    dev-queue row, like `cw review settle`, so a later review round does not
+    re-raise it; a finding with no file to key on ("N/A") stays ledger-only and
+    is listed in `row_dispositions.skipped`. If that write fails the command
+    prints the JSON and exits 1: re-run the same payload. Refused inside a
     headless worker, with a blank --reason, with no gh identity, and while the
     row is RUNNING.
     """
@@ -316,6 +455,15 @@ def converge_operator_settle(
         "releasable": report.releasable,
         "next": f"cw dev-queue requeue {ticket_id} -c {resolved_client}",
     }
+    try:
+        result["row_dispositions"] = _record_row_dismissals(
+            _row_dismissals(target_path, report, payload.entries),
+            ticket_id,
+            resolved_client,
+        )
+    except (CwError, OSError) as exc:
+        emit_json(result)
+        raise CwError(_ROW_WRITE_FAILED.format(ticket=ticket_id, reason=exc)) from exc
     if row_started_running(ticket_id, resolved_client):
         result["warning"] = ROW_STARTED_RUNNING_WARNING
         emit_json(result)

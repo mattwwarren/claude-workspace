@@ -46,17 +46,16 @@ def merge_finding_dispositions(
 
     Additive is the whole point (#1838 R3, forward-only): a key present in
     *existing* but absent from *parsed* is PRESERVED. The ledger is durable
-    memory, not a mirror of whatever the current comment thread happens to
-    say — clearing it on absence would re-open every finding the moment a
-    comment was edited or a fetch degraded to ``[]``.
+    memory, and one settle names only the findings it decides — clearing on
+    absence would re-open every other finding.
 
     **Validate first, write second** (#2210 round 3), and it is enforced HERE
-    because this is the one chokepoint every ledger write goes through: the
-    thread-derived merge, the dev-queue row sync, and ``cw review settle``. A
+    because this is the one chokepoint every ledger write goes through
+    (``cw review settle`` and ``cw review converge operator-settle``). A
     *parsed* entry that fails :func:`_provenance_gaps` is never written — it
     can neither add a key nor replace an existing entry. Ignoring it for
     suppression (the reader's job) is not enough if it can still overwrite a
-    valid entry: a malformed or hand-pasted block would destroy the provenance
+    valid entry: a malformed one would destroy the provenance
     of a legitimately settled finding, on the very ledger that decides what
     stays suppressed. Only a VALID entry may replace an entry for the same key,
     and between two valid ones the newest ``recorded_at`` still wins. A valid
@@ -66,8 +65,7 @@ def merge_finding_dispositions(
 
     Entries already in *existing* pass through untouched: legacy rows stay for
     the reader to keep refusing and reporting. Neither argument is mutated; a
-    fresh dict is returned. Reporting a rejected entry is the caller's:
-    :func:`parse_finding_disposition_block` returns it in its ``refused`` list.
+    fresh dict is returned. Reporting a rejected entry is the caller's.
     """
     merged = dict(existing)
     for key, entry in parsed.items():
@@ -147,21 +145,19 @@ def partition_enforceable_dispositions(
 ) -> tuple[dict[str, FindingDisposition], list[RefusedDisposition]]:
     """Split *ledger* into records that may be applied, and refusals (#2210).
 
-    **The contract is enforced at the READER, and this is that reader.**
-    Round 1 put every guard on the minting side — the mandatory ``--reason``,
-    the resolved actor, the CLI-stamped clock, the refusal inside a DAEMON
-    worker — all of which live in ``cw review settle``. A marker pasted by
-    hand, or one a worker writes into a ticket comment itself, never passes
-    through any of them, so a writer-only contract enforces nothing. Every
-    consumption path (the reviewer prompt's binding "previously adjudicated"
-    block, and :func:`suppress_adjudicated_findings`' mechanical backstop)
-    goes through here instead, so no path can apply an under-provenanced
-    record.
+    **The contract is enforced at the READER, and this is that reader.** Round 1 put
+    every guard on the minting side — the mandatory ``--reason``, the resolved actor,
+    the CLI-stamped clock, the refusal inside a DAEMON worker — all of which live in
+    ``cw review settle``. A row written any other way passes through none of them, so a
+    writer-only contract enforces nothing. Every consumption path (the reviewer prompt's
+    binding "previously adjudicated" block, and :func:`suppress_adjudicated_findings`'
+    mechanical backstop) goes through here instead, so no path can apply an
+    under-provenanced record.
 
     Deliberately NOT a validator on :class:`FindingDisposition`: a record must
-    still LOAD — a pre-#2210 marker, and every persisted queue row written
-    before the provenance fields existed, are legitimate history and must not
-    raise on parse. They simply may not be *acted on*. The same goes for an
+    still LOAD — every persisted queue row written
+    before the provenance fields existed, is legitimate history and must not
+    raise on parse. It simply may not be *acted on*. The same goes for an
     ``ACCEPTED`` entry, which suppresses nothing mechanically but reaches the
     reviewer as a binding decision, and is refused on the same terms.
 
@@ -183,20 +179,15 @@ def partition_enforceable_dispositions(
 def log_refused_dispositions(refused: list[RefusedDisposition], ticket_id: str) -> None:
     """Say out loud, once per record, that a disposition was refused.
 
-    Public because two places refuse: :func:`suppress_adjudicated_findings`
-    (legacy rows already in the durable ledger) and the write path in
-    ``codex_review._context`` (records parsed off the ticket thread, which
-    never reach the ledger at all). Whoever refuses logs; a caller that has
-    already logged a record passes it back through ``refused=`` so it is not
-    logged a second time.
+    :func:`suppress_adjudicated_findings` calls it for the legacy records in
+    the row's ledger that carry no complete provenance.
     """
     for record in refused:
         _log.warning(
             "auto-dev: refusing a finding disposition with incomplete or "
-            "unbound provenance -- NOT applied as a suppression and NOT "
-            "written to the ledger (ticket=%s, key=%s, missing=%s). "
-            "`cw review settle` is the only supported producer of a "
-            "disposition marker; hand-authored blocks are unsupported.",
+            "unbound provenance -- NOT applied as a suppression "
+            "(ticket=%s, key=%s, missing=%s). Record it again with "
+            "`cw review settle`.",
             ticket_id,
             record.key,
             ", ".join(record.missing),

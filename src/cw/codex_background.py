@@ -87,10 +87,8 @@ from cw.codex_stage_completion import (
 from cw.codex_stage_facts import stamp_stage_facts
 from cw.codex_usage import NO_USAGE, UsageAccumulator
 from cw.config import load_effective_config
-from cw.dev_queue import dev_queue_lock, load_dev_queue, save_dev_queue
 from cw.events import record_event as _record_orchestrator_event
 from cw.models import OrchestratorEventType, resolve_base_branch
-from cw.review_finding_dispositions import merge_finding_dispositions
 from cw.stage_verification.push import push_and_verify_head, remote_branch_tip
 from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT, context_for_client
 from cw.tolerated_paths import tolerated_paths
@@ -99,14 +97,12 @@ from cw.worktree import _checked_out_branch
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from datetime import datetime
     from pathlib import Path
 
     from cw.codex_clean_confirm import CleanConfirmOutcome
     from cw.codex_confirm_feedback import ConfirmFeedback
     from cw.codex_runner import CodexRunner
     from cw.models import ClientConfig, TicketTask
-    from cw.review_finding_dispositions import FindingDisposition
     from cw.review_findings import AcceptedFinding, ReviewVerdict
     from cw.ticket_snapshot import SnapshotContext
 
@@ -164,61 +160,6 @@ def _start_daemon_thread(fn: Callable[[], None], *, name: str) -> None:
     with _outstanding_lock:
         _outstanding.append(thread)
     thread.start()
-
-
-def _sync_finding_dispositions_to_running_task(
-    *,
-    client_name: str,
-    ticket_id: str,
-    created_at: datetime,
-    dispositions: dict[str, FindingDisposition],
-) -> None:
-    """Merge *dispositions* into the matching RUNNING dev-queue row (#1838 R1).
-
-    Called by ``codex_review._context._merge_and_persist_finding_dispositions``
-    once a review pass has parsed the ticket thread's
-    ``REVIEW-FINDING-DISPOSITIONS`` marker, so the adjudication survives this
-    session — the record has to outlive the worktree teardown and
-    regress/redispatch cycle that a live tracker fetch cannot be relied on to
-    re-supply.
-
-    Structurally identical to :func:`_stamp_session_id_on_running_task` above:
-    same lock/load/find-matching-RUNNING-row/mutate/save shape, same
-    keyword-only signature for the same reason (three interchangeable ``str``
-    parameters), same no-op-when-nothing-matches contract. It lives here rather
-    than in ``codex_review`` so both direct dev-queue writes the codex path
-    performs sit in one module.
-
-    MERGES rather than overwrites, via the ledger's own
-    :func:`~cw.review_finding_dispositions.merge_finding_dispositions` — so a
-    second call with the same data is a no-op, and an entry the row already
-    carries is never dropped because this pass's fetch did not see it (#1838
-    R3, forward-only). That merge is also where an entry failing provenance is
-    refused (#2210 round 3): it never lands on the row and never replaces a
-    valid entry already there, whatever the caller passed. The caller hands
-    over only the enforceable delta and reports the refusals itself.
-
-    *created_at* re-finds the caller's own row exactly as
-    :func:`_stamp_session_id_on_running_task` does (#2219): required, so a
-    duplicate RUNNING row for the same ``(ticket_id, client)`` never receives
-    another row's ledger.
-    """
-    if not dispositions:
-        return
-    # Deferred: same claim.py -> cw.executor -> this module cycle as above.
-    from cw.dispatch.claim import _find_running_row
-
-    with dev_queue_lock():
-        store = load_dev_queue()
-        matched = _find_running_row(
-            store, ticket_id, client_name, created_at=created_at
-        )
-        if matched is None:
-            return
-        matched.finding_dispositions = merge_finding_dispositions(
-            matched.finding_dispositions, dispositions
-        )
-        save_dev_queue(store)
 
 
 def _default_background(fn: Callable[[], None]) -> None:

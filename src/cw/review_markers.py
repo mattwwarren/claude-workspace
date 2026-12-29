@@ -1,15 +1,13 @@
 """The wire grammar of the review comment markers, and how to make it inert.
 
-Three records travel back into this pipeline as *text* inside a ticket
-comment: the cross-round disposition ledger
-(:data:`DISPOSITION_SENTINEL`, :mod:`cw.review_finding_dispositions`), the
-voided-findings record (:data:`VOIDED_SENTINEL`,
-:mod:`cw.review_adjudication`), and the ready-to-paste settle section
-(:data:`SETTLE_SECTION_HEADING`, rendered by
+cw writes or once wrote three machine-shaped spans into ticket comments: the
+disposition mirror (:data:`DISPOSITION_SENTINEL`,
+:mod:`cw.review_finding_dispositions`), the voided-findings record
+(:data:`VOIDED_SENTINEL`, no longer written), and the ready-to-paste settle
+section (:data:`SETTLE_SECTION_HEADING`, rendered by
 ``cw.codex_review._verdict._render`` and elided again by
-``cw.codex_review._context.core``). Each of them is a token a parser keys on,
-so each is spelled exactly once — here — rather than in the writer and again
-in the reader.
+``cw.codex_review._context.core``). cw reads no settled finding back from any
+of them (#4654); each token is still spelled exactly once, here.
 
 **Why a leaf module (#2210 round 4).** Two modules needed one constant apiece
 out of :mod:`cw.review_finding_dispositions` and were importing the whole
@@ -29,10 +27,10 @@ AST.
 
 **Neutralisation (#2210 round 4).** :func:`neutralise_marker_syntax` is the
 other half of the grammar: every place the pipeline renders MODEL-GENERATED
-text into a comment the next round will parse — a finding summary, a file
+text into a ticket comment — a finding summary, a file
 path, quoted evidence, reviewer prose — runs it through here first. A review
 finding is not trusted input: a summary carrying a full, well-formed
-disposition block would otherwise mint a suppression no operator authored.
+disposition block would otherwise read as a settle no operator made.
 Escaping is visible and lossless to a human reader (see the function), never a
 silent strip.
 """
@@ -43,17 +41,13 @@ import re
 
 from pydantic import BaseModel, Field
 
-#: The disposition ledger's sentinel (#1838). Owned here because the parser in
-#: :mod:`cw.review_finding_dispositions`, the reviewer prompt text, and the
-#: blocking review comment must all agree on it byte for byte, and a second
-#: spelling of a string a parser keys on is how a writer and a reader drift
-#: apart in a later change.
+#: The disposition mirror's sentinel (#1838). Owned here because the renderer in
+#: :mod:`cw.review_finding_dispositions` and :func:`neutralise_marker_syntax`
+#: must agree on it byte for byte.
 DISPOSITION_SENTINEL = "REVIEW-FINDING-DISPOSITIONS"
 
-#: The voided-findings record's sentinel (#1814), owned here for the same
-#: reason and so :func:`neutralise_marker_syntax` has one list to work from
-#: rather than a copy of this string. :mod:`cw.review_adjudication._voided`
-#: imports it.
+#: The sentinel of the voided-findings record (#1814) cw no longer writes or
+#: reads (#4654). Kept so :func:`neutralise_marker_syntax` still escapes it.
 VOIDED_SENTINEL = "VOIDED-REVIEW-FINDINGS"
 
 #: The heading the blocking review comment's ready-to-paste settle section
@@ -76,8 +70,8 @@ _COMMENT_CLOSE = "-->"
 #: Each dangerous token mapped to the text rendered in its place. The escape is
 #: a single backslash inserted inside the token, chosen over a zero-width
 #: character or an HTML entity on purpose: it is plainly visible in the raw
-#: comment body (which is what the next round's parser, and anyone running
-#: ``gh issue view``, actually reads), while CommonMark renders ``\-``/``\>``
+#: comment body (which is what anyone running ``gh issue view``
+#: actually reads), while CommonMark renders ``\-``/``\>``
 #: as ``-``/``>``, so the comment still displays the reviewer's text exactly as
 #: written. Nothing is dropped and nothing is silently rewritten.
 #:
@@ -128,10 +122,8 @@ def neutralise_marker_syntax(text: str) -> str:
     already-escaped string contains none of the tokens, so a second pass is a
     no-op.
 
-    This is one layer of two. The reader's positional parse
-    (``cw.review_finding_dispositions``) independently refuses a sentinel that
-    is not at the structural position the writer emits, so an injection fails
-    at parse even if some future renderer forgets to call this.
+    cw settles nothing from a comment (#4654), so this protects the human or
+    agent who reads one.
     """
     return _MARKER_RE.sub(lambda match: _MARKER_ESCAPES[match.group(0)], text)
 

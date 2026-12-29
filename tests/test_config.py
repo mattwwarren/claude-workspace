@@ -2841,6 +2841,11 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     # not orphaned work, and the operator re-runs the same payload. No
     # unattended loop reaches it.
     ("cw/cli/review/_settle_store.py", "record_settle_on_row"): 1,
+    # `cw review converge operator-settle`'s row write (#4654). It runs after the
+    # ledger save and the audit events by design; a timeout prints the JSON,
+    # exits 1 and says to re-run the same payload, which is idempotent. No
+    # unattended loop reaches it.
+    ("cw/cli/review/operator_settle.py", "_record_row_dismissals"): 1,
     # `cw review constrain` (#2964): only the worker guard, the stale-loop
     # warning and the file read precede the lock; the audit event is recorded
     # inside it, before the save. No unattended loop reaches it.

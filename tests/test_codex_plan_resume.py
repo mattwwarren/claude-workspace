@@ -1537,8 +1537,13 @@ def test_a_claimed_applied_source_is_revoked_beside_a_newer_comment(
     assert _book(h).applied == "comment:IC_B"
 
 
-def test_no_stale_line_without_an_approval() -> None:
-    task = make_task(ticket_id=TICKET).model_copy(update=_rows("use redis"))
+@pytest.mark.parametrize(
+    "updates",
+    [_rows("use redis"), {"plan_approved_at": _APPROVED_AT}],
+    ids=["no-approval", "no-fingerprint"],
+)
+def test_no_stale_line_without_a_complete_approval(updates: dict[str, object]) -> None:
+    task = make_task(ticket_id=TICKET).model_copy(update=updates)
     comment = make_comment(
         "IC_A", body=f"x\n{MARKER}", created_at="2026-11-30T00:00:00Z"
     )

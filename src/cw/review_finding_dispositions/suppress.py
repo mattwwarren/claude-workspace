@@ -54,8 +54,7 @@ if TYPE_CHECKING:
 
     from cw.review_finding_dispositions.match import _LedgerMatch
     from cw.review_finding_dispositions.model import FindingDisposition
-    from cw.review_findings import AcceptedFinding, ReviewVerdict
-    from cw.review_markers import RefusedDisposition
+    from cw.review_findings import AcceptedFinding, Finding, ReviewVerdict
 
 #: The operator-mandated visibility signal stamped into
 #: ``AcceptedFinding.disposition_detail`` on every REJECTED suppression.
@@ -72,19 +71,17 @@ def _render_suppression_signal(
 ) -> str:
     """The operator-mandated visible line one REJECTED suppression produces.
 
-    This ticket's fingerprint is deliberately not evidence-anchored, so a
-    suppression does NOT lapse when the code moves (unlike a ``VoidedFinding``
-    match). The operator's resolution accepts that resilience on the condition
-    that every suppression says so out loud — this string is that signal, and
-    it needs no new rendering plumbing: ``codex_review._verdict``'s
-    ``_disposition_annotation``/``_render_findings`` already surface any
-    non-``"fixed"`` ``disposition_detail`` on the posted review comment.
+    This ticket's fingerprint is deliberately not evidence-anchored, so a suppression
+    does NOT lapse when the code moves. The operator's resolution accepts that
+    resilience on the condition that every suppression says so out loud — this string is
+    that signal, and it needs no new rendering plumbing: ``codex_review._verdict``'s
+    ``_disposition_annotation``/``_render_findings`` already surface any non-``"fixed"``
+    ``disposition_detail`` on the posted review comment.
 
-    There is no "round N" to name — neither this ledger nor ``VoidedFinding``
-    tracks a round counter — so the ledger's ``recorded_at`` stands in for it.
-    The operator's stored ``rationale`` rides along for the same reason
-    ``_VOIDED_RATIONALE`` carries ``original_rationale``: a reader deciding
-    whether to re-adjudicate needs the *why*, not just the *that*.
+    There is no "round N" to name — this ledger tracks no round counter — so
+    its ``recorded_at`` stands in for it. The operator's stored ``rationale``
+    rides along because a reader deciding whether to re-adjudicate needs the
+    *why*, not just the *that*.
     """
     from cw.review_debt import fingerprint_v1
 
@@ -121,6 +118,33 @@ def _stamp_suppressed(af: AcceptedFinding, match: _LedgerMatch) -> AcceptedFindi
     )
 
 
+def _never_row_settled(finding: Finding) -> bool:
+    """An engine ``coverage.*``/``acceptance.*`` finding (#4654).
+
+    No ledger record clears one, exactly as no operator defer does: it says a
+    required check did not run or a requirement is unmet, which a disposition
+    does not change.
+    """
+    from cw.models.review_engine_summary import is_non_deferrable_rule
+
+    return finding.source == "engine" and is_non_deferrable_rule(finding.rule_id)
+
+
+def _emit_shadows(
+    verdict: ReviewVerdict,
+    shadowed: dict[int, _LedgerMatch],
+    ticket_id: str,
+    reviewed_sha: str,
+    *,
+    emit: bool,
+) -> None:
+    """Record each claim-tier match the closed gate did not apply."""
+    if not emit:
+        return
+    for index, match in shadowed.items():
+        _emit_shadow(verdict.accepted[index], match, ticket_id, reviewed_sha)
+
+
 def suppress_adjudicated_findings(
     verdict: ReviewVerdict,
     ledger: dict[str, FindingDisposition],
@@ -128,9 +152,9 @@ def suppress_adjudicated_findings(
     ticket_id: str,
     claim_tier_enabled: bool = False,
     reviewed_sha: str = "",
-    refused: list[RefusedDisposition] | None = None,
     worktree: Path | None = None,
     disposition_drift_check_enabled: bool = True,
+    emit_events: bool = True,
 ) -> ReviewVerdict:
     """Suppress every accepted finding a prior round already REJECTED (#1838).
 
@@ -145,27 +169,27 @@ def suppress_adjudicated_findings(
     byte-identically.
 
     **Emits one ``review.finding_disposition_suppressed`` event per
-    suppression, inline.** Deliberate coupling, mirroring
-    :func:`cw.review_adjudication.apply_voided_suppression`'s own rationale
-    (ADR-0015 invariant 3): suppression is the only way a finding stops
+    suppression, inline.** Deliberate coupling (ADR-0015 invariant 3):
+    suppression is the only way a finding stops
     blocking without anything in *this* pass deciding so, and the event is its
     only durable local record. Splitting emission into a separate call the
     caller must remember would make the audit trail optional for exactly the
-    act that most needs it.
+    act that most needs it. ``emit_events=False`` is for the one caller that
+    recomputes a suppression already recorded (``cw review adjudicate``,
+    #4654): it silences all three events and changes nothing else.
 
-    Returns only the verdict — no ``Adjudication`` list, because the codex path
-    has no ``ADJUDICATIONS`` array to append one to (the same reason
-    ``apply_voided_suppression``'s returned list is discarded there).
+    An engine ``coverage.*`` or ``acceptance.*`` finding is never matched, so
+    no record suppresses it and it keeps blocking (:func:`_never_row_settled`).
 
-    ``must_fix`` is recomputed from the stamped dispositions rather than from
-    "index not in matches". This function runs AFTER
-    ``apply_voided_suppression``, so a finding that pass already stamped
-    ``"rejected"`` is in scope here; keying the recompute on membership in
-    *this* pass's match set would resurrect it into ``must_fix``. Only
-    ``"fixed"`` (nothing decided yet) and ``"rejected"`` are reachable at this
-    point in the pipeline. ``must_fix_initial``, ``should_fix``, ``agents_run``
-    and ``review.deferred`` are preserved verbatim — a suppression is not a
-    fix, so the originally-found counts must keep saying what was found.
+    Returns only the verdict. The Claude lane derives its ``ADJUDICATIONS``
+    entries from the stamped findings (``cw review check-voided``); the codex
+    path has no such array.
+
+    ``must_fix`` is recomputed from the stamped dispositions rather than from "index not
+    in matches", so a finding that arrives already stamped ``"rejected"`` is not
+    resurrected into ``must_fix``. ``must_fix_initial``, ``should_fix``, ``agents_run``
+    and ``review.deferred`` are preserved verbatim — a suppression is not a fix, so the
+    originally-found counts must keep saying what was found.
 
     **Every record is gated on provenance first** (#2210 round 2). The ledger
     is partitioned by :func:`partition_enforceable_dispositions` before
@@ -175,15 +199,6 @@ def suppress_adjudicated_findings(
     ``ReviewVerdict.refused_dispositions`` so the posted comment reports the
     attempt instead of swallowing it. A refusal is per-record — a
     well-formed sibling in the same ledger still applies.
-
-    ``refused`` (#2210 round 3) carries the records the WRITE path already
-    refused: since :func:`merge_finding_dispositions` never lets an invalid
-    record into the ledger, partitioning the ledger can no longer discover
-    them, yet they must still reach the review output. The caller has already
-    logged them (``codex_review._context`` refuses at parse time), so they are
-    merged into ``refused_dispositions`` without a second WARNING; only the
-    refusals this function derives from legacy rows already in the durable
-    ledger are logged here, and a key refused on both sides is reported once.
 
     ``claim_tier_enabled`` (#2210) arms the fuzzy second tier for THIS pass.
     It defaults to ``False``, which is the fail-safe floor: a call path that
@@ -223,29 +238,35 @@ def suppress_adjudicated_findings(
     not gated by this, so an operator who turned the gate off to debug can
     still see what is stale.
     """
-    enforceable, ledger_refused = partition_enforceable_dispositions(ledger)
-    reported = {record.key: record for record in refused or []}
-    fresh = [record for record in ledger_refused if record.key not in reported]
-    log_refused_dispositions(fresh, ticket_id)
-    reported.update((record.key, record) for record in fresh)
-    if reported:
+    enforceable, refused = partition_enforceable_dispositions(ledger)
+    log_refused_dispositions(refused, ticket_id)
+    if refused:
         verdict = verdict.model_copy(
-            update={"refused_dispositions": [reported[key] for key in sorted(reported)]}
+            update={
+                "refused_dispositions": sorted(refused, key=lambda record: record.key)
+            }
         )
     if not enforceable:
         return verdict
-    matches = _ledger_matches(verdict.accepted, enforceable, ticket_id=ticket_id)
+    matches = {
+        index: match
+        for index, match in _ledger_matches(
+            verdict.accepted, enforceable, ticket_id=ticket_id
+        ).items()
+        if not _never_row_settled(verdict.accepted[index].finding)
+    }
     if not matches:
         return verdict
 
     drift_check_on = worktree is not None and disposition_drift_check_enabled
     enforced: dict[int, _LedgerMatch] = {}
     stale: list[StaleDisposition] = []
+    if not claim_tier_enabled:
+        shadowed = {i: m for i, m in matches.items() if m.kind != _MATCH_EXACT}
+        matches = {i: m for i, m in matches.items() if i not in shadowed}
+        _emit_shadows(verdict, shadowed, ticket_id, reviewed_sha, emit=emit_events)
     for index, match in matches.items():
         af = verdict.accepted[index]
-        if match.kind != _MATCH_EXACT and not claim_tier_enabled:
-            _emit_shadow(af, match, ticket_id, reviewed_sha)
-            continue
         if drift_check_on and disposition_drifted(
             worktree, match.entry.reviewed_sha, reviewed_sha, af.finding.file
         ):
@@ -256,7 +277,8 @@ def suppress_adjudicated_findings(
                     current_sha=reviewed_sha,
                 )
             )
-            _emit_stale(af, match, ticket_id, reviewed_sha)
+            if emit_events:
+                _emit_stale(af, match, ticket_id, reviewed_sha)
             continue
         enforced[index] = match
     if stale:
@@ -278,7 +300,8 @@ def suppress_adjudicated_findings(
             stamped.append(af)
             continue
         stamped.append(_stamp_suppressed(af, applied))
-        _emit_suppression(af, applied, ticket_id)
+        if emit_events:
+            _emit_suppression(af, applied, ticket_id)
 
     must_fix = [
         af.finding

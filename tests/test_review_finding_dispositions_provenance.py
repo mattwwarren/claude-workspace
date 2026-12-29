@@ -589,59 +589,11 @@ class TestKeyBindsTheVerbatimSummary:
 
 
 # ---------------------------------------------------------------------------
-# Refusals from the write path reach the verdict, once (#2210 round 3)
+# Refused ledger rows reach the verdict (#2210 round 3)
 # ---------------------------------------------------------------------------
 
 
-class TestRefusedRecordsFromTheWritePath:
-    def _refused(self, finding: Finding) -> RefusedDisposition:
-        return RefusedDisposition(
-            key=_key(finding.file, finding.summary), missing=["actor"]
-        )
-
-    def test_records_refused_at_parse_time_are_stamped_on_the_verdict(self) -> None:
-        finding = _make_finding(severity="MUST_FIX")
-        result = suppress_adjudicated_findings(
-            _verdict(_accepted(finding)),
-            {},
-            ticket_id=_TICKET,
-            refused=[self._refused(finding)],
-        )
-        assert result.refused_dispositions == [self._refused(finding)]
-
-    def test_they_are_merged_with_refusals_from_legacy_ledger_rows(self) -> None:
-        finding = _make_finding(severity="MUST_FIX")
-        legacy_key = "src/cw/old.py::old bug"
-        result = suppress_adjudicated_findings(
-            _verdict(_accepted(finding)),
-            {legacy_key: _entry(summary="old bug")},
-            ticket_id=_TICKET,
-            refused=[self._refused(finding)],
-        )
-        assert sorted(r.key for r in result.refused_dispositions) == sorted(
-            [legacy_key, self._refused(finding).key]
-        )
-
-    def test_a_record_refused_twice_is_reported_once_and_warned_once(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        # The same key can be refused at parse time AND sit as a legacy row in
-        # the durable ledger. One pass must not WARN for it twice: the parse
-        # side already logged, so only the ledger-derived remainder logs here.
-        finding = _make_finding(severity="MUST_FIX")
-        legacy = {self._refused(finding).key: _entry(actor="")}
-        with caplog.at_level(logging.WARNING, logger=_LOGGER):
-            result = suppress_adjudicated_findings(
-                _verdict(_accepted(finding)),
-                legacy,
-                ticket_id=_TICKET,
-                refused=[self._refused(finding)],
-            )
-        assert [r.key for r in result.refused_dispositions] == [
-            self._refused(finding).key
-        ]
-        assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
-
+class TestRefusedRecordsAreReported:
     def test_log_refused_dispositions_names_ticket_key_and_gaps_once_each(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -664,17 +616,12 @@ class TestRefusedRecordsFromTheWritePath:
             _verdict(_accepted(finding)),
             {"z::legacy": _entry(), "a::legacy": _entry()},
             ticket_id=_TICKET,
-            refused=[RefusedDisposition(key="m::parsed", missing=["actor"])],
         )
         assert [r.key for r in result.refused_dispositions] == [
             "a::legacy",
-            "m::parsed",
             "z::legacy",
         ]
 
     def test_nothing_refused_leaves_the_verdict_untouched(self) -> None:
         verdict = _verdict(_accepted(_make_finding(severity="MUST_FIX")))
-        assert (
-            suppress_adjudicated_findings(verdict, {}, ticket_id=_TICKET, refused=[])
-            is verdict
-        )
+        assert suppress_adjudicated_findings(verdict, {}, ticket_id=_TICKET) is verdict

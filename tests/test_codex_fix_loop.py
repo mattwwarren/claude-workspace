@@ -65,7 +65,6 @@ from cw.review_engine.context import EngineContext
 from cw.review_finding_dispositions import (
     FindingDisposition,
     _disposition_key,
-    render_finding_disposition_block,
 )
 from cw.review_findings import (
     AcceptedFinding,
@@ -101,7 +100,6 @@ from tests._shared.review_builders import (
 )
 from tests._shared.session_seeding import _make_ticket_task
 from tests._tool_fakes import codex_usage_stdout
-from tests.test_review_adjudication import _make_voided_finding
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1003,66 +1001,37 @@ class TestFixLoopDispositionTracking:
         assert updated == {}
 
     def test_suppressed_must_fix_never_enters_tracker(self) -> None:
-        """#1814: a voided MUST_FIX must not be handed to the fix agent.
+        """#1814: a settled MUST_FIX must not be handed to the fix agent.
 
         Before this ticket the filter read ``severity == MUST_FIX`` with no
-        disposition check, so a finding ``apply_voided_suppression`` had just
+        disposition check, so a finding the row had just
         stamped ``"rejected"`` — already removed from ``must_fix``/``blocking``
         — was still tracked as open and fed to the next cycle's fix prompt.
         """
-        voided = _accepted(_MF_A).model_copy(
+        settled = _accepted(_MF_A).model_copy(
             update={
                 "disposition": "rejected",
-                "disposition_detail": "suppressed: voided by operator comment",
+                "disposition_detail": "suppressed by prior REJECTED adjudication",
             }
         )
         still_open = _accepted(_MF_B)
 
-        updated = _track_cycle0({}, [voided, still_open])
+        updated = _track_cycle0({}, [settled, still_open])
 
         assert list(updated) == [_open_finding_key(still_open.finding)]
 
-    def test_previously_tracked_finding_drops_out_once_voided(self) -> None:
-        """A void landing mid-loop retires an already-tracked finding."""
+    def test_previously_tracked_finding_drops_out_once_settled(self) -> None:
+        """A settle landing mid-loop retires an already-tracked finding."""
         af = _accepted(_MF_A)
         open_findings = {_open_finding_key(af.finding): af}
-        voided = af.model_copy(
+        settled = af.model_copy(
             update={
                 "disposition": "rejected",
-                "disposition_detail": "suppressed: voided by operator comment",
+                "disposition_detail": "suppressed by prior REJECTED adjudication",
             }
         )
 
-        assert _track_cycle0(open_findings, [voided]) == {}
-
-
-class TestVoidedFindingNeverEngagesFixLoop:
-    """#1814: a cycle-0 MUST_FIX the operator already voided ends the run."""
-
-    def test_voided_sole_must_fix_returns_with_zero_fix_cycles(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        worktree = _worktree(make_git_repo, "wt-voided-no-loop")
-        monkeypatch.setattr(
-            "cw.codex_review._context.core._load_voided_findings",
-            lambda *_a, **_kw: [
-                _make_voided_finding(
-                    severity="MUST_FIX",
-                    file="new.py",
-                    summary="MFA",
-                    evidence="def broken():",
-                )
-            ],
-        )
-        runner = _FixLoopRunner([_MF_DOC])
-
-        result, verdict = _run_loop(runner, worktree)
-
-        assert runner.fix_calls == 0
-        assert result.status == "stage_complete"
-        assert verdict is not None
-        assert verdict.blocking is False
-        assert verdict.accepted[0].disposition == "rejected"
+        assert _track_cycle0(open_findings, [settled]) == {}
 
 
 # ---------------------------------------------------------------------------
@@ -2959,61 +2928,6 @@ class TestRereviewForwardsFindingDispositions:
         assert verdict is not None
         assert verdict.blocking is False
         assert result.status == "stage_complete"
-
-    def test_refused_marker_records_reach_the_verdict_from_a_rereview(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """#2210 round 3: the refusal hop, the fix loop's copy of ``run_review``.
-
-        A record the marker carried but the write path refused never enters the
-        ledger, so it can only reach the verdict if ``_rereview`` threads
-        ``prepared.refused_dispositions`` into synthesis beside it. Forwarding
-        the ledger alone would leave every fix-loop cycle silent about it.
-        """
-        worktree = _worktree(make_git_repo, "wt-2210-rereview-refused")
-        ledger = self._ledger(git_in(worktree, "rev-parse", "HEAD"))
-        (key,) = ledger
-        forged = {key: ledger[key].model_copy(update={"actor": ""})}
-        served = _serve_comments(
-            monkeypatch,
-            [
-                {
-                    "author": {"login": "op"},
-                    "body": render_finding_disposition_block(forged),
-                }
-            ],
-            login="op",
-        )
-        monkeypatch.setattr(
-            "cw.codex_background._sync_finding_dispositions_to_running_task",
-            lambda **_kw: None,
-        )
-        base = _git_sandbox.run("rev-parse", "HEAD~1", cwd=str(worktree)).stdout.strip()
-        _, verdict, prepared = _driver._rereview(
-            runner=_FixLoopRunner([_MF_DOC]),
-            task=_make_ticket_task(
-                ticket_id="T-2210", client="test", stage=Stage.REVIEW
-            ),
-            worktree=worktree,
-            default_branch="main",
-            base_branch="main",
-            model=None,
-            reasoning_effort=None,
-            remaining=None,
-            session_id="s-2210-rereview-refused",
-            previous_reviewed_sha=base,
-            prior_open_findings=[],
-            cycle=1,
-            snapshots=served.ctx,
-        )
-
-        assert prepared.finding_dispositions == {}
-        assert [(r.key, r.missing) for r in prepared.refused_dispositions] == [
-            (key, ["actor"])
-        ]
-        assert verdict is not None
-        assert verdict.blocking is True
-        assert [r.key for r in verdict.refused_dispositions] == [key]
 
 
 class TestClaimTierGateReachesBothSynthesisHops:

@@ -23,7 +23,6 @@ from cw.dev_queue import (
 )
 from cw.dev_queue.crud import add_ticket_if_absent
 from cw.dev_queue.direct_entry import UnreleasedStop, unreleased_stop
-from cw.dev_queue.requeue.plan_guard import _ImplBypassPlanCheck
 from cw.exceptions import RequeueStageError
 from cw.models import (
     LaneConfig,
@@ -84,7 +83,7 @@ def _plan_available(monkeypatch: pytest.MonkeyPatch) -> None:
     """An approved plan exists, so only a stop can refuse a move to IMPL."""
     monkeypatch.setattr(
         "cw.dev_queue.requeue.stage_gate._impl_bypass_plan_available",
-        lambda *_a, **_k: _ImplBypassPlanCheck(True, True, None),
+        lambda *_a, **_k: True,
     )
 
 

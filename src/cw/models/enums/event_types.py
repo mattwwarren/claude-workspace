@@ -317,15 +317,10 @@ class OrchestratorEventType(StrEnum):
     # _DEFAULT_OPERATOR_EVENT_TYPES (orchestrator_config/operator_forward.py).
     REQUEUE_REVIEW_DELIVERY_DEGRADED = "requeue.review_delivery_degraded"
     # GitHub #1814 -- one re-derived review finding was suppressed because it
-    # matched a VoidedFinding the operator had already settled. Namespaced by
-    # its owning module (review_adjudication.py), same convention as
-    # SCOPE_ROUTING_DECISION / REQUEUE_REVIEW_DELIVERY_DEGRADED above.
-    # Mandatory, not optional: suppression is the one act in the review
-    # pipeline that makes a finding disappear without any reviewer or
-    # coordinating session deciding so in that pass, and this event is the
-    # only durable record that it happened. `apply_voided_suppression` emits
-    # it inline for exactly that reason -- suppressing and recording the
-    # suppression are not separable steps (see ADR-0015).
+    # matched a void recorded in a ticket comment. No longer emitted: #4654
+    # removed comment-recorded voids, and a settled finding is suppressed from
+    # the dev-queue row as REVIEW_FINDING_DISPOSITION_SUPPRESSED below. Kept
+    # because `cw review history` still reads the events already recorded.
     REVIEW_FINDING_VOIDED = "review.finding_voided"
     # GitHub #1837 -- a fix-loop re-review raised a MUST_FIX on code the latest
     # fix cycle never touched, with no substantiated causal link, so the
@@ -350,16 +345,11 @@ class OrchestratorEventType(StrEnum):
     # prior round's operator adjudication had already REJECTED it. Namespaced
     # by its owning package (review_finding_dispositions), same convention as
     # REVIEW_FINDING_VOIDED / REVIEW_TREADMILL_DETECTED above.
-    # Mandatory, not optional, and for the identical reason REVIEW_FINDING_VOIDED
-    # is: this is the second mechanism by which a finding stops blocking with
+    # Mandatory, not optional: suppression is how a finding stops blocking with
     # nothing in the current pass deciding so, and the event is its only durable
     # local record. `suppress_adjudicated_findings` emits it inline -- suppressing
     # and recording the suppression are not separable steps (see ADR-0015).
-    # Distinct from REVIEW_FINDING_VOIDED rather than a reuse of it: the two
-    # suppressions have different identities (evidence-anchored vs.
-    # fingerprint_v1), different lifetimes (lapses on code motion vs. does not),
-    # and different payloads, so one event type would make an audit trail that
-    # cannot say which mechanism fired.
+    # Distinct from REVIEW_FINDING_VOIDED: the identity and the payload differ.
     REVIEW_FINDING_DISPOSITION_SUPPRESSED = "review.finding_disposition_suppressed"
     # GitHub #2210 -- the ledger's fuzzy CLAIM tier matched a re-derived finding
     # against a REJECTED entry, but the per-lane gate was closed, so nothing was

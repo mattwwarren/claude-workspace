@@ -677,9 +677,7 @@ def _stub_to_synthesis(
         reviewed_sha="s" * 40,
         agent_spec_status=None,
         review_config=None,
-        voided_findings=[],
         finding_dispositions=[],
-        refused_dispositions=[],
         prompts_by_role={},
         roles=[],
     )

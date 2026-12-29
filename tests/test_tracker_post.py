@@ -17,11 +17,6 @@ import pytest
 
 from cw import tracker_post as tp
 from cw.gh import AGENT_COMMENT_MARKER, agent_marked_body
-from cw.review_adjudication import (
-    parse_voided_findings_block,
-    render_voided_findings_block,
-)
-from cw.review_adjudication._models import VoidedFinding
 from cw.review_convergence import render_history_comment, settle_payload
 from tests._review_convergence_helpers import stopped_ledger
 
@@ -606,38 +601,8 @@ def test_post_reason_values_are_closed() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_voided_findings_block_does_not_survive_redaction() -> None:
-    """Why the voided-findings comment is allow-listed, not routed (#2810).
-
-    A representative block whose evidence quotes a home path, a 40-char hash
-    and a ``token:`` string must round-trip byte for byte and parse through the
-    real ``_voided.py`` parser to be routable. It does not: the path is
-    rewritten (the void's content fingerprint no longer matches) and the
-    ``token:`` shape eats the closing quote, so the JSON no longer parses and
-    the void is lost. If this test ever fails, re-evaluate routing that site.
-    """
-    entry = VoidedFinding(
-        severity="MUST_FIX",
-        file="src/cw/x.py",
-        summary="quoted credential",
-        evidence=(
-            "open('/home/alice/src/x') # 0123456789abcdef0123456789abcdef01234567"
-            " token: abc123"
-        ),
-        operator_comment_id="operator-login@2026-01-01T00:00:00Z",
-    )
-    block = render_voided_findings_block([entry])
-    assert parse_voided_findings_block([block]) == [entry]
-
-    plan = tp.plan_parts(block, home=HOME, worktrees=[], single=True)
-    posted = plan.bodies[0]
-
-    assert posted != block
-    assert parse_voided_findings_block([posted]) != [entry]
-
-
 def test_history_comment_shape_survives_when_it_carries_no_path_or_secret() -> None:
-    """The convergence history comment is routed (lesser stakes than voided).
+    """The convergence history comment is routed.
 
     Its ready-to-paste ``operator-settle`` payload is a convenience the
     operator can rebuild from the local ledger, and nothing in cw parses the

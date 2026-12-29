@@ -36,26 +36,18 @@ second consumer ever needs *this* seam (not merely the ``Disposition`` /
 :class:`AcceptedFinding` types, which are shared already), that is the trigger
 to write an ADR; until then this docstring is the record of why they differ.
 
-**The one deliberate exception (#1814).** :class:`VoidedFinding` /
-:func:`apply_voided_suppression` and their helpers ARE shared by both
-backends. That is not a breach of the rule above but the carve-out it already
-names: they reuse only the already-declared-shared ``Disposition`` /
-:class:`AcceptedFinding` types, never :func:`apply_adjudication` itself and
-never the ``"defer"`` outcome whose two meanings are the actual reason the
-seams must stay apart. Suppression produces exactly one outcome — ``"reject"``
-— whose meaning is identical on both paths, which is why one implementation
-can serve both. See ADR-0015 for the durable invariant.
+**What both lanes share.** An operator's settled ``"reject"`` means the same on
+both lanes and lives in :mod:`cw.review_finding_dispositions`, on the dev-queue
+row (#4654). See ADR-0015 for the durable invariant.
 
 Public surface: :class:`Adjudication`, :data:`AdjudicationOutcome`,
-:func:`apply_adjudication`, :func:`matched_adjudications`,
+:func:`apply_adjudication`, :func:`has_engine_reject`,
+:func:`matched_adjudications`,
 :func:`verify_fixed_dispositions`, :func:`render_deferred_findings_md`,
 :func:`parse_deferred_findings_md`, :func:`read_deferred_findings_md`,
 :func:`merge_deferred_adjudications`,
 :data:`REJECTED_ENTRY_SEVERITY`, :data:`REVIEW_ADJUDICATION_HEADING`,
-:data:`VOIDED_RATIONALE_PREFIX`,
-:class:`VoidedFinding`, :func:`find_voided_matches`,
-:func:`apply_voided_suppression`, :func:`render_voided_findings_block`,
-:func:`parse_voided_findings_block`.
+:data:`VOIDED_RATIONALE_PREFIX`.
 
 This package was split out of a single ``review_adjudication.py`` module
 (#2011); the public import surface (``from cw.review_adjudication import X``)
@@ -64,19 +56,18 @@ runs along these seams rather than any other: the module bundled four
 concerns that cross-reference each other only through the shared
 ``Adjudication``/``AcceptedFinding`` types, never through logic. Submodules:
 
-- ``_models`` — :class:`Adjudication`, :class:`VoidedFinding`, the
+- ``_models`` — :class:`Adjudication`, the
   ``AdjudicationOutcome`` vocabulary and its disposition mapping. Imports from
   no sibling.
 - ``_match`` — the #1805 core: location-key matching of adjudication entries
   against accepted findings, disposition stamping, and the gate-feeding
   recompute. Imports ``_models``.
-- ``_voided`` — the #1814 carve-out named above: content-anchored void
-  matching, suppression (with its inline ``review.finding_voided`` event), and
-  the ``VOIDED-REVIEW-FINDINGS`` JSON sentinel's render/parse. Imports
-  ``_models``.
+- ``_voided`` — what outlives the removed comment void record: the rationale
+  prefix old ``review.finding_voided`` events are read by, and the summary
+  normalizer the converge ledger uses.
 - ``_verify`` — the #2000/#2007 fix-claim verification, with its inline
   ``review.fixed_disposition_downgraded`` event (#2009). A clean leaf: it
-  touches neither :class:`Adjudication` nor :class:`VoidedFinding`, so it
+  does not touch :class:`Adjudication`, so it
   imports no sibling.
 - ``_deferred_md`` — the ``.cw/deferred-findings.md`` artifact's
   read/render/parse/merge, including :data:`REJECTED_ENTRY_SEVERITY`, the
@@ -107,24 +98,18 @@ from cw.review_adjudication._deferred_md import (
 from cw.review_adjudication._match import (
     NO_ENTRY_DETAIL,
     apply_adjudication,
+    has_engine_reject,
     matched_adjudications,
 )
 from cw.review_adjudication._models import (
     Adjudication,
     AdjudicationOutcome,
-    VoidedFinding,
 )
 from cw.review_adjudication._verify import (
     _fix_is_substantiated,
     verify_fixed_dispositions,
 )
-from cw.review_adjudication._voided import (
-    VOIDED_RATIONALE_PREFIX,
-    apply_voided_suppression,
-    find_voided_matches,
-    parse_voided_findings_block,
-    render_voided_findings_block,
-)
+from cw.review_adjudication._voided import VOIDED_RATIONALE_PREFIX
 
 __all__ = [
     "DEFERRED_FINDINGS_RELATIVE_PATH",
@@ -134,18 +119,14 @@ __all__ = [
     "VOIDED_RATIONALE_PREFIX",
     "Adjudication",
     "AdjudicationOutcome",
-    "VoidedFinding",
     "_fix_is_substantiated",
     "apply_adjudication",
-    "apply_voided_suppression",
-    "find_voided_matches",
+    "has_engine_reject",
     "matched_adjudications",
     "merge_deferred_adjudications",
     "parse_deferred_findings_md",
-    "parse_voided_findings_block",
     "read_deferred_findings_md",
     "render_deferred_findings_md",
-    "render_voided_findings_block",
     "verify_fixed_dispositions",
     "with_tickets",
 ]

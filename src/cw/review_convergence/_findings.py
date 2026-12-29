@@ -530,9 +530,10 @@ def suppress_settled(
     *target* unchanged and no adjudications.
 
     The verdict form rebuilds ``accepted``, ``must_fix`` and ``blocking`` only
-    (``model_copy(update=...)``, exactly like ``cw.review_adjudication._voided
-    .apply_voided_suppression``), so the frozen counts, ``rejected_must_fix``,
-    ``run_failures_with_should_fix_discards`` and ``agents_run`` are untouched.
+    (``model_copy(update=...)``, like
+    ``cw.review_finding_dispositions.suppress_adjudicated_findings``), so the frozen
+    counts, ``rejected_must_fix``, ``run_failures_with_should_fix_discards`` and
+    ``agents_run`` are untouched.
     """
     if isinstance(target, ReviewVerdict):
         return _suppress_verdict(ledger, target)

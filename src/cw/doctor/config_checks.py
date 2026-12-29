@@ -52,8 +52,8 @@ if TYPE_CHECKING:
 _RECOGNIZED_TRACKERS: frozenset[str] = frozenset({"github-issues", "linear"})
 _SESSIONS_SIZE_CHECK_NAME = "sessions-size"
 # Appended to the tracker detail of every client whose tracker is not
-# github-issues (#2701): the codex review pass reads no marker comment there,
-# so a settle has to be recorded through the CLI onto the dev-queue row.
+# github-issues (#2701): a settle is recorded through the CLI onto the dev-queue
+# row, never read from a ticket comment.
 CW_STORE_SETTLE_NOTE = (
     "Review settles for this client are recorded in the cw store (`cw review "
     "settle <payload> --reason '<why>' --ticket <ID> -c <client>`), not read "

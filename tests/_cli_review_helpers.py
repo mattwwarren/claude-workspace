@@ -35,6 +35,8 @@ from typing import TYPE_CHECKING, Any
 from cw.dev_queue import add_ticket
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH, QueueItemStatus, Stage, TicketTask
 from cw.models.client import CLIENT_CONTEXT_KEY
+from cw.review_finding_dispositions import FindingDisposition
+from cw.review_markers import DISPOSITION_SENTINEL
 from tests import _git_sandbox
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.review_builders import _finding_kwargs
@@ -47,7 +49,6 @@ if TYPE_CHECKING:
     import pytest
 
     from cw.models import Session
-    from cw.review_finding_dispositions import FindingDisposition
 
 
 #: The gh login every settle test resolves as the settling operator.
@@ -344,3 +345,23 @@ def _extract_settle_payloads(comment: str) -> list[dict[str, Any]]:
     return [
         json.loads(match.group("body")) for match in _JSON_FENCE_RE.finditer(comment)
     ]
+
+
+_MARKER_BLOCK_RE = re.compile(
+    rf"<!-- {DISPOSITION_SENTINEL}\n(?P<body>.*?)\n{DISPOSITION_SENTINEL} -->",
+    re.DOTALL,
+)
+
+
+def _marker_records(text: str) -> dict[str, FindingDisposition]:
+    """The records in *text*'s disposition marker block, ``{}`` for no block.
+
+    cw itself never reads the block back (#4654), so the reader lives here.
+    """
+    match = _MARKER_BLOCK_RE.search(text)
+    if match is None:
+        return {}
+    return {
+        key: FindingDisposition.model_validate(entry)
+        for key, entry in json.loads(match.group("body"))["dispositions"].items()
+    }

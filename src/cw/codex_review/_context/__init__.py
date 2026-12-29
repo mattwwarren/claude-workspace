@@ -100,11 +100,9 @@ from cw.codex_review._context._sensitive_files import (
 )
 from cw.codex_review._context._util import _load_optional_text
 from cw.codex_review._context.core import (
-    _load_finding_dispositions,
     _load_operator_comments,
     _load_pending_operator_comment_marker,
     _load_ticket_context,
-    _load_voided_findings,
     _prepare_review_pass,
     _ReviewPassInputs,
 )
@@ -131,7 +129,6 @@ __all__ = [
     "_hit_from_entry",
     "_load_agent_spec_fallback_gate",
     "_load_claude_md_quality_gates",
-    "_load_finding_dispositions",
     "_load_operator_comments",
     "_load_optional_text",
     "_load_pending_operator_comment_marker",
@@ -139,7 +136,6 @@ __all__ = [
     "_load_ruff_lint_config",
     "_load_sensitive_hits",
     "_load_ticket_context",
-    "_load_voided_findings",
     "_parse_review_policy",
     "_parse_reviewer_document",
     "_parse_sensitive_manifest",
