@@ -77,6 +77,7 @@ class TestConstraintsSource:
         (record,) = caplog.records
         assert record.levelno == logging.WARNING
         assert "unreadable" in record.getMessage()
+        assert "neither GitHub nor declared non-GitHub" in record.getMessage()
 
     @pytest.mark.parametrize(
         ("has_comment", "row_entries", "comments_readable"),

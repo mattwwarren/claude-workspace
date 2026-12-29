@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
+from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER, select_constraint_comment
 from cw.gh import _PLAN_MARKER, agent_marked_body
 from cw.models import ClientConfig
 from cw.models.bindings import Bindings
@@ -266,6 +266,9 @@ def test_the_newest_qualifying_comment_is_the_last_in_snapshot_order() -> None:
     )
     rows = _bound(snapshot, _github(OPERATOR), Purpose.CONSTRAINTS)
     assert _ids(rows) == ["operator", "member"]
+    chosen = select_constraint_comment(rows, ticket_text=None)
+    assert chosen is not None
+    assert chosen["id"] == "member"
 
 
 @pytest.mark.parametrize(

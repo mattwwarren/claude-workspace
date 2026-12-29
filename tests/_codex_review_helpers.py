@@ -705,12 +705,14 @@ def _snapshot_comment(index: int, comment: dict[str, object]) -> SnapshotComment
     author = comment.get("author")
     login = author.get("login") if isinstance(author, dict) else None
     body = str(comment.get("body") or "")
+    association = comment.get("authorAssociation", "OWNER")
     return make_comment(
         str(comment.get("id") or f"c{index}"),
         body=body,
         author_id=login if isinstance(login, str) else None,
         created_at=str(comment.get("createdAt") or ""),
         agent_authored=is_agent_authored(body),
+        author_association=association if isinstance(association, str) else None,
     ).model_copy(update={"author": login if isinstance(login, str) else None})
 
 
@@ -722,11 +724,19 @@ def snapshot_of(comments: list[dict[str, object]]) -> TicketSnapshot:
 
 
 def thread_of(
-    comments: list[dict[str, object]] | None, *, github: bool = True
+    comments: list[dict[str, object]] | None,
+    *,
+    github: bool = True,
+    holds_claims: bool | None = None,
 ) -> tuple[TicketSnapshot | None, SnapshotContext]:
-    """``(snapshot, ctx)`` for a loader call; ``None`` comments is no snapshot."""
+    """``(snapshot, ctx)`` for a loader call; ``None`` comments is no snapshot.
+
+    *holds_claims* follows *github*: off GitHub is a declared other tracker, and
+    ``github=False, holds_claims=True`` is a client with no declared tracker.
+    """
     snapshot = None if comments is None else snapshot_of(comments)
-    return snapshot, SnapshotContext(github=github)
+    reads_gh = github if holds_claims is None else holds_claims
+    return snapshot, SnapshotContext(github=github, holds_claims=reads_gh)
 
 
 def login_context(
@@ -743,14 +753,23 @@ def _serve_comments(
     login: str | None = SERVED_LOGIN,
     github: bool = True,
     operator_ids: tuple[str, ...] = (),
+    holds_claims: bool | None = None,
+    body: str = "",
+    body_association: str | None = "OWNER",
 ) -> ServedSnapshot:
     """Serve *comments* as the ticket snapshot of every review pass and the loop.
 
     *comments* are legacy GitHub comment dicts, authored by their own login;
     ``None`` means no readable snapshot. The returned context resolves to the
     built snapshot; the fix loop takes its constraints from cycle 0's value.
+    *holds_claims* is as for :func:`thread_of`; *body* and *body_association*
+    are the ticket body and its author's association.
     """
     snapshot = None if comments is None else snapshot_of(comments)
+    if snapshot is not None:
+        snapshot = snapshot.model_copy(
+            update={"body": body, "author_association": body_association}
+        )
     resolved: list[str] = []
 
     def _resolve(task: TicketTask, _stage: str) -> TicketSnapshot | None:
@@ -761,6 +780,7 @@ def _serve_comments(
         operator_ids=operator_ids,
         operator_login=login,
         github=github,
+        holds_claims=github if holds_claims is None else holds_claims,
         resolve=_resolve,
     )
     return ServedSnapshot(ctx, snapshot, resolved)
