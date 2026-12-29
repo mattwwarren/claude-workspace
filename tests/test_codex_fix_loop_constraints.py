@@ -702,7 +702,7 @@ _ROW_INTRO = (
     "out, even when a finding suggests it:\n\n"
 )
 _COMMENT_INTRO = (
-    "The operator's resolutions comment on this ticket is binding. Do not "
+    "The pre-flight resolutions comment on this ticket is binding. Do not "
     "introduce anything it rules out, even when a finding suggests it:\n\n"
 )
 _ROW_LABEL = 'Constraint (recorded on the cw row with `cw review constrain`): "'

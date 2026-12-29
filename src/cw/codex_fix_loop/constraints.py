@@ -356,7 +356,7 @@ def _comment_block(body: str) -> str:
     if len(text) > SECTION_MAX_CHARS:
         text = text[:SECTION_MAX_CHARS] + _SECTION_TRUNCATED
     return (
-        "The operator's resolutions comment on this ticket is binding. Do not "
+        "The pre-flight resolutions comment on this ticket is binding. Do not "
         "introduce anything it rules out, even when a finding suggests it:\n\n"
         f"{text}"
     )
