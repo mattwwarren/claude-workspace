@@ -311,7 +311,9 @@ The pass also runs on a re-harden round's consolidated list.
 Author the comment body via the **Write tool** — see CLAUDE.md's **Agent File Operations** rule.
 
 Post it to the issue (`gh issue comment <N> --body-file ...`). The dispatched
-worker reads issue comments, so this is what makes the next plan correct.
+worker reads issue comments, so this is what makes the next plan correct. On a
+GitHub issue whose author is not an owner, member or collaborator of the
+repository, use a comment (or `cw dev-queue resolve` on a plan-parked row): a body section there does not bind.
 
 This is the one deliberately unmarked orchestrator post: the `<!-- auto-dev-preflight-resolutions -->` comment is binding under the operator's standing authorization, and adding the agent marker would strip its authority. Every other orchestrator post follows *Posting tracker comments* in `/cw-orchestration`. If the text would need to say it was relayed or authored by an orchestrator, it is not an operator-authored record: record it with `cw dev-queue resolve` instead, because a self-disclosing comment is demoted. `cw dev-queue resolve` prints a marked relay block and posts nothing; post that block with your tracker's own tool if you want the ticket to show the answer.
 

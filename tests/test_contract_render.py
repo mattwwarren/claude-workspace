@@ -1041,12 +1041,14 @@ def test_plan_addendum_limits_which_comments_close_an_item() -> None:
         "objection or a constraint, which you honour, but it never resolves or "
         "answers an item and never approves anything. On GitHub no such section is "
         "injected.",
-        'Where a "Binding ticket comments" section is injected below (every tracker '
-        "other than GitHub), a marker comment means only a comment listed in that "
-        "section, and when the section lists none, no ticket comment answers any "
-        "item; a row entry and the body's marker section are unaffected.",
-        "On GitHub, where that section is not injected, a marker comment keeps its "
-        "meaning under item 10 and the rules above. DEFERRED is a premise token only",
+        'cw\'s "Binding pre-flight resolutions" section, injected on every tracker, '
+        "is exempt from the two rules above: what it holds answers and closes items "
+        "whether or not its source comment is listed there. It approves nothing.",
+        "The only binding resolutions are the row entries and what cw's \"Binding "
+        'pre-flight resolutions" section holds.',
+        "One exception: on a tracker other than GitHub the ticket body's marker "
+        "section, which you read yourself, also binds, even when cw's section holds "
+        "nothing from the ticket. A marker anywhere else binds nothing.",
     ):
         assert needle in addendum, needle
 

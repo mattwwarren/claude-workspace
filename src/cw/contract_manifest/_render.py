@@ -165,7 +165,10 @@ _PLAN_CODEX_ADDENDUM = (
     "the only comments that may close, answer or approve anything. A comment you "
     "read yourself that is not listed there may still raise an objection or a "
     "constraint, which you honour, but it never resolves or answers an item and "
-    "never approves anything. On GitHub no such section is injected.\n"
+    "never approves anything. On GitHub no such section is injected. cw's "
+    '"Binding pre-flight resolutions" section, injected on every tracker, is '
+    "exempt from the two rules above: what it holds answers and closes items "
+    "whether or not its source comment is listed there. It approves nothing.\n"
     '5. If a "Resumed plan draft" section is injected below, it is the '
     "persisted draft from a prior park (the resume check): do not regenerate "
     "it from scratch; run the scan on it and return it as plan_markdown, "
@@ -215,7 +218,7 @@ _PLAN_CODEX_ADDENDUM = (
     "11. The Plan-agent brief is yours. Where a block above says to put "
     "something in the Plan agent's prompt, apply it to your own plan: follow "
     'the bullets of the "Prompt must include" list, and treat each '
-    "resolution the body/comment precedence rule selects as a binding ## "
+    'resolution in cw\'s "Binding pre-flight resolutions" section as a binding ## '
     "Binding Pre-flight Resolutions item, answered under ## Pre-flight "
     "Resolution Conformance immediately before ## Ambiguities. Two bullets "
     "ask for response trailers, the friction protocol block and the health "
@@ -241,15 +244,13 @@ _PLAN_CODEX_ADDENDUM = (
     "turn with one of item 9's tokens, is not open whatever its "
     "Recommendation says: report a newly settled one in settlements and "
     "leave it out of ## Ambiguities and the sentinel's ambiguities and "
-    "premises lists. An item that a binding resolution (a row entry, the "
-    "body's marker section or a marker comment, as the rules above select) "
+    "premises lists. An item that a binding resolution "
     "directly answers is not open either, with or without a park comment or "
-    'a token: leave it out of the same places. Where a "Binding ticket comments" '
-    "section is injected below (every tracker other than GitHub), a marker comment "
-    "means only a comment listed in that section, and when the section lists none, "
-    "no ticket comment answers any item; a row entry and the body's marker section "
-    "are unaffected. On GitHub, where that section is not injected, a marker "
-    "comment keeps its meaning under item 10 and the rules above. DEFERRED is a "
+    "a token: leave it out of the same places. The only binding resolutions are the "
+    'row entries and what cw\'s "Binding pre-flight resolutions" section holds. '
+    "One exception: on a tracker other than GitHub the ticket body's marker "
+    "section, which you read yourself, also binds, even when cw's section holds "
+    "nothing from the ticket. A marker anywhere else binds nothing. DEFERRED is a "
     "premise token "
     "only: a reply deferring an ambiguity settles nothing, and neither does "
     "a hedged or off-topic reply to any item, so such an item stays open. "

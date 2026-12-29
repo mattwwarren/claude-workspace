@@ -16,7 +16,7 @@ from tests._shared.workflow_text import _cmd
 from tests.test_ambiguity_scan_adopted_assumptions import (
     _step1c_prompt_must_include_window,
 )
-from tests.test_auto_dev_preflight_resolutions import _after
+from tests.test_auto_dev_preflight_resolutions import _after, _agent
 from tests.test_auto_dev_result import (
     _premise_item,
     _premises_pending_payload,
@@ -140,8 +140,25 @@ def test_plan_resolution_gate_requires_identifier_and_verbatim_quote() -> None:
     assert "collapsing whitespace runs" in window
     assert "`R<n>`" in window
     assert "`row:<round>`" in window
-    assert "only `row:<round>` identifiers resolve" in window
+    assert "both forms resolve" in window
+    assert "that a row entry contradicts does not resolve" in window
+    assert "only `row:<round>` identifiers resolve" not in window
     assert "never from `.cw/context.json`" in window
+
+
+def test_every_resolution_consumer_refers_to_the_step_1b_binding_set() -> None:
+    content = _cmd("auto-dev-plan.md")
+    assert "Step 1b setup's **Binding set**" in _after(
+        content, RESOLUTION_GATE, span=2600
+    )
+    assert "Step 1b setup's **Binding set**" in _after(
+        content, "**Binding resolutions (#1411):**", span=900
+    )
+    skip = _line_starting(content, "   - **`PREMISES TO VERIFY — N items`** →")
+    assert "Step 1b setup's **Binding set**" in skip
+    reviewer = _agent("product-manager-reviewer.md")
+    assert "the live binding set is the one Step 1b of `auto-dev-plan.md`" in reviewer
+    assert "closes nothing" in reviewer
 
 
 def test_plan_resolution_gate_failed_check_falls_through_with_friction_line() -> None:

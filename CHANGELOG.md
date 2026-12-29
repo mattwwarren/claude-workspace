@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Who can direct an unattended worker has changed.** One author rule now covers the pre-flight resolutions comment, the ticket body's resolutions section and the comment prohibitions the codex fix loop enforces. On GitHub the author must be an owner, member or collaborator of the repository; on the fix-loop path that is no longer only the operator login. On a declared non-GitHub tracker any commenter qualifies, with or without `operator_ids`. A comment a session posted that carries the resolutions marker, but neither the agent marker line nor a reported id, qualifies too (#4653).
+- `operator_ids` no longer limits pre-flight resolutions. The newest qualifying comment replaces an older one, the operator's included (#4653).
+- **Some prohibitions that bound before the upgrade no longer do:** those in a comment with no trusted association (including `operator_ids` authors on a client with no declared tracker), and those in an older comment that a newer qualifying one replaces. `cw review constrain <ticket> -c <client> --file <file>` records them again on the row (#4653).
+- Answers recorded with `cw dev-queue resolve` no longer hide the ticket's own resolutions. The plan gets both, and the row wins point by point where they conflict. A marker that does not bind adds a `preflight-resolutions-unbound:` friction line with the reason. The `resolutions-comment-ignored-as-mirror` line is gone (#4653).
+- Each GitHub ticket snapshot makes one more request, `gh api`, for the issue author's association. It is retried once. If it fails again the body section does not bind, and the friction and park text say the lookup may have failed (#4653).
+- A client with no `tracking.primary.system`: the Claude lane and a courier refresh cannot bind hardening resolutions, a body section or comment constraints. Declare the tracker (#4653).
+- A GitHub snapshot stored before this release has no associations, so it binds no resolutions, body section or comment constraints until it is refreshed. An in-flight draft whose applied comment or body source no longer qualifies parks until you answer with `cw dev-queue resolve` (#4653).
+- A hardening edit made after a row answer is not a new delta. Record later changes with `cw dev-queue resolve`. A resolutions comment newer than the row's plan approval adds a `hardening-newer-than-approval:` friction line (#4653).
+- On a declared non-GitHub tracker the body's marker section keeps binding, also with no snapshot. A hardening comment reaches a fresh row there only once a snapshot exists; PLAN does not refresh it (#4653).
+- On GitHub, codex PLAN parks `plan_missing_context` (retry-eligible) when it cannot record a ticket snapshot and the ticket carries the resolutions marker (#4653).
+- Install this cw before its command docs. With an older cw a stage stops, saying to upgrade cw, only when the ticket body or a comment without the agent marker line carries the resolutions marker. Do not queue further marker-bearing tickets until this release is installed on the dispatching machine (#4653).
+
 ## [1.137.0] - 2026-12-29
 
 ### Added

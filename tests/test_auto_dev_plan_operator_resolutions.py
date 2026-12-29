@@ -4,8 +4,7 @@
 the plan stage reads them from ``queue_metadata.operator_resolutions`` as
 binding resolutions. These tests pin the Step 1b read-first paragraph, the
 ``row:<N>`` source identity, the R2 revise-then-compare ordering in Step
-1a.0b, the R3 scan-round reset, the R5 friction line and the authority
-sentence in ``auto-dev.md``.
+1a.0b, the R3 scan-round reset and the authority sentence in ``auto-dev.md``.
 """
 
 from __future__ import annotations
@@ -35,7 +34,7 @@ def _step1b_section() -> str:
 
 
 def _row_first_paragraph() -> str:
-    return _norm(_after(_step1b_section(), _ROW_FIRST, span=2800))
+    return _norm(_after(_step1b_section(), _ROW_FIRST, span=2400))
 
 
 def _ordering_paragraph() -> str:
@@ -62,17 +61,19 @@ class TestStep1bRowFirst:
         assert "in `round` order" in paragraph
         assert "on every round" in paragraph
 
-    def test_comment_and_body_path_is_the_fallback_only(self) -> None:
+    def test_the_row_does_not_replace_the_ticket_resolutions(self) -> None:
         paragraph = _row_first_paragraph()
-        assert "When the list is empty or absent" in paragraph
-        assert "as the fallback" in paragraph
+        assert "does not replace the ticket's own resolutions" in paragraph
+        assert "run the body and comment procedure below on every round" in paragraph
+        assert "as the fallback" not in paragraph
+        assert "mirror" not in paragraph
 
-    def test_marker_channels_become_untallied_mirrors(self) -> None:
+    def test_the_row_wins_point_by_point_and_keeps_its_own_identifiers(self) -> None:
         paragraph = _row_first_paragraph()
-        assert "un-tallied mirrors" in paragraph
-        assert "skip the tally, the newest-wins branch and its friction entry" in (
-            paragraph
-        )
+        assert "the row wins point by point" in paragraph
+        assert "one `row:<round>` line per entry" in paragraph
+        assert "never renumbered into `R<n>`" in paragraph
+        assert "source identity stays `row:<N>:<sha>`" in paragraph
 
     def test_never_copies_resolution_text_into_the_draft(self) -> None:
         assert (
@@ -80,14 +81,10 @@ class TestStep1bRowFirst:
             in _row_first_paragraph()
         )
 
-    def test_friction_line_for_an_ignored_human_marker_comment(self) -> None:
-        paragraph = _row_first_paragraph()
-        assert (
-            "`resolutions-comment-ignored-as-mirror: comment <id> carries the"
-            " preflight marker but the dev-queue row already holds"
-            " operator_resolutions (round <N>)" in paragraph
-        )
-        assert "lacking `<!-- cw-agent-authored -->`" in paragraph
+    def test_the_mirror_friction_line_is_gone(self) -> None:
+        for text in (_plan(), _appendix("plan")):
+            assert "resolutions-comment-ignored-as-mirror" not in text
+            assert "ignored as a mirror" not in text
 
 
 class TestRowSourceIdentity:
@@ -138,6 +135,14 @@ class TestRowSourceIdentity:
         assert "queue_metadata.operator_resolutions" in window
         assert "queue_metadata.operator_resolutions_source" in window
         assert "legacy `row:<N>`" in window
+        assert "it is the source identity" in window
+        assert "sole source" not in window
+
+    def test_appendix_names_a_hardening_comment_newer_than_the_approval(self) -> None:
+        assert (
+            "`hardening-newer-than-approval: comment <id> may not be in the approved"
+            " plan; record it with cw dev-queue resolve`" in _norm(_appendix("plan"))
+        )
 
 
 class TestRowDeliveredOrdering:

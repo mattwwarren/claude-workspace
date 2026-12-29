@@ -298,7 +298,10 @@ optional and takes:
   non-GitHub tracker a snapshot comment binds a stage (operator comments,
   steering, the approved plan) only when its `author_id` equals one of them,
   compared casefolded, so empty ids bind nothing; the claude-native bindings
-  block lists them.
+  block lists them. The pre-flight resolutions comment, the ticket body's
+  resolutions section and the codex fix loop's comment constraints do not use
+  the list: on a declared non-GitHub tracker any commenter's bind, and on GitHub
+  the author must be an owner, member or collaborator of the repository.
   Snapshot comments are ordered oldest first and "newest" means the last
   qualifying comment in that order. `preflight` (`enabled: false`, `settings_path:
   .claude/settings.json`), the opt-in for the tick-side binding reachability
@@ -1434,14 +1437,17 @@ lanes:
   originally-found finding **and** this cycle itself adds net lines, so many
   small cycles cannot add up to what one large cycle may not. A cycle that
   shrinks the total is never parked for it.
-- **Operator constraints** (`codex_fix_constraint_violation`). The newest comment
-  carrying `<!-- auto-dev-preflight-resolutions -->` written by the operator
-  login (agent-authored comments and pipeline-header comments never count; an
-  unresolved login means no constraints) is rendered into the fix prompt as
-  `## Binding Operator Constraints`. The orchestrator session posts as that
-  login, so a resolutions comment it writes (without the
-  `<!-- cw-agent-authored -->` marker) counts as operator-written; the
-  mechanism is unchanged (ADR-0020), and for plan approvals the orchestrator
+- **Operator constraints** (`codex_fix_constraint_violation`). The newest qualifying comment
+  carrying `<!-- auto-dev-preflight-resolutions -->` is rendered into the fix
+  prompt as `## Binding Operator Constraints`. On GitHub it qualifies when its
+  author is an owner, member or collaborator of the repository; on a declared
+  non-GitHub tracker, whoever wrote it. Agent-authored, pipeline-header and
+  sign-off comments never count, and neither `operator_ids` nor cw's own GitHub
+  login matters. When a session reported posting that comment, the newest
+  qualifying one that no session posted binds as well. A ticket-body section
+  whose author qualifies suppresses both. Each marker that does not bind logs a
+  warning with the reason; `cw review constrain` records its prohibitions on the
+  row instead. For plan approvals the orchestrator
   posts the audit comment `cw dev-queue approve` prints, which carries the
   marker. Sentences such as "do not add `foo_bar`" or "no new lock" become forbidden tokens or detector kinds, and a cycle that
   **introduces** one in non-test source (a new file at that path, a new

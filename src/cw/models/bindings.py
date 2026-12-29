@@ -221,7 +221,11 @@ class TicketsBinding(RoleBinding):
     non-GitHub tracker a comment binds when its ``author_id`` is one of them;
     on GitHub an entry is the commenter's login and the list authorizes only a
     plan-approval comment token (``Purpose.APPROVAL_COMMENT``, #3465). Empty
-    (the default) binds nothing, so an operator opts in. ``preflight`` is
+    (the default) binds nothing, so an operator opts in. The approval,
+    operator-text and grant rules read the list; the pre-flight resolutions
+    comment, the ticket body's section and the fix-loop constraints do not (they
+    need a trusted GitHub association or a declared non-GitHub tracker).
+    ``preflight`` is
     always present and off by default.
     """
 

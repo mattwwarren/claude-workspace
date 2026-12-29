@@ -266,9 +266,8 @@ def _check_total(task: TicketTask, stripped: str) -> None:
         " park again, then"
         " record the consolidated file with"
         f" `{dev_queue_command('resolve', task, '--file', '<decisions.md>')}`."
-        " While the row's list is non-empty, a <!-- auto-dev-preflight-resolutions -->"
-        " tracker comment is ignored as a mirror, so the comment channel works"
-        " again only after remove and add empty the list."
+        " A <!-- auto-dev-preflight-resolutions --> tracker comment still binds beside"
+        " the row; the row wins where a tracker resolutions comment conflicts."
     )
     raise ApproveGateError(msg)
 

@@ -218,6 +218,23 @@ def test_definitions_name_every_bind_reason_and_purpose() -> None:
         assert f"`{value.value}`" in section, value
 
 
+def test_definitions_state_who_may_write_the_resolutions() -> None:
+    section = _norm(_definitions_section())
+    for needle in (
+        "`preflight_resolutions`",
+        "`OWNER`, `MEMBER` or `COLLABORATOR`",
+        "`trust.body_resolutions_bind`",
+        "`trust.body_resolutions_reason`",
+        "a declared non-GitHub tracker",
+        "`operator_ids` is not used",
+        "A hardening edit made after a row answer is not a new delta",
+        "reaches a fresh row there only once a snapshot exists",
+        "`cw review constrain`",
+        "retried once",
+    ):
+        assert needle in section, needle
+
+
 def test_definitions_name_the_cap_and_the_upgrade_order() -> None:
     section = _norm(_definitions_section())
     assert "Install this version of cw before its command docs" in section
