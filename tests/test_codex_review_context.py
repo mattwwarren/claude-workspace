@@ -2835,8 +2835,9 @@ class TestBuildReviewerPromptDeltaKwargs:
 _OLD_VOID_COMMENT = """## Voided Review Findings
 
 <!-- VOIDED-REVIEW-FINDINGS
-[{"severity": "MUST_FIX", "file": "src/cw/foo.py", "summary": "Bug here",
-  "evidence": "def broken():", "operator_comment_id": "op@2026-08-11T02:43:30Z"}]
+{"schema_version": 1, "voided": [
+  {"severity": "MUST_FIX", "file": "src/cw/foo.py", "summary": "Bug here",
+   "evidence": "def broken():", "operator_comment_id": "op@2026-08-11T02:43:30Z"}]}
 VOIDED-REVIEW-FINDINGS -->
 """
 
@@ -3264,6 +3265,43 @@ class TestPrepareReviewPassFindingDispositions:
         assert verdict is not None, result.blocker
         after = (store.read_bytes(), store.stat().st_mtime_ns, store.stat().st_ino)
         assert after == before
+
+    def test_a_void_comment_leaves_a_matching_finding_blocking(
+        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#4654: a void block in an operator comment suppresses nothing."""
+        repo = self._repo(make_git_repo, "wt-4654-void-comment")
+        _write(repo / "src" / "cw" / "foo.py", "def broken():\n    pass\n")
+        git_in(repo, "add", "src/cw/foo.py")
+        git_in(repo, "commit", "-m", "add foo.py")
+        served = _serve_comments(
+            monkeypatch, [{"author": {"login": "op"}, "body": _OLD_VOID_COMMENT}]
+        )
+        results = [_ok_result() for _ in range(20)]
+        results[0] = _ok_result(
+            findings=[_finding_payload(line_start=1, line_end=1)],
+        )
+
+        result, verdict = run_review(
+            runner=_SequencedRunner(results),
+            task=_task(),
+            worktree=repo,
+            default_branch="main",
+            base_branch="main",
+            model=None,
+            reasoning_effort=None,
+            wall_clock_budget_seconds=None,
+            session_id="s-4654-void-comment",
+            fix_loop_enabled=False,
+            snapshots=served.ctx,
+        )
+
+        assert verdict is not None, result.blocker
+        assert verdict.blocking is True
+        assert [(af.finding.file, af.finding.summary) for af in verdict.accepted] == [
+            ("src/cw/foo.py", "Bug here")
+        ]
+        assert verdict.accepted[0].disposition != "rejected"
 
     def test_a_withdrawal_made_after_the_claim_replaces_the_copy(
         self, make_git_repo: Callable[[str], Path]
