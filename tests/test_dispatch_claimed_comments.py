@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -27,6 +26,7 @@ from cw.dispatch.claimed_comments import (
     sweep_claimed_comments,
 )
 from cw.gh import AGENT_COMMENT_MARKER
+from cw.gh.issues import RESOLUTIONS_MARKER
 from cw.models import OrchestratorEventType, QueueItemStatus
 from cw.models.bindings import Bindings
 from cw.native_daemon import FakeNativeDaemonClient
@@ -43,7 +43,6 @@ from tests._clients_yaml import write_clients_yaml
 from tests._doctor_helpers import make_client
 from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
 from tests._shared.cli_preflight import _write_tracker_config
-from tests._shared.plan_approval_builders import token_comment
 from tests._shared.session_seeding import _make_ticket_task
 from tests._shared.ticket_context import (
     issue_envelope_json,
@@ -335,9 +334,9 @@ def test_url_claim_off_github_warns_and_holds_nothing(
     assert gh.records == []
     (row,) = load_dev_queue().tasks
     rows = bound_comments(
-        make_snapshot_from([make_comment("lin-1", author_id="op")]),
-        SnapshotContext(github=False, operator_ids=("op",)),
-        Purpose.APPROVAL_COMMENT,
+        make_snapshot_from([make_comment("lin-1", body=RESOLUTIONS_MARKER)]),
+        SnapshotContext(holds_claims=False),
+        Purpose.PREFLIGHT_RESOLUTIONS,
         claimed_ids=claimed_ids(row),
         claim_hold=claim_hold(row),
     )
@@ -396,9 +395,9 @@ def test_unset_tracker_holds_for_readers_while_the_lookup_fails(
     assert (ctx.github, ctx.applies_claim_hold) == (False, True)
     assert (
         bound_comments(
-            make_snapshot_from([token_comment(_NODE, author="op")]),
-            replace(ctx, operator_ids=("op",)),
-            Purpose.APPROVAL_COMMENT,
+            make_snapshot_from([make_comment(_NODE, body=RESOLUTIONS_MARKER)]),
+            ctx,
+            Purpose.PREFLIGHT_RESOLUTIONS,
             claimed_ids=claimed_ids(row),
             claim_hold=claim_hold(row),
         )
@@ -437,12 +436,12 @@ def test_failed_lookup_then_spawn_still_denies(
     assert metadata["posted_comment_hold"] is True
     assert metadata["posted_comment_ids"] == [_URL]
     assert build_queue_metadata(row)["posted_comment_hold"] is True
-    token = token_comment(_NODE, author="op")
+    token = make_comment(_NODE, body=RESOLUTIONS_MARKER)
     assert (
         bound_comments(
             make_snapshot_from([token]),
-            SnapshotContext(github=True, operator_login="op"),
-            Purpose.APPROVAL_COMMENT,
+            SnapshotContext(github=True),
+            Purpose.PREFLIGHT_RESOLUTIONS,
             claimed_ids=claimed_ids(row),
             claim_hold=claim_hold(row),
         )

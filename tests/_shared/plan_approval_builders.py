@@ -20,7 +20,6 @@ from tests._shared.ticket_context import (
     issue_api_args,
     issue_envelope_json,
     issue_object_json,
-    make_comment,
 )
 from tests.test_codex_plan_run import TICKET
 
@@ -28,7 +27,6 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from cw.models import ClientConfig
-    from cw.ticket_snapshot import SnapshotComment
     from tests.test_codex_plan_run import Harness
 
 #: The token line that approved a parked plan before #4654; it is on old tickets.
@@ -55,18 +53,6 @@ def park_body(items: str = _PARK_ITEMS) -> str:
 def token_body() -> str:
     """An old approval comment's text: a sentence, then the token as its own line."""
     return f"Approved.\n\n{OLD_APPROVAL_LINE}\n"
-
-
-def token_comment(
-    comment_id: str = "c9",
-    *,
-    author: str | None = OPERATOR,
-    created_at: str = APPROVAL_AT,
-) -> SnapshotComment:
-    """A comment by *author* carrying the approval token as its own line."""
-    return make_comment(
-        comment_id, body=token_body(), author_id=author, created_at=created_at
-    )
 
 
 def with_operator_ids(

@@ -223,7 +223,7 @@ def has_pipeline_header(body: str) -> bool:
 
 
 def is_plan_of_record(body: str) -> bool:
-    """Either sign-off marker; the ``approved_plan`` purpose reads only the first."""
+    """Either sign-off marker: a plan a session posted, never an operator's words."""
     return _PLAN_MARKER in body or _PLAN_SOUNDNESS_MARKER in body
 
 

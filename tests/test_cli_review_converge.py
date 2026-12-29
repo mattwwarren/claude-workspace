@@ -4518,6 +4518,18 @@ class TestOperatorSettleRowRecord:
         assert result.exit_code == 0, result.stdout + result.stderr
         assert self._summaries() == {_RECURRING, self._VERBATIM}
 
+    def test_a_defer_writes_no_row_record(self, runner: CliRunner, wt: Path) -> None:
+        """A defer does not say the finding is wrong, so the row is not told."""
+        _stage_engine_operator_action(wt)
+        result = _defer(runner, _engine_targets())
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert _out(result)["row_dispositions"] == {
+            "recorded": [],
+            "not_applied": [],
+            "skipped": [],
+        }
+        assert self._summaries() == set()
+
     def test_a_corrupt_round_verdict_adds_nothing(
         self, runner: CliRunner, wt: Path
     ) -> None:

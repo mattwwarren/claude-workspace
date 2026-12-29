@@ -153,7 +153,6 @@ class TestParkState:
         snapshot = make_snapshot_from([_park("p1", "2026-11-20T00:00:00Z")])
         mcp = SnapshotContext(github=False, operator_ids=("operator",))
         assert _unclaimed(snapshot, mcp, Purpose.OPERATOR_TEXT) == []
-        assert _unclaimed(snapshot, mcp, Purpose.VOIDED_AND_SETTLE) == []
         assert park_state(snapshot).ordinal == 1
 
     def test_k_counts_every_park_comment_and_newest_is_last(self) -> None:
