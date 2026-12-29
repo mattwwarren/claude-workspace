@@ -41,7 +41,7 @@ PM_OPTIONAL = "**Resolution is optional and fail-closed (#1411).**"
 PM_BEFORE_SURFACING = "### Before surfacing: check the plan's own resolution record"
 RESOLUTION_GATE = (
     "**Resolution gate (checked second, after the Impact gate and ahead of the "
-    "three-way split, #1411).**"
+    "three-way split).**"
 )
 PRODUCER_NOTE = "**Producer note (#1411, no schema change):**"
 PARSER_NOTE = "**Parser note (#1325, no schema change):**"
@@ -152,7 +152,7 @@ def test_every_resolution_consumer_refers_to_the_step_1b_binding_set() -> None:
         content, RESOLUTION_GATE, span=2600
     )
     assert "Step 1b setup's **Binding set**" in _after(
-        content, "**Binding resolutions (#1411):**", span=900
+        content, "**Binding resolutions:**", span=900
     )
     skip = _line_starting(content, "   - **`PREMISES TO VERIFY — N items`** →")
     assert "Step 1b setup's **Binding set**" in skip
@@ -232,13 +232,13 @@ def test_plan_interactive_premises_skip_askuserquestion_for_resolved() -> None:
         _cmd("auto-dev-plan.md"), "   - **`PREMISES TO VERIFY — N items`** →"
     )
     assert "passes the Step 4a Resolution gate" in line
-    assert "skips AskUserQuestion (#1411)" in line
+    assert "skips AskUserQuestion" in line
     assert "whose `Resolution:` fails a check is still asked about" in line
 
 
 def test_plan_scan_prompt_tells_pm_about_binding_resolutions() -> None:
     window = _step1c_prompt_must_include_window()
-    assert "**Binding resolutions (#1411):**" in window
+    assert "**Binding resolutions:**" in window
     assert "Resolution: <identifier>" in window
     assert "product-manager-reviewer.md" in window
 

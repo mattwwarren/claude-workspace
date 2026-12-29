@@ -13,7 +13,7 @@ from tests._shared.workflow_text import _appendix, _checkpoint1_section, _cmd, _
 from tests.test_agent_comment_provenance import CONTRACT_DOC
 from tests.test_auto_dev_preflight_resolutions import _after
 
-_ROW_FIRST = "**Row-delivered resolutions (#2702) — read first.**"
+_ROW_FIRST = "**Row-delivered resolutions — read first.**"
 _ORDERING = "**Row-delivered delta ordering (#2702).**"
 _INPUTS_NOT_BODY = "**Operator resolutions are inputs, not plan body (#2702).**"
 _NO_ALTERNATE = (
