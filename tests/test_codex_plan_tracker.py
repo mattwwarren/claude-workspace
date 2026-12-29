@@ -424,6 +424,13 @@ class TestReportedComments:
         assert not observation.held
         assert discover_resolutions_source([], observation).current == "comment:IC_a"
 
+    def test_a_held_comment_is_named_beside_a_binding_body(self) -> None:
+        body = f"# T\n\n## Res\nR1: X\n{RESOLUTIONS_MARKER}\n"
+        snapshot = make_snapshot_from([make_comment("IC_a", body=_MARKED)], body=body)
+        found = discover_resolutions_source([], _observe(snapshot, _GITHUB, hold=True))
+        assert found.current == body_source(body)
+        assert found.friction == (CLAIM_HOLD_FRICTION,)
+
     def test_hold_leaves_the_row_and_body_sources(self) -> None:
         body = f"# T\n\n## Res\nR1: X\n{RESOLUTIONS_MARKER}\n"
         snapshot = make_snapshot_from([], body=body)

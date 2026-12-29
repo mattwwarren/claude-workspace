@@ -493,10 +493,11 @@ def discover_hardening_resolutions(
         return ResolutionsSource(None, (unread,))
     unbound = tuple(unbound_line(*pair) for pair in observation.unbound)
     body = body_source(observation.body) if observation.body_binds else None
+    held = (CLAIM_HOLD_FRICTION,) if observation.held else ()
     if body is not None:
-        return ResolutionsSource(body, unbound)
+        return ResolutionsSource(body, (*held, *unbound))
     if observation.held:
-        return ResolutionsSource(SOURCE_NONE, (CLAIM_HOLD_FRICTION, *unbound))
+        return ResolutionsSource(SOURCE_NONE, (*held, *unbound))
     markers = observation.granting_marker_comment_ids()
     if not markers:
         return ResolutionsSource(SOURCE_NONE, unbound)
