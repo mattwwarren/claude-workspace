@@ -43,9 +43,9 @@ from cw.codex_plan._exits import (
     binding_stations,
 )
 from cw.codex_plan._ledger_review import (
+    binding_resolutions,
     record_revision_disputes,
     resolve_command,
-    row_resolutions,
 )
 from cw.codex_plan._reemit import repair_gate_set_b
 from cw.codex_plan._result import PARK_STATUSES, STAGE_PLAN_REVIEWED
@@ -228,7 +228,7 @@ def _revise_once(
         target,
         body=plan_text,
         findings=block.must_fix,
-        resolutions=row_resolutions(run),
+        resolutions=binding_resolutions(run),
         sentinel_tier=result.scope.tier,
     )
     if outcome.exit is not None:

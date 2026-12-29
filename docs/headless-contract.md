@@ -434,7 +434,7 @@ Both `ambiguities_pending_resolution` and `premises_pending_verification` (§4.1
 
 **Producer note (#2432, no schema change):** the `premises` array also excludes items the plan-stage agent classified `Impact: NONE` with a non-empty `Impact-Reason:` sub-bullet (a validly-exempting item per the Impact gate — a bare `NONE` without one, or a malformed `Impact:` token, is NOT excluded and remains subject to ordinary `Verified`-based routing). Those items are folded into `## Self-Verified Premises` and cited in `friction_highlights`, mirroring #1192's self-verified-this-session exclusion. **Wire shape when one nonetheless reaches the array (R5):** the same defense-in-depth reasoning as #1325's producer/parser split applies below — should a validly-exempting item leak onto the wire anyway (the producer-prompt partition above does not cover every path, mirroring #1325's pre-existing-resolution gap), it carries `impact: "none"` **paired with** a non-empty `impact_reason` string transcribing the plan's `Impact-Reason:` sub-bullet text; an `impact: "none"` item with no (or a blank) `impact_reason` key is not a validly-exempting item on the wire either, mirroring `verified`/`resolution`'s pairing exactly.
 
-**Producer note (#1411, no schema change):** the `premises` array also excludes premises the plan-stage agent closed via a **pre-existing binding resolution** (the Step 4a Resolution gate in `auto-dev-plan.md`): the Product Manager Reviewer's `Resolution:` sub-bullet whose identifier (`R<n>` or `row:<round>`) exists in the live binding set — a `## Binding Pre-flight Resolutions` item, a marker-bearing comment or body item, or a dev-queue `operator_resolutions` entry — and whose quoted text is a verbatim substring of it. Those items are folded into `## Self-Verified Premises` and cited in `friction_highlights` as `self-verified premise (binding resolution): …`; a `Resolution:` that fails verification is NOT excluded and follows ordinary `Verified`/`Impact` routing. **Wire shape when one nonetheless reaches the array:** `verified: true` (strict JSON boolean) paired with a non-empty `resolution` string naming the identifier and quote — the key is `resolution`; `resolves` (the key quoted in #1325's evidence) is not an alias, and a `verified`-only or `resolution`-only item stays parked.
+**Producer note (#1411, no schema change):** the `premises` array also excludes premises the plan-stage agent closed via a **pre-existing binding resolution** (the Step 4a Resolution gate in `auto-dev-plan.md`): the Product Manager Reviewer's `Resolution:` sub-bullet whose identifier (`R<n>` or `row:<round>`) exists in the live binding set — an item of the body section that binds, else of the newest binding resolutions comment, or a dev-queue `operator_resolutions` entry — and whose quoted text is a verbatim substring of it. Those items are folded into `## Self-Verified Premises` and cited in `friction_highlights` as `self-verified premise (binding resolution): …`; a `Resolution:` that fails verification is NOT excluded and follows ordinary `Verified`/`Impact` routing. **Wire shape when one nonetheless reaches the array:** `verified: true` (strict JSON boolean) paired with a non-empty `resolution` string naming the identifier and quote — the key is `resolution`; `resolves` (the key quoted in #1325's evidence) is not an alias, and a `verified`-only or `resolution`-only item stays parked.
 
 **Producer note (#2343, no schema change):** a self-verified exclusion from the `premises` array now requires a well-formed `Observed-at`, `Kind` and `Tool-call` stamp within the dispatch window (checked by `.claude/scripts/check_premise_evidence.py`, which validates shape and freshness only, not that the quoted call ran). A stale carried-forward or unbound premise therefore appears in `premises` as an ordinary `unverified` item instead of staying excluded. This is a producer-side inclusion-criteria change only; the array's shape and key union are unchanged.
 
@@ -2441,7 +2441,11 @@ the definitions the helper applies and the shape it prints.
 
 Install this version of cw before its command docs. The stage docs read `trust`,
 and an older `cw ticket snapshot` prints none, so every stage would stop with
-`ticket helper failed`.
+`ticket helper failed`. A cw that prints `trust` without the
+`preflight_resolutions` purpose stops a stage the same way, saying to upgrade cw,
+only when the ticket body or a comment without the agent marker line carries the
+resolutions marker; agent-marked comments are ignored for this check. Any other
+ticket runs on with a `ticket-helper-outdated:` friction line.
 
 ### Provenance — what carries operator authority
 
@@ -2480,7 +2484,8 @@ disposition blocks where the marker denies them):
 - A comment whose id or URL is listed in `.claude/cw-context.json`
   `queue_metadata.posted_comment_ids`, or is one this session got back from a post it made
   itself after it was spawned (those are not in `queue_metadata`). This covers a pre-flight
-  resolutions comment too. It never stops counting as a constraint or an objection, for
+  resolutions comment too: it supplies no resolutions, and its prohibitions still constrain
+  the codex fix loop. It never stops counting as a constraint or an objection, for
   staleness, or for the operator-authority delta.
 - When `queue_metadata.posted_comment_hold` is true and the tracker is GitHub, no comment
   grants an approval, supplies resolutions, settles an item or waives a finding. Void and
@@ -2492,12 +2497,12 @@ Exactly two things carry operator authority: an **unmarked comment written by a 
 a **binding resolutions record**, which takes one of two forms. One is a
 `<!-- auto-dev-preflight-resolutions -->` comment — the `/harden-ticket` resolutions
 channel, agent-drafted but posted under the operator's standing authorization and
-deliberately binding (Step 1b), whose binding semantics this rule does not touch. The other
+deliberately binding (Step 1b) — or a ticket-body section with the same marker. Who may
+write it is stated under *Who may write the resolutions* below. The other
 is the dev-queue row's `queue_metadata.operator_resolutions`, recorded by
 `cw dev-queue resolve` in an interactive (non-worker) session and delivered in
-`.claude/cw-context.json` (#2702). The row outranks the comment form: once the row holds an
-entry, a marker comment is a mirror, and a human-posted one is ignored with a friction line.
-The relay mirror cw prints carries `<!-- cw-agent-authored -->`, so as a comment it stays
+`.claude/cw-context.json` (#2702). The row does not replace the ticket's own resolutions: a stage gets
+both, and the row wins point by point where they conflict. The relay mirror cw prints carries `<!-- cw-agent-authored -->`, so as a comment it stays
 agent analysis for every other purpose. A `<!-- auto-dev-preflight-resolutions -->` comment
 that self-discloses is demoted the same way, so the binding channel for orchestrator-relayed
 decisions is the row (`cw dev-queue resolve`). The
@@ -2511,6 +2516,45 @@ answer, or an adjudication input — and no stage reads its fingerprint back.
 intended source for Step 1a's existing-plan extraction: that step asks "does this comment
 carry a reviewed plan?", not "did a human decide this". Step 1a's #1650 exclusion is keyed
 on the **pipeline fixed header** set only — the four headers above, plan-of-record excluded.
+
+### Who may write the resolutions
+
+One author rule covers the `<!-- auto-dev-preflight-resolutions -->` comment (purpose
+`preflight_resolutions`), the ticket body's marker section, and the comment constraints the
+codex fix loop enforces (purpose `constraints`):
+
+- **GitHub:** the author's association with the repository must be `OWNER`, `MEMBER` or `COLLABORATOR`.
+  cw records it per comment and for the issue author. With none recorded the reason is
+  `association_unknown`; any other value is `author_untrusted`. The issue author's lookup is a
+  separate request, retried once; if it fails again the body does not bind, and the friction
+  and park text say the lookup may have failed.
+- **a declared non-GitHub tracker** (`tracking.primary.system` names one): any commenter
+  qualifies, and so does the body.
+- **No declared tracker:** nothing cw did not read through `gh` with an association binds.
+  Declare the tracker.
+
+`operator_ids` is not used for resolutions, the body section or fix-loop constraints, and
+neither is cw's own GitHub login. The comment must also be free of the agent marker,
+self-disclosure, pipeline headers and sign-off markers, and no two snapshots may name
+different authors for it. The newest qualifying comment replaces an older one, the
+operator's included, and a body section that binds outranks every comment.
+
+A claimed or held comment supplies no resolutions, but its prohibitions still constrain: the
+fix loop enforces the newest qualifying comment and the newest one no session reported
+posting, together. Some prohibitions that bound before this rule no longer do: those in a
+comment with no trusted association, and those in an older comment that a newer qualifying
+one replaces. `cw review constrain` records them on the row.
+
+A hardening edit made after a row answer is not a new delta: the row stays the source
+identity, so no revision runs. Record later changes with `cw dev-queue resolve`, which needs a
+row parked at the plan stage. When a resolutions comment is newer than the row's plan
+approval, the stage adds a `hardening-newer-than-approval:` friction line.
+
+On a declared non-GitHub tracker the body's marker section binds also when no snapshot is
+stored, because the turn reads the body itself. A hardening comment reaches a fresh row there only once a snapshot exists;
+PLAN does not refresh it. On GitHub, codex PLAN parks `blocked` with `plan_missing_context`
+(retry-eligible) when cw cannot record a snapshot and the ticket carries the resolutions
+marker. No plan is written, a row approval stands, and row entries do not lift the park.
 
 ### Output
 
@@ -2526,6 +2570,9 @@ One JSON object on stdout. `ticket_id`, `client`, `snapshot_digest`,
   none, null when the queue could not be read.
 - `trust.operator_ids_configured`: whether `bindings.tickets.operator_ids` holds
   any id. When it is false no comment can approve.
+- `trust.body_resolutions_bind`: whether the ticket body's resolutions section would
+  bind under the author rule. It does not say the body has one.
+- `trust.body_resolutions_reason`: `bound`, `author_untrusted` or `association_unknown`.
 - `trust.purposes`: the purposes every entry reports.
 - `trust.comments[]`: one entry per comment, in ticket order, oldest first.
 
@@ -2538,16 +2585,19 @@ Each entry carries `id`, `agent_authored`, `author_conflict`, `pipeline_header`,
 is printed. Two comments sharing an id give two entries.
 
 - `bindings.<purpose>` is `{binds, reason}` for each of `operator_text`,
-  `voided_and_settle`, `constraints`, `approved_plan`, `approval_token` and
-  `operator_grant`. `binds` is true exactly when `reason` is `bound`.
+  `voided_and_settle`, `constraints`, `approved_plan`, `approval_token`,
+  `operator_grant` and `preflight_resolutions`. `binds` is true exactly when `reason` is `bound`.
 - `reason` is one of `bound`, `author_conflict` (two snapshots name different
   authors for the comment), `author_id_missing`, `no_operator_ids` (none is
   configured), `author_not_operator`, `agent_authored`, `body_blank`,
   `not_plan_of_record`, `login_unresolved` (cw could not read its own GitHub
   login), `not_plan_author`, `claim_held` (an unresolved posted-comment id holds
-  the ticket), `claimed` (a session reported posting it) or `undetermined` (the
-  queue could not be read, so no grant can be given).
-- `grants` lists the purposes among `operator_grant`, `voided_and_settle`,
+  the ticket), `claimed` (a session reported posting it), `not_resolutions` (it lacks
+  the resolutions marker), `pipeline_written` (a pipeline fixed header or a sign-off
+  marker), `author_untrusted` (GitHub says the author is not an owner, member or
+  collaborator), `association_unknown` (no association is recorded, or no tracker is
+  declared) or `undetermined` (the queue could not be read, so no grant can be given).
+- `grants` lists the purposes among `preflight_resolutions`, `operator_grant`, `voided_and_settle`,
   `approval_token` and `approved_plan` that bind. A comment with a pipeline fixed
   header, a plan of record, or the `<!-- auto-dev-plan-approved` audit marker
   never lists `operator_grant` or `approval_token`.

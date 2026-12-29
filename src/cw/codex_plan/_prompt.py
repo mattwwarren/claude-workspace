@@ -34,6 +34,7 @@ from cw.gh import (
     fetch_issue_comments,
     is_agent_authored,
 )
+from cw.gh.issues import RESOLUTIONS_MARKER
 from cw.models import CODEX_BACKEND
 from cw.openai_strict_schema import to_openai_strict_schema
 from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
@@ -60,8 +61,10 @@ TICKET_SECTION: Final = "Ticket"
 RESUME_SECTION: Final = "Resumed plan draft"
 CLAIMED_IDS_SECTION: Final = "Reported comment ids"
 BINDING_COMMENTS_SECTION: Final = "Binding ticket comments"
+RESOLUTIONS_SECTION: Final = "Binding pre-flight resolutions"
 _NO_BINDING_COMMENTS: Final = (
-    "None: no ticket comment closes, answers or approves anything."
+    "None: apart from the binding pre-flight resolutions, no ticket comment closes, "
+    "answers or approves anything."
 )
 
 #: What the turn is told about claimed ids when it reads the comments itself, so
@@ -103,11 +106,16 @@ class ResumeFacts:
 
 @dataclass(frozen=True)
 class TicketText:
-    """The prefetched ticket, already rendered and capped."""
+    """The prefetched ticket, already rendered and capped.
+
+    *has_resolutions_marker* is read before the cap, so a dropped comment or a
+    cut body still counts.
+    """
 
     text: str
     comments_total: int
     comments_dropped: int
+    has_resolutions_marker: bool = False
 
 
 def _has_plan_docs(root: Path, docs: tuple[str, ...] = PLAN_DOCS) -> bool:
@@ -226,7 +234,15 @@ def render_ticket_text(
         framing = len(_assemble_ticket_text("", [], dropped))
         room = max(cap - framing - len(_BODY_TRUNCATED_NOTE), 0)
         text = _assemble_ticket_text(head[:room] + _BODY_TRUNCATED_NOTE, [], dropped)
-    return TicketText(text=text, comments_total=len(comments), comments_dropped=dropped)
+    return TicketText(
+        text=text,
+        comments_total=len(comments),
+        comments_dropped=dropped,
+        has_resolutions_marker=any(
+            RESOLUTIONS_MARKER in source
+            for source in (body, *(str(c.get("body") or "") for c in comments))
+        ),
+    )
 
 
 def ticket_text_from_snapshot(
@@ -304,6 +320,7 @@ def render_plan_prompt(
     facts: ResumeFacts | None = None,
     claimed_ids: Collection[str] = frozenset(),
     binding_comments: Sequence[Mapping[str, object]] | None = None,
+    resolutions_section: str | None = None,
 ) -> str:
     """The PLAN turn's stdin prompt.
 
@@ -315,6 +332,8 @@ def render_plan_prompt(
     listed for it; an injected *ticket* already labels them. *binding_comments*
     are the only comments that may answer or approve on a tracker the turn reads
     itself; ``None`` (GitHub) leaves the section out, an empty one says "None".
+    *resolutions_section* is the text of the binding pre-flight resolutions, the
+    same on every tracker.
     Raises :class:`cw.contract_manifest.RenderError` when the contract cannot
     be rendered from *docs_root*. ``session_id`` is ``None``: cw, not the
     model, records the result.
@@ -333,6 +352,8 @@ def render_plan_prompt(
         parts.append("\n" + _claimed_ids_section(claimed_ids))
     if binding_comments is not None:
         parts.append("\n" + _binding_comments_section(binding_comments))
+    if resolutions_section is not None:
+        parts.append("\n" + _section(RESOLUTIONS_SECTION, resolutions_section))
     if resume is not None:
         lead = (facts or ResumeFacts()).render()
         parts.append("\n" + _section(RESUME_SECTION, f"{lead}\n\n{resume.body}"))

@@ -335,9 +335,18 @@ def test_how_to_answer_keys_on_row_body_comment_precedence() -> None:
     comment = clause.index("Comment source:")
     assert comment < body < row
     assert "cw dev-queue resolve <ticket> -c <client>" in clause[row:]
+    assert "only when the body binds" in clause[body:row]
     assert "the body's resolutions section is authoritative" in clause[body:row]
+    assert "wins point by point over either" in clause[row:]
+    assert "mirror" not in clause
     assert "a new marker comment would not supersede it" in clause[body:row]
     assert "In every case also name `cw dev-queue resolve" in clause
+
+
+def test_how_to_answer_explains_a_body_with_no_recorded_association() -> None:
+    clause = _how_to_answer()
+    assert "`trust.body_resolutions_reason` is `association_unknown`" in clause
+    assert "the lookup may have failed, or to check `tracking.primary.system`" in clause
 
 
 def test_how_to_answer_says_unmarked_replies_carry_no_resolutions_authority() -> None:

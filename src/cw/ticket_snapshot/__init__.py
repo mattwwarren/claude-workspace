@@ -22,7 +22,7 @@ Submodule DAG (patch the submodule, not this package):
 - ``_plan``: plan-of-record recovery (uses ``_binding``). NOT re-exported here:
   it imports ``cw.codex_plan._post``, whose package imports this one.
 - ``_trust``: the per-comment trust report of ``cw ticket snapshot`` (uses
-  ``_binding``). NOT re-exported here, for the same reason.
+  ``_binding``). NOT re-exported here: only that command uses it.
 
 Threat model: see ``_models``. Trust: see ``_binding``.
 """
@@ -34,8 +34,11 @@ from cw.ticket_snapshot._binding import (
     SnapshotContext,
     approved_plan_text,
     binding_reason,
+    body_binds,
+    body_reason,
     bound_comments,
     context_for_client,
+    unbound_resolutions,
 )
 from cw.ticket_snapshot._fetch import (
     StdinComment,
@@ -126,6 +129,8 @@ __all__ = [
     "append_pending",
     "approved_plan_text",
     "binding_reason",
+    "body_binds",
+    "body_reason",
     "bound_comments",
     "carry_conflicts",
     "claimed_pending",
@@ -155,6 +160,7 @@ __all__ = [
     "snapshot_from_github",
     "snapshot_from_stdin",
     "snapshot_path",
+    "unbound_resolutions",
     "write_context_json",
     "write_snapshot",
 ]

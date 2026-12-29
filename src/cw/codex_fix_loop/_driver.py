@@ -58,11 +58,11 @@ pre-defer snapshot, ``deferred`` is the cross-cycle survivor count, and
 formula pass over one loop-exit-state finding list can produce together.
 
 The operator's binding constraints (#2633) are loaded once per run, before
-cycle 1, from the ticket's newest marker-bearing resolutions comment by the
-operator login (:mod:`cw.codex_fix_loop.constraints`), merged additively with
-the row's ``cw review constrain`` entries (#2964), which apply on every
-tracker and with an unresolved login. A comment posted, or an entry recorded,
-while the loop runs is not seen until the next run.
+cycle 1, from the ticket's newest resolutions comment that binds by the one
+author rule (:mod:`cw.codex_fix_loop.constraints`), merged additively with the
+row's ``cw review constrain`` entries (#2964), which apply on every tracker. A
+comment posted, or an entry recorded, while the loop runs is not seen until the
+next run.
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ from cw.blocked_result import resolve_tier
 from cw.codex_fix_loop.commit import _run_fix_and_commit
 from cw.codex_fix_loop.constraints import (
     constraint_rules,
-    constraints_from_comment,
+    merge_comment_constraints,
     select_constraint_comment,
     with_row_constraints,
 )
@@ -120,8 +120,10 @@ from cw.codex_review import (
 from cw.codex_review._const import FIX_CYCLE_FLOOR_SECONDS
 from cw.codex_review_signals import constraints_source
 from cw.codex_runner import relabeled
+from cw.gh.issues import RESOLUTIONS_MARKER
 from cw.models.operator_constraint import split_constraints
 from cw.models.usage import UsageStage
+from cw.posted_comments import claimed_ids
 from cw.review_convergence import unread_from_verdict
 from cw.review_findings import has_held_findings
 from cw.stage_verification.fence import fix_scope_allowlist
@@ -132,8 +134,12 @@ from cw.stage_verification.growth import (
 )
 from cw.ticket_snapshot import (
     DEFAULT_SNAPSHOT_CONTEXT,
+    BindReason,
     Purpose,
+    body_binds,
+    body_reason,
     bound_comments,
+    unbound_resolutions,
 )
 
 if TYPE_CHECKING:
@@ -415,7 +421,9 @@ def _loop_inputs(
         constraints_source=constraints_source(
             has_comment=constraints is not None and bool(constraints.body),
             row_entries=len(task.operator_constraints),
-            comments_readable=snapshot is not None and snapshots.comments_readable,
+            # Not ctx.comments_readable: operator_ids do not limit constraints.
+            comments_readable=snapshot is not None
+            and (snapshots.github or snapshots.declared_non_github),
         ),
     )
 
@@ -431,9 +439,9 @@ def _load_constraints(
     The resolutions comment (:func:`_load_comment_constraints`) and the row's
     ``cw review constrain`` entries are merged additively: the row never skips
     the comment fetch, and the comment never shadows the row. The row applies
-    on every tracker and with an unresolved login, because its authority is
-    where the command ran. *task* is the row snapshot the driver loaded at
-    start, so an entry recorded mid-run is seen on the next run.
+    on every tracker, because its authority is where the command ran. *task* is
+    the row snapshot the driver loaded at start, so an entry recorded mid-run is
+    seen on the next run.
     """
     comment = _load_comment_constraints(snapshot, ctx, task, ticket_text)
     entries = task.operator_constraints
@@ -463,6 +471,33 @@ def _load_constraints(
     return with_row_constraints(comment, entries)
 
 
+def _warn_unbound(
+    snapshot: TicketSnapshot, ctx: SnapshotContext, task: TicketTask
+) -> None:
+    """Name each resolutions marker on the ticket that constrains nothing (#4653)."""
+    unbound = [
+        (comment.id, reason)
+        for comment, reason in unbound_resolutions(
+            snapshot,
+            ctx,
+            Purpose.CONSTRAINTS,
+            claimed_ids=frozenset(),
+            claim_hold=False,
+        )
+    ]
+    body = body_reason(snapshot, ctx)
+    if RESOLUTIONS_MARKER in snapshot.body and body is not BindReason.BOUND:
+        unbound.append(("body", body))
+    for source, reason in unbound:
+        _log.warning(
+            "codex fix loop: pre-flight resolutions marker does not bind "
+            "(ticket=%s, source=%s, reason=%s)",
+            task.ticket_id,
+            source,
+            reason.value,
+        )
+
+
 def _load_comment_constraints(
     snapshot: TicketSnapshot | None,
     ctx: SnapshotContext,
@@ -471,16 +506,13 @@ def _load_comment_constraints(
 ) -> OperatorConstraints | None:
     """Load the resolutions-comment constraints (#2633).
 
-    Each fail-open path logs one WARNING so "no constraints" can be told apart
-    from "constraints we could not load"; the normal no-marker case is silent.
+    Two picks, merged (#4653). The newest qualifying comment whoever reported
+    posting it: a constraint only restricts, so a claim never drops one. Then the
+    newest one no session claimed, so a claimed comment never hides the
+    prohibitions of the resolutions it would replace. Each fail-open path logs
+    one WARNING so "no constraints" can be told apart from "constraints we could
+    not load"; the normal no-marker case is silent.
     """
-    if ctx.github and ctx.operator_login is None:
-        _log.warning(
-            "codex fix loop: operator login unresolved (ticket=%s); marker "
-            "comments are ignored (fail closed)",
-            task.ticket_id,
-        )
-        return None
     if snapshot is None:
         _log.warning(
             "codex fix loop: operator-constraint comments unavailable "
@@ -488,41 +520,41 @@ def _load_comment_constraints(
             task.ticket_id,
         )
         return None
-    # Off GitHub the evaluator already kept only operator-id comments, so the
-    # selector skips its login compare there.
-    comment = select_constraint_comment(
-        # Why no claims: a constraint only restricts, so it binds whoever
-        # reported posting it, and the newest one still wins (#4598).
-        bound_comments(
-            snapshot,
-            ctx,
-            Purpose.CONSTRAINTS,
-            claimed_ids=frozenset(),
-            claim_hold=False,
-        ),
-        operator_login=ctx.operator_login,
-        ticket_text=ticket_text,
-        prefiltered=not ctx.github,
+    _warn_unbound(snapshot, ctx, task)
+    # Only a body that binds replaces the comments.
+    binding_text = ticket_text if body_binds(snapshot, ctx) else None
+    constraints = merge_comment_constraints(
+        select_constraint_comment(
+            bound_comments(
+                snapshot, ctx, purpose, claimed_ids=claimed, claim_hold=False
+            ),
+            ticket_text=binding_text,
+        )
+        for purpose, claimed in (
+            (Purpose.CONSTRAINTS, frozenset[str]()),
+            (Purpose.PREFLIGHT_RESOLUTIONS, claimed_ids(task)),
+        )
     )
-    if comment is None:
+    if constraints is None:
         return None
-    constraints = constraints_from_comment(comment)
     tokens, kinds = constraints.forbidden_tokens, constraints.forbidden_kinds
     if not tokens and not kinds:
         _log.warning(
             "codex fix loop: operator comment %s selected as constraints but "
-            "yielded no forbidden tokens or kinds (ticket=%s, created_at=%s); "
-            "the constraint guard has nothing to enforce",
+            "yielded no forbidden tokens or kinds (ticket=%s, created_at=%s, "
+            "author=%s); the constraint guard has nothing to enforce",
             constraints.comment_id,
             task.ticket_id,
             constraints.created_at,
+            constraints.author,
         )
     else:
         _log.info(
             "codex fix loop: operator constraints active (ticket=%s, "
-            "comment_created_at=%s, tokens=%d, kinds=%d)",
+            "comment_created_at=%s, author=%s, tokens=%d, kinds=%d)",
             task.ticket_id,
             constraints.created_at,
+            constraints.author,
             len(tokens),
             len(kinds),
         )
@@ -575,8 +607,7 @@ def run_review_with_fix_loop(
     ``growth_budget_lines`` and ``growth_guard_enabled`` (#2633) set the
     in-file growth budget and its lane-resolved switch, and ``snapshots``
     (#3712) says how each review pass obtains the ticket snapshot and carries
-    the identity whose marker-bearing comment carries binding constraints (an
-    unresolved GitHub login fails closed: no constraints).
+    the tracker rules that decide whose resolutions comment constrains the loop.
     ``cumulative_growth_budget_lines`` (#2648) is the loop-wide net-line
     budget per originally-found finding, measured from the loop's start
     commit under the same switch.

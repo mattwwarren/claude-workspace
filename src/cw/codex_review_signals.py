@@ -79,10 +79,10 @@ def constraints_source(
     A tracker comment and row entries give ``comment_and_row``; either alone
     gives ``comment`` or ``row``. Neither gives ``none`` when the comments were
     readable (nothing was set) and ``tracker_unreadable`` otherwise (no
-    readable snapshot, or a non-GitHub tracker with no ``operator_ids``: the
-    comments could not be read, so their absence proves nothing; one WARNING
-    is logged). *row_entries* counts every ``task.operator_constraints`` entry,
-    operator and plan-derived (A10).
+    readable snapshot, or a tracker that is neither GitHub nor declared
+    non-GitHub: the comments could not be read, so their absence proves
+    nothing; one WARNING is logged). *row_entries* counts every
+    ``task.operator_constraints`` entry, operator and plan-derived (A10).
     """
     has_row = row_entries > 0
     if has_comment and has_row:
@@ -95,7 +95,7 @@ def constraints_source(
         return OperatorConstraintsSource.NONE
     _log.warning(
         "operator constraint comments unreadable: no readable ticket snapshot, "
-        "or a non-GitHub tracker with no operator_ids"
+        "or a tracker that is neither GitHub nor declared non-GitHub"
     )
     return OperatorConstraintsSource.TRACKER_UNREADABLE
 

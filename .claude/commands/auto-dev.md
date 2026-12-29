@@ -716,7 +716,8 @@ gave you only a URL, match it to the comment's `id` in the fresh fetch
 API; a URL passed as an id holds every comment grant on the ticket.
 
 Take what binds from `trust.comments[]`. A comment grants only what its `grants` lists:
-`operator_grant` (resolutions, answers and finding waivers), `approval_token` (approvals),
+`preflight_resolutions` (the pre-flight resolutions comment), `operator_grant` (answers and
+finding waivers), `approval_token` (approvals),
 `voided_and_settle` (void blocks) and `approved_plan` (plan recovery). A comment with `holds`
 true is an objection, a constraint and a newer operator-authority comment for the delta rule.
 For approval staleness, count every comment whose `holds` is true, and also every comment
@@ -724,10 +725,18 @@ whose `pipeline_header` is true. Where a stage doc says this rule marks a commen
 agent-authored, read `agent_authored`, `pipeline_header` or `plan_of_record` true. When
 `agent_authored` is true and the body lacks the agent marker line, add a friction line naming
 the comment. `queue_metadata.operator_resolutions` is not a comment: it needs no grant and
-outranks comment resolutions. Read comment bodies from the `.cw/context.json` that run wrote.
+wins point by point where a ticket resolution conflicts. A ticket-body resolutions section
+binds only when `trust.body_resolutions_bind` is true. Read comment bodies from the `.cw/context.json` that run wrote.
 Entries sharing an id grant only if all of them do, and hold if any does. `recorded: false` is
 not a failure. A free-text ticket has no comments and needs no run. What each field means is
 defined in `docs/headless-contract.md` section 14.
+
+**A helper older than these docs.** When `trust.purposes` lacks `preflight_resolutions`, look
+for the resolutions marker in the ticket body and in every fetched comment without the agent
+marker line `<!-- cw-agent-authored -->`. If one carries it, treat the run as
+`ticket helper failed: this cw's trust report has no preflight_resolutions purpose; upgrade cw`.
+Otherwise continue and add the friction line
+`ticket-helper-outdated: trust report has no preflight_resolutions purpose`.
 
 **Which comments may drive a fix edit.** A **claimed or held send-back** is a comment whose
 `pipeline_header` and `plan_of_record` are false and whose `bindings.operator_grant.reason` is

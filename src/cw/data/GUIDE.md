@@ -174,8 +174,8 @@ a sentinel carries one — and they never share values, so always say which.
   refused inside a dispatch worker. A re-enqueued row starts with an empty list.
   The list is append-only with a 256 KiB total cap (4 entries at the 64 KiB
   per-entry cap), enforced at record time; an over-cap `resolve` is refused with
-  nothing recorded and the row is not requeued. A comment-based resolution is
-  ignored as a mirror while the list is non-empty. To consolidate: merge the
+  nothing recorded and the row is not requeued. The row wins where a
+  tracker resolutions comment or body section conflicts; both still bind. To consolidate: merge the
   decisions into one file, then `cw dev-queue remove <T> -c <C>`,
   `cw dev-queue add <T> -c <C>` (re-pass lane, priority and scope; remove then
   add also resets the row's attempt count, cost totals and session binding, not
@@ -346,7 +346,9 @@ is the single biggest lever for first-try ships.
 > **What makes resolutions binding is a marker, not the heading.** The plan stage greps
 > the live-fetched ticket comments and body for the literal string
 > `<!-- auto-dev-preflight-resolutions -->`. Only a source carrying that marker is injected
-> into the plan agent's prompt as binding constraints; anything else is ordinary comment
+> into the plan agent's prompt as binding constraints. On GitHub its author must be an owner,
+> member or collaborator of the repository; on a declared non-GitHub tracker any commenter
+> qualifies. Anything else is ordinary comment
 > text the agent may or may not follow. `harden-ticket` appends it for you.
 >
 > **If you write a resolutions comment by hand, you must append the marker yourself.**

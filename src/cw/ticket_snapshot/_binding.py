@@ -7,8 +7,21 @@ findings and settle markers, constraints, the approved plan) asks
 shape ``{id, body, author: {login}, createdAt}`` so the existing parsers run
 unchanged; ``author.login`` carries the display ``author``, never ``author_id``.
 
-Two rule sets, chosen by :attr:`SnapshotContext.github` (``resolve_tracker``
-equals ``github-issues``; an unset tracker is NOT GitHub):
+The pre-flight resolutions comment, the prohibitions read from it and the issue
+body share one author rule (RFC 0028 C1a, #4653), the same on every tracker and for
+every purpose that reads them (:attr:`Purpose.PREFLIGHT_RESOLUTIONS`,
+:attr:`Purpose.CONSTRAINTS`, :func:`body_reason`). The comment carries the
+resolutions marker, is not agent-authored, not written by the pipeline and not
+``author_conflict``-flagged. On a ticket read through ``gh`` its author must be an
+owner, member or collaborator of the repository, as GitHub reports it; an unknown
+association binds nothing. Any commenter qualifies only when the context positively
+says the tracker is a declared non-GitHub one
+(:attr:`SnapshotContext.declared_non_github`), so a default context binds nothing.
+``operator_ids`` and the operator login are not read. The newest one, the last in
+snapshot order, wins.
+
+Every other purpose has two rule sets, chosen by :attr:`SnapshotContext.github`
+(``resolve_tracker`` equals ``github-issues``; an unset tracker is NOT GitHub):
 
 - GitHub: today's rules, byte-compatible. ``operator_ids`` are read only for
   :attr:`Purpose.APPROVAL_COMMENT` (an entry is the commenter's login,
@@ -32,7 +45,8 @@ comment, marked or not). An unresolved claim on a ticket read through ``gh``
 is held no approval comment binds. Operator text, constraints and the
 plan of record ignore claims: those reads also carry objections, and a claim must
 never remove one. :attr:`Purpose.OPERATOR_GRANT` is operator text read as a grant:
-the same rules, but a claimed id never binds and a held claim binds none.
+the same rules, but a claimed id never binds and a held claim binds none. Nor does
+either bind as :attr:`Purpose.PREFLIGHT_RESOLUTIONS`.
 
 :func:`binding_reason` is the one predicate chain; :func:`bound_comments` keeps the
 comments whose reason is :attr:`BindReason.BOUND`.
@@ -55,6 +69,11 @@ from typing import TYPE_CHECKING
 
 from cw.bindings_block import reads_through_gh
 from cw.gh import _PLAN_MARKER
+from cw.gh.issues import (
+    RESOLUTIONS_MARKER,
+    has_pipeline_header,
+    is_plan_of_record,
+)
 from cw.operator_identity import resolve_operator_login
 from cw.ticket_snapshot._refresh import is_github, read_for_stage, snapshot_for_stage
 
@@ -82,11 +101,19 @@ class Purpose(StrEnum):
     #: Operator text read as a grant (resolutions, answers, waivers): the
     #: OPERATOR_TEXT rules, minus what a session reported posting.
     OPERATOR_GRANT = "operator_grant"
+    #: The one binding pre-flight resolutions comment (#4653).
+    PREFLIGHT_RESOLUTIONS = "preflight_resolutions"
 
 
 _OPERATOR_TEXT_PURPOSES = frozenset({Purpose.OPERATOR_TEXT, Purpose.OPERATOR_GRANT})
 #: Purposes a reported comment never binds for, and an unresolved report holds.
-_CLAIM_HELD_PURPOSES = frozenset({Purpose.APPROVAL_COMMENT, Purpose.OPERATOR_GRANT})
+_CLAIM_HELD_PURPOSES = frozenset(
+    {Purpose.APPROVAL_COMMENT, Purpose.OPERATOR_GRANT, Purpose.PREFLIGHT_RESOLUTIONS}
+)
+#: Purposes that read the resolutions comment, under its one author rule.
+_RESOLUTIONS_PURPOSES = frozenset({Purpose.PREFLIGHT_RESOLUTIONS, Purpose.CONSTRAINTS})
+#: The GitHub author associations whose resolutions may direct a run.
+TRUSTED_AUTHOR_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 
 
 class BindReason(StrEnum):
@@ -104,6 +131,12 @@ class BindReason(StrEnum):
     NOT_PLAN_AUTHOR = "not_plan_author"
     CLAIM_HELD = "claim_held"
     CLAIMED = "claimed"
+    NOT_RESOLUTIONS = "not_resolutions"
+    PIPELINE_WRITTEN = "pipeline_written"
+    #: GitHub says the author is not an owner, member or collaborator.
+    AUTHOR_UNTRUSTED = "author_untrusted"
+    #: No association is recorded, or nothing says which tracker this is.
+    ASSOCIATION_UNKNOWN = "association_unknown"
     #: Reported by the trust report when the row's claims could not be read;
     #: :func:`binding_reason` never returns it.
     UNDETERMINED = "undetermined"
@@ -128,6 +161,15 @@ class SnapshotContext:
     def applies_claim_hold(self) -> bool:
         """True where an unresolved claim holds comment grants."""
         return self.github if self.holds_claims is None else self.holds_claims
+
+    @property
+    def declared_non_github(self) -> bool:
+        """True only for a client whose declared tracker is not GitHub.
+
+        An unset tracker is read through ``gh``, and a default context leaves
+        ``holds_claims`` None: neither says who can comment on the ticket.
+        """
+        return self.holds_claims is False and not self.github
 
     @property
     def comments_readable(self) -> bool:
@@ -228,8 +270,7 @@ def _github_reason(
             return BindReason.LOGIN_UNRESOLVED
         if comment.author_id != gh_login:
             return BindReason.NOT_PLAN_AUTHOR
-    # Voided/settle bodies and constraints: every comment; the constraint
-    # selector applies today's login rule itself.
+    # Voided/settle bodies: every comment.
     return BindReason.BOUND
 
 
@@ -246,6 +287,31 @@ def _mcp_reason(
     if purpose in _OPERATOR_TEXT_PURPOSES:
         return _text_reason(comment)
     return BindReason.AGENT_AUTHORED if comment.agent_authored else BindReason.BOUND
+
+
+def _association_reason(association: str | None, ctx: SnapshotContext) -> BindReason:
+    """Whether an author with *association* may direct a run on *ctx*'s tracker."""
+    if ctx.declared_non_github:
+        return BindReason.BOUND
+    read_through_gh = ctx.github or ctx.applies_claim_hold
+    if association is None or not read_through_gh:
+        return BindReason.ASSOCIATION_UNKNOWN
+    if association not in TRUSTED_AUTHOR_ASSOCIATIONS:
+        return BindReason.AUTHOR_UNTRUSTED
+    return BindReason.BOUND
+
+
+def _resolutions_reason(comment: SnapshotComment, ctx: SnapshotContext) -> BindReason:
+    """The one author rule of the resolutions comment, claims left out."""
+    if RESOLUTIONS_MARKER not in comment.body:
+        return BindReason.NOT_RESOLUTIONS
+    if comment.agent_authored:
+        return BindReason.AGENT_AUTHORED
+    if has_pipeline_header(comment.body) or is_plan_of_record(comment.body):
+        return BindReason.PIPELINE_WRITTEN
+    if comment.author_conflict:
+        return BindReason.AUTHOR_CONFLICT
+    return _association_reason(comment.author_association, ctx)
 
 
 def _claims_deny(purpose: Purpose, ctx: SnapshotContext) -> bool:
@@ -272,6 +338,8 @@ def binding_reason(
     """
     if purpose is Purpose.APPROVAL_COMMENT:
         reason = _approval_reason(comment, ctx)
+    elif purpose in _RESOLUTIONS_PURPOSES:
+        reason = _resolutions_reason(comment, ctx)
     elif ctx.github:
         reason = _github_reason(comment, purpose, gh_login)
     else:
@@ -298,8 +366,8 @@ def bound_comments(
 
     *claimed_ids* and *claim_hold* are the row's ``cw.posted_comments`` values.
     Both are required, so no reader can forget them; they change the approval,
-    the operator-grant and the off-GitHub voided purposes only (see the module
-    docstring).
+    the operator-grant, the pre-flight-resolutions and the off-GitHub voided
+    purposes only (see the module docstring).
 
     *gh_login* is the current gh identity, consulted only for the GitHub
     approved-plan rule. A None snapshot binds nothing.
@@ -319,6 +387,44 @@ def bound_comments(
         )
         is BindReason.BOUND
     ]
+
+
+def unbound_resolutions(
+    snapshot: TicketSnapshot,
+    ctx: SnapshotContext,
+    purpose: Purpose,
+    *,
+    claimed_ids: Collection[str],
+    claim_hold: bool,
+) -> list[tuple[SnapshotComment, BindReason]]:
+    """Each marker-bearing comment that does not bind for *purpose*, and why."""
+    pairs = [
+        (
+            comment,
+            binding_reason(
+                comment, ctx, purpose, claimed_ids=claimed_ids, claim_hold=claim_hold
+            ),
+        )
+        for comment in snapshot.comments
+        if RESOLUTIONS_MARKER in comment.body
+    ]
+    return [(c, reason) for c, reason in pairs if reason is not BindReason.BOUND]
+
+
+def body_reason(snapshot: TicketSnapshot | None, ctx: SnapshotContext) -> BindReason:
+    """Why a resolutions section in the issue body does or does not bind.
+
+    The author's association alone decides; whether the body carries a section
+    is the reader's to check. With no snapshot only a declared non-GitHub
+    tracker's body binds, where a turn reads the body itself.
+    """
+    association = None if snapshot is None else snapshot.author_association
+    return _association_reason(association, ctx)
+
+
+def body_binds(snapshot: TicketSnapshot | None, ctx: SnapshotContext) -> bool:
+    """Whether a resolutions section in the issue body binds."""
+    return body_reason(snapshot, ctx) is BindReason.BOUND
 
 
 def approved_plan_text(

@@ -7,6 +7,8 @@ Pure-markdown assertions over the auto-dev pipeline instruction files. Mirrors t
 import re
 from pathlib import Path
 
+import pytest
+
 from tests._shared.workflow_text import _appendix, _cmd
 
 ROOT = Path(__file__).parent.parent
@@ -156,16 +158,82 @@ def test_step1b_receives_all_comments() -> None:
 
 
 def test_grant_filter_runs_before_the_tally() -> None:
-    """#4599: only a comment the helper grants `operator_grant` is a source."""
+    """Only a comment the helper grants `preflight_resolutions` is a source."""
     window = _after(
         _cmd("auto-dev-plan.md"),
         "**Resolutions grant filter (Step 1b setup).**",
-        span=1000,
+        span=3000,
     )
-    assert "lists `operator_grant`" in window
+    assert "lists `preflight_resolutions`" in window
+    assert "`operator_grant`" not in window
     assert "before the tally and before newest-wins" in window
-    assert "`queue_metadata.operator_resolutions` are not comments" in window
+    assert "`queue_metadata.operator_resolutions` is not a comment" in window
     assert 'A helper failure is not "0 marker comments"' in window
+    assert "mirror" not in window
+
+
+def test_grant_filter_names_every_marker_that_does_not_bind() -> None:
+    window = " ".join(
+        _after(
+            _cmd("auto-dev-plan.md"),
+            "**Resolutions grant filter (Step 1b setup).**",
+            span=3000,
+        ).split()
+    )
+    for needle in (
+        "`preflight-resolutions-unbound: <comment id|body> reason=<reason>`",
+        "`; no author association recorded: the lookup may have failed, or check "
+        "that tracking.primary.system is github-issues`",
+        "`bindings.preflight_resolutions.reason`",
+        "`trust.body_resolutions_reason`",
+        "Skip only a comment whose body carries the agent marker line "
+        "`<!-- cw-agent-authored -->`",
+        "with reason `agent_authored`",
+        "`posted-comment-id-unresolved: preflight resolutions comment <id> is held "
+        "until the next successful lookup`",
+    ):
+        assert needle in window, needle
+
+
+def test_a_body_section_binds_only_when_the_helper_says_so() -> None:
+    window = " ".join(
+        _after(_cmd("auto-dev-plan.md"), "**Body/comment precedence", span=2600).split()
+    )
+    assert "`trust.body_resolutions_bind: true`" in window
+    assert "binds nothing and suppresses no comment" in window
+
+
+def test_step1b_defines_the_binding_set_once() -> None:
+    content = _cmd("auto-dev-plan.md")
+    assert content.count("**Binding set.**") == 1
+    window = " ".join(_after(content, "**Binding set.**", span=900).split())
+    assert "`R<n>` is item *n* of the body section when it binds" in window
+    assert "newest comment that lists `preflight_resolutions`" in window
+    assert "`row:<round>`" in window
+    assert "the row wins" in window
+
+
+def test_an_older_helper_stops_only_a_ticket_with_an_unmarked_marker() -> None:
+    window = " ".join(
+        _after(_cmd("auto-dev.md"), "lacks `preflight_resolutions`", span=900).split()
+    )
+    assert "without the agent marker line `<!-- cw-agent-authored -->`" in window
+    assert (
+        "`ticket helper failed: this cw's trust report has no preflight_resolutions "
+        "purpose; upgrade cw`" in window
+    )
+    assert (
+        "`ticket-helper-outdated: trust report has no preflight_resolutions purpose`"
+        in window
+    )
+
+
+@pytest.mark.parametrize("skill", ["harden-ticket", "cw-fanout"])
+def test_skills_say_an_untrusted_authors_body_does_not_bind(skill: str) -> None:
+    text = " ".join(_skill(f"{skill}/SKILL.md").split())
+    assert "whose author is not an owner, member or collaborator" in text
+    assert "a body section there does not bind" in text
+    assert "cw dev-queue resolve" in text
 
 
 def test_plan_runs_the_helper_after_the_live_fetch() -> None:
@@ -191,6 +259,7 @@ def test_conformance_line_format() -> None:
         "<how the plan honors it> [SATISFIED | NOT APPLICABLE]"
     )
     assert template in _cmd("auto-dev-plan.md")
+    assert template.replace("- R<n>:", "- row:<round>:") in _cmd("auto-dev-plan.md")
 
 
 def test_conformance_placed_before_ambiguities() -> None:

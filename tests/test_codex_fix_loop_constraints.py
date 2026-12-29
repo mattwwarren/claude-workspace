@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import copy
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from cw.codex_fix_loop._driver import _load_comment_constraints
+from cw.auto_dev_result import OperatorConstraintsSource
+from cw.codex_fix_loop._driver import _load_comment_constraints, _loop_inputs
 from cw.codex_fix_loop.constraints import (
     RESOLUTIONS_MARKER,
     SECTION_HEADING,
@@ -18,6 +19,7 @@ from cw.codex_fix_loop.constraints import (
     constraints_from_comment,
     extract_forbidden,
     find_violations,
+    merge_comment_constraints,
     render_section,
     select_constraint_comment,
     with_row_constraints,
@@ -32,8 +34,13 @@ from cw.stage_verification.baseline import cycle_touched_paths
 from cw.stage_verification.fence import LEFT_STAGED_HINT, SETTLE_FINDING_HINT
 from cw.stage_verification.growth import AdditionKind
 from cw.stage_verification.posted_text import WITHHELD
-from cw.ticket_snapshot import SnapshotContext
-from tests._codex_review_helpers import _head_baseline, _observed_comments, _write
+from cw.ticket_snapshot import Purpose, SnapshotContext, bound_comments
+from tests._codex_review_helpers import (
+    _head_baseline,
+    _observed_comments,
+    _write,
+    snapshot_of,
+)
 from tests._shared.git_repos import git_in
 from tests._shared.review_builders import _make_constraint
 from tests._shared.session_seeding import _make_ticket_task
@@ -44,7 +51,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.codex_fix_loop.constraints import ConstraintViolation, OperatorConstraints
+    from cw.models import TicketTask
     from cw.stage_verification.fence import FenceBreach
+    from cw.ticket_snapshot import SnapshotComment
 
 _LOGIN = "operator-login"
 _RESOLUTIONS_HEADER = "## Pre-flight Resolutions (operator)"
@@ -78,14 +87,17 @@ def _resolutions() -> dict[str, object]:
 
 
 def _select(
-    comments: list[dict[str, object]],
-    *,
-    operator_login: str | None = _LOGIN,
-    ticket_text: str | None = None,
+    comments: list[dict[str, object]], *, ticket_text: str | None = None
 ) -> dict[str, object] | None:
-    return select_constraint_comment(
-        comments, operator_login=operator_login, ticket_text=ticket_text
+    """The constraint comment the evaluator and the selector pick from *comments*."""
+    rows = bound_comments(
+        snapshot_of(comments),
+        SnapshotContext(github=True),
+        Purpose.CONSTRAINTS,
+        claimed_ids=frozenset(),
+        claim_hold=False,
     )
+    return select_constraint_comment(rows, ticket_text=ticket_text)
 
 
 class TestObservedFixture:
@@ -153,8 +165,9 @@ class TestSelectConstraintComment:
         """#2617 control: the undisclosed resolutions comment is still selected."""
         assert _select([copy.deepcopy(_resolutions())]) is not None
 
-    def test_other_author_ignored(self) -> None:
-        assert _select(_observed_comments(), operator_login="someone-else") is None
+    def test_untrusted_author_ignored(self) -> None:
+        outsider = {**_resolutions(), "authorAssociation": "NONE"}
+        assert _select([outsider]) is None
 
     @pytest.mark.parametrize(
         "header", ["## Multi-Marker Gate Blocked", "## Blocking Review Findings"]
@@ -179,29 +192,19 @@ class TestSelectConstraintComment:
         assert selected is not None
         assert selected["id"] == "IC_kwDOPLACEHOLDER000000099"
 
-    def test_unresolved_login_fails_closed(self) -> None:
-        assert _select(_observed_comments(), operator_login=None) is None
-
     def test_body_marker_in_ticket_text_defers_to_ticket_context(self) -> None:
         ticket = f"Ticket body.\n{RESOLUTIONS_MARKER}"
 
         assert _select(_observed_comments(), ticket_text=ticket) is None
 
+    def test_no_comments_select_nothing(self) -> None:
+        assert select_constraint_comment([], ticket_text=None) is None
+
     def test_sparse_comments_do_not_raise(self) -> None:
         """Hand-built boundary cases the capture cannot show."""
-        sparse: list[dict[str, object]] = [
-            {"author": None, "body": RESOLUTIONS_MARKER},
-            {"author": {"login": _LOGIN}, "body": 7},
-            {
-                "author": {"login": _LOGIN},
-                "body": f"Do not add `x`.\n{RESOLUTIONS_MARKER}",
-            },
-        ]
-
-        selected = _select(sparse)
-
-        assert selected is sparse[2]
-        assert constraints_from_comment(selected).created_at is None
+        undated = constraints_from_comment({"body": "Do not add `foo_bar`."})
+        assert (undated.created_at, undated.author) == (None, "")
+        assert [(r.dated, r.author) for r in undated.rules] == [(None, None)]
         assert constraints_from_comment({"body": None}).body == ""
 
 
@@ -610,8 +613,9 @@ class TestConstraintBreach:
 
         assert breach is not None
         assert (
-            "Constraint (from the operator's auto-dev-preflight-resolutions comment, "
-            'dated 2026-10-07T22:06:12Z): "Do not add `foo_bar`."'
+            "Constraint (from the auto-dev-preflight-resolutions comment by "
+            "operator-login, dated 2026-10-07T22:06:12Z): "
+            '"Do not add `foo_bar`."'
         ) in breach.details
         assert "- src/a.py:2 adds foo_bar: def foo_bar():" in breach.details
         assert breach.paths == ("src/a.py",)
@@ -626,7 +630,20 @@ class TestConstraintBreach:
 
         assert breach is not None
         assert "- src/outbox.py (new file) adds outbox.py" in breach.details
-        assert "comment): " in breach.details
+        assert "comment by operator-login): " in breach.details
+
+    def test_an_unknown_author_is_named_as_unknown(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        repo = _repo(make_git_repo)
+        _write(repo / "src" / "a.py", "a = 1\nfoo_bar = 1\n")
+
+        breach = _breach(
+            repo, constraints_from_comment({"body": "Do not add `foo_bar`."})
+        )
+
+        assert breach is not None
+        assert "comment by an unknown author): " in breach.details
 
     def test_added_line_goes_through_describe_added_line(
         self, make_git_repo: Callable[..., Path]
@@ -685,7 +702,7 @@ _ROW_INTRO = (
     "out, even when a finding suggests it:\n\n"
 )
 _COMMENT_INTRO = (
-    "The operator's resolutions comment on this ticket is binding. Do not "
+    "The pre-flight resolutions comment on this ticket is binding. Do not "
     "introduce anything it rules out, even when a finding suggests it:\n\n"
 )
 _ROW_LABEL = 'Constraint (recorded on the cw row with `cw review constrain`): "'
@@ -808,8 +825,9 @@ class TestRowConstraintBreach:
 
         assert breach is not None
         assert (
-            "Constraint (from the operator's auto-dev-preflight-resolutions comment, "
-            'dated 2026-10-07T22:06:12Z): "Do not add `foo_bar`."'
+            "Constraint (from the auto-dev-preflight-resolutions comment by "
+            "operator-login, dated 2026-10-07T22:06:12Z): "
+            '"Do not add `foo_bar`."'
         ) in breach.details
         assert f'{_ROW_LABEL}Do not add `baz_qux`."' in breach.details
         assert breach.recovery_hint is not None
@@ -826,7 +844,7 @@ class TestRowConstraintBreach:
         assert breach is not None
         assert breach.recovery_hint is not None
         assert breach.recovery_hint.startswith(
-            "The operator's resolutions comment rules this out."
+            "The resolutions comment rules this out."
         )
         assert "#2968" not in breach.recovery_hint
 
@@ -896,30 +914,190 @@ class TestDecidedBody:
         assert _breach(repo, _row_only(_PLAN_NON_GOAL)) is not None
 
 
-@pytest.mark.parametrize("github", [True, False], ids=["github", "mcp"])
-def test_claimed_constraint_still_binds_and_newest_wins(github: bool) -> None:
-    """#4598: a constraint only restricts, so a claim or a hold never drops one."""
-    ctx = SnapshotContext(github=github, operator_login="op", operator_ids=("op",))
-    snapshot = make_snapshot_from(
-        [
-            make_comment(
-                f"IC_{n}",
-                author_id="op",
-                body=f"{RESOLUTIONS_MARKER}\nDo not add `{name}.py`.",
-                created_at=f"2026-11-0{n}T00:00:00Z",
-            )
-            for n, name in ((1, "older"), (2, "newer"))
-        ]
-    )
-    task = _make_ticket_task(
+# --- one author rule, two picks (RFC 0028 C1a, #4653) ------------------------
+
+_GITHUB = SnapshotContext(github=True, holds_claims=True)
+_MCP = SnapshotContext(holds_claims=False)
+_UNSET = SnapshotContext(operator_ids=("op",), holds_claims=True)
+_ON_BOTH = pytest.mark.parametrize("ctx", [_GITHUB, _MCP], ids=["github", "declared"])
+
+
+def _marked(comment_id: str, text: str, **kwargs: Any) -> SnapshotComment:
+    return make_comment(comment_id, body=f"{text}\n{RESOLUTIONS_MARKER}", **kwargs)
+
+
+def _claiming(*comment_ids: str) -> TicketTask:
+    return _make_ticket_task(
         posted_comments=[
             {"comment_id": value, "session_id": "s-0", "stage": "impl"}
-            for value in ("IC_2", "https://github.com/o/r/issues/1#issuecomment-9")
+            for value in comment_ids
         ]
     )
 
-    found = _load_comment_constraints(snapshot, ctx, task, None)
+
+def _loaded(
+    comments: list[SnapshotComment],
+    ctx: SnapshotContext,
+    *claimed: str,
+    ticket_text: str | None = None,
+    **snapshot: Any,
+) -> OperatorConstraints | None:
+    return _load_comment_constraints(
+        make_snapshot_from(comments, **snapshot), ctx, _claiming(*claimed), ticket_text
+    )
+
+
+_OLDER = _marked(
+    "IC_1", "Do not add `older.py`.", author_id="op", created_at="2026-11-01T00:00:00Z"
+)
+_NEWER = _marked(
+    "IC_2",
+    "Do not add `newer.py`.",
+    author_id="colleague",
+    created_at="2026-11-02T00:00:00Z",
+)
+
+
+@_ON_BOTH
+def test_a_newer_qualifying_comment_replaces_an_older_one(ctx: SnapshotContext) -> None:
+    found = _loaded([_OLDER, _NEWER], ctx)
+
+    assert found is not None
+    assert (found.comment_id, found.author) == ("IC_2", "colleague")
+    assert found.forbidden_tokens == {"newer.py"}
+    # Both picks are that one comment: it renders once.
+    assert found.extra_bodies == ()
+    section = render_section(found)
+    assert section is not None
+    assert section.count("Do not add `newer.py`.") == 1
+
+
+@_ON_BOTH
+@pytest.mark.parametrize(
+    "extra_claims",
+    [(), ("https://github.com/o/r/issues/1#issuecomment-9",)],
+    ids=["claimed", "held"],
+)
+def test_a_claimed_newest_constrains_beside_the_newest_unclaimed(
+    ctx: SnapshotContext, extra_claims: tuple[str, ...]
+) -> None:
+    """A claim never removes a prohibition, nor does a hold drop the older one."""
+    found = _loaded([_OLDER, _NEWER], ctx, "IC_2", *extra_claims)
 
     assert found is not None
     assert found.comment_id == "IC_2"
-    assert "newer.py" in found.body
+    assert found.forbidden_tokens == {"newer.py", "older.py"}
+    assert found.extra_bodies == (_OLDER.body,)
+    assert [(r.dated, r.author) for r in found.rules] == [
+        ("2026-11-02T00:00:00Z", "colleague"),
+        ("2026-11-01T00:00:00Z", "op"),
+    ]
+
+
+def test_a_claimed_comment_with_no_prohibition_does_not_drop_the_older_ones() -> None:
+    found = _loaded([_OLDER, _marked("IC_2", "Proceed.")], _GITHUB, "IC_2")
+
+    assert found is not None
+    assert found.forbidden_tokens == {"older.py"}
+
+
+def test_a_claimed_only_comment_still_constrains() -> None:
+    found = _loaded([_OLDER], _GITHUB, "IC_1")
+
+    assert found is not None
+    assert found.forbidden_tokens == {"older.py"}
+    assert found.extra_bodies == ()
+
+
+def test_each_comment_is_its_own_block_with_its_own_cap() -> None:
+    long = _marked("IC_2", "Do not add `newer.py`. " + "x" * (SECTION_MAX_CHARS + 9))
+    older = _marked("IC_1", "Do not add `older.py`. " + "y" * (SECTION_MAX_CHARS + 9))
+    section = render_section(_loaded([older, long], _GITHUB, "IC_2"))
+
+    assert section is not None
+    assert section.count(_COMMENT_INTRO) == 2
+    assert section.count("[truncated") == 2
+    assert section.index("`newer.py`") < section.index("`older.py`")
+    assert RESOLUTIONS_MARKER not in section
+
+
+def test_each_breach_line_names_its_own_comment(
+    make_git_repo: Callable[..., Path],
+) -> None:
+    repo = _repo(make_git_repo)
+    _write(repo / "src" / "older.py", "x = 1\n")
+    _write(repo / "src" / "newer.py", "x = 1\n")
+    found = _loaded([_OLDER, _NEWER], _GITHUB, "IC_2")
+    assert found is not None
+
+    breach = _breach(repo, found)
+
+    assert breach is not None
+    assert "comment by op, dated 2026-11-01T00:00:00Z): " in breach.details
+    assert "comment by colleague, dated 2026-11-02T00:00:00Z): " in breach.details
+
+
+def test_merge_keeps_one_rule_per_sentence_and_drops_missing_picks() -> None:
+    def _pick(comment_id: str) -> dict[str, object]:
+        return {
+            "id": comment_id,
+            "author": {"login": comment_id},
+            "body": "Never add a lock.",
+        }
+
+    assert merge_comment_constraints([None, None]) is None
+    merged = merge_comment_constraints([None, _pick("a"), _pick("b"), _pick("a")])
+    assert merged is not None
+    assert (merged.comment_id, merged.author) == ("a", "a")
+    assert merged.extra_bodies == ("Never add a lock.",)
+    assert [rule.author for rule in merged.rules] == ["a"]
+
+
+@pytest.mark.parametrize(
+    ("association", "suppressed"), [("OWNER", True), ("NONE", False), (None, False)]
+)
+def test_only_a_binding_body_replaces_the_comment(
+    association: str | None, suppressed: bool
+) -> None:
+    text = f"Ticket.\n{RESOLUTIONS_MARKER}"
+    found = _loaded(
+        [_OLDER, _NEWER],
+        _GITHUB,
+        "IC_2",
+        ticket_text=text,
+        body=text,
+        author_association=association,
+    )
+    assert (found is None) is suppressed
+
+
+def test_an_unset_tracker_binds_no_comment_and_a_row_entry_still_constrains(
+    make_git_repo: Callable[..., Path],
+) -> None:
+    comment = _marked(
+        "IC_1", "Do not add `foo_bar`.", author_id="op", author_association=None
+    )
+    text = f"Ticket.\n{RESOLUTIONS_MARKER}"
+    assert _loaded([comment], _UNSET, body=text, author_association=None) is None
+    # Nor does the body of an unset tracker suppress anything.
+    trusted = _marked("IC_2", "Do not add `foo_bar`.")
+    assert _loaded(
+        [trusted], _UNSET, ticket_text=text, body=text, author_association=None
+    )
+
+    repo = _repo(make_git_repo)
+    branch = git_in(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    snapshot = make_snapshot_from([comment])
+    bare = _make_ticket_task()
+    inputs = _loop_inputs(repo, bare, branch, _UNSET, snapshot)
+    assert inputs.constraints is None
+    assert inputs.constraints_source is OperatorConstraintsSource.TRACKER_UNREADABLE
+    ruled = _make_ticket_task(operator_constraints=[_entry("Do not add `foo_bar`.")])
+    inputs = _loop_inputs(repo, ruled, branch, _UNSET, snapshot)
+    assert inputs.constraints is not None
+    assert inputs.constraints.forbidden_tokens == {"foo_bar"}
+
+
+def test_a_stored_github_snapshot_without_associations_binds_nothing() -> None:
+    old = [c.model_copy(update={"author_association": None}) for c in (_OLDER, _NEWER)]
+    assert _loaded(old, _GITHUB) is None

@@ -29,7 +29,10 @@ if TYPE_CHECKING:
 
     from cw.models import TicketTask
 
-_FIXTURE = Path(__file__).parent.parent / "fixtures" / "gh_issue_comments_2633.json"
+_FIXTURES = Path(__file__).parent.parent / "fixtures"
+_FIXTURE = _FIXTURES / "gh_issue_comments_2633.json"
+#: Issue objects as ``gh api`` returned them (the REST shape, #4653).
+_ISSUE_OBJECTS_FIXTURE = _FIXTURES / "gh_api_macos_weekly_issues.json"
 _AUTHORED_TITLE = "Authored test ticket title"
 _AUTHORED_BODY = "Authored test ticket body."
 _AUTHORED_URL = "https://github.com/example/repo/issues/2633"
@@ -75,6 +78,25 @@ def issue_envelope_json(
     return json.dumps(envelope)
 
 
+def issue_object_json(association: str | None = "OWNER") -> str:
+    """A captured REST issue object with its ``author_association`` replaced.
+
+    ``None`` drops the field, the malformed reply a reader must not trust.
+    """
+    objects = json.loads(_ISSUE_OBJECTS_FIXTURE.read_text(encoding="utf-8"))
+    issue: dict[str, Any] = objects[0]
+    if association is None:
+        del issue["author_association"]
+    else:
+        issue["author_association"] = association
+    return json.dumps(issue)
+
+
+def issue_api_args(ticket_id: str) -> tuple[str, str]:
+    """The ``gh`` arguments of the issue-association lookup for *ticket_id*."""
+    return ("api", f"repos/{{owner}}/{{repo}}/issues/{ticket_id}")
+
+
 def make_snapshot(**overrides: Any) -> TicketSnapshot:
     """A snapshot from the observed envelope (client ``acme``, ticket ``ACM-1``)."""
     envelope = observed_issue_envelope()
@@ -91,6 +113,7 @@ def make_snapshot(**overrides: Any) -> TicketSnapshot:
                 body=raw["body"],
                 agent_authored=False,
                 minimized=bool(raw.get("isMinimized")),
+                author_association=raw["authorAssociation"],
             )
         )
     fields: dict[str, Any] = {
@@ -101,6 +124,7 @@ def make_snapshot(**overrides: Any) -> TicketSnapshot:
         "title": envelope["title"],
         "body": envelope["body"],
         "comments": comments,
+        "author_association": "OWNER",
     }
     fields.update(overrides)
     return TicketSnapshot(**fields)
@@ -116,8 +140,12 @@ def make_comment(
     agent_authored: bool = False,
     author_conflict: bool = False,
     minimized: bool = False,
+    author_association: str | None = "OWNER",
 ) -> SnapshotComment:
-    """One snapshot comment; ``author`` defaults to ``author_id`` (RFC 0019 T2)."""
+    """One snapshot comment; ``author`` defaults to ``author_id`` (RFC 0019 T2).
+
+    The author is a repository owner unless *author_association* says otherwise.
+    """
     return SnapshotComment(
         id=comment_id,
         author_id=author_id,
@@ -127,6 +155,7 @@ def make_comment(
         agent_authored=agent_authored,
         minimized=minimized,
         author_conflict=author_conflict,
+        author_association=author_association,
     )
 
 

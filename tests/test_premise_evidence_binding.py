@@ -38,7 +38,7 @@ BINDING = (
 RECONCILIATION = "**Stale-premise reconciliation (#2343).**"
 RESOLUTION_GATE = (
     "**Resolution gate (checked second, after the Impact gate and ahead of the "
-    "three-way split, #1411).**"
+    "three-way split).**"
 )
 MALFORMED_VERIFIED_TALLY = (
     "**Malformed-verified tally (additive, no new bucket, #2432).**"

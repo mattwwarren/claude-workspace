@@ -395,17 +395,17 @@ elements:
   plan.body-comment-precedence:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "cw reads the snapshot through the trust evaluator; a marker-bearing body section outranks marker comments; the rule text is rendered from the doc, and cw supplies only the source identity and the friction line"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "cw reads the snapshot through the trust evaluator; a body section that binds outranks marker comments; cw injects the text that binds, beside the row entries, and records the friction lines"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.1-marker-comment:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "newest is the last marker comment in snapshot order, with the multi-marker friction line; the rule text is rendered from the doc, and cw supplies only the source identity and the friction line"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "newest is the last marker comment in snapshot order, with the multi-marker friction line; cw injects the text that binds, beside the row entries, and records the friction lines"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.resolutions-grant-filter:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "cw counts only the marker comments that bind for operator_grant, before newest-wins"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "cw counts only the marker comments that bind for preflight_resolutions, before newest-wins, and names each one that does not bind"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.spawn-plan-agent:
     cells:

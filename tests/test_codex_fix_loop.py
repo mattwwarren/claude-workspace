@@ -107,6 +107,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_fix_loop.constraints import OperatorConstraints
     from cw.codex_runner import CodexRunner
     from cw.review_findings import ReviewerFindingsDocument
     from tests._codex_review_helpers import ServedSnapshot
@@ -3133,6 +3134,7 @@ _LOCK_CONTENT = "import threading\n_L = threading.Lock()\n"
 _FOO_BAR_CONTENT = "def foo_bar():\n    pass\n"
 _LOGIN = "operator-login"
 _DRIVER_LOGGER = "cw.codex_fix_loop._driver"
+_FOO_BAR_ID = "IC_kwDOPLACEHOLDER000000077"
 _CONSTRAINTS_HEADING = "## Binding Operator Constraints"
 
 
@@ -3150,7 +3152,7 @@ def _foo_bar_comment() -> dict[str, object]:
             "<!-- auto-dev-preflight-resolutions -->"
         ),
         "createdAt": "2026-10-08T00:00:00Z",
-        "id": "IC_kwDOPLACEHOLDER000000077",
+        "id": _FOO_BAR_ID,
     }
 
 
@@ -3398,21 +3400,50 @@ class TestConstraintsThroughLoop:
         assert "new.py:1 adds foo_bar" in out.blocker.details
         assert git_in(worktree, "rev-parse", "HEAD") == head_before
 
-    def test_operator_login_none_fails_closed_no_constraints(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    def test_a_qualifying_comment_binds_without_a_login(
+        self,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
+        """The operator login is not consulted, so an unresolved one costs nothing."""
         worktree = _worktree(make_git_repo, "wt-constraint-nologin")
         served = _serve_comments(monkeypatch, [_foo_bar_comment()], login=None)
-        runner = _FixLoopRunner(
-            [_MF_DOC, _CLEAN_DOC], fix_behaviors=[_editor("new.py", _FOO_BAR_CONTENT)]
-        )
+        runner = _foo_bar_runner()
 
         out, _ = _run_loop(
             runner, worktree, session_id="s-c-nologin", snapshots=served.ctx
         )
 
+        assert out.blocker is not None
+        assert out.blocker.reason == CODEX_FIX_CONSTRAINT_VIOLATION
+        assert _CONSTRAINTS_HEADING in _fix_prompts(runner)[0]
+        assert not [r for r in _driver_records(caplog) if "login" in r.getMessage()]
+
+    def test_an_unset_tracker_enforces_no_comment_prohibition(
+        self,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-constraint-unset")
+        served = _serve_comments(
+            monkeypatch,
+            [{**_foo_bar_comment(), "authorAssociation": None}],
+            github=False,
+            holds_claims=True,
+            operator_ids=(_LOGIN,),
+        )
+        runner = _foo_bar_runner()
+
+        out, _ = _run_loop(
+            runner, worktree, session_id="s-c-unset", snapshots=served.ctx
+        )
+
         assert out.status == "stage_complete"
         assert _CONSTRAINTS_HEADING not in _fix_prompts(runner)[0]
+        assert "association_unknown" in caplog.text
+        assert _source_of(out) is OperatorConstraintsSource.TRACKER_UNREADABLE
 
 
 def _marker_comment(token: str, created_at: str, comment_id: str) -> dict[str, object]:
@@ -3427,22 +3458,24 @@ def _marker_comment(token: str, created_at: str, comment_id: str) -> dict[str, o
 
 
 class TestConstraintsOffGitHubThroughLoop:
-    """#3712: off GitHub the evaluator binds by operator id, not by login."""
+    """On a declared non-GitHub tracker any commenter's prohibitions bind."""
 
-    def test_an_operator_id_comment_binds_without_a_resolved_login(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("operator_ids", [(), (_LOGIN,), ("someone-else",)])
+    def test_any_commenter_binds_whatever_the_operator_ids(
+        self,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+        operator_ids: tuple[str, ...],
     ) -> None:
         worktree = _worktree(make_git_repo, "wt-mcp-constraint")
         served = _serve_comments(
             monkeypatch,
-            [_foo_bar_comment()],
+            [{**_foo_bar_comment(), "authorAssociation": None}],
             login=None,
             github=False,
-            operator_ids=(_LOGIN,),
+            operator_ids=operator_ids,
         )
-        runner = _FixLoopRunner(
-            [_MF_DOC, _CLEAN_DOC], fix_behaviors=[_editor("new.py", _FOO_BAR_CONTENT)]
-        )
+        runner = _foo_bar_runner()
 
         out, _ = _run_loop(
             runner, worktree, session_id="s-mcp-constraint", snapshots=served.ctx
@@ -3453,29 +3486,9 @@ class TestConstraintsOffGitHubThroughLoop:
         assert _CONSTRAINTS_HEADING in _fix_prompts(runner)[0]
         assert _source_of(out) is OperatorConstraintsSource.COMMENT
 
-    def test_a_comment_by_a_non_operator_id_binds_nothing(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        worktree = _worktree(make_git_repo, "wt-mcp-constraint-other")
-        served = _serve_comments(
-            monkeypatch,
-            [_foo_bar_comment()],
-            login=None,
-            github=False,
-            operator_ids=("someone-else",),
-        )
-        runner = _FixLoopRunner([_MF_DOC, _CLEAN_DOC])
-
-        out, _ = _run_loop(
-            runner, worktree, session_id="s-mcp-other", snapshots=served.ctx
-        )
-
-        assert out.status == "stage_complete"
-        assert _CONSTRAINTS_HEADING not in _fix_prompts(runner)[0]
-        assert _source_of(out) is OperatorConstraintsSource.NONE
-
+    @pytest.mark.parametrize("github", [True, False], ids=["github", "declared"])
     def test_the_newest_comment_is_the_last_in_snapshot_order(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, github: bool
     ) -> None:
         """Never a string ``max`` over ``createdAt``: the later-in-order comment
         wins even though its timestamp sorts lower."""
@@ -3485,9 +3498,7 @@ class TestConstraintsOffGitHubThroughLoop:
                 _marker_comment("older_tok", "2026-10-09T00:00:00Z", "c1"),
                 _marker_comment("newer_tok", "2026-10-01T00:00:00Z", "c2"),
             ],
-            login=None,
-            github=False,
-            operator_ids=(_LOGIN,),
+            github=github,
         )
 
         loaded = _load(served)
@@ -3495,24 +3506,8 @@ class TestConstraintsOffGitHubThroughLoop:
         assert loaded is not None
         assert loaded.forbidden_tokens == frozenset({"newer_tok"})
 
-    def test_github_still_takes_the_max_created_at(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        served = _serve_comments(
-            monkeypatch,
-            [
-                _marker_comment("older_tok", "2026-10-09T00:00:00Z", "c1"),
-                _marker_comment("newer_tok", "2026-10-01T00:00:00Z", "c2"),
-            ],
-        )
 
-        loaded = _load(served)
-
-        assert loaded is not None
-        assert loaded.forbidden_tokens == frozenset({"older_tok"})
-
-
-def _load(served: ServedSnapshot) -> object:
+def _load(served: ServedSnapshot) -> OperatorConstraints | None:
     return _driver._load_constraints(served.snapshot, served.ctx, _task(), None)
 
 
@@ -3540,12 +3535,40 @@ class TestLoadConstraintsObservability:
         )
         assert record.args == ("T-1",)
 
-    def test_operator_login_none_logs_warning(
+    @pytest.mark.parametrize(
+        ("comments", "served_kwargs", "source", "reason"),
+        [
+            ([{"authorAssociation": "NONE"}], {}, _FOO_BAR_ID, "author_untrusted"),
+            ([{"authorAssociation": None}], {}, _FOO_BAR_ID, "association_unknown"),
+            (
+                [],
+                {"body": RESOLUTIONS_MARKER, "body_association": "NONE"},
+                "body",
+                "author_untrusted",
+            ),
+            (
+                [],
+                {"body": RESOLUTIONS_MARKER, "body_association": None},
+                "body",
+                "association_unknown",
+            ),
+        ],
+        ids=["comment", "comment-unknown", "body", "body-unknown"],
+    )
+    def test_a_marker_that_does_not_bind_logs_one_warning(
         self,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
+        comments: list[dict[str, object]],
+        served_kwargs: dict[str, Any],
+        source: str,
+        reason: str,
     ) -> None:
-        served = _serve_comments(monkeypatch, _observed_comments(), login=None)
+        served = _serve_comments(
+            monkeypatch,
+            [{**_foo_bar_comment(), **c} for c in comments],
+            **served_kwargs,
+        )
 
         with caplog.at_level(logging.INFO, logger=_DRIVER_LOGGER):
             loaded = _load(served)
@@ -3553,11 +3576,22 @@ class TestLoadConstraintsObservability:
         (record,) = _driver_records(caplog)
         assert loaded is None
         assert record.levelname == "WARNING"
-        assert record.msg == (
-            "codex fix loop: operator login unresolved (ticket=%s); marker "
-            "comments are ignored (fail closed)"
-        )
-        assert record.args == ("T-1",)
+        assert record.args == ("T-1", source, reason)
+        assert "does not bind" in record.getMessage()
+
+    def test_a_binding_or_unmarked_body_logs_nothing(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        bodies: list[dict[str, Any]] = [
+            {"body": RESOLUTIONS_MARKER},
+            {"body": "plain", "body_association": "NONE"},
+        ]
+        for kwargs in bodies:
+            served = _serve_comments(monkeypatch, [], **kwargs)
+            assert _load(served) is None
+        assert _driver_records(caplog) == []
 
     def test_marker_comment_with_zero_tokens_logs_warning(
         self,
@@ -3579,6 +3613,7 @@ class TestLoadConstraintsObservability:
             "IC_kwDOPLACEHOLDER000000077",
             "T-1",
             "2026-10-08T00:00:00Z",
+            _LOGIN,
         )
 
     def test_active_constraints_log_info(
@@ -3591,17 +3626,20 @@ class TestLoadConstraintsObservability:
         with caplog.at_level(logging.INFO, logger=_DRIVER_LOGGER):
             loaded = _load(served)
 
-        (record,) = _driver_records(caplog)
+        # The agent-marked scan quotes the marker, so it is named as not binding.
+        unbound, record = _driver_records(caplog)
+        assert unbound.args is not None
+        assert "agent_authored" in unbound.args
         assert loaded is not None
         assert record.levelname == "INFO"
         assert record.msg == (
             "codex fix loop: operator constraints active (ticket=%s, "
-            "comment_created_at=%s, tokens=%d, kinds=%d)"
+            "comment_created_at=%s, author=%s, tokens=%d, kinds=%d)"
         )
         # #3204: the observed comment's `;` after "A7" now cuts the Deferred
         # sentence before `TicketTask`, so tokens drop {TicketTask, sessions_lock}
         # to {sessions_lock}. Kinds stay {LOCK}.
-        assert record.args == ("T-1", "2026-10-07T22:06:12Z", 1, 1)
+        assert record.args == ("T-1", "2026-10-07T22:06:12Z", _LOGIN, 1, 1)
 
     def test_no_marker_comment_logs_nothing(
         self,
@@ -3841,12 +3879,12 @@ class TestRowConstraintsObservability:
         )
         assert record.args == ("T-1", 1)
 
-    def test_login_none_logs_the_comment_warning_then_the_row_line(
+    def test_no_snapshot_logs_the_comment_warning_then_the_row_line(
         self,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        served = _serve_comments(monkeypatch, [], login=None)
+        served = _serve_comments(monkeypatch, None)
 
         with caplog.at_level(logging.INFO, logger=_DRIVER_LOGGER):
             loaded = _driver._load_constraints(
@@ -3855,7 +3893,7 @@ class TestRowConstraintsObservability:
 
         warning, info = _driver_records(caplog)
         assert loaded is not None
-        assert "operator login unresolved" in warning.getMessage()
+        assert "comments unavailable" in warning.getMessage()
         assert info.levelname == "INFO"
         assert "row constraints active" in info.getMessage()
 
@@ -4718,8 +4756,8 @@ class TestOperatorConstraintsSourceStamp:
             (False, None, (), OperatorConstraintsSource.TRACKER_UNREADABLE),
             # No readable snapshot on GitHub: the absence proves nothing.
             (True, None, (), OperatorConstraintsSource.TRACKER_UNREADABLE),
-            # A snapshot off GitHub with no operator_ids binds nothing.
-            (False, [], (), OperatorConstraintsSource.TRACKER_UNREADABLE),
+            # A declared non-GitHub snapshot is readable without operator_ids.
+            (False, [], (), OperatorConstraintsSource.NONE),
         ],
     )
     def test_clean_exit_carries_the_source(

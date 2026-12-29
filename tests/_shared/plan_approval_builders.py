@@ -21,7 +21,9 @@ from cw.plan_fingerprint import LeadingBlock
 from tests._backend_mcp_helpers import codex_tracker_client
 from tests._shared.bindings_builders import bindings_github_cli
 from tests._shared.ticket_context import (
+    issue_api_args,
     issue_envelope_json,
+    issue_object_json,
     make_comment,
     make_snapshot_from,
 )
@@ -140,6 +142,7 @@ def parked_with_token(
     if with_token:
         comments.append(("c9", token_body(), APPROVAL_AT))
     h.gh.reply(*VIEW, stdout=issue_envelope_json(comments))
+    h.gh.reply(*issue_api_args(TICKET), stdout=issue_object_json())
     # The seeded row's client name, so the findings ledger finds the row
     # (#4254): a binding ledger write that cannot find it blocks.
     client = codex_tracker_client(h.worktree).model_copy(update={"name": SEEDED_CLIENT})

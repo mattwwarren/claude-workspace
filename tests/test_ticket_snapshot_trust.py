@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
-from cw.gh import PIPELINE_FIXED_HEADERS
+from cw.gh import AGENT_COMMENT_MARKER, PIPELINE_FIXED_HEADERS
 from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX
 from cw.ticket_snapshot import Purpose, SnapshotContext, bound_comments
 from cw.ticket_snapshot._trust import GRANT_PURPOSES, build_trust_report
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 OPERATOR = "operator"
 GITHUB = SnapshotContext(operator_ids=(OPERATOR,), github=True)
-OTHER = SnapshotContext(operator_ids=(OPERATOR,))
+OTHER = SnapshotContext(operator_ids=(OPERATOR,), holds_claims=False)
 BOTH = pytest.mark.parametrize("ctx", [GITHUB, OTHER], ids=["github", "other"])
 SPEC_PLAN = "<!-- plan-spec-reviewed: 2026-12-28 v1 -->\nplan text"
 SOUNDNESS_PLAN = "<!-- plan-soundness-reviewed: 2026-12-28 v1 -->\nplan text"
@@ -132,6 +132,13 @@ def test_two_comments_sharing_an_id_are_reported_separately() -> None:
 def test_a_conflicted_comment_binds_nowhere_off_github() -> None:
     entry = _entry(make_comment(author_conflict=True), ctx=OTHER)
     assert entry["author_conflict"] is True
+    reasons = {name: result["reason"] for name, result in entry["bindings"].items()}
+    # The resolutions rule names what the comment is before who wrote it.
+    assert reasons.pop("constraints") == "not_resolutions"
+    assert reasons.pop("preflight_resolutions") == "not_resolutions"
+    assert set(reasons.values()) == {"author_conflict"}
+    marked = make_comment(author_conflict=True, body=RESOLUTIONS_MARKER)
+    entry = _entry(marked, ctx=OTHER)
     assert {result["reason"] for result in entry["bindings"].values()} == {
         "author_conflict"
     }
@@ -258,7 +265,7 @@ def test_the_approval_audit_comment_grants_nothing_as_an_operator(
 def test_an_unreadable_row_withholds_every_grant_and_keeps_what_holds(
     ctx: SnapshotContext,
 ) -> None:
-    entry = _entry(make_comment(), ctx=ctx, readable=False)
+    entry = _entry(make_comment(body=RESOLUTIONS_MARKER), ctx=ctx, readable=False)
     assert entry["grants"] == []
     assert entry["holds"] is True
     for purpose in Purpose:
@@ -270,3 +277,75 @@ def test_an_unresolved_login_is_named_for_the_approved_plan() -> None:
     entry = _entry(make_comment(body=SPEC_PLAN), ctx=GITHUB, gh_login=None)
     assert _reason(entry, Purpose.APPROVED_PLAN) == "login_unresolved"
     assert "approved_plan" not in entry["grants"]
+
+
+# --- the pre-flight resolutions comment and body (RFC 0028 C1a, #4653) ---
+
+RESOLUTIONS = f"R1: do X\n{RESOLUTIONS_MARKER}"
+UNSET = SnapshotContext(operator_ids=(OPERATOR,), holds_claims=True)
+
+
+@BOTH
+def test_a_resolutions_comment_gets_the_new_grant(ctx: SnapshotContext) -> None:
+    entry = _entry(make_comment(body=RESOLUTIONS), ctx=ctx)
+    assert entry["grants"] == [*TEXT_GRANTS, "preflight_resolutions"]
+    assert "preflight_resolutions" not in _entry(make_comment(), ctx=ctx)["grants"]
+
+
+@pytest.mark.parametrize(
+    ("comment", "kwargs", "reason"),
+    [
+        (
+            make_comment("c", body=RESOLUTIONS, author_association="NONE"),
+            {},
+            "author_untrusted",
+        ),
+        (
+            make_comment("c", body=RESOLUTIONS, author_association=None),
+            {},
+            "association_unknown",
+        ),
+        (
+            make_comment(
+                "c", body=f"{RESOLUTIONS}\n{AGENT_COMMENT_MARKER}", agent_authored=True
+            ),
+            {},
+            "agent_authored",
+        ),
+        (make_comment("c", body=RESOLUTIONS), {"claimed": ["c"]}, "claimed"),
+        (make_comment("c", body=RESOLUTIONS), {"hold": True}, "claim_held"),
+        (make_comment("c", body=RESOLUTIONS), {"readable": False}, "undetermined"),
+    ],
+)
+def test_the_new_grant_is_refused_with_its_reason(
+    comment: SnapshotComment, kwargs: dict[str, Any], reason: str
+) -> None:
+    entry = _entry(comment, ctx=GITHUB, **kwargs)
+    assert "preflight_resolutions" not in entry["grants"]
+    assert _reason(entry, Purpose.PREFLIGHT_RESOLUTIONS) == reason
+
+
+@pytest.mark.parametrize(
+    ("ctx", "association", "reason"),
+    [
+        (GITHUB, "OWNER", "bound"),
+        (GITHUB, "NONE", "author_untrusted"),
+        (GITHUB, None, "association_unknown"),
+        (OTHER, None, "bound"),
+        (UNSET, None, "association_unknown"),
+        (SnapshotContext(), "OWNER", "association_unknown"),
+    ],
+)
+def test_the_body_keys_say_whether_and_why(
+    ctx: SnapshotContext, association: str | None, reason: str
+) -> None:
+    report = build_trust_report(
+        make_snapshot_from([], body="no marker", author_association=association),
+        ctx,
+        claimed_ids=frozenset(),
+        claim_hold=True,
+        readable=False,
+        gh_login=None,
+    )
+    assert report["body_resolutions_reason"] == reason
+    assert report["body_resolutions_bind"] is (reason == "bound")

@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from cw.models import ClientConfig, TicketTask
 
 __all__ = [
+    "ASSOCIATION_UNKNOWN_HINT",
     "PARK_HEADER",
     "PLAN_COMMENT_KIND",
     "CommentNotes",
@@ -42,6 +43,12 @@ __all__ = [
 PLAN_COMMENT_KIND: Final = "plan"
 
 PARK_HEADER: Final = "## Pending Verification Scan"
+
+#: Why a resolutions comment or body with no recorded author association failed.
+ASSOCIATION_UNKNOWN_HINT: Final = (
+    "no author association recorded: the lookup may have failed, or check that "
+    "tracking.primary.system is github-issues"
+)
 
 
 def _item_lines(number: int, item: dict[str, Any], lead_keys: Sequence[str]) -> str:
@@ -77,37 +84,48 @@ class CommentNotes:
     *comments_need_snapshot* is true off GitHub, where only a comment cw's
     snapshot binds closes an item. *comment_path* is false when no comment can
     approve (no ``operator_ids``); *unbound_reason* says why a token comment did
-    not bind.
+    not bind. *body_association_unknown* is true when the ticket body's
+    resolutions section did not bind because its author's association is unknown.
     """
 
     comments_need_snapshot: bool = False
     comment_path: bool = True
     unbound_reason: str | None = None
+    body_association_unknown: bool = False
 
 
 _DEFAULT_NOTES: Final = CommentNotes()
 
 
-def _how_to_answer(
-    ticket_id: str, client_name: str, *, comments_need_snapshot: bool
-) -> str:
-    if comments_need_snapshot:
-        return (
-            "### How to answer\n\n"
-            f"Run `cw dev-queue resolve {ticket_id} -c {client_name}` to answer each "
-            "numbered item above on the dev-queue row (no tracker comment needed). "
-            "On this tracker a ticket comment closes an item only when cw's ticket "
-            "snapshot lists it as a binding operator comment, so with no snapshot on "
-            "the row no comment closes anything. A ticket-body Pre-flight "
-            "Resolutions section is still read, but the dev-queue row outranks it."
-        )
-    return (
+def _how_to_answer(ticket_id: str, client_name: str, *, notes: CommentNotes) -> str:
+    text = (
         "### How to answer\n\n"
         f"Run `cw dev-queue resolve {ticket_id} -c {client_name}` to answer each "
         "numbered item above on the dev-queue row (no tracker comment needed). "
-        "An operator Pre-flight Resolutions comment or ticket-body section is "
-        "also read as a resolutions source, but the dev-queue row outranks both."
     )
+    if notes.comments_need_snapshot:
+        text += (
+            "On this tracker a ticket comment closes an item only when cw's ticket "
+            "snapshot lists it as a binding operator comment or as the Pre-flight "
+            "Resolutions comment, so with no snapshot on the row no comment closes "
+            "anything. The newest Pre-flight Resolutions comment binds whoever wrote "
+            "it, unless an agent did; a ticket-body Pre-flight Resolutions section "
+            "binds in its place. The dev-queue row wins point by point over either."
+        )
+    else:
+        text += (
+            "The newest Pre-flight Resolutions comment by an owner, member or "
+            "collaborator of the repository is also read, unless an agent wrote it; "
+            "a ticket-body Pre-flight Resolutions section binds in its place when "
+            "the issue's author is one of them. The dev-queue row wins point by "
+            "point over either."
+        )
+    if notes.body_association_unknown:
+        text += (
+            "\n\nThe ticket body's Pre-flight Resolutions section did not bind: "
+            f"{ASSOCIATION_UNKNOWN_HINT}."
+        )
+    return text
 
 
 def _comment_approval(ticket_id: str, client_name: str, notes: CommentNotes) -> str:
@@ -205,7 +223,7 @@ def render_park_comment(
             _how_to_answer(
                 ticket_id,
                 client_name,
-                comments_need_snapshot=comments.comments_need_snapshot,
+                notes=comments,
             )
         )
     if advisory_findings:

@@ -1,10 +1,12 @@
 """Build a :class:`TicketSnapshot` from GitHub or from a model-reported stdin document.
 
-GitHub (``github-issues`` clients) is fetched here, one ``gh`` call, with no
-lock held (ADR-0019). The stdin path is for every other tracker: the document
-is cw-defined but its content is model-reported by RFC design (RFC 0019
-trust-cost mitigation 4), so ``agent_authored`` is computed by cw from each
-body and is never accepted from the caller.
+GitHub (``github-issues`` clients) is fetched here, with no lock held (ADR-0019):
+one ``gh issue view`` call, and one ``gh api`` lookup (retried once) of the issue
+author's association, which decides whether a resolutions section in the body
+binds (:mod:`cw.ticket_snapshot._binding`). The stdin path is for every other
+tracker: the document is cw-defined but its content is model-reported by RFC
+design (RFC 0019 trust-cost mitigation 4), so ``agent_authored`` is computed by cw
+from each body and is never accepted from the caller. Nor is an author association.
 
 Caps are enforced by the store writer (``enforce_caps``), never truncated here.
 A pydantic ``ValidationError`` becomes :class:`SnapshotRefusedError` naming
@@ -13,13 +15,18 @@ ticket text reaches an exception message, the CLI output or a log.
 """
 
 import json
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from cw.gh.issues import fetch_issue_snapshot, is_agent_authored
+from cw.gh.issues import (
+    fetch_issue_author_association,
+    fetch_issue_snapshot,
+    is_agent_authored,
+)
 from cw.gh.runner import FETCH_COMMENTS_TIMEOUT
 from cw.ticket_snapshot._models import (
     SnapshotComment,
@@ -27,6 +34,8 @@ from cw.ticket_snapshot._models import (
     TicketSnapshot,
     normalize_ticket_id,
 )
+
+_log = logging.getLogger(__name__)
 
 
 class StdinComment(BaseModel):
@@ -81,6 +90,7 @@ def _gh_comment(raw: Any) -> SnapshotComment:
     if not isinstance(minimized, bool):
         msg = "gh comment isMinimized is not a boolean"
         raise SnapshotRefusedError(msg)
+    association = raw.get("authorAssociation")
     return SnapshotComment(
         id=comment_id,
         author_id=author_login,
@@ -89,6 +99,7 @@ def _gh_comment(raw: Any) -> SnapshotComment:
         body=body,
         agent_authored=is_agent_authored(body),
         minimized=minimized,
+        author_association=association if isinstance(association, str) else None,
     )
 
 
@@ -119,8 +130,23 @@ def _gh_text(data: dict[str, Any], key: str, *, nullable: bool) -> str | None:
     return value
 
 
+def _issue_association(ticket_id: str, cwd: Path) -> str | None:
+    """The issue author's association; an unknown one is logged, never refused."""
+    association = fetch_issue_author_association(
+        ticket_id, FETCH_COMMENTS_TIMEOUT, cwd=cwd
+    )
+    if association is None:
+        _log.warning(
+            "ticket snapshot: issue author association unknown ticket_id=%s; the "
+            "lookup may have failed, so a resolutions section in the body does not "
+            "bind",
+            ticket_id,
+        )
+    return association
+
+
 def snapshot_from_github(ticket_id: str, client: str, cwd: Path) -> TicketSnapshot:
-    """Fetch the issue live (one ``gh`` call, no lock) and map it to a snapshot."""
+    """Fetch the issue live (no lock) and map it to a snapshot."""
     normalized = normalize_ticket_id(ticket_id)
     data = fetch_issue_snapshot(normalized, FETCH_COMMENTS_TIMEOUT, cwd=cwd)
     if data is None:
@@ -139,6 +165,7 @@ def snapshot_from_github(ticket_id: str, client: str, cwd: Path) -> TicketSnapsh
         title=_gh_text(data, "title", nullable=False) or "",
         body=_gh_text(data, "body", nullable=False) or "",
         comments=comments,
+        author_association=_issue_association(normalized, cwd),
     )
 
 

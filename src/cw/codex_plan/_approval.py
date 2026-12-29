@@ -183,7 +183,8 @@ def approving_comment(
 
     The approving comment is the latest approver-identity comment carrying the
     token. It must follow a park, be the last operator comment (not stale), and
-    not also settle items or carry resolutions.
+    not also settle items or carry resolutions. The resolutions comment a turn
+    gets counts as carrying them even when a row entry names the round's source.
     """
     if not observation.observed:
         return None
@@ -194,7 +195,10 @@ def approving_comment(
     candidate = token_entries[-1].id
     if is_stale(stream, candidate) or not follows_park(stream, candidate):
         return None
-    if is_double_duty(candidate, settled_sources, resolutions_source):
+    delivered = observation.delivered_comment
+    if is_double_duty(candidate, settled_sources, resolutions_source) or (
+        delivered is not None and str(delivered["id"]) == candidate
+    ):
         return None
     return candidate
 

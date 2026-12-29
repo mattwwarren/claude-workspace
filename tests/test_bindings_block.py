@@ -371,7 +371,10 @@ def test_bindings_block_for_resolves_the_project_tracker(tmp_path: Path) -> None
 
 # -- operator ids (RFC 0019 T2) ----------------------------------------------
 
-_IDS_LINE_PREFIX = "Operator ids (a comment binds only when its author id is listed): "
+_IDS_LINE_PREFIX = (
+    "Operator ids (a comment binds only when its author id is listed; the pre-flight "
+    "resolutions comment does not need it): "
+)
 
 
 def test_operator_ids_line_renders_for_a_non_github_binding() -> None:

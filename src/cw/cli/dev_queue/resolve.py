@@ -23,10 +23,10 @@ import click
 from cw.cli._base import handle_errors
 from cw.cli._caller_comment import echo_comment_for_caller, removed_option
 from cw.cli._worker_guard import refuse_inside_dispatch_worker
-from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
 from cw.config import load_orchestrator_config
 from cw.dev_queue import record_operator_resolution, resolve_client
 from cw.exceptions import CwError
+from cw.gh.issues import RESOLUTIONS_MARKER
 
 from ._group import dev_queue
 from ._loop_warning import warn_if_dispatch_loop_stale

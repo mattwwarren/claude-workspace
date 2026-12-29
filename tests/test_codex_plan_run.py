@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ from cw.auto_dev_result import AutoDevResult
 from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_plan_stage
 from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
+from cw.codex_plan._prompt import TICKET_TEXT_MAX_CHARS
 from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH
 from cw.codex_plan._revise import REVISION_HEADER
 from cw.codex_plan._settle import DEFERRED_STUB
@@ -42,6 +44,7 @@ from cw.models import (
     StageExecutorConfig,
 )
 from cw.models.bindings import Bindings
+from cw.models.operator_resolution import OperatorResolution
 from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.posted_comment import ClaimedComment
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
@@ -75,6 +78,11 @@ from tests._shared.cli_preflight import (
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.outbox_builders import entries_for
 from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
+from tests._shared.ticket_context import (
+    issue_api_args,
+    issue_envelope_json,
+    issue_object_json,
+)
 from tests._tool_fakes import (
     CodexReply,
     FakeGhCli,
@@ -969,6 +977,7 @@ def test_prefetch_failure_is_plan_missing_context(
     result = h.run()
     assert result.blocker is not None
     assert result.blocker.reason == "plan_missing_context"
+    assert result.blocker.retry_eligible is True
     assert h.runner.calls == []
 
 
@@ -1368,20 +1377,125 @@ def test_row_delivered_resolutions_are_read_from_cw_context(
     assert ".claude/cw-context.json" in str(call["stdin"])
 
 
+_HARDENING = f"## Pre-flight Resolutions\n\n1. Use blue.\n\n{OPERATOR_MARKER}"
+_ROW = OperatorResolution(
+    text="use red", recorded_at=datetime(2026, 11, 9, tzinfo=UTC), actor="o", round=1
+)
+_UNREAD_LINE = (
+    "preflight-resolutions-unread: no ticket snapshot; no ticket comment or body "
+    "section binds this turn"
+)
+
+
+def _resolutions_section(h: Harness) -> str:
+    """The binding-resolutions section of the one scan prompt."""
+    (call,) = h.plan_calls
+    name = "CW-INJECTED: Binding pre-flight resolutions ==="
+    section = str(call["stdin"]).split(f"=== BEGIN {name}\n", 1)[1]
+    return section.split(f"\n=== END {name}", 1)[0]
+
+
+def _hardened(
+    h: Harness,
+    *,
+    comment: str | None = _HARDENING,
+    body: str = "BODY",
+    comment_association: str = "OWNER",
+    recorded: bool = True,
+) -> Harness:
+    """A GitHub ticket whose snapshot and prefetch carry *comment* and *body*."""
+    envelope = json.loads(
+        issue_envelope_json(
+            [("IC_A", comment, "2026-11-10T00:00:00Z")] if comment else [], body=body
+        )
+    )
+    for entry in envelope["comments"]:
+        entry["authorAssociation"] = comment_association
+    view = ("issue", "view", TICKET, "--json")
+    h.gh.reply(*view, "body", stdout=json.dumps({"body": body}))
+    comments = json.dumps({"comments": envelope["comments"]})
+    h.gh.reply(*view, "comments", stdout=comments)
+    if recorded:
+        h.gh.reply(*view, "title,body,url,comments", stdout=json.dumps(envelope))
+        h.gh.reply(*issue_api_args(TICKET), stdout=issue_object_json())
+    return h
+
+
+@pytest.mark.parametrize("rows", [[], [_ROW]], ids=["alone", "with-a-row"])
 def test_comment_channel_resolutions_reach_the_prompt(
-    harness: Callable[..., Harness],
+    harness: Callable[..., Harness], rows: list[OperatorResolution]
 ) -> None:
-    comment = {
-        "author": {"login": "operator"},
-        "body": f"## Pre-flight Resolutions\n\n1. Use blue.\n\n{OPERATOR_MARKER}",
-        "createdAt": "2026-11-10T00:00:00Z",
-    }
-    h = harness(comments=[comment])
+    h = _hardened(harness(task_updates={"operator_resolutions": rows}))
     add_stations(add_turn(h.runner))
     result = h.run()
     assert result.status == "stage_complete"
-    (call,) = h.plan_calls
-    assert OPERATOR_MARKER in str(call["stdin"])
+    section = _resolutions_section(h)
+    assert section.startswith(_HARDENING)
+    assert ("- Round 1: use red" in section) is bool(rows)
+    assert ("win point by point" in section) is bool(rows)
+
+
+def test_a_trusted_body_section_reaches_the_prompt(
+    harness: Callable[..., Harness],
+) -> None:
+    h = _hardened(harness(), body=f"# T\n\n{_HARDENING}\n\ntail")
+    add_stations(add_turn(h.runner))
+    h.run()
+    assert _resolutions_section(h) == _HARDENING
+
+
+def test_an_untrusted_author_binds_nothing_and_says_so(
+    harness: Callable[..., Harness],
+) -> None:
+    h = _hardened(harness(), comment_association="NONE")
+    add_stations(add_turn(h.runner))
+    result = h.run()
+    assert _resolutions_section(h) == "None: no pre-flight resolution binds this turn."
+    assert (
+        "preflight-resolutions-unbound: IC_A reason=author_untrusted"
+        in result.friction_highlights
+    )
+
+
+@pytest.mark.parametrize("rows", [[], [_ROW]], ids=["alone", "with-a-row"])
+def test_an_unread_snapshot_without_a_marker_scans_and_says_nothing_was_read(
+    harness: Callable[..., Harness], rows: list[OperatorResolution]
+) -> None:
+    h = harness(task_updates={"operator_resolutions": rows})
+    add_stations(add_turn(h.runner))
+    result = h.run()
+    assert result.status == "stage_complete"
+    unread = (
+        "cw could not read a ticket snapshot: no ticket comment or body section binds "
+        "this turn."
+    )
+    expected = f"- Round 1: use red\n\n{unread}" if rows else unread
+    assert _resolutions_section(h) == expected
+    assert _UNREAD_LINE in result.friction_highlights
+
+
+@pytest.mark.parametrize("rows", [[], [_ROW]], ids=["alone", "with-a-row"])
+@pytest.mark.parametrize("where", ["comment", "body", "dropped-comment"])
+def test_an_unrecorded_snapshot_of_a_marked_ticket_parks(
+    harness: Callable[..., Harness], where: str, rows: list[OperatorResolution]
+) -> None:
+    """The marker counts wherever it is, a comment the size cap drops included."""
+    h = harness(task_updates={"operator_resolutions": rows})
+    if where == "body":
+        _hardened(h, comment=None, body=_HARDENING, recorded=False)
+    else:
+        size = TICKET_TEXT_MAX_CHARS if where == "dropped-comment" else 0
+        _hardened(h, comment=_HARDENING + "x" * size, recorded=False)
+    result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "plan_missing_context"
+    assert result.blocker.retry_eligible is True
+    assert "could not record a ticket snapshot" in result.blocker.details
+    assert "ticket snapshot not recorded" in result.blocker.details
+    assert h.runner.calls == []
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+    assert not h.draft_path().exists()
 
 
 _PRICE = ModelPrice(

@@ -234,7 +234,7 @@ def test_plan_interactive_premises_skip_askuserquestion_for_no_impact() -> None:
     line = _line_starting(
         _cmd("auto-dev-plan.md"), "   - **`PREMISES TO VERIFY — N items`** →"
     )
-    assert "skips the AskUserQuestion entirely (#2432)" in line
+    assert "skips the AskUserQuestion entirely" in line
     assert "a `NONE` without `Impact-Reason:`" in line
     assert "is still asked about" in line
 

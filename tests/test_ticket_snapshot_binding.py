@@ -7,7 +7,8 @@ pin lives in ``tests/test_finalize_findings_comment.py`` and
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -21,9 +22,12 @@ from cw.ticket_snapshot import (
     Purpose,
     SnapshotContext,
     binding_reason,
+    body_binds,
+    body_reason,
     bound_comments,
     context_for_client,
     read_for_stage,
+    unbound_resolutions,
 )
 from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
 from tests._shared.outbox_builders import client_config
@@ -47,7 +51,8 @@ def _snapshot(*comments: SnapshotComment) -> TicketSnapshot:
 
 
 def _mcp(*operator_ids: str) -> SnapshotContext:
-    return SnapshotContext(operator_ids=tuple(operator_ids), github=False)
+    """A declared non-GitHub client, as ``context_for_client`` builds one."""
+    return SnapshotContext(operator_ids=tuple(operator_ids), holds_claims=False)
 
 
 def _github(*operator_ids: str) -> SnapshotContext:
@@ -151,96 +156,192 @@ def test_voided_dispositions_mcp_bound_only() -> None:
 # --- B5/B6: constraints ---
 
 
-def _constraint(
-    snapshot: TicketSnapshot, ctx: SnapshotContext, login: str | None
-) -> str | None:
-    rows = _bound(snapshot, ctx, Purpose.CONSTRAINTS)
-    chosen = select_constraint_comment(
-        rows, operator_login=login, ticket_text=None, prefiltered=not ctx.github
-    )
-    return None if chosen is None else str(chosen["id"])
+_RESOLUTION_PURPOSES = (Purpose.CONSTRAINTS, Purpose.PREFLIGHT_RESOLUTIONS)
+_UNTRUSTED = ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "owner", "")
 
 
-def test_constraints_github_rule_unchanged() -> None:
-    snapshot = _snapshot(
-        make_comment(
-            "old", body=RESOLUTIONS_BODY, author_id="Op-Login", created_at="2026-01-02"
-        ),
-        make_comment(
-            "newest",
-            body=RESOLUTIONS_BODY,
-            author_id="Op-Login",
-            created_at="2026-01-09",
-        ),
-        make_comment(
-            "agent",
-            body=agent_marked_body(RESOLUTIONS_BODY),
-            author_id="Op-Login",
-            created_at="2026-02-01",
-        ),
-        make_comment(
-            "header",
-            body=f"## Blocking Review Findings\n{RESOLUTIONS_BODY}",
-            author_id="Op-Login",
-            created_at="2026-03-01",
-        ),
-        make_comment(
-            "stranger",
-            body=RESOLUTIONS_BODY,
-            author_id="stranger",
-            created_at="2026-04-01",
-        ),
-        make_comment(
-            "unmarked",
-            body="plain comment",
-            author_id="Op-Login",
-            created_at="2026-05-01",
-        ),
-    )
-    ctx = _github("ignored-id")
-    assert _constraint(snapshot, ctx, "Op-Login") == "newest"
-    # Exact-case compare: a differently cased login does not match on GitHub.
-    assert _constraint(snapshot, ctx, "op-login") is None
-    # An unresolved login fails closed.
-    assert _constraint(snapshot, ctx, None) is None
+def _marked(comment_id: str = "c", **kwargs: Any) -> SnapshotComment:
+    return make_comment(comment_id, **{"body": RESOLUTIONS_BODY, **kwargs})
 
 
-def test_constraints_mcp_requires_operator_id_and_uses_snapshot_order() -> None:
+def _unset(*operator_ids: str) -> SnapshotContext:
+    """A client with no declared tracker: read through gh, not the GitHub rules."""
+    return SnapshotContext(operator_ids=tuple(operator_ids), holds_claims=True)
+
+
+@pytest.mark.parametrize("purpose", _RESOLUTION_PURPOSES)
+@pytest.mark.parametrize(
+    ("comment", "github", "other"),
+    [
+        (_marked(author_association="OWNER"), "bound", "bound"),
+        (_marked(author_association="MEMBER"), "bound", "bound"),
+        (_marked(author_association="COLLABORATOR"), "bound", "bound"),
+        *[
+            (_marked(author_association=value), "author_untrusted", "bound")
+            for value in _UNTRUSTED
+        ],
+        (_marked(author_association=None), "association_unknown", "bound"),
+        (_marked(author_id=None, author=None), "bound", "bound"),
+        (
+            _marked(body=agent_marked_body(RESOLUTIONS_BODY), agent_authored=True),
+            "agent_authored",
+            "agent_authored",
+        ),
+        # A self-disclosing comment carries no marker line; cw sets the flag.
+        (_marked(agent_authored=True), "agent_authored", "agent_authored"),
+        (_marked(body="plain"), "not_resolutions", "not_resolutions"),
+        (
+            _marked(body=f"## Blocking Review Findings\n{RESOLUTIONS_BODY}"),
+            "pipeline_written",
+            "pipeline_written",
+        ),
+        (
+            _marked(
+                body="(part 1 of 2)\n\n## Pending Verification Scan\n"
+                + RESOLUTIONS_BODY
+            ),
+            "pipeline_written",
+            "pipeline_written",
+        ),
+        (
+            _marked(body=PLAN_BODY + RESOLUTIONS_BODY),
+            "pipeline_written",
+            "pipeline_written",
+        ),
+        (
+            _marked(body=f"<!-- plan-soundness-reviewed: x -->\n{RESOLUTIONS_BODY}"),
+            "pipeline_written",
+            "pipeline_written",
+        ),
+        (_marked(author_conflict=True), "author_conflict", "author_conflict"),
+    ],
+)
+def test_who_may_write_the_resolutions_comment(
+    purpose: Purpose, comment: SnapshotComment, github: str, other: str
+) -> None:
+    """One author rule for resolutions and constraints; ids and login do not count."""
+    for ids in ((), (OPERATOR,), ("someone-else",)):
+        for login in (None, OPERATOR):
+            gh_ctx = replace(_github(*ids), operator_login=login)
+            mcp_ctx = replace(_mcp(*ids), operator_login=login)
+            assert _reason(comment, gh_ctx, purpose) == github
+            assert _reason(comment, mcp_ctx, purpose) == other
+            # A ticket read through gh needs the association whatever is declared.
+            unset = replace(_unset(*ids), operator_login=login)
+            assert _reason(comment, unset, purpose) == github
+
+
+@pytest.mark.parametrize("ctx", [_github(), _unset()], ids=["gh", "unset"])
+def test_claims_refuse_resolutions_and_never_constraints(ctx: SnapshotContext) -> None:
+    comment = _marked()
+    purpose = Purpose.PREFLIGHT_RESOLUTIONS
+    assert _reason(comment, ctx, purpose, claimed=["c"]) is BindReason.CLAIMED
+    assert _reason(comment, ctx, purpose, hold=True) is BindReason.CLAIM_HELD
+    for claimed, hold in ((["c"], False), ([], True), (["c"], True)):
+        reason = _reason(comment, ctx, Purpose.CONSTRAINTS, claimed=claimed, hold=hold)
+        assert reason is BindReason.BOUND
+    # Read without the row's claims, the same comment binds; the author rule stays.
+    assert _reason(comment, ctx, purpose) is BindReason.BOUND
+    for refused in (_marked(author_association="NONE"), _marked(agent_authored=True)):
+        assert _reason(refused, ctx, purpose) is not BindReason.BOUND
+
+
+def test_a_claimed_id_is_refused_off_github_and_the_hold_is_not_applied() -> None:
+    purpose = Purpose.PREFLIGHT_RESOLUTIONS
+    assert _reason(_marked(), _mcp(), purpose, claimed=["c"]) is BindReason.CLAIMED
+    assert _reason(_marked(), _mcp(), purpose, hold=True) is BindReason.BOUND
+
+
+def test_the_newest_qualifying_comment_is_the_last_in_snapshot_order() -> None:
     snapshot = _snapshot(
         # Earlier in snapshot order but with the lexically LARGER created_at.
-        make_comment(
-            "earlier-bigger",
-            body=RESOLUTIONS_BODY,
-            author_id="U-1",
-            created_at="2026-12-31T00:00:00Z",
-        ),
-        make_comment(
-            "later-smaller",
-            body=RESOLUTIONS_BODY,
-            author_id="u-1",
+        _marked("operator", created_at="2026-12-31T00:00:00Z"),
+        _marked(
+            "member",
+            author_id="colleague",
+            author_association="MEMBER",
             created_at="2026-01-01T00:00:00Z",
         ),
-        make_comment(
-            "stranger",
-            body=RESOLUTIONS_BODY,
-            author_id="U-2",
-            created_at="2027-01-01T00:00:00Z",
-        ),
-        make_comment(
-            "agent",
-            body=agent_marked_body(RESOLUTIONS_BODY),
-            author_id="U-1",
-            agent_authored=True,
-        ),
-        make_comment(
-            "header",
-            body=f"## Blocking Review Findings\n{RESOLUTIONS_BODY}",
-            author_id="U-1",
-        ),
+        _marked("stranger", author_id="x", author_association="NONE"),
     )
-    ctx = _mcp("U-1")
-    assert _constraint(snapshot, ctx, None) == "later-smaller"
-    assert _constraint(snapshot, _mcp(), None) is None
+    rows = _bound(snapshot, _github(OPERATOR), Purpose.CONSTRAINTS)
+    assert _ids(rows) == ["operator", "member"]
+    chosen = select_constraint_comment(rows, ticket_text=None)
+    assert chosen is not None
+    assert chosen["id"] == "member"
+
+
+@pytest.mark.parametrize(
+    ("ctx", "association", "reason"),
+    [
+        (_github(), "OWNER", BindReason.BOUND),
+        (_github(), "MEMBER", BindReason.BOUND),
+        (_github(), "COLLABORATOR", BindReason.BOUND),
+        (_github(), "CONTRIBUTOR", BindReason.AUTHOR_UNTRUSTED),
+        (_github(), None, BindReason.ASSOCIATION_UNKNOWN),
+        (_unset("operator"), "OWNER", BindReason.BOUND),
+        (_unset("operator"), None, BindReason.ASSOCIATION_UNKNOWN),
+        (_mcp(), None, BindReason.BOUND),
+        (SnapshotContext(), "OWNER", BindReason.ASSOCIATION_UNKNOWN),
+        (
+            SnapshotContext(github=True, holds_claims=False),
+            "NONE",
+            BindReason.AUTHOR_UNTRUSTED,
+        ),
+    ],
+)
+def test_the_issue_body_follows_the_same_author_rule(
+    ctx: SnapshotContext, association: str | None, reason: BindReason
+) -> None:
+    snapshot = make_snapshot_from([], author_association=association)
+    assert body_reason(snapshot, ctx) is reason
+    assert body_binds(snapshot, ctx) is (reason is BindReason.BOUND)
+
+
+@pytest.mark.parametrize("ctx", [_github(), _unset(), SnapshotContext()])
+def test_no_body_binds_without_a_snapshot_on_a_ticket_read_through_gh(
+    ctx: SnapshotContext,
+) -> None:
+    assert body_reason(None, ctx) is BindReason.ASSOCIATION_UNKNOWN
+    assert body_binds(None, ctx) is False
+
+
+def test_a_declared_non_github_body_binds_without_a_snapshot() -> None:
+    assert body_binds(None, _mcp()) is True
+
+
+def test_unbound_resolutions_names_each_marker_comment_that_does_not_bind() -> None:
+    snapshot = _snapshot(
+        _marked("ok"),
+        make_comment("plain"),
+        _marked("stranger", author_association="NONE"),
+        _marked("unknown", author_association=None),
+        _marked("mine"),
+        _marked("agent", agent_authored=True),
+    )
+
+    def _pairs(purpose: Purpose, *, hold: bool) -> list[tuple[str, str]]:
+        unbound = unbound_resolutions(
+            snapshot, _github(), purpose, claimed_ids=["mine"], claim_hold=hold
+        )
+        return [(comment.id, reason.value) for comment, reason in unbound]
+
+    author = [("stranger", "author_untrusted"), ("unknown", "association_unknown")]
+    assert _pairs(Purpose.CONSTRAINTS, hold=True) == [
+        *author,
+        ("agent", "agent_authored"),
+    ]
+    assert _pairs(Purpose.PREFLIGHT_RESOLUTIONS, hold=False) == [
+        *author,
+        ("mine", "claimed"),
+        ("agent", "agent_authored"),
+    ]
+    assert _pairs(Purpose.PREFLIGHT_RESOLUTIONS, hold=True) == [
+        ("ok", "claim_held"),
+        *author,
+        ("mine", "claim_held"),
+        ("agent", "agent_authored"),
+    ]
 
 
 # --- B7/B8: approved plan ---
@@ -285,7 +386,6 @@ def test_plan_mcp_agent_marker_ignored_operator_id_required() -> None:
     [
         (Purpose.OPERATOR_TEXT, "text"),
         (Purpose.VOIDED_AND_SETTLE, "text"),
-        (Purpose.CONSTRAINTS, RESOLUTIONS_BODY),
         (Purpose.APPROVED_PLAN, PLAN_BODY),
     ],
 )
@@ -297,7 +397,9 @@ def test_null_or_blank_author_id_never_binds(
     assert _bound(snapshot, _mcp("U-1", " "), purpose) == []
 
 
-@pytest.mark.parametrize("purpose", ALL_PURPOSES)
+@pytest.mark.parametrize(
+    "purpose", [p for p in ALL_PURPOSES if p not in _RESOLUTION_PURPOSES]
+)
 def test_empty_operator_ids_binds_nothing_on_mcp(purpose: Purpose) -> None:
     snapshot = _snapshot(
         make_comment("a", body=PLAN_BODY + RESOLUTIONS_BODY, author_id="U-1"),
@@ -308,7 +410,9 @@ def test_empty_operator_ids_binds_nothing_on_mcp(purpose: Purpose) -> None:
 
 @pytest.mark.parametrize("purpose", ALL_PURPOSES)
 def test_author_conflict_is_untrusted_all_purposes(purpose: Purpose) -> None:
-    body = PLAN_BODY + RESOLUTIONS_BODY
+    # The resolutions rule refuses a plan of record, so it gets its own body.
+    marked = purpose in _RESOLUTION_PURPOSES
+    body = RESOLUTIONS_BODY if marked else PLAN_BODY
     snapshot = _snapshot(
         make_comment("flagged", body=body, author_id="U-1", author_conflict=True),
         make_comment("clean", body=body, author_id="U-1"),
@@ -358,7 +462,7 @@ def test_the_github_operator_text_rule_does_not_decide_an_approval() -> None:
 
 # --- the whole table at once: which ids bind, per rule set and claim state ---
 
-_TABLE_CLAIMED = ("reported", "plan")
+_TABLE_CLAIMED = ("reported", "plan", "res-reported")
 
 
 def _table_snapshot() -> TicketSnapshot:
@@ -371,11 +475,24 @@ def _table_snapshot() -> TicketSnapshot:
         make_comment("blank", body=" \n"),
         make_comment("plan", body=PLAN_BODY),
         make_comment("reported"),
+        make_comment("res", body=RESOLUTIONS_BODY, author_id="colleague"),
+        make_comment("res-reported", body=RESOLUTIONS_BODY, author_id="colleague"),
+        make_comment(
+            "res-stranger",
+            body=RESOLUTIONS_BODY,
+            author_id="stranger",
+            author_association="NONE",
+        ),
     )
 
 
-_EVERY_ID = ["op", "stranger", "anon", "conflict", "agent", "blank", "plan", "reported"]
-_GITHUB_TEXT = ["op", "stranger", "anon", "conflict", "plan", "reported"]
+_RES = ["res", "res-reported"]
+_ANY_RES = [*_RES, "res-stranger"]
+_EVERY_ID = [
+    *("op", "stranger", "anon", "conflict", "agent", "blank", "plan", "reported"),
+    *_ANY_RES,
+]
+_GITHUB_TEXT = ["op", "stranger", "anon", "conflict", "plan", "reported", *_ANY_RES]
 _IDENTITY = ["op", "plan", "reported"]
 _IDENTITY_OR_BLANK = ["op", "blank", "plan", "reported"]
 
@@ -385,7 +502,8 @@ _IDENTITY_OR_BLANK = ["op", "blank", "plan", "reported"]
     [
         (True, Purpose.OPERATOR_TEXT, _GITHUB_TEXT, _GITHUB_TEXT, _GITHUB_TEXT),
         (True, Purpose.VOIDED_AND_SETTLE, _EVERY_ID, _EVERY_ID, _EVERY_ID),
-        (True, Purpose.CONSTRAINTS, _EVERY_ID, _EVERY_ID, _EVERY_ID),
+        (True, Purpose.CONSTRAINTS, _RES, _RES, _RES),
+        (True, Purpose.PREFLIGHT_RESOLUTIONS, _RES, ["res"], []),
         (True, Purpose.APPROVED_PLAN, ["plan"], ["plan"], ["plan"]),
         (True, Purpose.APPROVAL_COMMENT, _IDENTITY, ["op"], []),
         (False, Purpose.OPERATOR_TEXT, _IDENTITY, _IDENTITY, _IDENTITY),
@@ -396,12 +514,13 @@ _IDENTITY_OR_BLANK = ["op", "blank", "plan", "reported"]
             ["op", "blank"],
             _IDENTITY_OR_BLANK,
         ),
+        (False, Purpose.CONSTRAINTS, _ANY_RES, _ANY_RES, _ANY_RES),
         (
             False,
-            Purpose.CONSTRAINTS,
-            _IDENTITY_OR_BLANK,
-            _IDENTITY_OR_BLANK,
-            _IDENTITY_OR_BLANK,
+            Purpose.PREFLIGHT_RESOLUTIONS,
+            _ANY_RES,
+            ["res", "res-stranger"],
+            _ANY_RES,
         ),
         (False, Purpose.APPROVED_PLAN, ["plan"], ["plan"], ["plan"]),
         (False, Purpose.APPROVAL_COMMENT, _IDENTITY, ["op"], _IDENTITY),
@@ -477,9 +596,16 @@ def test_default_snapshot_context_is_fail_closed() -> None:
     assert ctx.operator_login is None
     assert ctx.resolve is read_for_stage
     assert ctx.comments_readable is False
-    snapshot = _snapshot(make_comment("c", author_id="operator"))
+    # A marker comment and body both recorded as an owner's still bind nothing.
+    snapshot = make_snapshot_from(
+        [make_comment("c"), _marked("res")],
+        body=RESOLUTIONS_BODY,
+        author_association="OWNER",
+    )
     for purpose in ALL_PURPOSES:
         assert _bound(snapshot, ctx, purpose) == []
+    assert ctx.declared_non_github is False
+    assert body_binds(snapshot, ctx) is False
 
 
 @pytest.mark.parametrize(
@@ -524,6 +650,24 @@ def test_context_for_client_github_flag_comes_from_the_tracker_config(
     assert gh.github is True
     assert other.github is False
     assert unset.github is False
+
+
+@pytest.mark.parametrize(
+    ("bindings", "tracker", "declared"),
+    [
+        (bindings_linear_mcp(), "linear", True),
+        (Bindings(), "linear", True),
+        (Bindings(), None, False),
+        (Bindings(), "github-issues", False),
+        (bindings_github_cli(), "linear", False),
+    ],
+)
+def test_only_a_declared_other_tracker_is_declared_non_github(
+    tmp_path: Path, bindings: Bindings, tracker: str | None, declared: bool
+) -> None:
+    client = _client(tmp_path, bindings, tracker)
+    ctx = context_for_client(client, tmp_path, resolve_login=False)
+    assert ctx.declared_non_github is declared
 
 
 def test_context_for_client_takes_operator_ids_from_bindings(tmp_path: Path) -> None:
@@ -776,8 +920,8 @@ def test_text_reasons(purpose: Purpose, ctx: SnapshotContext) -> None:
 
 def test_agent_authored_is_the_reason_for_mcp_non_plan_purposes() -> None:
     agent = make_comment(agent_authored=True)
-    for purpose in (Purpose.VOIDED_AND_SETTLE, Purpose.CONSTRAINTS):
-        assert _reason(agent, _mcp(OPERATOR), purpose) is BindReason.AGENT_AUTHORED
+    reason = _reason(agent, _mcp(OPERATOR), Purpose.VOIDED_AND_SETTLE)
+    assert reason is BindReason.AGENT_AUTHORED
 
 
 def test_approved_plan_reasons() -> None:

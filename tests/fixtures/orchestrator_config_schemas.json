@@ -2752,7 +2752,7 @@
     },
     "TicketsBinding": {
      "additionalProperties": false,
-     "description": "The ``tickets`` role: a tracker system, plus operator ids and preflight.\n\n``operator_ids`` are the operator's identities on the tracker, kept\nexactly as written (no normalisation, no dedupe). The trust evaluator\n(``cw.ticket_snapshot._binding``) reads them casefolded at evaluation: on a\nnon-GitHub tracker a comment binds when its ``author_id`` is one of them;\non GitHub an entry is the commenter's login and the list authorizes only a\nplan-approval comment token (``Purpose.APPROVAL_COMMENT``, #3465). Empty\n(the default) binds nothing, so an operator opts in. ``preflight`` is\nalways present and off by default.",
+     "description": "The ``tickets`` role: a tracker system, plus operator ids and preflight.\n\n``operator_ids`` are the operator's identities on the tracker, kept\nexactly as written (no normalisation, no dedupe). The trust evaluator\n(``cw.ticket_snapshot._binding``) reads them casefolded at evaluation: on a\nnon-GitHub tracker a comment binds when its ``author_id`` is one of them;\non GitHub an entry is the commenter's login and the list authorizes only a\nplan-approval comment token (``Purpose.APPROVAL_COMMENT``, #3465). Empty\n(the default) binds nothing, so an operator opts in. The approval,\noperator-text and grant rules read the list; the pre-flight resolutions\ncomment, the ticket body's section and the fix-loop constraints do not (they\nneed a trusted GitHub association or a declared non-GitHub tracker).\n``preflight`` is\nalways present and off by default.",
      "properties": {
       "system": {
        "anyOf": [

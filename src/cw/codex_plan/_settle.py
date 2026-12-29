@@ -25,6 +25,7 @@ from itertools import groupby
 from typing import TYPE_CHECKING, Final
 
 from cw.codex_plan._post import PARK_HEADER
+from cw.gh.issues import unlabelled
 from cw.plan_fingerprint import settled_line
 from cw.plan_review import ITEM_ID, ROW_SETTLEMENT_PREFIX
 from cw.tracker_post import strip_trailing_marker
@@ -41,8 +42,6 @@ _DEFERRED_HEADING: Final = "## Deferred Premises"
 
 _ALT_TOKEN = re.compile(r"ALT-(?P<letter>[a-z])")
 _NUMBERED_LINE = re.compile(r"^(?P<number>[0-9]+)\. ")
-#: The ``(part i of n)`` label ``cw.tracker_post.wrap_part`` puts first in a split.
-_PART_LABEL = re.compile(r"\(part (?P<index>[0-9]+) of (?P<total>[0-9]+)\)\n\n")
 
 
 @dataclass(frozen=True)
@@ -68,15 +67,6 @@ class ParkState:
                 block.append(follower)
             return "\n".join(block)
         return None
-
-
-def unlabelled(body: str) -> tuple[str, int, int]:
-    """``(text, index, total)``: the body past its part label; unlabelled is 1 of 1."""
-    text = body.lstrip()
-    match = _PART_LABEL.match(text)
-    if match is None:
-        return text, 1, 1
-    return text[match.end() :], int(match["index"]), int(match["total"])
 
 
 def _is_park_comment(comment: SnapshotComment) -> bool:
@@ -268,7 +258,6 @@ __all__ = [
     "ParkState",
     "SettleOutcome",
     "park_state",
-    "unlabelled",
     "unresolved_stubs",
     "validate_settlements",
 ]

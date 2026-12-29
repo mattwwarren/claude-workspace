@@ -2064,6 +2064,15 @@ marker is injected into the plan agent's prompt as a `## Binding Pre-flight
 Resolutions` list of constraints. `/harden-ticket` appends the marker
 automatically.
 
+The author counts too. On GitHub the comment, or the issue whose body carries the
+section, must be written by an owner, member or collaborator of the repository.
+On a declared non-GitHub tracker any commenter qualifies, with or without
+`operator_ids`. A client with no `tracking.primary.system` may bind nothing from
+the ticket, so declare it. Each marker that does not bind adds a
+`preflight-resolutions-unbound: <comment id|body> reason=<reason>` friction line.
+When the row also holds `cw dev-queue resolve` answers, the plan gets both and the
+row wins point by point.
+
 **A hand-written resolutions comment without the marker is advisory, not
 binding — and nothing reports that.** The comment still reads as authoritative
 to a human, and plan agents frequently comply anyway on their own judgment,
@@ -2076,8 +2085,9 @@ Two consequences worth knowing:
 - **Exactly one marker-bearing source per ticket.** Two trip a multi-marker
   gate. When re-resolving on a later round, post one consolidated comment
   restating every prior resolution plus the new ones, and leave the earlier
-  unmarked comments as history. A marker-bearing body section is authoritative
-  when both channels carry it.
+  unmarked comments as history. A marker-bearing body section
+  whose issue author qualifies is authoritative when both channels carry it; one
+  whose author does not qualify binds nothing and hides no comment.
 - **"Missing `## Pre-flight Resolution Conformance` section" is a false
   positive when no marker exists.** The plan is explicitly instructed to *omit*
   that section when nothing was injected, so a reviewer flagging its absence is
@@ -4920,8 +4930,10 @@ fresh as the last stage that rewrote it. What each stage does on re-entry:
   cannot deliver comments. Binding constraints recorded with
   `cw review constrain` are different: they reach the codex review prompt, the codex fix loop and the impl stage
   from the cw row on **every** tracker, independent of the
-  provenance marker and the operator login (#2964). The comment path is
-  unchanged.
+  provenance marker and of who wrote what on the ticket (#2964). Prohibitions in
+  a resolutions comment reach the fix loop only when its author qualifies (see
+  "Resolutions are binding only with the marker"); record any other with
+  `cw review constrain`.
 
 **Binding constraints for any lane (#2964, #4052).** When a send-back must
 bind the codex reviewer, its fix loop and IMPL (for example "do not add `foo_bar`"),
@@ -5775,8 +5787,11 @@ document; cw, outside the turn, does everything else:
   the tracker state from this run's live GitHub snapshot (never the row's
   stored one) or, on any other tracker, the row's stored snapshot, and
   computes the resolutions source itself (`row:<N>:<sha>` first, then a
-  marker-bearing body section, then the newest marker comment by snapshot
-  order). A new source is a delta: a comment or body delta revokes the row
+  body section that binds, then the newest binding marker comment by snapshot
+  order). The source is an identity only: the turn, its revisions and the Plan
+  Reviewer get the ticket's resolutions and the row entries together, and the
+  row wins point by point. A hardening edit made after a row answer is not a new
+  delta; record it with `cw dev-queue resolve`. A new source is a delta: a comment or body delta revokes the row
   approval first (`resolutions_source: codex_plan_resume`), then takes a
   15-minute attempt lease and one revision turn; a row delta revises first,
   keeps an approval whose fingerprint still matches, and resets the round.
@@ -5792,9 +5807,15 @@ document; cw, outside the turn, does everything else:
   validates the turn's settlement claims and writes the `plan-stage-settled`
   lines itself.
 - **Resume limitation.** With no readable snapshot (a failed GitHub fetch, or
-  a non-GitHub tracker with no stored snapshot or no `operator_ids`), the
-  comment and body channels are unobserved and fail closed: no fast path, no
-  fingerprint persisted. The row channel (`cw dev-queue resolve`) works on
+  a non-GitHub tracker with no stored snapshot), the operator comments and the
+  pre-flight resolutions comment and body are all unobserved and fail closed: no
+  fast path, no fingerprint persisted. With a snapshot but no `operator_ids` on a
+  non-GitHub tracker, only the operator-comment channel (approval, fingerprint,
+  staleness) is unobserved; the resolutions comment and body are still read. On
+  GitHub, when cw cannot record a snapshot and the ticket carries the resolutions
+  marker, the round blocks `plan_missing_context`, retry-eligible, before any
+  turn: no plan is written, the approval stands, and row entries do not lift it.
+  The `codex plan: ticket snapshot not recorded` warning names the error. The row channel (`cw dev-queue resolve`) works on
   every tracker. When the persisted applied source is a comment or body
   section, the round parks `blocked` `agent_block`, retry-eligible, with the
   approval standing and no scan turn: re-dispatch once the snapshot is

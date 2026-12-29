@@ -15,17 +15,17 @@ import click
 import pytest
 
 from cw.cli.dev_queue._settle import SettleOutcome
-from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER, select_constraint_comment
+from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
 from cw.config import dev_queue_file
 from cw.dev_queue import load_dev_queue
 from cw.dev_queue.operator_resolutions import MAX_RESOLUTION_BYTES
 from cw.events import read_events
 from cw.exceptions import CwError
-from cw.gh import AGENT_COMMENT_MARKER, agent_marked_body
+from cw.gh import AGENT_COMMENT_MARKER, agent_marked_body, is_agent_authored
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.ticket_snapshot import Purpose, SnapshotContext, bound_comments
 from tests._cli_review_helpers import (
-    _OPERATOR,
     _enter_operator_machine,
     _write_session_context,
 )
@@ -37,6 +37,7 @@ from tests._loop_identity_helpers import (
 )
 from tests._shared.cli_preflight import _write_project_config_yaml
 from tests._shared.outbox_builders import entries_for
+from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._ticket_view_helpers import (
     ACME,
     ACME_TICKET,
@@ -154,6 +155,22 @@ class TestTotalCap:
 def _no_gh(*_a: object, **_k: object) -> None:
     msg = "gh must not be called"
     raise AssertionError(msg)
+
+
+def _bound_ids(body: str) -> list[object]:
+    """The ids an owner's comment *body* binds under, for resolutions then rules."""
+    comment = make_comment("relay", body=body, agent_authored=is_agent_authored(body))
+    return [
+        row["id"]
+        for purpose in (Purpose.PREFLIGHT_RESOLUTIONS, Purpose.CONSTRAINTS)
+        for row in bound_comments(
+            make_snapshot_from([comment]),
+            SnapshotContext(github=True),
+            purpose,
+            claimed_ids=frozenset(),
+            claim_hold=False,
+        )
+    ]
 
 
 def _relay_body(round_: int = 1, text: str = _DECISIONS) -> str:
@@ -310,27 +327,12 @@ class TestRelayBlock:
         assert "--post" not in invoke_dev_queue("resolve", "--help").output
 
     def test_posted_block_is_never_a_binding_constraint(self) -> None:
-        """R7: the mirror carries the agent marker, so it never binds."""
-        comment: dict[str, object] = {
-            "body": agent_marked_body(_relay_body()),
-            "author": {"login": _OPERATOR},
-            "createdAt": "2026-11-19T00:00:00Z",
-        }
-        assert (
-            select_constraint_comment(
-                [comment], operator_login=_OPERATOR, ticket_text=None
-            )
-            is None
-        )
+        """R7: the mirror carries the agent marker, so it binds for no purpose."""
+        relayed = agent_marked_body(_relay_body())
+        assert _bound_ids(relayed) == []
         # Control: the same text without the agent marker (an operator-authored
-        # comment) is what binds, so the None above comes from the marker.
-        operator_comment = {**comment, "body": _relay_body()}
-        assert (
-            select_constraint_comment(
-                [operator_comment], operator_login=_OPERATOR, ticket_text=None
-            )
-            == operator_comment
-        )
+        # comment) is what binds, so the empty list comes from the marker.
+        assert _bound_ids(_relay_body()) == ["relay", "relay"]
 
 
 class TestFileErrors:
