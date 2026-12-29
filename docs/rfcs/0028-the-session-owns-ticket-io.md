@@ -2,16 +2,16 @@
 
 ## Amendment 2026-12-28: the row is the only place a decision binds
 
-Decided by the maintainer in #4646, after waves 0 and 1 had merged. It revises D-4, D-5, D-6 and D-8, adds D-19 to D-21, adds ticket C1, and narrows P1 to P4 and V1. Where a shipped ticket below (H1, H2, P5) describes comments that bind, this amendment replaces it; C1 removes that code.
+Decided by the maintainer in #4646, after waves 0 and 1 had merged. It revises D-4, D-5, D-6 and D-8, adds D-19 to D-21, adds ticket C1, and narrows P1 to P4 and V1. Where a shipped ticket below (H1, H2, H3, P5) describes comments that bind or are read back, this amendment replaces it; C1 removes that code.
 
-- An approval, a resolution of a parked row, a settlement, a void or a constraint binds only when a row command records it.
+- An approval, a resolution of a parked row, a settlement, a void or a constraint binds only when a row command records it, the hardening comment below excepted.
 - One comment still binds: the `/harden-ticket` pre-flight resolutions. It is part of the ticket's specification, written before any row exists, and it outlives the row.
 - Long prose belongs on the ticket. The row holds the short state that says what was decided about it.
 - The tracker is not a second copy of cw's state. A lost row is derived again: plan again, approve again.
 
 ## Summary
 
-A stage session reads its ticket with its own tools, does its work, and posts its own comments when it is done. cw receives an outcome: a status, identifiers, short summaries and the paths of files the session wrote. cw keeps what needs no agent: the queue row, human gates, GitHub pull request facts, and the code that decides whose comments carry authority.
+A stage session reads its ticket with its own tools, does its work, and posts its own comments when it is done. cw receives an outcome: a status, identifiers, short summaries and the paths of files the session wrote. cw keeps what needs no agent: the queue row, human gates, GitHub pull request facts, and the code that decides which comment is the pre-flight resolutions.
 
 This removes the courier, the `codex exec` turn cw launches off GitHub to fetch a ticket or post a comment. It also removes the outbox that queues ticket comments, the fields that make a session return prose so cw can post it, and the restrictions cw adds to a harness that the user did not configure. Codex stages get one launch builder, which inherits the user's configuration, MCP servers included.
 
@@ -41,13 +41,13 @@ The dispatcher schedules rows, polls pull requests and CI through `gh`, evaluate
 
 ### The helper
 
-`cw ticket snapshot` stays and becomes the only parser. The session fetches the ticket and pipes the document in. On GitHub the helper fetches it itself, because `gh` returns a verified author login.
+`cw ticket snapshot` stays and becomes the only parser. The session fetches the ticket and pipes the document in. On GitHub the helper fetches it itself, because `gh` reports the author's association.
 
-The helper checks the document's shape, the agent marker on each comment, whether the author is a configured operator, whether the comment is one a session reported posting, and whether an author contradicts an earlier submission. For each comment it prints whether it binds and why. If the state directory is not writable, it still prints that result and leaves the document in the worktree, and cw evaluates and records it after the turn.
+The helper checks the document's shape, the agent marker on each comment, whether the comment is one a session reported posting and, on GitHub, the author's association. For each comment it prints only whether it is the binding pre-flight resolutions, and why. If the state directory is not writable, it still prints that result and leaves the document in the worktree, and cw evaluates and records it after the turn.
 
-It cannot tell that a comment was left out, that text was altered, or that an author id was misreported. The courier could not either.
+It cannot tell that a comment was left out or that text was altered. The courier could not either.
 
-**If a session never calls it,** cw holds no record of the hardening comment. The session still reads that comment with the rest of the ticket. Every decision is a row command (`cw dev-queue approve`, `cw dev-queue resolve`, `cw review settle`, `cw review constrain`) and works on every tracker without the helper.
+**If a session never calls it,** cw holds no record of the hardening comment, and no comment is treated as binding resolutions. The session may read one as context, or park and ask. Every decision is a row command (`cw dev-queue approve`, `cw dev-queue resolve`, `cw review settle`, `cw review constrain`) and works on every tracker without the helper.
 
 ### What replaces the frozen snapshot
 
@@ -68,11 +68,12 @@ cw code decides it, in `src/cw/ticket_snapshot/`, and only for one thing: which 
 A comment is binding hardening resolutions when all of these hold:
 
 - it carries the `<!-- auto-dev-preflight-resolutions -->` marker;
-- it carries no agent marker, and no session reported posting it;
+- it is not agent-authored (`is_agent_authored`, self-disclosure phrases included), and no session reported posting it;
+- it does not open with a pipeline fixed header and is not a plan of record;
 - on GitHub, the author's association, as `gh` reports it, is owner, member or collaborator;
 - on other trackers, any commenter qualifies, because access to the ticket is already limited to the workspace.
 
-When several qualify, the newest wins. `operator_ids` is required for nothing. A resolutions section in the ticket body is read as it is today.
+When several qualify, the newest wins. `operator_ids` is required for nothing. A resolutions section in the ticket body still outranks a comment, but on GitHub only when the issue's author is an owner, member or collaborator. Prohibitions stated in the binding resolutions remain constraints for the fix loop.
 
 No other comment binds anything. A newer comment does not make an approval stale. A session that reads something that worries it may still park and ask.
 
@@ -80,7 +81,7 @@ Sessions post under the operator's tracker account, so each one reports the ids 
 
 ### Epic I — One launch policy, no cw restrictions
 
-Every codex stage launches through one builder that inherits the user's configuration. The Claude reviewer and opencode launches stop stripping settings, tools, plugins and environment. The worker guard hooks are deleted, one of them only after the cw bug it hides is fixed. Human gates, provenance, and the commands that refuse to run inside a dispatch worker are authority checks and are unchanged.
+Every codex stage launches through one builder that inherits the user's configuration. The Claude reviewer and opencode launches stop stripping settings, tools, plugins and environment. The worker guard hooks are deleted, one of them only after the cw bug it hides is fixed. Human gates and the commands that refuse to run inside a dispatch worker are authority checks and are unchanged.
 
 ### Epic II — Sessions read and post for themselves
 
@@ -112,7 +113,7 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 
 - **Deleted:** `src/cw/tracker_io/`, the ticket outbox (`src/cw/outbox/`, `outbox_drain.py`, `outbox_producer.py` and their CLI), the courier refresh in `src/cw/ticket_snapshot/_refresh.py`, the worker guards and their settings, and the per-role review path.
 - **Kept:** `cw ticket snapshot`, the trust evaluator, the snapshot store, `cw post-comment` as a redacting and marking helper that sessions call, `src/cw/gh/`, the row-side authority commands, and the session mailbox.
-- **Stored snapshots** stay on disk and still load. Their format does not change. #3738 still owns their garbage collection.
+- **Stored snapshots** stay on disk and still load. C1 adds an optional author association; a comment without one does not qualify on GitHub. #3738 still owns their garbage collection.
 - **Queued outbox entries** are not migrated. The drain keeps emptying the queue until X2. R1 makes `cw doctor` list anything still undelivered, with file paths, so it can be posted or dropped.
 - **Old events and rows** still load, including the `outbox.*` event types.
 - **Comment decisions** stop working when C1 ships. A decision recorded only in a comment no longer applies; record it with the row command.
@@ -291,7 +292,10 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
 - **Context:** A comment can still approve a plan, answer a park, settle or void a finding, constrain a lane and stale an approval. Tracked as #4646.
 - **Scope:** D-4, D-5, D-8, D-19, D-20, D-21
 - **Acceptance:**
-  - No code path or stage doc grants an approval, settlement, void or constraint from a ticket comment, or treats a newer comment as staling an approval.
+  - No code path or stage doc grants an approval, a resolution of a parked row, a settlement, void or constraint from a ticket comment, or treats a newer comment as staling an approval. The one binding comment is the pre-flight resolutions, and the docs say so in one place.
+  - Prohibitions in the binding resolutions still reach the fix loop as constraints, and `select_constraint_comment` follows the new author rules.
+  - A resolutions section in the body of a GitHub issue opened by an untrusted author does not bind.
+  - Plan recovery no longer reads a ticket comment. The outbox step stays until X2; a row with neither copy blocks for a missing plan.
   - The hardening comment binds under the author rules above, tested for a trusted author, an untrusted GitHub author, an agent-marked comment and a reported id.
   - A fresh row for a hardened ticket receives its pre-flight resolutions; a fresh row for a ticket with old approval comments starts unapproved.
   - `operator_ids` still loads and is documented as unused.
@@ -352,7 +356,7 @@ S1 waits for H2, so no codex stage gains tracker tools before cw can record what
   - A built-in review round is one turn that reads the ticket, runs the resolved roster as subagents, writes one findings file under `.cw/` and posts its verdict.
   - cw validates the file against the existing findings models and blocks, naming the reviewer, when a required role is missing or failed.
   - Severity rules, the convergence ledger, dispositions, the fix loop and routing give the same outcome as today for the same findings, shown by tests that feed one findings set through both paths.
-  - Voided findings, settlements and constraints come from the row only.
+  - Voided findings, settlements and constraints come from the row, plus the prohibitions in the hardening resolutions.
   - The confirm round runs as one session on codex or Claude with the same file contract.
   - No review, `cw review confirm` or `delta-confirm` round launches a courier or requires a stored snapshot, and a reviewer that cannot read the ticket stops with a typed reason.
   - A round with a failed reviewer and a MUST_FIX finding is a partial round and is never replayed as a finished one (#4153).

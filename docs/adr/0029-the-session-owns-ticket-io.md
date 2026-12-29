@@ -26,7 +26,7 @@ ADR-0023's invariants.
 3. A structured output field exists only if cw branches on it. Long text is a
    file the session writes.
 4. An approval, resolution, settlement, void or constraint binds only when a
-   row command records it. No newer comment makes an approval stale.
+   row command records it, invariant 5 excepted. No newer comment makes an approval stale.
 5. One comment binds: the `/harden-ticket` pre-flight resolutions, decided by
    cw code in `src/cw/ticket_snapshot/`. It is unmarked, not reported as posted
    by a session and, on GitHub, written by an owner, member or collaborator.
@@ -59,9 +59,9 @@ ADR-0023's invariants.
   stop a lane.
 - Decisions recorded only in ticket comments stop applying. A lost row is
   derived again.
-- Off GitHub the ticket text and author ids are still reported by a model. The
-  helper cannot detect an omitted comment, altered text or a wrong author id.
-  This is the residual trust ADR-0023 recorded, without the extra turn.
+- Off GitHub the ticket text is still reported by a model. The helper cannot
+  detect an omitted comment or altered text. This is the residual trust
+  ADR-0023 recorded, without the extra turn.
 - A session that forgets the marker and also fails to report the id could post
   a comment that reads as hardening resolutions, if it used that marker.
 - The Claude reviewer loads the user's and the checked-out branch's settings,
