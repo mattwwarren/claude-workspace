@@ -200,8 +200,11 @@ def _marker_comment(comment_id: str, created: str) -> tuple[str, str, str]:
     return (comment_id, f"Answers\n{MARKER}\nR1: use redis", created)
 
 
+_WAIT_ADVICE = "re-dispatch once the ticket snapshot"
+
+
 def _assert_parked_unobserved(
-    h: Harness, result: Any, applied: str, before: str
+    h: Harness, result: Any, applied: str, before: str, *, waits: bool = True
 ) -> None:
     assert result.status == "blocked"
     assert result.blocker is not None
@@ -210,7 +213,7 @@ def _assert_parked_unobserved(
     assert result.stage_reached == "stage1_plan"
     assert applied in result.blocker.details
     assert "approval stands" in result.blocker.details
-    assert "re-dispatch once the ticket snapshot" in result.blocker.details
+    assert (_WAIT_ADVICE in result.blocker.details) is waits
     assert "cw dev-queue resolve" in result.blocker.details
     assert any(
         f.startswith("resolutions-source-unobserved: ")
@@ -1479,9 +1482,14 @@ def test_an_untrusted_applied_body_parks_as_unobserved(
     before = h.draft_path().read_text(encoding="utf-8")
     _snap(h, body=_BODY_SECTION, association="NONE")
     result = h.run()
-    _assert_parked_unobserved(h, result, applied, before)
+    _assert_parked_unobserved(h, result, applied, before, waits=False)
     assert result.blocker is not None
     assert _LOOKUP_HINT not in result.blocker.details
+    assert "reason=author_untrusted" in result.blocker.details
+    assert (
+        "preflight-resolutions-unbound: body reason=author_untrusted"
+        in result.friction_highlights
+    )
 
 
 def test_an_applied_body_with_a_failed_lookup_says_the_lookup_may_have_failed(

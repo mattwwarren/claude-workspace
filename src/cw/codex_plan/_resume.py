@@ -69,6 +69,7 @@ from cw.codex_plan._tracker import (
     join_resolutions,
     observe_tracker,
     source_observed,
+    unbound_line,
 )
 from cw.dev_queue.approval import revoke_plan_approval
 from cw.exceptions import CwError
@@ -89,6 +90,7 @@ from cw.plan_fingerprint import (
 )
 from cw.posted_comments import claim_hold, claimed_ids, unresolved_claims
 from cw.stage_verification.plan_gates import PLAN_STAGE_COMPLETE, has_approval_evidence
+from cw.ticket_snapshot import BindReason
 
 if TYPE_CHECKING:
     from cw.codex_plan._result import ResumeDraft
@@ -418,30 +420,53 @@ def _row_delta(
 def _unobserved_park(run: _Run, applied: str, observation: TrackerObservation) -> _Exit:
     """The fail-closed park for an applied source this snapshot does not show.
 
-    A body source whose author association is unknown says so: the lookup may have
-    failed, so a re-dispatch can be enough.
+    A source that is there but does not bind names the reason. Only an unknown
+    author association (the lookup may have failed) or a source the snapshot
+    does not show can be cured by a re-dispatch; any other reason needs a row
+    resolution.
     """
-    unknown = (
-        applied.startswith(BODY_SOURCE_PREFIX) and observation.body_association_unknown
+    key = (
+        "body"
+        if applied.startswith(BODY_SOURCE_PREFIX)
+        else applied.removeprefix(COMMENT_SOURCE_PREFIX)
     )
-    details_hint = f" The body section: {ASSOCIATION_UNKNOWN_HINT}." if unknown else ""
-    friction_hint = f"; {ASSOCIATION_UNKNOWN_HINT}" if unknown else ""
+    reason = dict(observation.unbound).get(key)
+    unknown = reason == BindReason.ASSOCIATION_UNKNOWN
+    details_hint = friction_hint = ""
+    if unknown:
+        label = "body section" if key == "body" else "comment"
+        details_hint = f" The {label}: {ASSOCIATION_UNKNOWN_HINT}."
+        friction_hint = f"; {ASSOCIATION_UNKNOWN_HINT}"
+    if reason is None or unknown:
+        finding = (
+            "is not shown by this round's ticket snapshot, so cw cannot tell "
+            "whether the operator changed it"
+        )
+        advice = (
+            "re-dispatch once the ticket snapshot is readable again, or record a "
+            "row resolution with cw dev-queue resolve"
+        )
+        state = "not shown by this round's snapshot"
+    else:
+        finding = f"no longer binds (reason={reason})"
+        advice = "record a row resolution with cw dev-queue resolve"
+        state = "not binding in this round's snapshot"
     exit_ = run.blocked(
         STAGE_PLAN_GENERATED,
         AGENT_BLOCK_BLOCKER_REASON,
-        f"the applied resolutions source {applied} is not shown by this round's "
-        "ticket snapshot, so cw cannot tell whether the operator changed it. The "
-        "plan approval stands. To unblock: re-dispatch once the ticket snapshot "
-        "is readable again, or record a row resolution with cw dev-queue "
-        f"resolve (a new row source takes the normal delta path).{details_hint}",
+        f"the applied resolutions source {applied} {finding}. The plan approval "
+        f"stands. To unblock: {advice} (a new row source takes the normal delta "
+        f"path).{details_hint}",
         retry_eligible=True,
         plan_draft_fingerprint=draft_fingerprint_on_disk(run.worktree),
     )
-    token = (
-        f"{UNOBSERVED_FRICTION_PREFIX}{applied} not shown by this round's snapshot "
+    tokens = [
+        f"{UNOBSERVED_FRICTION_PREFIX}{applied} {state} "
         f"— approval left standing, parked for the operator{friction_hint}"
-    )
-    return dataclasses.replace(exit_, result=_with_friction(exit_.result, [token]))
+    ]
+    if reason is not None:
+        tokens.append(unbound_line(key, reason))
+    return dataclasses.replace(exit_, result=_with_friction(exit_.result, tokens))
 
 
 def _held_park(run: _Run, newest: str) -> _Exit:

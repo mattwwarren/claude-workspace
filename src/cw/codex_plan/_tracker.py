@@ -466,7 +466,8 @@ def body_source(body: str) -> str | None:
     return f"{BODY_SOURCE_PREFIX}{digest}"
 
 
-def _unbound_line(source: str, reason: str) -> str:
+def unbound_line(source: str, reason: str) -> str:
+    """The friction line for a marker source (comment id or ``body``)."""
     line = f"{UNBOUND_FRICTION_PREFIX}{source} reason={reason}"
     if reason == BindReason.ASSOCIATION_UNKNOWN:
         return f"{line}; {ASSOCIATION_UNKNOWN_HINT}"
@@ -490,7 +491,7 @@ def discover_hardening_resolutions(
         non_github = observation.declared_non_github
         unread = _UNREAD_FRICTION_NON_GITHUB if non_github else _UNREAD_FRICTION
         return ResolutionsSource(None, (unread,))
-    unbound = tuple(_unbound_line(*pair) for pair in observation.unbound)
+    unbound = tuple(unbound_line(*pair) for pair in observation.unbound)
     body = body_source(observation.body) if observation.body_binds else None
     if body is not None:
         return ResolutionsSource(body, unbound)
@@ -601,4 +602,5 @@ __all__ = [
     "observe_tracker",
     "resolutions_section_text",
     "source_observed",
+    "unbound_line",
 ]
