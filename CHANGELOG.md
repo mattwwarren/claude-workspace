@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.137.0] - 2026-12-29
+
 ### Added
 
 - When a gate recipe releases a plan or review gate, cw records the release on the ticket's row (`gate_releases`) with the recipe, the time and the predicate values, and passes it to the next worker as `queue_metadata.gate_releases`. The Claude plan, implement and finalize stages name it in the comment they post; the codex stages do not yet. The dev-queue schema is v71 and the worker context schema is v29 (#4605).
