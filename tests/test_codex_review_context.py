@@ -31,6 +31,7 @@ from cw.codex_review import (
     _select_reviewer_roles,
     is_test_path,
     resolve_review_config_source,
+    run_review,
 )
 from cw.codex_review._context import (
     _DELTA_MODE_MARKER,
@@ -52,6 +53,7 @@ from cw.codex_review._context._prompt_text import (
     _OUTPUT_SPEC_PRECEDENCE,
     _TRANSITIVE_IMPACT_RESPONSIBILITY,
 )
+from cw.config import dev_queue_file
 from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH, Stage
 from cw.models.operator_constraint import OperatorConstraint
@@ -79,8 +81,10 @@ from tests._cli_review_helpers import _seed_review_row
 from tests._codex_review_helpers import (
     _doc_json,
     _finding_payload,
+    _ok_result,
     _populate_global_agents_dir,
     _seed_default_branch_config,
+    _SequencedRunner,
     _serve_comments,
     _task,
     _write,
@@ -2826,6 +2830,16 @@ class TestBuildReviewerPromptDeltaKwargs:
 # ---------------------------------------------------------------------------
 
 
+#: The block an operator pasted to void a finding before #4654.
+_OLD_VOID_COMMENT = """## Voided Review Findings
+
+<!-- VOIDED-REVIEW-FINDINGS
+[{"severity": "MUST_FIX", "file": "src/cw/foo.py", "summary": "Bug here",
+  "evidence": "def broken():", "operator_comment_id": "op@2026-08-11T02:43:30Z"}]
+VOIDED-REVIEW-FINDINGS -->
+"""
+
+
 def _disposition_ledger(
     file: str = "src/cw/foo.py",
     summary: str = "Bug here",
@@ -3163,7 +3177,8 @@ class TestPrepareReviewPassFindingDispositions:
                 {
                     "author": {"login": "op"},
                     "body": render_finding_disposition_block(ledger),
-                }
+                },
+                {"author": {"login": "op"}, "body": _OLD_VOID_COMMENT},
             ],
         )
         prepared = _prepare_review_pass(
@@ -3198,6 +3213,45 @@ class TestPrepareReviewPassFindingDispositions:
             )
         assert prepared.finding_dispositions == ledger
         assert "could not re-read" not in caplog.text
+
+    def test_a_review_pass_never_writes_the_row(
+        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#4654: the marker comments a pass reads are not copied to the queue."""
+        _seed_review_row("T-1", "test", ledger=_disposition_ledger())
+        store = dev_queue_file()
+        before = (store.read_bytes(), store.stat().st_mtime_ns, store.stat().st_ino)
+        other = _disposition_ledger("mod.py", "Another bug")
+        served = _serve_comments(
+            monkeypatch,
+            [
+                {
+                    "author": {"login": "op"},
+                    "body": render_finding_disposition_block(other),
+                },
+                {"author": {"login": "op"}, "body": _OLD_VOID_COMMENT},
+            ],
+        )
+
+        result, verdict = run_review(
+            runner=_SequencedRunner([_ok_result() for _ in range(20)]),
+            task=_make_ticket_task(
+                ticket_id="T-1", client="test", stage=Stage.REVIEW, scope_hint="small"
+            ),
+            worktree=self._repo(make_git_repo, "wt-4654-no-row-write"),
+            default_branch="main",
+            base_branch="main",
+            model=None,
+            reasoning_effort=None,
+            wall_clock_budget_seconds=None,
+            session_id="s-4654-no-row-write",
+            fix_loop_enabled=False,
+            snapshots=served.ctx,
+        )
+
+        assert verdict is not None, result.blocker
+        after = (store.read_bytes(), store.stat().st_mtime_ns, store.stat().st_ino)
+        assert after == before
 
     def test_a_withdrawal_made_after_the_claim_replaces_the_copy(
         self, make_git_repo: Callable[[str], Path]

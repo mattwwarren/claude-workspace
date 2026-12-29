@@ -38,6 +38,7 @@ from tests._claude_review_helpers import (
     RoleAwareClaudeRunner as _RoleAwareRunner,
 )
 from tests._claude_review_helpers import error_envelope, review_envelope
+from tests._cli_review_helpers import _seed_review_row
 from tests._codex_review_helpers import (
     _doc_json,
     _finding_payload,
@@ -175,6 +176,25 @@ class TestRunClaudeReview:
         assert round_.verdict is not None
         assert round_.verdict.blocking is True
         assert round_.backend_down is False
+
+    def test_a_settle_only_on_the_row_suppresses_the_finding(self, wt: Path) -> None:
+        """#4654: the claim-time task has no record; the pass re-reads the row."""
+        _seed_review_row(
+            "T-1",
+            "test",
+            ledger=_disposition_ledger(
+                "mod.py",
+                "broken function",
+                reviewed_sha=git_in(wt, "rev-parse", "HEAD"),
+            ),
+        )
+
+        round_ = _review(wt, _RoleAwareRunner(_must_fix))
+
+        assert round_.verdict is not None
+        assert round_.verdict.blocking is False
+        assert {a.disposition for a in round_.verdict.accepted} == {"rejected"}
+        assert round_.result.blocker is None
 
     def test_every_role_backend_error_is_backend_down(self, wt: Path) -> None:
         round_ = _review(wt, _RoleAwareRunner(_backend_error))

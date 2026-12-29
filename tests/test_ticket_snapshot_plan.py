@@ -17,6 +17,11 @@ from cw.ticket_snapshot import _plan as plan_mod
 from cw.ticket_snapshot._plan import PLAN_RECOVERED_FRICTION, recover_plan
 from cw.tracker_post import plan_parts
 from tests._shared.outbox_builders import CLIENT, client_config, enqueue
+from tests._shared.ticket_context import (
+    make_comment,
+    make_snapshot_from,
+    seeded_row,
+)
 from tests._ticket_view_helpers import ACME_TICKET, make_task
 
 if TYPE_CHECKING:
@@ -260,6 +265,17 @@ def test_nothing_recoverable_leaves_the_plan_absent(
     worktree: Path, client: ClientConfig
 ) -> None:
     assert _recover(worktree, client) is None
+    assert not _plan_path(worktree).exists()
+
+
+def test_a_plan_marked_comment_recovers_nothing(
+    worktree: Path, client: ClientConfig
+) -> None:
+    """#4654: a comment is no plan source, even the operator's newest one."""
+    snapshot = make_snapshot_from([make_comment("IC_plan", body=PLAN_TEXT)])
+    task = seeded_row(snapshot)
+    assert task.snapshot_digest is not None
+    assert _recover(worktree, client, task=task) is None
     assert not _plan_path(worktree).exists()
 
 

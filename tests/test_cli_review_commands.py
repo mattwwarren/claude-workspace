@@ -2658,13 +2658,12 @@ class TestAdjudicateRowBackedEngineReject:
         """The session writes the payload, so its dispositions are ignored."""
         _seed_review_row(_TICKET, "acme")
         accepted = _engine_accepted()
+        stamp = "suppressed by prior REJECTED adjudication, 2026-12-01T00:00:00Z"
         accepted["disposition"] = "rejected"
-        accepted["disposition_detail"] = (
-            "suppressed by prior REJECTED adjudication, 2026-12-01T00:00:00Z"
-        )
-        self._assert_refused(
-            self._run(runner, _adjudicate_payload(accepted, outcome="reject")), None
-        )
+        accepted["disposition_detail"] = stamp
+        payload = _adjudicate_payload(accepted, outcome="reject")
+        payload["adjudications"][0]["rationale"] = stamp
+        self._assert_refused(self._run(runner, payload), None)
 
     @pytest.mark.parametrize("rule_id", ["coverage.tests", "acceptance.criteria"])
     def test_a_coverage_or_acceptance_finding_is_never_rejected(

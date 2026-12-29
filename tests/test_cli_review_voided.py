@@ -22,6 +22,7 @@ from cw.cli import main
 from cw.events import read_events
 from cw.models.enums import OrchestratorEventType
 from cw.models.orchestrator_config.lane import CODEX_TIER_CLAIM_SUPPRESSION
+from cw.review_engine.constants import ENGINE_ROLE
 from cw.review_finding_dispositions import FindingDisposition, _disposition_key
 from tests._cli_review_helpers import (
     _SETTLE_REASON,
@@ -268,9 +269,11 @@ class TestEngineFindings:
         self, runner: CliRunner
     ) -> None:
         self._settle(runner)
-        out = json.loads(
-            _invoke(runner, _payload(self._engine("security.injection"))).stdout
-        )
+        payload = _payload(self._engine("security.injection"))
+        payload["verdict"]["agents_run"] = [
+            {"reviewer_role": ENGINE_ROLE, "status": "ok", "finding_count": 1}
+        ]
+        out = json.loads(_invoke(runner, payload).stdout)
         assert out["verdict"]["blocking"] is False
         (entry,) = out["adjudications"]
         assert entry["fingerprint"] == "fp-000001"
@@ -384,8 +387,11 @@ class TestLaneGates:
         assert out["verdict"]["blocking"] is not armed
         assert len(out["adjudications"]) == int(armed)
         (event,) = read_events()
-        suppressed = OrchestratorEventType.REVIEW_FINDING_DISPOSITION_SUPPRESSED
-        assert (event.type == suppressed) is armed
+        assert event.type == (
+            OrchestratorEventType.REVIEW_FINDING_DISPOSITION_SUPPRESSED
+            if armed
+            else OrchestratorEventType.REVIEW_FINDING_CLAIM_SHADOWED
+        )
 
     def test_an_armed_tier_without_the_drift_check_is_refused(
         self, runner: CliRunner
@@ -429,3 +435,9 @@ class TestLaneGates:
         assert out["verdict"]["blocking"] is drift_check
         assert len(out["verdict"]["stale_dispositions"]) == int(drift_check)
         assert len(out["adjudications"]) == int(not drift_check)
+        (event,) = read_events()
+        assert event.type == (
+            OrchestratorEventType.REVIEW_FINDING_DISPOSITION_STALE
+            if drift_check
+            else OrchestratorEventType.REVIEW_FINDING_DISPOSITION_SUPPRESSED
+        )

@@ -54,6 +54,7 @@ from cw.codex_review import core as codex_review_core
 from cw.codex_review._engine_round import EngineRoundSpec
 from cw.codex_runner import CodexRunResult
 from cw.codex_usage import UsageAccumulator
+from cw.dev_queue.review_records import record_finding_dispositions
 from cw.events import read_events
 from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.gh import AGENT_COMMENT_MARKER
@@ -75,6 +76,7 @@ from cw.review_findings import (
 )
 from cw.stage_verification.growth import LoopGrowthBudget, RunGrowth
 from tests import _git_sandbox
+from tests._cli_review_helpers import _seed_review_row
 from tests._codex_review_helpers import (
     _Clock,
     _install_pre_commit_hook,
@@ -2865,6 +2867,33 @@ class TestRereviewForwardsFindingDispositions:
                 summary="MFA",
             )
         }
+
+    @pytest.mark.parametrize("settled", [True, False])
+    def test_a_settle_on_the_row_between_passes_reaches_the_rereview(
+        self, settled: bool, make_git_repo: Callable[..., Path]
+    ) -> None:
+        """#4654: the operator settles during cycle 1; the claimed task never knows."""
+        worktree = _worktree(make_git_repo, f"wt-4654-midloop-{settled}")
+        _seed_review_row("T-1", "test")
+        task = _task()
+
+        def _fix_and_settle(wt: Path, argv: list[str]) -> CodexRunResult:
+            if settled:
+                head = git_in(wt, "rev-parse", "HEAD")
+                record_finding_dispositions("T-1", "test", self._ledger(head))
+            return _editor()(wt, argv)
+
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[_fix_and_settle])
+
+        out, verdict = _run_loop(
+            runner, worktree, session_id=f"s-4654-midloop-{settled}", task=task
+        )
+
+        assert task.finding_dispositions == {}
+        assert verdict is not None
+        assert verdict.blocking is not settled
+        assert (out.status == "stage_complete") is settled
+        assert (runner.fix_calls == 1) is settled
 
     def test_both_call_sites_receive_the_ledger(
         self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch

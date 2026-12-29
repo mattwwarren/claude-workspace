@@ -32,6 +32,7 @@ from cw.auto_dev_result import AutoDevResult
 from cw.cli import main
 from cw.cli.review.converge import ConvergenceConfig, converge_init, merge_tolerance
 from cw.cli.review.operator_settle import _unkeyable_reason
+from cw.codex_review import run_review
 from cw.dev_queue import find_ticket_row
 from cw.events import read_events
 from cw.merge_probe import PROBE_TIMEOUT_SECONDS
@@ -40,6 +41,7 @@ from cw.models import (
     HOOK_CONTEXT_RELATIVE_PATH,
     OPENCODE_BACKEND,
     QueueItemStatus,
+    Stage,
 )
 from cw.models.client import ReviewConfig
 from cw.models.enums import OrchestratorEventType
@@ -69,7 +71,12 @@ from tests._cli_review_helpers import (
     _write_session_context,
 )
 from tests._clients_yaml import ClientSpec, write_clients_yaml
-from tests._codex_review_helpers import PrepPrStateStub
+from tests._codex_review_helpers import (
+    PrepPrStateStub,
+    _finding_payload,
+    _ok_result,
+    _SequencedRunner,
+)
 from tests._review_convergence_helpers import (
     FORK_POINT,
     GAP_RATIONALE,
@@ -4485,6 +4492,64 @@ class TestOperatorSettleRowRecord:
             "not_applied": [],
             "skipped": [],
         }
+
+    def test_a_reject_still_applies_after_the_worktree_is_gone(
+        self, runner: CliRunner, wt: Path, tmp_path: Path
+    ) -> None:
+        """The ledger dies with the worktree; both lanes read the row."""
+        commit_tracked_file(wt, "src/cw/foo.py", "def broken():\n")
+        head = _head(wt)
+        _stage_oscillation(wt)
+        assert _operator_settle(runner, _targets(_RECURRING)).exit_code == 0
+        fresh = tmp_path / "fresh"
+        git_in(tmp_path, "clone", str(wt), str(fresh))
+        shutil.rmtree(wt)
+        write_clients_yaml(ClientSpec(_CLIENT, workspace_path=fresh))
+
+        voided = runner.invoke(
+            main,
+            ["review", "check-voided", "-", "-c", _CLIENT],
+            input=json.dumps(
+                {
+                    "verdict": consolidated_verdict(
+                        accepted=[("MUST_FIX", _RECURRING)], sha=head
+                    ).model_dump(mode="json"),
+                    "ticket_id": TICKET_ID,
+                }
+            ),
+        )
+        assert voided.exit_code == 0, voided.stderr
+        assert _out(voided)["verdict"]["blocking"] is False
+        assert len(_out(voided)["adjudications"]) == 1
+
+        finding = _finding_payload(
+            severity="MUST_FIX",
+            file="src/cw/foo.py",
+            line_start=1,
+            line_end=1,
+            summary=_RECURRING,
+            evidence="def broken():",
+        )
+        _, verdict = run_review(
+            runner=_SequencedRunner([_ok_result(findings=[finding])] * 20),
+            task=_make_ticket_task(
+                ticket_id=TICKET_ID,
+                client=_CLIENT,
+                stage=Stage.REVIEW,
+                scope_hint="small",
+            ),
+            worktree=fresh,
+            default_branch="main",
+            base_branch="main",
+            model=None,
+            reasoning_effort=None,
+            wall_clock_budget_seconds=None,
+            session_id="s-4654-fresh",
+            fix_loop_enabled=False,
+        )
+        assert verdict is not None
+        assert {a.disposition for a in verdict.accepted} == {"rejected"}
+        assert verdict.blocking is False
 
     def test_the_reviewers_verbatim_wording_is_keyed(
         self, runner: CliRunner, wt: Path
