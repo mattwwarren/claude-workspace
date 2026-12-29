@@ -278,7 +278,7 @@ def _apply_requeue_stage(
     which guarantees ``task.client``/``task.ticket_id`` already match.
 
     A forward bypass whose target is ``Stage.IMPL`` additionally requires an
-    approved plan to be available (locally or on the tracker) -- see
+    signed-off plan (the local file or cw's copy) -- see
     :func:`_impl_bypass_plan_available`. This guard is scoped to IMPL only:
     a missing plan is *fatal* there (the impl worker hard-exits
     ``plan_missing``), whereas REVIEW and FINALIZE degrade gracefully on a
@@ -313,48 +313,23 @@ def _apply_requeue_stage(
 
     # Guarded because impl hard-exits plan_missing; review and finalize
     # degrade and are deliberately not guarded (see #1681 Decisions).
-    if target_stage == Stage.IMPL and stages.index(target_stage) > stages.index(
-        task.stage
+    if (
+        target_stage == Stage.IMPL
+        and stages.index(target_stage) > stages.index(task.stage)
+        and not _impl_bypass_plan_available(task, client_cfg)
     ):
-        plan_check = _impl_bypass_plan_available(task, client_cfg)
-        if not plan_check.available:
-            wt_path = _impl_bypass_worktree_path(task, client_cfg)
-            if plan_check.tracker_checked:
-                availability_clause = (
-                    " is missing or stale, and no reviewed plan comment"
-                    f" ('{_PLAN_SPEC_MARKER}' + '{_PLAN_SOUNDNESS_MARKER}')"
-                    " was found on the tracker."
-                )
-                remediation_clause = (
-                    " Let Stage 1 (plan) run and post its approved plan"
-                    " first, or requeue at --stage plan instead."
-                )
-            else:
-                # #1906: fetch_approved_plan_comment is GitHub-only -- a
-                # known non-GitHub tracker (e.g. linear) was never actually
-                # queried, so the message must not claim it was checked, and
-                # must not tell the operator to regenerate a plan that may
-                # already be posted and approved on that tracker.
-                availability_clause = (
-                    " is missing or stale, and the configured tracker"
-                    f" ({plan_check.tracker!r}) was not checked for a"
-                    " reviewed plan comment -- tracker-side plan recovery"
-                    " for this tracker is not implemented by this guard."
-                )
-                remediation_clause = (
-                    " Verify whether an approved plan is already posted on"
-                    f" the {plan_check.tracker!r} tracker before requeuing;"
-                    " if so, Stage 2's tracker-aware plan recovery can pick"
-                    " it up directly instead of re-running Stage 1 (plan)."
-                )
-            replan = dev_queue_command("requeue", task, "--stage", Stage.PLAN.value)
-            msg = (
-                f"Cannot requeue ticket '{task.ticket_id}' to stage 'impl':"
-                f" no approved plan is available. '{wt_path / '.cw' / 'plan.md'}'"
-                f"{availability_clause}{remediation_clause}"
-                f" To re-run planning: `{replan}`."
-            )
-            raise RequeueStageError(msg)
+        wt_path = _impl_bypass_worktree_path(task, client_cfg)
+        replan = dev_queue_command("requeue", task, "--stage", Stage.PLAN.value)
+        msg = (
+            f"Cannot requeue ticket '{task.ticket_id}' to stage 'impl':"
+            f" no approved plan is available. '{wt_path / '.cw' / 'plan.md'}'"
+            " and cw's plan copy are missing, stale or not signed off"
+            f" ('{_PLAN_SPEC_MARKER}' + '{_PLAN_SOUNDNESS_MARKER}')."
+            " Let Stage 1 (plan) run and sign its plan first, or requeue at"
+            " --stage plan instead."
+            f" To re-run planning: `{replan}`."
+        )
+        raise RequeueStageError(msg)
 
     # Forward or same-stage: caller enforces the BLOCKED_ON_USER precondition.
     # Forward stage move → direction="advance"; the same-stage case is naturally

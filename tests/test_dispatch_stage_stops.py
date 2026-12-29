@@ -30,7 +30,6 @@ from cw.dev_queue import (
 )
 from cw.dev_queue.dispositions import HOLD_DISPOSITIONS
 from cw.dev_queue.gates import DRAIN_DISPOSITIONS
-from cw.dev_queue.requeue.plan_guard import _ImplBypassPlanCheck
 from cw.dispatch import (
     apply_staged_decision,
     consume_completed_sessions,
@@ -59,7 +58,7 @@ from cw.reconcile import reconcile
 from tests._clients_yaml import write_clients_yaml
 from tests._reconcile_helpers import run_gate_recipes_prefetched, use_reconcile_daemon
 from tests._shared.git_repos import _clean_git_env
-from tests._shared.review_builders import plan_body, stub_fetch_plan
+from tests._shared.review_builders import plan_body
 from tests._shared.session_seeding import (
     _make_daemon_session,
     _make_ticket_task,
@@ -575,13 +574,6 @@ _HELD_AT_IMPL = (Stage.IMPL, QueueItemStatus.BLOCKED_ON_USER)
 class TestOneReleaseOneStop:
     """One approval moves one ticket past one stop, once (ADR-0027 D-3)."""
 
-    @pytest.fixture(autouse=True)
-    def _no_tracker_plan(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        for module in ("dev_queue.lifecycle", "reconcile.gate_recipes"):
-            stub_fetch_plan(
-                monkeypatch, None, target=f"cw.{module}.fetch_approved_plan_comment"
-            )
-
     @pytest.fixture
     def loop(
         self,
@@ -782,7 +774,7 @@ class TestOneReleaseOneStop:
     ) -> None:
         monkeypatch.setattr(
             "cw.dev_queue.requeue.stage_gate._impl_bypass_plan_available",
-            lambda *_a, **_k: _ImplBypassPlanCheck(True, True, None),
+            lambda *_a, **_k: True,
         )
         start = threading.Barrier(2)
         outcomes: list[str] = []
@@ -922,10 +914,6 @@ class TestAutomatedPlanAndReview:
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ) -> None:
-        for module in ("dev_queue.lifecycle", "reconcile.gate_recipes"):
-            stub_fetch_plan(
-                monkeypatch, None, target=f"cw.{module}.fetch_approved_plan_comment"
-            )
         client = _repo_client(make_git_repo, tmp_path, _CLIENT)
         write_clients_yaml(client)
         selected = ("plan", "review")

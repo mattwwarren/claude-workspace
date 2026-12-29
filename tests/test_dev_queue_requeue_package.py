@@ -46,7 +46,6 @@ _CEILING = 1000
 # Owning submodule for every top-level name the flat module defined.
 _OWNER: dict[str, str] = {
     "_impl_bypass_worktree_path": "plan_guard",
-    "_ImplBypassPlanCheck": "plan_guard",
     "_impl_bypass_plan_available": "plan_guard",
     "is_pending_requeue_noop": "stage_gate",
     "_validate_requeue_stages": "stage_gate",
@@ -74,7 +73,6 @@ _SURFACE = {
     "precheck_requeue",
     "requeue_ticket",
     "unblock_ticket",
-    "_ImplBypassPlanCheck",
     "_apply_requeue_stage",
     "_impl_bypass_plan_available",
     "_impl_bypass_worktree_path",
@@ -104,10 +102,9 @@ _CW_DEV_QUEUE_NAMES = (
 # targets (#3739 retargets). Each name must live in its submodule's namespace.
 _PATCH_SEAMS: dict[str, tuple[str, ...]] = {
     "plan_guard": (
-        "fetch_approved_plan_comment",
+        "_plan_copy_body",
         "worktree_path_for",
         "_checked_out_branch",
-        "resolve_tracker",
         "_plan_body_signoff_ok",
     ),
     "core": (
@@ -154,7 +151,7 @@ def _sub(name: str) -> ModuleType:
     return importlib.import_module(f"{_PKG}.{name}")
 
 
-def test_surface_is_the_eleven_name_all() -> None:
+def test_surface_is_the_ten_name_all() -> None:
     assert set(cw.dev_queue.requeue.__all__) == _SURFACE
 
 

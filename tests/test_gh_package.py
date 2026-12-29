@@ -65,9 +65,7 @@ _OWNER: dict[str, str] = {
     "fetch_issue_comments": _ISSUES,
     "fetch_issue_body": _ISSUES,
     "fetch_issue_snapshot": _ISSUES,
-    "_comment_has_marker": _ISSUES,
     "is_agent_authored": _ISSUES,
-    "fetch_approved_plan_comment": _ISSUES,
     "post_issue_comment": _ISSUES,
     "agent_marked_body": _ISSUES,
     "_GH_PR_STATE_MERGED": _PR_READS,
@@ -189,8 +187,6 @@ _SEAMS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         _RUNNER,
         ("run_issue_view", "run_pr_list", "run_failed_job_log"),
     ),
-    ("current_gh_login", _ISSUES, ("fetch_approved_plan_comment",)),
-    ("fetch_issue_comments", _ISSUES, ("fetch_approved_plan_comment",)),
     ("agent_marked_body", _ISSUES, ("post_issue_comment",)),
     ("fetch_pr_view", _PR_READS, ("fetch_pr_head",)),
     ("_parse_pr_head", _PR_READS, ("fetch_pr_head",)),
@@ -242,7 +238,7 @@ def _package_files() -> list[Path]:
 
 def test_owner_table_covers_the_surface() -> None:
     """The owner and constant tables describe the same names."""
-    assert len(_OWNER) == 87
+    assert len(_OWNER) == 85
     assert _CONSTANTS.issubset(_OWNER)
 
 

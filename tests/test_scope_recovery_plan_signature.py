@@ -81,7 +81,7 @@ from tests._clients_yaml import (
     executor_backend_extra,
     write_clients_yaml,
 )
-from tests._shared.review_builders import _plan_text
+from tests._shared.review_builders import _plan_text, stub_signed_tracker_comment
 from tests._shared.scope_park_builders import (
     PARK_APPLIED_AT,
     PARK_CLAUDE_SESSION,
@@ -788,12 +788,7 @@ class TestApprove:
         scene = _scene(tmp_path, stations=False)
         _route(scene, "stage_complete")
 
-        def _fetch(*_a: object, **_k: object) -> str:
-            pytest.fail("a held row's review check must stay local")
-
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment", _fetch
-        )
+        stub_signed_tracker_comment(monkeypatch)
 
         assert not _plan_is_reviewed(_row(), get_client(PARK_CLIENT))
 

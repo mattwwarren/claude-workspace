@@ -156,6 +156,7 @@ from tests._shared.git_repos import (
     occupy_worktree,
     tree_fingerprint,
 )
+from tests._shared.review_builders import stub_signed_tracker_comment
 from tests._shared.session_seeding import (
     _make_daemon_session,
     _make_tick_summary,
@@ -2686,23 +2687,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Ordinary fresh-ticket path: no .cw/plan.md anywhere -> no bypass,
-        and no network call is added to the common path.
-
-        ``fetch_approved_plan_comment`` is stubbed to raise if called at all:
-        the automatic dispatch call site passes ``allow_tracker_fallback=
-        False``, so the local miss must short-circuit before ever reaching
-        the tracker fallback.
-        """
+        and a signed plan comment on the ticket changes nothing (#4654)."""
         write_clients_yaml(sample_client_config)
 
-        def _fail_if_called(*_args: object, **_kwargs: object) -> str | None:
-            msg = "fetch_approved_plan_comment must not be called on the automatic path"
-            raise AssertionError(msg)
-
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-            _fail_if_called,
-        )
+        stub_signed_tracker_comment(monkeypatch)
         add_ticket(TicketTask(ticket_id="GEN-FRESH", client="test-client"))
 
         daemon = FakeNativeDaemonClient()

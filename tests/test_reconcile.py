@@ -52,10 +52,10 @@ from tests._reconcile_helpers import (
     _mk_headless_daemon_session,
     _mk_phantom_daemon_session,
     call_and_drain,
-    forbidden_plan_fetch,
+    forbidden_plan_read,
     probe_sessions_lock_free,
 )
-from tests._shared.review_builders import plan_body, stub_fetch_plan
+from tests._shared.review_builders import plan_body, stub_local_plan
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 from tests.test_reconcile_gate_recipes import (
     _GATE_LANES,
@@ -729,7 +729,7 @@ class TestReconcileGateRecipeIntegration:
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
         _write_gate_orchestrator_yaml(gate_recipes_enabled=True)
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         save_dev_queue(DevQueueStore(tasks=[self._blocked_task(Stage.PLAN)]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
 
@@ -755,13 +755,11 @@ class TestReconcileGateRecipeIntegration:
         _write_gate_orchestrator_yaml(gate_recipes_enabled=True)
         calls: list[bool] = []
 
-        def _fetch(_ticket_id: str, **_k: object) -> str | None:
+        def _read(_task: TicketTask, _cfg: object) -> str | None:
             calls.append(probe_sessions_lock_free())
             return plan_body()
 
-        monkeypatch.setattr(
-            "cw.reconcile.gate_recipes.fetch_approved_plan_comment", _fetch
-        )
+        monkeypatch.setattr("cw.reconcile.gate_recipes._local_plan_body", _read)
         save_dev_queue(DevQueueStore(tasks=[self._blocked_task(Stage.PLAN)]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
 
@@ -783,8 +781,8 @@ class TestReconcileGateRecipeIntegration:
             reconcile_core, "_capture_plan_probes", lambda **_k: PlanProbes()
         )
         monkeypatch.setattr(
-            "cw.reconcile.gate_recipes.fetch_approved_plan_comment",
-            forbidden_plan_fetch(),
+            "cw.reconcile.gate_recipes._local_plan_body",
+            forbidden_plan_read(),
         )
         save_dev_queue(DevQueueStore(tasks=[self._blocked_task(Stage.PLAN)]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))

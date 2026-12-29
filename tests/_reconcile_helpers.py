@@ -1581,31 +1581,31 @@ def run_gate_recipes_prefetched(
     return run_gate_recipes(now=now, config=config, plan_probes=probes)
 
 
-def recording_plan_fetch(
+def recording_plan_read(
     calls: list[str], *, body: str | None = None
 ) -> Callable[..., str | None]:
-    """A ``fetch_approved_plan_comment`` stand-in that records each ticket id.
+    """A ``_local_plan_body`` stand-in that records each ticket id.
 
     Returns *body* for every call. Install it at
-    ``cw.reconcile.gate_recipes.fetch_approved_plan_comment`` (the binding
-    ``stub_fetch_plan`` patches).
+    ``cw.reconcile.gate_recipes._local_plan_body`` (the binding
+    ``stub_local_plan`` patches).
     """
 
-    def _fetch(ticket_id: str, **_k: object) -> str | None:
-        calls.append(ticket_id)
+    def _read(task: TicketTask, _client_cfg: object) -> str | None:
+        calls.append(task.ticket_id)
         return body
 
-    return _fetch
+    return _read
 
 
-def forbidden_plan_fetch() -> Callable[..., str | None]:
-    """A ``fetch_approved_plan_comment`` stand-in that fails the test if called."""
+def forbidden_plan_read() -> Callable[..., str | None]:
+    """A ``_local_plan_body`` stand-in that fails the test if called."""
 
-    def _fetch(ticket_id: str, **_k: object) -> str | None:
-        msg = f"the plan-of-record read must not run here (ticket {ticket_id})"
+    def _read(task: TicketTask, _client_cfg: object) -> str | None:
+        msg = f"the plan-of-record read must not run here (ticket {task.ticket_id})"
         raise AssertionError(msg)
 
-    return _fetch
+    return _read
 
 
 # ---------------------------------------------------------------------------

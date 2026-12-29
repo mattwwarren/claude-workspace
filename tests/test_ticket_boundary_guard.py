@@ -245,10 +245,7 @@ class TestAllowlistStaysHonest:
 
     def test_gh_py_is_imported_by_its_known_callers(self) -> None:
         """Spot-check real call sites still import from cw.gh, not bypass it."""
-        known_callers = (
-            "cw/pr_hydrate/__init__.py",
-            "cw/reconcile/gate_recipes.py",
-        )
+        known_callers = ("cw/pr_hydrate/__init__.py",)
         for rel in known_callers:
             path = _SRC_ROOT / rel
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))

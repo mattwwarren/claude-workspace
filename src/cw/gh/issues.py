@@ -7,8 +7,7 @@ import re
 import subprocess as _sp
 from typing import TYPE_CHECKING, Any
 
-from cw.gh.probes import current_gh_login
-from cw.gh.runner import _POST_COMMENT_TIMEOUT_SECONDS, FETCH_COMMENTS_TIMEOUT
+from cw.gh.runner import _POST_COMMENT_TIMEOUT_SECONDS
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -115,8 +114,7 @@ def fetch_issue_comments(
     ``post_issue_comment``'s cwd contract (GitHub #1269/#1279/#1419).
 
     Public since #1730: the codex review backend inlines the live comment
-    thread into every reviewer prompt, so this is no longer a module-private
-    helper of ``fetch_approved_plan_comment``. Behavior is unchanged.
+    thread into every reviewer prompt.
     """
     data = _fetch_issue_json(ticket_id, "comments", timeout, cwd)
     if data is None:
@@ -229,12 +227,6 @@ def is_plan_of_record(body: str) -> bool:
     return _PLAN_MARKER in body or _PLAN_SOUNDNESS_MARKER in body
 
 
-def _comment_has_marker(comment: dict[str, Any]) -> bool:
-    """Return True if *comment*'s body contains the plan-review marker."""
-    body = comment.get("body", "")
-    return isinstance(body, str) and _PLAN_MARKER in body
-
-
 def is_agent_authored(body: str) -> bool:
     """Return True if *body* was written by the pipeline or an agent (#2097, #2617).
 
@@ -246,56 +238,6 @@ def is_agent_authored(body: str) -> bool:
     comment direct anything". Callers own the trust decision.
     """
     return AGENT_COMMENT_MARKER in body or _SELF_DISCLOSURE_RE.search(body) is not None
-
-
-def fetch_approved_plan_comment(
-    ticket_id: str,
-    *,
-    timeout: int = FETCH_COMMENTS_TIMEOUT,
-    cwd: Path | None = None,
-) -> str | None:
-    """Return the body of the latest approved plan comment on a GitHub issue.
-
-    *cwd* is the repository directory the comments fetch runs in; ``gh``
-    resolves the issue against that repo's remote. ``None`` is the ambient
-    working directory, which is only correct on a single-client host: callers
-    that know the ticket's client MUST pass its repo path (#2884, same bug
-    class as #2798). The identity lookup stays unscoped -- ``gh api user`` is
-    a per-user fact, not a per-repo one (GitHub #1269 R3).
-
-    Scans issue comments in reverse order (newest first) for the first one
-    containing the ``<!-- plan-spec-reviewed`` marker written by auto-dev-plan
-    AND authored by the currently-authenticated ``gh`` identity. A
-    marker-bearing comment from any other commenter is skipped (not
-    scan-terminating) — it does not count as "no reviewed plan," it simply
-    isn't authoritative, so scanning continues for an older trusted match.
-
-    Returns None when:
-    - gh binary is absent or returns an error
-    - the response cannot be parsed
-    - no comment carries the plan marker (Stage 1 not yet complete)
-    - no marker-bearing comment is authored by the currently-authenticated
-      ``gh`` identity, or that identity cannot be resolved (fail-closed)
-    """
-    comments = fetch_issue_comments(ticket_id, timeout, cwd=cwd)
-    if comments is None:
-        return None
-
-    if not any(_comment_has_marker(c) for c in comments):
-        return None
-
-    trusted_login = current_gh_login(timeout=timeout)
-    if trusted_login is None:
-        return None
-
-    for comment in reversed(comments):
-        body = comment.get("body", "")
-        if not (isinstance(body, str) and _comment_has_marker(comment)):
-            continue
-        author = comment.get("author")
-        if isinstance(author, dict) and author.get("login") == trusted_login:
-            return body
-    return None
 
 
 def post_issue_comment(

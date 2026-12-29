@@ -13,6 +13,7 @@ import pytest
 
 from cw.models import Stage, TicketTask
 from cw.models.operator_constraint import OperatorConstraint
+from cw.plan_fingerprint import compute_plan_draft_fingerprint
 from cw.review_findings import (
     CapturedDiff,
     Confidence,
@@ -38,7 +39,7 @@ def plan_body(*, spec: bool = True, soundness: bool = True) -> str:
     ``<!-- plan-soundness-reviewed: YYYY-MM-DD vN -->``. Shared by
     test_reconcile_gate_recipes.py and test_dev_queue.py (#968) — both
     modules independently need a plan-of-record body shaped for the
-    tracker-first/`.cw/plan.md`-fallback two-marker "plan reviewed" check.
+    local-then-copy two-marker "plan reviewed" check.
     """
     lines = ["# Plan — some ticket", ""]
     if spec:
@@ -69,19 +70,40 @@ def _plan_text(paths: list[str]) -> str:
     )
 
 
-def stub_fetch_plan(
+def stub_local_plan(
     monkeypatch: pytest.MonkeyPatch,
     body: str | None,
     *,
-    target: str = "cw.reconcile.gate_recipes.fetch_approved_plan_comment",
+    target: str = "cw.reconcile.gate_recipes._local_plan_body",
 ) -> None:
-    """Patch ``fetch_approved_plan_comment`` at *target* to return *body*.
+    """Patch ``_local_plan_body`` at *target* to return *body*.
 
-    Default target matches ``gate_recipes``' module-level import binding;
-    pass ``target="cw.dev_queue.lifecycle.fetch_approved_plan_comment"`` to stub the
-    binding ``_plan_is_reviewed`` reads instead (#968).
+    Default target matches ``gate_recipes``' module-level import binding; pass
+    ``target="cw.dev_queue.lifecycle._local_plan_body"`` for the binding
+    ``_plan_is_reviewed`` reads. In ``lifecycle`` the patch also reaches
+    ``_returned_plan_is_unchanged``, so a ``plan_hold`` test writes a real file.
     """
-    monkeypatch.setattr(target, lambda _ticket_id, **_k: body)
+    monkeypatch.setattr(target, lambda _task, _client_cfg: body)
+
+
+def store_plan_copy(task: TicketTask, body: str) -> None:
+    """Store *body* as cw's durable plan copy and bind *task* to it (#4600)."""
+    from cw.plan_copy import _write
+
+    fingerprint = compute_plan_draft_fingerprint(body)
+    _write(task, body, fingerprint)
+    task.plan_copy_fingerprint = fingerprint
+
+
+def stub_signed_tracker_comment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ticket carries a signed plan comment by the gh user (#4654)."""
+    comment = {"author": {"login": "op"}, "body": plan_body()}
+    monkeypatch.setattr(
+        "cw.gh.issues.fetch_issue_comments", lambda *_a, **_k: [comment]
+    )
+    monkeypatch.setattr(
+        "cw.gh.issues.current_gh_login", lambda **_k: "op", raising=False
+    )
 
 
 def _make_escalation(**overrides: object) -> EscalationMetadata:

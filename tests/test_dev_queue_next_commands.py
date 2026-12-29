@@ -84,7 +84,7 @@ from cw.native_daemon import FakeNativeDaemonClient
 from cw.reconcile._shared import resolve_session_for_task
 from cw.review_convergence._models import TipReason
 from tests._shared.merge_prerequisite_builders import prerequisite_entry
-from tests._shared.review_builders import plan_body, stub_fetch_plan
+from tests._shared.review_builders import plan_body, stub_local_plan
 from tests._shared.scope_park_builders import (
     PARK_HEAD,
     PARK_PARKED_AT,
@@ -1903,10 +1903,10 @@ class TestEveryStagePairWalk:
 
     @pytest.fixture(autouse=True)
     def _hermetic(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         monkeypatch.setattr(
             "cw.dev_queue.scope_drift.branch_head_sha_on_origin",
