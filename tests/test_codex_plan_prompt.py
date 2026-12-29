@@ -43,9 +43,15 @@ from cw.models import CODEX_BACKEND, Stage
 from cw.models.bindings import Harness
 from cw.models.operator_resolution import OperatorResolution
 from cw.models.posted_comment import ClaimedComment
+from cw.plan_fingerprint import (
+    PLAN_DRAFT_RELATIVE_PATH,
+    LeadingBlock,
+    render_leading_block,
+)
 from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
 from cw.ticket_snapshot import record_snapshot
 from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
+from tests._shared.plan_park_builders import park_comment_raw
 from tests._shared.plan_round_harness import (
     PLAN,
     gap_and_decision,
@@ -53,9 +59,10 @@ from tests._shared.plan_round_harness import (
     stations,
 )
 from tests._shared.ticket_context import make_comment, make_snapshot_from
-from tests._tool_fakes import FakeGhCli
+from tests._tool_fakes import FakeGhCli, plan_sentinel, plan_turn_result, stdin_contains
 from tests.test_codex_plan_run import (
     LARGE_PLAN,
+    PLAN_TURN,
     TICKET,
     _other_tracker,
     add_stations,
@@ -857,3 +864,47 @@ def test_a_github_park_says_the_body_association_lookup_may_have_failed(
     text = " ".join(park_text(h).split())
     assert "Pre-flight Resolutions section did not bind: no author association" in text
     assert "the lookup may have failed" in text
+
+
+def _seed_linear_draft(h: PlanHarness, applied: str) -> None:
+    path = h.worktree / PLAN_DRAFT_RELATIVE_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        render_leading_block(LeadingBlock(applied=applied)) + PLAN, encoding="utf-8"
+    )
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+def test_a_resumed_linear_draft_with_no_snapshot_is_still_scanned(
+    linear_run: Callable[..., PlanHarness],
+) -> None:
+    """The unrecorded-snapshot park is for GitHub, whose text cw fetches itself."""
+    h = linear_run(None)
+    _seed_linear_draft(h, "none")
+    add_stations(add_turn(h.runner))
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert len(h.plan_calls) == 1
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+def test_a_linear_settlement_may_name_a_strangers_resolutions_comment(
+    linear_run: Callable[..., PlanHarness],
+) -> None:
+    answer = f"R1: A1 use redis\n{RESOLUTIONS_MARKER}"
+    h = linear_run(
+        [
+            park_comment_raw("p1", "2026-11-01T00:00:00Z"),
+            make_comment("c1", body=answer, author_id="stranger"),
+        ]
+    )
+    _seed_linear_draft(h, "comment:c1")
+    sentinel = plan_sentinel(ticket_id=TICKET)
+    settled = [{"item_id": "A1", "token": "ADOPTED", "source": "c1"}]
+    h.runner.add(
+        stdin_contains(PLAN_TURN), plan_turn_result(PLAN, sentinel, settlements=settled)
+    )
+    add_stations(h.runner)
+    result = h.run()
+    settled_line = "plan-stage item settled: A1 → ADOPTED — round 1"
+    assert settled_line in result.friction_highlights

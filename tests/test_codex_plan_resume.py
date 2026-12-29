@@ -19,6 +19,7 @@ import pytest
 from freezegun import freeze_time
 
 from cw.codex_plan._approval import APPROVAL_LINE
+from cw.codex_plan._decisions import note_answered_decisions
 from cw.codex_plan._exits import _Exit
 from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
 from cw.codex_plan._reemit import REEMIT_HEADER
@@ -41,7 +42,7 @@ from cw.codex_plan._resume import (
 )
 from cw.codex_plan._revise import REVISION_HEADER
 from cw.codex_plan._run import _McpTarget, _record_ticket_snapshot, _Run
-from cw.codex_plan._settle import DEFERRED_STUB
+from cw.codex_plan._settle import DEFERRED_STUB, SettleOutcome
 from cw.codex_plan._text_turn import RevisionOutcome
 from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.codex_runner import CodexRunResult
@@ -1613,3 +1614,23 @@ def test_an_approval_token_before_the_park_does_not_approve_a_hardened_row(
     result = h.run()
     assert result.status == "plan_pending_approval"
     assert _row().plan_approved_at is None
+
+
+def test_a_strangers_resolutions_comment_dates_a_decision_answer(
+    tmp_path: Path,
+) -> None:
+    """Off GitHub it is no operator comment, yet it may answer a decision."""
+    run = _unit_run(tmp_path, LeadingBlock(applied="none"))
+    comment = make_comment("A", body=f"x\n{MARKER}", author_id="someone")
+    state = tracker_state(make_snapshot_from([comment]), _MCP, run.task)
+    assert state.observation.comments == ()
+    outcome = SettleOutcome()
+    module = "cw.codex_plan._decisions"
+    with (
+        patch(f"{module}.current_ledger"),
+        patch(f"{module}.answered_decision_ids", return_value={"PF-1"}) as answered,
+    ):
+        note_answered_decisions(run, outcome, state)
+    (_park, _accepted, times, _newest) = answered.call_args.args
+    assert list(times) == ["A"]
+    assert run.answered_decisions == {"PF-1"}

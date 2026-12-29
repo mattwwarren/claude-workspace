@@ -292,6 +292,13 @@ class TestJoinResolutions:
             "above:\n\n- Round 1: do X"
         )
 
+    def test_the_newest_of_two_comments_is_delivered(self) -> None:
+        newer = f"R1: Y\n{RESOLUTIONS_MARKER}"
+        snapshot = make_snapshot_from(
+            [make_comment("a", body=_MARKED), make_comment("b", body=newer)]
+        )
+        assert hardening_text(_observe(snapshot, _GITHUB)) == newer
+
     def test_neither_is_empty(self) -> None:
         assert join_resolutions([], "") == ""
         read = _observe(make_snapshot_from([]), _GITHUB)
