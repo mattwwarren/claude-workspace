@@ -167,6 +167,20 @@ class TrackerObservation:
     unbound: tuple[tuple[str, str], ...] = ()
 
     @property
+    def binding_section(self) -> str | None:
+        """The body's resolutions section when it binds, else ``None``."""
+        if not self.body_binds:
+            return None
+        return body_resolutions_section(self.body)
+
+    @property
+    def delivered_comment(self) -> dict[str, object] | None:
+        """The resolutions comment a turn gets; ``None``: the body, or nothing."""
+        if self.binding_section is not None or not self.resolutions_comments:
+            return None
+        return self.resolutions_comments[-1]
+
+    @property
     def settling_comment_ids(self) -> list[str]:
         """The comments a settlement may name: the grants, then the resolutions."""
         settling = (*self.granting_comments, *self.resolutions_comments)
@@ -531,13 +545,11 @@ def discover_resolutions_source(
 
 def hardening_text(observation: TrackerObservation) -> str:
     """The ticket's own binding resolutions verbatim; empty when none binds."""
-    section = (
-        body_resolutions_section(observation.body) if observation.body_binds else None
-    )
+    section = observation.binding_section
     if section is not None:
         return section
-    comments = observation.resolutions_comments
-    return _body(comments[-1]) if comments else ""
+    comment = observation.delivered_comment
+    return "" if comment is None else _body(comment)
 
 
 def join_resolutions(resolutions: Sequence[OperatorResolution], hardening: str) -> str:

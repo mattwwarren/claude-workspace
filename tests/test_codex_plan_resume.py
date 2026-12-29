@@ -71,6 +71,10 @@ from cw.ticket_snapshot import SnapshotContext, write_snapshot
 from tests._backend_mcp_helpers import codex_tracker_client
 from tests._review_convergence_helpers import codex_audit_fixture
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
+from tests._shared.plan_approval_builders import (
+    SEEDED_CLIENT,
+    with_operator_ids,
+)
 from tests._shared.ticket_context import (
     _AUTHORED_BODY,
     issue_api_args,
@@ -112,6 +116,7 @@ __all__ = ["harness"]
 
 MARKER = "<!-- auto-dev-preflight-resolutions -->"
 _VIEW = ("issue", "view", TICKET, "--json", "title,body,url,comments")
+_TOKEN = f"ok\n\n{APPROVAL_LINE}\n"
 _APPROVED_AT = datetime(2026, 11, 10, tzinfo=UTC)
 _LEASE_FUTURE = "2026-11-10T12:10:00Z"
 _LEASE_PAST = "2026-11-10T11:00:00Z"
@@ -1603,25 +1608,35 @@ def test_a_failed_prefetch_of_a_resumed_draft_is_the_same_retryable_block(
 
 
 @freeze_time(_NOW)
-def test_an_approval_token_before_the_park_does_not_approve_a_hardened_row(
-    harness: Callable[..., Harness],
+@pytest.mark.parametrize(
+    ("post_park", "approves"),
+    [
+        (None, False),
+        (f"{_TOKEN}\n{MARKER}\nR1: use redis", False),
+        (_TOKEN, True),
+    ],
+    ids=["old-token-only", "token-on-resolutions", "plain-token"],
+)
+def test_a_token_approves_a_hardened_row_only_from_a_plain_post_park_comment(
+    harness: Callable[..., Harness], post_park: str | None, approves: bool
 ) -> None:
     """The resolutions comment binds; it approves nothing, nor does an old token."""
     h = harness(task_updates=_rows("use redis"))
+    client = codex_tracker_client(h.worktree).model_copy(update={"name": SEEDED_CLIENT})
+    h.client = with_operator_ids(client)
     _seed(h, LeadingBlock(applied=_row_source()))
-    token = f"ok\n\n{APPROVAL_LINE}\n"
+    later = [] if post_park is None else [("IC_A", post_park, _NEW)]
     _snap(
         h,
         (
-            ("t1", token, "2026-10-31T00:00:00Z"),
+            ("t1", _TOKEN, "2026-10-31T00:00:00Z"),
             ("p1", _PARK_BODY, _OLD),
-            ("IC_A", f"{token}\n{MARKER}\nR1: use redis", _NEW),
+            *later,
         ),
     )
     add_stations(add_turn(h.runner, BODY, tier="large"))
     result = h.run()
-    assert result.status == "plan_pending_approval"
-    assert _row().plan_approved_at is None
+    assert (result.status != "plan_pending_approval") is approves
 
 
 def test_a_strangers_resolutions_comment_dates_a_decision_answer(
