@@ -45,6 +45,7 @@ from cw.codex_review import (
     _parse_unified_diff,
 )
 from cw.gh import PIPELINE_FIXED_HEADERS, is_agent_authored
+from cw.gh.issues import RESOLUTIONS_MARKER
 from cw.models.operator_constraint import (
     OPERATOR_CONSTRAIN_COMMAND,
     render_constraint_entries,
@@ -71,7 +72,6 @@ if TYPE_CHECKING:
     from cw.models.operator_constraint import OperatorConstraint
     from cw.stage_verification.baseline import CycleBaseline
 
-RESOLUTIONS_MARKER = "<!-- auto-dev-preflight-resolutions -->"
 SECTION_HEADING = "## Binding Operator Constraints"
 SECTION_MAX_CHARS = 8000
 _SECTION_TRUNCATED = "\n\n[truncated: read the full operator comment on the ticket]"

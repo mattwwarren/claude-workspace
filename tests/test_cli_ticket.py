@@ -13,6 +13,7 @@ from cw.cli import ticket as cli_ticket
 from cw.cli._base import main
 from cw.config import state_dir
 from cw.exceptions import LockTimeoutError
+from cw.gh.issues import RESOLUTIONS_MARKER
 from cw.models import OrchestratorEventType
 from cw.models.posted_comment import ClaimedComment
 from cw.ticket_snapshot import (
@@ -31,7 +32,11 @@ from cw.ticket_snapshot import (
 )
 from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
 from tests._shared.ticket_client_fixtures import bind_operators
-from tests._shared.ticket_context import observed_issue_envelope
+from tests._shared.ticket_context import (
+    issue_api_args,
+    issue_object_json,
+    observed_issue_envelope,
+)
 from tests._ticket_view_helpers import (
     ACME,
     events_of,
@@ -39,6 +44,7 @@ from tests._ticket_view_helpers import (
     queue_row,
     seed_queue,
 )
+from tests._tool_fakes import FakeGhCli
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -755,3 +761,60 @@ def test_github_keeps_a_marker_left_during_the_fetch(
     )
     assert _report()["recorded"] is True
     assert len(list_pending(worktree)) == 1
+
+
+# --- the pre-flight resolutions comment and body (RFC 0028 C1a, #4653) ---
+
+_MARKED_BODY = f"Do not add `new_lock.py`.\n{RESOLUTIONS_MARKER}"
+
+
+def _marked_doc() -> str:
+    comment = _comment(body=_MARKED_BODY)
+    return json.dumps({"title": "t", "body": _MARKED_BODY, "comments": [comment]})
+
+
+def test_an_unset_tracker_binds_no_resolutions_and_says_why(
+    linear_client: Path, worktree: Path
+) -> None:
+    """The stdin document carries no association, and nothing says who may write."""
+    bind_operators(linear_client, bindings_github_cli(operator_ids=[OPERATOR_ID]))
+    (linear_client / ".claude" / "project-config.yaml").unlink()
+    trust = _report(stdin=_marked_doc())["trust"]
+    (entry,) = trust["comments"]
+    assert entry["grants"] == ["operator_grant", "voided_and_settle", "approval_token"]
+    for purpose in ("preflight_resolutions", "constraints"):
+        assert entry["bindings"][purpose] == {
+            "binds": False,
+            "reason": "association_unknown",
+        }
+    assert trust["body_resolutions_bind"] is False
+    assert trust["body_resolutions_reason"] == "association_unknown"
+
+
+def test_a_declared_non_github_tracker_binds_any_commenter_and_the_body(
+    linear_client: Path, worktree: Path
+) -> None:
+    trust = _report(stdin=_marked_doc())["trust"]
+    (entry,) = trust["comments"]
+    assert entry["grants"] == ["preflight_resolutions"]
+    assert trust["body_resolutions_bind"] is True
+    assert trust["body_resolutions_reason"] == "bound"
+
+
+@pytest.mark.parametrize(
+    ("association", "reason"), [("COLLABORATOR", "bound"), ("NONE", "author_untrusted")]
+)
+def test_github_reports_the_issue_authors_association(
+    github_client: Path,
+    worktree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    association: str,
+    reason: str,
+) -> None:
+    _github_envelope(monkeypatch, comment_id=NODE_ID)
+    FakeGhCli().reply(
+        *issue_api_args(GH_TICKET), stdout=issue_object_json(association)
+    ).install(monkeypatch)
+    trust = _report()["trust"]
+    assert trust["body_resolutions_reason"] == reason
+    assert trust["body_resolutions_bind"] is (reason == "bound")

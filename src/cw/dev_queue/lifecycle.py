@@ -35,6 +35,7 @@ from cw.dev_queue.stage_entry import enter_stage
 from cw.dev_queue.storage import load_dev_queue
 from cw.events import record_event
 from cw.gh import fetch_approved_plan_comment
+from cw.gh.issues import _PLAN_SOUNDNESS_MARKER as _GH_PLAN_SOUNDNESS_MARKER
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
 from cw.models.scope_recovery import (
     awaits_plan_signature,
@@ -92,7 +93,9 @@ _RESET_DISPOSITION_STATUSES: frozenset[QueueItemStatus] = frozenset(
 # gate_recipes imports all four from cw.dev_queue instead of defining its own
 # copies. See #968 for the original duplication and #1567 for the unification.
 _PLAN_SPEC_MARKER = "<!-- plan-spec-reviewed"
-_PLAN_SOUNDNESS_MARKER = "<!-- plan-soundness-reviewed"
+# Defined in cw.gh.issues, whose is_plan_of_record reads it; re-exported here by
+# assignment, because a plain import is no re-export under mypy --strict.
+_PLAN_SOUNDNESS_MARKER = _GH_PLAN_SOUNDNESS_MARKER
 _PLAN_SPEC_MARKER_VERSION = "v2"
 _PLAN_SOUNDNESS_MARKER_VERSION = "v1"
 

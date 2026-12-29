@@ -34,12 +34,15 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
-from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
 from cw.codex_plan._post import PARK_HEADER
-from cw.codex_plan._settle import unlabelled
 from cw.context_queue_metadata import operator_resolutions_source
-from cw.dev_queue.lifecycle import _PLAN_SOUNDNESS_MARKER, _PLAN_SPEC_MARKER
 from cw.gh import _PLAN_MARKER, PIPELINE_FIXED_HEADERS
+from cw.gh.issues import (
+    RESOLUTIONS_MARKER,
+    has_pipeline_header,
+    is_plan_of_record,
+    unlabelled,
+)
 from cw.plan_fingerprint import compute_body_sha, format_last_evaluated
 from cw.ticket_snapshot import BindReason, Purpose, binding_reason, bound_comments
 
@@ -156,17 +159,6 @@ def _marker_ids(comments: Sequence[dict[str, object]]) -> list[str]:
 def is_pipeline_authored(body: str) -> bool:
     """A fixed-header pipeline comment or a plan of record (not agent-marked)."""
     return body.lstrip().startswith(PIPELINE_FIXED_HEADERS) or _PLAN_MARKER in body
-
-
-def has_pipeline_header(body: str) -> bool:
-    """A pipeline fixed header, with an optional ``(part i of N)`` label stripped."""
-    text, _, _ = unlabelled(body)
-    return text.startswith(PIPELINE_FIXED_HEADERS)
-
-
-def is_plan_of_record(body: str) -> bool:
-    """Either sign-off marker; the ``approved_plan`` purpose reads only the first."""
-    return _PLAN_SPEC_MARKER in body or _PLAN_SOUNDNESS_MARKER in body
 
 
 def is_pipeline_written(body: str) -> bool:
@@ -412,10 +404,8 @@ __all__ = [
     "body_resolutions_section",
     "body_source",
     "discover_resolutions_source",
-    "has_pipeline_header",
     "is_pipeline_authored",
     "is_pipeline_written",
-    "is_plan_of_record",
     "observe_tracker",
     "source_observed",
 ]

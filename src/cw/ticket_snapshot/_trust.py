@@ -15,23 +15,30 @@ Two fields are derived for the stages:
   ``operator_ids`` still holds, so a failed identity check never drops an
   objection. It never grants because of it.
 
+``body_resolutions_bind`` and ``body_resolutions_reason`` say the same for a
+resolutions section in the ticket body, from the author alone: whether the body has
+one is the stage's to read (#4653).
+
 Not detected: a comment the session left out, altered text, or a misreported
 author id.
 
-Not re-exported from :mod:`cw.ticket_snapshot`: like ``_plan``, this module
-imports ``cw.codex_plan``, whose package imports ``cw.ticket_snapshot``.
+Not re-exported from :mod:`cw.ticket_snapshot`: only ``cw ticket snapshot`` uses it.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from cw.codex_plan._tracker import has_pipeline_header, is_plan_of_record
-from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX
+from cw.gh.issues import (
+    PLAN_APPROVED_AUDIT_PREFIX,
+    has_pipeline_header,
+    is_plan_of_record,
+)
 from cw.ticket_snapshot._binding import (
     BindReason,
     Purpose,
     binding_reason,
+    body_reason,
     bound_comments,
 )
 
@@ -47,6 +54,7 @@ GRANT_PURPOSES: Final = (
     Purpose.VOIDED_AND_SETTLE,
     Purpose.APPROVAL_COMMENT,
     Purpose.APPROVED_PLAN,
+    Purpose.PREFLIGHT_RESOLUTIONS,
 )
 #: Grants a comment the pipeline wrote never gives, whoever its author is.
 _OPERATOR_ONLY: Final = frozenset({Purpose.OPERATOR_GRANT, Purpose.APPROVAL_COMMENT})
@@ -164,8 +172,11 @@ def build_trust_report(
                 "bindings": {p.value: result for p, result in bindings.items()},
             }
         )
+    body = body_reason(snapshot, ctx)
     return {
         "operator_ids_configured": bool(ctx.operator_ids),
+        "body_resolutions_bind": body is BindReason.BOUND,
+        "body_resolutions_reason": body.value,
         "purposes": [purpose.value for purpose in Purpose],
         "comments": entries,
     }

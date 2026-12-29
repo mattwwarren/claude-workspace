@@ -6,7 +6,7 @@ import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 from unittest.mock import MagicMock
 
 import pytest
@@ -36,9 +36,10 @@ from cw.gh import (
     pr_state_is_fresh,
     resolve_merged_via_pr_state,
 )
+from cw.gh.issues import fetch_issue_author_association
 from cw.models import PrState
 from tests._shared.session_seeding import _make_ticket_task
-from tests._shared.ticket_context import observed_issue_envelope
+from tests._shared.ticket_context import issue_object_json, observed_issue_envelope
 from tests._tool_fakes import ARM_VIEW_ARMED, ARM_VIEW_OPEN
 
 if TYPE_CHECKING:
@@ -3634,3 +3635,56 @@ class TestFetchIssueSnapshot:
 
         monkeypatch.setattr("cw.gh._sp.run", _raise)
         assert gh.fetch_issue_snapshot("2633", timeout=5) is None
+
+
+class TestFetchIssueAuthorAssociation:
+    """fetch_issue_author_association: one ``gh api`` read, retried once."""
+
+    _ARGV: ClassVar[list[str]] = ["gh", "api", "repos/{owner}/{repo}/issues/2633"]
+
+    def _run(
+        self, monkeypatch: pytest.MonkeyPatch, *outcomes: str | int | BaseException
+    ) -> tuple[str | None, list[tuple[list[str], object, object]]]:
+        """The result and calls when each launch in turn gives one of *outcomes*."""
+        calls: list[tuple[list[str], object, object]] = []
+        pending = list(outcomes)
+
+        def _fake_run(args: list[str], **kwargs: object) -> Any:
+            calls.append((list(args), kwargs["cwd"], kwargs["timeout"]))
+            outcome = pending.pop(0)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            if isinstance(outcome, int):
+                return _make_run_result(outcome, "")
+            return _make_run_result(0, outcome)
+
+        monkeypatch.setattr("cw.gh._sp.run", _fake_run)
+        value = fetch_issue_author_association("2633", 5, cwd=Path("/repo"))
+        return value, calls
+
+    def test_success_is_one_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        value, calls = self._run(monkeypatch, issue_object_json("MEMBER"))
+        assert value == "MEMBER"
+        assert calls == [(self._ARGV, Path("/repo"), 5)]
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            1,
+            "not json{{",
+            "[]",
+            issue_object_json(None),
+            json.dumps({"author_association": 3}),
+            FileNotFoundError("gh"),
+            OSError("boom"),
+            subprocess.TimeoutExpired(cmd="gh", timeout=5),
+        ],
+        ids=["exit", "json", "list", "absent", "type", "missing", "oserror", "timeout"],
+    )
+    def test_a_failure_is_retried_once(
+        self, monkeypatch: pytest.MonkeyPatch, failure: str | int | BaseException
+    ) -> None:
+        value, calls = self._run(monkeypatch, failure, issue_object_json("OWNER"))
+        assert (value, len(calls)) == ("OWNER", 2)
+        value, calls = self._run(monkeypatch, failure, failure, issue_object_json())
+        assert (value, len(calls)) == (None, 2)

@@ -15,6 +15,9 @@ if TYPE_CHECKING:
 
 
 _PLAN_MARKER = "<!-- plan-spec-reviewed"
+_PLAN_SOUNDNESS_MARKER = "<!-- plan-soundness-reviewed"
+#: The marker of a pre-flight resolutions comment or ticket-body section.
+RESOLUTIONS_MARKER = "<!-- auto-dev-preflight-resolutions -->"
 
 
 # Provenance marker appended to every tracker comment this module posts
@@ -45,6 +48,10 @@ PIPELINE_FIXED_HEADERS = (
     BLOCKING_FINDINGS_HEADER,
     "## Operator-Actionable Review Findings",
 )
+#: The ``(part i of n)`` label ``cw.tracker_post.wrap_part`` puts first in a split.
+_PART_LABEL = re.compile(r"\(part (?P<index>[0-9]+) of (?P<total>[0-9]+)\)\n\n")
+#: Launches of the issue-association lookup: the first, and one retry.
+_ASSOCIATION_ATTEMPTS = 2
 # Fail-closed fallback for a comment that carries no marker but says in its own
 # text that an agent wrote or relayed it (#2617: an orchestrator relayed operator
 # words through the tracker MCP, unmarked). The phrase set is closed and narrow;
@@ -72,9 +79,14 @@ def _fetch_issue_json(
     ticket_id: str, fields: str, timeout: int, cwd: Path | None
 ) -> dict[str, Any] | None:
     """Run ``gh issue view`` and return its JSON object, or None on failure."""
+    return _gh_json(["issue", "view", ticket_id, "--json", fields], timeout, cwd)
+
+
+def _gh_json(args: list[str], timeout: int, cwd: Path | None) -> dict[str, Any] | None:
+    """Run ``gh`` with *args* and return its JSON object, or None on failure."""
     try:
         result = _sp.run(
-            ["gh", "issue", "view", ticket_id, "--json", fields],
+            ["gh", *args],
             capture_output=True,
             text=True,
             check=False,
@@ -175,6 +187,46 @@ def fetch_issue_state(
         return None
     state = data.get("state")
     return state if isinstance(state, str) else None
+
+
+def fetch_issue_author_association(
+    ticket_id: str, timeout: int, *, cwd: Path | None = None
+) -> str | None:
+    """Return the issue author's ``author_association``, or None when unknown.
+
+    ``gh issue view --json`` has no such field, so this reads the REST issue
+    object; ``gh`` fills ``{owner}/{repo}`` from *cwd*'s repository, the one
+    ``gh issue view`` reads there. Same *cwd* contract as
+    :func:`fetch_issue_comments`. One failed call would leave a trusted body
+    unbound, so any outcome without a string value is tried once more.
+    """
+    args = ["api", f"repos/{{owner}}/{{repo}}/issues/{ticket_id}"]
+    for _ in range(_ASSOCIATION_ATTEMPTS):
+        data = _gh_json(args, timeout, cwd)
+        association = None if data is None else data.get("author_association")
+        if isinstance(association, str):
+            return association
+    return None
+
+
+def unlabelled(body: str) -> tuple[str, int, int]:
+    """``(text, index, total)``: the body past its part label; unlabelled is 1 of 1."""
+    text = body.lstrip()
+    match = _PART_LABEL.match(text)
+    if match is None:
+        return text, 1, 1
+    return text[match.end() :], int(match["index"]), int(match["total"])
+
+
+def has_pipeline_header(body: str) -> bool:
+    """A pipeline fixed header, with an optional ``(part i of N)`` label stripped."""
+    text, _, _ = unlabelled(body)
+    return text.startswith(PIPELINE_FIXED_HEADERS)
+
+
+def is_plan_of_record(body: str) -> bool:
+    """Either sign-off marker; the ``approved_plan`` purpose reads only the first."""
+    return _PLAN_MARKER in body or _PLAN_SOUNDNESS_MARKER in body
 
 
 def _comment_has_marker(comment: dict[str, Any]) -> bool:

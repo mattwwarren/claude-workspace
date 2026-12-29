@@ -22,7 +22,11 @@ from cw.models import Stage
 from cw.plan_ledger import FindingKind, PlanLedger, read_ledger
 from tests._codex_review_helpers import seed_codex_stage_run
 from tests._shared.review_builders import reviewer_reply
-from tests._shared.ticket_context import issue_envelope_json
+from tests._shared.ticket_context import (
+    issue_api_args,
+    issue_envelope_json,
+    issue_object_json,
+)
 from tests._tool_fakes import station_findings_doc, stdin_contains
 from tests.test_codex_plan_run import MISSING_TEST_RULE, SID, TICKET, stage_events
 
@@ -172,12 +176,14 @@ def snapshot(
     *,
     body: str | None = None,
     observed: bool = True,
+    association: str | None = "OWNER",
 ) -> None:
     """The GitHub snapshot read a resumed round makes, with *comments*.
 
     *body* replaces the issue body; *observed* False makes the read fail, so
-    the round's tracker state is unobserved.
+    the round's tracker state is unobserved. *association* is the issue author's.
     """
+    h.gh.reply(*issue_api_args(TICKET), stdout=issue_object_json(association))
     if not observed:
         h.gh.reply(*_VIEW, returncode=1, stderr="gh: unavailable")
         return
