@@ -885,6 +885,7 @@ def test_a_resumed_linear_draft_with_no_snapshot_is_still_scanned(
     result = h.run()
     assert result.status == "stage_complete"
     assert len(h.plan_calls) == 1
+    assert not [r for r in h.gh.records if "view" in r.argv]
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")
