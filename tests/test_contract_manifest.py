@@ -2070,8 +2070,8 @@ def test_no_codex_cell_is_fails_closed() -> None:
     cell is fails-closed. Every former fails-closed codex cell is implemented
     with the cw-run gate that carries it.
 
-    The third-condition composition (#3465's operator-authority alternate)
-    is implemented, so no codex cell is fails-closed.
+    The operator-authority alternate and its third condition are not-applicable:
+    cw-run PLAN has none (#4654).
     """
     assert elements_with(CODEX_BACKEND, "fails-closed") == ()
 
@@ -2167,11 +2167,6 @@ _C1_RESUME_CELLS = {
         "src/cw/codex_plan/_rounds.py",
         "review_rounds",
     ),
-    "orch.fast-path-composition-requires-third-condition": (
-        "implemented",
-        "src/cw/codex_plan/_approval.py",
-        "alternate_holds",
-    ),
 }
 
 
@@ -2185,34 +2180,9 @@ def test_the_resume_parity_cells_point_at_their_code(element_id: str) -> None:
     assert (cell.ref.path, cell.ref.symbol) == (path, symbol)
 
 
-#: The codex cells #3465 flipped from ``deferred`` to ``implemented``, each to
-#: the code symbol that carries it (the composition cell is in the table above).
-_C1_APPROVAL_CELLS = {
-    "orch.operator-authority-delta": (
-        "implemented",
-        "src/cw/codex_plan/_approval.py",
-        "no_authority_delta",
-    ),
-    "plan.operator-authority-delta-alternate": (
-        "implemented",
-        "src/cw/codex_plan/_approval.py",
-        "alternate_holds",
-    ),
-    "plan.comment-path-approval-token-grammar-closed": (
-        "implemented",
-        "src/cw/codex_plan/_approval.py",
-        "has_approval_token",
-    ),
-    "plan.no-double-duty": (
-        "implemented",
-        "src/cw/codex_plan/_approval.py",
-        "is_double_duty",
-    ),
-    "plan.staleness-guard": (
-        "implemented",
-        "src/cw/codex_plan/_approval.py",
-        "is_stale",
-    ),
+#: The codex origin-sync cells #3465 flipped from ``deferred`` to ``implemented``,
+#: each to the code symbol that carries it.
+_ORIGIN_SYNC_CELLS = {
     "intake.origin-sync-check": (
         "implemented",
         "src/cw/codex_plan/_preflight.py",
@@ -2226,16 +2196,34 @@ _C1_APPROVAL_CELLS = {
 }
 
 
-@pytest.mark.parametrize("element_id", sorted(_C1_APPROVAL_CELLS))
-def test_the_approval_and_origin_sync_cells_point_at_their_code(
+@pytest.mark.parametrize("element_id", sorted(_ORIGIN_SYNC_CELLS))
+def test_the_origin_sync_cells_point_at_their_code(
     element_id: str,
 ) -> None:
-    disposition, path, symbol = _C1_APPROVAL_CELLS[element_id]
+    disposition, path, symbol = _ORIGIN_SYNC_CELLS[element_id]
     cell = _manifest().elements[element_id].cells[CODEX_BACKEND]
     assert isinstance(cell, (ImplementedDisposition, FailsClosedDisposition))
     assert cell.disposition == disposition
     assert isinstance(cell.ref, CodeRef)
     assert (cell.ref.path, cell.ref.symbol) == (path, symbol)
+
+
+@pytest.mark.parametrize(
+    "element_id",
+    [
+        "orch.fast-path-composition-requires-third-condition",
+        "orch.operator-authority-delta",
+        "plan.comment-path-approval-token-grammar-closed",
+        "plan.no-double-duty",
+        "plan.operator-authority-delta-alternate",
+        "plan.staleness-guard",
+    ],
+)
+def test_the_comment_authority_cells_are_not_applicable(element_id: str) -> None:
+    """#4654: cw takes no authority from a comment, so these rules bind nothing."""
+    cell = _real_cell(element_id, CODEX_BACKEND)
+    assert isinstance(cell, NotApplicableDisposition)
+    assert cell.reason.strip()
 
 
 def test_the_unmerged_dependency_cell_stays_deferred_to_its_debt_ticket() -> None:
@@ -2252,19 +2240,19 @@ def test_the_unmerged_dependency_cell_stays_deferred_to_its_debt_ticket() -> Non
 _GATES = "src/cw/stage_verification/plan_gates.py"
 _GATE_SYMBOL = "check_large_tier_approval"
 _STALE_ROW_ONLY_NOTE = "row-path exact fingerprint equality only"
-_PARKED_NOTE = "a comment approval must match the parked fingerprint"
+_NO_COMMENT_NOTE = "no comment approves"
 
 #: The five codex cells that once said "row-path exact fingerprint equality
 #: only" (#3465): each with its ref (path, symbol) and the clause its note now
 #: carries.
 _FIVE_APPROVAL_NOTE_CELLS = {
-    "plan.checkpoint-1": (_GATES, _GATE_SYMBOL, _PARKED_NOTE),
-    "plan.headless-plan-approval": (_GATES, _GATE_SYMBOL, _PARKED_NOTE),
-    "plan.fingerprint-mismatch-sub-case": (_GATES, _GATE_SYMBOL, _PARKED_NOTE),
+    "plan.checkpoint-1": (_GATES, _GATE_SYMBOL, _NO_COMMENT_NOTE),
+    "plan.headless-plan-approval": (_GATES, _GATE_SYMBOL, _NO_COMMENT_NOTE),
+    "plan.fingerprint-mismatch-sub-case": (_GATES, _GATE_SYMBOL, _NO_COMMENT_NOTE),
     "plan.row-delivered-revisions-never-use-operator-authority-delta": (
-        "src/cw/codex_plan/_approval.py",
-        "alternate_holds",
-        "a row delta never takes the operator-authority alternate",
+        _GATES,
+        _GATE_SYMBOL,
+        "no path approves by an operator-authority alternate",
     ),
     "plan.independent-of-approval-fingerprint": (
         _GATES,

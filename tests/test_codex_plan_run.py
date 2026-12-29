@@ -22,7 +22,7 @@ from cw.auto_dev_result import AutoDevResult
 from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_plan_stage
 from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
-from cw.codex_plan._prompt import TICKET_TEXT_MAX_CHARS
+from cw.codex_plan._prompt import COMMENTS_GRANT_NOTHING_RULE, TICKET_TEXT_MAX_CHARS
 from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH
 from cw.codex_plan._revise import REVISION_HEADER
 from cw.codex_plan._settle import DEFERRED_STUB
@@ -1388,11 +1388,14 @@ _UNREAD_LINE = (
 
 
 def _resolutions_section(h: Harness) -> str:
-    """The binding-resolutions section of the one scan prompt."""
+    """What binds, from the one scan prompt's section, which a fixed rule ends."""
     (call,) = h.plan_calls
     name = "CW-INJECTED: Binding pre-flight resolutions ==="
     section = str(call["stdin"]).split(f"=== BEGIN {name}\n", 1)[1]
-    return section.split(f"\n=== END {name}", 1)[0]
+    text = section.split(f"\n=== END {name}", 1)[0]
+    rule = f"\n\n{COMMENTS_GRANT_NOTHING_RULE}"
+    assert text.endswith(rule)
+    return text.removesuffix(rule)
 
 
 def _hardened(

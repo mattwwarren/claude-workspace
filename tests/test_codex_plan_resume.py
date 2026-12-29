@@ -18,7 +18,6 @@ from unittest.mock import patch
 import pytest
 from freezegun import freeze_time
 
-from cw.codex_plan._approval import APPROVAL_LINE
 from cw.codex_plan._decisions import note_answered_decisions
 from cw.codex_plan._exits import _Exit
 from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
@@ -71,10 +70,6 @@ from cw.ticket_snapshot import SnapshotContext, write_snapshot
 from tests._backend_mcp_helpers import codex_tracker_client
 from tests._review_convergence_helpers import codex_audit_fixture
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
-from tests._shared.plan_approval_builders import (
-    SEEDED_CLIENT,
-    with_operator_ids,
-)
 from tests._shared.ticket_context import (
     _AUTHORED_BODY,
     issue_api_args,
@@ -116,7 +111,6 @@ __all__ = ["harness"]
 
 MARKER = "<!-- auto-dev-preflight-resolutions -->"
 _VIEW = ("issue", "view", TICKET, "--json", "title,body,url,comments")
-_TOKEN = f"ok\n\n{APPROVAL_LINE}\n"
 _APPROVED_AT = datetime(2026, 11, 10, tzinfo=UTC)
 _LEASE_FUTURE = "2026-11-10T12:10:00Z"
 _LEASE_PAST = "2026-11-10T11:00:00Z"
@@ -426,7 +420,7 @@ def test_the_round_cap_blocks_unconverged_through_the_consolidated_park(
     details = result.blocker.details
     assert "N=2" in details
     assert "Which store?" in details
-    assert "operator_comment=none" in details
+    assert "operator_comment" not in details
     assert compute_body_sha(_AUTHORED_BODY) in details
     errored = [p for t, p, _ in stage_events() if t == "stage.errored"]
     assert errored[-1]["stage"] == "s1_ambiguity_scan_complete"
@@ -508,9 +502,29 @@ def test_a_capped_round_carries_the_station_records(
     assert "reason=missing MUST_FIX->SHOULD_FIX" in downgrade
 
 
-def test_a_fresh_fingerprint_resets_the_round(harness: Callable[..., Harness]) -> None:
+@pytest.mark.parametrize("recorded", ["c1", "none"], ids=["old-value", "current"])
+def test_a_comment_never_resets_the_round(
+    harness: Callable[..., Harness], recorded: str
+) -> None:
+    """Only the body counts, so a value an older cw stored with an id still loads."""
     h = harness()
-    old = f"operator_comment=c1|body_sha={'b' * 64}"
+    stored = f"operator_comment={recorded}|body_sha={compute_body_sha(_AUTHORED_BODY)}"
+    _seed(h, LeadingBlock(scan_round=1, last_evaluated=stored, applied="none"))
+    _snap(h, (("c2", "new comment", "2026-11-09T00:00:00Z"),))
+    add_stations(add_turn(h.runner, BODY, tier="large", **_PARK_TURN))
+    h.run()
+    book = _book(h)
+    assert book.scan_round == 2
+    assert book.last_evaluated == _NONE_FP
+
+
+@pytest.mark.parametrize(
+    "old", [None, f"operator_comment=c1|body_sha={'b' * 64}"], ids=["unset", "edited"]
+)
+def test_a_changed_body_resets_the_round(
+    harness: Callable[..., Harness], old: str | None
+) -> None:
+    h = harness()
     _seed(h, LeadingBlock(scan_round=2, last_evaluated=old, applied="none"))
     _snap(h, (("c2", "new comment", "2026-11-09T00:00:00Z"),))
     add_stations(add_turn(h.runner, BODY, tier="large", **_PARK_TURN))
@@ -518,9 +532,7 @@ def test_a_fresh_fingerprint_resets_the_round(harness: Callable[..., Harness]) -
     assert result.status == "ambiguities_pending_resolution"
     book = _book(h)
     assert book.scan_round == 1
-    assert book.last_evaluated == (
-        f"operator_comment=c2|body_sha={compute_body_sha(_AUTHORED_BODY)}"
-    )
+    assert book.last_evaluated == _NONE_FP
 
 
 def test_a_pending_approval_park_never_increments(
@@ -1189,12 +1201,12 @@ def _settling_turn(h: Harness, settlements: list[dict[str, str]]) -> None:
 
 
 def _settle_setup(h: Harness, round_: int = 0) -> None:
-    _seed(h, LeadingBlock(scan_round=round_, last_evaluated=None, applied="none"))
+    _seed(h, LeadingBlock(scan_round=round_, last_evaluated=None, applied="comment:c9"))
     _snap(
         h,
         (
             ("p1", _PARK_BODY, "2026-11-01T00:00:00Z"),
-            ("c9", "1: use redis", "2026-11-02T00:00:00Z"),
+            ("c9", f"1: use redis\n{MARKER}", "2026-11-02T00:00:00Z"),
         ),
     )
 
@@ -1210,7 +1222,7 @@ def test_an_accepted_settlement_writes_its_line_and_stamps_the_evidence(
     assert result.status == "ambiguities_pending_resolution"
     lines = h.draft_path().read_text(encoding="utf-8").splitlines()
     settled = lines.index("<!-- plan-stage-settled: A1: ADOPTED -->")
-    applied = lines.index("<!-- plan-stage-resolutions-applied: source=none -->")
+    applied = lines.index("<!-- plan-stage-resolutions-applied: source=comment:c9 -->")
     assert settled < applied
     assert (
         "plan-stage item settled: A1 → ADOPTED — round 1" in result.friction_highlights
@@ -1466,11 +1478,67 @@ def test_a_hardening_comment_newer_than_the_row_approval_is_named(
     assert (line in result.friction_highlights) is stale
 
 
-@pytest.mark.parametrize("updates", [_approve(), _rows("use redis")])
-def test_no_stale_line_without_both_an_approval_and_a_row(
-    updates: dict[str, object],
+@freeze_time("2026-11-20 12:00:00")
+@pytest.mark.parametrize("applied", [None, "none", "comment:IC_A"])
+def test_a_hardening_comment_newer_than_the_approval_changes_nothing(
+    harness: Callable[..., Harness], applied: str | None
 ) -> None:
-    task = make_task(ticket_id=TICKET).model_copy(update=updates)
+    """No comment regresses an approval: it is named, never applied (#4654)."""
+    comments = (
+        _marker_comment("IC_A", _OLD),
+        _marker_comment("IC_B", "2026-11-11T00:00:00Z"),
+    )
+    h = harness(task_updates=_approve())
+    _seed(h, LeadingBlock(applied=applied))
+    _snap(h, comments)
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert h.plan_calls == []
+    assert _revision_calls(h) == []
+    assert _revoked() == []
+    assert _row().plan_approved_at is not None
+    assert (
+        "hardening-newer-than-approval: comment IC_B may not be in the approved "
+        "plan; record it with cw dev-queue resolve"
+    ) in result.friction_highlights
+
+
+@freeze_time("2026-11-20 12:00:00")
+@pytest.mark.parametrize(
+    "created", ["2026-11-10T00:00:00Z", "not-a-time"], ids=["same-instant", "no-time"]
+)
+def test_a_resolutions_comment_not_shown_newer_is_still_a_delta(
+    harness: Callable[..., Harness], created: str
+) -> None:
+    """The approval may be older than what the comment says, so it is revised."""
+    h = _approved_from(harness, "none", (_marker_comment("IC_A", created),))
+    _revision(h)
+    add_stations(add_turn(h.runner, REVISED, tier="large"))
+    h.run()
+    assert len(_revoked()) == 1
+    assert len(_revision_calls(h)) == 1
+
+
+@freeze_time("2026-11-20 12:00:00")
+def test_a_claimed_applied_source_is_revoked_beside_a_newer_comment(
+    harness: Callable[..., Harness],
+) -> None:
+    """The approval covers a draft revised from a session's own comment."""
+    comments = (
+        _marker_comment("IC_A", _OLD),
+        _marker_comment("IC_B", "2026-11-11T00:00:00Z"),
+    )
+    h = _approved_from(harness, "comment:IC_A", comments, "IC_A")
+    _revision(h)
+    add_stations(add_turn(h.runner, REVISED, tier="large"))
+    h.run()
+    assert len(_revoked()) == 1
+    assert _book(h).applied == "comment:IC_B"
+
+
+def test_no_stale_line_without_an_approval() -> None:
+    task = make_task(ticket_id=TICKET).model_copy(update=_rows("use redis"))
     comment = make_comment(
         "IC_A", body=f"x\n{MARKER}", created_at="2026-11-30T00:00:00Z"
     )
@@ -1607,46 +1675,14 @@ def test_a_failed_prefetch_of_a_resumed_draft_is_the_same_retryable_block(
     assert _revoked() == []
 
 
-@freeze_time(_NOW)
-@pytest.mark.parametrize(
-    ("post_park", "approves"),
-    [
-        (None, False),
-        (f"{_TOKEN}\n{MARKER}\nR1: use redis", False),
-        (_TOKEN, True),
-    ],
-    ids=["old-token-only", "token-on-resolutions", "plain-token"],
-)
-def test_a_token_approves_a_hardened_row_only_from_a_plain_post_park_comment(
-    harness: Callable[..., Harness], post_park: str | None, approves: bool
-) -> None:
-    """The resolutions comment binds; it approves nothing, nor does an old token."""
-    h = harness(task_updates=_rows("use redis"))
-    client = codex_tracker_client(h.worktree).model_copy(update={"name": SEEDED_CLIENT})
-    h.client = with_operator_ids(client)
-    _seed(h, LeadingBlock(applied=_row_source()))
-    later = [] if post_park is None else [("IC_A", post_park, _NEW)]
-    _snap(
-        h,
-        (
-            ("t1", _TOKEN, "2026-10-31T00:00:00Z"),
-            ("p1", _PARK_BODY, _OLD),
-            *later,
-        ),
-    )
-    add_stations(add_turn(h.runner, BODY, tier="large"))
-    result = h.run()
-    assert (result.status != "plan_pending_approval") is approves
-
-
 def test_a_strangers_resolutions_comment_dates_a_decision_answer(
     tmp_path: Path,
 ) -> None:
-    """Off GitHub it is no operator comment, yet it may answer a decision."""
+    """Whoever wrote the binding resolutions, they may answer a decision."""
     run = _unit_run(tmp_path, LeadingBlock(applied="none"))
     comment = make_comment("A", body=f"x\n{MARKER}", author_id="someone")
-    state = tracker_state(make_snapshot_from([comment]), _MCP, run.task)
-    assert state.observation.comments == ()
+    note = make_comment("B", body="1: use redis")
+    state = tracker_state(make_snapshot_from([comment, note]), _MCP, run.task)
     outcome = SettleOutcome()
     module = "cw.codex_plan._decisions"
     with (

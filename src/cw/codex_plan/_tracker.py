@@ -1,35 +1,22 @@
 """The codex PLAN resume round's read of the tracker state (#3464).
 
 cw, not the model, computes what the resumed round compares: the tracker
-fingerprint (``operator_comment=<id|none>|body_sha=<sha>``) and the
-resolutions source identity (``row:<N>:<sha>``, ``comment:<id>``,
-``body:<sha>`` or ``none``). Both are read from one ticket snapshot through
-the trust evaluator (:func:`~cw.ticket_snapshot.bound_comments` with
-``Purpose.OPERATOR_TEXT``), so the two rule sets (GitHub and every other
-tracker) are the evaluator's, not ours. On top of it cw drops the comments
-that are pipeline-authored without the agent marker: a pipeline fixed header
-or a plan of record. ``minimized`` is never consulted.
+fingerprint (``operator_comment=none|body_sha=<sha>``; a value an older cw wrote
+may name a comment id, so only the ``body_sha`` is compared) and the resolutions
+source identity (``row:<N>:<sha>``, ``comment:<id>``, ``body:<sha>`` or
+``none``). Both are read from one ticket snapshot.
 
-Grants use :func:`is_pipeline_written`, the definition ``cw ticket snapshot``
-reports with (either plan sign-off marker). Objections and staleness keep the
-narrower :func:`is_pipeline_authored`, so no objection is lost.
+No ticket comment answers, settles or approves anything here, except the
+pre-flight resolutions comment (RFC 0028, #4654). It is read by the evaluator's
+one author rule (``Purpose.PREFLIGHT_RESOLUTIONS``, #4653), which the client's
+operator ids do not limit. ``resolutions_comments`` may direct this run: they leave
+out what a session reported posting, and are empty while an unresolved claim holds
+the ticket (#4598). ``marker_comments`` ignores claims and only says whether an
+applied source is still there. The dev-queue row does not replace them: both reach
+the turn, and the row wins point by point (:func:`join_resolutions`).
 
 Snapshot order is oldest first, as the tracker returned it; "newest" is the
 LAST qualifying comment in that order, never a timestamp max.
-
-Two views of the same comments (#4598). ``comments`` ignores what sessions
-reported posting, so the fingerprint, the newer-comment delta and staleness never
-lose an objection. ``granting_comments`` leaves claimed comments out, and is empty
-while an unresolved claim holds the ticket's comment grants; settlements read
-that one.
-
-The pre-flight resolutions are read apart from both (RFC 0028 C1a, #4653), by the
-evaluator's one author rule (``Purpose.PREFLIGHT_RESOLUTIONS``): neither the
-operator ids nor ``observed`` limits them, so they are read whenever a snapshot
-exists. ``resolutions_comments`` may direct this run; ``marker_comments`` ignores
-claims and only says whether an applied source is still there. The dev-queue row
-does not replace them: both reach the turn, and the row wins point by point
-(:func:`join_resolutions`).
 
 The functions take the snapshot and the :class:`SnapshotContext` as
 arguments and only classify; the resume gate decides what to do.
@@ -39,23 +26,25 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
-from cw.codex_plan._post import ASSOCIATION_UNKNOWN_HINT, PARK_HEADER
+from cw.codex_plan._post import ASSOCIATION_UNKNOWN_HINT
 from cw.context_queue_metadata import operator_resolutions_source
-from cw.gh import _PLAN_MARKER, AGENT_COMMENT_MARKER, PIPELINE_FIXED_HEADERS
+from cw.gh import AGENT_COMMENT_MARKER
 from cw.gh.issues import (
     RESOLUTIONS_MARKER,
     has_pipeline_header,
     is_plan_of_record,
-    unlabelled,
 )
-from cw.plan_fingerprint import compute_body_sha, format_last_evaluated
+from cw.plan_fingerprint import (
+    compute_body_sha,
+    format_last_evaluated,
+    parse_last_evaluated_body_sha,
+)
 from cw.ticket_snapshot import (
     BindReason,
     Purpose,
-    binding_reason,
     body_binds,
     body_reason,
     bound_comments,
@@ -63,7 +52,7 @@ from cw.ticket_snapshot import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Sequence
+    from collections.abc import Collection, Sequence
 
     from cw.models.operator_resolution import OperatorResolution
     from cw.ticket_snapshot import SnapshotContext, TicketSnapshot
@@ -76,8 +65,8 @@ ROW_SOURCE_PREFIX: Final = "row:"
 
 #: Friction while an unresolved claim holds the ticket's comment grants (#4598).
 CLAIM_HOLD_FRICTION: Final = (
-    "posted-comment-id-unresolved: comment approvals, resolutions and settlements "
-    "are held until the next successful lookup"
+    "posted-comment-id-unresolved: comment resolutions and settlements are "
+    "held until the next successful lookup"
 )
 #: Friction for a marker-bearing comment, or the ``body``, that does not bind.
 UNBOUND_FRICTION_PREFIX: Final = "preflight-resolutions-unbound: "
@@ -109,49 +98,17 @@ _HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
 
 
 @dataclass(frozen=True)
-class AuthorityComment:
-    """One entry of the ordered authority stream (#3465).
-
-    Unfiltered by the fingerprint's operator rules, so the staleness guard can
-    see a later park header or operator comment that the filtered ``comments``
-    tuple cannot express. ``operator`` is an operator-authority comment,
-    ``approver`` one that may carry a plan-approval token (operator identity),
-    ``header`` a pipeline fixed-header comment and ``park`` a park header.
-    """
-
-    id: str
-    body: str
-    operator: bool
-    approver: bool
-    header: bool
-    park: bool
-
-
-@dataclass(frozen=True)
 class TrackerObservation:
     """What one ticket snapshot shows the resumed round.
 
-    ``observed`` is False when there is no snapshot or the context cannot
-    read operator comments: the fingerprint and every operator-comment field are
-    then empty. ``snapshot_read`` says a snapshot exists at all; the body and the
-    pre-flight resolutions fields are filled from it whatever ``observed`` says.
-    ``comments`` are the operator-authority comments (``{id, body, ...}`` dicts),
-    oldest first.
+    ``snapshot_read`` is False with no snapshot: there is then no fingerprint, and
+    the body and every resolutions field are empty.
     """
 
-    observed: bool
-    comments: tuple[dict[str, object], ...] = ()
+    snapshot_read: bool = False
     body: str = ""
-    #: The ordered authority stream, oldest first (empty when unobserved).
-    authority_stream: tuple[AuthorityComment, ...] = ()
-    #: ``comments`` that may grant: none claimed by a session, none while held.
-    granting_comments: tuple[dict[str, object], ...] = ()
     #: An unresolved claim holds every comment grant (GitHub rules only).
     held: bool = False
-    #: ``(body, reason)`` of each comment a person may have written that cannot
-    #: approve, oldest first; the reason is the evaluator's.
-    unapproving: tuple[tuple[str, str], ...] = ()
-    snapshot_read: bool = False
     #: The client's declared tracker is not GitHub (set with no snapshot too).
     declared_non_github: bool = False
     #: The issue author's own resolutions section would bind.
@@ -181,33 +138,36 @@ class TrackerObservation:
         return self.resolutions_comments[-1]
 
     @property
-    def settling_comment_ids(self) -> list[str]:
-        """The comments a settlement may name: the grants, then the resolutions."""
-        settling = (*self.granting_comments, *self.resolutions_comments)
-        return list(dict.fromkeys(str(c["id"]) for c in settling))
-
-    @property
-    def operator_comment(self) -> str:
-        """The newest operator-authority comment id, or ``none``."""
-        return str(self.comments[-1]["id"]) if self.comments else SOURCE_NONE
-
-    @property
     def body_sha(self) -> str:
         return compute_body_sha(self.body)
 
     @property
     def fingerprint(self) -> str | None:
-        """The ``plan-stage-last-evaluated`` value, ``None`` when unobserved."""
-        if not self.observed:
+        """The ``plan-stage-last-evaluated`` value, ``None`` with no snapshot."""
+        if not self.snapshot_read:
             return None
-        return format_last_evaluated(self.operator_comment, self.body_sha)
+        return format_last_evaluated(SOURCE_NONE, self.body_sha)
+
+    def body_changed(self, last_evaluated: str | None) -> bool:
+        """Whether the ticket body differs from the one *last_evaluated* records.
+
+        False with no snapshot: absence is never evidence of a change. A missing
+        or malformed value counts as a change. The comment part is ignored.
+        """
+        if not self.snapshot_read:
+            return False
+        recorded = parse_last_evaluated_body_sha(last_evaluated or "")
+        return recorded != self.body_sha
 
     def marker_comment_ids(self) -> list[str]:
         """The ids of the resolutions comments, claimed ones too, oldest first."""
         return [str(c["id"]) for c in self.marker_comments]
 
     def granting_marker_comment_ids(self) -> list[str]:
-        """The ids of the resolutions comments that may direct this run."""
+        """The ids of the resolutions comments that may direct this run.
+
+        They are also the only comments a settlement may name.
+        """
         return [str(c["id"]) for c in self.resolutions_comments]
 
 
@@ -228,110 +188,9 @@ def _body(comment: dict[str, object]) -> str:
     return body if isinstance(body, str) else ""
 
 
-def is_pipeline_authored(body: str) -> bool:
-    """A fixed-header pipeline comment or a plan of record (not agent-marked)."""
-    return body.lstrip().startswith(PIPELINE_FIXED_HEADERS) or _PLAN_MARKER in body
-
-
 def is_pipeline_written(body: str) -> bool:
-    """A comment that grants nothing: a fixed header or a plan of record."""
+    """A comment the pipeline wrote: a fixed header or a plan of record."""
     return has_pipeline_header(body) or is_plan_of_record(body)
-
-
-def _without(
-    comments: Sequence[dict[str, object]], excluded: Callable[[str], bool]
-) -> tuple[dict[str, object], ...]:
-    return tuple(c for c in comments if not excluded(_body(c)))
-
-
-def _operator_text(
-    snapshot: TicketSnapshot, ctx: SnapshotContext
-) -> list[dict[str, object]]:
-    """The bound operator text, claimed comments included.
-
-    Why claims are not passed: this feeds staleness and the newer-comment delta,
-    where dropping a comment would drop an objection.
-    """
-    return bound_comments(
-        snapshot,
-        ctx,
-        Purpose.OPERATOR_TEXT,
-        claimed_ids=frozenset(),
-        claim_hold=False,
-    )
-
-
-def _authority_stream(
-    snapshot: TicketSnapshot,
-    ctx: SnapshotContext,
-    *,
-    claimed_ids: Collection[str],
-    claim_hold: bool,
-) -> tuple[AuthorityComment, ...]:
-    """The ordered stream: operator comments and pipeline-header comments.
-
-    A claimed or held comment stays ``operator`` but is no ``approver``, so it
-    cannot approve and still makes an earlier approval stale.
-    """
-    operator_ids = {str(c["id"]) for c in _operator_text(snapshot, ctx)}
-    approver_ids = {
-        str(c["id"])
-        for c in bound_comments(
-            snapshot,
-            ctx,
-            Purpose.APPROVAL_COMMENT,
-            claimed_ids=claimed_ids,
-            claim_hold=claim_hold,
-        )
-    }
-    stream: list[AuthorityComment] = []
-    for comment in snapshot.comments:
-        header = has_pipeline_header(comment.body)
-        operator = (
-            not header
-            and comment.id in operator_ids
-            and not is_pipeline_authored(comment.body)
-        )
-        if not (header or operator):
-            continue
-        text, index, _ = unlabelled(comment.body)
-        stream.append(
-            AuthorityComment(
-                id=comment.id,
-                body=comment.body,
-                operator=operator,
-                approver=operator
-                and comment.id in approver_ids
-                and not is_pipeline_written(comment.body),
-                header=header,
-                park=index == 1 and text.startswith(PARK_HEADER),
-            )
-        )
-    return tuple(stream)
-
-
-def _unapproving(
-    snapshot: TicketSnapshot,
-    ctx: SnapshotContext,
-    *,
-    claimed_ids: Collection[str],
-    claim_hold: bool,
-) -> tuple[tuple[str, str], ...]:
-    """Why each comment cannot approve, pipeline and agent comments left out."""
-    pairs: list[tuple[str, str]] = []
-    for comment in snapshot.comments:
-        if comment.agent_authored or has_pipeline_header(comment.body):
-            continue
-        reason = binding_reason(
-            comment,
-            ctx,
-            Purpose.APPROVAL_COMMENT,
-            claimed_ids=claimed_ids,
-            claim_hold=claim_hold,
-        )
-        if reason is not BindReason.BOUND:
-            pairs.append((comment.body, reason.value))
-    return tuple(pairs)
 
 
 def _unbound(
@@ -365,20 +224,24 @@ def _unbound(
     return tuple(pairs)
 
 
-def _observe_resolutions(
-    snapshot: TicketSnapshot,
+def observe_tracker(
+    snapshot: TicketSnapshot | None,
     ctx: SnapshotContext,
     *,
     claimed_ids: Collection[str],
     claim_hold: bool,
 ) -> TrackerObservation:
-    """The fields that need a snapshot only, not a readable operator channel."""
+    """Classify *snapshot* under *ctx*; with no snapshot nothing is read.
+
+    *claimed_ids* and *claim_hold* are the row's ``cw.posted_comments`` values.
+    """
+    if snapshot is None:
+        return TrackerObservation(declared_non_github=ctx.declared_non_github)
     unbound = _unbound(snapshot, ctx, claimed_ids=claimed_ids, claim_hold=claim_hold)
     return TrackerObservation(
-        observed=False,
+        snapshot_read=True,
         body=snapshot.body,
         held=ctx.applies_claim_hold and claim_hold,
-        snapshot_read=True,
         declared_non_github=ctx.declared_non_github,
         body_binds=body_binds(snapshot, ctx),
         body_association_unknown=("body", BindReason.ASSOCIATION_UNKNOWN.value)
@@ -403,50 +266,6 @@ def _observe_resolutions(
             )
         ),
         unbound=unbound,
-    )
-
-
-def observe_tracker(
-    snapshot: TicketSnapshot | None,
-    ctx: SnapshotContext,
-    *,
-    claimed_ids: Collection[str],
-    claim_hold: bool,
-) -> TrackerObservation:
-    """Classify *snapshot* under *ctx*.
-
-    With no snapshot everything is unobserved. With one whose operator comments
-    the context cannot read, only the body and the pre-flight resolutions are.
-
-    *claimed_ids* and *claim_hold* are the row's ``cw.posted_comments`` values.
-    """
-    if snapshot is None:
-        return TrackerObservation(
-            observed=False, declared_non_github=ctx.declared_non_github
-        )
-    resolutions = _observe_resolutions(
-        snapshot, ctx, claimed_ids=claimed_ids, claim_hold=claim_hold
-    )
-    if not ctx.comments_readable:
-        return resolutions
-    granting = bound_comments(
-        snapshot,
-        ctx,
-        Purpose.OPERATOR_GRANT,
-        claimed_ids=claimed_ids,
-        claim_hold=claim_hold,
-    )
-    return replace(
-        resolutions,
-        observed=True,
-        comments=_without(_operator_text(snapshot, ctx), is_pipeline_authored),
-        authority_stream=_authority_stream(
-            snapshot, ctx, claimed_ids=claimed_ids, claim_hold=claim_hold
-        ),
-        granting_comments=_without(granting, is_pipeline_written),
-        unapproving=_unapproving(
-            snapshot, ctx, claimed_ids=claimed_ids, claim_hold=claim_hold
-        ),
     )
 
 
@@ -585,7 +404,7 @@ def source_observed(source: str, observation: TrackerObservation) -> bool:
     A comment source is observed when that comment is still a bound marker
     comment; a body source when the body's resolutions section is still
     present (whatever its digest) and binds. Absence is never evidence of a change; an
-    unobserved round has no marker comments and an empty body.
+    unread snapshot has no marker comments and an empty body.
     """
     if source.startswith(COMMENT_SOURCE_PREFIX):
         comment_id = source.removeprefix(COMMENT_SOURCE_PREFIX)
@@ -601,7 +420,6 @@ __all__ = [
     "COMMENT_SOURCE_PREFIX",
     "ROW_SOURCE_PREFIX",
     "SOURCE_NONE",
-    "AuthorityComment",
     "ResolutionsSource",
     "TrackerObservation",
     "body_resolutions_section",
@@ -609,7 +427,6 @@ __all__ = [
     "discover_hardening_resolutions",
     "discover_resolutions_source",
     "hardening_text",
-    "is_pipeline_authored",
     "is_pipeline_written",
     "join_resolutions",
     "observe_tracker",

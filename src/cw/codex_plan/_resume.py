@@ -19,12 +19,10 @@ is revoked and no revision runs. While an unresolved claim holds the ticket's
 comment grants, an unclaimed applied source is kept, and a newer marker comment
 parks the round retry-eligible with the approval standing.
 
-The codex fast path takes an approved draft in two ways, both with no turn:
-fingerprint equality with the row approval, or the operator-authority alternate
-(``OPERATOR_APPROVAL_NO_DELTA``, #3465), which holds only while no operator
-comment is newer than the row approval and the persisted ``body_sha`` equals the
-live body's. A row delta never takes the alternate. cw persists the
-``body_sha`` component that the alternate reads.
+The codex fast path takes an approved draft with no turn, and only on fingerprint
+equality with the row approval (#4654). A resolutions comment newer than that
+approval is no delta: it revises and revokes nothing, and a friction line asks for
+a row entry. No other ticket comment is compared with the approval.
 
 A requeue of an unanswered decision park (no newer resolution, no unapplied
 source, no tracker delta) re-emits that park before any of this (#4256). An
@@ -41,9 +39,9 @@ from typing import TYPE_CHECKING, Any, Final
 
 from cw.auto_dev_result import AutoDevResult, Health
 from cw.auto_dev_result.schema._vocab import AGENT_BLOCK_BLOCKER_REASON
-from cw.codex_plan._approval import alternate_holds
 from cw.codex_plan._decisions import (
     applied_source_claimed,
+    hardening_newer_than_approval,
     reemit_unanswered,
     stale_hardening_friction,
 )
@@ -106,11 +104,6 @@ ROUND_CAP: Final = 2
 ATTEMPT_LEASE: Final = timedelta(minutes=15)
 #: The ``reason`` of the fast path's ``s1_ambiguity_scan_skipped`` event.
 APPROVED_FINGERPRINT_MATCH: Final = "approved_fingerprint_match"
-#: The operator-authority alternate: the row approval stands, no newer operator comment.
-OPERATOR_APPROVAL_NO_DELTA: Final = "operator_approval_no_delta"
-FAST_PATH_REASONS: Final = frozenset(
-    {APPROVED_FINGERPRINT_MATCH, OPERATOR_APPROVAL_NO_DELTA}
-)
 NO_APPROVAL_EVIDENCE: Final = "no_approval_evidence"
 APPROVED_FINGERPRINT_MISMATCH: Final = "approved_fingerprint_mismatch"
 NO_SCOPE_TIER: Final = "no_scope_tier"
@@ -172,7 +165,7 @@ class GateOutcome:
 
     @property
     def fast_path(self) -> bool:
-        return self.reason in FAST_PATH_REASONS
+        return self.reason == APPROVED_FINGERPRINT_MATCH
 
 
 def _now() -> str:
@@ -185,20 +178,15 @@ def _is_channel_source(source: str | None) -> bool:
     )
 
 
-def fast_path_reason(task: TicketTask, body: str, *, alternate: bool = False) -> str:
-    """Why *body* does or does not take the fast path.
-
-    Fingerprint equality, or the operator-authority *alternate* when the caller
-    has established it (a mismatch then takes ``OPERATOR_APPROVAL_NO_DELTA``).
-    """
+def fast_path_reason(task: TicketTask, body: str) -> str:
+    """Why *body* does or does not take the fast path (fingerprint equality)."""
     if not has_approval_evidence(task):
         return NO_APPROVAL_EVIDENCE
-    matched = task.plan_approved_fingerprint == compute_plan_draft_fingerprint(body)
-    if not matched and not alternate:
+    if task.plan_approved_fingerprint != compute_plan_draft_fingerprint(body):
         return APPROVED_FINGERPRINT_MISMATCH
     if parse_plan_scope_tier(body) is None:
         return NO_SCOPE_TIER
-    return APPROVED_FINGERPRINT_MATCH if matched else OPERATOR_APPROVAL_NO_DELTA
+    return APPROVED_FINGERPRINT_MATCH
 
 
 def synthesize_fast_path_result(run: _Run, body: str) -> AutoDevResult:
@@ -521,6 +509,13 @@ def _revoke_claimed_source(run: _Run, body: str) -> GateOutcome | _Exit:
     return GateOutcome(revoked, body, fast_path_reason(revoked.task, body))
 
 
+def _newer_than_approval(task: TicketTask, state: TrackerState, current: str) -> bool:
+    """Whether *current* is a comment posted after the plan was approved."""
+    return current.removeprefix(COMMENT_SOURCE_PREFIX) in hardening_newer_than_approval(
+        task, state.observation
+    )
+
+
 def _channel_gate(
     run: _Run, target: _McpTarget, body: str, state: TrackerState, current: str
 ) -> GateOutcome | _Exit | None:
@@ -529,12 +524,13 @@ def _channel_gate(
     channel = _is_channel_source(applied)
     if channel and not source_observed(str(applied), state.observation):
         return _unobserved_park(run, str(applied), state.observation)
-    if current != SOURCE_NONE:
-        if channel and current == applied:
-            return None
-        return _non_row_delta(run, target, body, current)
     # A claimed applied source is revoked whatever else is held or newer.
     claimed = applied_source_claimed(applied, claimed_ids(run.task))
+    if current != SOURCE_NONE:
+        newer = not claimed and _newer_than_approval(run.task, state, current)
+        if current == applied or newer:
+            return None
+        return _non_row_delta(run, target, body, current)
     if state.observation.held and not claimed:
         return _held_gate(run, state)
     if channel:
@@ -552,7 +548,8 @@ def resume_gate(
     Positive evidence only: a new row source is a row delta; a concrete
     comment or body source is a non-row delta when nothing channel-based was
     applied, or when the applied comment or body source is still observed and
-    differs. An applied comment or body source that is not observed parks.
+    differs. A comment newer than the row approval is no delta (#4654). An
+    applied comment or body source that is not observed parks.
     An unanswered decision park is re-emitted first, with no turn (#4256).
     """
     parked = reemit_unanswered(
@@ -577,18 +574,18 @@ def resume_gate(
         delta = _channel_gate(run, target, body, state, current)
         if delta is not None:
             return delta
-    alternate = alternate_holds(
-        run.task, state.observation, run.book.block.last_evaluated
-    )
-    return GateOutcome(run, body, fast_path_reason(run.task, body, alternate=alternate))
+    return GateOutcome(run, body, fast_path_reason(run.task, body))
 
 
 def settle_fingerprint(
     book: RoundBook, observation: TrackerObservation, *, row_delta: bool
 ) -> None:
-    """Reset N on a tracker or row delta; persist the fresh fingerprint (never ++)."""
+    """Reset N on a ticket body or row delta; persist the fresh fingerprint.
+
+    A comment never resets N (#4654): only the ``body_sha`` is compared.
+    """
     fresh = observation.fingerprint
-    if row_delta or (fresh is not None and fresh != book.block.last_evaluated):
+    if row_delta or observation.body_changed(book.block.last_evaluated):
         book.update(scan_round=0)
     if fresh is not None:
         book.update(last_evaluated=fresh)
@@ -610,20 +607,17 @@ def unconverged_details(result: AutoDevResult, observation: TrackerObservation) 
         str(item.get("question") or item.get("claim") or item.get("premise") or item)
         for item in (*result.ambiguities, *result.premises)
     ]
-    comment = observation.operator_comment if observation.observed else "unobserved"
-    body_sha = observation.body_sha if observation.observed else "unobserved"
+    body_sha = observation.body_sha if observation.snapshot_read else "unobserved"
     return (
         f"the resumed scan reached the round cap (N={ROUND_CAP}) with items still "
         f"open: {'; '.join(items) or 'none listed'} "
-        f"(operator_comment={comment}, body_sha={body_sha})"
+        f"(body_sha={body_sha})"
     )
 
 
 __all__ = [
     "APPROVED_FINGERPRINT_MATCH",
     "EXIT_STATUSES",
-    "FAST_PATH_REASONS",
-    "OPERATOR_APPROVAL_NO_DELTA",
     "ROUND_CAP",
     "GateOutcome",
     "RoundBook",

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -21,6 +20,7 @@ from cw.codex_plan._settle import (
 )
 from cw.codex_plan._tracker import observe_tracker
 from cw.gh import agent_marked_body
+from cw.gh.issues import RESOLUTIONS_MARKER
 from cw.models import Stage
 from cw.models.posted_comment import ClaimedComment
 from cw.plan_fingerprint import LeadingBlock
@@ -296,22 +296,6 @@ class TestStubs:
         assert unresolved_stubs("# P\n") == []
 
 
-def test_tracker_observation_and_park_state_read_the_same_snapshot() -> None:
-    """A park comment is never an operator-authority source."""
-    snapshot = make_snapshot_from(
-        [_park("p1", "2026-11-20T00:00:00Z"), make_comment("c9")],
-        fetched_at=datetime(2026, 11, 21, tzinfo=UTC),
-    )
-    observation = observe_tracker(
-        snapshot,
-        SnapshotContext(github=True),
-        claimed_ids=frozenset(),
-        claim_hold=False,
-    )
-    assert [c["id"] for c in observation.comments] == ["c9"]
-    assert park_state(snapshot).ordinal == 1
-
-
 # --- reported comments (#4598) ---
 
 _ANSWER = "IC_kwDORXDxKc8AAAAB5JTa6A"
@@ -321,15 +305,23 @@ def _posted(comment_id: str) -> ClaimedComment:
     return ClaimedComment(comment_id=comment_id, session_id="s-0", stage=Stage.PLAN)
 
 
-def _settlement_round(harness: Callable[..., Harness], *claims: str) -> AutoDevResult:
-    """A resumed round whose turn settles A1 from the comment :data:`_ANSWER`."""
+def _settlement_round(
+    harness: Callable[..., Harness], *claims: str, resolutions: bool = True
+) -> AutoDevResult:
+    """A resumed round whose turn settles A1 from the comment :data:`_ANSWER`.
+
+    The comment is the Pre-flight Resolutions comment the draft was already
+    revised from, or a plain one with *resolutions* off.
+    """
+    marker = f"\n{RESOLUTIONS_MARKER}" if resolutions else ""
+    applied = f"comment:{_ANSWER}" if resolutions else "none"
     h = harness(task_updates={"posted_comments": [_posted(c) for c in claims]})
-    _seed(h, LeadingBlock(applied="none"))
+    _seed(h, LeadingBlock(applied=applied))
     _snap(
         h,
         (
             ("p1", agent_marked_body(_PARK_BODY), "2026-11-01T00:00:00Z"),
-            (_ANSWER, "1: use redis", "2026-11-02T00:00:00Z"),
+            (_ANSWER, f"1: use redis{marker}", "2026-11-02T00:00:00Z"),
         ),
     )
     _settling_turn(h, [{"item_id": "A1", "token": "ADOPTED", "source": _ANSWER}])
@@ -339,10 +331,18 @@ def _settlement_round(harness: Callable[..., Harness], *claims: str) -> AutoDevR
 
 @pytest.mark.usefixtures("isolated_backend_layers")
 class TestReportedAnswers:
-    def test_an_unclaimed_comment_settles(
+    def test_the_unclaimed_resolutions_comment_settles(
         self, harness: Callable[..., Harness]
     ) -> None:
         assert _settlement_round(harness).resolution_consumed is True
+
+    def test_an_operators_plain_comment_settles_nothing(
+        self, harness: Callable[..., Harness]
+    ) -> None:
+        """#4654: only the binding resolutions answer an item."""
+        result = _settlement_round(harness, resolutions=False)
+        assert result.resolution_consumed is False
+        assert any("unmappable: 1" in f for f in result.friction_highlights)
 
     def test_claimed_comment_is_not_a_settlement_source(
         self, harness: Callable[..., Harness]
@@ -368,6 +368,6 @@ def test_park_state_ignores_claims() -> None:
         observation = observe_tracker(
             snapshot, ctx, claimed_ids=frozenset({_ANSWER}), claim_hold=held
         )
-        assert observation.observed
+        assert observation.snapshot_read
         assert park_state(snapshot).ordinal == 1
         assert park_state(snapshot).newest_body is not None

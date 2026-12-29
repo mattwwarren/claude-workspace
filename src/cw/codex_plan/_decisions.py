@@ -56,6 +56,7 @@ from cw.plan_review import (
     source_times,
 )
 from cw.posted_comments import claimed_ids
+from cw.stage_verification.plan_gates import has_approval_evidence
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
@@ -172,8 +173,7 @@ def _hold_hides_applied(run: _Run, state: TrackerState) -> bool:
 
 def _quiet(run: _Run, state: TrackerState, park: DecisionPark) -> bool:
     """No tracker delta, no unapplied source, no resolution newer than the park."""
-    fresh = state.observation.fingerprint
-    if fresh is not None and fresh != run.book.block.last_evaluated:
+    if state.observation.body_changed(run.book.block.last_evaluated):
         return False
     if _unapplied_source(
         run.book.block.applied, state.source.current
@@ -218,23 +218,33 @@ def reemit_unanswered(
     return _Exit(result, post, run.worktree / PLAN_DRAFT_RELATIVE_PATH, "park")
 
 
+def hardening_newer_than_approval(
+    task: TicketTask, observation: TrackerObservation
+) -> tuple[str, ...]:
+    """The binding resolutions comments posted after the row approval, oldest first.
+
+    Empty without a complete row approval. A comment whose time cannot be read is
+    left out: cw cannot tell that it is newer.
+    """
+    approved = task.plan_approved_at
+    if approved is None or not has_approval_evidence(task):
+        return ()
+    times = source_times((), observation.resolutions_comments)
+    return tuple(cid for cid, created in times.items() if created > _utc(approved))
+
+
 def stale_hardening_friction(
     task: TicketTask, observation: TrackerObservation
 ) -> tuple[str, ...]:
-    """A line for each resolutions comment newer than the approval of a row draft.
+    """A line for each resolutions comment newer than the row approval.
 
-    Once the row holds an entry it is the source identity, so such a comment is no
-    delta: the approved draft may not reflect it, and nothing revises the draft.
+    Such a comment is no delta, with a row entry or without one: the approved
+    draft may not reflect it, and nothing revises the draft.
     """
-    approved = task.plan_approved_at
-    if approved is None or not task.operator_resolutions:
-        return ()
-    times = source_times((), observation.resolutions_comments)
     return tuple(
         f"hardening-newer-than-approval: comment {comment_id} may not be in the "
         "approved plan; record it with cw dev-queue resolve"
-        for comment_id, created in times.items()
-        if created > _utc(approved)
+        for comment_id in hardening_newer_than_approval(task, observation)
     )
 
 
@@ -255,10 +265,8 @@ def note_answered_decisions(
     park = ledger.decision_park
     if park is None:
         return
-    observation = state.observation
     times = source_times(
-        run.task.operator_resolutions,
-        (*observation.comments, *observation.resolutions_comments),
+        run.task.operator_resolutions, state.observation.resolutions_comments
     )
     run.answered_decisions.update(
         answered_decision_ids(park, outcome.accepted, times, state.park.newest_body)
@@ -267,6 +275,7 @@ def note_answered_decisions(
 
 __all__ = [
     "applied_source_claimed",
+    "hardening_newer_than_approval",
     "note_answered_decisions",
     "park_exit",
     "reemit_unanswered",

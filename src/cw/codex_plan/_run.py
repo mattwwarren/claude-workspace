@@ -48,12 +48,6 @@ from cw.auto_dev_result.schema._vocab import (
 )
 from cw.backend_mcp_config import McpState, read_backend_mcp
 from cw.bindings_block import bindings_block_for, effective_tickets_system
-from cw.codex_plan._approval import (
-    NO_APPROVAL,
-    ApprovalFacts,
-    approval_facts,
-    unbound_token_reason,
-)
 from cw.codex_plan._argv import require_plan_approval_argv
 from cw.codex_plan._decisions import note_answered_decisions
 from cw.codex_plan._exits import (
@@ -125,7 +119,6 @@ from cw.codex_usage import NO_USAGE, UsageAccumulator
 from cw.contract_manifest import RenderError
 from cw.dev_queue import _PRE_DISPATCH_TRACKER_MCP_REASON
 from cw.exceptions import CwError
-from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX
 from cw.models import CODEX_BACKEND, OrchestratorEventType
 from cw.models.bindings import Harness, TicketsBinding
 from cw.models.enums import StageIdentifier
@@ -394,14 +387,6 @@ class _Run:
                 ),
                 facts=facts,
                 claimed_ids=claimed_ids(self.task),
-                # cw's approval audit comment is evidence of nothing in this turn.
-                binding_comments=None
-                if target.github
-                else [
-                    comment
-                    for comment in observation.granting_comments
-                    if PLAN_APPROVED_AUDIT_PREFIX not in str(comment["body"])
-                ],
                 resolutions_section=resolutions_section_text(
                     self.task.operator_resolutions, self.hardening, observation
                 ),
@@ -491,7 +476,6 @@ class _Round:
     target: _McpTarget
     settlements: tuple[PlanSettlement, ...] = ()
     row_delta: bool = False
-    approval: ApprovalFacts = NO_APPROVAL
 
 
 def _settle_claims(
@@ -505,7 +489,7 @@ def _settle_claims(
         round_.settlements,
         park=state.park,
         settled=run.book.block.settled,
-        comment_ids=state.observation.settling_comment_ids,
+        comment_ids=state.observation.granting_marker_comment_ids(),
         row_rounds=[resolution.round for resolution in run.task.operator_resolutions],
     )
     run.book.update(settled=(*run.book.block.settled, *outcome.settled_entries()))
@@ -538,7 +522,6 @@ def _route(
         revise = functools.partial(
             review_rounds,
             target=round_.target,
-            approval=round_.approval,
             park_ordinal=round_.state.park.ordinal,
         )
         return _complete(run, check.result, plan_text, revise=revise)
@@ -562,29 +545,6 @@ def _route(
     return _park(run, plan_text, check)
 
 
-def _approve(
-    run: _Run, result: AutoDevResult, plan_text: str, round_: _Round
-) -> tuple[ApprovalCheck, _Round]:
-    """The approval facts (before the settle moves the anchor) and the gate."""
-    facts = approval_facts(
-        run.task,
-        round_.state.observation,
-        run.book.block.last_evaluated,
-        row_delta=round_.row_delta,
-        settlements=round_.settlements,
-        resolutions_source=round_.state.source.current,
-        resume=round_.resume,
-    )
-    check = check_large_tier_approval(
-        result,
-        run.task,
-        compute_plan_draft_fingerprint(plan_text),
-        alternate=facts.alternate,
-        comment=facts.comment_approval(plan_text),
-    )
-    return check, replace(round_, approval=facts)
-
-
 def _after_turn(
     run: _Run, plan_text_raw: str, result: AutoDevResult, round_: _Round
 ) -> _Exit:
@@ -603,7 +563,9 @@ def _after_turn(
     failure = _gate(result, plan_text)
     if failure is not None:
         return run.gate_blocked(failure, STAGE_PLAN_GENERATED)
-    check, round_ = _approve(run, result, plan_text, round_)
+    check = check_large_tier_approval(
+        result, run.task, compute_plan_draft_fingerprint(plan_text)
+    )
     settled, outcome = _settle_claims(run, check.result, round_)
     note_answered_decisions(run, outcome, round_.state)
     settle_fingerprint(run.book, round_.state.observation, row_delta=round_.row_delta)
@@ -721,8 +683,6 @@ def _plan(run: _Run) -> _Exit:
     state = tracker_state(snapshot, ctx, run.task)
     notes = CommentNotes(
         comments_need_snapshot=not target.github,
-        comment_path=bool(ctx.operator_ids),
-        unbound_reason=unbound_token_reason(state.observation),
         body_association_unknown=state.observation.body_association_unknown,
     )
     run = replace(

@@ -31,7 +31,6 @@ from typing import TYPE_CHECKING
 from cw.auto_dev_result.schema._vocab import (
     PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON,
 )
-from cw.codex_plan._approval import NO_APPROVAL, ApprovalFacts
 from cw.codex_plan._decisions import park_exit
 from cw.codex_plan._exits import (
     _Exit,
@@ -168,16 +167,14 @@ def _after_revision(
     run: _Run,
     result: AutoDevResult,
     revised: str,
-    approval: ApprovalFacts,
     target: _McpTarget,
     *,
     prior: StationsOutcome,
 ) -> tuple[str, StationsOutcome] | _Exit:
     """Checkpoint, format repair, gate set B, the approval check, then the stations.
 
-    The approval facts were established on the pre-revision plan; a revised
-    plan that no longer matches the parked fingerprint consumes a comment
-    approval here (#3465 R4). A re-emitted text is checkpointed again before
+    A row approval of the pre-revision plan does not cover a revised one, which
+    parks here. A re-emitted text is checkpointed again before
     the gates run on it. Every exit, and the returned outcome, carries
     *prior*'s station records (#4246).
     """
@@ -201,11 +198,7 @@ def _after_revision(
             run.gate_blocked(failure, STAGE_PLAN_REVIEWED), prior
         )
     check = check_large_tier_approval(
-        result,
-        run.task,
-        compute_plan_draft_fingerprint(revised),
-        alternate=approval.alternate,
-        comment=approval.comment_approval(revised),
+        result, run.task, compute_plan_draft_fingerprint(revised)
     )
     if check.result.status in PARK_STATUSES:
         return _park(run, revised, check, prior=prior)
@@ -220,7 +213,6 @@ def _revise_once(
     block: StationBlock,
     *,
     target: _McpTarget,
-    approval: ApprovalFacts,
 ) -> tuple[str, StationsOutcome] | _Exit:
     """One findings revision of *block*, its ledger record, then the stations."""
     outcome = revise_plan(
@@ -256,7 +248,7 @@ def _revise_once(
             plan_draft_fingerprint=_write_draft_best_effort(run, outcome.text),
         )
         return _with_station_record(exit_, stations)
-    return _after_revision(run, result, outcome.text, approval, target, prior=stations)
+    return _after_revision(run, result, outcome.text, target, prior=stations)
 
 
 def review_rounds(
@@ -266,7 +258,6 @@ def review_rounds(
     stations: StationsOutcome,
     *,
     target: _McpTarget,
-    approval: ApprovalFacts = NO_APPROVAL,
     park_ordinal: int = 0,
 ) -> tuple[str, StationsOutcome] | _Exit:
     """Step 1f.4 on a binding station block (see the module docstring).
@@ -280,9 +271,7 @@ def review_rounds(
         if not isinstance(end, StationBlock):
             return end
         revisions += 1
-        step = _revise_once(
-            run, result, plan_text, stations, end, target=target, approval=approval
-        )
+        step = _revise_once(run, result, plan_text, stations, end, target=target)
         if isinstance(step, _Exit):
             return step
         plan_text, stations = step

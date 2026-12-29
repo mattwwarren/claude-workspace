@@ -1,22 +1,18 @@
-"""Builders for the codex PLAN comment-approval tests (#3465).
+"""Builders for the codex PLAN row-approval tests (#3465, #4654).
 
-One concern: the comments, snapshots and parked-run setup an approval-evidence
-test needs, built on :func:`tests._shared.ticket_context.make_comment` and
-:func:`~tests._shared.ticket_context.make_snapshot_from`. The park comment is
-composed from the production :data:`~cw.codex_plan._post.PARK_HEADER` and
-:func:`~cw.gh.agent_marked_body`, and the token comment from
-:data:`~cw.codex_plan._approval.APPROVAL_LINE`, so no test keeps its own copy of
-either literal.
+One concern: the parked-run setup a test needs to show that an old
+approval-token comment approves nothing. The park comment is composed from the
+production :data:`~cw.codex_plan._post.PARK_HEADER` and
+:func:`~cw.gh.agent_marked_body`.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from cw.codex_plan._approval import APPROVAL_LINE
 from cw.codex_plan._post import PARK_HEADER
 from cw.codex_plan._result import write_plan_draft
-from cw.gh import BLOCKING_FINDINGS_HEADER, agent_marked_body
+from cw.gh import agent_marked_body
 from cw.plan_fingerprint import LeadingBlock
 from tests._backend_mcp_helpers import codex_tracker_client
 from tests._shared.bindings_builders import bindings_github_cli
@@ -25,7 +21,6 @@ from tests._shared.ticket_context import (
     issue_envelope_json,
     issue_object_json,
     make_comment,
-    make_snapshot_from,
 )
 from tests.test_codex_plan_run import TICKET
 
@@ -33,10 +28,12 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from cw.models import ClientConfig
-    from cw.ticket_snapshot import SnapshotComment, TicketSnapshot
+    from cw.ticket_snapshot import SnapshotComment
     from tests.test_codex_plan_run import Harness
 
-#: The operator identity a comment approval needs (an ``operator_ids`` entry).
+#: The token line that approved a parked plan before #4654; it is on old tickets.
+OLD_APPROVAL_LINE: Final = "<!-- auto-dev-comment-approval -->"
+#: The operator identity (an ``operator_ids`` entry).
 OPERATOR: Final = "operator-login"
 #: The identity the park comment is posted under.
 PARK_AUTHOR: Final = "cw-bot"
@@ -56,21 +53,8 @@ def park_body(items: str = _PARK_ITEMS) -> str:
 
 
 def token_body() -> str:
-    """An approval comment's text: a sentence, then the token as its own line."""
-    return f"Approved.\n\n{APPROVAL_LINE}\n"
-
-
-def park_comment(
-    comment_id: str = "p1", *, created_at: str = PARK_AT, items: str = _PARK_ITEMS
-) -> SnapshotComment:
-    """The agent-authored park comment *comment_id* at *created_at*."""
-    return make_comment(
-        comment_id,
-        body=park_body(items),
-        author_id=PARK_AUTHOR,
-        created_at=created_at,
-        agent_authored=True,
-    )
+    """An old approval comment's text: a sentence, then the token as its own line."""
+    return f"Approved.\n\n{OLD_APPROVAL_LINE}\n"
 
 
 def token_comment(
@@ -83,32 +67,6 @@ def token_comment(
     return make_comment(
         comment_id, body=token_body(), author_id=author, created_at=created_at
     )
-
-
-def blocking_comment(
-    comment_id: str = "b1", *, created_at: str = PARK_AT
-) -> SnapshotComment:
-    """An agent-authored blocking-findings header comment (a non-park header)."""
-    return make_comment(
-        comment_id,
-        body=f"{BLOCKING_FINDINGS_HEADER}\n\nfix it",
-        author_id=PARK_AUTHOR,
-        created_at=created_at,
-        agent_authored=True,
-    )
-
-
-def stream_snapshot(
-    comments: Sequence[SnapshotComment], *, body: str | None = None
-) -> TicketSnapshot:
-    """A snapshot whose comment stream is exactly *comments*, in the order given.
-
-    The order is the authority stream's order; ``created_at`` is data the
-    staleness and delta rules read, so callers keep the two consistent.
-    """
-    if body is None:
-        return make_snapshot_from(comments)
-    return make_snapshot_from(comments, body=body)
 
 
 def with_operator_ids(
@@ -134,8 +92,7 @@ def parked_with_token(
 
     The ticket carries a park comment, then (with *with_token*) the approval
     token. *operator_ids* ``None`` binds no ``operator_ids``; the captured
-    comments are authored by ``OPERATOR``, so ids that omit it make the token a
-    stranger's.
+    comments are authored by ``OPERATOR``.
     """
     write_plan_draft(h.worktree, plan, book=LeadingBlock(applied="none"))
     comments = [("p1", park_body(), PARK_AT)]
