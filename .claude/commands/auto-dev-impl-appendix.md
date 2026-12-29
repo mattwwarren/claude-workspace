@@ -83,7 +83,7 @@ Reached from `### Pre-Stage Detector Guard` in the core doc, and only when
 this ticket already carries branch work. A fresh dispatch never reaches here.
 
 <!-- el: impl.staleness-regress-check-run-before-applying -->
-**Staleness/regress check (#1794) — run before applying any bullet below, on every arrival at this section, whether the detector reports `s2_implementing` or a stage past S2 (#2438 widens this from the past-S2-only gate this sentence used to read).** The "past S2, do not re-implement" premise — that HEAD's `Auto-Dev-Stage: impl-complete` trailer means nothing is left to do — holds only if this entry was not reached by a regress into IMPL, and an `s2_implementing` resume carries the identical risk: a merge-conflict BLOCK during IMPL never reaches the completion trailer. A ticket comment newer than HEAD does not make the branch stale. Compute:
+**Staleness/regress check — run before applying any bullet below, on every arrival at this section, whether the detector reports `s2_implementing` or a stage past S2.** The "past S2, do not re-implement" premise — that HEAD's `Auto-Dev-Stage: impl-complete` trailer means nothing is left to do — holds only if this entry was not reached by a regress into IMPL, and an `s2_implementing` resume carries the identical risk: a merge-conflict BLOCK during IMPL never reaches the completion trailer, so the absent trailer alone does not rule out a regress. A ticket comment newer than HEAD does not make the branch stale. Compute:
 
 ```bash
 HEAD_COMMIT_AT=$(git log -1 --format=%cI HEAD)
