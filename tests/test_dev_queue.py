@@ -14679,6 +14679,11 @@ class TestCLIApprove:
             " — re-queued at plan stage to run Plan Quality Review."
             " Re-run auto-dev-plan (or dispatch) to proceed."
         ) in result.output
+        assert (
+            "accepts it only while that draft's fingerprint is unchanged. A changed"
+            " draft re-parks plan_pending_approval"
+        ) in result.output
+        assert "operator comment" not in result.output
 
         # Case 2: reviewed plan -> plan_requeued=False, ordinary advance message.
         stub_local_plan(

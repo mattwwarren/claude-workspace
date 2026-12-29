@@ -986,8 +986,7 @@ Fields worth knowing:
   time and bound draft (`approver: not recorded` -- no approval records who
   approved), a must-fix override with its actor and reason, a scope-drift
   grant (files and the head it is bound to; cleared by the next spawn).
-  `-` means none is recorded on the row. Tracker-comment approvals are not
-  mirrored onto the row, so `-` does not mean the plan is unapproved.
+  `-` means none is recorded on the row. No ticket comment approves a plan.
 - `attestation:` the row's head-pinned review sign-off attestation (#3040,
   [headless-contract.md](headless-contract.md) §13) as
   `<head_sha[:12]> engine=<engine|-> backend=<backend>`, or `-` when none.
@@ -2232,16 +2231,16 @@ finalize requeue; that is the rule 0d park tracked in #3014.
 When a codex review round raises a finding you reject, and the *next* round
 re-derives the same finding and re-parks the ticket, run `cw review settle` for
 it. The decision is recorded on the ticket's cw dev-queue row, which every
-subsequent review pass reads first, on every tracker, mechanically (no LLM
-interprets it), so it survives regress, redispatch, and worktree teardown. It
-then prints the disposition marker on stdout and posts nothing. Post that text
-yourself, unedited and as its own comment, with your tracker's own tool; on a
-GitHub-tracked ticket a review pass also reads the marker back from the thread.
+subsequent review pass reads, on both review lanes and on every tracker,
+mechanically (no LLM interprets it), so it survives regress, redispatch, and
+worktree teardown. It then prints the disposition marker on stdout and posts
+nothing. The marker is a human-readable mirror: post it with your tracker's own
+tool if you want the ticket to show the settle. No review pass reads it.
 
-**A prose adjudication comment does nothing on the codex lane.** There is no
-LLM on that path to correlate "these four are settled, don't reopen" to a
-specific finding — only a recorded row or a sentinel-bearing comment counts.
-Free-text ingestion is a deliberate non-goal here (follow-up F1).
+**A ticket comment settles nothing (#4654).** Neither prose such as "these four
+are settled, don't reopen" nor a pasted disposition or void block has any effect
+on a review. Only the row counts: `cw review settle`, or `cw review converge
+operator-settle`, which records its rejects on the row too.
 
 **Hand-authoring the marker is unsupported (#2210).** `cw review settle` is
 the only supported producer, because it is the only path that records
@@ -2263,14 +2262,14 @@ refusal reported on the comment. Re-settle it with `cw review settle`.
 The same goes for a record minted before the key bound the verbatim summary
 (#2210 review round 3): its key is the two-part `file::normalized summary`
 shape, which fails the identity binding below. It is refused and reported, not
-deleted; re-settle the finding with `cw review settle` and post the new marker.
+deleted; re-settle the finding with `cw review settle`.
 The refused row stays in the ticket's durable ledger and is re-reported on each
 review pass until the ticket ends — the fresh record is a separate key and
 applies normally.
 
 **A refused record is never written into the ledger and never replaces an
 entry that is already there (#2210, round 3).** Refusal used to mean only "not
-applied", so a malformed or pasted marker could still overwrite the record of a
+applied", so a malformed record could still overwrite the record of a
 finding you had legitimately settled. Now the ledger write itself rejects an
 under-provenanced record: it can neither add a key nor evict a valid entry for
 the same key, whatever its `recorded_at` says. You will see it as one WARNING in
@@ -2296,7 +2295,7 @@ uv run cw review settle settle.json \
 # (marker.md holds the same text). Nothing was posted.
 # Verify the row:
 uv run cw review dispositions "$TICKET" -c <CLIENT>
-# Post the marker with your tracker's own tool. On GitHub:
+# Optional: show the settle on the ticket, with your tracker's own tool. On GitHub:
 gh issue comment "$TICKET" --repo <OWNER/REPO> --body-file marker.md
 ```
 
@@ -2332,23 +2331,12 @@ already-decided work, or that does not reproduce against the code, with
 defect into the fix loop, and escalates to the human only a finding that raises a
 product question or would grow scope beyond the plan.
 
-**Post the marker as its own comment, unedited.**
-The reader recognises a
-disposition record by *position* as well as shape: the block must open the
-comment body, directly under its `## Review Finding Dispositions` title, which
-is exactly what settle prints (and what `--out` writes). Do not post it through
-`cw post-comment`, whose header would stop the block from opening the comment.
-If your tracker refuses the comment as too long, the row is still recorded;
-settle fewer findings per call to get shorter blocks. A block pasted below a
-preamble, quoted in a reply, or embedded in other text is not a record and is
-silently not applied —
-you will see the finding re-appear, with nothing in the refused-records section
-(nothing tried to settle anything). This is what stops a reviewer's own finding
-text from minting a suppression: marker syntax inside a finding's summary,
-file, evidence or contest claim is escaped on render (you will see it as
-`REVIEW-FINDING\-DISPOSITIONS`), and would not parse at that position anyway.
-On any other tracker the row is the record: the posted marker is for human
-readers, and no review pass reads it.
+**Posting the marker is optional.** It is a mirror for human readers, on every
+tracker. If your tracker refuses the comment as too long, the row is still
+recorded; settle fewer findings per call to get shorter blocks. Marker syntax
+inside a finding's summary, file, evidence or contest claim is escaped on render
+(you will see it as `REVIEW-FINDING\-DISPOSITIONS`), so a reviewer's own text
+never looks like a settle to a reader.
 
 Every record it writes carries provenance: your resolved `gh` login, a UTC
 timestamp stamped by the command (`recorded_at` is **rejected** as a payload
@@ -2374,23 +2362,15 @@ failure. An audit record with no effect is noise; a durable suppression with no
 audit record is invisible, so the ordering favours the first. Re-run the same
 payload once the event store is healthy.
 
-When the row itself cannot be recorded, the outcome depends on the client's
-tracker (`tracking.primary.system` in its `.claude/project-config.yaml`):
+When the row itself cannot be recorded, the settle fails on every tracker:
 
-- **No dev-queue row for the ticket.** GitHub-tracked client: exit 0, the
-  events are recorded, a stderr WARNING says the row was NOT recorded, and the
-  marker is still printed. The comment you post is then the only record: skip
-  the post and the settle is lost. `cw review dispositions` shows nothing until
-  a review pass reads the posted marker. Any other tracker, or an unresolvable
-  one: exit 1 and nothing is recorded (no event, no printed marker, no `--out`);
-  enqueue the ticket and re-run.
+- **No dev-queue row for the ticket.** Exit 1 and nothing is recorded: no event,
+  no printed marker, no `--out`. Enqueue the ticket and re-run.
 - **The row write fails** (bounded-lock timeout, `OSError`, a row that vanished
-  since the pre-flight). GitHub-tracked client: exit 0, events recorded, the
-  same WARNING, marker still printed for you to post. Any other tracker, or an
-  unresolvable one: exit 1; the events are recorded, but no marker is printed
-  and no `--out` is written; re-run once the cause is fixed.
-- **It lands on a terminal row.** It records, on every tracker, with the stderr
-  note below.
+  since the pre-flight). Exit 1. The events are recorded, but no marker is printed
+  and no `--out` is written, and the finding is not settled. Re-run once the cause
+  is fixed.
+- **It lands on a terminal row.** It records, with the stderr note below.
 
 A settle recorded on a TERMINAL row is lost if the ticket is re-enqueued
 (`cw dev-queue add` creates a new row and nothing is carried forward). Settle
@@ -2398,8 +2378,8 @@ prints a note when it lands on one; re-run it on the new row. `cw doctor` says
 the same thing for a client whose tracker is not GitHub: settles are recorded
 in the cw store.
 
-The rendered marker looks like this. Every field below is required for the
-record to be *applied* — a block missing any of them parses but is refused:
+The rendered marker looks like this. The row holds the same record per key, and
+every field below is required for it to be *applied*:
 
 ```markdown
 ## Review Finding Dispositions
@@ -2427,8 +2407,8 @@ compactly under the payloads, by file and trimmed summary. Write a payload for
 one of those by hand and pass it to
 `cw review settle <file> --reason '<why>' --ticket <ticket> -c <client>` — the identity is its
 file and the verbatim summary from its MUST_FIX line in the same comment. A
-hand-written *payload* is fine; a hand-written *marker* is not, because only
-the command records the provenance the reader requires. A payload block is
+hand-written *payload* is fine; a hand-written *marker* does nothing, because
+cw reads the row only. A payload block is
 never cut in half, so anything you
 can copy out of the section is complete.
 
@@ -2452,18 +2432,14 @@ can copy out of the section is complete.
   field of it.
 - `outcome` is `REJECTED` or `ACCEPTED`. Only `REJECTED` suppresses the
   finding; `ACCEPTED` is recorded and shown to the reviewer but changes no gate.
-- On GitHub the reader unions every marker on the thread, and the row merge is
-  additive too. Post only what you are settling now.
+- The row merge is additive. Settle only what you are deciding now.
 - Changed your mind? Re-run `cw review settle` for the same finding with
-  `"outcome": "ACCEPTED"` (and, on GitHub, post the new marker) — its `recorded_at` is later,
-  and newest wins per key. Removing the marker does **not** un-settle anything;
-  the ledger is forward-only by design. There is no per-record rollback command
-  yet (tracked as a follow-up); the provenance fields exist so one can target
-  exactly one record when it lands.
-- A malformed block degrades to "no dispositions" and never fails the review;
-  the symptom is the finding re-appearing, which is visible and correctable.
-  A *well-formed but under-provenanced* block behaves the same way, and
-  additionally names itself in the comment's refused-records section.
+  `"outcome": "REVERSED"` (see *Rolling back a settle* below): its `recorded_at`
+  is later, and newest wins per key. Deleting a posted marker does **not**
+  un-settle anything.
+- An under-provenanced row record is not applied, and names itself in the
+  comment's refused-records section. The symptom is the finding re-appearing,
+  which is visible and correctable.
 - Because the identity is not evidence-anchored, a suppression does not lapse
   when the code moves. Every suppression therefore prints itself on the review
   comment (`suppressed — rejected: finding … re-adjudicate if the code at this
@@ -2471,18 +2447,20 @@ can copy out of the section is complete.
   `review.finding_disposition_suppressed`. If you see one against code that has
   since been rewritten, re-adjudicate it.
 
-Distinct from `cw review check-voided`'s `VOIDED-REVIEW-FINDINGS` record
-(#1814), which the Claude-native session mints from your prose and which lapses
-as soon as the cited evidence changes. Use this one when you want the decision
-to *stick*.
+**The Claude lane reads the same record (#4654).** Its review stage runs `cw
+review check-voided`, which takes the consolidated verdict and the ticket id,
+reads the row's dispositions and stamps each match `rejected`, with one
+`review.finding_disposition_suppressed` event. The provenance check, the claim
+tier's lane switch and the drift check are the codex lane's own. When the client
+or the row cannot be read it prints the verdict unchanged with a warning, so
+every finding keeps blocking. The old `VOIDED-REVIEW-FINDINGS` comment block is
+no longer written or read: a void recorded only in one has stopped applying, and
+`cw review settle` records it again.
 
-**Linear and other non-GitHub tickets feed this ledger through the row
-(#2701).** The codex path's comment fetch is still GitHub-only, so a marker
-posted on a Linear ticket is never read. `cw review settle --ticket <id> -c
-<client>` writes the ledger onto the dev-queue row directly, and the review pass
-reads the row first on every tracker. The marker it prints, once you post it, is
-for human readers only. Follow-up F5 (reading markers off Linear) is no
-longer needed for settles.
+**Engine findings.** A row record never clears a repo review engine's
+`coverage.*` or `acceptance.*` finding on a Claude-lane engine round; those stay
+blocking. For any other engine finding the record applies whoever settled it,
+because it does not hold which reviewer raised the finding.
 
 #### The reworded re-raise, and the claim tier (#2210)
 
@@ -2583,24 +2561,23 @@ rendered `?` the same way for a record whose `recorded_at` is missing or
 unparseable.
 
 This reads the **dev-queue row's** ledger: `cw review settle` writes it
-directly (#2701), so a settle recorded through the CLI shows up immediately,
-and a marker delivered to a GitHub ticket appears once a review pass has read it.
-It is not a live fetch of the ticket thread. Same snapshot convention as
+directly (#2701), so a settle recorded through the CLI shows up immediately.
+It never reads the ticket thread, so a marker posted there does not appear. Same snapshot convention as
 `cw dev-queue tasks`.
 
 **Undo one.** Rollback is `cw review settle` with a third outcome, not a new
 command. Paste the SAME `file` and `summary` the original settle used (read
 them off `cw review dispositions`, or the original marker) with `"outcome":
-"REVERSED"`. Settle prints the reversal marker for you to post, as it does
-for any other settle:
+"REVERSED"`. Settle prints the reversal marker, as it does for any other
+settle:
 
 ```bash
 cw review settle --reason "the tradeoff no longer holds: X changed" \
   --ticket GEN-123 -c <CLIENT> --reviewed-sha "$(git rev-parse HEAD)" --out /tmp/reverse.md -
 # {"entries": [{"file": "src/cw/foo.py", "summary": "<verbatim>",
 #               "outcome": "REVERSED", "reviewed_sha": "<sha>"}]}
-# The row already holds the withdrawal; /tmp/reverse.md holds the marker to
-# post on the ticket.
+# The row already holds the withdrawal; /tmp/reverse.md holds the marker, if
+# you want it on the ticket.
 ```
 
 The newest-`recorded_at`-wins merge is what makes it durable, so no second
@@ -2612,11 +2589,9 @@ decision, so telling the model one stands would be backwards. It stays visible
 in `cw review dispositions`, because reversal history is part of the audit
 trail.
 
-A withdrawal is audited wherever it lands. `cw review settle` emits
-`review.finding_disposition_reverted` for the record it writes, and the review
-pass emits the same event when a `REVERSED` record first reaches the durable
-ledger through the ticket thread's marker — so one query answers "what has
-been withdrawn" regardless of which path recorded it:
+A withdrawal is audited: `cw review settle` emits
+`review.finding_disposition_reverted` for the record it writes, so one query
+answers "what has been withdrawn":
 
 ```bash
 cw event tail --type review.finding_disposition_reverted --json
@@ -5384,9 +5359,12 @@ fix loops, Step 8 remaining changes, the changelog gate) and is released only
 by finalize right before it arms, `ci-hold release`, or an empty-array `ci-hold set` from
 the next headless Step 7.
 
-**Deferring an engine MUST_FIX (RFC 0017, #3039).** A repo review engine
-finding is never rejected, and an adjudication that tries to `reject` one is
-refused (`engine_route: engine_reject_forbidden: <file>: <fingerprint>`). A
+**Deferring an engine MUST_FIX (RFC 0017, #3039).** The reviewing session never
+rejects a repo review engine finding, and an adjudication that tries to is
+refused (`engine_route: engine_reject_forbidden: <file>: <fingerprint>`). The one
+exception is a finding the ticket's row already settles: `cw review adjudicate`
+re-checks the row and accepts the `reject` that `cw review check-voided` printed,
+except for a `coverage.*` or `acceptance.*` finding. A
 MUST_FIX the reviewing session believes is a false positive parks as
 `review_operator_actionable`. An engine MUST_FIX you accept for this run is
 deferred by its fingerprint, in five steps:
@@ -5414,9 +5392,9 @@ by `max_cycles` and oscillation detection.
 A requeue that lands at `review` additionally stamps
 `TicketTask.pending_operator_comment` when it arrived via `--regress` (or Rule
 5a's FINALIZE self-heal). That marker rides into the worker's
-`queue_metadata` at spawn and tells the review stage to treat the fetched
-comments as a **binding** adjudication input rather than background context;
-it is cleared once a REVIEW-stage spawn has consumed it, so it survives an
+`queue_metadata` at spawn and tells the review stage to read the fetched
+comments before it finalizes findings (a comment settles none of them: the row
+does); it is cleared once a REVIEW-stage spawn has consumed it, so it survives an
 intervening IMPL spawn.
 
 A review-stage requeue that cannot deliver comments degrades loudly
@@ -5435,8 +5413,8 @@ RFC 0019 T2 (#3712), every codex review on a client whose tracker is not GitHub
 (the reviewer ran without your free-text comments, voided findings and settle
 markers). A review no longer records it: comments now come from the ticket
 snapshot on every tracker, and a refresh or read problem is the not-forwarded
-`ticket.snapshot_degraded` event. On a non-GitHub tracker a comment binds only
-when its author id is in `bindings.tickets.operator_ids` (empty by default).
+`ticket.snapshot_degraded` event. They are context for the reviewer and settle no
+finding.
 `requeue.review_delivery_degraded` stays the re-entry signal. The other event,
 forwarded by default, covers the verdict. When the review ends,
 `review.verdict_comment_skipped` says the verdict was not enqueued to the
@@ -5577,10 +5555,8 @@ document; cw, outside the turn, does everything else:
   one `**Scope tier:**` line matching the sentinel's tier
   (`codex_plan_gate_failed`, the gate named in `details`). A large
   `stage_complete` without approval evidence bound to this plan parks
-  `plan_pending_approval`: a row approval whose fingerprint equals the plan's,
-  the operator-authority alternate, or an operator's comment token on a plan
-  still equal to the parked draft (see the "Approval evidence (#3465)" bullet
-  below). Then cw runs the Plan Reviewer and the Plan
+  `plan_pending_approval`. The only evidence is a row approval whose fingerprint
+  equals the plan's (see the "Approval evidence (#3465)" bullet below). Then cw runs the Plan Reviewer and the Plan
   Soundness Reviewer as read-only per-role turns: a `degraded` or `failed`
   document, or a rejected finding, blocks `plan_unreviewable` /
   `plan_unsound` with the findings in `blocker.details`; only a model
@@ -5809,9 +5785,7 @@ document; cw, outside the turn, does everything else:
 - **Resume limitation.** With no readable snapshot (a failed GitHub fetch, or
   a non-GitHub tracker with no stored snapshot), the operator comments and the
   pre-flight resolutions comment and body are all unobserved and fail closed: no
-  fast path, no fingerprint persisted. With a snapshot but no `operator_ids` on a
-  non-GitHub tracker, only the operator-comment channel (approval, fingerprint,
-  staleness) is unobserved; the resolutions comment and body are still read. On
+  fast path, no fingerprint persisted. On
   GitHub, when cw cannot record a snapshot and the ticket carries the resolutions
   marker, the round blocks `plan_missing_context`, retry-eligible, before any
   turn: no plan is written, the approval stands, and row entries do not lift it.
@@ -5835,8 +5809,8 @@ document; cw, outside the turn, does everything else:
   or an oversize body is a `review.verdict_comment_skipped` event with
   `kind: plan`, never a row hold. Delivery lags by up to one dispatch tick. On a non-GitHub
   tracker `.cw/plan.md` in the reused worktree is the only durable copy; codex
-  IMPL recovers a missing one from the outbox entry, then the snapshot.
-- **Approval evidence (#3465).** A large codex PLAN is approved by `cw dev-queue approve` (a row approval), by the operator-authority alternate, or by an operator comment token. The alternate holds while no operator comment is newer than the row approval (the audit comment `cw dev-queue approve` prints carries the agent marker, so posting it does not count and does not end the alternate) and the persisted `body_sha` equals the live body's. The token approves only from an identity in `bindings.tickets.operator_ids`, directly after a park, bound to the parked draft: an answer or a revision that changes the plan consumes it. Empty `operator_ids` on GitHub means row evidence only. The `body_sha` anchor rolls each round, so the alternate detects only an edit between consecutive rounds.
+  IMPL recovers a missing one from the outbox entry, never from a ticket comment.
+- **Approval evidence (#3465).** A large codex PLAN is approved by `cw dev-queue approve` only, and only while the plan's fingerprint equals the one that approval recorded. No ticket comment approves it: the `<!-- auto-dev-comment-approval -->` token and the operator-authority alternate are gone (#4654). An answer or a revision that changes the plan needs a new approval.
 - **Origin sync (#3465).** Before a codex PLAN turn, cw fetches the default branch once (60-second bound, fails open with a WARNING). A local default branch that is ahead of or diverged from origin blocks `local_main_diverged_from_origin` at `stage1_pre_flight`; behind-only is re-read three times at 30-second intervals before it blocks.
 - **Deferred.** The operator-answer fold and the ticket-quote pre-pass (#3909), and the Stage-0 dependency check before a codex PLAN turn (#3912).
 
@@ -5858,16 +5832,14 @@ pushes. cw does everything else:
   blocks `tracker_mcp_unavailable_pre_dispatch` on the pre-turn guard. A
   missing `.cw/plan.md` is recovered first. A row with `plan_copy_fingerprint`
   set recovers from cw's own copy only (**cw's plan copy**, #4600). Any other
-  row recovers from the newest `codex-plan` outbox
-  entry, then the snapshot's last bound plan comment (the `plan_recovered:
-  <source>` friction token). `plan_missing` blocks only when recovery also finds
+  row recovers from the newest `codex-plan` outbox entry (the `plan_recovered:
+  outbox` friction token), never from a ticket comment (#4654). `plan_missing` blocks only when recovery also finds
   nothing, and an adopted repair entry (`review_feedback` and `branch` both set)
   never blocks here unless that field is set. A `recover-red-pr` row has no
   `branch`, so it is not a repair entry and attempts recovery like any other row.
   - GitHub refreshes through `gh`; an MCP tracker refreshes through a courier turn.
   - A failed refresh never parks. It records `ticket.snapshot_degraded`
     (`courier_unreachable` for an unbound or disabled server) and runs on the last snapshot.
-  - On a non-GitHub tracker the plan author must be in `bindings.tickets.operator_ids`. When that list is empty, or a plan-marked comment has no author id, `plan_missing` details carry `identity_unresolved:`.
 - **Merge target (RFC 0020 A1, #3781).** The worker's context carries the row's base as top-level `base_branch` (the row's `base_branch`, else the client's `default_branch`), always a non-empty string. claude-native and codex deliver it (codex from RFC 0020 S3b, #3840); opencode refuses a row with a non-null base before any agent runs (`base_unsupported_backend`).
 - **Pre-turn guards.** The worktree must be on the row's branch
   (`queue_metadata.branch`, else `<prefix>/<ticket>`). A dirty start parks

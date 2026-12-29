@@ -590,9 +590,7 @@ def _emit_settle_events(
     makes that choice for every emitter. The payload is identical either way;
     it already carries ``outcome``, so nothing is lost to a consumer that
     wants both. Both the type choice and the payload shape moved to the ledger
-    module (#2232) once the review pass's comment-thread sync became a second
-    emitter of the same events: they now cannot drift apart, and neither site
-    carries a raw ``"REVERSED"`` literal.
+    module (#2232), so no emitter carries a raw ``"REVERSED"`` literal.
 
     **Raises rather than degrading** (#2210 round 2). ``record_event`` is file
     I/O and can fail; the caller must not write a marker for a finding whose
@@ -701,7 +699,7 @@ def review_settle(
     such payload per finding under "### Settle a finding" — paste it unedited.
 
     --ticket is REQUIRED: the settle is recorded on that ticket's cw dev-queue
-    row (the ledger the next review pass reads first, on every tracker), and
+    row (the only record that settles a finding, on every tracker), and
     the audit events are correlated to it. -c/--client names the client that
     owns the row; it defaults from the ticket's prefix (linear_prefix_map) and
     is required for a GitHub issue number, which carries none.
@@ -745,7 +743,7 @@ def review_settle(
     no row write, no marker, no --out file, non-zero exit — because a durable
     suppression with no audit record is invisible. The marker is the
     human-readable mirror of the row. This command posts and queues
-    nothing: post the printed block as the ticket's disposition comment.
+    nothing, and no review pass reads the printed block from a comment.
 
     If the row cannot be recorded (no row for the ticket, lock timeout,
     unwritable store) the settle fails on every tracker: non-zero exit and no
@@ -754,8 +752,8 @@ def review_settle(
 
     On success: exits 0 and prints the comment body to stdout, and nothing
     else there: the block, then the <!-- cw-agent-authored --> provenance
-    marker. Warnings and notes go to stderr. Post the body unedited with your
-    tracker's own tool; the block must open the comment.
+    marker. Warnings and notes go to stderr. Post the body with your tracker's
+    own tool if you want the mirror on the ticket.
     On failure: exits 1, prints 'field.path: message' lines to stderr.
     """
     refuse_inside_dispatch_worker(_SETTLE_IN_WORKER_MSG)

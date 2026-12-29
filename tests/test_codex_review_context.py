@@ -1177,6 +1177,8 @@ class TestBuildReviewerPrompt:
             pending_operator_comment=True,
         )
         assert "Pending Operator Send-Back" in banner_prompt
+        assert "A comment settles no finding" in banner_prompt
+        assert "binding" not in banner_prompt.split("Send-Back")[1].split("FOO")[0]
 
     def test_optional_sections_absent(self) -> None:
         prompt = _build_reviewer_prompt(

@@ -78,7 +78,7 @@ The [decision record guide](adr/README.md) says when to write one. Copy the
   work; cw keeps one GitHub-only programmatic client
 - [0014](adr/0014-timers-never-destroy-work.md): Timers never destroy work
 - [0015](adr/0015-voided-finding-suppression-is-content-anchored.md): Voided-finding
-  suppression is content-anchored, never positional
+  suppression is content-anchored, never positional (superseded by RFC 0028 D-19)
 - [0016](adr/0016-ledger-claim-matching-is-gated-and-measured.md): Ledger claim matching
   ships gated and measured, never on by default
 - [0017](adr/0017-session-inbox-and-resume-trigger.md): A session's inbound channel is a

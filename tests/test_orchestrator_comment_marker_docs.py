@@ -112,8 +112,8 @@ def test_cw_followup_close_routes_through_post_comment() -> None:
 def test_cw_followup_mirrors_are_documented() -> None:
     text = _norm(_skill("cw-followup"))
     assert "prints the `REVIEW-FINDING-DISPOSITIONS` block" in text
-    assert "The block opens the comment body" in text
-    assert "post it unedited with your tracker's own tool" in text
+    assert "a human-readable mirror, and no review pass reads it" in text
+    assert "post it with your tracker's own tool" in text
 
 
 def test_no_skill_tells_the_orchestrator_that_cw_queues_a_comment() -> None:

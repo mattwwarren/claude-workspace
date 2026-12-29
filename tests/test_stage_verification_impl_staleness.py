@@ -158,8 +158,12 @@ class TestCheckStalenessDispositions:
         assert result.block is not None
         assert "commit date" in result.block.details
 
-    def test_a_non_list_reasons_value_is_not_stale(self, repo: Path) -> None:
-        _stub('print(\'{"reasons": "x"}\')\n')
+    @pytest.mark.parametrize("value", ['"x"', "5", '{"regressed_to_impl": 1}'])
+    def test_a_non_list_reasons_value_is_not_stale(
+        self, repo: Path, value: str
+    ) -> None:
+        """The dict holds the real reason as a key: only a list may name one."""
+        _stub(f"print('{{\"reasons\": {value}}}')\n")
         result = _check(repo)
         assert result.stale is False
         assert result.reasons == ()

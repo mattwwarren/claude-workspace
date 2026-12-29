@@ -118,13 +118,6 @@ ALLOW_LIST: dict[str, list[tuple[str, str]]] = {
             "line and the Recommendation: grammar",
         ),
     ],
-    "auto-dev-review.md": [
-        (
-            "This post is allow-listed: do NOT route it through `cw post-comment`",
-            "voided-findings comment: its machine-parsed JSON block does not "
-            "survive redaction (tests/test_tracker_post.py pins this)",
-        ),
-    ],
 }
 
 
@@ -295,7 +288,6 @@ def test_seam_section_lists_every_allow_listed_site() -> None:
         "plan-of-record post",
         "PR-link comment",
         "consolidated park comment",
-        "voided-findings comment",
     ):
         assert site in allow, site
     assert "tests/test_tracker_post_docs.py" in allow

@@ -19,6 +19,13 @@ rewordings before anyone arms it.
 ADR-0015's invariants for the `VoidedFinding` seam are unchanged. That ADR is
 not amended or superseded; the two seams stay independent.
 
+**Update (2026-12-29, #4654):** RFC 0028 D-19 removed both comment readers. cw
+parses no disposition or void block out of a ticket comment, so invariant 14's
+parse-position rule has no reader left to protect; the render-time escape stays.
+The dev-queue row is this ledger's only source, ADR-0015 is superseded, and the
+Claude lane applies the ledger through `cw review check-voided`. A repo review
+engine's `coverage.*` or `acceptance.*` finding is never cleared by a record.
+
 ## Invariant
 
 1. **The exact tier is independent of the gate.** A byte-identical match —

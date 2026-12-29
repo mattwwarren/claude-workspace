@@ -56,7 +56,7 @@ built on top of it.
 
 - Executors (`executor.py`), gate recipes (`reconcile/gate_recipes.py`),
   and review workflows import `cw.gh`'s typed functions (e.g.
-  `post_issue_comment`, `fetch_approved_plan_comment`) — they never
+  `post_issue_comment`) — they never
   construct raw `gh` subprocess calls or a provider HTTP client
   themselves.
 - PR hydration (`pr_hydrate.py`) similarly imports from `cw.gh`

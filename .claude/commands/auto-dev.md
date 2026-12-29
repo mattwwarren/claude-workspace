@@ -685,10 +685,7 @@ history.
 - the PR-link comment (`auto-dev-finalize.md` Step 4d): a PR URL, a fixed sentence and any
   gate-release line cw recorded on the row;
 - the consolidated park comment (`auto-dev-plan-appendix.md`): secret-shape redaction can
-  corrupt its `<!-- auto-dev-comment-approval -->` token line and `Recommendation:` grammar;
-- the voided-findings comment (`auto-dev-review.md` Checkpoint 3a step 5): its
-  machine-parsed `VOIDED-REVIEW-FINDINGS` JSON block does not survive redaction (a rewritten
-  path changes the void's content fingerprint, and a `token:` shape breaks the JSON).
+  corrupt its `<!-- auto-dev-comment-approval -->` token line and `Recommendation:` grammar.
 
 **Known unrouted in-package posters.** None. `cw dev-queue approve` and `cw dev-queue
 resolve` print their comment text, agent marker included, and post and queue nothing. The
@@ -959,7 +956,7 @@ A headless worker that has posted a park comment records that fact with `cw sign
 - any other failure of the call is ignored.
 In every case do not retry, do not work around it, do not report it as a blocker, and emit the sentinel you were already about to emit, **unchanged**. A missing marker only means the Stop hook defers, as it did before #2135.
 
-**Not stamped.** `cw signal-park` is never run for a `stage_complete`, `shipped` or other non-blocked exit, or for any exit whose park comment failed to post or was never posted (every impl-stage exit today); the plan-of-record post; the `## Voided Review Findings` comment; the finalize PR-link comment; the `plan_pending_approval` re-park that only references the existing park comment; exits that post nothing and are not `blocked` (`no_op`, `scope_exceeded`, `forbidden_area`, `stale_dispatch`); and the `tool_denied` exit itself (the Tool-Use Denial Exit emits its sentinel immediately, with no further tool call).
+**Not stamped.** `cw signal-park` is never run for a `stage_complete`, `shipped` or other non-blocked exit, or for any exit whose park comment failed to post or was never posted (every impl-stage exit today); the plan-of-record post; the finalize PR-link comment; the `plan_pending_approval` re-park that only references the existing park comment; exits that post nothing and are not `blocked` (`no_op`, `scope_exceeded`, `forbidden_area`, `stale_dispatch`); and the `tool_denied` exit itself (the Tool-Use Denial Exit emits its sentinel immediately, with no further tool call).
 
 <!-- el: orch.accepted-limitation -->
 **Accepted limitation.** A worker that dies between deciding the exit and running the stamp leaves no marker, and the Stop hook defers exactly as it did before #2135. The Stop hook also defers when a sentinel frame, complete or partial, appears in the transcript after the marker's `posted_at`, so a stamp followed by a truncated frame is left to the ordinary paths.

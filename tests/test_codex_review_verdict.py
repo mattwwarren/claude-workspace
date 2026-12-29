@@ -1810,7 +1810,7 @@ class TestRenderRefusedDispositions:
         assert "actor, reviewed_sha" in body
         # It must say what the operator is supposed to do instead.
         assert "cw review settle" in body
-        assert "unsupported" in body
+        assert "in a ticket comment settles nothing" in body
 
     def test_the_refusal_text_names_the_sentinel_through_the_shared_constant(
         self,
@@ -2053,13 +2053,14 @@ class TestRenderSettlePayloads:
     ) -> None:
         """RFC 0028 D-2: the command prints the block; nothing posts it."""
         assert "prints the disposition block" in note
-        assert "unedited, with your tracker's own tool" in note
+        assert "human-readable mirror" in note
+        assert "with your tracker's own tool" in note
+        assert "reads it back" not in note
         assert "outbox" not in note
 
     def test_blocking_comment_never_contains_the_disposition_sentinel(self) -> None:
-        # Self-ingest hazard: the dispositions reader parses EVERY comment body
-        # on the ticket, including the pipeline's own — printing the postable
-        # marker here would auto-settle every finding as REJECTED.
+        # Nothing here has been settled, and a printed marker would tell a human
+        # reader that it had.
         comment = self._comment(_make_finding(severity="MUST_FIX"))
         assert "REVIEW-FINDING-DISPOSITIONS" not in comment
 

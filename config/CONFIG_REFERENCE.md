@@ -292,12 +292,11 @@ optional and takes:
     `system: github-issues`) and `code_host` (with `system: github`) only. Any
     other value, argv templates included, is rejected.
 - `tickets` only: `operator_ids` (the operator's tracker identities, kept as
-  written; empty by default). On GitHub an entry is the commenter's login,
-  compared casefolded, and GitHub reads the list only to authorize a
-  plan-approval comment token (empty means row evidence only). On a
-  non-GitHub tracker a snapshot comment binds a stage (operator comments,
-  steering, the approved plan) only when its `author_id` equals one of them,
-  compared casefolded, so empty ids bind nothing; the claude-native bindings
+  written; empty by default). The list grants nothing: a plan approval, a
+  settle and an answer are recorded on the dev-queue row, on every tracker. On a
+  non-GitHub tracker a snapshot comment counts as the operator's text in a
+  stage prompt only when its `author_id` equals one of them, compared casefolded,
+  so empty ids bind nothing. GitHub does not read the list. The claude-native bindings
   block lists them. The pre-flight resolutions comment, the ticket body's
   resolutions section and the codex fix loop's comment constraints do not use
   the list: on a declared non-GitHub tracker any commenter's bind, and on GitHub
@@ -1533,7 +1532,7 @@ lane, keeping `disposition_drift_check_enabled` on (see
 ### Codex Claim-Match Suppression Gate (#2210)
 
 The codex review path carries a cross-round adjudication ledger (#1838): a
-finding an operator settled with a `REVIEW-FINDING-DISPOSITIONS` marker is
+finding an operator settled on the dev-queue row with `cw review settle` is
 suppressed mechanically on every later round. Its original identity is exact —
 the file plus a digest of the verbatim summary, so only a byte-identical
 re-raise matches — so a reviewer that re-raises the same defect in *different
@@ -1543,7 +1542,7 @@ Neither tier applies a record that cannot account for itself. A disposition is
 honoured only when it carries the full provenance set — the finding's
 identity, an `actor`, a UTC `recorded_at`, a `reviewed_sha` and a non-empty
 rationale — which in practice means it was produced by `cw review settle`, the
-only supported producer. Hand-authoring the marker is unsupported; a record
+only supported producer. A marker posted as a ticket comment settles nothing; a record
 short of that set is ignored and reported on the review comment. No
 configuration turns this off.
 

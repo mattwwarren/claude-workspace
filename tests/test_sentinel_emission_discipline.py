@@ -337,11 +337,6 @@ def test_gate_collapse_row_carries_the_signal_park_parenthetical() -> None:
             id="no-evidence-re-park",
         ),
         pytest.param(
-            "auto-dev-review.md",
-            "It already carries its own",
-            id="voided-review-findings",
-        ),
-        pytest.param(
             "auto-dev-finalize.md",
             "**Post to Linear:** Comment on the ticket (the `tickets` role's "
             "create-comment operation) with the PR link",

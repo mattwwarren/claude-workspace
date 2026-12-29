@@ -6,6 +6,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **The dev-queue row is now the only place a decision binds.** cw no longer reads an approval, a settled finding, a void, a plan or a send-back out of a ticket comment. Record them with `cw dev-queue approve`, `cw dev-queue resolve`, `cw review settle`, `cw review converge operator-settle` and `cw review constrain`. The pre-flight resolutions comment and the ticket body's resolutions section still bind as before (#4654).
+- **Voids recorded only in ticket comments stop applying.** A finding whose only settle is a `VOIDED-REVIEW-FINDINGS` or `REVIEW-FINDING-DISPOSITIONS` comment blocks again on the next review; `cw review settle` records it again. Settles that earlier passes copied from comments onto the row keep suppressing, and now apply on the Claude lane too (#4654).
+- `cw review check-voided` reads the settled findings from the ticket's row. Its input is `{"verdict": ..., "ticket_id": ...}`, `-c` names the client outside a cw session, and each suppression emits `review.finding_disposition_suppressed`. When the row cannot be read it prints the verdict unchanged with a warning and every finding keeps blocking (#4654).
+- An operator reject recorded with `cw review converge operator-settle` is also written to the row, so it settles the finding on both review lanes. A finding with no file (`N/A`) stays in the clean-mode ledger only, because the row cannot key it. When `check-voided` and `converge suppress` both report a reject for one finding, it is counted once (#4654).
+- On a Claude-lane repo review engine round, a `reject` is accepted for a finding the row settles, and only after `cw review adjudicate` re-checks the row. A row record never clears an engine's `coverage.*` or `acceptance.*` finding; those stay blocking. For other engine findings the record holds no origin: it applies whichever reviewer the settled finding came from (#4654).
+- `cw review settle` fails with a non-zero exit on every tracker when the row cannot be written, GitHub included. The printed block is a mirror for human readers and posting it is optional (#4654).
+- A codex PLAN approval holds only while the plan's fingerprint equals the approved one. A changed plan needs a new `cw dev-queue approve` even when nobody commented since. A resolutions comment newer than the approval adds a friction line and revises nothing (#4654).
+- Only a regress into IMPL makes a finished implementation branch stale. An operator comment newer than its last commit no longer reopens it: send it back with `cw dev-queue requeue <ticket> -c <client> --stage impl --regress` (#4654).
+- `cw ticket snapshot --json` reports the purposes `operator_text`, `constraints` and `preflight_resolutions`, and `grants` can list only `preflight_resolutions` (#4654).
+- **In-flight branches must merge the default branch before they re-enter IMPL or REVIEW.** A branch that still holds the older `check_impl_guard_staleness.py` or the older `.claude/commands/auto-dev-review.md` does not match this cw, and there is no compatibility path (#4654).
+- One thing a comment that a session reported posting can still do: when it carries the pre-flight resolutions marker and no agent marker, its prohibitions constrain the codex fix loop. It adds prohibitions and never grants anything (#4654).
+
+### Removed
+
+- The plan-approval comment token (`<!-- auto-dev-comment-approval -->`) and the operator-authority alternate on the codex PLAN lane, and recovery of a missing plan from a ticket comment. A missing plan is restored from cw's plan copy or its outbox entry, or the ticket parks `plan_missing` (#4654).
+- `cw review check-voided`'s `comment_bodies` and `new_voided_entries` input, `--voided-findings-out` and `--allow-unmatched-voided`, and the `## Voided Review Findings` ticket comment. `review.finding_voided` is no longer emitted; `cw review history` still reads old events (#4654).
+- The `impl_guard_comments_load_failed` and `impl_guard_stale_comment_agent_authored_only` friction lines (#4654).
+
 ## [1.138.0] - 2026-12-29
 
 ### Changed

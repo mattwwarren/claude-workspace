@@ -29,11 +29,10 @@ _SETTLE_INTRO = (
     "<ticket> -c <client>` from the orchestrator session (anywhere outside a "
     "headless dispatch worker). That records the decision on the cw dev-queue "
     "row, which the next review pass reads whatever the ticket's tracker is, "
-    "and prints the disposition block; the command posts nothing. Post that "
-    "block as its own ticket comment, unedited, with your tracker's own tool "
-    "(on a GitHub-tracked ticket the codex lane also reads it back, and only "
-    "when it opens the comment body). Pass `--out <file>` to write the same "
-    "block to a file. "
+    "and prints the disposition block; the command posts nothing. That block "
+    "is a human-readable mirror: post it as a ticket comment with your "
+    "tracker's own tool if you want one, but no review pass reads it. Pass "
+    "`--out <file>` to write the same block to a file. "
     "`file`, `summary` and `reviewed_sha` are the finding's identity and "
     "provenance, copied verbatim, so nothing needs editing; put your "
     "reasoning in `--reason` (or a per-entry `rationale`), or set `outcome` "
@@ -105,9 +104,7 @@ def _settle_payload_block(index: int, finding: Finding, reviewed_sha: str) -> li
     string. Two further properties make this sufficient rather than merely
     convenient: ``json.dumps`` escapes the quotes of any JSON an injected
     summary carries, so an embedded payload cannot parse even if a delimiter
-    survived; and the reader honours a sentinel only at the marker's own
-    structural position, which a fenced payload inside a verdict comment is
-    not.
+    survived; and cw reads no disposition from a comment at all (#4654).
 
     The label line outside the fence is ordinary rendered text and IS escaped.
     """
@@ -176,9 +173,8 @@ def _render_settle_payloads(verdict: ReviewVerdict) -> list[str]:
     kept, so the section can never end on a half-written JSON object.
 
     Deliberately NOT the postable ``REVIEW-FINDING-DISPOSITIONS`` marker
-    itself: the dispositions reader ingests every comment body on the ticket,
-    including this one, so printing the marker here would auto-settle every
-    finding as REJECTED on the next pass. Per finding rather than one combined
+    itself: nothing here has been settled, and a printed marker would tell a
+    human reader that it had. Per finding rather than one combined
     block, so an operator cannot settle the genuinely actionable finding by
     pasting everything at once.
     """

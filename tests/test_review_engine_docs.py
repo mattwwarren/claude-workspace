@@ -200,11 +200,21 @@ def test_no_engine_prose_names_a_reject_outcome_for_an_engine_finding() -> None:
         )[1][:1800],
     ]
     for text in texts:
+        # The one exception: a reject cw printed for a finding the row settled.
+        assert text.count("The one exception is a") + text.count(
+            "The one\nexception is a"
+        ) == (text is not texts[0])
         for match in re.finditer(r"reject", text):
             context = text[max(0, match.start() - 40) : match.end() + 60].lower()
             assert any(
                 negation in context
-                for negation in ("never", "refused", "forbidden", "not ")
+                for negation in (
+                    "never",
+                    "refused",
+                    "forbidden",
+                    "not ",
+                    "`cw review check-voided`",
+                )
             ), context
         assert 'outcome: "reject"' not in text
 
