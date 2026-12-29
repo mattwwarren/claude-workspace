@@ -22,6 +22,7 @@ from cw.review_findings import AgentSpecStatus
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from cw.codex_review._context._default_branch_config import ReviewConfigSource
     from cw.codex_review._context._file_selection import _FileCategories
 
 
@@ -33,7 +34,7 @@ class EngineRoster:
 
 
 def resolve_roster(
-    worktree: Path,
+    worktree: Path | ReviewConfigSource,
     engine_roster: EngineRoster | None,
     *,
     scope_tier: str,

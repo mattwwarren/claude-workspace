@@ -18,6 +18,7 @@ import pytest
 
 from cw.codex_review import _prepare_review_pass
 from cw.codex_review._context import _load_review_policy, _load_sensitive_hits
+from cw.codex_review._context._agent_spec import _REVIEWER_ROLE_AGENT_FILES
 from cw.codex_review._context._default_branch_config import (
     REVIEW_CONFIG_PATHS,
     REVIEW_EXTRAS_PATH,
@@ -84,13 +85,16 @@ def _source(repo: Path, branch: str = "main") -> ReviewConfigSource:
 
 
 class TestPathConstants:
-    def test_the_four_paths_are_bytewise_sorted(self) -> None:
+    def test_the_paths_are_bytewise_sorted(self) -> None:
         assert tuple(sorted(REVIEW_CONFIG_PATHS)) == REVIEW_CONFIG_PATHS
         assert set(REVIEW_CONFIG_PATHS) == {
             REVIEW_EXTRAS_PATH,
             REVIEW_POLICY_PATH,
             SENSITIVE_CLAUDE_PATH,
             SENSITIVE_GITHUB_PATH,
+            "CLAUDE.md",
+            "pyproject.toml",
+            *(f".claude/agents/{name}" for name in _REVIEWER_ROLE_AGENT_FILES.values()),
         }
 
 
@@ -806,3 +810,73 @@ class TestSmallTierPolicyReadsNothing:
 
         assert _load_review_policy(source, "large") == {}
         assert _RecordingSource.accessed == [REVIEW_POLICY_PATH]
+
+
+_SPEC = ".claude/agents/code-reviewer.md"
+_TRUSTED = {
+    _SPEC: "TRUSTED-REVIEWER\n",
+    "CLAUDE.md": "## Quality Gates\nTRUSTED-GATES\n",
+    "pyproject.toml": (
+        "[tool.cw.codex_review]\nagent_spec_global_fallback = false\n"
+        '[tool.ruff.lint]\nignore = ["TRUSTED-IGNORE"]\n'
+    ),
+}
+_EDITED = {
+    path: text.replace("TRUSTED", "EDITED").replace("false", "true")
+    for path, text in _TRUSTED.items()
+}
+
+
+@pytest.mark.parametrize("base", ["main", "epic"])
+@pytest.mark.parametrize("delete", [False, True], ids=["edit", "delete"])
+def test_review_inputs_stay_pinned(
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    base: str,
+    delete: bool,
+) -> None:
+    repo = _seeded(make_git_repo, "inputs", _TRUSTED)
+    global_dir = tmp_path / "global"
+    global_dir.mkdir()
+    (global_dir / "sysadmin-reviewer.md").write_text("GLOBAL-SPEC\n")
+    monkeypatch.setattr(
+        "cw.codex_review._context._agent_spec._GLOBAL_AGENTS_DIR", global_dir
+    )
+    if base == "epic":
+        git_in(repo, "checkout", "-b", base)
+        (repo / _SPEC).write_text("EPIC-REVIEWER\n")
+        git_in(repo, "commit", "-am", "epic spec")
+    _branch(repo, {} if delete else _EDITED)
+    if delete:
+        git_in(repo, "rm", *list(_TRUSTED))
+        git_in(repo, "commit", "-m", "delete config")
+    prepared = _prepare_review_pass(_task(), repo, base, config_branch="main")
+    assert prepared.review_config is not None
+    assert prepared.review_config.ref == "origin/main"
+    assert prepared.review_config.present == sorted(_TRUSTED)
+    assert prepared.review_config.modified == sorted(_TRUSTED)
+    prompts = {k: _outside_diff(v) for k, v in prepared.prompts_by_role.items()}
+    assert "TRUSTED-REVIEWER" in prompts["Code Quality Reviewer"]
+    assert "GLOBAL-SPEC" not in prompts["SysAdmin Reviewer"]
+    for prompt in prompts.values():
+        assert "TRUSTED-GATES" in prompt
+        assert "TRUSTED-IGNORE" in prompt
+        assert "EDITED-" not in prompt
+        assert "EPIC-REVIEWER" not in prompt
+
+
+@pytest.mark.parametrize("config_branch", ["main", _MISSING])
+def test_branch_only_inputs_never_supply_review_rules(
+    make_git_repo: Callable[..., Path], config_branch: str
+) -> None:
+    repo = _seeded(make_git_repo, "added", {})
+    _branch(repo, _EDITED)
+    prepared = _prepare_review_pass(_task(), repo, "main", config_branch=config_branch)
+    assert prepared.review_config is not None
+    assert prepared.review_config.present == []
+    assert prepared.review_config.modified == (
+        sorted(_EDITED) if config_branch == "main" else []
+    )
+    for prompt in prepared.prompts_by_role.values():
+        assert "EDITED-" not in _outside_diff(prompt)

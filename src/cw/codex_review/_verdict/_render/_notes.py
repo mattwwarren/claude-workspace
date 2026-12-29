@@ -9,10 +9,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cw.auto_dev_result import OperatorConstraintsSource
-from cw.codex_review._context._default_branch_config import (
-    REVIEW_EXTRAS_PATH,
-    REVIEW_POLICY_PATH,
-)
 from cw.codex_review._verdict._render._common import _safe
 
 if TYPE_CHECKING:
@@ -296,10 +292,8 @@ def _render_review_config_note(verdict: ReviewVerdict) -> list[str]:
     if not config.resolved:
         return [
             f"**REVIEW CONFIGURATION UNAVAILABLE** — neither `origin/{branch}` nor "
-            f"`{branch}` resolves in this worktree, so `{REVIEW_EXTRAS_PATH}`, "
-            f"`{REVIEW_POLICY_PATH}` and the sensitive-files manifests were "
-            "treated as absent: no repository review configuration was applied to "
-            "this review.",
+            f"`{branch}` resolves in this worktree, so CW applied no repository "
+            "review configuration. Global reviewer specifications may still be used.",
             "",
         ]
     ref = _safe(config.ref or config.default_branch)

@@ -1,21 +1,19 @@
 """Review configuration read from the default branch, never the reviewed branch (#3038).
 
-``.claude/review-extras.md``, ``.claude/review-policy.md`` and the
-sensitive-files manifests steer every review of the branch that is being
-reviewed. Read from that branch's own working tree they let the branch weaken
-the review of itself (RFC 0017 I2). This leaf module reads them from a pinned
-commit of the default branch instead:
+Reviewer specs and their fallback policy, quality gates, Ruff settings,
+rubrics, policy, and sensitive-file manifests can all steer review. Pin
+them to the default branch even on a review against an epic branch.
 
 - :func:`resolve_review_config_source` resolves the commit once per pass through
   :func:`~cw.review_convergence.resolve_default_branch_ref`, the same chain the
   review diff uses (``origin/<default>`` first, else the local ``<default>``),
-  so configuration and diff cannot name different refs. It never fetches, never
+  independently of the requested diff base. It never fetches, never
   raises, and logs exactly one WARNING per unresolved outcome.
 - :class:`ReviewConfigSource` reads blobs from that commit
   (``git cat-file blob``), never the working tree. ``read`` pins strict UTF-8
   and universal newlines (what ``Path.read_text`` did); ``exists`` is separate
   so a present-but-unreadable manifest still wins the large tier's first-hit.
-- :func:`branch_modified_review_config` records which of the four paths the
+- :func:`branch_modified_review_config` records which of the configured paths the
   reviewed branch changed; :func:`review_config_status` packages source and
   detection into the verdict's :class:`~cw.review_findings.ReviewConfigStatus`.
 
@@ -31,6 +29,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, cast
 
 from cw._git import FULL_COMMIT_ID_RE, LOCAL_GIT_TIMEOUT_SECONDS, run_git
+from cw.codex_review._context._agent_spec import _REVIEWER_ROLE_AGENT_FILES
 from cw.exceptions import CwError
 from cw.review_convergence import git_stdout_or_none, resolve_default_branch_ref
 from cw.review_findings import ReviewConfigStatus
@@ -45,13 +44,16 @@ REVIEW_POLICY_PATH: Final = ".claude/review-policy.md"
 SENSITIVE_CLAUDE_PATH: Final = ".claude/sensitive-files.yml"
 SENSITIVE_GITHUB_PATH: Final = ".github/sensitive-files.yml"
 
-#: The four configuration paths in bytewise-sorted order, which is also
+#: The configuration paths in bytewise-sorted order, which is also
 #: ``git diff --name-only`` output order, so detection needs no re-sort.
 REVIEW_CONFIG_PATHS: Final = (
+    *sorted({f".claude/agents/{name}" for name in _REVIEWER_ROLE_AGENT_FILES.values()}),
     REVIEW_EXTRAS_PATH,
     REVIEW_POLICY_PATH,
     SENSITIVE_CLAUDE_PATH,
     SENSITIVE_GITHUB_PATH,
+    "CLAUDE.md",
+    "pyproject.toml",
 )
 
 #: The ``_SensitiveHit`` category the fix loop's scope gate uses when the
@@ -188,7 +190,7 @@ def branch_modified_review_config(source: ReviewConfigSource) -> tuple[str, ...]
     """The configuration paths the reviewed branch changed, in config order.
 
     ``git diff --name-only --no-renames <merge-base(commit, HEAD)> HEAD`` over
-    the four paths, so add, delete, modify and rename-away all show and
+    the configured paths, so add, delete, modify and rename-away all show and
     default-branch commits the branch has not merged never count as its edit.
     Independent of the pass's own changed-file set, so cycle-0, delta and
     resolution passes agree. An unresolved source gives ``()`` silently (its

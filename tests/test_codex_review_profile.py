@@ -28,12 +28,13 @@ class TestRequiredPolicySurvives:
         _seed_default_branch_config(
             repo,
             {
+                _SPEC_PATH: "AGENT-SPEC-BODY\n",
                 ".claude/review-extras.md": "EXTRAS-SURVIVES\n",
                 ".claude/review-policy.md": f"## {_ROLE}\nPOLICY-SURVIVES\n",
             },
         )
         git_in(repo, "checkout", "-b", "feature")
-        commit_tracked_file(repo, _SPEC_PATH, "AGENT-SPEC-BODY\n")
+        commit_tracked_file(repo, _SPEC_PATH, "BRANCH-SPEC\n")
         commit_tracked_file(repo, "mod.py", "x = 1\n")
         prepared = _prepare_review_pass(
             _task(scope_hint="large"),
@@ -44,7 +45,7 @@ class TestRequiredPolicySurvives:
         prompt = prepared.prompts_by_role[_ROLE]
         assert isinstance(prepared.render_prompts, functools.partial)
         agent_spec = prepared.render_prompts.keywords["agent_specs"][_ROLE]
-        assert agent_spec
+        assert agent_spec == "AGENT-SPEC-BODY\n"
         assert agent_spec in prompt
         assert "## Project Rubrics\nEXTRAS-SURVIVES" in prompt
         assert f"## Repo Policy for {_ROLE}\nPOLICY-SURVIVES" in prompt

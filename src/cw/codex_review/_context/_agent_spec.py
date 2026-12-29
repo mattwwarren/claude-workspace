@@ -1,7 +1,8 @@
 """Per-role agent-spec resolution and the repo gate that governs its fallback.
 
-The agent specification is the one reviewer input that is not read exclusively
-from the worktree (#1773): a repo whose ``.claude/agents/<role>.md`` is missing
+Review passes read reviewer specifications and their fallback gate from the
+pinned default branch. Plan stations and doctor inspect the local checkout.
+A repository whose ``.claude/agents/<role>.md`` is missing
 or blank falls back to the operator's own ``~/.claude/agents/<role>.md`` rather
 than running the reviewer with an empty ``## Agent Specification`` section. The
 fallback is gateable per-repo via
@@ -13,17 +14,21 @@ swallowed.
 from __future__ import annotations
 
 import logging
-import tomllib
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from cw.codex_review._context._util import _load_optional_text
+from cw.codex_review._context._util import (
+    _load_optional_text,
+    _read_input,
+    _read_pyproject,
+)
 from cw.review_findings import AgentSpecStatus
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from cw.codex_review._context._default_branch_config import ReviewConfigSource
     from cw.review_findings import AgentSpecSource
 
 _log = logging.getLogger(__name__)
@@ -71,22 +76,19 @@ PLAN_STATION_AGENT_FILES: Mapping[str, str] = MappingProxyType(
 _GLOBAL_AGENTS_DIR: Path = Path.home() / ".claude" / "agents"
 
 
-def _load_agent_spec_fallback_gate(worktree: Path) -> bool:
+def _load_agent_spec_fallback_gate(worktree: Path | ReviewConfigSource) -> bool:
     """Read ``[tool.cw.codex_review].agent_spec_global_fallback`` (#1773).
 
-    Same ``tomllib.load`` + fail-safe idiom as
-    :func:`~cw.codex_review._context._repo_config._load_ruff_lint_config`, and
-    the same reason for it: a repo that cannot be parsed must not silently
+    The gate shares its TOML reader with the Ruff settings. A repo
+    that cannot be parsed must not silently
     change reviewer behavior. Defaults to ``True`` — a missing file, a missing
     table, a missing key, a non-boolean value, or malformed TOML all leave the
     fallback ENABLED. Only an explicit ``false`` turns it off, which is the
     opt-out for a repo that wants its reviewers grounded exclusively in its own
     tracked specs.
     """
-    try:
-        with (worktree / "pyproject.toml").open("rb") as fh:
-            data = tomllib.load(fh)
-    except (FileNotFoundError, KeyError, tomllib.TOMLDecodeError, OSError):
+    data = _read_pyproject(worktree)
+    if data is None:
         return True
     section = data.get("tool", {}).get("cw", {}).get("codex_review", {})
     value = section.get("agent_spec_global_fallback", True)
@@ -101,7 +103,7 @@ class _AgentSpecResolution(NamedTuple):
 
 
 def _resolve_agent_spec(
-    worktree: Path,
+    worktree: Path | ReviewConfigSource,
     role: str,
     *,
     global_fallback_enabled: bool,
@@ -109,7 +111,7 @@ def _resolve_agent_spec(
 ) -> _AgentSpecResolution:
     """Resolve *role*'s agent spec repo-local-first, then global (#1773).
 
-    Order: the worktree's ``.claude/agents/<role>.md`` wins whenever it exists
+    Order: the supplied source's ``.claude/agents/<role>.md`` wins whenever it exists
     and is non-blank. A missing OR blank repo copy falls through to
     ``_GLOBAL_AGENTS_DIR/<role>.md`` when *global_fallback_enabled*; with the
     gate off, the repo copy's state stands as the answer.
@@ -127,8 +129,10 @@ def _resolve_agent_spec(
     :data:`PLAN_STATION_AGENT_FILES` (#3060).
     """
     filename = agent_files[role]
-    repo_path = worktree / ".claude" / "agents" / filename
-    repo_text = _load_optional_text(repo_path)
+    root = worktree if isinstance(worktree, Path) else worktree.worktree
+    relpath = f".claude/agents/{filename}"
+    repo_path = root / relpath
+    repo_text = _read_input(worktree, relpath)
     empty_repo_file = repo_text is not None and not repo_text.strip()
 
     def _resolution(text: str, source: AgentSpecSource) -> _AgentSpecResolution:

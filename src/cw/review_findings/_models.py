@@ -630,8 +630,9 @@ _REVIEW_CONFIG_SHORT_SHA = 7
 class ReviewConfigStatus(BaseModel):
     """Where one review pass read its repository configuration from (#3038).
 
-    The configuration (``.claude/review-extras.md``, ``.claude/review-policy.md``
-    and the sensitive-files manifests) is read from the default branch, never
+    Project rubrics, reviewer policy, sensitive-file manifests, reviewer
+    specs and fallback, quality gates and Ruff lint settings (#3069) are
+    read from the default branch, never
     the reviewed branch's working tree. ``ref``/``commit`` name what was read
     (both ``None`` when neither ``origin/<default>`` nor ``<default>``
     resolved, so every file was treated as absent). ``present`` lists the
