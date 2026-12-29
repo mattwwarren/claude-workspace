@@ -305,8 +305,6 @@ def _row_dismissals(
                 "reason": reason,
             }
         )
-    if not keyable:
-        return _RowDismissals({}, skipped)
     summaries = _verbatim_summaries(ledger_path, keyable, targets)
     records = build_finding_disposition_ledger(
         (
