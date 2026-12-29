@@ -176,7 +176,7 @@ wheels = [
 
 [[package]]
 name = "claude-workspace"
-version = "1.137.0"
+version = "1.138.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },

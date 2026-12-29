@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.138.0] - 2026-12-29
+
 ### Changed
 
 - **Who can direct an unattended worker has changed.** One author rule now covers the pre-flight resolutions comment, the ticket body's resolutions section and the comment prohibitions the codex fix loop enforces. On GitHub the author must be an owner, member or collaborator of the repository; on the fix-loop path that is no longer only the operator login. On a declared non-GitHub tracker any commenter qualifies, with or without `operator_ids`. A comment a session posted that carries the resolutions marker, but neither the agent marker line nor a reported id, qualifies too (#4653).
