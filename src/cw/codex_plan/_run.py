@@ -217,7 +217,7 @@ class _Run:
     #: Decision ids an attributed settlement answered in this dispatch
     #: (#4256); shared by every copy of the run, like ``ledger_friction``.
     answered_decisions: set[str] = field(default_factory=set)
-    #: What the park text says a ticket comment can do; set once the tracker is read.
+    #: What the park text says of the body's resolutions; set once the tracker is read.
     approval_notes: CommentNotes = field(default_factory=CommentNotes)
     #: The ticket's own binding resolutions (its body section or one comment),
     #: verbatim; empty when none binds. Set once the tracker is read (#4653).
@@ -682,7 +682,6 @@ def _plan(run: _Run) -> _Exit:
     snapshot = _tracker_snapshot(run, target, ctx)
     state = tracker_state(snapshot, ctx, run.task)
     notes = CommentNotes(
-        comments_need_snapshot=not target.github,
         body_association_unknown=state.observation.body_association_unknown,
     )
     run = replace(

@@ -788,8 +788,8 @@ def _stage_regress(
     ``dispatch.scope_routing_decision`` event ``approve`` emitted.
 
     Also stamps ``pending_operator_comment = True`` (GitHub #1730) -- the
-    sibling per-arrival marker saying this re-entry may carry an operator
-    send-back the reviewer must treat as binding. Stamped unconditionally here,
+    sibling per-arrival marker saying this is a re-entry after a regress; it
+    gives no ticket comment any authority. Stamped unconditionally here,
     exactly like ``regressed_into_stage``; the stage gate lives at the
     *consumption* site (``dispatch/claim.py`` clears it only at a REVIEW-stage
     spawn), not at this shared stamp point, because Rule 5a's self-heal

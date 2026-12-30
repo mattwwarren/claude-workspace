@@ -20,7 +20,6 @@ from cw.auto_dev_result import (
     BLOCKER_REASON_SCHEMA_VERSION_UNSUPPORTED,
     BLOCKER_REASON_STATUS_UNKNOWN,
     BLOCKER_REASON_VALIDATION_FAILED,
-    DESTRUCTIVE_DIRECTIVE_BLOCKER_REASON,
     EMPTY_DIFF_BLOCKER_REASON,
     EXTERNAL_STATE_BLOCKER_REASON,
     FINALIZE_REGRESS_BLOCKER_REASONS,
@@ -963,7 +962,7 @@ class TestKnownBlockerReasons:
 
     def test_is_known_blocker_reason_predicate(self) -> None:
         assert is_known_blocker_reason("agent_block")
-        assert is_known_blocker_reason(DESTRUCTIVE_DIRECTIVE_BLOCKER_REASON)
+        assert not is_known_blocker_reason("destructive_directive_requires_operator")
         assert is_known_blocker_reason(f"{FREEFORM_BLOCKER_REASON_PREFIX}anything")
         assert not is_known_blocker_reason(self._UNKNOWN)
 

@@ -41,7 +41,6 @@ from cw.plan_ledger._obligations import (
 )
 from cw.review_park_findings import write_park_findings
 from cw.stage_verification.impl_operator_directions import (
-    GATE_PHRASE,
     GOVERNS_PHRASE,
     NOT_DIRECTION_PHRASE,
     SCOPE_PHRASE,
@@ -349,13 +348,13 @@ class TestOperatorDirectionsSection:
         for phrase in (
             UNTRUSTED_PHRASE,
             SCOPE_PHRASE,
-            GATE_PHRASE,
             GOVERNS_PHRASE,
             NOT_DIRECTION_PHRASE,
             "RES-TEXT",
             "CON-TEXT",
         ):
             assert phrase in text
+        assert "gate" not in text[text.index(_begin(OPERATOR_DIRECTIONS_SECTION)) :]
 
     def test_section_keeps_the_standing_of_other_operator_comments(
         self, tmp_path: Path

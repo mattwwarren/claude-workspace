@@ -161,9 +161,8 @@ def build_queue_metadata(task: TicketTask) -> dict[str, object]:
         # #1794: Stage is a StrEnum, so json.dumps renders this as the plain
         # stage value (or null) with no .value call.
         "regressed_into_stage": task.regressed_into_stage,
-        # #1730: sibling per-arrival marker -- true means this re-entry may
-        # carry an operator send-back the review stage must treat as a binding
-        # adjudication input.
+        # #1730: sibling per-arrival marker -- true means this entry is a
+        # re-entry after a regress. It gives no comment authority.
         "pending_operator_comment": task.pending_operator_comment,
         # v7: tracker-neutral plan-approval evidence for the plan stage's
         # Checkpoint 1 (Large-scope carve-out).

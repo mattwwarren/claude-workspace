@@ -78,15 +78,12 @@ def _scan_items(result: AutoDevResult) -> str:
 
 @dataclass(frozen=True)
 class CommentNotes:
-    """What the park text says a ticket comment can do on this ticket.
+    """What the park text says about the ticket's own resolutions.
 
-    *comments_need_snapshot* is true off GitHub, where only the Pre-flight
-    Resolutions comment cw's snapshot binds closes an item.
     *body_association_unknown* is true when the ticket body's
     resolutions section did not bind because its author's association is unknown.
     """
 
-    comments_need_snapshot: bool = False
     body_association_unknown: bool = False
 
 
@@ -97,25 +94,8 @@ def _how_to_answer(ticket_id: str, client_name: str, *, notes: CommentNotes) -> 
     text = (
         "### How to answer\n\n"
         f"Run `cw dev-queue resolve {ticket_id} -c {client_name}` to answer each "
-        "numbered item above on the dev-queue row (no tracker comment needed). "
+        "numbered item above on the dev-queue row (no tracker comment needed)."
     )
-    if notes.comments_need_snapshot:
-        text += (
-            "On this tracker a ticket comment closes an item only when cw's ticket "
-            "snapshot lists it as the binding Pre-flight Resolutions comment, so with "
-            "no snapshot on the row no comment closes anything. The newest Pre-flight "
-            "Resolutions comment binds whoever wrote it, unless an agent did; a "
-            "ticket-body Pre-flight Resolutions section binds in its place. The "
-            "dev-queue row wins point by point over either."
-        )
-    else:
-        text += (
-            "The newest Pre-flight Resolutions comment by an owner, member or "
-            "collaborator of the repository is also read, unless an agent wrote it; "
-            "a ticket-body Pre-flight Resolutions section binds in its place when "
-            "the issue's author is one of them. The dev-queue row wins point by "
-            "point over either."
-        )
     if notes.body_association_unknown:
         text += (
             "\n\nThe ticket body's Pre-flight Resolutions section did not bind: "
@@ -176,7 +156,7 @@ def render_park_comment(
     #4254), what failed during the advisory run without blocking it (when
     anything did, #4397), ``### Approval requested`` (Large tier, never on a
     decision park) and the draft. It never prints the pre-flight resolutions
-    marker literal. *comments* says what a ticket comment can do here.
+    marker literal. *comments* adds why the body's resolutions did not bind.
     """
     sections = [PARK_HEADER, _scan_items(result)]
     if decision_ordinal is not None:

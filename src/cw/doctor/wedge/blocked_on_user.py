@@ -139,10 +139,9 @@ def _tool_denied_recipe(task: TicketTask) -> str:
         "treats it as agent analysis, so the worker rightly refused to act on it. "
         "Read the denial in the parked session's blocker (cw session result <ref>), "
         f"then record the decision with cw dev-queue resolve {task.ticket_id} "
-        f"-c {task.client} --file <decisions.md>, or have the operator type it as a "
-        f"ticket comment and run cw dev-queue requeue {task.ticket_id} "
-        f"-c {task.client}. "
-        "A denial unrelated to provenance clears with that same requeue."
+        f"-c {task.client} --file <decisions.md>. "
+        "A denial unrelated to provenance clears with "
+        f"cw dev-queue requeue {task.ticket_id} -c {task.client}."
     )
 
 

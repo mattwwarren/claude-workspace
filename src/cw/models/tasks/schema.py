@@ -78,9 +78,8 @@ from cw.models.enums import Stage
 #      landed back at REVIEW with no new commit — the #1644/#1702/#1710 silent
 #      repeat-park incident.
 # v29: added TicketTask.pending_operator_comment (GitHub #1730) — per-arrival
-#      marker telling the REVIEW stage that this entry followed a regress and
-#      may carry an operator send-back to treat as a binding adjudication
-#      input. Sibling of v27's regressed_into_stage, stamped at the same
+#      marker telling the REVIEW stage that this entry is a re-entry after a
+#      regress. Sibling of v27's regressed_into_stage, stamped at the same
 #      _stage_regress seam as v28's finalize_regress_branch_head but under an
 #      independent precondition, and cleared only at a REVIEW-stage spawn.
 # v30: added TicketTask.stale_gate_detected_at/blocked_on_pr (GitHub #1713) —

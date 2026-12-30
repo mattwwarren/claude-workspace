@@ -20,9 +20,8 @@ from __future__ import annotations
 #     via a deliberate backward stage move, not a fresh dispatch or an ordinary
 #     forward advance).
 # v4: added `queue_metadata.pending_operator_comment` (#1730 — per-arrival
-#     signal to the REVIEW stage that this entry followed a regress and may
-#     carry an operator send-back comment to treat as a binding adjudication
-#     input rather than background context).
+#     signal to the REVIEW stage that this entry is a re-entry after a
+#     regress; comments stay context either way).
 # v5: added `agent_spawn_stamp` (#1646 — unresolved-subagent-spawn counter
 #     maintained by the `cw agent-spawn-pre` / `cw agent-spawn-post` hook pair
 #     and read by the phantom sweep, so a worker that died with a sub-agent

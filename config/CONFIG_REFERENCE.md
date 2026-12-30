@@ -296,8 +296,8 @@ optional and takes:
   settle and an answer are recorded on the dev-queue row, on every tracker. On a
   non-GitHub tracker a snapshot comment counts as the operator's text in a
   stage prompt only when its `author_id` equals one of them, compared casefolded,
-  so empty ids bind nothing. GitHub does not read the list. The claude-native bindings
-  block lists them. The pre-flight resolutions comment, the ticket body's
+  so empty ids bind nothing. GitHub does not read the list.
+  The pre-flight resolutions comment, the ticket body's
   resolutions section and the codex fix loop's comment constraints do not use
   the list: on a declared non-GitHub tracker any commenter's bind, and on GitHub
   the author must be an owner, member or collaborator of the repository.
@@ -3513,8 +3513,7 @@ are `null` when not applicable.
   - `regressed_into_stage` — stage value | `null` (v3, #1794). Non-null means
     this stage entry was reached via a deliberate backward move.
   - `pending_operator_comment` — bool (v4, #1730). `true` means this entry
-    followed a regress and may carry an operator send-back the REVIEW stage
-    must treat as a binding adjudication input.
+    is a re-entry after a regress. It gives no ticket comment any authority.
   - `branch` — string | `null` (v17, #2948). The row's recorded git branch
     (`TicketTask.branch`), `null` for a normal row. The auto-dev stage docs
     define `<branch-name>` as this value, else `<feature_branch_prefix>/<ticket_id>`.

@@ -77,6 +77,9 @@ def test_tool_denied_dead_session_row_gets_provenance_recipe(
     assert f"cw dev-queue requeue {ACME_TICKET} -c {ACME}" in recipe
     assert "3 attempt(s)" in recipe
     assert "reap" not in recipe
+    # Only a row command carries the decision; a typed comment directs nothing.
+    assert "type it" not in recipe
+    assert "ticket comment and" not in recipe
 
 
 @pytest.mark.parametrize("reason", [None, "agent_block", "plan_unsound"])
