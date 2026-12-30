@@ -69,6 +69,11 @@ from cw.plan_review import (
 )
 from cw.usage_flow import MUST_FIX_LINE_PREFIX, OPEN_DECISIONS_DETAILS_HEADER
 from tests._codex_review_helpers import TEST_OWNER
+from tests._shared.plan_ledger_builders import (
+    LINEAGE,
+    make_ledger,
+    make_ledger_finding,
+)
 from tests._shared.plan_round_harness import PLAN
 from tests._shared.plan_round_harness import ledger as _ledger
 from tests._shared.plan_round_harness import stations as _stations
@@ -86,8 +91,6 @@ from tests.test_codex_plan_run import (
     add_turn,
     harness,
 )
-from tests.test_plan_ledger_models import LINEAGE, _record
-from tests.test_plan_ledger_models import _ledger as _build_ledger
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -115,7 +118,7 @@ def _id(number: int = 1) -> str:
 
 
 def _rec(number: int = 1, **updates: object) -> LedgerFinding:
-    return _record(_id(number), **updates)
+    return make_ledger_finding(_id(number), **updates)
 
 
 def _gap(number: int = 1, **updates: object) -> LedgerFinding:
@@ -134,7 +137,7 @@ def _preset(
     **updates: object,
 ) -> PlanLedger:
     """An open lineage on the codex harness row (ticket 42, client test)."""
-    base = _build_ledger(_rec(), ticket_id="42", client="test")
+    base = make_ledger(_rec(), ticket_id="42", client="test")
     return base.model_copy(
         update={
             "findings": tuple(records),

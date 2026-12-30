@@ -1,0 +1,310 @@
+"""``cw.codex_plan._turn_io``: a PLAN turn's files and post report (#4601).
+
+The end-to-end cases (which exits restore the draft, what the result carries)
+are in ``tests/test_codex_plan_run.py``.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
+
+import pytest
+
+from cw.auto_dev_result import AutoDevResult
+from cw.auto_dev_result.parse import extract_block
+from cw.codex_plan._draft_store import pre_turn_draft_path, save_pre_turn_draft
+from cw.codex_plan._turn_io import (
+    DRAFT_NOT_PERSISTED_PREFIX,
+    QUESTIONS_MISMATCH_PREFIX,
+    DraftTurn,
+    TurnLog,
+    adopt_draft,
+    draft_turn,
+    reconcile_questions,
+)
+from cw.plan_fingerprint import (
+    PLAN_DRAFT_RELATIVE_PATH,
+    LeadingBlock,
+    render_leading_block,
+)
+from cw.plan_questions import PLAN_QUESTIONS_RELATIVE_PATH
+from cw.stage_verification.plan_gates import CODEX_PLAN_GATE_FAILED, GateFailure
+from tests._tool_fakes import plan_sentinel
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+    from pathlib import Path
+
+_CLIENT = "acme"
+_TICKET = "ACM-1"
+_BODY = "## Summary\n\nThe plan.\n"
+_OLD = b"## Summary\n\nThe old plan.\n"
+_BOOK = LeadingBlock(scan_round=2)
+_MARKER = "<!-- plan-spec-reviewed: 2020-01-01 v2 -->\n"
+
+
+def _open(
+    worktree: Path, log: TurnLog | None = None
+) -> AbstractContextManager[DraftTurn]:
+    return draft_turn(worktree, client=_CLIENT, ticket_id=_TICKET, log=log or TurnLog())
+
+
+def _draft(worktree: Path, content: bytes | str | None = None) -> Path:
+    path = worktree / PLAN_DRAFT_RELATIVE_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if content is not None:
+        raw = content if isinstance(content, bytes) else content.encode("utf-8")
+        path.write_bytes(raw)
+    return path
+
+
+def _record() -> Path:
+    return pre_turn_draft_path(_CLIENT, _TICKET)
+
+
+class TestDraftTurn:
+    def test_the_prior_draft_is_back_unless_the_turn_is_kept(
+        self, tmp_path: Path
+    ) -> None:
+        path = _draft(tmp_path, _OLD)
+        with _open(tmp_path):
+            assert _record().exists()
+            path.write_text("half an edit", encoding="utf-8")
+        assert path.read_bytes() == _OLD
+        assert not _record().exists()
+
+    def test_an_exception_restores_the_prior_draft(self, tmp_path: Path) -> None:
+        path = _draft(tmp_path, _OLD)
+
+        def turn() -> None:
+            message = "boom"
+            with _open(tmp_path):
+                path.unlink()
+                raise RuntimeError(message)
+
+        with pytest.raises(RuntimeError, match="boom"):
+            turn()
+        assert path.read_bytes() == _OLD
+        assert not _record().exists()
+
+    def test_a_first_draft_is_removed(self, tmp_path: Path) -> None:
+        path = _draft(tmp_path)
+        with _open(tmp_path):
+            path.write_text(_BODY, encoding="utf-8")
+        assert not path.exists()
+
+    def test_keep_leaves_the_new_file_and_drops_the_record_at_once(
+        self, tmp_path: Path
+    ) -> None:
+        path = _draft(tmp_path, _OLD)
+        with _open(tmp_path) as turn:
+            path.write_text(_BODY, encoding="utf-8")
+            turn.keep()
+            assert not _record().exists()
+        assert path.read_text(encoding="utf-8") == _BODY
+
+    @pytest.mark.parametrize("keep", [True, False])
+    def test_a_nested_turn_leaves_the_outer_record_alone(
+        self, tmp_path: Path, keep: bool
+    ) -> None:
+        path = _draft(tmp_path, _OLD)
+        with _open(tmp_path):
+            recorded = _record().read_bytes()
+            path.write_text(_BODY, encoding="utf-8")
+            with _open(tmp_path) as inner:
+                assert _record().read_bytes() == recorded
+                path.write_text("inner", encoding="utf-8")
+                if keep:
+                    inner.keep()
+            assert _record().read_bytes() == recorded
+            assert path.read_text(encoding="utf-8") == ("inner" if keep else _BODY)
+        assert path.read_bytes() == _OLD
+        assert not _record().exists()
+
+    def test_an_unwritable_record_is_friction_and_the_turn_runs(
+        self, tmp_path: Path
+    ) -> None:
+        path = _draft(tmp_path, _OLD)
+        log = TurnLog()
+        with (
+            patch(
+                "cw.codex_plan._turn_io.save_pre_turn_draft",
+                side_effect=OSError("disk full"),
+            ),
+            _open(tmp_path, log),
+        ):
+            path.write_text(_BODY, encoding="utf-8")
+        assert path.read_bytes() == _OLD
+        assert log.friction == [f"{DRAFT_NOT_PERSISTED_PREFIX}OSError"]
+
+    def test_a_record_the_turn_does_not_own_survives(self, tmp_path: Path) -> None:
+        save_pre_turn_draft(
+            client=_CLIENT, ticket_id=_TICKET, worktree=tmp_path, content=b"outer"
+        )
+        with _open(tmp_path) as turn:
+            turn.keep()
+        assert _record().exists()
+
+
+def _adopt(
+    worktree: Path, content: bytes | str | None, *, require_change: bool = False
+) -> str | None:
+    """Adopt *content* as a turn's edit of the draft already on disk."""
+    path = _draft(worktree)
+    with _open(worktree) as turn:
+        if content is None:
+            path.unlink(missing_ok=True)
+        else:
+            _draft(worktree, content)
+        body = adopt_draft(worktree, turn, book=_BOOK, require_change=require_change)
+        if body is not None:
+            turn.keep()
+        return body
+
+
+class TestAdoptDraft:
+    @pytest.mark.parametrize(
+        "content",
+        [None, "", " \n", b"# plan \xff\xfe\n", _MARKER, render_leading_block(_BOOK)],
+        ids=["missing", "empty", "blank", "not-utf8", "marker-only", "block-only"],
+    )
+    def test_no_plan_is_none(self, tmp_path: Path, content: bytes | str | None) -> None:
+        _draft(tmp_path, _OLD)
+        assert _adopt(tmp_path, content) is None
+        assert _draft(tmp_path).read_bytes() == _OLD
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            _OLD.decode(),
+            render_leading_block(LeadingBlock(scan_round=9)) + _OLD.decode(),
+            _MARKER + _OLD.decode(),
+        ],
+        ids=["identical", "leading-block", "marker"],
+    )
+    def test_a_required_change_is_a_change_of_the_body(
+        self, tmp_path: Path, content: str
+    ) -> None:
+        _draft(tmp_path, _OLD)
+        assert _adopt(tmp_path, content, require_change=True) is None
+        assert _adopt(tmp_path, content) == _OLD.decode()
+
+    def test_a_changed_body_satisfies_a_required_change(self, tmp_path: Path) -> None:
+        _draft(tmp_path, _OLD)
+        assert _adopt(tmp_path, _BODY, require_change=True) == _BODY
+
+    def test_adoption_writes_cws_block_and_backs_up_the_pre_turn_draft(
+        self, tmp_path: Path
+    ) -> None:
+        path = _draft(tmp_path, _OLD)
+        edited = render_leading_block(LeadingBlock(scan_round=9)) + _MARKER + _BODY
+        assert _adopt(tmp_path, edited) == _BODY
+        assert path.read_text(encoding="utf-8") == render_leading_block(_BOOK) + _BODY
+        backups = list(path.parent.glob(f"{path.name}.bak-*"))
+        assert [backup.read_bytes() for backup in backups] == [_OLD]
+
+    def test_an_empty_prior_draft_does_not_stop_adoption(self, tmp_path: Path) -> None:
+        path = _draft(tmp_path, b"")
+        assert _adopt(tmp_path, _BODY) == _BODY
+        assert path.read_text(encoding="utf-8") == render_leading_block(_BOOK) + _BODY
+
+
+def _result(**overrides: Any) -> AutoDevResult:
+    block = extract_block(plan_sentinel(**overrides))
+    assert block is not None
+    return AutoDevResult.model_validate(json.loads(block))
+
+
+class TestTurnLog:
+    def test_the_reports_are_merged_in_order_without_repeats(self) -> None:
+        result = _result(friction_highlights=["model"]).model_copy(
+            update={"posted_comment_ids": ["a"], "post_failure_reason": "first"}
+        )
+        log = TurnLog()
+        log.add(["b", "a"], "second", None)
+        log.add(["c", "b"], "first", "")
+        log.note("cw note")
+        stamped = log.stamp(result)
+        assert stamped.posted_comment_ids == ["a", "b", "c"]
+        assert stamped.post_failure_reason == "first; second"
+        assert stamped.friction_highlights == ["model", "cw note"]
+
+    def test_an_empty_log_reports_nothing(self) -> None:
+        stamped = TurnLog().stamp(_result())
+        assert stamped.posted_comment_ids == []
+        assert stamped.post_failure_reason is None
+
+
+_ASKED = {"question": "Which store?"}
+_OTHER = {"question": "Which cache?"}
+_PREMISE = {"claim": "The API is stable"}
+
+
+def _pending(*questions: dict[str, str]) -> AutoDevResult:
+    return _result(
+        status="ambiguities_pending_resolution",
+        ambiguities=list(questions),
+        next_actions=["user_resolve_ambiguities"],
+    )
+
+
+def _questions(worktree: Path, text: str) -> None:
+    path = worktree / PLAN_QUESTIONS_RELATIVE_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _listed(
+    worktree: Path,
+    ambiguities: list[dict[str, str]],
+    premises: list[dict[str, str]] | None = None,
+) -> None:
+    lists = {"ambiguities": ambiguities, "premises": premises or []}
+    _questions(worktree, json.dumps(lists))
+
+
+class TestReconcileQuestions:
+    def test_equal_lists_leave_the_result_alone(self, tmp_path: Path) -> None:
+        result = _pending(_ASKED)
+        _listed(tmp_path, [_ASKED])
+        assert reconcile_questions(tmp_path, result) is result
+
+    def test_a_mismatch_takes_the_files_lists(self, tmp_path: Path) -> None:
+        _listed(tmp_path, [_OTHER, _ASKED])
+        reconciled = reconcile_questions(tmp_path, _pending(_ASKED))
+        assert isinstance(reconciled, AutoDevResult)
+        assert reconciled.ambiguities == [_OTHER, _ASKED]
+        (token,) = reconciled.friction_highlights
+        assert token.startswith(f"{QUESTIONS_MISMATCH_PREFIX}ambiguities ")
+
+    @pytest.mark.parametrize("text", ["{", "[]", '{"ambiguities": []}'])
+    def test_an_unusable_file_is_a_gate_failure(
+        self, tmp_path: Path, text: str
+    ) -> None:
+        _questions(tmp_path, text)
+        failure = reconcile_questions(tmp_path, _pending(_ASKED))
+        assert isinstance(failure, GateFailure)
+        assert failure.reason == CODEX_PLAN_GATE_FAILED
+        assert failure.details.startswith("gate plan_questions: ")
+
+    def test_a_pending_status_with_no_item_in_the_file_is_a_gate_failure(
+        self, tmp_path: Path
+    ) -> None:
+        """A missing file reads as two empty lists: the comment asked nothing."""
+        failure = reconcile_questions(tmp_path, _pending(_ASKED))
+        assert isinstance(failure, GateFailure)
+        assert "ambiguities_pending_resolution" in failure.details
+
+    @pytest.mark.parametrize("kind", ["ambiguities", "premises"])
+    def test_a_complete_plan_with_questions_in_the_file_is_a_gate_failure(
+        self, tmp_path: Path, kind: str
+    ) -> None:
+        if kind == "ambiguities":
+            _listed(tmp_path, [_ASKED])
+        else:
+            _listed(tmp_path, [], [_PREMISE])
+        failure = reconcile_questions(tmp_path, _result())
+        assert isinstance(failure, GateFailure)
+        assert f"does not have ({kind})" in failure.details

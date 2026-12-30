@@ -71,10 +71,12 @@ def test_an_illegal_pair_is_refused(action: Disposition, reason: VerdictReason) 
 
 def test_park_fields_only_on_the_park() -> None:
     with pytest.raises(ValidationError):
-        LedgerVerdict(action=Disposition.REVISE, reason="open_gaps", park_ordinal=1)
+        LedgerVerdict(
+            action=Disposition.REVISE, reason=VerdictReason.OPEN_GAPS, park_ordinal=1
+        )
     parked = LedgerVerdict(
         action=Disposition.AMBIGUITIES_PENDING_RESOLUTION,
-        reason="open_decisions",
+        reason=VerdictReason.OPEN_DECISIONS,
         park_ordinal=1,
         park_heading="### Decision park 1",
         decision_item_ids=["A1"],
@@ -85,7 +87,7 @@ def test_park_fields_only_on_the_park() -> None:
 def test_the_verdict_is_closed_frozen_and_ordered() -> None:
     with pytest.raises(ValidationError):
         LedgerVerdict.model_validate({"action": "proceed", "reason": "clean", "x": 1})
-    verdict = LedgerVerdict(action=Disposition.PROCEED, reason="clean")
+    verdict = LedgerVerdict(action=Disposition.PROCEED, reason=VerdictReason.CLEAN)
     field = "marker"
     with pytest.raises(ValidationError):
         setattr(verdict, field, "m")
@@ -112,7 +114,7 @@ def test_a_comment_never_starts_with_the_header() -> None:
     with pytest.raises(ValidationError):
         LedgerVerdict(
             action=Disposition.REVISE,
-            reason="open_gaps",
+            reason=VerdictReason.OPEN_GAPS,
             comment=f"{BLOCKING_FINDINGS_HEADER}\n\nbody",
         )
 
