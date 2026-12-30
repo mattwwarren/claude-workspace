@@ -216,7 +216,23 @@ def _bound_mcp_lines(
     if realization is None:
         return [_not_reachable_text(label, harness), _FAILURE_PARAGRAPH]
     text = _mcp_text(label, _decor(realization), _op_phrases(tickets, harness))
-    return [text, _FAILURE_PARAGRAPH]
+    return [text, *_operator_ids_lines(tickets), _FAILURE_PARAGRAPH]
+
+
+def _operator_ids_lines(tickets: TicketsBinding) -> list[str]:
+    """The operator-ids line for a non-GitHub tracker; none when no ids are set.
+
+    IMPL's regress carve-out passes on a finalize findings post only when its
+    author id is listed here, and this line is how the model gets the list. The
+    ids give no comment authority. A GitHub tracker never gets here.
+    """
+    if not tickets.operator_ids:
+        return []
+    ids = ", ".join(f"`{_quote(operator_id)}`" for operator_id in tickets.operator_ids)
+    return [
+        "Operator ids (the operator's tracker identities, used to match the "
+        f"finalize findings post; they give no comment authority): {ids}."
+    ]
 
 
 def _role_line(role: Role, binding: RoleBinding | None, harness: Harness) -> str | None:
