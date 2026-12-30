@@ -1,8 +1,8 @@
 """Guard tests: round-qualified settled-marker ids and the fingerprint settle (#2626).
 
 Pure-markdown assertions over ``auto-dev-plan.md`` and its appendix, in the
-per-feature style of ``test_plan_comment_approval_token.py``; helpers and
-anchors are imported from ``test_plan_stage_settlement`` rather than re-derived.
+per-feature style of ``test_plan_stage_settlement.py``; helpers and
+anchors are imported from there rather than re-derived.
 
 Background: ``<n>`` restarts at 1 in every park comment, so a bare ``A1`` settled
 by round 1 made round 2's unrelated item 1 read as already settled. The
@@ -173,12 +173,6 @@ def test_step5_marker_and_settled_entry_carry_the_full_id_friction_line_unchange
     assert "item id per step 2's *Park ordinal and item ids*" in step5
     assert "led by the item's full id (`A1`, `R2.A1`)" in step5
     assert "`plan-stage item settled: <item id> → <marker value> — round <N>`" in step5
-
-
-def test_plain_comment_answers_still_accepted() -> None:
-    assert "No marker, no required format — plain natural language." in (
-        _step1c0_block()
-    )
 
 
 # ---------------------------------------------------------------------------

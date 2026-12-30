@@ -157,35 +157,35 @@ def test_step1b_receives_all_comments() -> None:
     assert "ALL ticket comments in chronological order" in _step1b_section()
 
 
-def test_grant_filter_runs_before_the_tally() -> None:
-    """Only a comment the helper grants `preflight_resolutions` is a source."""
+def test_binding_filter_runs_before_the_tally() -> None:
+    """Only a comment the helper reports as binding is a source."""
     window = _after(
         _cmd("auto-dev-plan.md"),
-        "**Resolutions grant filter (Step 1b setup).**",
+        "**Resolutions binding filter (Step 1b setup).**",
         span=3000,
     )
-    assert "lists `preflight_resolutions`" in window
-    assert "`operator_grant`" not in window
+    assert "has `binding: true`" in window
+    assert "`grants`" not in window
     assert "before the tally and before newest-wins" in window
     assert "`queue_metadata.operator_resolutions` is not a comment" in window
     assert 'A helper failure is not "0 marker comments"' in window
     assert "mirror" not in window
 
 
-def test_grant_filter_names_every_marker_that_does_not_bind() -> None:
+def test_binding_filter_names_every_marker_that_does_not_bind() -> None:
     window = " ".join(
         _after(
             _cmd("auto-dev-plan.md"),
-            "**Resolutions grant filter (Step 1b setup).**",
+            "**Resolutions binding filter (Step 1b setup).**",
             span=3000,
         ).split()
     )
     for needle in (
-        "`preflight-resolutions-unbound: <comment id|body> reason=<reason>`",
+        "`preflight-resolutions-unbound: <id> reason=<reason>`",
+        "append `preflight-resolutions-unbound: body`; on GitHub add "
+        "`; the author-association lookup may have failed`",
         "`; no author association recorded: the lookup may have failed, or check "
         "that tracking.primary.system is github-issues`",
-        "`bindings.preflight_resolutions.reason`",
-        "`trust.body_resolutions_reason`",
         "Skip only a comment whose body carries the agent marker line "
         "`<!-- cw-agent-authored -->`",
         "with reason `agent_authored`",
@@ -208,24 +208,38 @@ def test_step1b_defines_the_binding_set_once() -> None:
     assert content.count("**Binding set.**") == 1
     window = " ".join(_after(content, "**Binding set.**", span=900).split())
     assert "`R<n>` is item *n* of the body section when it binds" in window
-    assert "newest comment that lists `preflight_resolutions`" in window
+    assert (
+        "newest marker comment whose `trust.comments[]` entry has `binding: true`"
+        in window
+    )
     assert "`row:<round>`" in window
     assert "the row wins" in window
 
 
-def test_an_older_helper_stops_only_a_ticket_with_an_unmarked_marker() -> None:
-    window = " ".join(
-        _after(_cmd("auto-dev.md"), "lacks `preflight_resolutions`", span=900).split()
-    )
-    assert "without the agent marker line `<!-- cw-agent-authored -->`" in window
+def _older_helper_paragraph() -> str:
+    section = _step1b_section()
+    start = section.index("**Older helper.**")
+    return " ".join(section[start : section.index("\n\n", start)].split())
+
+
+def test_an_older_helper_stops_a_ticket_with_an_unmarked_marker() -> None:
+    """Stop case: a report without `binding`, and a resolutions marker to miss."""
+    paragraph = _older_helper_paragraph()
+    assert "entries have no `binding` key" in paragraph
     assert (
-        "`ticket helper failed: this cw's trust report has no preflight_resolutions "
-        "purpose; upgrade cw`" in window
-    )
+        "Look for the resolutions marker in the ticket body and in every fetched "
+        "comment without the agent marker line `<!-- cw-agent-authored -->`. If one "
+        "carries it, treat the run as `ticket helper failed: this cw predates its "
+        "stage docs; upgrade cw`."
+    ) in paragraph
+
+
+def test_an_older_helper_continues_a_ticket_without_the_marker() -> None:
+    """Continue case: nothing could bind, so the run only notes the old helper."""
     assert (
-        "`ticket-helper-outdated: trust report has no preflight_resolutions purpose`"
-        in window
-    )
+        "Otherwise add the friction line `ticket-helper-outdated: trust report has "
+        "no preflight_resolutions purpose`, bind no comment and continue."
+    ) in _older_helper_paragraph()
 
 
 @pytest.mark.parametrize("skill", ["harden-ticket", "cw-fanout"])

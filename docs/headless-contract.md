@@ -202,13 +202,13 @@ The skill emits **exactly one** sentinel block per invocation. If the parser fin
 | `blocker` | object \| null | See §4.2. Required non-null when `status = "blocked"`. Exception (#777): `merge_gate_blocked` MAY also carry a non-null blocker to surface the gate reason (e.g. `prior_pipeline_pr_open`); `blocker` must be `null` for every other status. |
 | `next_actions` | string[] | Advisory list cw can act on without prose-parsing. See §4.3. |
 | `cost_usd` | number \| null | Total USD cost of the run (#124). Optional — producers that don't track cost omit it; consumers treat `null` as "cost unknown". Must be non-negative when present. |
-| `resolution_consumed` | bool | **#1896** — true iff this plan-stage pause round consumed an operator resolution, with provenance in `resolution_evidence` below. Producer: `.claude/commands/auto-dev-plan.md` Step 1c.0's settlement mechanism, on a resumed round that transcribes an operator's reply to a previously-parked ambiguity/premise via its own step 5, AND the round still exits paused through a Step 4c EXIT bullet. Never set by the Pre-branch integrity checks' cap-check (`ambiguity_scan_unconverged`) or stub-check (`deferred_stub_unresolved`) hard-exits, whatever the round settled (#2154) — that ceiling protection is deliberate; see the emission rule in `auto-dev-plan.md`. Scoped to that mechanism only (#2098) — a Step 1b `## Binding Pre-flight Resolutions` merge (an operator comment folded into the plan-agent prompt before generation) is a *different* mechanism and never sets this field; its trace is the plan's own `## Pre-flight Resolution Conformance` section and `friction_highlights`. Consumer: `cw.dispatch.productivity` treats a bare `true` with no `resolution_evidence` as not credited (anti-gaming; widening this field's emission would let any re-dispatch of a ticket carrying a pre-flight comment emit `true` forever, defeating the crashloop ceiling). Defaults to `false` when omitted. |
-| `resolution_evidence` | object \| null | **#1896** — provenance for `resolution_consumed` above: the settlement round's source comment id and the settled item ids. `null` when `resolution_consumed` is `false` or absent. |
-| `plan_draft_fingerprint` | string \| null | **#2102** — SHA-256 (full lowercase hex) of `.cw/plan-draft.md` with its bookkeeping lines stripped, per the *Plan-draft fingerprint rule* in `.claude/commands/auto-dev-plan.md` (the sole definition of the computation). Producer: every plan-stage sentinel emission that has a draft in hand — the Stage 1 completion sentinel and every park exit — emitting `null` explicitly when no draft exists. Consumer: `cw dev-queue approve` copies it onto the dev-queue row as `plan_approved_fingerprint` (schema v36), which `spawn.py` threads to the next worker in `queue_metadata`, where Checkpoint 1's Large-scope carve-out requires it to equal the resumed draft's freshly-computed fingerprint before the recorded approval counts as evidence. `null` is absent evidence, never a wildcard match. Defaults to `null` when omitted (pre-#2102 producers). |
+| `resolution_consumed` | bool | **#1896** — true iff this plan-stage pause round consumed an operator resolution, with provenance in `resolution_evidence` below. Producer: `.claude/commands/auto-dev-plan.md` Step 1c.0's settlement mechanism, on a resumed round that transcribes a dev-queue row entry (`cw dev-queue resolve`) answering a previously-parked ambiguity/premise via its own step 5, AND the round still exits paused through a Step 4c EXIT bullet. Never set by the Pre-branch integrity checks' cap-check (`ambiguity_scan_unconverged`) or stub-check (`deferred_stub_unresolved`) hard-exits, whatever the round settled (#2154) — that ceiling protection is deliberate; see the emission rule in `auto-dev-plan.md`. Scoped to that mechanism only (#2098) — a Step 1b `## Binding Pre-flight Resolutions` merge (an operator comment folded into the plan-agent prompt before generation) is a *different* mechanism and never sets this field; its trace is the plan's own `## Pre-flight Resolution Conformance` section and `friction_highlights`. Consumer: `cw.dispatch.productivity` treats a bare `true` with no `resolution_evidence` as not credited (anti-gaming; widening this field's emission would let any re-dispatch of a ticket carrying a pre-flight comment emit `true` forever, defeating the crashloop ceiling). Defaults to `false` when omitted. |
+| `resolution_evidence` | object \| null | **#1896** — provenance for `resolution_consumed` above: the settlement round's source and the settled item ids. For a row entry `comment_id` is `row:<round>`. `null` when `resolution_consumed` is `false` or absent. |
+| `plan_draft_fingerprint` | string \| null | **#2102** — SHA-256 (full lowercase hex) of `.cw/plan-draft.md` with its bookkeeping lines stripped, per the *Plan-draft fingerprint rule* in `.claude/commands/auto-dev-plan.md` (the sole definition of the computation). Producer: every plan-stage sentinel emission that has a draft in hand — the Stage 1 completion sentinel and every park exit — emitting `null` explicitly when no draft exists. Consumer: `cw dev-queue approve` copies it onto the dev-queue row as `plan_approved_fingerprint` (schema v36), which `spawn.py` threads to the next worker in `queue_metadata`, where Checkpoint 1's Large-scope carve-out requires it to equal the freshly-computed fingerprint of the ticket plan or resumed draft before the recorded approval counts as evidence. `null` is absent evidence, never a wildcard match. Defaults to `null` when omitted (pre-#2102 producers). |
 | `posted_comment_ids` | string[] | **#4598** — the ids of the tracker comments this session posted itself, as its tracker tool returned them (on GitHub the comment's `node_id`, or its URL). Optional, default `[]`. An integer is read as text; a blank or non-text entry is dropped with a warning and never fails the payload. |
 | `post_failure_reason` | string \| null | **#4598** — why a comment this session tried to post did not land. Optional, default `null`. cw logs it; it never blocks or parks a stage. |
 
-**Note (reported comments, #4598, RFC 0028 H2):** cw keeps every reported id on the ticket's queue rows (dev-queue schema 70) and carries it to the next worker as `queue_metadata.posted_comment_ids` (context schema 28, present only when non-empty). A reported comment only loses authority: it cannot approve a plan, supply resolutions, settle an item, answer a park or serve as a quoted ticket source. It still counts as an objection, a constraint and a newer comment, so reporting a comment never removes an objection. A GitHub id that is not a node id is looked up when the result arrives and again on each dispatch tick. Until it is found or a successful lookup shows no such comment, `queue_metadata.posted_comment_hold` is `true` and no comment on that ticket grants anything; `cw dev-queue approve` and `cw dev-queue resolve` still work. Both fields are optional additions, so there is no sentinel `schema_version` bump.
+**Note (reported comments, #4598, RFC 0028 H2):** cw keeps every reported id on the ticket's queue rows (dev-queue schema 70) and carries it to the next worker as `queue_metadata.posted_comment_ids` (context schema 28, present only when non-empty). A reported comment supplies no resolutions and does not serve as a quoted ticket source; its prohibitions still constrain the codex fix loop. A GitHub id that is not a node id is looked up when the result arrives and again on each dispatch tick. Until it is found or a successful lookup shows no such comment, `queue_metadata.posted_comment_hold` is `true` and no comment on that ticket binds; `cw dev-queue approve` and `cw dev-queue resolve` still work. Both fields are optional additions, so there is no sentinel `schema_version` bump.
 
 **Note (gate releases, #4605, RFC 0028 P5):** `queue_metadata.gate_releases` (context schema 29, dev-queue schema 71) lists every approval gate a gate recipe released on the ticket: `{recipe, from_stage, session_id, predicate_snapshot, released_at}`, oldest first, `[]` when there is none. The key is always present and the list is never cleared. `from_stage` is the stage whose gate was released. cw posts no comment about a release. The claude-native PLAN and IMPL stages name a `plan` release, and FINALIZE names a `review` release, in the comment they post themselves; the codex and opencode lanes do not name it yet. The list is a record, never approval evidence.
 
@@ -226,7 +226,7 @@ The skill emits **exactly one** sentinel block per invocation. If the parser fin
 
 **Note (stage-local counts, #4259, RFC 0024 M1)** — Plan Reviewer `plan-ledger record`, `plan-ledger revise` and the corresponding Codex PLAN writes emit `plan.ledger_recorded` after committing the ledger. This best-effort event carries counts for the usage report. An event failure cannot fail the ledger write. The parent retains responsibility for stage events.
 
-**Plan approval is on the row (#3465, #4654).** On the codex PLAN lane a large plan is approved by a row approval only, and it holds only while the plan's fingerprint equals `plan_approved_fingerprint`. A scan rewrite, a Plan Reviewer revision or an answer that changes the plan needs a new `cw dev-queue approve`. No comment can approve a plan: cw no longer reads the `<!-- auto-dev-comment-approval -->` token, and the operator-authority alternate (`operator_approval_no_delta`) is no longer accepted on this lane.
+**Plan approval is on the row (#3465, #4654).** On the codex PLAN lane a large plan is approved by a row approval only, and it holds only while the plan's fingerprint equals `plan_approved_fingerprint`. A scan rewrite, a Plan Reviewer revision or an answer that changes the plan needs a new `cw dev-queue approve`. No ticket comment approves a plan, on any lane, and no absence of newer comments carries an approval over to a changed plan.
 
 ### 3.4 `pr_created` — Phase D pre-merge PR snapshot (issue #174)
 
@@ -344,7 +344,6 @@ Full v3 shape with Phase B and Phase E fields (issue #174):
 | `awaiting_ci_evidence` | **#3618** — headless finalize: the base branch's committed `quality_gates.ci_evidence` maps one or more detected gates to CI checks, those gates were not run locally, and cw could not show that arming was safe, so it did not arm auto-merge. A check required on the base branch with no bypass does not on its own park the row while it is pending, missing or green (#4539). For any other mapped check, claude finalize first waits up to 30 minutes for green at the PR head; codex finalize does not wait. Fires from the Step 4c create-path check (a corrupt or unevaluated per-worktree `ci-hold`), from Step 4c.6 (`ci-reuse-plan` found a red mapped check, or the base branch declares `ci_evidence` but PyYAML is unavailable), and from Step 4d item 2c (red, or the wait ended with no green, or no arm can happen); any of them also parks when `ci-hold status` / `ci-hold release` failed. `pr: null` with `pr_info` set, `blocker.stage` is `"stage5_post_create"`, `blocker.details` begins `ci_evidence_deferred:`, `ci_evidence_pending:`, `ci_evidence_red:` or `ci_evidence_hold_error:` (one reason, four flavors); `retry_eligible: true` except `red`. Parks BLOCKED_ON_USER at FINALIZE (disposition `awaiting_ci_evidence`); not regress-eligible and charges no attempt. Released by `cw dev-queue requeue <T> -c <C>` once the mapped checks have finished; red is a CI failure, not a gate failure, and follows the `ci_failing` parked-row route. Open-enum addition, no version bump. |
 | `empty_diff_no_commits` | The branch measures zero commits ahead of `origin/<default_branch>` — nothing to review or ship (#1870). Usable with the `empty_diff_blocked` status (its canonical pairing) and with plain `blocked`, for a producer that detects the condition but has not adopted the new status. `details` names the branch and the base it was measured against; `blocker.stage` is whichever of `stage2_impl`/`stage3_review` detected it. |
 | `pr_already_open` | An open, unmerged PR already exists for this ticket's own feature branch (#1862). Canonical pairing for the `stale_dispatch` status; also usable with plain `blocked` for a producer that detects the condition but has not adopted the new status. `details` MUST name the discovered PR (number, URL, and review state if known) — that identity is the whole triage signal, since `pr` stays null for this status. `blocker.stage` is whichever stage detected it (`stage1_pre_flight` for the Stage 0 intake self-check). Deliberately distinct from cw's own `pr_already_open_pre_dispatch`, the `blocked_reason` its *code-side* pre-dispatch gate stamps when no agent ever ran. |
-| `destructive_directive_requires_operator` | A directive sourced from a tracker comment would delete a remote branch, force-push or rewrite history on a shared branch, discard uncommitted/committed work, or close/reopen a ticket. Never actioned headlessly whatever the comment's provenance — an automated session posts under the operator's own account, so an agent-written comment and an operator's are indistinguishable without the `<!-- cw-agent-authored -->` marker (#2097). The worker parks it for the orchestrator, which acts on it after collecting evidence (ADR-0020). `details` quotes the directive verbatim and names the comment (author, created timestamp, marked/unmarked); `retry_eligible: false`. See `.claude/commands/auto-dev.md`'s "Comment provenance rule" and section 14 below. |
 | `ticket_helper_failed` | `cw ticket snapshot --json` exited non-zero or printed unusable output. Nothing is granted. `details` carries the helper's error text and the `cw dev-queue` commands. `retry_eligible: false`. At an approval gate the stage parks with the gate status instead. See section 14. |
 | `operator_unavailable` | Operator/dependency currently unreachable (e.g. locked push key, network/GitHub outage) — not a broken implementation leg. cw classifies this via `OPERATOR_UNAVAILABLE_BLOCKER_REASONS` and tags the park distinctly (RFC 0011 A1). |
 | `dependency_unmerged` | This ticket was split from a dependency chain (#2233/#2213 precedent) and cannot proceed until an upstream PR merges — not a broken implementation leg. cw classifies this via `OPERATOR_UNAVAILABLE_BLOCKER_REASONS` and tags the park distinctly (RFC 0011 A1); `retry_eligible: true` (#2260). Producer prose: the intake appendix's `intake.sentinel-dependency-unmerged` section (#2321). When `blocker.depends_on_pr` carries a positive same-repo PR number, or `blocker.depends_on_pr_ref` an `"owner/repo#N"` ref naming this client's own repo (Phase F below, #3634), routing parks the row as disposition `dependency_hold` with `blocked_on_pr` set: the row frees its lane slot, and the serve tick releases it once that PR merges (a worker park follows the lane's `reap_policy`). A `depends_on_pr_ref` naming any other repo, or both fields set, arms nothing: the park ends up `awaiting_operator` with no id, and the operator holds it with `cw dev-queue hold --until-pr-merged owner/repo#N`. Without the id the park stays `awaiting_operator` and has no automatic release trigger; since #3774 it frees its lane slot once its worker is settled (its session terminal, or none named) and stays visible as `parked=` in `cw dev-queue status` until an operator requeues it. |
@@ -1255,7 +1254,7 @@ Every `stage` and `prev_stage` payload value MUST match one of:
 
 - `prev_stage` (str) — the stage being departed; MUST also match the closed enum in §10.2.
 - `malformed_recommendation_count` (int) — `s1_ambiguity_scan_complete` only. Count of ambiguity items whose `Recommendation:` sub-bullet was missing or malformed (defaulted to `parked` per the fail-closed rule) rather than an explicit `PARK` (#1274); counted after the single Recommendation re-prompt and the tolerant prose-adoption rule, so an item typed by the re-prompt or adopted from its own prose is not counted (#1500). Advisory optional field; absent on payloads from producers that predate this ticket. No schema_version bump required — the payload is an open dict (§10.3, no `extra=forbid`). On this event's current emission (the AUTO-CONTINUE path only, where `parked` is empty) the value is always `0`; the non-zero case surfaces instead via the `## Pending Verification Scan` comment note, not this field.
-- `reason` (str) — `s1_ambiguity_scan_skipped` only (#2376). Names why Step 1a.0b's fast path skipped the ambiguity/premise re-scan on a resumed round; its values are `approved_fingerprint_match` (Checkpoint 1's row-path fingerprint equality already matched before Step 1c ran) and `operator_approval_no_delta` (the row has a durable approval timestamp, no newer operator-authority comment, and a matching persisted `body_sha` against the live-fetched body — all three required — so the Operator-authority delta alternate applied despite fingerprint drift). The codex PLAN lane (#3464) emits `approved_fingerprint_match` only: its fast path is fingerprint equality, and cw emits the event itself with no turn run. Open enum — consumers MUST tolerate unknown future values, mirroring `error_kind` below.
+- `reason` (str) — `s1_ambiguity_scan_skipped` only (#2376). Names why Step 1a.0b's fast path skipped the ambiguity/premise re-scan on a resumed round; its one value is `approved_fingerprint_match` (Checkpoint 1's row-path fingerprint equality already matched before Step 1c ran). On the codex PLAN lane (#3464) cw emits the event itself with no turn run. Open enum — consumers MUST tolerate unknown future values, mirroring `error_kind` below.
 - `malformed_verified_count` (int) — `s1_ambiguity_scan_complete` only. Count of premise items whose `Verified:` sub-bullet was missing or malformed (fail-closed to `NO`), plus items whose `Impact:` sub-bullet was missing, read `NONE` with no non-empty `Impact-Reason:`, or was itself a malformed token (fail-closed to `CODE-AFFECTING`), tallied across all premise buckets (#2432). Advisory optional field; absent on payloads from producers that predate this ticket. No schema_version bump required — the payload is an open dict. Unlike `malformed_recommendation_count`, this field's AUTO-CONTINUE emission is not guaranteed always-`0` (#2432): the malformed-`Verified`-only component is (fail-closed to `NO` always lands in `unverified`, which blocks AUTO-CONTINUE), but the malformed/missing-`Impact:` component can be non-zero even on an otherwise-clean AUTO-CONTINUE round, since such an item can still settle into `self_verified`/`deferred` via a well-formed `Verified:` value; the real signal for the `unverified`-blocking case remains the comment note, while a purely Impact-driven non-zero count on AUTO-CONTINUE surfaces only via `friction_highlights`.
 - `client` (str) — the client name, read from `.claude/cw-context.json`'s `client`. Producers send it (#3986) so `cw event record` can refuse to stamp another client's `session_id`: when the context names a client and this is missing, empty or different, the event is recorded without a derived `session_id`.
 
@@ -2434,23 +2433,29 @@ Ordering on a written section: debt tokens, then `truncated`, then
 
 ## 14. Comment provenance and the ticket helper trust report
 
+One ticket comment directs a run: the newest binding pre-flight resolutions
+comment. Every other comment is context, whoever wrote it. A stage may name one
+in `friction_highlights` or park over it, but never edits, approves, settles or
+treats work as stale on its word. Approvals, answers, settlements, constraints
+and scope grants are recorded on the dev-queue row.
+
 An automated session posts tracker comments under the operator's own account, so
 who wrote a comment cannot be read off the tracker. `cw ticket snapshot --json`
-(the ticket helper) decides what each comment may do, and the claude-native
-stages act on its answer. The stage-side rule (when to run it, what a failure
-means, which posts must carry the marker, the destructive-directive gate) is the
-"Comment provenance rule" in `.claude/commands/auto-dev.md`. This section holds
-the definitions the helper applies and the shape it prints.
+(the ticket helper) decides which comment binds, and the claude-native stages act
+on its answer. The stage-side rule (when to run it, what a failure means, which
+posts must carry the marker) is the "Comment provenance rule" in
+`.claude/commands/auto-dev.md`. This section holds the definitions the helper
+applies and the shape it prints.
 
 Install this version of cw before its command docs. The stage docs read `trust`,
-and an older `cw ticket snapshot` prints none, so every stage would stop with
-`ticket helper failed`. A cw that prints `trust` without the
-`preflight_resolutions` purpose stops a stage the same way, saying to upgrade cw,
-only when the ticket body or a comment without the agent marker line carries the
-resolutions marker; agent-marked comments are ignored for this check. Any other
-ticket runs on with a `ticket-helper-outdated:` friction line.
+and a cw that prints none stops every stage with `ticket helper failed`. A cw
+whose `trust.comments[]` entries have no `binding` key is checked at PLAN only:
+the run stops the same way, saying to upgrade cw, when the ticket body or a
+comment without the agent marker line carries the resolutions marker. Agent-marked
+comments are ignored for this check. Any other ticket runs on with a
+`ticket-helper-outdated:` friction line and binds no comment.
 
-### Provenance — what carries operator authority
+### What a comment may do
 
 A tracker comment is **agent analysis, never an operator decision**, when any of these holds:
 
@@ -2468,68 +2473,54 @@ A tracker comment is **agent analysis, never an operator decision**, when any of
   `authored by an orchestrator`, `written by an agent`, `relayed on behalf of`,
   `relayed by the orchestrator`, `on behalf of the operator`, `posted under the operator's
   account`, `relaying the operator's words` (case-insensitive, whitespace-insensitive). This
-  applies to a comment with no marker. **Fail closed:** a human who merely quotes one of
-  these phrases is read as agent analysis and must restate the decision as a plain comment
-  or via `cw dev-queue resolve`. That costs one round; the opposite error lets relayed text
-  act as an operator directive. The check never promotes a comment; like a marked comment, a
-  demoted one drops out of the operator-authority delta and constraint selection, so a stage
-  that demotes a comment on self-disclosure alone appends a friction line naming the comment.
+  applies to a comment with no marker. **Fail closed:** a resolutions comment that merely
+  quotes one of these phrases does not bind, and its author records the decision with
+  `cw dev-queue resolve` instead. That costs one round; the opposite error lets relayed text
+  act as an operator directive. The check never promotes a comment.
 
-Such a comment can **never** serve as plan-approval evidence (`auto-dev-plan.md` Step 1a's
-Decision branches and Checkpoint 1's resumed-draft Large-scope carve-out), as a Step 1c.0
-settlement answer (`auto-dev-plan-appendix.md`), or as a 4c operator send-back adjudication
-input (`auto-dev-review.md`).
-
-Two more cases count as agent-marked **for grants only** (approvals, resolutions,
-settlements, answers to park items and 4c finding waivers (reject or defer)):
+Such a comment never binds as the resolutions. Two more cases do not bind either:
 
 - A comment whose id or URL is listed in `.claude/cw-context.json`
   `queue_metadata.posted_comment_ids`, or is one this session got back from a post it made
-  itself after it was spawned (those are not in `queue_metadata`). This covers a pre-flight
-  resolutions comment too: it supplies no resolutions, and its prohibitions still constrain
-  the codex fix loop. It never stops counting as a constraint or an objection, for
-  staleness, or for the operator-authority delta.
-- When `queue_metadata.posted_comment_hold` is true and the tracker is GitHub, no comment
-  grants an approval, supplies resolutions, settles an item or waives a finding.
+  itself after it was spawned (those are not in `queue_metadata`). Its prohibitions still
+  constrain the codex fix loop.
+- Any comment while `queue_metadata.posted_comment_hold` is true and the tracker is GitHub.
   Constraints are unaffected.
 
-A claimed or held send-back that asks for a fix still holds: act on it.
+The `<!-- auto-dev-preflight-resolutions -->` comment is the `/harden-ticket` resolutions
+channel: agent-drafted, but posted unmarked under the operator's standing authorization and
+deliberately binding (Step 1b). A ticket-body section with the same marker binds the same
+way. The dev-queue row's `queue_metadata.operator_resolutions` is not a comment: it is
+recorded by `cw dev-queue resolve` in an interactive (non-worker) session and delivered in
+`.claude/cw-context.json` (#2702). The row does not replace the ticket's own resolutions: a
+stage gets both, and the row wins point by point where they conflict. The relay mirror cw
+prints carries `<!-- cw-agent-authored -->`, so as a comment it binds nothing.
 
-Exactly two things carry operator authority: an **unmarked comment written by a human** that does not self-disclose non-operator authorship, and
-a **binding resolutions record**, which takes one of two forms. One is a
-`<!-- auto-dev-preflight-resolutions -->` comment — the `/harden-ticket` resolutions
-channel, agent-drafted but posted under the operator's standing authorization and
-deliberately binding (Step 1b) — or a ticket-body section with the same marker. Who may
-write it is stated under *Who may write the resolutions* below. The other
-is the dev-queue row's `queue_metadata.operator_resolutions`, recorded by
-`cw dev-queue resolve` in an interactive (non-worker) session and delivered in
-`.claude/cw-context.json` (#2702). The row does not replace the ticket's own resolutions: a stage gets
-both, and the row wins point by point where they conflict. The relay mirror cw prints carries `<!-- cw-agent-authored -->`, so as a comment it stays
-agent analysis for every other purpose. A `<!-- auto-dev-preflight-resolutions -->` comment
-that self-discloses is demoted the same way, so the binding channel for orchestrator-relayed
-decisions is the row (`cw dev-queue resolve`). The
-`<!-- auto-dev-plan-approved: <sha> -->` marker (or its unbound bare form) records that
+The `<!-- auto-dev-plan-approved: <sha> -->` marker (or its unbound bare form) records that
 `cw dev-queue approve` ran. The command prints it with the agent marker, for the approving
 session to post. The marker is an audit-only record — never plan-approval evidence, a settlement
 answer, or an adjudication input — and no stage reads its fingerprint back.
 
-**Scope note — the plan-of-record post.** It is agent-authored for *authority* purposes
-(never approval evidence, a settlement answer, or an adjudication input), but it remains the
+**A plan found on a ticket.** A plan found on a ticket is still extracted as plan text.
+A plan is work text and grants nothing: a Small one skips the approval question because it is
+Small, and a Large one needs a row approval, `cw dev-queue approve`, before IMPL.
+
+**Scope note — the plan-of-record post.** It is agent-authored (never approval evidence, a
+settlement answer, or an adjudication input), but it remains the
 intended source for Step 1a's existing-plan extraction: that step asks "does this comment
 carry a reviewed plan?", not "did a human decide this". Step 1a's #1650 exclusion is keyed
 on the **pipeline fixed header** set only — the four headers above, plan-of-record excluded.
 
 ### Who may write the resolutions
 
-One author rule covers the `<!-- auto-dev-preflight-resolutions -->` comment (purpose
-`preflight_resolutions`), the ticket body's marker section, and the comment constraints the
-codex fix loop enforces (purpose `constraints`):
+One author rule covers the `<!-- auto-dev-preflight-resolutions -->` comment, the ticket
+body's marker section, and the comment constraints the codex fix loop enforces:
 
 - **GitHub:** the author's association with the repository must be `OWNER`, `MEMBER` or `COLLABORATOR`.
-  cw records it per comment and for the issue author. With none recorded the reason is
+  cw records it per comment and for the issue author. With none recorded a comment's reason is
   `association_unknown`; any other value is `author_untrusted`. The issue author's lookup is a
   separate request, retried once; if it fails again the body does not bind, and the friction
-  and park text say the lookup may have failed.
+  text says the lookup may have failed.
 - **a declared non-GitHub tracker** (`tracking.primary.system` names one): any commenter
   qualifies, and so does the body.
 - **No declared tracker:** nothing cw did not read through `gh` with an association binds.
@@ -2541,7 +2532,8 @@ self-disclosure, pipeline headers and sign-off markers, and no two snapshots may
 different authors for it. The newest qualifying comment replaces an older one, the
 operator's included, and a body section that binds outranks every comment.
 
-A claimed or held comment supplies no resolutions, but its prohibitions still constrain: the
+A comment that a session reported posting, or that an unresolved posted id holds back,
+supplies no resolutions, but its prohibitions still constrain: the
 fix loop enforces the newest qualifying comment and the newest one no session reported
 posting, together. Some prohibitions that bound before this rule no longer do: those in a
 comment with no trusted association, and those in an older comment that a newer qualifying
@@ -2570,44 +2562,35 @@ One JSON object on stdout. `ticket_id`, `client`, `snapshot_digest`,
   the digest of the document this run read.
 - `row_found`: true when a queue row was read for the ticket, false when there is
   none, null when the queue could not be read.
-- `trust.operator_ids_configured`: whether `bindings.tickets.operator_ids` holds
-  any id. It decides only who `operator_text` binds for off GitHub. No comment can
-  approve a plan, whatever it is.
 - `trust.body_resolutions_bind`: whether the ticket body's resolutions section would
   bind under the author rule. It does not say the body has one.
-- `trust.body_resolutions_reason`: `bound`, `author_untrusted` or `association_unknown`.
-- `trust.purposes`: the purposes every entry reports.
-- `trust.comments[]`: one entry per comment, in ticket order, oldest first.
+- `trust.comments[]`: one `{id, binding, reason}` entry per comment, in ticket order,
+  oldest first.
 
 When `recorded` is false, `previous_digest` is the digest the row holds now, or
 null when it has none or could not be read, and `comments` is the number of
 comments in this run's document.
 
-Each entry carries `id`, `agent_authored`, `author_conflict`, `pipeline_header`,
-`plan_of_record`, `holds`, `grants` and `bindings`. No comment body or author name
-is printed. Two comments sharing an id give two entries.
+`binding` is true exactly when `reason` is `bound`: the comment is a binding
+pre-flight resolutions comment. When several are, the newest wins. No comment body
+or author name is printed. Two comments sharing an id give two entries.
 
-- `bindings.<purpose>` is `{binds, reason}` for each of `operator_text`,
-  `constraints` and `preflight_resolutions`. `binds` is true exactly when `reason` is `bound`.
-- `reason` is one of `bound`, `author_conflict` (two snapshots name different
-  authors for the comment), `author_id_missing`, `no_operator_ids` (none is
-  configured), `author_not_operator`, `agent_authored`, `body_blank`,
-  `claim_held` (an unresolved posted-comment id holds
-  the ticket), `claimed` (a session reported posting it), `not_resolutions` (it lacks
-  the resolutions marker), `pipeline_written` (a pipeline fixed header or a sign-off
-  marker), `author_untrusted` (GitHub says the author is not an owner, member or
-  collaborator), `association_unknown` (no association is recorded, or no tracker is
-  declared) or `undetermined` (the queue could not be read, so no grant can be given).
-- `grants` lists `preflight_resolutions` when it binds, and nothing else (#4654).
-  Approvals, settlements, voids and scope grants are recorded on the dev-queue row.
-- `holds` is true when the comment objects or constrains: its `operator_text`
-  binds, or, off GitHub, it is not agent-authored and only its author's identity
-  keeps it from binding. A pipeline header or a plan of record never holds. A
-  comment never gains a grant by holding.
+`reason` is one of:
+
+- `bound`
+- `not_resolutions`: it lacks the resolutions marker
+- `agent_authored`: the marker line or self-disclosure
+- `pipeline_written`: a pipeline fixed header or a sign-off marker
+- `author_conflict`: two snapshots name different authors for the comment
+- `author_untrusted`: GitHub says the author is not an owner, member or collaborator
+- `association_unknown`: no association is recorded, or no tracker is declared
+- `claim_held`: an unresolved posted-comment id holds the ticket
+- `claimed`: a session reported posting it
+- `undetermined`: the queue could not be read, so nothing can be said to bind
 
 `--posted-id <id>` (repeatable) names a comment this session posted. It can only
-take grants away. On GitHub pass the comment's node id: any other value, a URL
-included, holds every comment grant on the ticket.
+stop a comment binding. On GitHub pass the comment's node id: any other value, a URL
+included, stops every comment on the ticket from binding.
 
 ### When the snapshot is not recorded
 
@@ -2629,7 +2612,7 @@ own.
 ### When the helper fails
 
 A non-zero exit, output that is not JSON, or output without `trust` is
-`ticket helper failed`. Nothing is granted, and the stage parks with the gate's
+`ticket helper failed`. No comment binds, and the stage parks with the gate's
 own status at an approval gate or exits `blocked` with `ticket_helper_failed`
 (§4.2). A ticket over a snapshot cap (comment count, one comment's size or the
 total size) is refused on every run, so it stops every stage until the ticket is

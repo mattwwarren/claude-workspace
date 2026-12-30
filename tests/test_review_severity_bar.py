@@ -140,8 +140,8 @@ def test_4c_should_fix_bar() -> None:
         "with a one-line `rationale` and files nothing",
         "Repo review engine findings are outside this bar: never `reject` one, "
         "and `defer` stays allowed whatever its scenario.",
-        "An operator-settled outcome (accept, reject or defer, from the "
-        "operator send-back cross-check) wins over this bar.",
+        "An operator-settled outcome (accept, reject or defer, from the row "
+        "record step 3.5 reads) wins over this bar.",
         "(4f) is the one named exception",
     ):
         assert needle in section, needle
@@ -149,7 +149,7 @@ def test_4c_should_fix_bar() -> None:
 
 def test_4d_follows_the_bar() -> None:
     section = _passage(
-        "- **(4d) Plan-scope precedence", "- **(4c) Operator send-back cross-check"
+        "- **(4d) Plan-scope precedence", "- **(4e) Decided-constraint contest"
     )
     for needle in (
         "A SHOULD_FIX below the (4c) SHOULD_FIX bar is REJECT instead",

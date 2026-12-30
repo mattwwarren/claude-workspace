@@ -155,6 +155,29 @@ def test_checkpoint1_auto_skip_covers_both_sources_in_one_condition() -> None:
     assert section.count("AUTO-SKIP plan-approval question") == 1
 
 
+def test_a_large_plan_from_either_source_needs_row_approval() -> None:
+    """#4646: finding a Large plan on the ticket approves nothing."""
+    section = _checkpoint1_section()
+    carve_out = _after(
+        section,
+        "**Large-scope carve-out on the ticket-plan and resumed-draft paths "
+        "(#1650, #2102):**",
+        span=4000,
+    )
+    assert "when the plan came from either source" in carve_out
+    assert "`queue_metadata.plan_approved_at`" in carve_out
+    assert "Without it, EXIT `plan_pending_approval`" in carve_out
+
+
+def test_step1a_found_plan_is_extracted_and_never_pre_approved() -> None:
+    """The Decision branch extracts a ticket plan without approving it."""
+    section = _step1a_section()
+    branch = section[section.index("**Plan found (sufficient):**") :]
+    assert "never regenerate it" in branch
+    assert "Finding a plan on the ticket approves nothing" in branch
+    assert "pre-approved" not in branch
+
+
 # ---------------------------------------------------------------------------
 # 5. Step 1g's best-effort deletion instruction, after the plan.md write.
 # ---------------------------------------------------------------------------

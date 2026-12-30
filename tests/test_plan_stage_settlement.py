@@ -410,9 +410,8 @@ def test_unmappable_operator_reply_stays_open() -> None:
     block = _step1c0_block()
     assert "is **unmappable**: default to unmappable on any doubt" in block
     assert (
-        "An unmappable item is not settled; it stays open and is scanned as "
-        "ordinary ticket text like any other comment in the spawn below — no "
-        "special handling, no partial credit." in block
+        "An unmappable item is not settled; it stays open and is scanned again in "
+        "the spawn below — no special handling, no partial credit." in block
     )
     assert (
         "The only permitted output of this step is one closed token from the "
@@ -932,9 +931,10 @@ def test_cap_check_documents_tracker_state_delta_reset() -> None:
     """
     cap = _cap_check_block()
     assert DELTA_RESET_ANCHOR in cap
-    window = _after(cap, DELTA_RESET_ANCHOR, span=1900)
+    window = _after(cap, DELTA_RESET_ANCHOR, span=3200)
     assert "exactly two components" in window
-    assert "a new (non-agent-authored) operator comment, or a body edit" in window
+    assert "A tracker-state change exists only when `body_sha` differs" in window
+    assert "or the resolutions source identity is new" in window
     assert LAST_EVALUATED_MARKER in window
     assert "reset `N` to 0" in window
     assert "an approval reply" not in window
@@ -1068,26 +1068,6 @@ def test_fingerprint_read_cites_provenance_rule_by_name_only() -> None:
         assert restated not in window
 
 
-def test_cap_check_delta_reset_cites_provenance_rule_by_name_only() -> None:
-    """The cap check's own delta-reset comparison cites the #2097 rule by name (#2154).
-
-    Same fix as the appendix copy: the core doc's cap-check fingerprint
-    description must cite the Comment provenance rule by name for what
-    counts as `operator_comment`, not restate its marker/header/post
-    criteria a second time.
-    """
-    cap = _cap_check_block()
-    window = _after(cap, DELTA_RESET_ANCHOR, span=1900)
-    assert "Comment provenance rule" in window
-    assert ".claude/commands/auto-dev.md" in window
-    for restated in (
-        "cw-agent-authored",
-        "pipeline fixed header",
-        "plan-of-record post",
-    ):
-        assert restated not in window
-
-
 def test_provenance_criteria_are_not_restated_in_step1c0() -> None:
     """The marker/header/plan-of-record criteria are the ticket helper's (#4599).
 
@@ -1101,9 +1081,8 @@ def test_provenance_criteria_are_not_restated_in_step1c0() -> None:
 
 # ---------------------------------------------------------------------------
 # Operator round-2 disposition -- fingerprint is exactly two components
-# (operator_comment id + body_sha), never the issue's raw updated_at, never
-# plan_approved_at. Required spec/contract cases (a)-(d) from the operator's
-# binding round-2 comment.
+# (operator_comment, always `none` since #4646, + body_sha), never the issue's
+# raw updated_at, never plan_approved_at.
 # ---------------------------------------------------------------------------
 
 
@@ -1126,7 +1105,7 @@ def test_fingerprint_definition_is_single_and_cited_by_name() -> None:
     assert "exactly two components" not in fingerprint_window
     assert "operator_comment" not in fingerprint_window
     cap = _cap_check_block()
-    cap_window = _after(cap, DELTA_RESET_ANCHOR, span=1900)
+    cap_window = _after(cap, DELTA_RESET_ANCHOR, span=3200)
     for window in (cap_window,):
         assert "operator_comment" in window
         assert "body_sha" in window
@@ -1142,58 +1121,38 @@ def test_fingerprint_definition_is_single_and_cited_by_name() -> None:
             assert forbidden not in window
 
 
-def test_delta_case_a_own_park_comment_leaves_round_unchanged() -> None:
-    """(a) A resumed round whose only new comment is its own prior park comment.
-
-    Required case (a): posting the pipeline's own park comment must change
-    neither fingerprint component, so it never resets the round cap.
-    """
-    cap = _cap_check_block()
-    window = _after(cap, DELTA_RESET_ANCHOR, span=1900)
-    assert "an agent-authored comment never becomes `operator_comment`" in window
-    assert "so posting one changes neither component" in window
-    assert "can never read as a tracker-state delta" in window
+def test_delta_no_comment_is_a_tracker_state_change() -> None:
+    """#4646: `operator_comment` is always `none`, so no comment moves it."""
+    window = _after(_cap_check_block(), DELTA_RESET_ANCHOR, span=3200)
+    assert "always written as `operator_comment=none` and never compared" in window
+    assert "no ticket comment is a tracker-state change" in window
 
 
-def test_delta_case_b_new_operator_comment_resets_round() -> None:
-    """(b) A new (non-agent-authored) operator comment resets N."""
-    cap = _cap_check_block()
-    window = _after(cap, DELTA_RESET_ANCHOR, span=1900)
-    assert "a new (non-agent-authored) operator comment, or a body edit" in window
+def test_delta_body_edit_resets_round() -> None:
+    window = _after(_cap_check_block(), DELTA_RESET_ANCHOR, span=3200)
+    assert "`body_sha` differs from the persisted value (a body edit)" in window
     assert "reset `N` to 0" in window
 
 
-def test_delta_case_c_body_edit_resets_round() -> None:
-    """(c) An issue body edit resets N.
-
-    Shares its trigger sentence with case (b) -- either component alone is
-    sufficient, per the operator's "either component differs" wording.
-    """
-    cap = _cap_check_block()
-    window = _after(cap, DELTA_RESET_ANCHOR, span=1900)
-    assert "A tracker-state change exists only when either component differs" in (
-        window
-    )
-    assert "or a body edit" in window
-
-
-def test_delta_case_d_agent_comment_after_operator_comment_leaves_round_unchanged() -> (
-    None
-):
-    """(d) An agent-authored comment posted after an operator comment.
-
-    Required case (d): even when the agent-authored comment (carrying the
-    `<!-- cw-agent-authored -->` marker) is chronologically the newest
-    comment on the ticket, it never becomes `operator_comment` -- the
-    provenance-gated "newest surviving comment" is unaffected by a later
-    excluded comment, so N stays unchanged.
-    """
-    cap = _cap_check_block()
-    window = _after(cap, DELTA_RESET_ANCHOR, span=1900)
+def test_delta_new_resolutions_source_resets_round() -> None:
+    """A new row identity or a new binding resolutions comment resets N."""
+    window = _after(_cap_check_block(), DELTA_RESET_ANCHOR, span=3200)
     assert (
-        "never becomes `operator_comment`, however recently it was posted, "
-        "including one posted after the operator's own comment" in window
-    )
+        "A new resolutions source identity (Step 1a.0b), `row:<N>:<sha>` or the "
+        "`comment:<id>` of a new binding resolutions comment, is also a "
+        "tracker-state delta and resets `N` to 0"
+    ) in window
+
+
+def test_settlement_candidates_are_row_entries_only() -> None:
+    """#4646: no ticket comment settles a parked item."""
+    block = _step1c0_block()
+    assert (
+        "The entries of `queue_metadata.operator_resolutions` are the only "
+        "candidate answers for step 4"
+    ) in block
+    assert "No ticket comment is a candidate, whoever wrote it." in block
+    assert "for a row entry, `resolution_evidence.comment_id` is `row:<round>`" in block
 
 
 # ---------------------------------------------------------------------------

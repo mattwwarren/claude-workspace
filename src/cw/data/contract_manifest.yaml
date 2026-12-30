@@ -67,7 +67,7 @@ elements:
       opencode: {disposition: implemented, ref: {kind: prompt, stage: plan, needle: tracker_tool_unavailable}, note: "a raw tracker operation from the prompt, not cw post-comment; S3 makes a missing or failed write loud"}
   orch.comment-provenance-rule:
     cells:
-      claude-native: {disposition: implemented, note: "the stages take grants and holds from cw ticket snapshot --json; the definitions are in docs/headless-contract.md section 14"}
+      claude-native: {disposition: implemented, note: "the stages take only the one binding resolutions comment from cw ticket snapshot --json; the definitions are in docs/headless-contract.md section 14"}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/outbox_producer.py, symbol: enqueue_prose}, note: "every part the drain posts carries the agent marker: the producer enqueues with operator_authored=false and the drain appends it through outbox_drain._post_part / post_parts, byte-identical to cw post-comment --emit-only parts; the prompt side: the injected ticket text labels every agent-marker, pipeline-header, plan-of-record or self-disclosing comment [agent analysis: not an operator decision] (codex_plan._prompt._comment_text) and the plan addendum item 10 states the rule for comments the turn reads itself"}
       opencode: {disposition: implemented, ref: {kind: code, path: src/cw/stage_preamble.py, symbol: COMMENT_PROVENANCE_RULE}, note: "every opencode stage prompt carries the rule: mark the comment, report its id"}
   orch.marker-cw-agent-authored:
@@ -75,27 +75,6 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/outbox_producer.py, symbol: enqueue_prose}, note: "the drain appends the agent marker to every part of an agent-authored entry; producers enqueue with operator_authored=false so the marker is always added; survival on Linear is verified by the O2b courier, not here"}
       opencode: {disposition: implemented, ref: {kind: code, path: src/cw/stage_preamble.py, symbol: COMMENT_PROVENANCE_RULE}, note: "every opencode stage prompt carries the rule: mark the comment, report its id"}
-  orch.operator-authority-delta:
-    cells:
-      claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "cw-run PLAN compares no comment with plan_approved_at; a row approval stands by exact fingerprint equality"}
-      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
-  orch.fast-path-composition-requires-third-condition:
-    cells:
-      claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "cw-run PLAN has no operator-authority alternate to compose"}
-      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
-  orch.impl-stage-consumption:
-    cells:
-      claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "a newer comment no longer stales cw-run IMPL; comment text reaches the prompt as context only"}
-      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
-  orch.gate-destructive-directive:
-    covers: [destructive_directive_requires_operator]
-    cells:
-      claude-native: {disposition: implemented}
-      codex: {disposition: deferred, ref: {kind: ticket, number: 3318}, note: "not carried by the codex REVIEW lane; tracked in #3318"}
-      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   orch.never-invent-blocker-reason:
     cells:
       claude-native: {disposition: implemented}
@@ -477,35 +456,10 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/plan_gates.py, symbol: check_large_tier_approval}, note: "row delivery keeps exact fingerprint equality; a mismatch re-parks quoting both fingerprints; no comment approves"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "plan_approved_at / plan_approved_fingerprint are not carried by the PLAN prompt"}
-  plan.operator-authority-delta-alternate:
-    cells:
-      claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "cw-run PLAN has no operator-authority alternate"}
-      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
-  plan.comment-path-approval-token-grammar-closed:
-    cells:
-      claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "cw-run PLAN reads no approval token from a comment"}
-      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
-  plan.no-double-duty:
-    cells:
-      claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "no comment token exists to do double duty"}
-      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
-  plan.staleness-guard:
-    cells:
-      claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "no comment approval exists to go stale"}
-      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.fingerprint-mismatch-sub-case:
     cells:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/plan_gates.py, symbol: check_large_tier_approval}, note: "row delivery keeps exact fingerprint equality; a mismatch re-parks quoting both fingerprints; no comment approves"}
-      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
-  plan.row-delivered-revisions-never-use-operator-authority-delta:
-    cells:
-      claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/plan_gates.py, symbol: check_large_tier_approval}, note: "row deliveries keep exact fingerprint equality; no path approves by an operator-authority alternate"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.pre-flight-already-satisfied-check:
     cells:
@@ -646,7 +600,7 @@ elements:
   impl.orientation:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/ticket_snapshot/_plan.py, symbol: recover_plan}, note: "a plan-absent row carrying plan_copy_fingerprint restores the plan from cw's state-directory copy (a failed check is plan_missing); a non-repair row with no fingerprint recovers from the outbox entry or the snapshot, else plan_missing"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/ticket_snapshot/_plan.py, symbol: recover_plan}, note: "a plan-absent row carrying plan_copy_fingerprint restores the plan from cw's state-directory copy (a failed check is plan_missing); a non-repair row with no fingerprint recovers from the outbox entry, else plan_missing"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   impl.comments-are-live-not-cached:
     cells:
@@ -1065,11 +1019,6 @@ elements:
       codex: {disposition: deferred, ref: {kind: ticket, number: 2464}, note: "codex review has no built-in adjudication or reviewer roster"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   review.plan-scope-precedence:
-    cells:
-      claude-native: {disposition: implemented}
-      codex: {disposition: deferred, ref: {kind: ticket, number: 2464}, note: "codex review has no built-in adjudication or reviewer roster"}
-      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
-  review.operator-send-back-cross-check:
     cells:
       claude-native: {disposition: implemented}
       codex: {disposition: deferred, ref: {kind: ticket, number: 2464}, note: "codex review has no built-in adjudication or reviewer roster"}

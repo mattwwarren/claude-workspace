@@ -14,9 +14,8 @@ reviewer's MUST_FIX on an explicitly-excluded file could reach FIX NOW
 unchallenged. This adds a ``## Planned File Set`` block to every reviewer
 prompt, a mechanical ``in_plan_scope`` tag stamped by ``cw review
 consolidate --plan``, and a Checkpoint 3a bucket-sort rule — (4d), inserted
-between the existing (4b) spec-citation cross-check and (4c) operator
-send-back cross-check — that routes an out-of-scope finding to DEFER instead
-of FIX NOW.
+after the existing (4b) spec-citation cross-check — that routes an
+out-of-scope finding to DEFER instead of FIX NOW.
 """
 
 from tests._shared.workflow_text import _cmd
@@ -134,16 +133,16 @@ def test_output_contract_lists_evidence_gap() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. (4d) exists between (4b) and (4c), and states the 4a precedence once.
+# 2. (4d) exists between (4b) and (4e), and states the 4a precedence once.
 # ---------------------------------------------------------------------------
 
 
-def test_4d_sits_between_4b_and_4c() -> None:
+def test_4d_sits_between_4b_and_4e() -> None:
     section = _checkpoint3a_prepass_section()
     b_idx = section.index("**(4b) Spec-citation cross-check.**")
     d_idx = section.index("**(4d) Plan-scope precedence")
-    c_idx = section.index("**(4c) Operator send-back cross-check")
-    assert b_idx < d_idx < c_idx
+    e_idx = section.index("**(4e) Decided-constraint contest")
+    assert b_idx < d_idx < e_idx
 
 
 def test_4d_routes_out_of_scope_finding_to_defer_not_fix_now() -> None:
@@ -187,14 +186,14 @@ def test_4d_null_in_plan_scope_carries_no_signal() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2b. (4e) Decided-constraint contest (#2984) sits after (4c) and routes a
+# 2b. (4e) Decided-constraint contest (#2984) sits after the (4c) bar and routes a
 #     contested decision to DEFER, never FIX or REJECT.
 # ---------------------------------------------------------------------------
 
 
 def test_4e_sits_after_4c() -> None:
     section = _checkpoint3a_prepass_section()
-    c_idx = section.index("**(4c) Operator send-back cross-check")
+    c_idx = section.index("**(4c) SHOULD_FIX bar")
     e_idx = section.index("**(4e) Decided-constraint contest")
     assert c_idx < e_idx
 
