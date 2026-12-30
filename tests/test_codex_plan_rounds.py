@@ -418,6 +418,42 @@ def test_a_failed_revision_record_is_codex_error(
     assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
 
 
+def test_no_revision_runs_when_the_reviewed_draft_cannot_be_written(
+    harness: Callable[..., Harness],
+) -> None:
+    """The turn edits the draft in place, so there is nothing to hand it."""
+    h = harness()
+    add_turn(h.runner, PLAN)
+    _stations(h, reviewer=[_must_fix()])
+    with patch("cw.codex_plan._rounds._write_draft_best_effort", return_value=None):
+        result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_plan_artifact_missing"
+    assert "so no revision ran" in result.blocker.details
+    assert _revision_calls(h) == []
+
+
+def test_a_revised_draft_cw_cannot_adopt_is_artifact_missing(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, PLAN)
+    _stations(h, reviewer=[_must_fix()])
+    _revision(h, revise_turn_result(REVISED))
+    with patch(
+        "cw.codex_plan._text_turn.adopt_draft", side_effect=OSError("disk full")
+    ):
+        result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_plan_artifact_missing"
+    assert "the revision turn left" in result.blocker.details
+    assert len(_revision_calls(h)) == 1
+    # The turn's edit is not kept: the reviewed draft is back.
+    draft = h.draft_path().read_text(encoding="utf-8")
+    assert PLAN.strip() in draft
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+
+
 def test_a_soundness_must_fix_after_a_revision_blocks_at_once(
     harness: Callable[..., Harness],
 ) -> None:
