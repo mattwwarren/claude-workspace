@@ -46,6 +46,7 @@ from tests._review_convergence_helpers import (
     write_ledger,
 )
 from tests._shared.git_repos import _clean_git_env
+from tests._shared.skip_markers import requires_jq
 from tests._shared.workflow_text import (
     _bash_fences,
     _cmd,
@@ -291,6 +292,7 @@ def test_core_orders_check_voided_before_suppress_before_record_round() -> None:
     )
 
 
+@requires_jq
 def test_documented_suppress_pipeline_runs_against_the_real_cli(
     make_git_repo: Callable[..., Path],
     tmp_path: Path,
