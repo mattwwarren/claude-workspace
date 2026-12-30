@@ -265,16 +265,26 @@ def test_a_revision_blocker_blocks_with_its_own_reason(
     assert h.draft_path().read_text(encoding="utf-8").endswith(PLAN)
 
 
+#: The MUST_FIX station these runs script reports no post of its own.
+_SILENT_STATION = (
+    "the Plan Reviewer turn reported neither a comment id nor a post failure"
+)
+
+
 @pytest.mark.parametrize(
     ("ids", "failure"),
     [
-        ([], "the revision turn reported neither a comment id nor a post failure"),
-        (["IC_rev"], None),
+        (
+            [],
+            f"{_SILENT_STATION}; "
+            "the revision turn reported neither a comment id nor a post failure",
+        ),
+        (["IC_rev"], _SILENT_STATION),
     ],
     ids=["silent", "reported"],
 )
 def test_an_accepted_revision_must_report_its_post(
-    harness: Callable[..., Harness], ids: list[str], failure: str | None
+    harness: Callable[..., Harness], ids: list[str], failure: str
 ) -> None:
     """#4601: else the scan's comment id would hide an unposted revision."""
     h = harness()

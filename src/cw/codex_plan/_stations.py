@@ -80,7 +80,7 @@ from cw.plan_review._plan_schema import (
     PlanStationDocument,
     parse_plan_reviewer_output,
 )
-from cw.plan_review._post_report import PostReportFields
+from cw.plan_review._post_report import PostReportFields, expected_post_failure
 from cw.plan_review._verdict import VerdictReason
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.stage_preamble import CODEX_SESSION_POSTS_RULE
@@ -429,13 +429,22 @@ class _Tally:
     posted_comment_ids: list[str] = field(default_factory=list)
     post_failures: list[str] = field(default_factory=list)
 
-    def add_posts(self, document: ReviewerFindingsDocument) -> None:
-        """Keep the document's own report of what the station posted."""
+    def add_posts(self, role: str, document: ReviewerFindingsDocument) -> None:
+        """Keep the document's own report of what the *role* station posted.
+
+        A station is told to post only when its document has a MUST_FIX finding,
+        so only such a document's silence is a post failure.
+        """
         if not isinstance(document, PostReportFields):
             return
         self.posted_comment_ids.extend(document.posted_comment_ids)
-        if document.post_failure_reason is not None:
-            self.post_failures.append(document.post_failure_reason)
+        failure = document.post_failure_reason
+        if any(finding.severity == _MUST_FIX for finding in document.findings):
+            failure = expected_post_failure(
+                document.posted_comment_ids, failure, label=role
+            )
+        if failure is not None:
+            self.post_failures.append(failure)
 
     def outcome(self, block: StationBlock | None) -> StationsOutcome:
         return StationsOutcome(
@@ -534,7 +543,7 @@ def _run_station(
     )
     for document in documents:
         tally.assessments.extend(assess_document(document, plan_text))
-        tally.add_posts(document)
+        tally.add_posts(role, document)
     return documents, failures, rejected
 
 

@@ -1380,6 +1380,31 @@ class TestPostReports:
         assert outcome.posted_comment_ids == ("IC_1",)
         assert outcome.post_failures == ()
 
+    @pytest.mark.parametrize("binding", [True, False])
+    @pytest.mark.parametrize("role", PLAN_STATIONS)
+    def test_a_silent_must_fix_station_is_a_post_failure(
+        self, tmp_path: Path, role: str, *, binding: bool
+    ) -> None:
+        replies = {station: _clean(station) for station in PLAN_STATIONS}
+        replies[role] = station_findings_doc(role, severity="MUST_FIX")
+        runner = _runner(replies[PLAN_REVIEWER], replies[PLAN_SOUNDNESS_REVIEWER])
+        outcome = _stations(runner, tmp_path, binding=binding)
+        assert outcome.post_failures == (
+            f"the {role} turn reported neither a comment id nor a post failure",
+        )
+        assert outcome.clean is not binding
+
+    def test_a_silent_station_with_no_must_fix_is_no_failure(
+        self, tmp_path: Path
+    ) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severity="SHOULD_FIX"),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _stations(runner, tmp_path)
+        assert outcome.posted_comment_ids == ()
+        assert outcome.post_failures == ()
+
 
 def _soundness(**document_fields: object) -> CodexRunResult:
     return station_findings_doc(

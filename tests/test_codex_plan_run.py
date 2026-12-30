@@ -2183,6 +2183,36 @@ def test_a_silent_scan_is_named_though_a_station_posted(
     assert breadcrumb == f"plan is not on the ticket: {h.draft_path()}"
 
 
+def test_a_silent_station_is_named_though_the_scan_posted(
+    harness: Callable[..., Harness],
+) -> None:
+    """cw posts no findings, so a station that says nothing lost its own."""
+    h = harness()
+    parked = _scan_reply(
+        LARGE_PLAN,
+        tier="large",
+        posted=("IC_plan",),
+        status="plan_pending_approval",
+        next_actions=["user_decide_plan_approval"],
+    )
+    must_fix = station_findings_doc(
+        PLAN_REVIEWER, severity="MUST_FIX", plan_fields=MISSING_TEST_RULE
+    )
+    add_stations(
+        h.runner.add(stdin_contains(PLAN_TURN), parked),
+        reviewer=must_fix,
+    )
+    result = h.run()
+    assert result.status == "plan_pending_approval"
+    assert result.posted_comment_ids == ["IC_plan"]
+    assert result.post_failure_reason == (
+        "the Plan Reviewer turn reported neither a comment id nor a post failure"
+    )
+    [task] = load_dev_queue().tasks
+    breadcrumb = approval_breadcrumbs(task, result.model_dump(mode="json"), {})
+    assert breadcrumb == f"plan is not on the ticket: {h.draft_path()}"
+
+
 def test_a_failed_post_leaves_the_status_alone(
     harness: Callable[..., Harness],
 ) -> None:

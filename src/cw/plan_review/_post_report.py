@@ -8,7 +8,7 @@ default, and an unusable value reads as nothing reported.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -16,6 +16,9 @@ from cw.auto_dev_result.schema._validators import (
     normalize_post_failure_reason,
     normalize_posted_comment_ids,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 
 class PostReportFields(BaseModel):
@@ -45,4 +48,17 @@ def split_post_report(
     return rest, PostReportFields.model_validate(report)
 
 
-__all__ = ["PostReportFields", "split_post_report"]
+def expected_post_failure(
+    ids: Sequence[str], failure: str | None, *, label: str
+) -> str | None:
+    """The post failure of a turn that had something to post.
+
+    A reported *failure* stands. Silence on both is a failure too, naming the
+    *label* turn: another turn's comment id would otherwise hide the lost post.
+    """
+    if ids or failure is not None:
+        return failure
+    return f"the {label} turn reported neither a comment id nor a post failure"
+
+
+__all__ = ["PostReportFields", "expected_post_failure", "split_post_report"]

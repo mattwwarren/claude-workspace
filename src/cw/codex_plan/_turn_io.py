@@ -47,6 +47,7 @@ from cw.plan_questions import (
     questions_mismatch,
     read_plan_questions,
 )
+from cw.plan_review._post_report import expected_post_failure
 from cw.posted_comments import claim_hold, claimed_ids
 from cw.stage_verification.plan_gates import (
     CODEX_PLAN_GATE_FAILED,
@@ -103,15 +104,9 @@ class TurnLog:
     def report(
         self, ids: Sequence[str], failure: str | None, *, label: str, expected: bool
     ) -> None:
-        """Record a plan turn's report; an *expected* post it is silent on failed.
-
-        Without that, another turn's comment id would hide a plan that was never
-        posted.
-        """
-        if expected and not ids and failure is None:
-            failure = (
-                f"the {label} turn reported neither a comment id nor a post failure"
-            )
+        """Record a plan turn's report; an *expected* post it is silent on failed."""
+        if expected:
+            failure = expected_post_failure(ids, failure, label=label)
         self.add(ids, failure)
 
     def note(self, token: str) -> None:
