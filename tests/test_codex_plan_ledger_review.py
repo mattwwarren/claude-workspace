@@ -262,6 +262,7 @@ def _review(
         session_id=SID,
         binding=binding,
         owner=TEST_OWNER,
+        report_posts=run.posts.add,
         reviewer_context=reviewer_context(run, plan_text),
         reviewer_gate=reviewer_gate(run, plan_text, binding=binding),
     )

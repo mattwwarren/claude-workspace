@@ -86,7 +86,7 @@ from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.stage_preamble import CODEX_SESSION_POSTS_RULE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from datetime import date
     from pathlib import Path
 
@@ -211,9 +211,6 @@ class StationsOutcome:
     unusable: VerdictReason | None = None
     #: The advisory stations whose write the read-only guard restored (#4397).
     restored_roles: tuple[str, ...] = ()
-    #: What the stations that ran say they posted, and why a post failed (#4601).
-    posted_comment_ids: tuple[str, ...] = ()
-    post_failures: tuple[str, ...] = ()
 
     @property
     def clean(self) -> bool:
@@ -240,6 +237,9 @@ if TYPE_CHECKING:
     #: The Plan Reviewer's ledger hook (#4254): records the reviewer-only
     #: outcome and returns the ledger's verdict, or ``None``.
     ReviewerGate = Callable[[StationsOutcome], StationBlock | None]
+    #: Takes one station's report of what it posted and why a post failed, as
+    #: it is received, so a later station's fault cannot lose it (#4601).
+    PostSink = Callable[[Sequence[str], str | None], None]
 
 
 def build_station_prompt(
@@ -420,31 +420,28 @@ def _classify(
 class _Tally:
     """What the station loop has accumulated so far."""
 
+    report_posts: PostSink
     findings: list[str] = field(default_factory=list)
     assessments: list[PlanFindingAssessment] = field(default_factory=list)
     records: list[SpecRecord] = field(default_factory=list)
     reviewer: _ReviewerRecord = field(default_factory=_ReviewerRecord)
     waived_documents: list[str] = field(default_factory=list)
     restored_roles: list[str] = field(default_factory=list)
-    posted_comment_ids: list[str] = field(default_factory=list)
-    post_failures: list[str] = field(default_factory=list)
 
     def add_posts(self, role: str, document: ReviewerFindingsDocument) -> None:
-        """Keep the document's own report of what the *role* station posted.
+        """Pass on the document's own report of what the *role* station posted.
 
         A station is told to post only when its document has a MUST_FIX finding,
         so only such a document's silence is a post failure.
         """
         if not isinstance(document, PostReportFields):
             return
-        self.posted_comment_ids.extend(document.posted_comment_ids)
         failure = document.post_failure_reason
         if any(finding.severity == _MUST_FIX for finding in document.findings):
             failure = expected_post_failure(
                 document.posted_comment_ids, failure, label=role
             )
-        if failure is not None:
-            self.post_failures.append(failure)
+        self.report_posts(document.posted_comment_ids, failure)
 
     def outcome(self, block: StationBlock | None) -> StationsOutcome:
         return StationsOutcome(
@@ -459,8 +456,6 @@ class _Tally:
             causes=self.reviewer.causes,
             unusable=self.reviewer.unusable,
             restored_roles=tuple(self.restored_roles),
-            posted_comment_ids=tuple(self.posted_comment_ids),
-            post_failures=tuple(self.post_failures),
         )
 
 
@@ -557,6 +552,7 @@ def run_plan_stations(
     session_id: str,
     binding: bool,
     owner: TurnOwner,
+    report_posts: PostSink,
     reviewer_context: str = "",
     reviewer_gate: ReviewerGate | None = None,
 ) -> StationsOutcome:
@@ -567,10 +563,11 @@ def run_plan_stations(
     runs and only its findings are kept; the outcome blocks, and the loop
     stops, only on a station write the read-only guard (*owner*, #4249) did
     not verifiably restore (#4397). *reviewer_context* and *reviewer_gate*
-    ledger the Plan Reviewer (#4254).
+    ledger the Plan Reviewer (#4254). *report_posts* takes each station's post
+    report as soon as its document is read.
     """
     fallback = _load_agent_spec_fallback_gate(worktree)
-    tally = _Tally()
+    tally = _Tally(report_posts)
     for role in PLAN_STATIONS:
         is_reviewer = role == PLAN_REVIEWER
         documents, failures, rejected = _run_station(

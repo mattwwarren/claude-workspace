@@ -37,6 +37,7 @@ from cw.codex_plan._stations import (
     run_plan_stations,
     stamp_markers,
 )
+from cw.codex_plan._turn_io import TurnLog
 from cw.codex_review import (
     CODEX_ERROR,
     CODEX_MODEL_CAPACITY,
@@ -101,7 +102,11 @@ _TODAY = date(2026, 11, 10)
 
 
 def _stations(
-    runner: ScriptedCodexRunner, worktree: Path, *, binding: bool = True
+    runner: ScriptedCodexRunner,
+    worktree: Path,
+    *,
+    binding: bool = True,
+    posts: TurnLog | None = None,
 ) -> StationsOutcome:
     return run_plan_stations(
         runner=runner,
@@ -113,6 +118,7 @@ def _stations(
         session_id="sess-st",
         binding=binding,
         owner=TEST_OWNER,
+        report_posts=(posts or TurnLog()).add,
     )
 
 
@@ -619,6 +625,7 @@ class TestUsageRecording:
                 session_id="sess-st",
                 binding=True,
                 owner=TEST_OWNER,
+                report_posts=TurnLog().add,
             )
 
         # The scripted stations return no usage, so each completed turn warns
@@ -1347,7 +1354,7 @@ class TestReviewerRecord:
 
 
 class TestPostReports:
-    """#4601: what each station posted reaches the outcome."""
+    """#4601: what each station posted reaches the run's log."""
 
     def test_both_stations_reports_are_collected(self, tmp_path: Path) -> None:
         runner = _runner(
@@ -1362,9 +1369,10 @@ class TestPostReports:
                 },
             ),
         )
-        outcome = _stations(runner, tmp_path, binding=False)
-        assert outcome.posted_comment_ids == ("IC_1", "IC_2")
-        assert outcome.post_failures == ("no network",)
+        posts = TurnLog()
+        _stations(runner, tmp_path, binding=False, posts=posts)
+        assert posts.ids == ["IC_1", "IC_2"]
+        assert posts.failures == ["no network"]
 
     def test_a_blocking_station_still_reports_its_post(self, tmp_path: Path) -> None:
         runner = _runner(
@@ -1375,10 +1383,11 @@ class TestPostReports:
             ),
             _clean(PLAN_SOUNDNESS_REVIEWER),
         )
-        outcome = _stations(runner, tmp_path)
+        posts = TurnLog()
+        outcome = _stations(runner, tmp_path, posts=posts)
         assert outcome.block is not None
-        assert outcome.posted_comment_ids == ("IC_1",)
-        assert outcome.post_failures == ()
+        assert posts.ids == ["IC_1"]
+        assert posts.failures == []
 
     @pytest.mark.parametrize("binding", [True, False])
     @pytest.mark.parametrize("role", PLAN_STATIONS)
@@ -1388,10 +1397,11 @@ class TestPostReports:
         replies = {station: _clean(station) for station in PLAN_STATIONS}
         replies[role] = station_findings_doc(role, severity="MUST_FIX")
         runner = _runner(replies[PLAN_REVIEWER], replies[PLAN_SOUNDNESS_REVIEWER])
-        outcome = _stations(runner, tmp_path, binding=binding)
-        assert outcome.post_failures == (
-            f"the {role} turn reported neither a comment id nor a post failure",
-        )
+        posts = TurnLog()
+        outcome = _stations(runner, tmp_path, binding=binding, posts=posts)
+        assert posts.failures == [
+            f"the {role} turn reported neither a comment id nor a post failure"
+        ]
         assert outcome.clean is not binding
 
     def test_a_silent_station_with_no_must_fix_is_no_failure(
@@ -1401,9 +1411,10 @@ class TestPostReports:
             station_findings_doc(PLAN_REVIEWER, severity="SHOULD_FIX"),
             _clean(PLAN_SOUNDNESS_REVIEWER),
         )
-        outcome = _stations(runner, tmp_path)
-        assert outcome.posted_comment_ids == ()
-        assert outcome.post_failures == ()
+        posts = TurnLog()
+        _stations(runner, tmp_path, posts=posts)
+        assert posts.ids == []
+        assert posts.failures == []
 
 
 def _soundness(**document_fields: object) -> CodexRunResult:
@@ -1530,6 +1541,7 @@ def _gated_stations(
         session_id="sess-st",
         binding=binding,
         owner=TEST_OWNER,
+        report_posts=TurnLog().add,
         reviewer_context=context,
         reviewer_gate=gate,
     )

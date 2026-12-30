@@ -154,8 +154,10 @@ def _run_stations(run: _Run, plan_text: str, *, binding: bool) -> StationsOutcom
     context and its outcome goes through the ledger gate, so on a binding run
     an untrusted ledger or a failed write comes back as a ``codex_error``
     block; on an advisory run either is a friction token (#4397).
+    Each station's post report joins the run's log as it arrives, so a fault in
+    a later station keeps it.
     """
-    stations = run_plan_stations(
+    return run_plan_stations(
         runner=run.runner,
         worktree=run.worktree,
         plan_text=plan_text,
@@ -164,11 +166,10 @@ def _run_stations(run: _Run, plan_text: str, *, binding: bool) -> StationsOutcom
         session_id=run.sid,
         binding=binding,
         owner=run.owner,
+        report_posts=run.posts.add,
         reviewer_context=reviewer_context(run, plan_text),
         reviewer_gate=reviewer_gate(run, plan_text, binding=binding),
     )
-    run.posts.add(stations.posted_comment_ids, *stations.post_failures)
-    return stations
 
 
 def _advisory_refusal(

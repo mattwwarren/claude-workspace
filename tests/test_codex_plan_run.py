@@ -2236,6 +2236,40 @@ def test_an_unexpected_error_keeps_the_post_report(
     assert result.posted_comment_ids == ["IC_plan"]
 
 
+def test_a_later_station_fault_keeps_the_earlier_stations_report(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    scan = _scan_reply(
+        LARGE_PLAN,
+        tier="large",
+        posted=("IC_plan",),
+        status="plan_pending_approval",
+        next_actions=["user_decide_plan_approval"],
+    )
+    reviewer = station_findings_doc(
+        PLAN_REVIEWER,
+        document_fields={
+            "posted_comment_ids": ["IC_review"],
+            "post_failure_reason": "gh: 502",
+        },
+    )
+
+    def fault(_argv: list[str], _stdin: str | None) -> CodexAnswer:
+        msg = "no scratch directory"
+        raise OSError(msg)
+
+    add_stations(
+        h.runner.add(stdin_contains(PLAN_TURN), scan),
+        reviewer=reviewer,
+        soundness=fault,
+    )
+    result = h.run()
+    assert _blocked_reason(result) == UNEXPECTED_ERROR
+    assert result.posted_comment_ids == ["IC_plan", "IC_review"]
+    assert result.post_failure_reason == "gh: 502"
+
+
 def test_a_bad_sentinel_keeps_the_post_report(harness: Callable[..., Harness]) -> None:
     h = harness()
     reply = plan_turn_result(SMALL_PLAN, "garbage", posted_comment_ids=["IC_plan"])
