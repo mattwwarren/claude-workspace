@@ -249,12 +249,28 @@ def flow(repo: EngineRepo) -> Flow:
     return flow
 
 
-def _must_fix(fingerprint: str = "fp-must-0001", **kw: object) -> dict[str, object]:
-    return engine_finding("MUST_FIX", fingerprint=fingerprint, **kw)
+def _must_fix(
+    fingerprint: str = "fp-must-0001",
+    *,
+    rule_id: str = "style.naming",
+    file: str | None = "src/a.py",
+    **kw: object,
+) -> dict[str, object]:
+    return engine_finding(
+        "MUST_FIX", rule_id=rule_id, fingerprint=fingerprint, file=file, **kw
+    )
 
 
-def _should_fix(fingerprint: str = "fp-should-001", **kw: object) -> dict[str, object]:
-    return engine_finding("SHOULD_FIX", fingerprint=fingerprint, **kw)
+def _should_fix(
+    fingerprint: str = "fp-should-001",
+    *,
+    rule_id: str = "style.naming",
+    file: str | None = "src/a.py",
+    **kw: object,
+) -> dict[str, object]:
+    return engine_finding(
+        "SHOULD_FIX", rule_id=rule_id, fingerprint=fingerprint, file=file, **kw
+    )
 
 
 # ---------------------------------------------------------------------------

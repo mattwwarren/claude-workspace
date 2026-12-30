@@ -129,10 +129,11 @@ def harness(
     with (instance.repo / exclude).open("a") as ignored:
         ignored.write("\n.cw/\n")
     diff_base = git_in(instance.repo, "merge-base", "origin/main", "HEAD")
+    # "codex", not CODEX_BACKEND: confirm is Literal-typed, the constant is str.
     write_ledger(
         instance.repo,
         ledger_with_rounds(
-            (), shas=[instance.head()], confirm=CODEX_BACKEND, diff_base=diff_base
+            (), shas=[instance.head()], confirm="codex", diff_base=diff_base
         ),
     )
     return instance
@@ -152,7 +153,7 @@ def detached_children(
     monkeypatch.setattr("cw.cli.review.confirm_job.POLL_SECONDS", 0.01)
 
     processes: list[subprocess.Popen[bytes]] = []
-    popen = subprocess.Popen
+    popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen
 
     def track_process(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
         process = popen(*args, **kwargs)
@@ -547,7 +548,7 @@ def test_run_cli_returns_normally_without_exit_and_keeps_fully_read(
         kind="full",
         client="client",
         ticket_id="4153",
-        backend=CODEX_BACKEND,
+        backend="codex",
         base_branch="main",
         head="a" * 40,
         diff_base="b" * 40,
