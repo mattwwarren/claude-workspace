@@ -1003,10 +1003,12 @@ def test_a_deadlock_block_lists_open_decisions_and_the_other_gaps(
     assert block.reason == PLAN_REVIEW_DEADLOCK_BLOCKER_REASON
     assert block.role == PLAN_REVIEWER
     assert block.retry_eligible is False
+    # The deadlocked gap carries its whole entry: cw posts no comment about it.
     assert block.details == (
         f"{PLAN_REVIEWER} deadlock on {_id(1)}. Release it with: {_RESOLVE}\n"
-        f"{_gap_line(1)}\n{_gap_line(2, 'Other gap')}\n{decisions}"
+        f"{block.must_fix[0]}\n{_gap_line(2, 'Other gap')}\n{decisions}"
     )
+    assert block.must_fix[0].startswith(f"{_gap_line(1)}\n  Reviewer evidence: e\n")
     assert block.decision_section == decisions
     assert len(block.must_fix) == 1
     assert "(decision)" not in block.must_fix[0]

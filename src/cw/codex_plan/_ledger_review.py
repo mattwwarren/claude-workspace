@@ -150,7 +150,10 @@ def _record(
 def _deadlock_block(run: _Run, ledger: PlanLedger, decisions: str) -> StationBlock:
     return StationBlock(
         PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
-        view.deadlock_details(ledger, resolve_command(run), decisions),
+        # This lane posts no comment about a deadlock: the blocker carries it.
+        view.deadlock_details(
+            ledger, resolve_command(run), decisions, with_evidence=True
+        ),
         retry_eligible=False,
         role=PLAN_REVIEWER,
         must_fix=view.deadlock_entries(ledger),

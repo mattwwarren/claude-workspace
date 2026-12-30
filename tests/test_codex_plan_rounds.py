@@ -229,10 +229,15 @@ def test_deadlock_before_the_cap_on_an_unchanged_section(
     gap = _gap(ledger)
     assert ledger.deadlocked_ids == (gap.id,)
     section = _decision_section(_decision(ledger))
-    assert result.blocker.details == (
+    head = (
         f"{PLAN_REVIEWER} deadlock on {gap.id}. Release it with: {_RESOLVE}\n"
-        f"{_gap_line(gap)}\n{section}"
+        f"{_gap_line(gap)}\n  Reviewer evidence: "
     )
+    assert result.blocker.details.startswith(head)
+    assert "  Planner dispute: none\n  Rule: section unchanged across" in (
+        result.blocker.details
+    )
+    assert result.blocker.details.endswith(f"\n{section}")
     _assert_cw_posted_nothing(h)
     assert _errored()[-1]["error_kind"] == "plan_review_deadlock"
     assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
@@ -253,6 +258,12 @@ def test_a_dispute_held_twice_parks_with_both_sides(
     gap = _gap(_ledger())
     assert gap.dispute_count == 2
     assert gap.dispute_evidence == ("round one evidence", "round two evidence")
+    # cw posts no comment, so the blocker is where both sides are read.
+    details = result.blocker.details
+    assert f"  Reviewer evidence: {gap.evidence}" in details
+    assert "  Planner dispute: round one evidence" in details
+    assert "  Planner dispute: round two evidence" in details
+    assert "  Rule: dispute held 2 times" in details
     _assert_cw_posted_nothing(h)
 
 

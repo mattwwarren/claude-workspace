@@ -277,13 +277,29 @@ def deadlock_entries(ledger: PlanLedger) -> tuple[str, ...]:
     )
 
 
-def deadlock_details(ledger: PlanLedger, resolve_command: str, decisions: str) -> str:
-    """``blocker.details`` of a deadlock: the ids, the release command, the gaps."""
+def deadlock_details(
+    ledger: PlanLedger,
+    resolve_command: str,
+    decisions: str,
+    *,
+    with_evidence: bool = False,
+) -> str:
+    """``blocker.details`` of a deadlock: the ids, the release command, the gaps.
+
+    *with_evidence* gives each deadlocked gap its whole
+    :func:`deadlock_entry` in place of its line, for a lane that posts those
+    entries nowhere else. Either way each open gap has exactly one gap line.
+    """
+    stuck = set(ledger.deadlocked_ids) if with_evidence else set()
+    gaps = (
+        deadlock_entry(record) if record.id in stuck else gap_line(record)
+        for record in blocking_gaps(ledger)
+    )
     details = (
         f"{PLAN_REVIEWER} deadlock on "
         + ", ".join(ledger.deadlocked_ids)
         + f". Release it with: {resolve_command}\n"
-        + "\n".join(gap_lines(ledger))
+        + "\n".join(gaps)
     )
     return with_decisions(details, decisions)
 
