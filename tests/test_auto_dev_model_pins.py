@@ -44,48 +44,45 @@ def test_review_orientation_states_comments_are_live_not_cached() -> None:
     assert "Comments are live, not cached." in content
 
 
-def test_review_business_context_bullet_marks_comments_binding() -> None:
-    """#1730: the Business Context comments bullet must flag operator comments
-    as a binding adjudication input, not passive background."""
+def test_review_business_context_bullet_makes_comments_context() -> None:
+    """#4646: comments reach every reviewer as context that settles nothing."""
     content = _cmd("auto-dev-review.md")
-    assert "binding adjudication input" in content
+    assert "binding adjudication input" not in content
+    start = content.index("- **Business Context**")
+    bullet = content[start : content.index("\n", start)]
+    assert "all ticket comments in chronological order" in bullet
+    assert "as context that settles nothing" in bullet
 
 
 def test_review_checkpoint3a_references_pending_operator_comment_marker() -> None:
-    """#1730: Checkpoint 3a must name the queue_metadata marker that elevates
+    """#1730: the stage must name the queue_metadata marker that elevates
     the live-fetched comments, and must point at the file it is actually
     written to. A bare substring check on the marker name alone previously
     passed unchanged whether the doc named the wrong file (.cw/context.json,
     which never carries queue_metadata) or the right one -- the same
     reader/writer path-drift bug already caught, and given a mutation-proof
     test, on the codex-backend code path (test_codex_review_context.py's
-    test_marker_not_read_from_stage0_ticket_context). This test pins both
-    occurrences (the Orientation banner and Checkpoint 3a's (4c)) to the
+    test_marker_not_read_from_stage0_ticket_context). This test pins the one
+    occurrence (the Orientation banner; #4646 removed Checkpoint 3a's) to the
     shared HOOK_CONTEXT_RELATIVE_PATH constant instead."""
     content = _cmd("auto-dev-review.md")
     hook_path = HOOK_CONTEXT_RELATIVE_PATH.as_posix()
     marker = "`queue_metadata.pending_operator_comment`"
     correct = f"`{hook_path}`'s {marker}"
     wrong = f"`{CONTEXT_JSON_RELATIVE_PATH.as_posix()}`'s {marker}"
-    assert content.count(correct) == 2
+    assert content.count(correct) == 1
     assert wrong not in content
 
 
-def test_review_operator_settled_finding_lands_in_adjudications_array() -> None:
-    """#1730 x #1805: a finding an operator comment settles must still be
-    recorded as an ADJUDICATIONS entry with a rationale naming that comment.
-
-    #1805 made the ADJUDICATIONS array the single source `cw review
-    adjudicate` serializes both the verdict and .cw/deferred-findings.md
-    from. If (4c)'s binding-comment rule left the operator's own decision
-    implicit, it would be the one adjudication recorded in prose only --
-    re-opening, from a new direction, the "recorded in only one of the two
-    places" defect #1805 exists to close."""
+def test_review_operator_settled_finding_comes_from_the_row() -> None:
+    """#4646: an operator settles a finding on the dev-queue row, which step
+    3.5 reads on every pass; a ticket comment never does."""
     content = _cmd("auto-dev-review.md")
-    assert "An operator-settled finding is adjudicated exactly like any other" in (
-        content
+    assert (
+        "An operator who settled a finding settled it on the ticket's dev-queue row"
+        in " ".join(content.split())
     )
-    assert "`ADJUDICATIONS` array below" in content
+    assert "a ticket comment settles nothing" in content
 
 
 def test_impl_spawn_heading_announces_scope_based_model() -> None:

@@ -113,7 +113,7 @@ themselves.
    gh issue comment <bug-number> --body-file <scratch>/rationale.md
    ```
 
-   Author `<scratch>/rationale.md` via the **Write tool** — see CLAUDE.md's **Agent File Operations** rule. End it with a blank line and the line `<!-- cw-agent-authored -->`, so the Comment provenance rule reads it as agent analysis (*Posting tracker comments* in `/cw-orchestration`).
+   Author `<scratch>/rationale.md` via the **Write tool** — see CLAUDE.md's **Agent File Operations** rule. End it with a blank line and the line `<!-- cw-agent-authored -->`, so the Comment provenance rule never binds it as resolutions (*Posting tracker comments* in `/cw-orchestration`).
 
    The rationale comment names the specific shared code path — cite the
    exact `file:line` overlap evidence from step 2, not a generic "related to

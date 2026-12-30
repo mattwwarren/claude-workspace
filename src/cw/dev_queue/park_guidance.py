@@ -55,16 +55,14 @@ PARK_GUIDANCE: dict[str, str] = {
         " `cw dev-queue prerequisite <ticket> -c <client> --pr <N> --remove`."
     ),
     AMBIGUITIES_PENDING_RESOLUTION_STATUS: (
-        "The worker parked on open ambiguities. Answer them on the ticket, then"
-        f" re-run the stage. At the plan stage, `{RESOLVE_COMMAND}` records"
-        " the answers on the row and requeues it, with"
-        " no tracker comment needed."
+        "The worker parked on open ambiguities. Record the answers with"
+        f" `{RESOLVE_COMMAND}`, which stores them on the row and requeues it."
+        " An answer written on the ticket settles nothing."
     ),
     PREMISES_PENDING_VERIFICATION_STATUS: (
-        "The worker parked on unverified premises. Verify them and record the"
-        " results on the ticket, then re-run the stage. At the plan stage,"
-        f" `{RESOLVE_COMMAND}` records the verification"
-        " results on the row and requeues it."
+        "The worker parked on unverified premises. Verify them, then record the"
+        f" results with `{RESOLVE_COMMAND}`, which stores them on the row and"
+        " requeues it. A result written on the ticket settles nothing."
     ),
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION: (
         "The client sets review.engine, but this REVIEW lane cannot run it: an"

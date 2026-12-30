@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import subprocess
 from datetime import date
@@ -427,20 +426,14 @@ class TestParkComment:
             comments=notes,
         )
 
-    @pytest.mark.parametrize("need_snapshot", [True, False], ids=["other", "github"])
-    def test_how_to_answer_says_which_comments_close_an_item(
-        self, tmp_path: Path, need_snapshot: bool
-    ) -> None:
-        notes = CommentNotes(comments_need_snapshot=need_snapshot)
-        text = self._park(tmp_path, notes, "ambiguities_pending_resolution")
+    def test_how_to_answer_names_only_the_resolve_command(self, tmp_path: Path) -> None:
+        text = self._park(tmp_path, CommentNotes(), "ambiguities_pending_resolution")
         section = text.split("### How to answer", 1)[1].split("###", 1)[0]
-        assert f"`cw dev-queue resolve {_TICKET} -c acme`" in section
-        assert ("no snapshot on the row no comment closes" in section) is need_snapshot
-        assert ("owner, member or collaborator" in section) is not need_snapshot
-        assert ("binds whoever wrote it" in section) is need_snapshot
-        assert "The dev-queue row wins point by point over either." in section
-        assert ASSOCIATION_UNKNOWN_HINT not in section
-        hinted = dataclasses.replace(notes, body_association_unknown=True)
+        assert section.strip() == (
+            f"Run `cw dev-queue resolve {_TICKET} -c acme` to answer each numbered "
+            "item above on the dev-queue row (no tracker comment needed)."
+        )
+        hinted = CommentNotes(body_association_unknown=True)
         text = self._park(tmp_path, hinted, "ambiguities_pending_resolution")
         assert (
             "The ticket body's Pre-flight Resolutions section did not bind: "

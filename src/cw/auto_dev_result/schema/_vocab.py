@@ -244,15 +244,6 @@ OPERATOR_UNAVAILABLE_BLOCKER_REASONS: frozenset[str] = frozenset(
         CONFIRM_BACKEND_UNAVAILABLE_BLOCKER_REASON,
     }
 )
-# blocker.reason emitted when a stage finds a destructive directive (delete a
-# remote branch, force-push/rewrite shared history, discard work, close or
-# reopen a ticket) sourced from a tracker comment rather than from the
-# operator directly. Named here because both the producer skills and this
-# registry reference it; see .claude/commands/auto-dev.md's "Comment
-# provenance rule" for the gate itself (#2097).
-DESTRUCTIVE_DIRECTIVE_BLOCKER_REASON: Literal[
-    "destructive_directive_requires_operator"
-] = "destructive_directive_requires_operator"
 # blocker.reason emitted at FINALIZE when the diagnosed root cause of a gate
 # failure is state on origin/main (or another external dependency) that
 # predates this branch's own changes -- a corrupted released CHANGELOG
@@ -378,7 +369,6 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             "fix_loop_pending_dispatch",
             AGENT_BLOCK_BLOCKER_REASON,
             "tool_denied",
-            DESTRUCTIVE_DIRECTIVE_BLOCKER_REASON,
             EXTERNAL_STATE_BLOCKER_REASON,
             # #3041: deferrals still unticketed after finalize's one re-file,
             # or an MCP ID report that failed verification.

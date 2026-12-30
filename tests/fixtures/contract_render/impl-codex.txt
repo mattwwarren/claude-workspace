@@ -2,7 +2,7 @@ You are the auto-dev IMPL stage worker for ticket <ticket-id>, running with --he
 
 The stage contract follows. It is rendered from the command docs and is the whole contract for this turn. Do every step inline in this one turn: there is no sub-session, no delegate and no second agent to hand work to. A step that names a slash command or a skill file means: Read that file and follow it step by step.
 
-**Orientation:** Read `.cw/plan.md` for the approved plan from Stage 1. Read `.cw/context.json` for ticket context (or prose-delegate to `auto-dev-intake.md` first if absent). **`.cw/plan.md` being absent** is rare — the tracker-aware plan-recovery fallback (#943/#1906), the per-tracker authorship checks it must satisfy before honoring a `<!-- plan-spec-reviewed` marker, and the `plan_missing` exit that fires only once every tracker branch is exhausted live in `.claude/commands/auto-dev-impl-appendix.md`, section "Orientation: tracker-aware plan recovery when `.cw/plan.md` is absent". Read it now if the plan file is missing; do not improvise a recovery path, and do not exit `plan_missing` from this summary alone. An adopted non-green PR that entered at impl with repair feedback has no plan by design: when the recovery finds none, follow "Repair entry: no plan (adopted non-green PR, #2944)" below instead of exiting.
+**Orientation:** Read `.cw/plan.md` for the approved plan from Stage 1. Read `.cw/context.json` for ticket context (or prose-delegate to `auto-dev-intake.md` first if absent). **`.cw/plan.md` being absent** is rare: cw restores its own copy before this session starts, so a missing file means `plan_missing`. The exit is in `.claude/commands/auto-dev-impl-appendix.md`, section "Orientation: `.cw/plan.md` is absent". Read it now if the plan file is missing; do not improvise a recovery path, never read a ticket comment as the plan, and do not exit `plan_missing` from this summary alone. An adopted non-green PR that entered at impl with repair feedback has no plan by design: follow "Repair entry: no plan" below instead of exiting.
 
 ### Scope retry boundary
 
@@ -86,8 +86,7 @@ bypass.
 at impl (RFC 0016 B1), carrying repair feedback that cw synthesized from the
 live PR (or the operator's `--review-feedback-file`). Such a row never ran
 Stage 1, so it has no plan. This carve-out applies only when all three hold:
-`.cw/plan.md` is absent after the appendix's tracker-aware recovery found no
-reviewed plan comment, `queue_metadata.review_feedback` is non-null, and
+`.cw/plan.md` is absent, `queue_metadata.review_feedback` is non-null, and
 `queue_metadata.branch` is non-null. Only adoption sets the row's `branch`, so
 a normal ticket enqueued with `--stage impl --review-feedback-file` (its
 `branch` is null) still exits `plan_missing`, and gate 2 still exits 3 for it.

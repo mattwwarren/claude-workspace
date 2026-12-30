@@ -66,7 +66,7 @@ MERGE_CONFLICT_KEY = "merge_conflict"
 # never sets it; cw.plan_ledger owns the value.
 PLAN_OBLIGATIONS_KEY = "plan_obligations"
 # #4598: the comment ids sessions of this ticket reported posting. A comment
-# named here grants nothing; it still counts as an objection or a constraint.
+# named here never binds as the pre-flight resolutions; it is context only.
 POSTED_COMMENT_IDS_KEY = "posted_comment_ids"
 # #4598: true while one of those ids cannot be matched to a comment yet, so on
 # GitHub no comment grants anything. Both keys are absent when they say nothing.
@@ -161,9 +161,8 @@ def build_queue_metadata(task: TicketTask) -> dict[str, object]:
         # #1794: Stage is a StrEnum, so json.dumps renders this as the plain
         # stage value (or null) with no .value call.
         "regressed_into_stage": task.regressed_into_stage,
-        # #1730: sibling per-arrival marker -- true means this re-entry may
-        # carry an operator send-back the review stage must treat as a binding
-        # adjudication input.
+        # #1730: sibling per-arrival marker -- true means this entry is a
+        # re-entry after a regress. It gives no comment authority.
         "pending_operator_comment": task.pending_operator_comment,
         # v7: tracker-neutral plan-approval evidence for the plan stage's
         # Checkpoint 1 (Large-scope carve-out).

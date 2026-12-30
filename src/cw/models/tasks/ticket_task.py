@@ -241,9 +241,8 @@ class TicketTask(BaseModel):
     finalize_regress_merge_conflict_detected: bool = False
     # Per-arrival marker: raised to True by _stage_regress alongside
     # regressed_into_stage above (same stamp point, same unconditional style),
-    # signalling that this re-entry followed a backward move and may therefore
-    # be carrying an operator send-back comment the reviewer must treat as a
-    # BINDING adjudication input rather than background context (GitHub #1730).
+    # signalling that this is a re-entry after a regress (GitHub #1730). It
+    # gives no ticket comment any authority.
     #
     # Consumption timing deliberately DIVERGES from regressed_into_stage, which
     # dispatch/claim.py clears at the very next spawn regardless of stage: this
@@ -258,7 +257,7 @@ class TicketTask(BaseModel):
     # carry a value forward for later comparison -- this marker carries no
     # comparison data of its own. The comment *content* is delivered separately
     # and unconditionally by the review stage's own live-fetch (both backends);
-    # this field only says "treat what you are about to read as elevated".
+    # this field only says that the entry followed a regress.
     pending_operator_comment: bool = False
     # Tracker-neutral record that the PLAN-stage approval gate was released
     # (v35). Stamped by dev_queue/approval.py's _approve_ticket_locked whenever

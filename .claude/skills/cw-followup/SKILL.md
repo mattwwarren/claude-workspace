@@ -15,7 +15,7 @@ A headless `/auto-dev` run ends in one of several sentinel shapes. Each shape ne
 | `shipped` | Print PR URL, confirm auto-merge state. |
 | `no_op` | Close the ticket with a comment citing the satisfying PR. |
 | `merge_gate_blocked` | Rebase the feature branch onto current `origin/main`, force-push, open PR. |
-| `ambiguities_pending_resolution` / `premises_pending_verification` | Answer from the ticket's sources of truth, render a Decisions section, append to the ticket body, re-dispatch. |
+| `ambiguities_pending_resolution` / `premises_pending_verification` | Answer from the ticket's sources of truth, render a Decisions section, record it with `cw dev-queue resolve`, which requeues the row. |
 | `blocked` (real) | Read `blocker.reason` + `details`; triage per `recovery_hint` (re-dispatch, fix, close), escalating only a product/scope fork. |
 | `plan_pending_approval` / `review_pending_approval` | Usually released by a gate recipe. If still parked, approve when within the ticket's agreed scope (never a human-kept gate: `AWAITING_OPERATOR_SIGNOFF`, `finalize_gate_held`, `stage_stop_held`, `scope_hint: large` — notify the human); escalate only scope growth that is a genuine product/scope fork. |
 | `scope_exceeded` / `forbidden_area` | Adjudicate against the ticket's sources of truth; escalate only a genuine product/scope fork. |
@@ -35,7 +35,7 @@ Accepts a single argument identifying the session:
 
 Optional flags from the user:
 - `--dry-run` — describe the action; do not execute side effects.
-- `--auto-accept-defaults` — for ambiguities / premises, take every plan default and append a Decisions section without confirmation. Use it only when every ambiguity's default is backed by the ticket's sources of truth (ticket body, approved plan-of-record, pre-flight resolutions, recorded decisions, linked RFCs and dependency tickets), and cite the source for each; otherwise answer each one yourself or batch the genuine forks to the human.
+- `--auto-accept-defaults` — for ambiguities / premises, take every plan default and record a Decisions section without confirmation. Use it only when every ambiguity's default is backed by the ticket's sources of truth (ticket body, approved plan-of-record, pre-flight resolutions, recorded decisions, linked RFCs and dependency tickets), and cite the source for each; otherwise answer each one yourself or batch the genuine forks to the human.
 
 ## How it works
 
@@ -205,27 +205,37 @@ Git output into the command. The title is passed as one quoted shell argument.
 
 #### `ambiguities_pending_resolution` / `premises_pending_verification`
 
-Render a Decisions section and append it to the ticket body. Save the Step 1 parser output to a scratch file with the Write tool, substitute its path for `<path>`, and run `render_decisions.py` on it:
+Render a Decisions section, fill in the answers, and record it on the dev-queue row. Save the Step 1 parser output to a scratch file with the Write tool, substitute its path for `<path>`, and run `render_decisions.py` on it:
 
 ```bash
 uv run python .claude/skills/cw-followup/scripts/render_decisions.py --input <path>
 ```
 
-Append `--auto-accept-defaults` only when every ambiguity's default is backed by the ticket's sources of truth (cite them). Without `--auto-accept-defaults`, the script leaves each decision as a fill-in stub. Answer each ambiguity / premise yourself from the ticket's sources of truth (ticket body, approved plan-of-record, pre-flight resolutions, recorded decisions, linked RFCs and dependency tickets; verify premises against the code), then substitute the answers into the stub before appending. Only a genuine product/scope fork (a question those sources cannot answer) goes to the human, batched into one `AskUserQuestion` with a recommendation for each.
+Append `--auto-accept-defaults` only when every ambiguity's default is backed by the ticket's sources of truth (cite them). Without `--auto-accept-defaults`, the script leaves each decision as a fill-in stub. Answer each ambiguity / premise yourself from the ticket's sources of truth (ticket body, approved plan-of-record, pre-flight resolutions, recorded decisions, linked RFCs and dependency tickets; verify premises against the code), then substitute the answers into the stub. Only a genuine product/scope fork (a question those sources cannot answer) goes to the human, batched into one `AskUserQuestion` with a recommendation for each.
 
-To append to the ticket body without losing the existing content, read `raw_payload.ticket_id` from the Step 1 JSON, substitute it for `<TICKET>`, and print the current body (read `body` from the printed JSON):
+Then release the park; the orchestrator does this itself (skip only under `--dry-run`). Read `raw_payload.ticket_id` from the Step 1 JSON and substitute it for `<TICKET>`.
+
+At the plan stage, save the answered Decisions section with the **Write tool** to a scratch file and run:
+
+```bash
+cw dev-queue resolve <TICKET> -c <CLIENT> --file <decisions.md>
+```
+
+It records the answers on the row as binding resolutions and requeues it at the same stage, so no ticket-body edit is needed. It also prints a relay block; posting that on the ticket with your tracker's own tool is optional.
+
+At any other stage, fold the binding resolutions into the issue BODY under its single `auto-dev-preflight-resolutions` marker: that fold carries the authority. On a GitHub issue whose author is not an owner, member or collaborator of the repository, a body section there does not bind: record the decision with `cw review constrain` instead. To fold without losing the existing content, print the current body (read `body` from the printed JSON):
 
 ```bash
 gh issue view <TICKET> --repo mattwwarren/claude-workspace --json body
 ```
 
-Use the **Write tool** to author the concatenated result (the existing body above, plus the decisions section) to a scratch file — see CLAUDE.md's **Agent File Operations** rule.
+Use the **Write tool** to author the concatenated result (the existing body above, plus the decisions section) to a scratch file — see CLAUDE.md's **Agent File Operations** rule — and substitute its path for `<body.md>`:
 
 ```bash
-gh issue edit <TICKET> --repo mattwwarren/claude-workspace --body-file /tmp/body.md
+gh issue edit <TICKET> --repo mattwwarren/claude-workspace --body-file <body.md>
 ```
 
-After append, release the park; the orchestrator does this itself (skip only under `--dry-run`). At the plan stage, save the answered Decisions section with the **Write tool** to a scratch file and run `cw dev-queue resolve <TICKET> -c <CLIENT> --file <decisions.md>`: it records the answers on the row as binding resolutions and requeues it at the same stage. It also prints a relay block; posting that on the ticket with your tracker's own tool is optional. At any other stage, run `cw dev-queue requeue <TICKET> -c <CLIENT>` now that the ticket carries the answers. Never `cw dev-queue add` here: a re-add against a parked row is refused.
+Optionally post a short notice comment as a re-read trigger only (the scanner's response-check is blind to body edits), marked per *Posting tracker comments* in `/cw-orchestration`. The comment is never the answer; authority lives in the body fold or the row. Then run `cw dev-queue requeue <TICKET> -c <CLIENT>`. Never `cw dev-queue add` here: a re-add against a parked row is refused.
 
 #### `blocked` (validated, real `AutoDevResult` with `status=blocked`)
 
@@ -235,7 +245,7 @@ When `blocker.reason == "tool_denied"` (issue #182): re-dispatch is the typical 
 
 When `blocker.reason == "codex_must_fix_findings"` (issue #2210): `blocker.details` is the rendered review comment, and it ends in a `### Settle a finding` section carrying one fenced `json` payload per blocking finding (capped at 10; any remainder is listed compactly below them). Those payloads exist so a decision can be recorded permanently instead of the same finding re-parking the next round.
 
-**Adjudicate each finding yourself against the ticket's sources of truth; do not hand the list to a human.** The plan was set before the ticket entered the pipeline. The ticket body, the approved plan-of-record, any `<!-- auto-dev-preflight-resolutions -->` comment that the provenance rule does not read as agent analysis (the unmarked `/harden-ticket` resolutions comment still counts), recorded operator decisions on the ticket, and linked RFCs and dependency tickets are the record of what was agreed. Read them, then put every finding in exactly one bucket:
+**Adjudicate each finding yourself against the ticket's sources of truth; do not hand the list to a human.** The plan was set before the ticket entered the pipeline. The ticket body, the approved plan-of-record, the binding pre-flight resolutions (the comment `cw ticket snapshot --json` reports with `binding: true`, or the body section when it binds), the operator decisions recorded on the dev-queue row, and linked RFCs and dependency tickets are the record of what was agreed. Read them, then put every finding in exactly one bucket:
 
 | Bucket | When | Action |
 |---|---|---|
@@ -286,7 +296,7 @@ The parser blocked because the payload itself was malformed. Show the validation
 Print one summary line followed by any receipts (URLs, branch refs, ticket numbers). Keep it tight — caveman style:
 
 ```
-followup: #185 → premises rendered, ticket body updated, ready for re-dispatch
+followup: <TICKET> → premises answered, recorded on the row, requeued
 followup: #136 → no_op, closed citing PR #154
 followup: #170 → merge_gate_blocked, rebased to origin/main, PR #194 opened
 ```
@@ -334,7 +344,7 @@ Recipe (validated 4× in the 1.1 waves — #387, #552, #554, #558):
 
 ## Out of scope
 
-- Re-dispatch at N>1. For a single ticket the skill prepares the ground (decisions appended, branch rebased) and the orchestrator re-dispatches it; see `/cw-fanout` (#187) for re-dispatching at N>1.
+- Re-dispatch at N>1. For a single ticket the skill prepares the ground (decisions recorded, branch rebased) and the orchestrator re-dispatches it; see `/cw-fanout` for re-dispatching at N>1.
 - Creating new tickets. `/cw-followup` acts on the existing one only.
 - Mutating the sentinel schema. Schema drift surfaces as `validation_failed`; fixing it is a separate ticket.
 

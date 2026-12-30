@@ -26,7 +26,7 @@ from cw.doctor.wedge.blocked_on_user import (
     _check_wedge_dead_session_blocked_on_user,
     _check_wedge_operator_gated_park,
 )
-from cw.models import DevQueueStore, QueueItemStatus
+from cw.models import DevQueueStore, QueueItemStatus, Stage
 from tests._doctor_helpers import stub_daemon_roster
 from tests._ticket_view_helpers import (
     ACME,
@@ -77,6 +77,61 @@ def test_tool_denied_dead_session_row_gets_provenance_recipe(
     assert f"cw dev-queue requeue {ACME_TICKET} -c {ACME}" in recipe
     assert "3 attempt(s)" in recipe
     assert "reap" not in recipe
+    # Only a row command carries the decision; a typed comment directs nothing.
+    assert "type it" not in recipe
+    assert "ticket comment and" not in recipe
+
+
+@pytest.mark.parametrize("stage", [Stage.IMPL, Stage.REVIEW])
+def test_tool_denied_off_plan_row_is_not_sent_to_resolve(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: Stage,
+) -> None:
+    """``resolve`` refuses every stage but plan, so the recipe must not name it."""
+    stub_daemon_roster(tmp_path, monkeypatch)
+    task = make_blocked(
+        session_id="sess-gone",
+        blocked_reason=_TOOL_DENIED_BLOCKER_REASON,
+        stage=stage,
+    )
+    seed_queue([task])
+
+    (finding,) = _dead_findings()
+    target = f"{ACME_TICKET} -c {ACME}"
+    assert (
+        f"cw review constrain {target} --file <decisions.md> "
+        f"followed by cw dev-queue requeue {target}"
+    ) in finding.recipe
+    assert "cw dev-queue resolve" not in finding.recipe
+
+
+def test_tool_denied_finalize_row_is_told_no_row_command_is_read(
+    tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No FINALIZE worker reads a constraint: requeue, or regress to impl."""
+    stub_daemon_roster(tmp_path, monkeypatch)
+    task = make_blocked(
+        session_id="sess-gone",
+        blocked_reason=_TOOL_DENIED_BLOCKER_REASON,
+        stage=Stage.FINALIZE,
+    )
+    seed_queue([task])
+
+    (finding,) = _dead_findings()
+    target = f"{ACME_TICKET} -c {ACME}"
+    assert (
+        "then correct the cause of the denial (the text the denial cites) and run "
+        f"cw dev-queue requeue {target}; no row command records a decision the "
+        "finalize stage reads. "
+    ) in finding.recipe
+    assert (
+        f"cw review constrain {target} --file <decisions.md> "
+        f"followed by cw dev-queue requeue {target} --stage impl --regress"
+    ) in finding.recipe
+    assert "record the decision with" not in finding.recipe
+    assert "cw dev-queue resolve" not in finding.recipe
 
 
 @pytest.mark.parametrize("reason", [None, "agent_block", "plan_unsound"])

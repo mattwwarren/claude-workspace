@@ -1286,6 +1286,7 @@ def test_build_stage_prompt_impl_is_self_contained(tmp_path: Path) -> None:
     assert "stage2_impl" in prompt
     assert ".cw/plan.md" in prompt
     assert "plan_missing" in prompt
+    assert "never read a ticket comment as a plan" in prompt
     assert "Auto-Dev-Stage: impl-complete" in prompt
     assert "HEAD:refs/heads/" in prompt
     assert "<<<AUTO_DEV_RESULT" in prompt

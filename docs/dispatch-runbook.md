@@ -1266,8 +1266,8 @@ directly (see §6 in [`session-disposition.md`](session-disposition.md)).
 | `shipped` | Done. PR is live with auto-merge armed only where the repository permits it; CI wait is orchestrator concern. |
 | `stage_complete` | No action — ordinary staged advance (one of HARDEN/PLAN/IMPL/REVIEW finished cleanly); dispatch auto-advances the ticket to the next stage. Seeing it parked is abnormal — see §6/§7 recovery. |
 | `no_op` | Done. Ticket already satisfied; the orchestrator closes it as completed with a citation (`/cw-followup`). |
-| `ambiguities_pending_resolution` | The orchestrator resolves the ambiguities against the ticket's sources of truth (a genuine product/scope fork is batched into one question for the human), writes the answers to a decisions file, and runs `cw dev-queue resolve <T> -c <client> --file <decisions.md>` from the orchestrator session: it records them on the row as binding resolutions and requeues at the plan stage. It prints a relay block and posts nothing; posting that block with your tracker's own tool is an optional mirror. Fallback: post a `Pre-flight Resolutions` comment on the issue, then `cw dev-queue requeue`. |
-| `premises_pending_verification` | The orchestrator verifies the flagged premises and records the results with `cw dev-queue resolve <T> -c <client> --file <decisions.md>`, which requeues at the plan stage. Fallback: record the results on the issue, then re-dispatch. |
+| `ambiguities_pending_resolution` | The orchestrator resolves the ambiguities against the ticket's sources of truth (a genuine product/scope fork is batched into one question for the human), writes the answers to a decisions file, and runs `cw dev-queue resolve <T> -c <client> --file <decisions.md>` from the orchestrator session: it records them on the row as binding resolutions and requeues at the plan stage. It prints a relay block and posts nothing; posting that block with your tracker's own tool is an optional mirror. A comment on the ticket answers nothing. |
+| `premises_pending_verification` | The orchestrator verifies the flagged premises and records the results with `cw dev-queue resolve <T> -c <client> --file <decisions.md>`, which requeues at the plan stage. |
 | `plan_pending_approval` | Usually released automatically by the `auto_adopt_clean_plan` gate recipe (on by default) unless it touches a forbidden area or carries `scope_hint: large`. If it stays parked: only parks for **large** (or unresolved) scope tier — a small-tier plan advances unattended. For a forbidden-area or recipes-disabled park, the orchestrator reads the plan comment, verifies it is faithful to the ticket, then runs `cw dev-queue approve <T> -c <client>`. A `scope_hint: large` park is the operator's own opted-in human gate: the orchestrator notifies the human and does not approve it. The approval is recorded on the dev-queue row (`plan_approved_at`) and reaches the re-dispatched plan stage via `queue_metadata` on every tracker; `approve` also prints an audit-only `<!-- auto-dev-plan-approved: <sha> -->` comment that names the approved draft's fingerprint (the unbound `<!-- auto-dev-plan-approved -->` when no valid fingerprint is recorded). cw posts and queues nothing: post the printed text with your tracker's own tool if you want the ticket to show the approval. It ends with the agent marker, and nothing reads it back as approval evidence — the evidence is the row's `plan_approved_at` and `plan_approved_fingerprint`. Advances to impl only once the plan is quality-reviewed (both signoff markers present); otherwise `approve` re-queues at plan stage to run Plan Quality Review first (#968). |
 | `review_pending_approval` | Usually released automatically by the `auto_approve_clean_review` gate recipe (on by default) unless health is degraded, a forbidden area is touched, or it carries `scope_hint: large`. If it stays parked: only parks for large (or unresolved) tier, except the finalize park (`stage_reached: "stage4a_merge_gate"`, see "Which verb for which park" below), which parks at any tier because a finalize Step 4.0b stale-tip park carries the ticket's real tier (#2911). For a degraded-health, forbidden-area or recipes-disabled park, the orchestrator verifies the pushed branch diff and gates, then runs `cw dev-queue approve` to advance to FINALIZE (which creates the PR) — or ships it directly (§9.4) and cancels the task. Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`. Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml` in your current directory. A `scope_hint: large` park is the operator's own opted-in human gate: the orchestrator notifies the human and neither approves nor ships it. With signoff configured, `approve` re-routes to `AWAITING_OPERATOR_SIGNOFF`; approve again (§2). |
 | `merge_pending` | PR created but CI/merge gate not yet cleared (#899). Not a failure — the task parks with `pr_url` preserved; monitor the PR. Do **not** re-dispatch. Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`. Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml` in your current directory. |
@@ -1437,9 +1437,9 @@ every refusal names the right one for the row (`Run: ...`), and
   `cw dev-queue requeue <T> -c <C> --stage review` (`--stage finalize` on a
   lane with no review stage); do not re-run IMPL.
 - `ambiguities_pending_resolution` / `premises_pending_verification`:
-  at the plan stage, `resolve --file <decisions.md>` (records the answers on
-  the row and requeues); otherwise answer or verify on the ticket, then
-  `requeue`.
+  these are plan-stage parks; `resolve --file <decisions.md>` records the
+  answers on the row and requeues it. An answer written on the ticket settles
+  nothing.
 - `merge_gate_blocked` / `stale_dispatch`: merge or close the open PR, then
   `requeue`.
   Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge
@@ -1794,8 +1794,8 @@ the worker starts, on every backend. A plan file that exists is never overwritte
   An approve or a forward requeue that hits the same failure prints the error and
   changes nothing; run it again after the fix.
 - **Rows with no fingerprint** (planned before the upgrade, or released with no
-  readable plan) recover as before: codex from the outbox, then the ticket
-  snapshot; claude-native and opencode from the ticket comment.
+  readable plan): codex recovers from the outbox; claude-native and opencode
+  block `plan_missing`. No lane reads a plan from a ticket comment.
 - **Downgrades.** `plan_copy_fingerprint` arrived at dev-queue schema v69. An
   older cw that resaves the queue drops it, and the row returns to that older
   recovery. The copy files are left in place, unread.
@@ -2067,24 +2067,24 @@ The author counts too. On GitHub the comment, or the issue whose body carries th
 section, must be written by an owner, member or collaborator of the repository.
 On a declared non-GitHub tracker any commenter qualifies, with or without
 `operator_ids`. A client with no `tracking.primary.system` may bind nothing from
-the ticket, so declare it. Each marker that does not bind adds a
-`preflight-resolutions-unbound: <comment id|body> reason=<reason>` friction line.
+the ticket, so declare it. Each marker comment that does not bind adds a
+`preflight-resolutions-unbound: <comment id> reason=<reason>` friction line. A body
+section that does not bind adds `preflight-resolutions-unbound: body`, with no reason.
 When the row also holds `cw dev-queue resolve` answers, the plan gets both and the
 row wins point by point.
 
 **A hand-written resolutions comment without the marker is advisory, not
 binding — and nothing reports that.** The comment still reads as authoritative
 to a human, and plan agents frequently comply anyway on their own judgment,
-which is what makes the omission so hard to notice. Ordinary tickets often
-converge fastest by dispatching first and answering the consolidated park, so
-the hand-written path is common — append the marker when you use it.
+which is what makes the omission so hard to notice. Write the marker comment
+before a row is parked. Ordinary tickets often converge fastest by dispatching
+first; answer their consolidated park with `cw dev-queue resolve`, not with a
+comment.
 
 Two consequences worth knowing:
 
-- **Exactly one marker-bearing source per ticket.** Two trip a multi-marker
-  gate. When re-resolving on a later round, post one consolidated comment
-  restating every prior resolution plus the new ones, and leave the earlier
-  unmarked comments as history. A marker-bearing body section
+- **One marker-bearing source binds.** The newest binding comment wins over an
+  older one. A marker-bearing body section
   whose issue author qualifies is authoritative when both channels carry it; one
   whose author does not qualify binds nothing and hides no comment.
 - **"Missing `## Pre-flight Resolution Conformance` section" is a false
@@ -3024,9 +3024,10 @@ Two opencode pre-flight refusals fire before any agent runs (RFC 0018 B1; since 
   stage, without a warning. Fix: set `executors.finalize` to `claude-native`,
   then `cw dev-queue requeue`.
 - **Plan marker (a convention, not a refusal).** The opencode PLAN writes a cw-owned `<!-- cw-opencode-plan:
-  <ticket> -->` marker as the last line of its audit-copy comment; the opencode
-  IMPL prompt reads it alongside the claude-native `<!-- plan-spec-reviewed`
-  marker. PLAN never writes a review sign-off marker.
+  <ticket> -->` marker as the last line of its audit-copy comment, as
+  bookkeeping. The opencode IMPL prompt reads no plan from a comment: it reads
+  `.cw/plan.md`, and blocks `plan_missing` when that file is absent. PLAN never
+  writes a review sign-off marker.
 
 #### Parked `stage_unsupported` and `clean_review_unsupported_backend` rows (#2797)
 
@@ -4884,16 +4885,17 @@ otherwise byte-identical. The rest depends on the direction:
 
 #### Review-stage send-back: what actually reaches the worker (#1730)
 
-Posting a send-back comment on the ticket and then requeuing does **not**, on
-its own, guarantee the worker reads it. Stage 0 does not re-run between
+A send-back comment on the ticket directs no edit and settles nothing: every
+stage reads ticket comments as context. To make a send-back bind, record it on
+the row with `cw review constrain` (or `cw dev-queue resolve` at a plan park,
+`cw review settle` for a finding) and then requeue. Stage 0 does not re-run between
 pipeline stages, so `.cw/context.json`'s cached `comments` array is only as
 fresh as the last stage that rewrote it. What each stage does on re-entry:
 
 - `plan` — live-fetches comments and body on every invocation
-  (`auto-dev-plan.md`, "Comments and body are live, not cached"). A send-back
-  always lands.
+  (`auto-dev-plan.md`, "Comments and body are live, not cached").
 - `impl` — live-fetches comments on every invocation and rewrites the cached
-  array (`auto-dev-impl.md`, #1794). A send-back always lands.
+  array (`auto-dev-impl.md`, #1794).
 - `review` — live-fetches comments on every invocation (#1730), on **both**
   execution backends: `claude-native` inlines them into every reviewer prompt
   as Business Context, and `codex` inlines them via
@@ -5810,7 +5812,7 @@ document; cw, outside the turn, does everything else:
   `kind: plan`, never a row hold. Delivery lags by up to one dispatch tick. On a non-GitHub
   tracker `.cw/plan.md` in the reused worktree is the only durable copy; codex
   IMPL recovers a missing one from the outbox entry, never from a ticket comment.
-- **Approval evidence (#3465).** A large codex PLAN is approved by `cw dev-queue approve` only, and only while the plan's fingerprint equals the one that approval recorded. No ticket comment approves it: the `<!-- auto-dev-comment-approval -->` token and the operator-authority alternate are gone (#4654). An answer or a revision that changes the plan needs a new approval.
+- **Approval evidence (#3465).** A large codex PLAN is approved by `cw dev-queue approve` only, and only while the plan's fingerprint equals the one that approval recorded. No ticket comment approves a plan (#4654). An answer or a revision that changes the plan needs a new approval.
 - **Origin sync (#3465).** Before a codex PLAN turn, cw fetches the default branch once (60-second bound, fails open with a WARNING). A local default branch that is ahead of or diverged from origin blocks `local_main_diverged_from_origin` at `stage1_pre_flight`; behind-only is re-read three times at 30-second intervals before it blocks.
 - **Deferred.** The operator-answer fold and the ticket-quote pre-pass (#3909), and the Stage-0 dependency check before a codex PLAN turn (#3912).
 
@@ -6719,7 +6721,7 @@ reason. Wait for the annotation to clear; only a tick line still reading
   auto-requeue (§11.1). At most three rows park per tick; if `sessions.json`
   is empty or missing and more than three bound rows would park, reconcile
   parks none and logs a WARNING (inspect `sessions.json` before acting).
-- `blocked_reason: tool_denied` with a dead session (#2617) is a class-5 finding with a provenance recipe, not the generic reap hint. The auto-mode classifier denied a tool call, often because an unmarked ticket comment that says it was relayed by an orchestrator steered the worker. Check the ticket's comments first, record the decision with `cw dev-queue resolve`, or have the operator type it as a comment, then `cw dev-queue requeue`. A plain `cw doctor --reap` revert is the same as a requeue and re-dispatches into the same denial when the cause is provenance.
+- `blocked_reason: tool_denied` with a dead session (#2617) is a class-5 finding with a provenance recipe, not the generic reap hint. The auto-mode classifier denied a tool call, often because an unmarked ticket comment that says it was relayed by an orchestrator steered the worker. Check the ticket's comments first. At the plan stage, record the decision with `cw dev-queue resolve`, which also requeues the row; `resolve` refuses any other stage. At the impl and review stages, use `cw review constrain` followed by `cw dev-queue requeue`. At every other stage (finalize included), no row command records a decision that stage reads: correct the cause of the denial (the text the denial cites), then `cw dev-queue requeue <T> -c <C>`; when the remedy is a code change, use `cw review constrain` followed by `cw dev-queue requeue <T> -c <C> --stage impl --regress`. A denial unrelated to provenance needs only the requeue. A plain `cw doctor --reap` revert is the same as a requeue and re-dispatches into the same denial when the cause is provenance.
 - A `session.needs_attention` with `paused_status=running_row_no_session`
   (#2715) is page-only: a RUNNING row has had **no session bound** for at
   least 30 seconds after its claim. Nothing was changed. Read the breadcrumbs

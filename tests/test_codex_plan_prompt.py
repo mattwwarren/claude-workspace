@@ -13,7 +13,6 @@ import pytest
 import cw
 import cw.codex_plan._prompt as prompt_module
 from cw.bindings_block import BINDINGS_BEGIN, render_bindings_block
-from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
 from cw.codex_plan._prompt import (
     AGENT_ANALYSIS_LABEL,
     COMMENTS_GRANT_NOTHING_RULE,
@@ -37,7 +36,7 @@ from cw.gh import (
     AGENT_COMMENT_MARKER,
     PIPELINE_FIXED_HEADERS,
 )
-from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX
+from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX, RESOLUTIONS_MARKER
 from cw.models import CODEX_BACKEND, Stage
 from cw.models.bindings import Harness
 from cw.models.operator_resolution import OperatorResolution
@@ -710,25 +709,35 @@ def test_a_linear_park_says_what_a_comment_can_do(
     h.run()
     text = park_text(h)
     assert "No ticket comment approves a plan." in text
-    assert _LINEAR_ANSWER in text
+    assert _answer_section(text) == _RESOLVE_ONLY
 
 
-_LINEAR_ANSWER = "On this tracker a ticket comment closes an item only when"
+#: The whole answer section of a park, on every tracker.
+_RESOLVE_ONLY = "to answer each numbered item above on the dev-queue row"
+
+
+def _answer_section(text: str) -> str:
+    """The ``How to answer`` text with its command and closing words removed."""
+    section = text.split("### How to answer", 1)[1].split("###", 1)[0]
+    words = " ".join(section.split())
+    assert words.startswith("Run `cw dev-queue resolve ")
+    assert words.endswith(" (no tracker comment needed).")
+    return words.split("` ", 1)[1].removesuffix(" (no tracker comment needed).")
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")
-def test_a_linear_decision_park_says_what_a_comment_can_do(
+def test_a_linear_decision_park_names_only_resolve(
     linear_run: Callable[..., PlanHarness],
 ) -> None:
     h = linear_run([])
     add_turn(h.runner, PLAN)
     stations(h, reviewer=[gap_and_decision()])
     assert h.run().status == "ambiguities_pending_resolution"
-    assert _LINEAR_ANSWER in park_text(h)
+    assert _answer_section(park_text(h)) == _RESOLVE_ONLY
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")
-def test_a_linear_blocked_round_says_what_a_comment_can_do(
+def test_a_linear_blocked_round_names_only_resolve(
     linear_run: Callable[..., PlanHarness],
 ) -> None:
     h = linear_run([])
@@ -744,11 +753,11 @@ def test_a_linear_blocked_round_says_what_a_comment_can_do(
         )
     )
     assert h.run().status == "blocked"
-    assert _LINEAR_ANSWER in park_text(h)
+    assert _answer_section(park_text(h)) == _RESOLVE_ONLY
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")
-def test_a_github_park_keeps_its_answer_text(
+def test_a_github_park_names_only_resolve(
     harness: Callable[..., PlanHarness],
 ) -> None:
     h = harness()
@@ -761,9 +770,7 @@ def test_a_github_park_keeps_its_answer_text(
         )
     )
     h.run()
-    text = " ".join(park_text(h).split())
-    assert "comment by an owner, member or collaborator of the repository" in text
-    assert "did not bind" not in text
+    assert _answer_section(park_text(h)) == _RESOLVE_ONLY
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")

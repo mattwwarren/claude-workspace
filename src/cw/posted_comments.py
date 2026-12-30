@@ -5,10 +5,12 @@ forgot to mark looks operator-typed. The session reports the ids it posted
 (``AutoDevResult.posted_comment_ids``) and cw keeps them on the ticket's queue
 rows (:attr:`cw.models.TicketTask.posted_comments`). This module owns that list.
 
-**A claim only restricts.** A claimed comment cannot approve, supply
-resolutions, settle an item or waive a finding. It still counts as an objection
-and a constraint, and it still makes earlier work stale. Reporting another
-person's comment therefore costs them a grant, never an objection.
+**A claim only restricts.** A claimed comment cannot supply the binding
+pre-flight resolutions, and like any other comment it approves, answers and
+waives nothing; a stage may read it as context. The codex fix loop's
+constraint read ignores claims (:mod:`cw.codex_fix_loop`), so a claim never
+removes a prohibition the resolutions carry. Reporting another person's comment
+therefore costs them the binding, never a prohibition.
 
 **An unresolved claim holds comment grants.** On GitHub a claim that is not a
 node id (a URL or a number) cannot be compared to a comment, so while a row

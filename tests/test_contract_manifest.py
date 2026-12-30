@@ -2204,25 +2204,6 @@ def test_the_origin_sync_cells_point_at_their_code(
     assert (cell.ref.path, cell.ref.symbol) == (path, symbol)
 
 
-@pytest.mark.parametrize(
-    "element_id",
-    [
-        "orch.fast-path-composition-requires-third-condition",
-        "orch.impl-stage-consumption",
-        "orch.operator-authority-delta",
-        "plan.comment-path-approval-token-grammar-closed",
-        "plan.no-double-duty",
-        "plan.operator-authority-delta-alternate",
-        "plan.staleness-guard",
-    ],
-)
-def test_the_comment_authority_cells_are_not_applicable(element_id: str) -> None:
-    """#4654: cw takes no authority from a comment, so these rules bind nothing."""
-    cell = _real_cell(element_id, CODEX_BACKEND)
-    assert isinstance(cell, NotApplicableDisposition)
-    assert cell.reason.strip()
-
-
 def test_the_unmerged_dependency_cell_stays_deferred_to_its_debt_ticket() -> None:
     """Stage-0 dependency checks are not part of #3465: they are #3912."""
     cell = (
@@ -2239,18 +2220,13 @@ _GATE_SYMBOL = "check_large_tier_approval"
 _STALE_ROW_ONLY_NOTE = "row-path exact fingerprint equality only"
 _NO_COMMENT_NOTE = "no comment approves"
 
-#: The five codex cells that once said "row-path exact fingerprint equality
+#: The four codex cells that once said "row-path exact fingerprint equality
 #: only" (#3465): each with its ref (path, symbol) and the clause its note now
 #: carries.
-_FIVE_APPROVAL_NOTE_CELLS = {
+_FOUR_APPROVAL_NOTE_CELLS = {
     "plan.checkpoint-1": (_GATES, _GATE_SYMBOL, _NO_COMMENT_NOTE),
     "plan.headless-plan-approval": (_GATES, _GATE_SYMBOL, _NO_COMMENT_NOTE),
     "plan.fingerprint-mismatch-sub-case": (_GATES, _GATE_SYMBOL, _NO_COMMENT_NOTE),
-    "plan.row-delivered-revisions-never-use-operator-authority-delta": (
-        _GATES,
-        _GATE_SYMBOL,
-        "no path approves by an operator-authority alternate",
-    ),
     "plan.independent-of-approval-fingerprint": (
         _GATES,
         _GATE_SYMBOL,
@@ -2259,9 +2235,9 @@ _FIVE_APPROVAL_NOTE_CELLS = {
 }
 
 
-@pytest.mark.parametrize("element_id", sorted(_FIVE_APPROVAL_NOTE_CELLS))
-def test_the_five_approval_cells_carry_the_reworded_notes(element_id: str) -> None:
-    path, symbol, clause = _FIVE_APPROVAL_NOTE_CELLS[element_id]
+@pytest.mark.parametrize("element_id", sorted(_FOUR_APPROVAL_NOTE_CELLS))
+def test_the_four_approval_cells_carry_the_reworded_notes(element_id: str) -> None:
+    path, symbol, clause = _FOUR_APPROVAL_NOTE_CELLS[element_id]
     cell = _manifest().elements[element_id].cells[CODEX_BACKEND]
     assert isinstance(cell, ImplementedDisposition), element_id
     assert isinstance(cell.ref, CodeRef)

@@ -1,8 +1,8 @@
 """Guard tests: round-qualified settled-marker ids and the fingerprint settle (#2626).
 
 Pure-markdown assertions over ``auto-dev-plan.md`` and its appendix, in the
-per-feature style of ``test_plan_comment_approval_token.py``; helpers and
-anchors are imported from ``test_plan_stage_settlement`` rather than re-derived.
+per-feature style of ``test_plan_stage_settlement.py``; helpers and
+anchors are imported from there rather than re-derived.
 
 Background: ``<n>`` restarts at 1 in every park comment, so a bare ``A1`` settled
 by round 1 made round 2's unrelated item 1 read as already settled. The
@@ -29,7 +29,7 @@ from tests.test_plan_stage_settlement import (
 )
 
 GRAMMAR_ANCHOR = f"**Settlement marker grammar (`{SETTLED_MARKER}`, #1683).**"
-ROUND_QUALIFIED_ANCHOR = "**Round-qualified item ids (#2626).**"
+ROUND_QUALIFIED_ANCHOR = "**Round-qualified item ids.**"
 SETTLE_ANCHOR = "> **Fingerprint settle (#2626).**"
 ORDINAL_ANCHOR = "**Park ordinal and item ids.**"
 
@@ -175,12 +175,6 @@ def test_step5_marker_and_settled_entry_carry_the_full_id_friction_line_unchange
     assert "`plan-stage item settled: <item id> → <marker value> — round <N>`" in step5
 
 
-def test_plain_comment_answers_still_accepted() -> None:
-    assert "No marker, no required format — plain natural language." in (
-        _step1c0_block()
-    )
-
-
 # ---------------------------------------------------------------------------
 # Defect 2: the fingerprint settle on outcomes the cap check does not reach.
 # ---------------------------------------------------------------------------
@@ -256,7 +250,7 @@ def test_round_counter_paragraph_still_says_autocontinue_never_increments() -> N
 
 
 def test_step1c0_step0_names_both_persistence_points() -> None:
-    step0 = _step_item(_step1c0_block(), "0. **Fingerprint read (#2154).**")
+    step0 = _step_item(_step1c0_block(), "0. **Fingerprint read.**")
     assert "persisted by the Pre-branch seam, not here" in step0
     assert "cap check's own tracker-state-delta reset step on the three EXIT" in step0
     assert "*Fingerprint settle* on AUTO-CONTINUE and the stub check's hard-EXIT" in (

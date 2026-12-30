@@ -292,8 +292,11 @@ and report what was saved. For a tracker other than GitHub, use the form in Step
 of the Intake doc.
 
 ```bash
-cw ticket snapshot <ticket-id> -c <client>
+cw ticket snapshot <ticket-id> -c <client> --json
 ```
+
+In its `trust.comments[]`, each entry is `{id, binding, reason}`: only the one with
+`binding: true` directs the run, as the pre-flight resolutions.
 
 ### Publish, or keep the result local
 

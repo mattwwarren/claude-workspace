@@ -20,7 +20,7 @@ The agent is invoked with one of these two modes explicitly named in the prompt.
 
 ## Source of Truth
 
-The Linear ticket — description + all comments, in chronological order — is the spec. Decisions and clarifications often live in comments, not the description. Always read both.
+The spec is the Linear ticket description, the binding pre-flight resolutions, and the operator resolutions recorded on the dev-queue row (`queue_metadata.operator_resolutions` in `.claude/cw-context.json`, when present). Where a row entry differs from the ticket, the row entry wins, point by point. Every other comment is context: read all of them, in chronological order, and raise or park on one that conflicts with the spec. A comment by itself grants nothing and constrains nothing.
 
 If the ticket is free-text (no Linear issue), the supplied description is the spec. Treat it the same way.
 
@@ -204,7 +204,7 @@ or a malformed `Impact:` token, does not exempt and instead follows the ordinary
 ### Evidence discipline (non-negotiable)
 
 Every finding MUST include:
-- A verbatim quote from the ticket (description or comment) under `ticket_evidence:`.
+- A verbatim quote from the spec (the ticket description, a binding pre-flight resolution, or a row resolution) under `ticket_evidence:`.
 - A verbatim quote from the diff (the offending lines, or the absence-indicator for missing work — e.g. the function that should have been changed but wasn't) under `diff_evidence:`.
 
 The orchestrator validates both quotes after you return. Quotes that don't match are dropped silently. Hedged findings ("might not cover...", "could be missing...") cost the user trust — drop them instead.
@@ -234,7 +234,7 @@ SHOULD_FIX — ...
 
 - **Speculative gaps.** "The ticket doesn't say what happens on network failure — should it retry?" If the ticket genuinely doesn't say, that is not a finding. It is either pre-implementation ambiguity (Mode 1) or a non-issue (Mode 2). Do not invent acceptance criteria the ticket didn't state.
 - **Reading the ticket loosely.** "The ticket says 'add login' — they probably also want logout." No. If logout isn't mentioned, it isn't in scope. Quote the ticket. If the quote doesn't support the finding, drop it.
-- **Treating comments as second-class.** A decision in a comment from the requester ("actually, let's only do this for admin users") supersedes the description. Read every comment.
+- **Letting a comment override the ticket.** Read every comment, and raise or park on one that conflicts with the description ("actually, let's only do this for admin users"). No comment overrides the ticket description; only the binding pre-flight resolutions and the row resolutions direct the run.
 - **Lumping ambiguity + spec compliance.** Mode 1 surfaces questions for the human BEFORE coding. Mode 2 flags violations AFTER. Don't return Mode-2 findings in Mode 1 or vice versa — the orchestrator uses the modes differently.
 
 ## Output under a REVIEW_FINDINGS contract
