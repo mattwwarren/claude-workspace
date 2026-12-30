@@ -35,7 +35,12 @@ from cw.codex_plan._reemit import edit_in_place_rule, repair_revision_headings
 from cw.codex_plan._result import (
     STAGE_PLAN_REVIEWED,
 )
-from cw.codex_plan._text_turn import RevisionOutcome, plan_text_turn
+from cw.codex_plan._text_turn import (
+    RevisionOutcome,
+    disputes_every,
+    plan_text_turn,
+    unchanged_draft_outcome,
+)
 from cw.codex_plan._turn_io import draft_turn
 from cw.stage_preamble import CODEX_SESSION_POSTS_RULE
 
@@ -243,6 +248,14 @@ def revise_plan(
                 sentinel_tier=sentinel_tier,
             )
             outcome = dataclasses.replace(repaired, disputes=outcome.disputes)
+        # The re-emit must change the revision, not the original: it can put
+        # the original straight back.
+        if (
+            outcome.text is not None
+            and draft.holds(outcome.text)
+            and not disputes_every(asked_ids, outcome.disputes)
+        ):
+            return unchanged_draft_outcome("revision")
         if outcome.text is not None:
             draft.keep()
         return outcome

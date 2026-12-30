@@ -679,6 +679,24 @@ def test_a_resolutions_revision_that_changes_nothing_uses_the_attempt(
     assert h.plan_calls == []
 
 
+def test_a_heading_only_revision_repaired_back_uses_the_attempt(
+    harness: Callable[..., Harness],
+) -> None:
+    """The re-emit restores the original draft, so nothing was revised (#4601)."""
+    h = harness(task_updates={**_approve(), **_rows("use redis")})
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    _revision(h, BODY.replace("## Non-Goals", "## Non-goals"))
+    h.runner.add(stdin_contains(REEMIT_HEADER), revise_turn_result(BODY))
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "agent_block"
+    assert "codex_plan_artifact_missing" in result.blocker.details
+    assert len(_revoked()) == 1
+    assert _book(h).attempted == ResolutionsAttempt(_row_source(), "failed")
+    assert h.draft_path().read_text(encoding="utf-8").endswith(BODY)
+
+
 @pytest.mark.parametrize("written", [REVISED, None], ids=["wrote", "wrote-nothing"])
 @pytest.mark.parametrize("reason", ["plan_missing_context", "plan_draft_unwritable"])
 def test_a_resolutions_revision_blocker_releases_the_reservation(

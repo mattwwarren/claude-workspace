@@ -116,6 +116,24 @@ def _refusal_of(turn: CodexRunResult) -> str | None:
     return None
 
 
+def disputes_every(
+    asked_ids: Sequence[str], disputes: Sequence[FindingDispute]
+) -> bool:
+    """Whether *disputes* answer every finding asked, so the draft may stay."""
+    kept, _ = kept_disputes(asked_ids, disputes)
+    return bool(asked_ids) and set(asked_ids) <= kept.keys()
+
+
+def unchanged_draft_outcome(label: str) -> RevisionOutcome:
+    """The outcome of a *label* turn that left no new draft behind."""
+    return RevisionOutcome(
+        None,
+        f"{CODEX_PLAN_ARTIFACT_MISSING}: the {label} turn left "
+        f"{PLAN_DRAFT_RELATIVE_PATH} missing or unchanged",
+        artifact_missing=True,
+    )
+
+
 def _parse(content: str | None, *, disputing: bool) -> ReviseTurnDocument | None:
     if content is None or not content.strip():
         return None
@@ -217,17 +235,11 @@ def _accept(
     disputes: tuple[FindingDispute, ...] = ()
     if isinstance(document, DisputingReviseDocument):
         disputes = tuple(document.disputes or ())
-    kept, _ = kept_disputes(asked_ids, disputes)
-    all_disputed = bool(asked_ids) and set(asked_ids) <= kept.keys()
-    body = _adopted(run, draft, label=label, require_change=not all_disputed)
+    require_change = not disputes_every(asked_ids, disputes)
+    body = _adopted(run, draft, label=label, require_change=require_change)
     if body is None:
         run.posts.add(document.posted_comment_ids, document.post_failure_reason)
-        return RevisionOutcome(
-            None,
-            f"{CODEX_PLAN_ARTIFACT_MISSING}: the {label} turn left "
-            f"{PLAN_DRAFT_RELATIVE_PATH} missing or unchanged",
-            artifact_missing=True,
-        )
+        return unchanged_draft_outcome(label)
     draft.keep()
     run.posts.report(
         document.posted_comment_ids,
@@ -242,6 +254,8 @@ __all__ = [
     "DISPUTING_REVISE_TURN_SCHEMA",
     "REVISE_TURN_SCHEMA",
     "RevisionOutcome",
+    "disputes_every",
     "plan_text_turn",
     "refusal_block",
+    "unchanged_draft_outcome",
 ]
