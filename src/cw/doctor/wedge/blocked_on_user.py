@@ -36,7 +36,7 @@ from cw.doctor.wedge._constants import (
     _WEDGE_OPERATOR_GATED_PARK,
     _WEDGE_TERMINAL_SIBLING,
 )
-from cw.models import QueueItemStatus, ReapReason, occupies_lane_slot
+from cw.models import QueueItemStatus, ReapReason, Stage, occupies_lane_slot
 from cw.models.session import session_statuses_by_id
 from cw.native_daemon import get_native_daemon_client
 from cw.reconcile._shared import resolve_session_for_task
@@ -121,6 +121,21 @@ def _is_tool_denied_park(task: TicketTask) -> bool:
     return task.blocked_reason == _TOOL_DENIED_BLOCKER_REASON
 
 
+def _record_decision_step(task: TicketTask) -> str:
+    """The row command that records the operator decision at *task* stage.
+
+    ``cw dev-queue resolve`` accepts only a plan-stage park and requeues the row
+    itself. Any other stage records a constraint, then requeues.
+    """
+    target = f"{task.ticket_id} -c {task.client}"
+    if task.stage == Stage.PLAN:
+        return f"cw dev-queue resolve {target} --file <decisions.md>"
+    return (
+        f"cw review constrain {target} --file <decisions.md> "
+        f"followed by cw dev-queue requeue {target}"
+    )
+
+
 def _tool_denied_recipe(task: TicketTask) -> str:
     """Recipe for a ``tool_denied`` dead-session row (#2617).
 
@@ -138,8 +153,7 @@ def _tool_denied_recipe(task: TicketTask) -> str:
         "session: the Comment provenance rule in docs/headless-contract.md section 14 "
         "treats it as agent analysis, so the worker rightly refused to act on it. "
         "Read the denial in the parked session's blocker (cw session result <ref>), "
-        f"then record the decision with cw dev-queue resolve {task.ticket_id} "
-        f"-c {task.client} --file <decisions.md>. "
+        f"then record the decision with {_record_decision_step(task)}. "
         "A denial unrelated to provenance clears with "
         f"cw dev-queue requeue {task.ticket_id} -c {task.client}."
     )
