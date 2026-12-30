@@ -388,7 +388,10 @@ the context key and the prompt carry the same bytes. REVIEW stages carry no bloc
 
 A client with no `bindings` is read from the project tracker: `github-issues`
 gets the `gh` lines, any other system gets the generic MCP line with no tool
-names, and no tracker at all gets "Tracker unknown".
+names, and no tracker at all gets "Tracker unknown". Codex PLAN is the one
+exception: it treats an unset tracker as GitHub, so its block names the
+`gh issue view` read, the posting commands, and `--from-json -` for
+`cw ticket snapshot`, which does not fetch for an unset tracker (#4601).
 
 **Migrated `tracker_mcp_gate` on a GitHub-tracker client.** A leftover gate on
 a GitHub client remains inert, as before. Its migrated binding (MCP realization,

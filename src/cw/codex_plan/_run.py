@@ -393,7 +393,10 @@ class _Run:
                 docs_root=docs_root,
                 resume=resume,
                 bindings_block=bindings_block_for(
-                    self.client, Harness.CODEX, self.task.ticket_id
+                    self.client,
+                    Harness.CODEX,
+                    self.task.ticket_id,
+                    unset_reads_gh=True,  # as mcp_target reads it
                 ),
                 facts=facts,
                 claimed_ids=claimed_ids(self.task),

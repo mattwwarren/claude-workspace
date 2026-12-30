@@ -324,7 +324,7 @@ def _post_commands(ticket_id: str, client_name: str, options: str = "") -> str:
     post = f'cw post-comment {ticket_id} -c {client_name}{options} --body-file "$body"'
     snapshot = f"cw ticket snapshot {ticket_id} -c {client_name} --json"
     return (
-        "When the tracker is GitHub:\n\n"
+        "When the tracker is GitHub, or unset:\n\n"
         f"```bash\n{post}\n```\n\n"
         "Each entry of `posted` in its output has the comment's `id`.\n\n"
         "On any other tracker:\n\n"
@@ -333,8 +333,9 @@ def _post_commands(ticket_id: str, client_name: str, options: str = "") -> str:
         "create-comment tool.\n\n"
         "Then record what you posted, with one `--posted-id` per comment:\n\n"
         f"```bash\n{snapshot} --posted-id <id>\n```\n\n"
-        "On a tracker other than GitHub fetch the ticket and its comments again, add "
-        "`--from-json -` and pass the ticket document on stdin."
+        "On a tracker other than GitHub, and on an unset one (the command then asks "
+        "for it), fetch the ticket and its comments again, add `--from-json -` and "
+        "pass the ticket document on stdin."
     )
 
 

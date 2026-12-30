@@ -102,6 +102,16 @@ def _github_line(ticket_id: str) -> str:
     )
 
 
+def _unset_gh_line(ticket_id: str) -> str:
+    """An unset tracker, for a stage that reads and posts it on GitHub."""
+    return (
+        "Tracker: unset, so cw reads and posts this ticket on GitHub. Read: "
+        f"`gh issue view {ticket_id} --json title,body,comments,url`. Post: the "
+        "commands under Posting. `cw ticket snapshot` does not fetch for an unset "
+        "tracker: add `--from-json -` and pass the ticket document on stdin."
+    )
+
+
 def effective_tickets_system(
     tickets: TicketsBinding | None, project_system: str | None
 ) -> str | None:
@@ -255,6 +265,7 @@ def render_bindings_block(
     *,
     ticket_id: str | None = None,
     tracker_system: str | None = None,
+    unset_reads_gh: bool = False,
 ) -> str:
     """The delimited bindings block for *harness*, ending in a newline.
 
@@ -262,12 +273,17 @@ def render_bindings_block(
     *tracker_system* is the project tracker (``tracking.primary.system``): the
     label fallback, and the derived tickets line when ``bindings.tickets`` is
     unset (the back-compat path for clients with no bindings).
+
+    *unset_reads_gh* is for a stage that treats an unset tracker as GitHub: with
+    neither a binding nor a project tracker it names the ``gh`` read instead of
+    telling the agent to block.
     """
     tid = ticket_id or _PLACEHOLDER_ID
-    lines = [
-        BINDINGS_BEGIN,
-        *_tickets_lines(bindings.tickets, harness, tid, tracker_system),
-    ]
+    if unset_reads_gh and bindings.tickets is None and not tracker_system:
+        tickets_lines = [_unset_gh_line(tid), _FAILURE_PARAGRAPH]
+    else:
+        tickets_lines = _tickets_lines(bindings.tickets, harness, tid, tracker_system)
+    lines = [BINDINGS_BEGIN, *tickets_lines]
     others: tuple[tuple[Role, RoleBinding | None], ...] = (
         (Role.KNOWLEDGE, bindings.knowledge),
         (Role.CODE_HOST, bindings.code_host),
@@ -282,7 +298,11 @@ def render_bindings_block(
 
 
 def bindings_block_for(
-    client: ClientConfig, harness: Harness, ticket_id: str | None
+    client: ClientConfig,
+    harness: Harness,
+    ticket_id: str | None,
+    *,
+    unset_reads_gh: bool = False,
 ) -> str:
     """The block for *client* on *harness*, with the project tracker resolved.
 
@@ -299,4 +319,5 @@ def bindings_block_for(
         harness,
         ticket_id=ticket_id,
         tracker_system=tracker_system,
+        unset_reads_gh=unset_reads_gh,
     )

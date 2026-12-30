@@ -1380,6 +1380,27 @@ def test_github_and_unset_launch_with_no_mcp_tool(
     assert "=== BEGIN CW-INJECTED: Ticket ===" not in str(call["stdin"])
 
 
+@pytest.mark.parametrize("tracker", [None, ""])
+def test_an_unset_tracker_prompt_reads_and_posts_on_github(
+    harness: Callable[..., Harness], tracker: str | None
+) -> None:
+    """One read path, one snapshot submission, no instruction to block (#4601)."""
+    h = harness()
+    if tracker == "":
+        _write_project_config_yaml(
+            h.worktree, 'tracking:\n  primary:\n    system: ""\n'
+        )
+    add_stations(add_turn(h.runner))
+    h.run()
+    (call,) = h.plan_calls
+    prompt = str(call["stdin"])
+    assert "Tracker unknown" not in prompt
+    assert f"`gh issue view {TICKET} --json title,body,comments,url`" in prompt
+    assert "When the tracker is GitHub, or unset:" in prompt
+    assert "On a tracker other than GitHub, and on an unset one" in prompt
+    assert "on any other tracker, and on an unset one, add `--from-json -`" in prompt
+
+
 # --- run-time delivery of operator resolutions --------------------------------
 
 
