@@ -446,6 +446,11 @@ def test_a_newer_answer_decides_a_conflicted_advisory_finding() -> None:
         ("A1: use redis", False),
         ("see R2.A1: use redis", False),
         ("", False),
+        # #4601: the resolutions marker is metadata, never an item's answer.
+        ("R2.A1:\n<!-- auto-dev-preflight-resolutions -->", False),
+        ("R2.A1: <!-- auto-dev-preflight-resolutions -->", False),
+        ("R2.A1: use redis\n<!-- auto-dev-preflight-resolutions -->", True),
+        ("R2.A1: use redis <!-- auto-dev-preflight-resolutions -->", True),
     ],
 )
 def test_names_item_needs_the_exact_id_and_an_answer(text: str, named: bool) -> None:

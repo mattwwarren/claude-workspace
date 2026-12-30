@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
+from cw.gh.issues import RESOLUTIONS_MARKER
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
@@ -195,8 +197,12 @@ def answered_decision_ids(
 
 
 def _section_text(lines: Sequence[str]) -> str:
-    """Comparable section text; ``""`` when it has no letter or digit."""
-    text = _one_line("\n".join(lines)).lstrip(_ANSWER_LEAD).casefold()
+    """Comparable section text; ``""`` when it has no letter or digit.
+
+    The resolutions marker is comment metadata, so it is no part of an answer.
+    """
+    raw = "\n".join(lines).replace(RESOLUTIONS_MARKER, " ")
+    text = _one_line(raw).lstrip(_ANSWER_LEAD).casefold()
     return text if any(char.isalnum() for char in text) else ""
 
 
