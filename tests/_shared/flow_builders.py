@@ -16,8 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from cw.event_archive_retention import EventHistory
-from cw.models import OrchestratorEvent, OrchestratorEventType, Stage
-from cw.models.session import SessionStatus
+from cw.models import OrchestratorEvent, OrchestratorEventType, SessionStatus, Stage
 from cw.models.usage import UsageStage
 from cw.usage_flow import build_flow_report
 from tests._shared.session_seeding import _make_daemon_session, _make_usage, _tot
@@ -68,9 +67,18 @@ def event(
     return OrchestratorEvent.model_validate(fields)
 
 
-def spawned(session_id: str, ticket: str = "T-1", **kw: object) -> OrchestratorEvent:
+def spawned(
+    session_id: str,
+    ticket: str = "T-1",
+    *,
+    at: datetime = IN_WINDOW,
+    event_id: str | None = None,
+    **kw: object,
+) -> OrchestratorEvent:
     return event(
         OrchestratorEventType.SESSION_SPAWNED,
+        at=at,
+        event_id=event_id,
         ticket_id=ticket,
         session_id=session_id,
         lane="default",
@@ -79,10 +87,17 @@ def spawned(session_id: str, ticket: str = "T-1", **kw: object) -> OrchestratorE
 
 
 def requeued(
-    ticket: str = "T-1", reason: str = "cli_requeue", **kw: object
+    ticket: str = "T-1",
+    reason: str = "cli_requeue",
+    *,
+    at: datetime = IN_WINDOW,
+    event_id: str | None = None,
+    **kw: object,
 ) -> OrchestratorEvent:
     return event(
         OrchestratorEventType.TICKET_REQUEUED,
+        at=at,
+        event_id=event_id,
         ticket_id=ticket,
         from_stage="plan",
         to_stage="plan",
@@ -97,10 +112,14 @@ def resolution(
     digest: str = "d1",
     *,
     actor: str = "someone",
+    at: datetime = IN_WINDOW,
+    event_id: str | None = None,
     **kw: object,
 ) -> OrchestratorEvent:
     return event(
         OrchestratorEventType.OPERATOR_RESOLUTION_RECORDED,
+        at=at,
+        event_id=event_id,
         ticket_id=ticket,
         actor=actor,
         text_sha256=digest,
@@ -114,10 +133,14 @@ def constraint(
     digest: str = "c1",
     *,
     actor: str = "someone",
+    at: datetime = IN_WINDOW,
+    event_id: str | None = None,
     **kw: object,
 ) -> OrchestratorEvent:
     return event(
         OrchestratorEventType.OPERATOR_CONSTRAINT_RECORDED,
+        at=at,
+        event_id=event_id,
         ticket_id=ticket,
         actor=actor,
         kind=kind,
@@ -132,10 +155,14 @@ def stage_changed(
     old: str = "plan",
     new: str = "impl",
     direction: str = "advance",
+    at: datetime = IN_WINDOW,
+    event_id: str | None = None,
     **kw: object,
 ) -> OrchestratorEvent:
     return event(
         OrchestratorEventType.TASK_STAGE_CHANGED,
+        at=at,
+        event_id=event_id,
         ticket_id=ticket,
         old_stage=old,
         new_stage=new,
@@ -168,6 +195,8 @@ def ledger_recorded(
     rule_bar_active: bool = False,
     decision_park: bool = False,
     must_fix: Iterable[dict[str, object]] = (),
+    at: datetime = IN_WINDOW,
+    event_id: str | None = None,
     **kw: object,
 ) -> OrchestratorEvent:
     """A ``plan.ledger_recorded`` event (#4259), shaped as the emitter writes it."""
@@ -182,6 +211,8 @@ def ledger_recorded(
         kw["decision_park"] = True
     return event(
         OrchestratorEventType.PLAN_LEDGER_RECORDED,
+        at=at,
+        event_id=event_id,
         ticket_id=ticket,
         action=action,
         **kw,
@@ -264,7 +295,9 @@ def _build(
     )
 
 
-def _plan_usage(plan_turns: int, *, stations: int = 0, reviews: int = 0) -> object:
+def _plan_usage(
+    plan_turns: int, *, stations: int = 0, reviews: int = 0
+) -> SessionUsage:
     by_stage = {UsageStage.PLAN: _tot(100, 10, cached=40, turns=plan_turns)}
     if stations:
         by_stage[UsageStage.PLAN_STATION] = _tot(50, 5, cached=10, turns=stations)

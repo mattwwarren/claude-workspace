@@ -89,7 +89,10 @@ _ARCHIVE_NOTICE = (
 @click.option(
     "--flow-baseline",
     type=click.Path(dir_okay=False, path_type=Path),
-    help="Compare with a saved flow JSON object. Needs --flow.",
+    help=(
+        "Compare with a saved baseline: the file written by --flow --json, or its"
+        " flow object alone. Needs --flow."
+    ),
 )
 @click.option(
     "--orchestrator-rollout",
@@ -135,7 +138,8 @@ def usage_report(
     who knows the order tickets were dispatched in can match a row to its ticket.
 
     --flow-baseline compares per-accepted-plan spend, accepted plans and
-    regressions with a saved flow object. Lower bounds have no spend delta.
+    regressions with the file a --flow --json run wrote, or its flow object
+    alone. Lower bounds have no spend delta.
 
     Read-only: reads the live session state and writes no cw state. With --flow it
     also reads the event inbox (holding the inbox lock while reading, which
