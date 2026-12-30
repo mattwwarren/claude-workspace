@@ -63,6 +63,16 @@ def test_harden_comment_is_only_for_an_unparked_row() -> None:
     assert "a parked row is answered with `cw dev-queue resolve" in content
 
 
+def test_harden_premise_gate_records_answers_on_the_row() -> None:
+    """#4646: a premise park is answered by the row command, never a comment."""
+    content = _normalized("harden-ticket/references/multi-task-plan-hardening.md")
+    section = content[content.index("## Premise gate: real vs. spurious parks") :]
+    command = "`cw dev-queue resolve <T> -c <C> --file <decisions.md>`"
+    assert section.count(command) == 2
+    assert "answers as a comment" not in section
+    assert "standing-authorization comment" not in section
+
+
 def test_harden_description_reflects_targeted_default() -> None:
     """The skill's trigger description no longer claims every non-trivial ticket."""
     content = _normalized("harden-ticket/SKILL.md")

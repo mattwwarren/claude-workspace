@@ -90,9 +90,11 @@ external fact. Distinguish:
 - **Genuinely un-verifiable in the sandbox** (e.g. a live Notion/OAuth read —
   headless workers lack those connectors by design): the park is *correct*.
   The orchestrator session has the connectors: it verifies the fact itself and
-  answers as a comment.
+  records it on the row with
+  `cw dev-queue resolve <T> -c <C> --file <decisions.md>`.
 - **Self-verifiable from authoritative sources** (`--help`, official docs, the
   merged dependency's source): the worker should proceed and log it as friction,
-  not park. When it parks anyway, that's the gate defect tracked in #1192 — a
-  per-ticket standing-authorization comment unblocks it; enumerating answers
+  not park. When it parks anyway, that's a gate defect: record a per-ticket
+  standing authorization with
+  `cw dev-queue resolve <T> -c <C> --file <decisions.md>`; enumerating answers
   never converges (there is always one more unlisted claim).

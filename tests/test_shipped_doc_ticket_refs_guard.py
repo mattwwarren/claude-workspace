@@ -68,7 +68,7 @@ _PINS: Final[dict[str, int]] = {
     ".claude/skills/cw-validate-result/SKILL.md": 11,
     ".claude/skills/cw-validate-result/references/no-sentinel-patterns.md": 3,
     ".claude/skills/harden-ticket/SKILL.md": 18,
-    ".claude/skills/harden-ticket/references/multi-task-plan-hardening.md": 4,
+    ".claude/skills/harden-ticket/references/multi-task-plan-hardening.md": 3,
     ".claude/skills/harden-ticket/references/sweep-checklist-cases.md": 16,
     ".claude/skills/orchestrate-sprint/SKILL.md": 8,
     ".claude/skills/sprint-buildout/SKILL.md": 8,
