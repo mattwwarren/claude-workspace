@@ -9,7 +9,7 @@ conservative fallback). Also resolves the effective scope tier and the
 operator-signoff policy, and accumulates per-session cost onto the task.
 
 Package split (#1728, #2719). The historical flat ``routing.py`` was 1345 lines,
-~35% over CLAUDE.md's ~1000-line ceiling. Six separable concerns now live in
+~35% over CLAUDE.md's ~1000-line ceiling. Seven separable concerns now live in
 submodules, re-exported below so no ``from cw.dispatch.routing import X`` call
 site changed:
 
@@ -21,6 +21,8 @@ site changed:
   - ``pr_refs``       -- the #1713 blocker-``details`` PR cross-reference
     literals and extractor.
   - ``cost``          -- ``_accumulate_task_cost``.
+  - ``plan_post``     -- the breadcrumbs of a PLAN park whose text is not on the
+    ticket (#4601).
   - ``returned_plan`` -- the returned-plan signature hold ahead of the rule
     table and the containment of a missed stage mover (#4042).
   - ``stage_failure`` -- Rule 5 (``_route_stage_failure``,
@@ -113,6 +115,10 @@ from cw.dispatch.review_gates import (
     _should_gate_for_signoff,
 )
 from cw.dispatch.routing.cost import _accumulate_task_cost
+from cw.dispatch.routing.plan_post import (
+    approval_breadcrumbs,
+    decision_park_breadcrumbs,
+)
 from cw.dispatch.routing.pr_refs import (
     _BLOCKING_PR_NUMBER_RE,
     _extract_blocked_on_pr,
@@ -545,7 +551,7 @@ def _route_scope_gated_approval(
                         if earlier_stage_report
                         else _APPROVAL_GATE_REASON
                     ),
-                    "breadcrumbs": "",
+                    "breadcrumbs": approval_breadcrumbs(task, last_result, clients),
                     "crashed": False,
                     "lane": task.lane,
                 },
@@ -846,7 +852,7 @@ def _decide_staged_route(
                 "ticket_id": task.ticket_id,
                 "claude_session_id": None,
                 "paused_status": _PLAN_PARKED_REASON,
-                "breadcrumbs": "",
+                "breadcrumbs": decision_park_breadcrumbs(task, last_result),
                 "crashed": False,
                 "lane": task.lane,
             },

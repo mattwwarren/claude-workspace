@@ -225,12 +225,14 @@ def _route(
     *,
     stage_reached: str = "stage1_plan",
     tier: str = "small",
+    **result: object,
 ) -> TicketTask:
     """Route one sentinel for the scene's RUNNING row and persist it."""
     last: dict[str, object] = {
         "status": status,
         "stage_reached": stage_reached,
         "scope": {"tier": tier},
+        **result,
     }
     assert apply_staged_decision(scene.row, status, last, load_clients())
     save_dev_queue(DevQueueStore(tasks=[scene.row]))
@@ -534,6 +536,33 @@ class TestRouting:
 
         _assert_held_park(_row())
         _assert_petition(scene)
+
+    @pytest.mark.parametrize("missed", [False, True], ids=["held", "missed-mover"])
+    def test_a_plan_that_is_not_on_the_ticket_is_named_beside_the_review(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missed: bool
+    ) -> None:
+        """#4601: the hold emits its own event, so it carries both texts."""
+        scene = _scene(tmp_path)
+        if missed:
+            monkeypatch.setattr(
+                "cw.dispatch.routing._intercept_returned_plan",
+                lambda *_a, **_k: False,
+            )
+
+        _route(
+            scene,
+            "plan_pending_approval",
+            worktree_path=str(scene.worktree),
+            post_failure_reason="network unreachable",
+        )
+
+        _assert_held_park(_row())
+        (breadcrumbs,) = _attention()
+        review, _, missing = breadcrumbs.rpartition("; ")
+        assert review.startswith("returned plan reviewed (")
+        assert missing == (
+            f"plan is not on the ticket: {scene.worktree}/.cw/plan-draft.md"
+        )
 
     def test_harden_success_still_reaches_plan(self, tmp_path: Path) -> None:
         scene = _scene(tmp_path, stage=Stage.HARDEN)

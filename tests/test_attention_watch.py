@@ -36,7 +36,7 @@ from cw.attention_watch import (
     row_in_scope,
 )
 from cw.dev_queue import APPROVAL_GATE_REASON, load_dev_queue
-from cw.dispatch import BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
+from cw.dispatch import _PLAN_PARKED_REASON, BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
 from cw.dispatch.regress_repeat import _FINALIZE_REGRESS_REPEAT_REASON
 from cw.exceptions import CwError
 from cw.focus import set_focus
@@ -814,6 +814,20 @@ class TestPermissionPromptPage:
         assert latch.admit(first)
         assert not latch.admit(first)
         assert latch.admit(later)
+
+
+class TestPlanParkedBreadcrumb:
+    """#4601: a park names an unposted decision park; any other is as before."""
+
+    def test_status_is_breadcrumb_eligible(self) -> None:
+        assert _PLAN_PARKED_REASON in BREADCRUMB_PAUSED_STATUSES
+
+    @pytest.mark.parametrize("crumbs", ["the decision park is not on the ticket", ""])
+    def test_only_a_non_empty_breadcrumb_renders(self, crumbs: str) -> None:
+        page = _page(paused_status=_PLAN_PARKED_REASON, breadcrumbs=crumbs)
+        line = render_event(page, None)
+        assert (f"reason={crumbs}" in line) is bool(crumbs)
+        assert ("reason=" in line) is bool(crumbs)
 
 
 class TestFixDispatchMergeConflictBreadcrumb:

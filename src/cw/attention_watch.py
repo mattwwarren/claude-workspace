@@ -50,7 +50,7 @@ from cw.dev_queue.next_commands import (
     next_commands,
 )
 from cw.dev_queue.shipped_red import SHIPPED_PR_CHECKS_FAILED_REASON
-from cw.dispatch import BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
+from cw.dispatch import _PLAN_PARKED_REASON, BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
 from cw.dispatch.regress_repeat import _FINALIZE_REGRESS_REPEAT_REASON
 from cw.exceptions import CwError
 from cw.focus import get_focus
@@ -130,8 +130,9 @@ BREADCRUMB_PAUSED_STATUSES: frozenset[str] = BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
     # #4042: the scope recovery pages carry their only actionable text (which
     # source to restore, the exit command, whether a plan awaits a signature)
     # in the breadcrumb. Each value is produced only by that code with a fixed
-    # string, except ``approval_gate``: its other producers (review_gates,
-    # routing) stamp an empty breadcrumb, which never renders.
+    # string, except ``approval_gate``: review_gates stamps an empty breadcrumb,
+    # which never renders, and routing one only for a plan that is not on the
+    # ticket (#4601).
     DispatchSkipReason.SCOPE_RETRY_UNVERIFIED.value,
     SCOPE_RETRY_STALE_PREFIX,
     PLAN_SIGNATURE_HOLD_DISPOSITION,
@@ -139,6 +140,9 @@ BREADCRUMB_PAUSED_STATUSES: frozenset[str] = BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
     STAGE_UNAVAILABLE_DISPOSITION,
     CAUSE_BACKEND_UNSUPPORTED,
     APPROVAL_GATE_REASON,
+    # #4601: empty unless a decision park is not on the ticket; it then names the
+    # command that prints it.
+    _PLAN_PARKED_REASON,
     # #4600: the plan-copy parks name the failed write or check and the command.
     PLAN_COPY_WRITE_FAILED_DISPOSITION,
     PLAN_MISSING,

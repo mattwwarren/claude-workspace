@@ -19,6 +19,7 @@ from cw.auto_dev_result import (
 from cw.dev_queue.plan_signing import park_for_plan_signature, returned_plan_review
 from cw.dev_queue.refusal import bound_session
 from cw.dispatch.productivity import extract_claim_evidence, is_unproductive
+from cw.dispatch.routing.plan_post import approval_breadcrumbs
 from cw.dispatch.routing.scope_tier import _resolve_scope_tier
 from cw.dispatch.routing.stage_walk import _is_earlier_stage_report
 from cw.models import Stage
@@ -63,7 +64,13 @@ def _intercept_returned_plan(
         and returned_plan_review(task, client_cfg, session).fingerprint is None
     ):
         return False
-    park_for_plan_signature(task, client_cfg, session, unproductive=claim_unproductive)
+    park_for_plan_signature(
+        task,
+        client_cfg,
+        session,
+        unproductive=claim_unproductive,
+        extra_breadcrumbs=approval_breadcrumbs(task, last_result, clients),
+    )
     return True
 
 
@@ -85,4 +92,5 @@ def _contain_missed_mover(
         clients.get(task.client),
         bound_session(task),
         unproductive=is_unproductive(extract_claim_evidence(last_result)),
+        extra_breadcrumbs=approval_breadcrumbs(task, last_result, clients),
     )
