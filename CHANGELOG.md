@@ -10,6 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`cw review converge confirm-job` no longer replays a round that lost reviewer output to a new session (#4153).** A finished full job whose verdict had a failed role, a rejected MUST_FIX, a discarding run failure or an unreviewed shard was replayed to every later session, so `record-round` refused it again and the ticket wedged. The detached worker now records a `fully_read` receipt in `result.json`, and a new session's start collects a finished job only when the round was fully read or a recorded delta (`ledger` receipt); otherwise it runs a new round. A `result.json` with no receipt is re-reviewed. Exit codes, stdout, replay within one session and `--job-id` collection are unchanged.
 - **`cw usage-report --flow-baseline` loads the file that `--flow --json` writes (#4675).** It accepted only the nested flow object, so a saved report was refused. A saved report and a bare flow object now both load, and any other file is refused with a message saying what was found and what is accepted.
+- **`/auto-dev-review` step 3.6 now sends `cw review converge suppress` the `{"verdict": ...}` wrapper it requires (#3923).** The example piped the bare verdict, which the command rejects with exit 1. Step 3.5 now also saves what `check-voided` prints to `.cw/check-voided.json`, and step 3.6 reads `verdict` from that file, then deletes it, so a later round cannot read an earlier round's verdict.
 
 ## [1.140.0] - 2026-12-30
 
