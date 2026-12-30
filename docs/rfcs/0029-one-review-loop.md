@@ -42,17 +42,44 @@ The fallback behind all of them already does the right thing: the requeue runs a
 
 ### What a user who never set `review.convergence` will notice
 
-- On a `claude-native` lane, and on a codex lane with the fix loop on, a re-review reads the change since the last round instead of the whole diff. The opencode loop keeps reading the whole diff each round (RFC 0022 D-R6 stands). A codex loop that is re-entered reads the whole diff on its first cycle until #4130 is settled.
+What a review reads:
+
+- On a `claude-native` lane a re-review reads the change since the last round instead of the whole diff, and the diff is taken from the merge base with the default branch where the blocking loop used the branch's fork point. The codex fix loop already reads the change since its last cycle under either loop, and the opencode loop keeps reading the whole diff each round (RFC 0022 D-R6 stands); neither changes.
 - A small fix is always re-reviewed, where the blocking loop sometimes skipped the re-review.
-- On a `claude-native` lane a review ends on a clean round, the cap is `review.max_cycles` fix cycles (default 8) in place of 5, and a loop that stops improving ends as `review_not_converging`. The codex fix loop keeps its own cap of 5 cycles per run.
-- Finalize ships only a commit that a clean round reviewed. A commit made after that round gets one more review round before it ships, with no operator step, where the blocking loop shipped it unreviewed. A row that carries `scope_hint: large` waits for its operator instead, as large rows do today.
-- A merge of the default branch that git itself would write is no longer treated as a change by the review sign-off check, the review staleness gate or the large-ticket sign-off release. `review.default_merge_tolerance: false` keeps the strict reading.
+
+How a review ends:
+
+- On a `claude-native` lane a review ends on a clean round, the cap is `review.max_cycles` fix cycles (default 8) in place of 5, and a loop that stops improving ends as `review_not_converging`.
+- The codex fix loop keeps its cap of 5 cycles per run. A codex or opencode review can now also end as `review_not_converging`.
 - A codex review that ends clean with commits it has not pushed is refused, where it is refused today only with the fix loop on.
+
+What finalize ships:
+
+- Finalize ships only a commit that a clean round reviewed. A commit made after that round is reviewed before it ships, where the blocking loop shipped it unreviewed: dispatch returns the row to review by itself. On a `claude-native` lane that round reads the new commit's change; on a codex or opencode lane it reads the whole diff.
+- Three parks come with that rule. A row that has been returned twice parks for a requeue; the count is shared with the existing return from finalize to impl, so a moved tip uses up that budget too. A tip check that cannot fetch the branch parks until the fetch works. A row that carries `scope_hint: large` parks for its operator and is not returned.
+- A large-tier row that was approved and whose tip then moves needs a new approval after the returned review. Under the blocking loop an approval survived a merge of the default branch, a conflict resolution included.
+- A merge of the default branch that git itself would write is no longer treated as a change by the review sign-off check, the review staleness gate or the large-ticket sign-off release. `review.default_merge_tolerance: false` keeps the strict reading.
+
+What is posted and filed:
+
+- On a `claude-native` lane every review that completes posts one review-history comment on the ticket, and a `review_not_converging` stop posts one too.
+- On a codex lane with the fix loop on, and on an opencode lane, findings a review deferred are filed in the ticket's `review-debt` issue at finalize, and finalize blocks as `review_debt_unfiled` when that filing fails.
 - A review whose ledger is missing or disagrees with the row records no sign-off attestation.
-- After a changelog or mechanical conflict repair on a shipped pull request, a small-tier pull request on a lane with a review stage is left unarmed for a re-review unless the repair's tree proof holds, where under the blocking loop it was re-armed.
+- The result a review reports carries five more fields that describe the loop.
+
+The override, on a codex lane:
+
+- `cw dev-queue approve --override-must-fix` refuses a verdict that carries a never-deferrable `coverage.*` or `acceptance.*` finding, which it let through under the blocking loop.
+- A row parked `codex_must_fix_findings` before the upgrade has no ledger, so the override refuses it until the row has been reviewed once more (`cw dev-queue requeue <T> -c <C> --stage review`).
+
+Elsewhere:
+
+- After a mechanical conflict repair on a shipped pull request, a small-tier pull request on a lane with a review stage is left unarmed for a re-review. After a changelog repair it is left unarmed unless the repair's tree proof holds. Under the blocking loop both were re-armed.
 - Standalone `/prep-pr` runs its self-review until a clean round, capped by `review.max_cycles` (8) in place of 3, and checks the tip before it ships.
 
-A client already on `clean` with `review.confirm_backend` unset will notice two things. The other-vendor confirm round it gets today stops until it sets the key. And a commit made after its last clean round is reviewed by the loop vendor in the review stage, where today the confirm vendor reviews a conflict resolution or an autofix from inside finalize.
+A client already on `clean` with `review.confirm_backend` unset will notice two things. The other-vendor confirm round it gets today stops until it sets the key. And a commit made after its last clean round is reviewed by the loop vendor in the review stage, where today the confirm vendor reviews a conflict resolution or an autofix from inside finalize. On a codex lane that review reads the whole diff, where today's round read the resolution or the autofix alone.
+
+This list was built by reading every source file that reads the mode and every stage-document passage marked clean-mode only. Three review passes each found items an earlier draft had missed, so B1 checks it again against the code it changes.
 
 One known gap in the clean loop would become everyone's: a row regressed to impl from a `review_not_converging` stop carries no findings to the IMPL run (#4278). B1 does not land until that is fixed.
 
@@ -66,11 +93,15 @@ One principle shapes both halves. A workflow rule is stated once: in the stage d
 
 ### Epic I — The clean loop covers every review
 
-Moved tip. When finalize reports a tip that is past the last clean round, or a ledger with no clean round, dispatch returns the row to the review stage by itself. The review session derives its basis as any round does and reviews the change since the prior round. The return is counted against the cap dispatch already applies to its finalize-to-impl return (two per row); at the cap the row parks as it does today, with today's release command. Two cases still park at once, as today: a row that carries `scope_hint: large`, whose release is the operator's, and a tip check whose fetch failed, which is released back to finalize. A lane with no review stage is never returned to one.
+Moved tip. When finalize reports a tip that is past the last clean round, or a ledger with no clean round, dispatch returns the row to the review stage by itself. The review session derives its basis as any round does. The return is counted against the cap dispatch already applies to its finalize-to-impl return (two per row); at the cap the row parks as it does today, with today's release command. Two cases still park at once, as today: a row that carries `scope_hint: large`, whose release is the operator's, and a tip check whose fetch failed, which is released back to finalize. A lane with no review stage is never returned to one.
 
-Merges. After a merge of the default branch the review diff base moves, so the basis reports `base_changed` and the next round is a full read. `assess_resolution_round` already computes the one thing nobody has reviewed in such a merge, the difference between the tree git would write and the tree the merge commit has. This epic makes that difference the basis of an ordinary loop round on the loop backend. It no longer needs a confirm backend and no longer runs from inside finalize.
+Large tier. The stale-tip park's release is operator-only today only for a row that carries `scope_hint: large`; a row that is large by its computed tier is released by an agent. A5 keeps that line: the computed-large row returns by itself, and after its round it parks for the large-tier approval, as every large review does. The return clears the recorded approval, as every regress does, because the approved commit is no longer the tip. Finalize Step 4.0, which parks a large row whose approval no longer covers the tip before Step 4.0b runs, is unchanged.
 
-Special rounds. With those two in place, the `delta-confirm` round and the autofix proof have no caller: a resolution is reviewed by the next loop round, and an autofix commit is a plain commit whose diff the next loop round reads. Both are deleted. The changelog repair carry is kept; whether it is still worth its proof is left to that ticket's hardening.
+Housekeeping the return needs. The shared regress stamps a marker that pages when a return from finalize to impl made no progress; a moved-tip return leaves the branch head where it was by design, so it must not arm that page. And a pull request left armed for auto-merge by an earlier finalize run must not be able to merge the unreviewed tip while the row is back in review.
+
+Merges. After a merge of the default branch the review diff base moves, so the basis reports `base_changed` and the next round is a full read. `assess_resolution_round` already computes the one thing nobody has reviewed in such a merge, the difference between the tree git would write and the tree the merge commit has. This epic makes that difference the basis of an ordinary loop round on a `claude-native` lane. It no longer needs a confirm backend and no longer runs from inside finalize. The basis has no shape for it today: every delta is the diff from the prior round's head to the current head, which after a merge holds everything the merge brought in. So A6 adds a basis shape that names the two trees and the files, takes precedence over `base_changed`, and is understood by the roster, the stage document and `record-round`. The codex lane's basis is a record of what its pass read and does not steer the pass, and the opencode loop reads the whole diff, so on those lanes the round after a merge is a full read.
+
+Special rounds. With those two in place, the `delta-confirm` round and the autofix proof have no caller: a resolution is reviewed by the next loop round, and an autofix commit is a plain commit whose diff the next loop round reads. Both are deleted. On a codex lane with a confirm round this costs a full read where the special round read the resolution or the autofix alone; the changelog names it, and A7's hardening can reverse it if measurement says so. The changelog repair carry is kept; whether it is still worth its proof is left to that ticket's hardening.
 
 Confirm. `review.confirm_backend`, when unset, resolves to the other vendor. This epic makes unset mean `none`. A client that wants the second, independent read sets `confirm_backend` to the vendor its loop is not on, as today. A value in the loop's own family still runs no round (`has_independent_confirm`), which the stage docs do not say yet (#4281). After the two changes above, an independent confirm backend gates the confirm round and nothing else. This rewords RFC 0022 D-R1 ("two full reads, bounded") to one full read plus delta rounds, with the second read by choice.
 
@@ -113,15 +144,15 @@ Firm leans, decided to unblock sprint breakout. Each is reversible at ticket-har
 - **D-5 — No review stage, no tip check.** A lane whose pipeline has no review stage passes finalize Step 4.0b and the review-recipe repair fence without a ledger, and is never returned to a review stage it does not have. The large-ticket approval park on such lanes (#2779) is unchanged.
 - **D-6 — The retired key is stripped with a warning.** A `clients.yaml` that still carries `review.convergence`, with either value, loads; the key is dropped with one warning per process. Precedent: the retired `default_merge_delta_confirm` key. A load error would stop every client on upgrade.
 - **D-7 — `converge config` keeps reporting `convergence: clean`.** The field stays in the command's JSON as a constant so a stage doc from before this RFC takes its clean path. Removing the field is out of scope.
-- **D-8 — Rows in flight get one review, with no operator step.** A row reviewed by the blocking loop and finalized after upgrade has no ledger. Finalize reports `no_clean_round` and dispatch returns the row to review (D-12). No migration writes a ledger for it.
+- **D-8 — Rows in flight get one review, with no operator step.** A row reviewed by the blocking loop and finalized after upgrade has no ledger. Finalize reports `no_clean_round` and dispatch returns the row to review (D-12); a large-tier row then waits for its approval, as large reviews do. A row parked `codex_must_fix_findings` before upgrade has no ledger either, and the override refuses it until one requeue to review has run. No migration writes a ledger for either.
 - **D-9 — Behavior first, deletion second.** The behavior switch (B1) and the removal of dead branches (B2) are separate tickets, in that order.
 - **D-10 — Each lane keeps its own cap.** On a `claude-native` lane the fix-cycle cap is `review.max_cycles` (default 8) and a loop that stops improving ends as `review_not_converging`; the five-cycle `review_blocked` exit and the sparse-feedback skip are removed. The codex fix loop keeps its cap of 5 cycles per run. The `claude-native` rule applies to standalone `/prep-pr`.
 - **D-11 — Ships as a breaking change in a normal release.** A `feat!` commit and a changelog entry that names what a default user will notice. It does not wait for 2.0.
-- **D-12 — A moved tip is another round, not a stop.** Finalize ships only a commit that a clean round reviewed, on every client. When finalize reports a stale tip on a lane with a review stage, dispatch returns the row to review by itself, counted against the cap of its existing finalize-to-impl return. At the cap the row parks as today. A row that carries `scope_hint: large` and a tip check whose fetch failed park as today. The rule lives in dispatch, once, for every harness.
-- **D-13 — The override works without a confirm round, where it exists.** `cw dev-queue approve --override-must-fix` stays reachable from its two parks only. It converges a ledger whose last round is a dirty loop round when no confirm round applies, and the default codex lane records that round. Never-deferrable findings stay refused, and no refusal names `blocking`.
+- **D-12 — A moved tip is another round, not a stop.** Finalize ships only a commit that a clean round reviewed, on every client. When finalize reports a stale tip on a lane with a review stage, dispatch returns the row to review by itself, counted against the cap of its existing finalize-to-impl return. At the cap the row parks as today. A row that carries `scope_hint: large` and a tip check whose fetch failed park as today. A row that is large by its computed tier returns like any other and parks for its approval after the round; the return clears a recorded approval. The return does not arm the regress-repeat page and does not leave a pull request able to merge the unreviewed tip. The rule lives in dispatch, once, for every harness.
+- **D-13 — The override works without a confirm round, where it exists.** `cw dev-queue approve --override-must-fix` stays reachable from its two parks only. It converges a ledger whose last round is a dirty loop round when no confirm round applies, and the default codex lane records that round. Never-deferrable findings are refused, which is new for a client that was on the blocking loop, and no refusal names `blocking`.
 - **D-14 — New stage docs need the new cw.** B3's docs are dispatched only after a release that contains B1 is installed, because a cw from before B1 writes no ledger for a default client.
-- **D-15 — A round after a default-branch merge reviews the resolution only.** When everything since the prior round is merges of the default branch and exactly one carries a resolution or a hand edit, the next loop round's basis is that resolution's diff, on the loop backend. Merges git itself would write need no round (ADR-0022). Any other shape falls back to the basis rules as they stand, with a typed reason.
-- **D-16 — The special rounds are deleted.** `cw review converge delta-confirm` and the autofix proof are removed once D-12 and D-15 are in place. An autofix commit is a plain commit and the next loop round reads its diff. The changelog repair carry (#2921, #3375) is kept.
+- **D-15 — On a `claude-native` lane, a round after a default-branch merge reviews the resolution only.** When everything since the prior round is merges of the default branch and exactly one carries a resolution or a hand edit, the next loop round's basis is that resolution's diff. Merges git itself would write need no round (ADR-0022), unless the client set `review.default_merge_tolerance: false`. Any other shape falls back to the basis rules as they stand, with a typed reason. On a codex or opencode lane the round after a merge is a full read.
+- **D-16 — The special rounds are deleted.** `cw review converge delta-confirm` and the autofix proof are removed once D-12 and D-15 are in place. An autofix commit is a plain commit; the next loop round reads its diff on a `claude-native` lane and the whole diff on a codex or opencode lane. The changelog repair carry (#2921, #3375) is kept.
 - **D-17 — One rule, one place; harness implementations stand.** A rule this RFC adds or changes is stated in the stage document or in the shared ledger and dispatch layer, not once per harness. The codex lane's Python-driven review (RFC 0018 D-2) and the opencode loop's full rounds (RFC 0022 D-R6) are unchanged.
 - **D-18 — Default-branch merge tolerance applies to every client.** ADR-0022's rule, which today applies in clean mode only, becomes the rule for all clients. `review.default_merge_tolerance: false` keeps the strict reading. The changelog names it.
 
@@ -133,13 +164,12 @@ Firm leans, decided to unblock sprint breakout. Each is reversible at ticket-har
 - **Wave:** 0
 - **Sprint:** 1
 - **Depends on:** none
-- **Context:** Removing a default changes what every user gets without choosing it, and the project rule on operating choices asks for the decision behind such a change to be named. RFC 0022 D-R1 says a ticket gets two full reads, RFC 0026's guided run says its review is blocking, and ADR-0022 describes the `delta-confirm` round; all are reworded by this RFC.
+- **Context:** Removing a default changes what every user gets without choosing it, and the project rule on operating choices asks for the decision behind such a change to be named. RFC 0022 D-R1 says a ticket gets two full reads, and ADR-0022 describes the `delta-confirm` round; both are reworded by this RFC. The guided run's statement that its review is blocking is in the `guided-issue` skill, not in RFC 0026, and A1 and B3 change it there.
 - **Scope:** D-1, D-2, D-4, D-11, D-12, D-16, D-18
 - **Acceptance:**
   - A new ADR states that cw has one review loop, that the independent confirm round is opt-in, that a moved tip returns the row to review by itself and when it parks instead, who decided it, and what each group named under Motivation will notice.
   - `docs/adr/README.md` lists the ADR.
   - RFC 0022 carries a dated amendment that replaces D-R1 with one full read plus delta rounds and the second read by choice, and leaves #4130 open.
-  - RFC 0026 carries a dated amendment saying the guided review phase uses the one loop.
   - RFC 0017 D-9 and RFC 0018 D-3 each carry a dated amendment saying the confirm round runs only for a client that set `review.confirm_backend`.
   - ADR-0022 carries a dated amendment saying a conflict resolution is reviewed by the next loop round and that its merge tolerance applies to every client.
   - No source file, stage doc or skill changes in this ticket.
@@ -171,6 +201,10 @@ Firm leans, decided to unblock sprint breakout. Each is reversible at ticket-har
   - A finalize result that carries the stale-tip token with reason `commits_after_clean_round`, `no_clean_round` or `head_not_origin_tip`, on a lane with a review stage, leaves the row pending at the review stage with no operator command, and a requeue event records the stage it left, the stage it entered and the reason.
   - The return counts against the same per-row cap as the finalize-to-impl return; at the cap the row parks with today's stale-tip park and today's release command.
   - A row that carries `scope_hint: large` parks as today and its release stays operator-only.
+  - A row that is large by its computed tier and carries no `scope_hint` returns like any other row, its recorded review approval is cleared, and after its round it parks for the large-tier approval.
+  - A large row that finalize Step 4.0 parks because its approval no longer covers the tip is unchanged by this ticket.
+  - The return does not stamp the marker that emits `finalize_regress_repeat`, or clears it, so a returned row whose branch head did not move raises no such page.
+  - A pull request left armed for auto-merge by an earlier finalize run cannot merge the unreviewed tip while the row is in review; this ticket's hardening establishes whether that needs a disarm.
   - A result with reason `tip_check_fetch_failed` parks as today and is released back to finalize.
   - A row on a lane with no review stage is never returned to review.
   - The rule is one function in dispatch; a test drives it with a `claude-native` finalize result and a codex finalize result and both rows return.
@@ -184,14 +218,15 @@ Firm leans, decided to unblock sprint breakout. Each is reversible at ticket-har
 - **Wave:** 1
 - **Sprint:** 1
 - **Depends on:** S1
-- **Context:** After a merge of the default branch the review diff base moves (`verify_diff_base` treats a pin from before the merge as stale), so `cw review converge basis` reports `base_changed` and the next round reads the whole diff. `assess_resolution_round` already computes the unreviewed part of such a merge, the difference between the tree `git merge-tree --write-tree` writes and the merge commit's tree, but only for `delta-confirm`, only when the ledger has an independent confirm backend, and only from inside finalize.
+- **Context:** After a merge of the default branch the review diff base moves (`verify_diff_base` treats a pin from before the merge as stale), so `cw review converge basis` reports `base_changed` and the next round reads the whole diff. `assess_resolution_round` already computes the unreviewed part of such a merge, the difference between the tree `git merge-tree --write-tree` writes and the merge commit's tree, but only for `delta-confirm`, only when the ledger has an independent confirm backend, and only from inside finalize. The basis model (`EngineRoundBasis`) has no shape for a tree-to-tree diff: every delta consumer diffs the prior round's head against the current head.
 - **Scope:** D-15, D-17
 - **Acceptance:**
-  - For a head that is past the prior round's head only by merges of the default branch, exactly one of which carries a resolution or a hand edit, `cw review converge basis` reports a delta whose diff is that resolution's and names the files it changed.
-  - When every merge in that span is one git itself would write, no round is needed and the tip is accepted, as today.
+  - The basis gains a shape for a resolution: the two trees and the files the resolution changed. `cw review converge basis` reports it for a head that is past the prior round's head only by merges of the default branch, exactly one of which carries a resolution or a hand edit, and it takes precedence over `base_changed`.
+  - On a `claude-native` lane the roster, the review stage document and `record-round`'s basis verification accept that shape, and the reviewers read the resolution's diff and not the diff from the prior head.
+  - When every merge in that span is one git itself would write, no round is needed and the tip is accepted, as today, unless the client set `review.default_merge_tolerance: false`.
   - More than one resolution, a merge of any other branch, a conflict marker left in the resolved tree or unreadable git state gives a full round with a typed reason.
   - The round runs on the loop backend and is recorded as a loop round with that basis; it needs no confirm backend.
-  - On the codex lane the basis is the same wherever the codex loop derives one; a re-entered codex loop's first cycle stays a full read until #4130 is settled.
+  - A repository review engine round and the codex and opencode lanes are unchanged: after such a merge they read the whole diff.
   - A client on `review.convergence: blocking` is unchanged by this ticket.
 
 ### A2 — The confirm round is opt-in
@@ -226,7 +261,7 @@ Firm leans, decided to unblock sprint breakout. Each is reversible at ticket-har
   - `has_independent_confirm` has no reader outside the convergence engine.
   - `auto-dev-finalize.md` Step 4.0b and the codex `_tip_check` have no conflict-resolution branch: they report the tip and nothing else.
   - A row whose only commit after the clean round is a declared autofix returns to review, and on a `claude-native` lane the next round reads that commit's diff and not the whole branch.
-  - On a codex lane a row returned to review after a post-review commit reads the change and not the whole diff; #4130 is settled before this ticket merges or by it.
+  - On a codex or opencode lane a row returned to review reads the whole diff, and the changelog says that a codex lane with a confirm round loses the resolution-only and autofix-only rounds.
   - The changelog repair carry (`clean_sha_remaps`) behaves as before this ticket.
   - The contract manifest drops the elements of the removed stage-doc blocks and its drift test passes.
   - `docs/dispatch-runbook.md` describes one behavior for a commit after the clean round.
@@ -257,12 +292,13 @@ Firm leans, decided to unblock sprint breakout. Each is reversible at ticket-har
 - **Wave:** 2
 - **Sprint:** 1
 - **Depends on:** A2
-- **Context:** The override is reachable only from the `codex_must_fix_findings` and `review_confirm_must_fix` parks (`_OVERRIDABLE_PARKS` in `src/cw/dev_queue/must_fix_override.py`). On a clean client `_check_ledger_when_clean` refuses it unless the ledger is converged at the verdict's commit or its last round is a dirty confirm round, and the refusal tells the operator to switch the client to `review.convergence: blocking`. The default codex lane has the fix loop off: its driver returns on a first-review MUST_FIX before any round is recorded, so there is no ledger for the override to converge.
+- **Context:** The override is reachable only from the `codex_must_fix_findings` and `review_confirm_must_fix` parks (`_OVERRIDABLE_PARKS` in `src/cw/dev_queue/must_fix_override.py`). On a clean client `_check_ledger_when_clean` refuses it unless the ledger is converged at the verdict's commit or its last round is a dirty confirm round, and the refusal tells the operator to switch the client to `review.convergence: blocking`. The default codex lane has the fix loop off: its driver returns on a first-review MUST_FIX before any round is recorded, so there is no ledger for the override to converge. A client on the blocking loop skips the ledger check altogether, so its override needs no ledger and refuses no never-deferrable finding.
 - **Scope:** D-13
 - **Acceptance:**
   - A codex review with the fix loop off that parks `codex_must_fix_findings` on its first review records that review as a dirty loop round on the ledger.
   - On a client with no confirm round, `cw dev-queue approve <T> --override-must-fix --reason "<why>"` on a `codex_must_fix_findings` park whose ledger's last round is a dirty loop round converges the ledger at the verdict's reviewed commit, and a requeue to finalize passes the tip check.
-  - A verdict that carries a never-deferrable `coverage.*` or `acceptance.*` finding, MUST_FIX or SHOULD_FIX, is still refused.
+  - A verdict that carries a never-deferrable `coverage.*` or `acceptance.*` finding, MUST_FIX or SHOULD_FIX, is refused on a dirty loop round as it is on a dirty confirm round.
+  - A `codex_must_fix_findings` park with no ledger is refused with a message that names the one requeue to review that gives it one.
   - On a client with a confirm round the override behaves as before this ticket.
   - A `review_not_converging` stop and a `claude-native` review stop have no override, as before this ticket.
   - No refusal message tells the operator to switch to `review.convergence: blocking`.
@@ -282,11 +318,12 @@ Firm leans, decided to unblock sprint breakout. Each is reversible at ticket-har
   - A cw context written by an older cw that says `blocking` is read as the one loop, and the context schema version is bumped.
   - `cw review converge config` prints `"convergence": "clean"` for every context.
   - A dispatched review on a `claude-native`, `codex` and `opencode` lane runs the clean loop for a client that never set the key.
-  - A row with no ledger that reaches finalize is returned to review by dispatch and converges with no operator command; a test covers it.
+  - A row with no ledger that reaches finalize is returned to review by dispatch and, unless it is large tier or carries `scope_hint: large`, converges with no operator command; a test covers it.
   - A row regressed to impl from a `review_not_converging` stop delivers the ledger's open findings to the IMPL run on the `claude-native` and codex lanes; #4278 is fixed before this ticket merges or by it.
   - The `cw review converge suppress` example every review now follows passes the `{"verdict": ...}` payload the command requires (#3923).
   - The changelog entry is marked breaking and lists every item under "What a user who never set `review.convergence` will notice" in RFC 0029's Motivation.
   - For each of those items a test pins the behavior for a client with the key omitted.
+  - The pull request maps every stage-document element marked clean-mode only in the contract manifest, and every mode reader it changes, to an item of that list or to "no observable change"; an item the list lacks is added to the changelog entry.
   - Standalone `/prep-pr` on a client that never set the key runs its self-review until a clean round, capped by `review.max_cycles`, and checks the tip before it ships.
   - Dead blocking branches may remain in modules this ticket does not need to touch; B2 removes them.
 
@@ -346,15 +383,19 @@ Firm leans, decided to unblock sprint breakout. Each is reversible at ticket-har
 - `src/cw/stage_verification/finalize_gates.py:405` — `_tip_check`, the codex lane's copy of Step 4.0b; `src/cw/stage_verification/finalize_result.py:312` — the park it builds.
 - `.claude/commands/auto-dev-finalize.md:189` — Step 4.0b, the `claude-native` copy, with its conflict-resolution round.
 - `src/cw/dev_queue/gates.py:171` — `is_finalize_park`; `:192` `stale_tip_reason`; `src/cw/dev_queue/finalize_park.py:122` — `is_stale_tip_park`, what A5's rule keys on.
-- `src/cw/dispatch/routing/stage_failure.py:459` — `_route_stage_failure`; `:524` its sub-rule 5a, the existing automatic return from finalize to impl; `src/cw/auto_dev_result/schema/_vocab.py:477` — `FINALIZE_REGRESS_CAP = 2`; `src/cw/dev_queue/lifecycle.py:749` — `_stage_regress`, the shared regress.
+- `src/cw/dispatch/routing/stage_failure.py:459` — `_route_stage_failure`; `:524` its sub-rule 5a, the existing automatic return from finalize to impl; `src/cw/auto_dev_result/schema/_vocab.py:477` — `FINALIZE_REGRESS_CAP = 2`; `src/cw/dev_queue/lifecycle.py:749` — `_stage_regress`, the shared regress; `:832` the marker it stamps on a return from finalize; `:857` it clears the recorded review approval; `src/cw/dispatch/regress_repeat.py:90` — the page that marker arms.
 - `src/cw/review_convergence/_basis.py:139` — `_base_changed`, why a round after a default merge is a full read today; `src/cw/review_convergence/_diff_base.py:190` — `verify_diff_base`.
 - `src/cw/review_convergence/_resolution.py:218` — `assess_resolution_round`, the resolution diff A6 moves into the basis.
 - `src/cw/cli/review/converge_delta.py:287` — the `delta-confirm` command; `src/cw/stage_verification/finalize_delta_confirm.py:139` — `confirm_resolution`; `src/cw/autofix_only.py` — the autofix proof. A7 deletes all three.
-- `src/cw/codex_round_basis.py:59` — a re-entered codex loop reads the whole diff (`loop_reentry`), the subject of #4130.
+- `src/cw/codex_round_basis.py:7` — the codex basis records what a pass read and does not steer it; `:59` a re-entered codex loop reads the whole diff (`loop_reentry`), the subject of #4130; `src/cw/codex_fix_loop/review_pass.py:81` — the codex fix loop's re-review reads the change since its last cycle under either loop.
+- `src/cw/models/engine_round.py:58` — `EngineRoundBasis`, with no shape for a tree-to-tree diff; `src/cw/cli/review/converge_roster.py:117` — a delta consumer that diffs the prior head against the current head.
+- `src/cw/review_approval.py:146` — a row is large tier by `scope_hint` or by its computed tier; `src/cw/dev_queue/next_commands/parked.py:268` — the stale-tip release is agent-runnable unless the row is human-kept.
+- `src/cw/codex_loop_rounds.py:221` and `src/cw/opencode_clean_review.py:325` — `review_not_converging` on the codex and opencode lanes.
+- `src/cw/reconcile/review_recipes/changelog_repair.py:281` — the only writer of a clean-commit remap; a mechanical repair has none.
 - `src/cw/cli/review/converge.py:123` — `DISPATCH_REFUSAL`, the rowless refusal A1 removes; `:241` `dispatch_refusal`; `:121` `_PREP_PR_LEDGER_RELATIVE_PATH`; `:437` `--no-confirm`, valid only with the `/prep-pr` ledger; `:308` `load_convergence_config`, which reads the stamped context; `:488` `converge init` is a no-op when the context is not clean, the reason for D-14.
 - `src/cw/review_convergence/_backend.py:45` — `resolve_confirm_backend`, where unset becomes the other vendor (A2).
 - `src/cw/review_convergence/_store.py:38` — the ledger at `<worktree>/.cw/review-convergence.json`.
-- `src/cw/dev_queue/must_fix_override.py:359` — `_OVERRIDABLE_PARKS`; `:533` `_check_ledger_when_clean`; `:629` `_override_plan`, which accepts only a dirty confirm round; `:681` `_never_deferrable`, which covers MUST_FIX and SHOULD_FIX.
+- `src/cw/dev_queue/must_fix_override.py:359` — `_OVERRIDABLE_PARKS`; `:533` `_check_ledger_when_clean`; `:629` `_override_plan`, which accepts only a dirty confirm round; `:552` the early return for a client not on `clean`; `:681` `_never_deferrable`, which covers MUST_FIX and SHOULD_FIX.
 - `src/cw/codex_fix_loop/_driver.py:174` — `_MAX_FIX_CYCLES = 5`; `:680` the return before any round is recorded when the fix loop is off; `src/cw/codex_clean_confirm.py:888` — `apply_clean_confirm` returns on a blocked result; `src/cw/models/orchestrator_config/orchestrator.py:326` — the fix loop is off by default.
 - `src/cw/review_convergence/_merge_tolerance.py:158`, `:531` — merge tolerance read in clean mode only (D-18).
 - `src/cw/codex_background.py:387` — the unpushed clean exit is refused with the fix loop on or in clean mode.
@@ -366,6 +407,7 @@ Firm leans, decided to unblock sprint breakout. Each is reversible at ticket-har
 - `src/cw/executor/_capabilities.py:39` — all three harnesses declare `clean_mode_review`.
 - `src/cw/data/contract_manifest.yaml` — the per-harness disposition of every stage-doc rule; `finalize.conflict-resolution-round` is the element A7 removes.
 - `.claude/commands/auto-dev-review.md:31` — the clean-mode run-start guard; `:60` the clean-mode head; `:654` the sparse-feedback gate; `:703` the confirm step.
+- `.claude/commands/auto-dev-review.md:797` — the review-history comment posted on every clean-mode exit; `:751` the one posted on a `review_not_converging` stop. `.claude/commands/auto-dev-finalize.md:1176` — review-debt filing for deferrals the codex and opencode lanes recorded; `:139` Step 4.0's approval rule for a large row.
 - `.claude/commands/prep-pr.md:396` — the rowless clean loop `/prep-pr` already runs.
 - `.claude/commands/ship-it.md:184` — Step 3a, which can commit a changelog entry at finalize.
 - `.claude/skills/guided-issue/SKILL.md:420` — "Review is blocking here, whatever `cw review converge config` prints".
@@ -396,7 +438,7 @@ D-1 to D-18 under "Resolved decisions" above are the decisions; they are not rep
 
 - **Flip the default, keep `blocking` as an opt-out** — carries both loops for good.
 - **Remove blocking for dispatched rows only** — interactive and guided keep the old loop under another name, so most of the stage-doc text survives.
-- **Rowless runs must enqueue to be reviewed** — reverses RFC 0026's guided first run.
+- **Rowless runs must enqueue to be reviewed** — the guided run (RFC 0026, the `guided-issue` skill) walks one issue through with a person and has no dev-queue row.
 - **Confirm defaults to the other vendor** — a new prerequisite and a new round for every user who never chose them.
 - **Confirm default follows the client's lanes** — a resolver that reads lane config and a default that differs per client; and a same-vendor confirm runs no round today, so the fallback half of it would be new behavior.
 - **Teach the blocking loop to do delta rounds** — a second implementation of the same thing.
@@ -418,14 +460,14 @@ D-1 to D-18 under "Resolved decisions" above are the decisions; they are not rep
 
 ### Do not re-adjudicate
 
-- **Cut from scope:** measuring how often a confirm round catches what delta rounds missed, and what a returned review costs against the rounds it replaces (both #4676's ground); any change to the reviewer roster or reviewer prompts; removing the constant `convergence` field from `converge config` (D-7); a confirm round for standalone `/prep-pr` (#2792), which D-3 supersedes; an override for a `claude-native` review stop; the codex fix loop's cap; review as one skill on every harness.
-- **Deferred:** whether a rowless ledger shares the `/prep-pr` ledger path or gets its own → A1's hardening. Whether B2 needs splitting by lane → B2's plan stage, from the real diff size. Whether the changelog repair carry is still worth its proof once a returned review is automatic → A7's hardening. Whether a pull request left unarmed by a repair recipe should return to review by the same rule → after A5, from what the recipes do then. Whether a moved-tip return should have its own cap and not share the finalize-to-impl one → A5's hardening.
+- **Cut from scope:** measuring how often a confirm round catches what delta rounds missed, and what a returned review costs against the rounds it replaces (both #4676's ground); any change to the reviewer roster or reviewer prompts; removing the constant `convergence` field from `converge config` (D-7); a confirm round for standalone `/prep-pr` (#2792), which D-3 supersedes; an override for a `claude-native` review stop; the codex fix loop's cap; a delta read for a returned or re-entered codex review (#4130); review as one skill on every harness.
+- **Deferred:** whether a rowless ledger shares the `/prep-pr` ledger path or gets its own → A1's hardening. Whether B2 needs splitting by lane → B2's plan stage, from the real diff size. Whether the changelog repair carry is still worth its proof once a returned review is automatic → A7's hardening. Whether a pull request left unarmed by a repair recipe should return to review by the same rule → after A5, from what the recipes do then. Whether a moved-tip return should have its own cap and not share the finalize-to-impl one → A5's hardening. Whether deleting the special rounds should wait for a codex delta read → A7's hardening, from #4676's measurement.
 - **Exit choice:** sprint block, because this rewords three RFCs, an ADR and the headless contract, and the tickets have a merge order.
 
 ### Orchestrator brief
 
 - **Drives:** `/sprint-buildout docs/rfcs/0029-one-review-loop.md`, then the tickets through `cw dev-queue` in wave order.
-- **Gates:** `sprint-buildout`'s own approve gate. #4278 and #3923 land before B1. #4130 is settled before A7 merges. B3 is dispatched only after a release that contains B1 is installed (D-14). B2 is ordered after the RFC 0028 tickets that rework the codex review and confirm paths (#4603, #4609, as reported by the pull-in scan; confirm at dispatch). B1 does not merge until a delta round and a returned review have each been seen working in a dispatched row on this machine (`cw review history <T> -c <C>` shows a round with a delta basis). Any operator-only gate a lane configures.
+- **Gates:** `sprint-buildout`'s own approve gate. #4278 and #3923 land before B1. B3 is dispatched only after a release that contains B1 is installed (D-14). B2 is ordered after the RFC 0028 tickets that rework the codex review and confirm paths (#4603, #4609, as reported by the pull-in scan; confirm at dispatch). B1 does not merge until a delta round and a returned review have each been seen working in a dispatched row on this machine (`cw review history <T> -c <C>` shows a round with a delta basis). Any operator-only gate a lane configures.
 - **Terminal state:** `review.convergence` is gone from config, context and docs; one loop in the stage docs; a commit after review is reviewed with no operator step; `delta-confirm` and the autofix proof are gone; the ADR is accepted; a `clients.yaml` that still names the key loads with a warning.
 
 ## Issues
@@ -435,4 +477,4 @@ Issues: [milestone 34](https://github.com/mattwwarren/claude-workspace/milestone
 - **Sprint 1:** #4679 (S1), #4680 (A2), #4681 (A3), #4682 (A1), #4687 (A4); A5, A6 and A7 are filed after this revision is reviewed
 - **Sprint 2:** #4683 (B1), #4684 (B2), #4685 (B3), #4686 (B4)
 
-Pulled in: #3923, #4278, #4281 and #4130.
+Pulled in: #3923, #4278 and #4281.
