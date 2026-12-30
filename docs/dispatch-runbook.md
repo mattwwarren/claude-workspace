@@ -3024,9 +3024,10 @@ Two opencode pre-flight refusals fire before any agent runs (RFC 0018 B1; since 
   stage, without a warning. Fix: set `executors.finalize` to `claude-native`,
   then `cw dev-queue requeue`.
 - **Plan marker (a convention, not a refusal).** The opencode PLAN writes a cw-owned `<!-- cw-opencode-plan:
-  <ticket> -->` marker as the last line of its audit-copy comment; the opencode
-  IMPL prompt reads it alongside the claude-native `<!-- plan-spec-reviewed`
-  marker. PLAN never writes a review sign-off marker.
+  <ticket> -->` marker as the last line of its audit-copy comment, as
+  bookkeeping. The opencode IMPL prompt reads no plan from a comment: it reads
+  `.cw/plan.md`, and blocks `plan_missing` when that file is absent. PLAN never
+  writes a review sign-off marker.
 
 #### Parked `stage_unsupported` and `clean_review_unsupported_backend` rows (#2797)
 

@@ -470,7 +470,7 @@ elements:
     cells:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_stations.py, symbol: run_plan_stations}, note: "never marked reviewed without both clean station verdicts"}
-      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "the PLAN prompt runs no review stations and writes no signoff marker (it would assert a review that did not run); its audit copy ends with the cw-opencode-plan marker the IMPL prompt reads alongside plan-spec-reviewed (B1, pinned by tests/test_opencode_prompt_consistency.py)"}
+      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "the PLAN prompt runs no review stations and writes no signoff marker (it would assert a review that did not run); its audit copy ends with the cw-opencode-plan bookkeeping marker; the IMPL prompt reads no plan from a comment, only .cw/plan.md, else it blocks plan_missing (B1, pinned by tests/test_opencode_prompt_consistency.py)"}
   plan.blocking-findings-comment-rule:
     cells:
       claude-native: {disposition: implemented, note: "on a dispatched row, cw dev-queue plan-ledger record renders the comment body (--comment-out) from the findings ledger; the parent posts it through cw post-comment"}
