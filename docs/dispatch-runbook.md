@@ -1437,9 +1437,9 @@ every refusal names the right one for the row (`Run: ...`), and
   `cw dev-queue requeue <T> -c <C> --stage review` (`--stage finalize` on a
   lane with no review stage); do not re-run IMPL.
 - `ambiguities_pending_resolution` / `premises_pending_verification`:
-  at the plan stage, `resolve --file <decisions.md>` (records the answers on
-  the row and requeues); otherwise answer or verify on the ticket, then
-  `requeue`.
+  these are plan-stage parks; `resolve --file <decisions.md>` records the
+  answers on the row and requeues it. An answer written on the ticket settles
+  nothing.
 - `merge_gate_blocked` / `stale_dispatch`: merge or close the open PR, then
   `requeue`.
   Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge
