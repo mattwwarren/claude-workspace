@@ -845,6 +845,28 @@ def test_a_failed_revision_consumes_the_attempt_and_keeps_the_draft(
     assert len(_revoked()) == 1
 
 
+def test_a_failed_revision_turn_keeps_its_post_report(
+    harness: Callable[..., Harness],
+) -> None:
+    """A turn that posted and then exited nonzero still posted (#4601)."""
+    h = harness(task_updates={**_approve(), **_rows("use redis")})
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    reply = revise_turn_result(
+        REVISED,
+        returncode=1,
+        posted_comment_ids=("IC_revision",),
+        post_failure_reason="gh: 502",
+    )
+    _revision(h, reply)
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "agent_block"
+    assert result.posted_comment_ids == ["IC_revision"]
+    assert result.post_failure_reason == "gh: 502"
+    assert h.draft_path().read_text(encoding="utf-8").endswith(BODY)
+
+
 def test_a_body_section_delta_injects_the_section(
     harness: Callable[..., Harness],
 ) -> None:

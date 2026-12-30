@@ -209,10 +209,13 @@ def plan_text_turn(
         if isinstance(turn, _Exit):
             reason = f"the {label} turn could not launch"
             return RevisionOutcome(None, reason, exit=turn)
+        document = _parse(turn.output_file_content, disputing=disputing)
         failed = _failed_turn(turn, label)
         if failed is not None:
+            # A turn that failed after posting still posted: keep its report.
+            if document is not None:
+                run.posts.add(document.posted_comment_ids, document.post_failure_reason)
             return failed
-        document = _parse(turn.output_file_content, disputing=disputing)
         if document is None:
             return RevisionOutcome(None, f"the {label} turn wrote no valid document")
         return _accept(run, draft, document, label=label, asked_ids=asked_ids)

@@ -645,15 +645,17 @@ def _launch_scan(
     turn = run.turn(prompt, target)
     if isinstance(turn, _Exit):
         return turn
-    failed = run.turn_failure(turn)
-    if failed is not None:
-        return failed
     parsed = parse_plan_turn(
         turn.output_file_content,
         ticket_id=run.task.ticket_id,
         worktree=run.worktree,
         approved_draft=approved,
     )
+    failed = run.turn_failure(turn)
+    if failed is not None:
+        # A turn that failed after posting still posted: keep its report.
+        run.posts.add(parsed.posted_comment_ids, parsed.post_failure_reason)
+        return failed
     if isinstance(parsed, PlanTurnFailure):
         run.posts.add(parsed.posted_comment_ids, parsed.post_failure_reason)
         return run.blocked(STAGE_PLAN_GENERATED, parsed.reason, parsed.details)

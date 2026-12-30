@@ -2225,6 +2225,22 @@ def test_a_failed_post_leaves_the_status_alone(
     assert result.post_failure_reason == "gh: could not create the comment"
 
 
+@pytest.mark.parametrize("sentinel_tier", ["small", "bogus"], ids=["valid", "invalid"])
+def test_a_failed_scan_turn_keeps_its_post_report(
+    harness: Callable[..., Harness], sentinel_tier: str
+) -> None:
+    """A turn that posted and then exited nonzero still posted (#4601)."""
+    h = harness()
+    reply = _scan_reply(
+        returncode=1, posted=("IC_plan",), failure="gh: 502", tier=sentinel_tier
+    )
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+    result = h.run()
+    assert _blocked_reason(result) == "codex_error"
+    assert result.posted_comment_ids == ["IC_plan"]
+    assert result.post_failure_reason == "gh: 502"
+
+
 def test_an_unexpected_error_keeps_the_post_report(
     harness: Callable[..., Harness],
 ) -> None:
