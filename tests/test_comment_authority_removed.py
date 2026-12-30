@@ -97,6 +97,16 @@ def test_auto_dev_points_to_section_14() -> None:
     assert "`docs/headless-contract.md` section 14" in rule
 
 
+def test_the_review_stage_never_posts_a_settle_block() -> None:
+    doc = _cmd("auto-dev-review.md")
+    step = doc[doc.index("3.5. **Consult the voided-findings record") :]
+    step = _norm(step[: step.index("3.6. **")])
+    assert (
+        "The orchestrator records a settle with `cw review settle`; never post a "
+        "settle block yourself."
+    ) in step
+
+
 def test_a_plan_found_on_a_ticket_is_text_and_grants_nothing() -> None:
     section = _section_14()
     assert "A plan found on a ticket is still extracted as plan text." in section
