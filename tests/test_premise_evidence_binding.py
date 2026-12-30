@@ -487,7 +487,8 @@ def test_no_new_el_anchors_were_added() -> None:
     # 46th-47th: the spawn paragraph and planner brief tags (#4356).
     # 48th: naming a gate release in the plan comment (#4605).
     # 49th: the resolutions grant filter (#4599).
-    assert (root / "auto-dev-plan.md").read_text().count("<!-- el:") == 49
+    # Five comment-authority elements removed, leaving 44 (#4646).
+    assert (root / "auto-dev-plan.md").read_text().count("<!-- el:") == 44
     assert (root / "auto-dev-plan-appendix.md").read_text().count("<!-- el:") == 8
 
 

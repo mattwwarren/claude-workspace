@@ -101,7 +101,7 @@ _TRACKER_ALLOWLIST: Final[dict[str, tuple[int, str]]] = {
         "adopt-PR refuses a non-GitHub tracker; PR-to-ticket linkage is GitHub-only",
     ),
     "cw/bindings_block.py": (
-        4,
+        3,
         "binding-first effective tickets system picks the gh versus MCP prompt block"
         " and, in reads_through_gh, the claim lookup and hold",
     ),
