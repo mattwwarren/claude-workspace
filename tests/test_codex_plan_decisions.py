@@ -24,7 +24,7 @@ from freezegun import freeze_time
 
 from cw.auto_dev_result import AutoDevResult
 from cw.auto_dev_result.parse import extract_block
-from cw.codex_plan._post import post_plan_comment, render_park_comment
+from cw.codex_plan._post import render_park_comment
 from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
     on_disk_leading_block,
@@ -48,6 +48,7 @@ from cw.plan_ledger import (
 )
 from cw.plan_review import (
     ALT_OTHER,
+    DECISION_PARK_UNPOSTED_PREFIX,
     PLAN_DECISION_UNATTRIBUTED_PREFIX,
     RESOLVE_NEXT_ACTION,
     decision_park_heading,
@@ -86,6 +87,7 @@ from tests.test_codex_plan_run import (
     Harness,
     add_turn,
     harness,
+    park_text,
     persisted_result,
 )
 
@@ -102,7 +104,7 @@ _PARK_SEEN_AT = "2026-12-15T10:30:00Z"
 _PENDING = "ambiguities_pending_resolution"
 _ITEM_LINE = re.compile(r"^\d+\. ", re.MULTILINE)
 _SOUNDNESS = f"You are the {PLAN_SOUNDNESS_REVIEWER}"
-_POST = "cw.codex_plan._run.post_plan_comment"
+_UNPOSTED = f"{DECISION_PARK_UNPOSTED_PREFIX}1"
 _TOKEN = (
     f"{PLAN_DECISION_UNATTRIBUTED_PREFIX}{PLAN_REVIEWER} {{}}"
     " reason=no_attributable_answer"
@@ -139,8 +141,10 @@ def _gaps(stored: Any) -> list[LedgerFinding]:
     return [f for f in stored.findings if f.kind is FindingKind.GAP]
 
 
-def _text(h: Harness, index: int = -1) -> str:
-    return "".join(h.entries()[index].parts)
+def _text(h: Harness) -> str:
+    """The decision park's comment, as ``cw plan-comment --decision-park`` prints it."""
+    assert h.entries() == []
+    return park_text(h, "--decision-park")
 
 
 def _seen(text: str, cid: str = "p1", at: str = _PARK_SEEN_AT) -> tuple[str, str, str]:
@@ -228,19 +232,17 @@ def test_a_mixed_round_parks_the_decision_and_leaves_the_gap_open(
     assert _soundness_calls(h) == 0
     (item,) = result.ambiguities
     assert item["question"] == "Which store holds the widget?"
-    (entry,) = h.entries()
-    assert entry.entry.marker.startswith("park-")
-    text = "".join(entry.parts)
+    assert _UNPOSTED in result.friction_highlights
+    text = _text(h)
     items, _, rest = text.partition(decision_park_heading(1))
     assert rest, "the decision park heading follows the items"
     assert "1. Which store holds the widget?" in items
     assert "PF-" not in items
-    still_open = rest.split("### Findings still open on the ledger\n\n", 1)[1]
     stored = ledger()
     (gap,) = _gaps(stored)
     (decision,) = _decisions(stored)
-    assert gap.id in still_open
-    assert decision.id not in still_open
+    assert gap.id not in text
+    assert "`A1`" in rest
     assert gap.status is FindingStatus.OPEN
     assert stored.decision_park == DecisionPark(
         ordinal=1, parked_at=_PARKED, finding_ids=(decision.id,)
@@ -266,6 +268,7 @@ def test_a_decision_only_round_parks_every_decision_at_any_severity(
     items = text.split(decision_park_heading(1))[0]
     assert [m.group(0) for m in _ITEM_LINE.finditer(items)] == ["1. ", "2. "]
     body = items.split("\n\n", 1)[1]
+    assert body.startswith("Draft fingerprint: `")
     assert not [line for line in body.splitlines() if line.startswith("#")]
     stored = ledger()
     ids = tuple(d.id for d in _decisions(stored))
@@ -302,10 +305,12 @@ def _render(result: AutoDevResult, ordinal: int | None) -> str:
     return render_park_comment(
         ticket_id=TICKET,
         client_name="test",
-        result=result,
+        ambiguities=result.ambiguities,
+        premises=result.premises,
+        tier=result.scope.tier,
+        fingerprint="f" * 64,
         draft_body=PLAN,
         approved_fingerprint=None,
-        advisory_findings=(),
         decision_ordinal=ordinal,
     )
 
@@ -324,15 +329,6 @@ def test_the_park_text_names_its_ordinal_and_drops_the_approval_section() -> Non
     assert "### Approval requested" not in first
     assert "### Approval requested" in plain
     assert "### Decision park" not in plain
-    legacy = render_park_comment(
-        ticket_id=TICKET,
-        client_name="test",
-        result=result,
-        draft_body=PLAN,
-        approved_fingerprint=None,
-        advisory_findings=(),
-    )
-    assert legacy == plain
 
 
 # --- precedence ----------------------------------------------------------------
@@ -443,10 +439,7 @@ def test_an_unattributable_resolved_is_coerced_and_reparks(
     assert stored.decision_park is not None
     assert stored.decision_park.ordinal == ordinal
     assert decision_park_heading(ordinal) in _text(h)
-    markers = [entry.entry.marker for entry in h.entries()]
-    assert len(markers) == 2
-    assert len(set(markers)) == 2
-    assert all(marker.startswith("park-") for marker in markers)
+    assert f"{DECISION_PARK_UNPOSTED_PREFIX}{ordinal}" in result.friction_highlights
 
 
 @pytest.mark.parametrize(
@@ -492,7 +485,7 @@ def test_a_settlement_lost_to_a_scan_park_is_not_carried_over(
     stations(h, reviewer=[open_reply()])
     second = _run_later(h)
     assert second.status == _PENDING
-    scan_text = _text(h)
+    scan_text = park_text(h)
     assert decision_park_heading(1) not in scan_text
     assert "A1: ALT-a" in h.draft_path().read_text(encoding="utf-8")
     redispatch(
@@ -594,14 +587,13 @@ def test_an_unanswered_park_reemits_with_no_model_turn(
     for _ in range(3):
         h.runner.calls.clear()
         redispatch(h, comments=[_seen(text)])
-        with patch(_POST, wraps=post_plan_comment) as post:
-            again = _run_later(h)
-        post.assert_not_called()
+        again = _run_later(h)
+        assert _UNPOSTED not in again.friction_highlights
         assert h.runner.calls == []
         assert again.status == _PENDING
         assert again.ambiguities == first.ambiguities
         assert again.next_actions == [RESOLVE_NEXT_ACTION]
-    assert len(h.entries()) == 1
+    assert h.entries() == []
     assert _row_digest() == digest
     assert on_disk_leading_block(h.worktree).scan_round == rounds
 
@@ -612,22 +604,20 @@ def _row_digest() -> str | None:
 
 
 @pytest.mark.parametrize("applied", [None, "none"])
-def test_an_unobserved_requeue_reemits_and_reposts_idempotently(
+def test_an_unobserved_requeue_reemits_and_says_the_park_is_unposted(
     harness: Callable[..., Harness], applied: str | None
 ) -> None:
     h = harness()
     _park_observed(h)
     if applied is not None:
         _rewrite_book(h, applied=applied)
-    marker = h.entries()[0].entry.marker
     h.runner.calls.clear()
     redispatch(h, observed=False)
-    with patch(_POST, wraps=post_plan_comment) as post:
-        again = _run_later(h)
-    post.assert_called_once()
+    again = _run_later(h)
+    assert _UNPOSTED in again.friction_highlights
     assert h.runner.calls == []
     assert again.status == _PENDING
-    assert [entry.entry.marker for entry in h.entries()] == [marker]
+    assert h.entries() == []
 
 
 def _rewrite_book(h: Harness, *, applied: str | None) -> None:

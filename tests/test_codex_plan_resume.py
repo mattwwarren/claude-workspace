@@ -40,9 +40,10 @@ from cw.codex_plan._resume import (
     tracker_state,
 )
 from cw.codex_plan._revise import REVISION_HEADER
-from cw.codex_plan._run import _McpTarget, _record_ticket_snapshot, _Run
+from cw.codex_plan._run import _McpTarget, _Run
 from cw.codex_plan._settle import DEFERRED_STUB, SettleOutcome
 from cw.codex_plan._text_turn import RevisionOutcome
+from cw.codex_plan._turn_io import record_ticket_snapshot
 from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.codex_runner import CodexRunResult
 from cw.context_queue_metadata import operator_resolutions_source
@@ -70,6 +71,7 @@ from cw.ticket_snapshot import SnapshotContext, write_snapshot
 from tests._backend_mcp_helpers import codex_tracker_client
 from tests._review_convergence_helpers import codex_audit_fixture
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
+from tests._shared.plan_round_harness import redispatch
 from tests._shared.ticket_context import (
     _AUTHORED_BODY,
     issue_api_args,
@@ -95,9 +97,7 @@ from tests.test_codex_plan_run import (
     _writing,
     add_stations,
     add_turn,
-    failure_lines,
     harness,
-    park_text,
     stage_events,
 )
 
@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from cw.auto_dev_result import AutoDevResult
+    from tests._tool_fakes import CodexReply
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 __all__ = ["harness"]
@@ -174,8 +175,8 @@ def _rows(*texts: str) -> dict[str, object]:
     }
 
 
-def _revision(h: Harness, text: str | CodexRunResult = REVISED) -> None:
-    reply = text if isinstance(text, CodexRunResult) else revise_turn_result(text)
+def _revision(h: Harness, text: str | CodexReply = REVISED) -> None:
+    reply = revise_turn_result(text) if isinstance(text, str) else text
     h.runner.add(stdin_contains(REVISION_HEADER), reply)
 
 
@@ -425,11 +426,7 @@ def test_the_round_cap_blocks_unconverged_through_the_consolidated_park(
     errored = [p for t, p, _ in stage_events() if t == "stage.errored"]
     assert errored[-1]["stage"] == "s1_ambiguity_scan_complete"
     assert errored[-1]["error_kind"] == "ambiguity_scan_unconverged"
-    (entry,) = h.entries()
-    assert entry.entry.marker.startswith("park-")
-    text = "".join(entry.parts)
-    assert text.startswith("## Pending Verification Scan")
-    assert "### Round blocked" in text
+    assert h.entries() == []
     assert len(h.runner.calls) == 3
     assert _book(h).scan_round == 2
 
@@ -437,7 +434,7 @@ def test_the_round_cap_blocks_unconverged_through_the_consolidated_park(
 def test_a_capped_round_keeps_its_park_when_a_station_write_is_restored(
     harness: Callable[..., Harness],
 ) -> None:
-    """#4397 R7: the round-cap block and its park comment both stand."""
+    """#4397 R7: the round-cap block stands."""
     h = harness()
     _seed(h, LeadingBlock(scan_round=2, last_evaluated=_NONE_FP, applied="none"))
     _snap(h)
@@ -450,8 +447,7 @@ def test_a_capped_round_keeps_its_park_when_a_station_write_is_restored(
     assert result.blocker.reason == "ambiguity_scan_unconverged"
     token = f"{PLAN_STATION_WRITE_RESTORED_PREFIX}Plan Reviewer"
     assert result.friction_highlights.count(token) == 1
-    (line,) = failure_lines(park_text(h))
-    assert line.startswith(f"- {token}")
+    assert h.entries() == []
 
 
 def test_a_capped_round_whose_station_write_is_not_restored_posts_nothing(
@@ -589,8 +585,7 @@ def test_a_pending_stub_blocks_before_the_cap(harness: Callable[..., Harness]) -
     assert result.blocker.reason == "deferred_stub_unresolved"
     assert result.blocker.retry_eligible is True
     assert DEFERRED_STUB in result.blocker.details
-    (entry,) = h.entries()
-    assert entry.entry.marker.startswith("park-")
+    assert h.entries() == []
 
 
 # --- delta ordering ------------------------------------------------------------
@@ -632,19 +627,56 @@ def test_a_different_marker_source_revokes_first(
     assert any(f.startswith("multi-marker: 2") for f in result.friction_highlights)
 
 
-def test_a_row_delta_with_an_equal_fingerprint_keeps_the_approval(
-    harness: Callable[..., Harness],
+@pytest.mark.parametrize(
+    "reply",
+    [revise_turn_result(BODY), revise_turn_result(None), revise_turn_result("")],
+    ids=["unchanged", "untouched", "empty"],
+)
+def test_a_resolutions_revision_that_changes_nothing_uses_the_attempt(
+    harness: Callable[..., Harness], reply: CodexReply
 ) -> None:
+    """#4601: the draft must change; the source is used up and never retried."""
     h = harness(task_updates={**_approve(), **_rows("use redis")})
     _seed(h, LeadingBlock(applied="none"))
     _snap(h)
-    _revision(h, BODY)
-    add_stations(h.runner)
+    _revision(h, reply)
     result = h.run()
-    assert _revoked() == []
-    assert h.plan_calls == []
-    assert result.status == "stage_complete"
     assert "Round 1: use redis" in str(_revision_calls(h)[0]["stdin"])
+    assert result.blocker is not None
+    assert result.blocker.reason == "agent_block"
+    assert "codex_plan_artifact_missing" in result.blocker.details
+    assert len(_revoked()) == 1
+    assert _book(h).attempted == ResolutionsAttempt(_row_source(), "failed")
+    assert h.draft_path().read_text(encoding="utf-8").endswith(BODY)
+    redispatch(h)
+    again = h.run()
+    assert again.blocker is not None
+    assert "was already used" in again.blocker.details
+    assert len(_revision_calls(h)) == 1
+    assert h.plan_calls == []
+
+
+@pytest.mark.parametrize("reason", ["plan_missing_context", "plan_draft_unwritable"])
+def test_a_resolutions_revision_blocker_releases_the_reservation(
+    harness: Callable[..., Harness], reason: str
+) -> None:
+    """#4601: a turn that could not work has not used the source's one attempt."""
+    h = harness(task_updates={**_approve(), **_rows("use redis")})
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    _revision(
+        h,
+        revise_turn_result(
+            REVISED, blocker={"reason": reason, "details": "the write failed"}
+        ),
+    )
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == reason
+    assert result.blocker.details == "the write failed"
+    assert _book(h).attempted is None
+    assert _revoked() == []
+    assert h.draft_path().read_text(encoding="utf-8").endswith(BODY)
 
 
 def test_a_row_delta_with_a_different_fingerprint_revokes_after_revising(
@@ -753,7 +785,7 @@ def test_an_expired_lease_is_replaced(
     ids=["missing-heading", "self-verified-changed", "bookkeeping", "exit", "bad-doc"],
 )
 def test_a_failed_revision_consumes_the_attempt_and_keeps_the_draft(
-    harness: Callable[..., Harness], reply: CodexRunResult
+    harness: Callable[..., Harness], reply: CodexReply
 ) -> None:
     h = harness(task_updates={**_approve(), **_rows("use redis")})
     _seed(h, LeadingBlock(applied="none"))
@@ -882,7 +914,7 @@ def test_a_row_revision_is_checkpointed_before_a_failing_scan_turn(
     _assert_second_round_is_not_reserved(h)
 
 
-@pytest.mark.parametrize("kind", ["row", "row-equal", "non-row"])
+@pytest.mark.parametrize("kind", ["row", "row-unchanged", "non-row"])
 def test_a_failed_revision_checkpoint_fails_closed(
     harness: Callable[..., Harness], kind: str
 ) -> None:
@@ -890,7 +922,7 @@ def test_a_failed_revision_checkpoint_fails_closed(
     h = harness(task_updates={**_approve(), **(_rows("use redis") if row else {})})
     _seed(h, LeadingBlock(applied="none"))
     _snap(h, () if row else (_marker_comment("B", "2026-11-02T00:00:00Z"),))
-    _revision(h, BODY if kind == "row-equal" else REVISED)
+    _revision(h, BODY if kind == "row-unchanged" else REVISED)
     writes: list[str] = []
 
     def flaky(*args: Any, **kwargs: Any) -> Any:
@@ -1074,14 +1106,21 @@ def test_a_stale_stored_snapshot_is_never_read_on_github(
     assert not [p for _, p, _ in stage_events() if "skipped" in p.get("stage", "")]
 
 
+_FROM_GITHUB = "cw.codex_plan._turn_io.record_snapshot_from_github"
+
+
 def test_record_ticket_snapshot_returns_the_fresh_snapshot(tmp_path: Path) -> None:
     snapshot = make_snapshot_from([])
     record = type("R", (), {"snapshot": snapshot})()
-    with patch("cw.codex_plan._run.record_snapshot_from_github", return_value=record):
-        assert _record_ticket_snapshot("42", "c", tmp_path) is snapshot
+    with patch(
+        "cw.codex_plan._turn_io.record_snapshot_from_github", return_value=record
+    ):
+        assert record_ticket_snapshot("42", "c", tmp_path) is snapshot
     for error in (CwError("x"), OSError("y")):
-        with patch("cw.codex_plan._run.record_snapshot_from_github", side_effect=error):
-            assert _record_ticket_snapshot("42", "c", tmp_path) is None
+        with patch(
+            "cw.codex_plan._turn_io.record_snapshot_from_github", side_effect=error
+        ):
+            assert record_ticket_snapshot("42", "c", tmp_path) is None
 
 
 def test_the_row_route_unblocks_an_unobserved_park(

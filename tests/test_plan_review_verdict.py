@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 from pydantic import ValidationError
 
-from cw.codex_plan._revise import render_blocking_findings
-from cw.codex_plan._stations import StationBlock
 from cw.gh import BLOCKING_FINDINGS_HEADER
 from cw.plan_review import (
     LEGAL_REASONS,
@@ -23,7 +19,6 @@ from cw.plan_review import (
     disposition_of,
     render_blocking_comment,
     render_blocking_sections,
-    render_deadlock_comment,
     render_deadlock_sections,
 )
 
@@ -165,18 +160,6 @@ def test_the_comment_is_the_header_then_the_sections() -> None:
     body = render_blocking_sections(_SECTIONS)
     assert not body.startswith(BLOCKING_FINDINGS_HEADER)
     assert render_blocking_comment(_SECTIONS) == f"{BLOCKING_FINDINGS_HEADER}\n\n{body}"
-    blocks: list[Any] = [
-        StationBlock(
-            "x",
-            "d",
-            retry_eligible=False,
-            role=s.role,
-            must_fix=s.must_fix,
-            decision_section=s.decision_section,
-        )
-        for s in _SECTIONS
-    ]
-    assert render_blocking_findings(blocks) == render_blocking_comment(_SECTIONS)
     assert body == (
         "### Plan Reviewer — MUST_FIX\n\n- a\n- b\n\n"
         "Plan Reviewer open decisions:\n\n"
@@ -184,13 +167,9 @@ def test_the_comment_is_the_header_then_the_sections() -> None:
     )
 
 
-def test_the_deadlock_comment_names_the_release_command() -> None:
+def test_the_deadlock_sections_name_the_release_command() -> None:
     body = render_deadlock_sections("cw dev-queue resolve T -c C --file f", ["- e"], "")
     assert body == (
         "### Plan Reviewer — deadlock\n\n"
         "Release it with: cw dev-queue resolve T -c C --file f\n\n- e\n"
-    )
-    assert (
-        render_deadlock_comment("cw dev-queue resolve T -c C --file f", ["- e"], "")
-        == f"{BLOCKING_FINDINGS_HEADER}\n\n{body}"
     )

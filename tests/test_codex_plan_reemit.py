@@ -29,7 +29,7 @@ from cw.dispatch import apply_staged_decision
 from cw.models import ClientConfig, Stage
 from cw.models.usage import UsageStage
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
-from cw.stage_preamble import CW_POSTS_RULE
+from cw.stage_preamble import CODEX_SESSION_POSTS_RULE, CW_POSTS_RULE
 from cw.stage_verification.plan_gates import (
     SCOPE_TIER_LINE_GATE,
     FormatDefects,
@@ -58,6 +58,7 @@ from tests._shared.plan_round_harness import (
     stations as _stations,
 )
 from tests._tool_fakes import (
+    WritingReply,
     plan_sentinel,
     plan_turn_result,
     revise_turn_result,
@@ -78,6 +79,7 @@ from tests.test_codex_plan_run import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from tests._tool_fakes import CodexReply
     from tests.test_codex_plan_run import Harness
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
@@ -108,6 +110,10 @@ def _station_calls(h: Harness) -> list[dict[str, object]]:
 
 
 _CAPACITY = CodexRunResult(1, codex_audit_fixture("capacity_turn_failed.jsonl"), "")
+
+
+def _timed_out(reply: WritingReply) -> WritingReply:
+    return replace(reply, result=replace(reply.result, timed_out=True))
 
 
 def _reemit_reply(h: Harness, text: str, *, returncode: int = 0) -> None:
@@ -192,7 +198,9 @@ def test_the_tier_bullet_requires_every_parenthetical_to_survive(
     original = tier_lines + files
     reply = reply_tier_lines + files
     defects = FormatDefects(gates=(SCOPE_TIER_LINE_GATE,), tier="small")
-    prompt = render_reemit_prompt(text=original, defects=defects)
+    prompt = render_reemit_prompt(
+        ticket_id=TICKET, client_name="test", text=original, defects=defects
+    )
     assert (
         "Every parenthetical on a tier line in the current plan must remain on a "
         "tier line, copied unchanged."
@@ -202,10 +210,14 @@ def test_the_tier_bullet_requires_every_parenthetical_to_survive(
     assert check_scope_tier(reply, "small") is None
 
 
-def test_the_re_emit_prompt_says_once_that_cw_posts() -> None:
+def test_the_re_emit_prompt_says_the_session_posts() -> None:
     defects = FormatDefects(gates=(SCOPE_TIER_LINE_GATE,), tier="small")
-    prompt = render_reemit_prompt(text=NO_TIER_SMALL, defects=defects)
-    assert prompt.count(CW_POSTS_RULE) == 1
+    prompt = render_reemit_prompt(
+        ticket_id=TICKET, client_name="test", text=NO_TIER_SMALL, defects=defects
+    )
+    assert CW_POSTS_RULE not in prompt
+    assert prompt.count(CODEX_SESSION_POSTS_RULE) == 1
+    assert f"cw plan-comment {TICKET} -c test --plan-only" in prompt
 
 
 def test_every_gate_reruns_after_the_re_emit(
@@ -303,7 +315,7 @@ def test_gates_not_on_the_list_get_no_re_emit(
     ],
 )
 def test_a_sentinel_failure_gets_no_re_emit(
-    harness: Callable[..., Harness], turn: CodexRunResult, reason: str
+    harness: Callable[..., Harness], turn: CodexReply, reason: str
 ) -> None:
     h = harness()
     h.runner.add(stdin_contains(PLAN_TURN), turn)
@@ -321,8 +333,6 @@ def test_a_sentinel_failure_gets_no_re_emit(
             id="changed-assertion",
         ),
         pytest.param(revise_turn_result("", returncode=3), id="exit-3"),
-        pytest.param(revise_turn_result(""), id="empty-plan"),
-        pytest.param(revise_turn_result(NO_TIER_SMALL), id="unchanged-plan"),
         pytest.param(
             revise_turn_result(SMALL_PLAN.replace("widget.py", "gadget.py")),
             id="changed-files",
@@ -333,19 +343,15 @@ def test_a_sentinel_failure_gets_no_re_emit(
             ),
             id="flipped-tier",
         ),
+        pytest.param(_timed_out(revise_turn_result(SMALL_PLAN)), id="timed-out"),
         pytest.param(
-            replace(revise_turn_result(SMALL_PLAN), timed_out=True), id="timed-out"
-        ),
-        pytest.param(
-            CodexRunResult(
-                returncode=0, stdout="", stderr="", output_file_content="{}"
-            ),
-            id="empty-document",
+            CodexRunResult(returncode=0, stdout="", stderr="", output_file_content="{"),
+            id="bad-document",
         ),
     ],
 )
 def test_an_unusable_re_emit_keeps_the_original_block(
-    harness: Callable[..., Harness], reply: CodexRunResult
+    harness: Callable[..., Harness], reply: CodexReply
 ) -> None:
     h = harness()
     add_turn(h.runner, NO_TIER_SMALL, tier="small")
@@ -363,6 +369,37 @@ def test_an_unusable_re_emit_keeps_the_original_block(
         f.startswith("plan_format_reemit: not applied")
         for f in result.friction_highlights
     )
+
+
+@pytest.mark.parametrize("text", ["", NO_TIER_SMALL, None])
+def test_a_re_emit_that_changes_nothing_is_a_missing_artifact(
+    harness: Callable[..., Harness], text: str | None
+) -> None:
+    """#4601: the prior draft is back on disk and the block names the turn."""
+    h = harness()
+    add_turn(h.runner, NO_TIER_SMALL, tier="small")
+    h.runner.add(stdin_contains(REEMIT_HEADER), revise_turn_result(text))
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == CODEX_PLAN_ARTIFACT_MISSING
+    assert "the format re-emit turn left .cw/plan-draft.md" in result.blocker.details
+    assert _station_calls(h) == []
+
+
+def test_a_heading_re_emit_that_changes_nothing_is_a_missing_artifact(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4601: ``artifact_missing`` survives ``repair_revision_headings``."""
+    h = harness()
+    add_turn(h.runner, PLAN, tier="small")
+    _stations(h, reviewer=[_must_fix()])
+    _revision(h, revise_turn_result(REVISED.replace("## Non-Goals", "## Non-goals")))
+    h.runner.add(stdin_contains(REEMIT_HEADER), revise_turn_result(None))
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == CODEX_PLAN_ARTIFACT_MISSING
+    assert "the format re-emit turn" in result.blocker.details
+    assert h.draft_path().read_text(encoding="utf-8").endswith(PLAN)
 
 
 def test_a_capacity_failure_in_the_re_emit_is_retryable(
@@ -512,8 +549,7 @@ def test_a_refused_revision_re_emit_keeps_the_original_exit(
     assert f"blocking findings posted: {PLAN_REVIEWER}" in result.friction_highlights
     assert result.plan_draft_fingerprint == compute_plan_draft_fingerprint(PLAN)
     assert h.draft_path().read_text(encoding="utf-8").endswith(PLAN)
-    (entry,) = h.entries()
-    assert entry.entry.marker.startswith("blocking-")
+    assert h.entries() == []
 
 
 def test_a_revision_missing_a_section_gets_no_re_emit(
@@ -537,7 +573,7 @@ def test_a_revision_missing_a_section_gets_no_re_emit(
     ],
 )
 def test_re_emit_tokens_are_recorded(
-    harness: Callable[..., Harness], reply: CodexRunResult
+    harness: Callable[..., Harness], reply: CodexReply
 ) -> None:
     h = harness()
     h.runner.add(

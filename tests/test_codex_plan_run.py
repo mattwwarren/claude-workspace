@@ -207,7 +207,8 @@ def plan_comment_text(h: Harness, *flags: str) -> str:
         if h.client is None
         else patch("cw.cli._context_client.get_client", return_value=h.client)
     )
-    with lookup, contextlib.chdir(h.worktree):
+    found = patch("cw.cli.plan_comment.resolve_task_worktree", return_value=h.worktree)
+    with lookup, found, contextlib.chdir(h.worktree):
         printed = CliRunner().invoke(
             main, ["plan-comment", TICKET, "-c", "test", *flags]
         )
