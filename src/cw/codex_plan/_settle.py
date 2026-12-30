@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 from cw.codex_plan._post import PARK_HEADER, render_decision_items
 from cw.gh.issues import unlabelled
 from cw.plan_fingerprint import settled_line
+from cw.plan_ledger import open_decisions
 from cw.plan_review import (
     ITEM_ID,
     ROW_SETTLEMENT_PREFIX,
@@ -50,7 +51,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from cw.models.operator_resolution import OperatorResolution
-    from cw.plan_ledger import PlanLedger
+    from cw.plan_ledger import DecisionPark, PlanLedger
     from cw.plan_review import PlanSettlement
     from cw.ticket_snapshot import SnapshotComment, TicketSnapshot
 
@@ -66,6 +67,8 @@ _NUMBERED_LINE = re.compile(r"^(?P<number>[0-9]+)\. ")
 class ParkState:
     """The park ordinal ``k`` and the newest park comment's body (``None``: none).
 
+    It is also ``None`` when every item of a newer, unposted decision park is
+    resolved: no park with items to answer holds the number ``k``.
     *decision_unposted* says the ledger's decision park is not on the ticket.
     *unposted_decision_body* is its text when it is also the newest park; it then
     equals *newest_body*. *highest* is set when an older park has a higher number
@@ -239,10 +242,26 @@ def _ledger_corrected(parks: Sequence[_Park], ledger: PlanLedger | None) -> Park
         )
     if len(others) < len(parks):
         return ParkState(decision.ordinal + later, base.newest_body)
+    return _not_on_ticket(base, ledger, decision, later)
+
+
+def _not_on_ticket(
+    base: ParkState, ledger: PlanLedger, decision: DecisionPark, later: int
+) -> ParkState:
+    """The state under a *decision* park that no posted park is a copy of.
+
+    *later* counts the parks posted since it was recorded.
+    """
     # Every record, not only the open ones: the item numbers are positional.
     records = {r.id: r for r in (*ledger.findings, *ledger.carried_obligations)}
     if any(finding_id not in records for finding_id in decision.finding_ids):
         return base
+    still_open = {record.id for record in open_decisions(ledger)}
+    if not still_open.intersection(decision.finding_ids):
+        # Answered: nothing to show, but the ordinal never goes back. An older
+        # posted park's items must not pass for this ordinal's.
+        newest = base.newest_body if later else None
+        return ParkState(decision.ordinal + later, newest)
     if later:
         return ParkState(
             decision.ordinal + later, base.newest_body, decision_unposted=True

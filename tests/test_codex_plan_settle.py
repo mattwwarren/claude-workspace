@@ -304,6 +304,17 @@ def _decision_ledger(ordinal: int = 2, **updates: object) -> PlanLedger:
     return make_ledger(held, **fields)
 
 
+def _status_ledger(first: str, second: str) -> PlanLedger:
+    """:func:`_decision_ledger` with its two items at the given statuses."""
+    park = _decision_ledger().decision_park
+    assert park is not None
+    records = [
+        make_ledger_finding(finding_id, kind="decision", status=status)
+        for finding_id, status in zip(park.finding_ids, (first, second), strict=True)
+    ]
+    return make_ledger(*records, decision_park=park)
+
+
 def _text_park(name: str, at: str) -> SnapshotComment:
     return _park(name, at, f"{PARK_HEADER}\n\n1. {name}")
 
@@ -416,9 +427,42 @@ class TestEffectiveParkState:
             status="resolved",
         )
         ledger = _decision_ledger(carried_obligations=(resolved,))
-        block = effective_park_state(None, ledger).item_block(2)
+        state = effective_park_state(None, ledger)
+        # One item still open: the whole park shows.
+        assert state.decision_unposted is True
+        assert state.unposted_decision_body == state.newest_body
+        block = state.item_block(2)
         assert block is not None
         assert block.startswith("2. Which store?")
+
+    @pytest.mark.parametrize("posted", [True, False], ids=["older-park", "none"])
+    def test_a_fully_answered_unposted_park_is_not_shown_again(
+        self, posted: bool
+    ) -> None:
+        """#4601: it numbers on, and no older park's items pass for its own."""
+        parks = [_text_park("s1", _BEFORE)] if posted else []
+        snapshot = make_snapshot_from(parks)
+        ledger = _status_ledger("resolved", "resolved")
+        assert effective_park_state(snapshot, ledger) == ParkState(
+            ordinal=2, newest_body=None, ledger_numbered=True
+        )
+
+    def test_a_fully_answered_park_keeps_the_later_parks_number(self) -> None:
+        later = [
+            _text_park("s3", "2026-12-15T11:00:00Z"),
+            _text_park("s4", "2026-12-15T12:00:00Z"),
+        ]
+        snapshot = make_snapshot_from([_text_park("s1", _BEFORE), *later])
+        ledger = _status_ledger("resolved", "resolved")
+        assert effective_park_state(snapshot, ledger) == ParkState(
+            ordinal=4, newest_body=later[-1].body, ledger_numbered=True
+        )
+
+    def test_a_reopened_item_shows_the_park_again(self) -> None:
+        state = effective_park_state(None, _status_ledger("resolved", "reopened"))
+        assert state.decision_unposted is True
+        assert state.unposted_decision_body is not None
+        assert decision_park_heading(2) in state.unposted_decision_body.splitlines()
 
     def test_a_later_park_hides_an_unposted_one(self) -> None:
         later = [
