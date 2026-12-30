@@ -405,6 +405,7 @@ class RestoreRequest:
     tolerated: frozenset[str]
     refusal: Refusal
     recovery_refs: list[str]
+    authored: frozenset[str] = frozenset()
 
 
 def _stop(
@@ -445,7 +446,9 @@ def _stop(
 def _restore_locked(request: RestoreRequest, plan: _Plan) -> CycleRestore:
     worktree, before, after = request.worktree, request.before, request.after
     try:
-        current = take_snapshot(worktree, tolerated=request.tolerated)
+        current = take_snapshot(
+            worktree, tolerated=request.tolerated, authored=request.authored
+        )
     except CwError:
         current = None
     # A hard reset also destroys tolerated edits, which equality ignores.
@@ -484,7 +487,9 @@ def _restore_locked(request: RestoreRequest, plan: _Plan) -> CycleRestore:
             failed_step=STEP_AUDIT,
         )
     try:
-        current = take_snapshot(worktree, tolerated=request.tolerated)
+        current = take_snapshot(
+            worktree, tolerated=request.tolerated, authored=request.authored
+        )
     except CwError:
         current = None
     # Pinning and auditing can take long enough for another writer to change
@@ -511,7 +516,9 @@ def _restore_locked(request: RestoreRequest, plan: _Plan) -> CycleRestore:
     why_not, failed = _reset(worktree, before, plan)
     if failed is None:
         try:
-            restored = take_snapshot(worktree, tolerated=request.tolerated)
+            restored = take_snapshot(
+                worktree, tolerated=request.tolerated, authored=request.authored
+            )
         except CwError:
             restored = None
         if restored is None or restored.git_state() != before.git_state():

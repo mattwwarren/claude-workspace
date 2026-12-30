@@ -373,7 +373,11 @@ def _artifact_paths(worktree: Path) -> list[str]:
 
 
 def _read(
-    worktree: Path, tolerated: frozenset[str], *, log_tolerated: bool
+    worktree: Path,
+    tolerated: frozenset[str],
+    *,
+    log_tolerated: bool,
+    authored: frozenset[str],
 ) -> TurnSnapshot:
     from cw.codex_fix_loop.gate_autofix import ignored_on_disk
     from cw.stage_verification.baseline import (
@@ -410,7 +414,9 @@ def _read(
         unmerged=unmerged_paths(worktree),
         digests=tuple((path, path_digest(worktree / path)) for path in paths),
         artifacts=tuple(
-            (path, path_digest(worktree / path)) for path in _artifact_paths(worktree)
+            (path, path_digest(worktree / path))
+            for path in _artifact_paths(worktree)
+            if path not in authored
         ),
         ignore_sources=_ignore_sources(worktree, status, ignored, tolerated),
         ignored_entries=ignored,
@@ -425,15 +431,20 @@ def take_snapshot(
     *,
     tolerated: frozenset[str] = frozenset(),
     log_tolerated: bool = False,
+    authored: frozenset[str] = frozenset(),
 ) -> TurnSnapshot:
     """Read *worktree*'s :class:`TurnSnapshot`, or raise ``CwError``.
 
     *tolerated* (#3693) paths are filtered from status, digests, the index
     digest and the ignore sources; HEAD is never filtered. *log_tolerated*
-    logs one WARNING per tolerated dirty path.
+    logs one WARNING per tolerated dirty path. *authored* (#4601) names the
+    ``.cw/`` artifacts this role itself writes; they are left out of
+    ``artifacts`` only, so staging one still changes the status and the index.
     """
     try:
-        return _read(worktree, tolerated, log_tolerated=log_tolerated)
+        return _read(
+            worktree, tolerated, log_tolerated=log_tolerated, authored=authored
+        )
     except (subprocess.CalledProcessError, OSError, ValueError) as exc:
         raise _snapshot_error(worktree, exc) from exc
 

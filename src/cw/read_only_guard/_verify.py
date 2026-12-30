@@ -197,10 +197,12 @@ class ReadOnlyTurnGuard:
         ticket_id: str,
         client: str,
         recovery_refs: list[str],
+        authored: frozenset[str] = frozenset(),
     ) -> None:
         self.worktree = worktree
         self.role = role
         self.tolerated = tolerated
+        self.authored = authored
         self.recovery_refs = recovery_refs
         self._refusal = Refusal(ticket_id=ticket_id, client=client, role=role)
         self._before: TurnSnapshot | None = None
@@ -213,7 +215,9 @@ class ReadOnlyTurnGuard:
     def before(self) -> None:
         """Take the before-snapshot; refuse to launch when it cannot be read."""
         try:
-            self._before = take_snapshot(self.worktree, tolerated=self.tolerated)
+            self._before = take_snapshot(
+                self.worktree, tolerated=self.tolerated, authored=self.authored
+            )
         except CwError:
             raise _snapshot_failed(self._refusal) from None
 
@@ -225,12 +229,17 @@ class ReadOnlyTurnGuard:
             raise RuntimeError(msg)
         try:
             after = take_snapshot(
-                self.worktree, tolerated=self.tolerated, log_tolerated=True
+                self.worktree,
+                tolerated=self.tolerated,
+                log_tolerated=True,
+                authored=self.authored,
             )
             if after == before:
                 return
             # Only recovery needs to establish that the change is stable.
-            again = take_snapshot(self.worktree, tolerated=self.tolerated)
+            again = take_snapshot(
+                self.worktree, tolerated=self.tolerated, authored=self.authored
+            )
         except CwError:
             raise _unverifiable(self._refusal, before.head) from None
         diff = diff_snapshots(before, after)
@@ -248,6 +257,7 @@ class ReadOnlyTurnGuard:
                 tolerated=self.tolerated,
                 refusal=self._refusal,
                 recovery_refs=self.recovery_refs,
+                authored=self.authored,
             )
         )
         _log_refusal(self._refusal, diff, outcome)
@@ -358,8 +368,17 @@ class TurnOwner:
             recovery_refs=recovery_refs if recovery_refs is not None else [],
         )
 
-    def guard(self, worktree: Path, role: str) -> ReadOnlyTurnGuard:
-        """A worktree guard for one turn of *role*."""
+    def guard(
+        self,
+        worktree: Path,
+        role: str,
+        *,
+        authored: frozenset[str] = frozenset(),
+    ) -> ReadOnlyTurnGuard:
+        """A worktree guard for one turn of *role*.
+
+        *authored* names the ``.cw/`` artifacts the role is told to write (#4601).
+        """
         return ReadOnlyTurnGuard(
             worktree,
             role,
@@ -367,6 +386,7 @@ class TurnOwner:
             ticket_id=self.ticket_id,
             client=self.client,
             recovery_refs=self.recovery_refs,
+            authored=authored,
         )
 
     def scratch_guard(

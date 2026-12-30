@@ -225,6 +225,25 @@ class TestArtifacts:
         assert after != before
         assert ".cw/review-convergence/round-1-verdict.json" in dict(after.artifacts)
 
+    def test_authored_paths_are_left_out_of_the_artifacts_only(
+        self, repo: Path
+    ) -> None:
+        (repo / ".git" / "info" / "exclude").write_text(".cw/\n", encoding="utf-8")
+        authored = frozenset({".cw/plan-draft.md"})
+        before = take_snapshot(repo, authored=authored)
+        default = take_snapshot(repo)
+        assert ".cw/plan-draft.md" not in dict(before.artifacts)
+        assert ".cw/plan.md" in dict(before.artifacts)
+        assert ".cw/plan-draft.md" in dict(default.artifacts)
+        (repo / ".cw").mkdir()
+        (repo / ".cw" / "plan-draft.md").write_text("# draft\n", encoding="utf-8")
+        assert take_snapshot(repo, authored=authored) == before
+        assert take_snapshot(repo) != default
+        git_in(repo, "add", "-f", ".cw/plan-draft.md")
+        staged = take_snapshot(repo, authored=authored)
+        assert staged.index_digest != before.index_digest
+        assert staged.status != before.status
+
     def test_other_cw_files_and_ignored_caches_are_not_a_change(
         self, repo: Path
     ) -> None:
