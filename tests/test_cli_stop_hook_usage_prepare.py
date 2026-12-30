@@ -250,6 +250,32 @@ def test_stop_records_usage_start_context_and_subagents(
     assert updated.cost_breakdown is None
 
 
+def test_stop_records_the_transcripts_effort_levels(
+    tmp_config_dir: Path, tmp_path: Path
+) -> None:
+    session, worktree = _seed(tmp_path)
+    transcript = claude_project_dir(worktree) / f"{_CSID}.jsonl"
+    transcript.write_bytes((_FIXTURES / "main_effort.jsonl").read_bytes())
+
+    _stop(worktree)
+
+    usage = _reload(session.id).usage
+    assert usage is not None
+    assert usage.effort_levels == ["high", "medium"]
+
+
+def test_stop_over_a_transcript_without_effort_records_no_level(
+    tmp_config_dir: Path, tmp_path: Path
+) -> None:
+    session, worktree = _seed(tmp_path)
+
+    _stop(worktree)
+
+    usage = _reload(session.id).usage
+    assert usage is not None
+    assert usage.effort_levels == []
+
+
 def test_headless_routed_completion_also_records_session_usage(
     tmp_config_dir: Path, tmp_path: Path
 ) -> None:

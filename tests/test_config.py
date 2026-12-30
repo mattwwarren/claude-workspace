@@ -48,6 +48,7 @@ from cw.config import (
     sessions_lock,
     sessions_lock_file,
     show_config,
+    state_file,
 )
 from cw.dev_queue import dev_queue_lock
 from cw.exceptions import (
@@ -876,6 +877,29 @@ class TestLoadSaveState:
         assert len(loaded.sessions) == 1
         assert loaded.sessions[0].id == "test1234"
         assert loaded.sessions[0].name == "c/impl"
+
+    def test_row_without_version_or_effort_stays_unknown_across_a_save(
+        self, tmp_config_dir: Path
+    ) -> None:
+        """A row from an older cw never picks up the reader's version (#4674)."""
+        row = _make_daemon_session(id="legacy01").model_dump(mode="json")
+        row.pop("cw_version", None)
+        row["usage"] = {"state": "recorded", "by_model": {"m": {"input_tokens": 1}}}
+        path = state_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"schema_version": CW_STATE_SCHEMA_VERSION, "sessions": [row]})
+        )
+
+        first = load_state()
+        save_state(first)
+        second = load_state()
+
+        for state in (first, second):
+            [session] = state.sessions
+            assert session.cw_version is None
+            assert session.usage is not None
+            assert session.usage.effort_levels == []
 
     def test_save_creates_dir(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

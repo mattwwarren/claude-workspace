@@ -682,6 +682,101 @@ def test_subagent_records_without_usage_are_ignored(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Effort levels (#4674)
+# ---------------------------------------------------------------------------
+
+
+def _with_effort(record: dict[str, Any], effort: object) -> dict[str, Any]:
+    return {**record, "effort": effort}
+
+
+def test_captured_effort_levels_are_sorted_and_distinct(tmp_path: Path) -> None:
+    usage = read_transcript_usage(_copy("main_effort.jsonl", tmp_path / "m.jsonl"))
+
+    assert usage.effort_levels == ["high", "medium"]
+    assert usage.state is UsageState.RECORDED
+    assert usage.by_model == {
+        "m1": TokenTotals(
+            input_tokens=2204,
+            cached_input_tokens=2000,
+            cache_write_input_tokens=200,
+            output_tokens=30,
+            turns=2,
+        )
+    }
+
+
+def test_a_transcript_without_effort_names_no_level(tmp_path: Path) -> None:
+    assert read_transcript_usage(_main(tmp_path)).effort_levels == []
+
+
+@pytest.mark.parametrize(
+    ("main_effort", "expected"),
+    [pytest.param("high", ["high"], id="set"), pytest.param(None, [], id="unknown")],
+)
+def test_a_subagents_effort_is_not_included(
+    tmp_path: Path, main_effort: str | None, expected: list[str]
+) -> None:
+    record = _assistant("msg_1", "m1", _usage_dict(1, 0, 0, 1))
+    if main_effort is not None:
+        record = _with_effort(record, main_effort)
+    main = _write(tmp_path / "main.jsonl", [record])
+    sub = _write(
+        tmp_path / "agent-a1.jsonl",
+        [_with_effort(_assistant("msg_2", "m1", _usage_dict(1, 0, 0, 1)), "medium")],
+    )
+
+    usage = read_transcript_usage(main, [sub])
+
+    assert usage.subagent_transcripts == 1
+    assert usage.effort_levels == expected
+
+
+@pytest.mark.parametrize("effort", [None, "", 3, {"level": "high"}])
+def test_an_effort_that_is_not_a_non_empty_string_is_ignored(
+    tmp_path: Path, effort: object
+) -> None:
+    path = _write(
+        tmp_path / "t.jsonl",
+        [_with_effort(_assistant("msg_1", "m1", _usage_dict(1, 0, 0, 1)), effort)],
+    )
+
+    usage = read_transcript_usage(path)
+
+    assert usage.state is UsageState.RECORDED
+    assert usage.effort_levels == []
+
+
+def test_effort_on_a_synthetic_record_is_ignored(tmp_path: Path) -> None:
+    synthetic = _assistant("msg_s", "<synthetic>", _usage_dict(0, 0, 0, 0))
+    path = _write(
+        tmp_path / "t.jsonl",
+        [
+            _with_effort(synthetic, "low"),
+            _with_effort(_assistant("msg_1", "m1", _usage_dict(1, 0, 0, 1)), "high"),
+        ],
+    )
+
+    assert read_transcript_usage(path).effort_levels == ["high"]
+
+
+def test_effort_is_recorded_when_no_usage_is_usable(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path / "t.jsonl", [_with_effort(_assistant("msg_1", "m1", None), "high")]
+    )
+
+    usage = read_transcript_usage(path)
+
+    assert usage.state is UsageState.UNAVAILABLE
+    assert usage.unavailable_reason is UsageUnavailableReason.NO_USAGE_BLOCK
+    assert usage.effort_levels == ["high"]
+
+
+def test_a_missing_transcript_names_no_effort_level(tmp_path: Path) -> None:
+    assert read_transcript_usage(tmp_path / "absent.jsonl").effort_levels == []
+
+
+# ---------------------------------------------------------------------------
 # R7 start context
 # ---------------------------------------------------------------------------
 
@@ -847,16 +942,19 @@ def test_session_usage_field_names_are_a_public_contract() -> None:
         "start_context_tokens",
         "subagents",
         "subagent_transcripts",
+        "effort_levels",
     }
     bare = SessionUsage.model_validate({"state": "recorded"})
     assert bare.start_context_tokens is None
     assert bare.subagents == {}
     assert bare.subagent_transcripts == 0
+    assert bare.effort_levels == []
     full = SessionUsage(
         state=UsageState.PARTIAL,
         start_context_tokens=5,
         subagents={"m1": TokenTotals(input_tokens=1)},
         subagent_transcripts=2,
+        effort_levels=["high", "medium"],
     )
     assert SessionUsage.model_validate_json(full.model_dump_json()) == full
 

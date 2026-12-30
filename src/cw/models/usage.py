@@ -108,6 +108,9 @@ class SessionUsage(BaseModel):
     # Subagent spend by model, kept apart from ``by_model``.
     subagents: dict[str, TokenTotals] = Field(default_factory=dict)
     subagent_transcripts: int = 0
+    # Claude-native only (#4674): distinct ``effort`` values on the main
+    # transcript's assistant records, sorted. Empty means unknown.
+    effort_levels: list[str] = Field(default_factory=list)
 
     @property
     def total_tokens(self) -> int | None:

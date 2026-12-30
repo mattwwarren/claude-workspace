@@ -131,6 +131,9 @@ def usage_report(
     The default output carries no client, ticket, session, branch or path. Pass
     --include-identifiers to add per-client and per-ticket sections.
 
+    With --json, by_cw_version and by_effort group every session in the window
+    by cw version and by effort level, with token totals; a null key is unknown.
+
     --flow adds one row per ticket, even without --include-identifiers. Rows are
     labelled T01, T02, ... in first-dispatch order and hold counts, token totals
     and registered reason names only: no client, ticket id, session, path, actor,

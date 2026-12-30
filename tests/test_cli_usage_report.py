@@ -167,6 +167,39 @@ class TestReconciliation:
         )
 
 
+class TestRunGroups:
+    def test_json_groups_by_version_and_effort_with_legacy_rows_under_null(
+        self, tmp_config_dir: Path
+    ) -> None:
+        _seed_sessions(
+            _sess(
+                "new",
+                _make_usage(by_model={"m": _tot(20, 5)}, effort_levels=["high"]),
+                cw_version="1.2.0",
+            ),
+            _sess("legacy", _make_usage(by_model={"m": _tot(10, 1)})),
+        )
+        raw = json.loads(state_file().read_text())
+        [legacy] = [s for s in raw["sessions"] if s["id"] == "legacy"]
+        legacy.pop("cw_version", None)
+        legacy["usage"].pop("effort_levels", None)
+        state_file().write_text(json.dumps(raw))
+
+        payload = _json()
+
+        assert payload["identifiers_included"] is False
+        for key, name, known in (
+            ("by_cw_version", "cw_version", "1.2.0"),
+            ("by_effort", "effort", "high"),
+        ):
+            rows = payload[key]
+            assert isinstance(rows, list)
+            assert [
+                (r[name], r["sessions"], r["counted_sessions"], r["total_tokens"])
+                for r in rows
+            ] == [(known, 1, 1, 25), (None, 1, 1, 11)]
+
+
 class TestWindowFlags:
     def test_days_flag(self, tmp_config_dir: Path) -> None:
         _seed_sessions(

@@ -2,8 +2,9 @@
 
 Without ``--flow``, ``cw usage-report`` reads ``Session.usage`` and
 ``Session.cost_breakdown``, plus ``Session.stage``, ``name`` and ``client`` for
-the pipeline stage cost section (:mod:`cw.usage_attribution`, #4103), from the
-hot ``sessions.json`` and nothing else: not the dev queue (its totals are
+the pipeline stage cost section (:mod:`cw.usage_attribution`, #4103) and
+``Session.cw_version`` for the run groups below, from the hot ``sessions.json``
+and nothing else: not the dev queue (its totals are
 per-ticket accumulations that double-count against sessions), not the event
 history, not the codex rollouts. With ``--flow`` (#4244) the report also
 carries a flow section that :mod:`cw.usage_flow` builds from the event history
@@ -22,6 +23,11 @@ path-like ones (:func:`_is_path_like`), which always merge into ``other``.
 
 Unavailable is never zero: a session whose usage is unavailable or unknown is
 counted in :class:`SessionCounts` and adds nothing to any total.
+
+Run groups (#4674): the JSON always carries ``by_cw_version`` and ``by_effort``.
+They count every session in the window, a ``None`` key is unknown, and a group
+with no counted session has ``None`` tokens. Effort strings come from the
+transcript, so they pass the model-string allowlist whatever the opt-in.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
 
+from cw import UNKNOWN_VERSION
 from cw.exceptions import CwError
 from cw.models.usage import (
     USAGE_UNKNOWN_MODEL,
@@ -206,6 +213,19 @@ class GroupRow:
 
 
 @dataclass(frozen=True)
+class RunGroupRow:
+    """Every session sharing one cw version or effort key; ``None`` is unknown.
+
+    ``totals`` covers the ``counted_sessions`` only, and is ``None`` without any.
+    """
+
+    key: str | None
+    sessions: int
+    counted_sessions: int
+    totals: TokenTotals | None
+
+
+@dataclass(frozen=True)
 class UsageReport:
     """The finished report both renderers consume."""
 
@@ -219,6 +239,8 @@ class UsageReport:
     archived_files_not_shown: int
     identifiers_included: bool
     attribution: Attribution
+    cw_versions: tuple[RunGroupRow, ...]
+    efforts: tuple[RunGroupRow, ...]
     #: The ``--flow`` section (#4244); ``None`` without the flag.
     flow: FlowReport | None = None
 
@@ -452,6 +474,59 @@ def _client_of(session: Session) -> str | None:
     return session.client
 
 
+def _cw_version_of(session: Session) -> str | None:
+    """The spawning cw version; the source-tree sentinel is unknown too."""
+    return None if session.cw_version == UNKNOWN_VERSION else session.cw_version
+
+
+def _effort_of(session: Session) -> str | None:
+    """The session's effort levels as one ``+``-joined key, unsafe ones redacted."""
+    if session.usage is None or not session.usage.effort_levels:
+        return None
+    labels = {
+        model_label(level, include_identifiers=False)
+        for level in session.usage.effort_levels
+    }
+    return "+".join(sorted(labels))
+
+
+def _fold_run_groups(
+    sessions: Sequence[Session], key_of: Callable[[Session], str | None]
+) -> tuple[RunGroupRow, ...]:
+    """Group every session, unlike :func:`_fold_groups`, which skips uncounted ones.
+
+    Rows with tokens come first by descending total, then the uncounted ones.
+    """
+    groups: dict[str | None, list[Session]] = defaultdict(list)
+    for session in sessions:
+        groups[key_of(session)].append(session)
+    rows: list[RunGroupRow] = []
+    for key, members in groups.items():
+        counted = _counted(members)
+        totals = (
+            sum_token_totals(t for usage in counted for t in usage.by_model.values())
+            if counted
+            else None
+        )
+        rows.append(
+            RunGroupRow(
+                key=key,
+                sessions=len(members),
+                counted_sessions=len(counted),
+                totals=totals,
+            )
+        )
+    rows.sort(
+        key=lambda r: (
+            r.totals is None,
+            -_total(r.totals) if r.totals is not None else 0,
+            r.key is None,
+            r.key or "",
+        )
+    )
+    return tuple(rows)
+
+
 def build_usage_report(
     sessions: Iterable[Session],
     window: UsageWindow,
@@ -485,6 +560,8 @@ def build_usage_report(
         archived_files_not_shown=archived_files_not_shown,
         identifiers_included=include_identifiers,
         attribution=build_attribution(selected),
+        cw_versions=_fold_run_groups(selected, _cw_version_of),
+        efforts=_fold_run_groups(selected, _effort_of),
         flow=flow,
     )
 
@@ -692,6 +769,20 @@ def _group_json(name: str, row: GroupRow) -> dict[str, object]:
     return {name: row.key, "sessions": row.sessions, **_token_fields(row.totals)}
 
 
+def _run_group_json(name: str, row: RunGroupRow) -> dict[str, object]:
+    tokens = (
+        _token_fields(row.totals)
+        if row.totals is not None
+        else dict.fromkeys(_token_fields(TokenTotals()))
+    )
+    return {
+        name: row.key,
+        "sessions": row.sessions,
+        "counted_sessions": row.counted_sessions,
+        **tokens,
+    }
+
+
 def _attribution_row_json(row: StageCostRow) -> dict[str, object]:
     return {
         "stage": row.stage,
@@ -761,6 +852,10 @@ def report_to_json(report: UsageReport) -> dict[str, object]:
             }
             for row in report.stages
         ],
+        "by_cw_version": [
+            _run_group_json("cw_version", row) for row in report.cw_versions
+        ],
+        "by_effort": [_run_group_json("effort", row) for row in report.efforts],
         "archived_files_not_shown": report.archived_files_not_shown,
         "attribution": _attribution_json(report.attribution),
     }

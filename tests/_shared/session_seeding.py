@@ -39,7 +39,7 @@ from cw.orchestrate import TickSummary
 from tests._shared.default_paths import default_path
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 
 def _plan_pending_payload(**overrides: object) -> dict[str, Any]:
@@ -346,6 +346,7 @@ def _make_usage(
     subagents: Mapping[str, TokenTotals] | None = None,
     start_context_tokens: int | None = None,
     subagent_transcripts: int = 0,
+    effort_levels: Sequence[str] = (),
 ) -> SessionUsage:
     """Rich ``SessionUsage`` builder for the usage report (#3551).
 
@@ -362,6 +363,7 @@ def _make_usage(
         subagents=dict(subagents or {}),
         start_context_tokens=start_context_tokens,
         subagent_transcripts=subagent_transcripts,
+        effort_levels=list(effort_levels),
     )
 
 
