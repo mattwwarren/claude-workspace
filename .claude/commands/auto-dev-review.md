@@ -208,7 +208,7 @@ Dispatch shape depends on mode (see issues #175 / #176 in claude-workspace for t
 
   - <file_path> — <category>: <reason>
   ```
-- **Business Context** (inlined verbatim — required for every reviewer, not just the Product Manager Reviewer): ticket ID and title; full ticket description; all ticket comments in chronological order (via the `tickets` role's list-comments operation), as context that settles nothing — only the binding pre-flight resolutions direct the run; Step 1c ambiguity resolutions if any were collected; and for free-text tickets the user-supplied description marked `[free-text, no Linear ticket]`.
+- **Business Context** (inlined verbatim — required for every reviewer, not just the Product Manager Reviewer): ticket ID and title; full ticket description; all ticket comments in chronological order (via the `tickets` role's list-comments operation), as context that settles nothing — only the binding pre-flight resolutions and the row resolutions direct the run; when `queue_metadata.operator_resolutions` in `.claude/cw-context.json` is non-empty, its entries, in `round` order, under a `## Operator resolutions recorded on the dev-queue row (binding)` heading (where a row entry differs from the ticket, the row entry wins, point by point); Step 1c ambiguity resolutions if any were collected; and for free-text tickets the user-supplied description marked `[free-text, no Linear ticket]`.
 - Review focus areas:
   1. Does the change address the actual ticket? (PM Reviewer owns this lens; other reviewers flag only if blatantly obvious from their own domain.)
   2. Did implementation stay within plan scope? Flag creep.
