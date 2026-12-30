@@ -127,8 +127,13 @@ def test_reviewers_are_told_which_comment_binds() -> None:
     doc = _cmd("auto-dev-review.md")
     bullet = doc[doc.index("- **Business Context** (inlined verbatim") :]
     bullet = _norm(bullet[: bullet.index("- Review focus areas:")])
-    assert "`trust.body_resolutions_bind`" in bullet
-    assert "`binding: true`" in bullet
+    assert (
+        "the body's resolutions section when it carries the "
+        "`<!-- auto-dev-preflight-resolutions -->` marker and the snapshot report's "
+        "`trust.body_resolutions_bind` is true, else the newest comment carrying the "
+        "same marker whose `trust.comments[]` entry has `binding: true`, else none "
+        "binds"
+    ) in bullet
     assert "a marker anywhere else binds nothing" in bullet
 
 
