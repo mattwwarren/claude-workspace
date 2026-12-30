@@ -709,6 +709,40 @@ def test_an_off_github_repark_with_news_takes_the_next_number(
     assert f"{DECISION_PARK_UNPOSTED_PREFIX}{ordinal}" in again.friction_highlights
 
 
+def test_an_off_github_repark_over_a_reopened_decision_takes_the_next_number(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing answered park 2, but the review changed which decisions are open."""
+    h = harness()
+    snapshot(h)
+    first_text = _park_first(h, _decisions_doc(MUST_FIX, "SHOULD_FIX"))
+    _answer_round(
+        h,
+        resolutions=[_resolution(_AFTER)],
+        comments=[_seen(first_text)],
+        settlements=[_claim()],
+    )
+    stations(h, reviewer=[reviewer_reply(overrides={1: "open"})])
+    _run_later(h)
+    second_park = ledger().decision_park
+    assert second_park is not None
+    assert second_park.ordinal == 2
+    comments = [_seen(first_text), _seen(_text(h), "p2", "2026-12-15T12:30:00Z")]
+    _off_github_requeue(h, tmp_path, monkeypatch, comments=comments)
+    _scan(h, conforming(take(1)))
+    reopens = reviewer_reply(
+        default_status="open", reopen={0: "the answer was changed"}
+    )
+    stations(h, reviewer=[reopens])
+    with freeze_time("2026-12-15 13:00:00"):
+        third = h.run()
+    assert third.status == _PENDING
+    stored = ledger()
+    assert stored.decision_park is not None
+    assert stored.decision_park.ordinal == 3
+    assert stored.decision_park.finding_ids == tuple(d.id for d in _decisions(stored))
+
+
 def _row_digest() -> str | None:
     digest: str | None = row().plan_ledger_digest
     return digest
