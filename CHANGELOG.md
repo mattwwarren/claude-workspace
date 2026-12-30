@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.139.0] - 2026-12-29
+
 ### Changed
 
 - **The dev-queue row is now the only place a decision binds.** cw no longer reads an approval, a settled finding, a void, a plan or a send-back out of a ticket comment. Record them with `cw dev-queue approve`, `cw dev-queue resolve`, `cw review settle`, `cw review converge operator-settle` and `cw review constrain`. The pre-flight resolutions comment and the ticket body's resolutions section still bind as before (#4654).
