@@ -73,6 +73,7 @@ from cw.stage_verification.plan_gates import (
 
 if TYPE_CHECKING:
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_plan._decisions import RoundPark
     from cw.codex_plan._run import _McpTarget, _Run
     from cw.codex_plan._stations import StationsOutcome
     from cw.codex_plan._text_turn import RevisionOutcome
@@ -112,14 +113,14 @@ def _ledger_terminal(
     block: StationBlock,
     ledger: PlanLedger,
     revisions: int,
-    park_ordinal: int,
+    park: RoundPark,
 ) -> _Exit | StationBlock:
     """A ledger-stamped block's end, by :func:`cw.plan_review.next_action`."""
     action = next_action(ledger, revisions)
     if action is NextAction.DEADLOCK:
         return _deadlock_exit(run, plan_text, block)
     if action is NextAction.DECISION_PARK:
-        return park_exit(run, result, plan_text, park_ordinal=park_ordinal)
+        return park_exit(run, result, plan_text, park=park)
     if action is NextAction.UNCONVERGED:
         return blocking_findings_exit(
             run, plan_text, _unconverged(block), revision_ran=False
@@ -133,7 +134,7 @@ def _terminal(
     plan_text: str,
     stations: StationsOutcome,
     revisions: int,
-    park_ordinal: int,
+    park: RoundPark,
 ) -> tuple[str, StationsOutcome] | _Exit | StationBlock:
     """The round's end, if it ends here; else the block one more revision fixes."""
     block = stations.block
@@ -141,7 +142,7 @@ def _terminal(
         return plan_text, stations
     if block.ledger is not None:
         exit_or_block = _ledger_terminal(
-            run, result, plan_text, block, block.ledger, revisions, park_ordinal
+            run, result, plan_text, block, block.ledger, revisions, park
         )
         if isinstance(exit_or_block, StationBlock):
             return exit_or_block
@@ -281,16 +282,16 @@ def review_rounds(
     stations: StationsOutcome,
     *,
     target: _McpTarget,
-    park_ordinal: int = 0,
+    park: RoundPark,
 ) -> tuple[str, StationsOutcome] | _Exit:
     """Step 1f.4 on a binding station block (see the module docstring).
 
-    *park_ordinal* is the round's park comment count; a decision park is the
-    next one.
+    *park* numbers a decision park
+    (:func:`cw.codex_plan._decisions.park_exit`).
     """
     revisions = 0
     while True:
-        end = _terminal(run, result, plan_text, stations, revisions, park_ordinal)
+        end = _terminal(run, result, plan_text, stations, revisions, park)
         if not isinstance(end, StationBlock):
             return end
         revisions += 1

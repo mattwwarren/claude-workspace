@@ -19,6 +19,9 @@ block, then gap revision, then ``plan_review_unconverged``.
   While an unresolved claim holds the ticket's comment grants (#4598), a
   current ``none`` against an applied comment source is not unapplied, unless
   a session reported posting the applied comment itself.
+- :func:`standing_park` is the non-GitHub form of that rule, judged after the
+  turn (#4601): :func:`park_exit` then repeats the park under its own number
+  and records nothing, unless the reviews changed it.
 - :func:`note_answered_decisions` attributes this dispatch's accepted
   settlements to the stored park; the ledger gate keeps a reviewer's
   ``resolved`` on a decision only for an attributed one.
@@ -29,6 +32,7 @@ and the ledger, and names the run and the resume state only for typing.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -71,7 +75,22 @@ if TYPE_CHECKING:
     from cw.codex_plan._tracker import TrackerObservation
     from cw.codex_plan._turn_io import TrackerState
     from cw.models import TicketTask
+    from cw.plan_fingerprint import LeadingBlock
     from cw.plan_ledger import DecisionPark, LedgerFinding, PlanLedger
+
+
+@dataclass(frozen=True)
+class RoundPark:
+    """What a round hands its decision park.
+
+    *last_ordinal* is the last park number in use. *standing* is
+    :func:`standing_park`'s ledger, and *unposted* says its park is not on the
+    ticket.
+    """
+
+    last_ordinal: int
+    standing: PlanLedger | None = None
+    unposted: bool = False
 
 
 def readable_ledger(run: _Run) -> PlanLedger | None:
@@ -107,24 +126,65 @@ def _unposted(result: AutoDevResult, ordinal: int) -> AutoDevResult:
     return _with_friction(result, [f"{DECISION_PARK_UNPOSTED_PREFIX}{ordinal}"])
 
 
-def park_exit(
-    run: _Run, result: AutoDevResult, plan_text: str, *, park_ordinal: int
-) -> _Exit:
-    """Park every open decision; *park_ordinal* is the last one in use.
+def _park_records(ledger: PlanLedger, park: DecisionPark) -> list[LedgerFinding] | None:
+    """*park*'s records in its item order; ``None`` once one is no longer open."""
+    still_open = {record.id: record for record in open_decisions(ledger)}
+    if any(finding_id not in still_open for finding_id in park.finding_ids):
+        return None
+    return [still_open[finding_id] for finding_id in park.finding_ids]
 
-    The park is the next ordinal. A ledger that cannot be read or recorded
-    blocks ``codex_error``.
+
+def _repeated(
+    standing: PlanLedger | None, ledger: PlanLedger
+) -> list[LedgerFinding] | None:
+    """The records of *standing*'s park when the reviews left it as it was.
+
+    ``None`` when they added a finding or changed which decisions are open.
+    """
+    if standing is None or standing.decision_park is None:
+        return None
+    known = {finding.id for finding in standing.findings}
+    if any(finding.id not in known for finding in ledger.findings):
+        return None
+    records = _park_records(ledger, standing.decision_park)
+    if records is None or len(records) != len(open_decisions(ledger)):
+        return None
+    return records
+
+
+def _record_or_repeat(
+    run: _Run, park: RoundPark
+) -> tuple[list[LedgerFinding], int, bool]:
+    """This round's park: its records, its ordinal and whether it is unposted.
+
+    A repeated park writes nothing. A new one takes the next ordinal and is
+    recorded; no turn has posted it.
+    """
+    ledger = current_ledger(run.client, run.task.ticket_id)
+    repeated = _repeated(park.standing, ledger)
+    if repeated is not None:
+        return repeated, park.last_ordinal, park.unposted
+    records = list(open_decisions(ledger))
+    ordinal = park.last_ordinal + 1
+    record_decision_park(
+        run.client,
+        run.task.ticket_id,
+        ordinal=ordinal,
+        finding_ids=[record.id for record in records],
+    )
+    return records, ordinal, True
+
+
+def park_exit(
+    run: _Run, result: AutoDevResult, plan_text: str, *, park: RoundPark
+) -> _Exit:
+    """Park every open decision, under the next ordinal or the standing one.
+
+    A ledger that cannot be read or recorded blocks ``codex_error``.
     """
     fingerprint = _write_draft_best_effort(run, plan_text)
-    ordinal = park_ordinal + 1
     try:
-        records = open_decisions(current_ledger(run.client, run.task.ticket_id))
-        record_decision_park(
-            run.client,
-            run.task.ticket_id,
-            ordinal=ordinal,
-            finding_ids=[record.id for record in records],
-        )
+        records, ordinal, unposted = _record_or_repeat(run, park)
     except (CwError, OSError) as exc:
         return run.blocked(
             STAGE_PLAN_REVIEWED,
@@ -133,7 +193,7 @@ def park_exit(
             plan_draft_fingerprint=fingerprint,
         )
     parked = _parked(run, result, records, bind_draft=fingerprint is not None)
-    return _Exit(_unposted(parked, ordinal))
+    return _Exit(_unposted(parked, ordinal) if unposted else parked)
 
 
 def _utc(at: datetime) -> datetime:
@@ -156,13 +216,13 @@ def applied_source_claimed(applied: str | None, claimed: Collection[str]) -> boo
     )
 
 
-def _hold_hides_applied(run: _Run, state: TrackerState) -> bool:
+def _hold_hides_applied(run: _Run, block: LeadingBlock, state: TrackerState) -> bool:
     """Whether only the hold makes the applied comment source look gone (#4598).
 
     Never for a claimed one: its grant has to be revoked, so the round must go on
     to the resume gate.
     """
-    applied = run.book.block.applied
+    applied = block.applied
     return (
         state.observation.held
         and state.source.current == SOURCE_NONE
@@ -172,13 +232,18 @@ def _hold_hides_applied(run: _Run, state: TrackerState) -> bool:
     )
 
 
-def _quiet(run: _Run, state: TrackerState, park: DecisionPark) -> bool:
-    """No tracker delta, no unapplied source, no resolution newer than the park."""
-    if state.observation.body_changed(run.book.block.last_evaluated):
+def _quiet(
+    run: _Run, block: LeadingBlock, state: TrackerState, park: DecisionPark
+) -> bool:
+    """No tracker delta, no unapplied source, no resolution newer than the park.
+
+    *block* is the draft's leading block the round is judged against.
+    """
+    if state.observation.body_changed(block.last_evaluated):
         return False
     if _unapplied_source(
-        run.book.block.applied, state.source.current
-    ) and not _hold_hides_applied(run, state):
+        block.applied, state.source.current
+    ) and not _hold_hides_applied(run, block, state):
         return False
     return not any(
         _utc(entry.recorded_at) > park.parked_at
@@ -201,17 +266,34 @@ def reemit_unanswered(
     park = ledger.decision_park if ledger is not None else None
     if ledger is None or park is None:
         return None
-    still_open = {record.id: record for record in open_decisions(ledger)}
-    if any(finding_id not in still_open for finding_id in park.finding_ids):
+    records = _park_records(ledger, park)
+    if records is None or not _quiet(run, run.book.block, state, park):
         return None
-    if not _quiet(run, state, park):
-        return None
-    records = [still_open[finding_id] for finding_id in park.finding_ids]
     bound = draft_fingerprint_on_disk(run.worktree) is not None
     result = _parked(run, synthesize(), records, bind_draft=bound)
     if state.park.decision_unposted:
         result = _unposted(result, park.ordinal)
     return _Exit(result)
+
+
+def standing_park(
+    run: _Run, state: TrackerState, block: LeadingBlock | None
+) -> PlanLedger | None:
+    """The ledger of a round whose decision park nothing answered or passed.
+
+    For a non-GitHub resumed round after its turn (#4601): *state* is the
+    post-turn one and *block* the draft's leading block from before the resume
+    gate, so a source the gate applied in this dispatch still counts as news.
+    ``None`` for *block* (any other round) stands for nothing. Taken before the
+    reviews run; :func:`park_exit` compares it with what they leave.
+    """
+    if block is None:
+        return None
+    ledger = readable_ledger(run)
+    park = ledger.decision_park if ledger is not None else None
+    if park is None or state.park.last_ordinal != park.ordinal:
+        return None
+    return ledger if _quiet(run, block, state, park) else None
 
 
 def hardening_newer_than_approval(
@@ -267,6 +349,7 @@ def note_answered_decisions(
 
 
 __all__ = [
+    "RoundPark",
     "applied_source_claimed",
     "hardening_newer_than_approval",
     "note_answered_decisions",
@@ -274,4 +357,5 @@ __all__ = [
     "readable_ledger",
     "reemit_unanswered",
     "stale_hardening_friction",
+    "standing_park",
 ]

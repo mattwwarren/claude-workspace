@@ -33,6 +33,7 @@ from cw.codex_plan._result import (
 )
 from cw.codex_plan._settle import ParkState, validate_settlements
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
+from cw.codex_plan._turn_io import record_ticket_snapshot
 from cw.codex_runner import CodexRunResult
 from cw.context_queue_metadata import operator_resolutions_source
 from cw.gh import agent_marked_body
@@ -600,20 +601,112 @@ def test_an_unanswered_park_reemits_with_no_model_turn(
     assert on_disk_leading_block(h.worktree).scan_round == rounds
 
 
-def test_an_unanswered_park_runs_the_scan_off_github(
-    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _off_github_requeue(
+    h: Harness,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    comments: Sequence[tuple[str, str, str]],
 ) -> None:
-    """The stored snapshot may miss the answer, so only a turn can tell (#4601)."""
-    h = harness()
-    _park_observed(h)
-    h.runner.calls.clear()
-    redispatch(h)
+    """Re-dispatch off GitHub over a stored snapshot holding *comments*."""
+    redispatch(h, comments=comments)
+    record_ticket_snapshot(TICKET, "test", h.worktree)
     _other_tracker(h, tmp_path, monkeypatch, servers={"codex": "linear"})
+    h.runner.calls.clear()
+
+
+@pytest.mark.parametrize("posted", [True, False])
+def test_an_unanswered_park_runs_the_scan_off_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    posted: bool,
+) -> None:
+    """The stored snapshot may miss the answer, so only a turn can tell (#4601).
+
+    The park it repeats keeps its number, so the printed ids still answer it.
+    """
+    h = harness()
+    text = _park_observed(h)
+    first_park = ledger().decision_park
+    comments = [_seen(text)] if posted else []
+    _off_github_requeue(h, tmp_path, monkeypatch, comments=comments)
     _scan(h, PLAN)
     stations(h, reviewer=[open_reply()])
     again = _run_later(h)
     assert len(h.plan_calls) == 1
     assert again.status == _PENDING
+    assert ledger().decision_park == first_park
+    assert (_UNPOSTED in again.friction_highlights) is not posted
+    assert decision_park_heading(1) in _text(h)
+
+    answer = _resolution(_AFTER + timedelta(hours=2))
+    _answer_round(
+        h,
+        resolutions=[answer.model_copy(update={"text": "A1: use redis"})],
+        comments=comments,
+        settlements=[_claim()],
+    )
+    record_ticket_snapshot(TICKET, "test", h.worktree)
+    stations(h, reviewer=[reviewer_reply()])
+    with freeze_time("2026-12-15 15:00:00"):
+        answered = h.run()
+    assert answered.status == "stage_complete"
+    assert not [t for t in answered.friction_highlights if "unattributed" in t]
+    (decision,) = _decisions(ledger())
+    assert decision.status is FindingStatus.RESOLVED
+
+
+_MARKER_ANSWER = (
+    "c1",
+    "Answers\n<!-- auto-dev-preflight-resolutions -->\nnot sure yet",
+    "2026-12-15T11:00:00Z",
+)
+
+
+@pytest.mark.parametrize(
+    ("news", "ordinal"),
+    [
+        ("row-resolution", 2),
+        ("comment-resolution", 2),
+        ("new-gap", 2),
+        # A scan park posted since took number 2.
+        ("newer-park", 3),
+    ],
+)
+def test_an_off_github_repark_with_news_takes_the_next_number(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    news: str,
+    ordinal: int,
+) -> None:
+    h = harness()
+    text = _park_observed(h)
+    comments = [_seen(text)]
+    reply = open_reply()
+    if news == "comment-resolution":
+        comments.append(_MARKER_ANSWER)
+    elif news == "newer-park":
+        comments.append(("p2", _SCAN_PARK, "2026-12-15T10:45:00Z"))
+    elif news == "new-gap":
+        reply = reviewer_reply(default_status="open", severity=MUST_FIX)
+    _off_github_requeue(h, tmp_path, monkeypatch, comments=comments)
+    if news == "row-resolution":
+        redispatch(h, operator_resolutions=[_resolution(_AFTER)])
+        record_ticket_snapshot(TICKET, "test", h.worktree)
+    if news.endswith("resolution"):
+        revision(h, revise_turn_result(conforming(take(1))), times=1)
+        _scan(h, conforming(take(1)))
+    else:
+        _scan(h, PLAN)
+    stations(h, reviewer=[reply])
+    again = _run_later(h)
+    assert again.status == _PENDING
+    stored = ledger()
+    assert stored.decision_park is not None
+    assert stored.decision_park.ordinal == ordinal
+    assert f"{DECISION_PARK_UNPOSTED_PREFIX}{ordinal}" in again.friction_highlights
 
 
 def _row_digest() -> str | None:

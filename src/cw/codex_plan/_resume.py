@@ -32,7 +32,8 @@ Off GitHub this module reads a stored snapshot that may be stale, and only a tur
 refreshes it (#4601). There nothing that rests on the snapshot ends the round
 before the turn: no decision park is re-emitted, and an unobserved applied source
 or a held newer marker is judged after the turn (:func:`source_park`), with the
-approval standing and the pre-turn draft back in place.
+approval standing and the pre-turn draft back in place. A decision park nothing
+answered then keeps its number (:func:`cw.codex_plan._decisions.standing_park`).
 """
 
 from __future__ import annotations

@@ -55,7 +55,12 @@ from cw.auto_dev_result.schema._vocab import (
 from cw.backend_mcp_config import McpState, read_backend_mcp
 from cw.bindings_block import bindings_block_for, effective_tickets_system
 from cw.codex_plan._argv import require_plan_approval_argv
-from cw.codex_plan._decisions import note_answered_decisions, readable_ledger
+from cw.codex_plan._decisions import (
+    RoundPark,
+    note_answered_decisions,
+    readable_ledger,
+    standing_park,
+)
 from cw.codex_plan._draft_store import (
     pre_turn_draft_path,
     restore_interrupted_draft,
@@ -173,6 +178,8 @@ if TYPE_CHECKING:
     from cw.codex_plan._turn_io import DraftTurn
     from cw.codex_runner import CodexRunner, CodexRunResult
     from cw.models import ClientConfig, TicketTask
+    from cw.plan_fingerprint import LeadingBlock
+    from cw.plan_ledger import PlanLedger
     from cw.plan_review import PlanSettlement
 
 #: The intake stage identifier (the ``prev_stage`` of the generated event).
@@ -474,7 +481,11 @@ class _Run:
 @dataclass(frozen=True)
 class _Round:
     """What the round read: the tracker and the draft before its turn, and the
-    tracker again *after* it (``None`` when no turn ran)."""
+    tracker again *after* it (``None`` when no turn ran).
+
+    *prior_block* is a non-GitHub resumed round's leading block from before the
+    resume gate; *standing* is what :func:`standing_park` made of it.
+    """
 
     state: TrackerState
     resume: ResumeDraft | None
@@ -482,6 +493,8 @@ class _Round:
     settlements: tuple[PlanSettlement, ...] = ()
     row_delta: bool = False
     after: TrackerState | None = None
+    prior_block: LeadingBlock | None = None
+    standing: PlanLedger | None = None
 
     @property
     def claims_state(self) -> TrackerState:
@@ -528,11 +541,9 @@ def _route(
         )
     status = check.result.status
     if status not in PARK_STATUSES:
-        revise = functools.partial(
-            review_rounds,
-            target=round_.target,
-            park_ordinal=round_.claims_state.park.last_ordinal,
-        )
+        posted = round_.claims_state.park
+        park = RoundPark(posted.last_ordinal, round_.standing, posted.decision_unposted)
+        revise = functools.partial(review_rounds, target=round_.target, park=park)
         return _complete(run, check.result, plan_text, revise=revise)
     if cap_check(run.book, status):
         details = unconverged_details(check.result, round_.state.observation)
@@ -707,12 +718,17 @@ def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
             result = complete_approved_draft(result)
         after = post_turn_state(run, round_, parsed.posted_comment_ids, launched)
         run = replace(run, hardening=hardening_text(after.observation))
-        waited = round_.resume is not None and not target.github
+        waited = round_.prior_block is not None
         parked = source_park(run, after) if waited else None
         if parked is not None:
             draft.restore()  # the park, and the approval, are about this draft
             return parked()
-        round_ = replace(round_, settlements=parsed.settlements, after=after)
+        round_ = replace(
+            round_,
+            settlements=parsed.settlements,
+            after=after,
+            standing=standing_park(run, after, round_.prior_block),
+        )
         repaired = repair_gate_set_b(
             run, result, body, target, stage=STAGE_PLAN_GENERATED
         )
@@ -732,6 +748,9 @@ def _resumed(run: _Run, round_: _Round, resume: ResumeDraft) -> _Exit:
         ticket = run.fetch_ticket()
         if isinstance(ticket, _Exit):
             return ticket
+    if not target.github:
+        # The gate may apply a source; that is news to the decision park.
+        round_ = replace(round_, prior_block=run.book.block)
     gate = resume_gate(run, target, resume, round_.state)
     if isinstance(gate, _Exit):
         return gate

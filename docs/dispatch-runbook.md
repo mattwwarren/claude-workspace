@@ -5763,8 +5763,13 @@ never in it. cw, outside the turn, does everything else:
     park, no unapplied resolutions source and no tracker delta re-emits the
     same park with no model turn. It posts nothing; the `plan decision park not
     on the ticket: <n>` token returns while the ticket does not show the park.
-    This is GitHub only. On any other tracker the stored snapshot may be stale, so
-    a turn runs.
+    Only GitHub skips the model turn. On any other tracker the stored snapshot may
+    be stale, so the turn and the reviews run. When after them nothing answered the
+    park (every item still open, no resolution newer than it, no unapplied source,
+    no body change), no newer park is posted, and they added no finding, cw
+    repeats it under the same ordinal, so the ids already printed still answer
+    it. The `plan decision park not on the ticket` token still follows only an
+    unposted park. Otherwise the decision parks again under the next ordinal.
   - **Decision lines.** A deadlock block still lists the open decisions
     under `Plan Reviewer open decisions:`, ending with the `resolve` command.
     Decision lines read `- Plan Reviewer (decision) [...] <id> ...`, so
