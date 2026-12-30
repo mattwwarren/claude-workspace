@@ -2362,6 +2362,39 @@ def test_a_blocked_scan_that_wrote_no_draft_keeps_its_reason(
     assert not h.draft_path().exists()
 
 
+@pytest.mark.parametrize("reason", ["plan_missing_context", "plan_draft_unwritable"])
+def test_a_blocked_scan_takes_cws_block_contract(
+    harness: Callable[..., Harness], reason: str
+) -> None:
+    """#4601: the next action and the retry flag are cw's, not the turn's."""
+    h = harness()
+    blocker = {
+        "stage": "stage1_plan",
+        "reason": reason,
+        "details": "the tool failed",
+        "retry_eligible": True,
+        "retry_delay_seconds": 60,
+    }
+    reply = _scan_reply(
+        None,
+        status="blocked",
+        blocker=blocker,
+        next_actions=[],
+        posted=("IC_1",),
+        failure="post refused",
+    )
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+    result = h.run()
+    assert result.next_actions == ["user_resolve_codex_plan_failure"]
+    assert result.blocker is not None
+    assert result.blocker.reason == reason
+    assert result.blocker.details == "the tool failed"
+    assert result.blocker.retry_eligible is False
+    assert result.blocker.retry_delay_seconds is None
+    assert result.posted_comment_ids == ["IC_1"]
+    assert result.post_failure_reason == "post refused"
+
+
 def test_questions_that_differ_from_the_sentinel_are_the_files(
     harness: Callable[..., Harness],
 ) -> None:

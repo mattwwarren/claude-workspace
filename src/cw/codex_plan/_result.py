@@ -31,7 +31,11 @@ from cw.auto_dev_result.parse import (
     BLOCKER_REASON_VALIDATION_FAILED,
     extract_block,
 )
-from cw.codex_review import STAGE1_PLAN, make_codex_blocked
+from cw.codex_review import (
+    _CODEX_PLAN_BLOCKED_NEXT_ACTIONS,
+    STAGE1_PLAN,
+    make_codex_blocked,
+)
 from cw.dev_queue.lifecycle import (
     _PLAN_SOUNDNESS_MARKER,
     _PLAN_SOUNDNESS_MARKER_VERSION,
@@ -554,3 +558,18 @@ def plan_blocked(
             update={PLAN_DRAFT_FINGERPRINT_KEY: plan_draft_fingerprint}
         )
     return result
+
+
+def stamp_turn_blocked(result: AutoDevResult) -> AutoDevResult:
+    """A turn's own blocked *result* under cw's block contract (#4601).
+
+    The turn names the reason and the details; ``next_actions`` and the retry
+    fields are cw's, as on a :func:`plan_blocked` result.
+    """
+    blocker = result.blocker
+    if blocker is not None:
+        blocker = blocker.model_copy(
+            update={"retry_eligible": False, "retry_delay_seconds": None}
+        )
+    next_actions = list(_CODEX_PLAN_BLOCKED_NEXT_ACTIONS)
+    return result.model_copy(update={"next_actions": next_actions, "blocker": blocker})

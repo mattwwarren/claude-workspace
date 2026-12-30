@@ -97,6 +97,7 @@ from cw.codex_plan._result import (
     parse_plan_turn,
     plan_blocked,
     read_resume_draft,
+    stamp_turn_blocked,
 )
 from cw.codex_plan._resume import (
     APPROVED_FINGERPRINT_MATCH,
@@ -574,7 +575,7 @@ def _after_turn(
         run.emit(
             OrchestratorEventType.STAGE_ERRORED, STAGE_PLAN_GENERATED, error_kind=reason
         )
-        return _Exit(result)
+        return _Exit(stamp_turn_blocked(result))
     plan_text = clean_plan_text(plan_text_raw)
     friction = [RESUME_FRICTION] if round_.resume is not None else []
     result = _with_friction(result, [*friction, *round_.state.source.friction])
