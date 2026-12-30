@@ -10,10 +10,10 @@ Output is deterministic: roles render in :class:`Role` order, operations in
 :class:`TicketOp` order, and there are no timestamps. The BEGIN/END lines make
 "exactly one block" a plain count.
 
-A leaf module. It imports the bindings model, the tracker constants and the
-blocker vocabulary, so ``opencode_runner``, ``spawn`` and the codex prompt
-builders can import it without an import cycle. ``ClientConfig`` appears only
-in a ``TYPE_CHECKING`` import.
+A leaf module. It imports the bindings model, the stage enum, the tracker
+constants and the blocker vocabulary, so ``opencode_runner``, ``spawn`` and the
+codex prompt builders can import it without an import cycle. ``ClientConfig``
+appears only in a ``TYPE_CHECKING`` import.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from cw.models.bindings import (
     TicketOp,
     TicketsBinding,
 )
+from cw.models.enums import Stage
 from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 
 if TYPE_CHECKING:
@@ -46,6 +47,10 @@ BINDINGS_END: Final = f"=== END CW-INJECTED: {BINDINGS_SECTION} ==="
 
 #: The one line both opencode REVIEW prompts and the codex REVIEW path carry.
 REVIEW_NO_TRACKER_LINE: Final = "This stage performs no tracker operations."
+
+#: The ``(harness, stage)`` turns that read and post an unset tracker's ticket on
+#: GitHub. Everywhere else an unset tracker is told to block.
+_UNSET_READS_GH: Final = frozenset({(Harness.CODEX, Stage.PLAN)})
 
 _PLACEHOLDER_ID: Final = "<ticket-id>"
 _SAFE_RE: Final = re.compile(r"[A-Za-z0-9_.@-]+")
@@ -302,12 +307,14 @@ def bindings_block_for(
     harness: Harness,
     ticket_id: str | None,
     *,
-    unset_reads_gh: bool = False,
+    stage: Stage | None = None,
 ) -> str:
     """The block for *client* on *harness*, with the project tracker resolved.
 
     The one place that reads ``resolve_tracker``, so the renderer itself stays
-    config-driven.
+    config-driven. It is also where *stage* decides how an unset tracker reads
+    (:data:`_UNSET_READS_GH`), so the context key and a stage prompt that name
+    the same stage cannot disagree.
     """
     tracker_system = (
         None
@@ -319,5 +326,5 @@ def bindings_block_for(
         harness,
         ticket_id=ticket_id,
         tracker_system=tracker_system,
-        unset_reads_gh=unset_reads_gh,
+        unset_reads_gh=(harness, stage) in _UNSET_READS_GH,
     )

@@ -150,7 +150,7 @@ from cw.codex_stage_completion import (
 from cw.codex_usage import NO_USAGE, UsageAccumulator
 from cw.contract_manifest import RenderError
 from cw.dev_queue import _PRE_DISPATCH_TRACKER_MCP_REASON
-from cw.models import CODEX_BACKEND, OrchestratorEventType
+from cw.models import CODEX_BACKEND, OrchestratorEventType, Stage
 from cw.models.bindings import Harness, TicketsBinding
 from cw.models.enums import StageIdentifier
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
@@ -393,10 +393,7 @@ class _Run:
                 docs_root=docs_root,
                 resume=resume,
                 bindings_block=bindings_block_for(
-                    self.client,
-                    Harness.CODEX,
-                    self.task.ticket_id,
-                    unset_reads_gh=True,  # as mcp_target reads it
+                    self.client, Harness.CODEX, self.task.ticket_id, stage=Stage.PLAN
                 ),
                 facts=facts,
                 claimed_ids=claimed_ids(self.task),

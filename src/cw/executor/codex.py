@@ -98,7 +98,9 @@ def _codex_preflight(
         merge_gate_ignore_paths=client.merge_gate_ignore_paths,
         merge_gate_enabled=client.merge_gate_enabled,
         review_config=client.review,
-        bindings_block=bindings_block_for(client, Harness.CODEX, task.ticket_id),
+        bindings_block=bindings_block_for(
+            client, Harness.CODEX, task.ticket_id, stage=stage
+        ),
         write_stop_hook=False,
         daemon=daemon,
     )

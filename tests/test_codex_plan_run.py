@@ -21,6 +21,7 @@ from click.testing import CliRunner
 from freezegun import freeze_time
 
 from cw.auto_dev_result import AutoDevResult
+from cw.bindings_block import render_bindings_block
 from cw.blocked_result import UNEXPECTED_ERROR
 from cw.cli import main
 from cw.codex_driver import run_codex_plan_stage
@@ -45,14 +46,18 @@ from cw.dev_queue.lifecycle import _plan_body_signoff_ok
 from cw.dispatch.routing.plan_post import approval_breadcrumbs
 from cw.events import read_events
 from cw.exceptions import CwError, LockTimeoutError
+from cw.executor import CodexExecutor
 from cw.models import (
+    CODEX_BACKEND,
     ClientConfig,
     OrchestratorEventType,
     QueueItemStatus,
     Stage,
     StageExecutorConfig,
+    TicketTask,
 )
 from cw.models.bindings import Bindings
+from cw.models.bindings import Harness as BindingsHarness
 from cw.models.operator_resolution import OperatorResolution
 from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.posted_comment import ClaimedComment
@@ -115,7 +120,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
-    from cw.models import TicketTask
     from tests._shared.outbox_builders import ProducedEntry
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
@@ -1400,6 +1404,46 @@ def test_an_unset_tracker_prompt_reads_and_posts_on_github(
     assert "When the tracker is GitHub, or unset:" in prompt
     assert "On a tracker other than GitHub, and on an unset one" in prompt
     assert "on any other tracker, and on an unset one, add `--from-json -`" in prompt
+
+
+def _preflight_context_block(h: Harness, stage: Stage) -> str:
+    """The ``bindings_block`` codex pre-flight writes into ``cw-context.json``.
+
+    The optional-binary guard hides ``codex``, so nothing launches.
+    """
+    executor = CodexExecutor(config=StageExecutorConfig(backend=CODEX_BACKEND))
+    executor.spawn(
+        stage=stage,
+        task=TicketTask(ticket_id=TICKET, client="test", stage=stage),
+        worktree=h.worktree,
+        client=ClientConfig(name="test", workspace_path=h.worktree),
+    )
+    context = h.worktree / ".claude" / "cw-context.json"
+    return str(json.loads(context.read_text(encoding="utf-8"))["bindings_block"])
+
+
+def test_an_unset_tracker_context_block_is_the_plan_prompts(
+    harness: Callable[..., Harness],
+) -> None:
+    """The turn reads both, so neither may say to block while the other reads."""
+    h = harness()
+    add_stations(add_turn(h.runner))
+    h.run()
+    (call,) = h.plan_calls
+    block = _preflight_context_block(h, Stage.PLAN)
+    assert "Tracker unknown" not in block
+    assert block in str(call["stdin"])
+
+
+@pytest.mark.parametrize("stage", [Stage.IMPL, Stage.REVIEW, Stage.FINALIZE])
+def test_an_unset_tracker_context_block_is_unchanged_off_plan(
+    harness: Callable[..., Harness], stage: Stage
+) -> None:
+    h = harness()
+    block = _preflight_context_block(h, stage)
+    assert block == render_bindings_block(
+        Bindings(), BindingsHarness.CODEX, ticket_id=TICKET
+    )
 
 
 # --- run-time delivery of operator resolutions --------------------------------
