@@ -52,7 +52,7 @@ from cw.plan_questions import (
     read_plan_questions,
 )
 from cw.plan_review._post_report import expected_post_failure
-from cw.posted_comments import claim_hold, claimed_ids
+from cw.posted_comments import claim_hold, claimed_ids, reported_claims
 from cw.stage_verification.plan_gates import (
     CODEX_PLAN_GATE_FAILED,
     PLAN_PENDING_APPROVAL,
@@ -320,14 +320,23 @@ class TrackerState:
 
 
 def tracker_state(
-    snapshot: TicketSnapshot | None, ctx: SnapshotContext, task: TicketTask
+    snapshot: TicketSnapshot | None,
+    ctx: SnapshotContext,
+    task: TicketTask,
+    *,
+    reported_ids: Sequence[str] = (),
 ) -> TrackerState:
-    """The round's reading of *snapshot* and *task*'s row resolutions."""
+    """The round's reading of *snapshot* and *task*'s row resolutions.
+
+    *reported_ids* are the comments this run's own turns say they posted, which
+    no row carries yet: they are claimed like the row's.
+    """
+    reported, holds = reported_claims(reported_ids)
     observation = observe_tracker(
         snapshot,
         ctx,
-        claimed_ids=claimed_ids(task),
-        claim_hold=claim_hold(task),
+        claimed_ids=claimed_ids(task) | reported,
+        claim_hold=claim_hold(task) or holds,
     )
     source = discover_resolutions_source(task.operator_resolutions, observation)
     stale = stale_hardening_friction(task, observation)
@@ -410,7 +419,7 @@ def post_turn_state(
         run.posts.note(SNAPSHOT_NOT_REFRESHED)
     if snapshot is None:
         return round_.state
-    state = tracker_state(snapshot, ctx, run.task)
+    state = tracker_state(snapshot, ctx, run.task, reported_ids=run.posts.ids)
     if round_.target.github:
         return replace(state, park=round_.state.park)
     park = effective_park_state(

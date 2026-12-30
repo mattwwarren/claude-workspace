@@ -28,12 +28,16 @@ from typing import TYPE_CHECKING
 import click
 
 from cw._hook_context import _read_cw_context
-from cw.auto_dev_result.schema._validators import normalize_posted_comment_ids
 from cw.cli._base import handle_errors, main
 from cw.cli._context_client import resolve_context_client
 from cw.dev_queue import load_dev_queue
 from cw.exceptions import CwError, LockTimeoutError
-from cw.posted_comments import claim_hold, claimed_ids, is_node_id, ticket_rows
+from cw.posted_comments import (
+    claim_hold,
+    claimed_ids,
+    reported_claims,
+    ticket_rows,
+)
 from cw.ticket_snapshot import (
     SnapshotRowMovedError,
     append_pending,
@@ -136,8 +140,7 @@ def _row_claims(snapshot: TicketSnapshot) -> _Claims:
 
 def _posted_claims(posted: Sequence[str]) -> _Claims:
     """``--posted-id`` as claims: they can only stop a comment from binding."""
-    ids = normalize_posted_comment_ids(list(posted))
-    return _Claims(frozenset(ids), any(not is_node_id(value) for value in ids))
+    return _Claims(*reported_claims(posted))
 
 
 @dataclass(frozen=True)

@@ -42,6 +42,7 @@ from cw.plan_fingerprint import (
 )
 from cw.plan_questions import PLAN_QUESTIONS_RELATIVE_PATH
 from cw.stage_verification.plan_gates import CODEX_PLAN_GATE_FAILED, GateFailure
+from tests._shared.cli_preflight import _write_tracker_config
 from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._ticket_view_helpers import (
     ACME,
@@ -484,3 +485,36 @@ def test_a_snapshot_the_turn_did_not_refresh_is_friction_off_github(
     fetched = _LAUNCHED.replace(microsecond=0) - age
     _after(run, make_snapshot_from([_ANSWERED], fetched_at=fetched), server="linear")
     assert run.posts.friction == expected
+
+
+_RESOLUTIONS = "1: blue\n<!-- auto-dev-preflight-resolutions -->"
+
+
+@pytest.mark.parametrize(
+    ("reported", "github_binds", "linear_binds"),
+    [
+        ((), True, True),
+        (("IC_own",), False, False),
+        # Not a node id: on GitHub it cannot be matched, so it holds every grant.
+        (("https://example.test/comment/1",), False, True),
+    ],
+    ids=["none", "node-id", "url"],
+)
+@pytest.mark.parametrize("server", [None, "linear"])
+def test_a_reported_comment_is_claimed_in_the_post_turn_observation(
+    run: _Run,
+    server: str | None,
+    reported: tuple[str, ...],
+    github_binds: bool,
+    linear_binds: bool,
+) -> None:
+    """A turn cannot cite its own comment as an operator answer (#4601)."""
+    tracker = "github-issues" if server is None else "linear"
+    _write_tracker_config(run.client.workspace_path, tracker)
+    answer = make_comment("IC_own", body=_RESOLUTIONS, created_at=_LATER)
+    snapshot = make_snapshot_from([answer], fetched_at=_LAUNCHED)
+    run.posts.add(reported)
+    _, after = _after(run, snapshot, server=server)
+    bound = [c["id"] for c in after.observation.resolutions_comments]
+    binds = github_binds if server is None else linear_binds
+    assert bound == (["IC_own"] if binds else [])
