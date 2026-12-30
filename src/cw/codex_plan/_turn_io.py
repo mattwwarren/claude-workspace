@@ -35,7 +35,11 @@ from cw.auto_dev_result.schema._validators import (
     normalize_posted_comment_ids,
 )
 from cw.codex_plan._decisions import readable_ledger, stale_hardening_friction
-from cw.codex_plan._draft_store import clear_pre_turn_draft, save_pre_turn_draft
+from cw.codex_plan._draft_store import (
+    clear_pre_turn_draft,
+    put_back,
+    save_pre_turn_draft,
+)
 from cw.codex_plan._result import clean_plan_text, draft_body, write_plan_draft
 from cw.codex_plan._settle import effective_park_state, park_state
 from cw.codex_plan._tracker import discover_resolutions_source, observe_tracker
@@ -149,11 +153,7 @@ class DraftTurn:
 
     def restore(self) -> None:
         """Put the pre-turn draft back, or remove the file when there was none."""
-        if self.before is None:
-            self.path.unlink(missing_ok=True)
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_bytes(self.path, self.before)
+        put_back(self.path, self.before)
 
     def holds(self, body: str) -> bool:
         """Whether *body* is the pre-turn draft's body, cw's own lines aside."""
@@ -230,11 +230,13 @@ def adopt_draft(
     body = draft_body(text)
     if require_change and turn.holds(body):
         return None
-    if turn.before is not None and not turn.before.strip():
+    # Rewound without a backup, so the one write_plan_draft takes is of the
+    # pre-turn draft: the turn's own text goes straight back.
+    if turn.before is None or not turn.before.strip():
         # write_plan_draft refuses to replace an empty draft.
         turn.path.unlink(missing_ok=True)
     else:
-        turn.restore()
+        atomic_write_bytes(turn.path, turn.before)
     write_plan_draft(worktree, text, book=book)
     return body
 

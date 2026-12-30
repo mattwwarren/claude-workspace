@@ -112,7 +112,7 @@ def restore_interrupted_draft(*, client: str, ticket_id: str, worktree: Path) ->
     if record.worktree != str(worktree.resolve()):
         path.unlink(missing_ok=True)
         return False
-    _put_back(worktree / PLAN_DRAFT_RELATIVE_PATH, record.content)
+    put_back(worktree / PLAN_DRAFT_RELATIVE_PATH, record.content)
     path.unlink(missing_ok=True)
     _log.warning(
         "plan draft: restored after an interrupted turn client=%s ticket_id=%s",
@@ -122,7 +122,12 @@ def restore_interrupted_draft(*, client: str, ticket_id: str, worktree: Path) ->
     return True
 
 
-def _put_back(draft: Path, content: bytes | None) -> None:
+def put_back(draft: Path, content: bytes | None) -> None:
+    """Make *draft* hold *content* again; ``None`` means there was no draft.
+
+    Bytes that already match are not rewritten. Anything else on disk is backed
+    up first (best-effort), so an edit made while the turn ran is not lost.
+    """
     current = draft.read_bytes() if draft.exists() else None
     if current == content:
         return
@@ -139,6 +144,7 @@ __all__ = [
     "PreTurnDraft",
     "clear_pre_turn_draft",
     "pre_turn_draft_path",
+    "put_back",
     "restore_interrupted_draft",
     "save_pre_turn_draft",
 ]

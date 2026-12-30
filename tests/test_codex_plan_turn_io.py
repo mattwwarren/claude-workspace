@@ -160,6 +160,32 @@ class TestDraftTurn:
         assert path.read_bytes() == _OLD
         assert log.friction == [f"{DRAFT_NOT_PERSISTED_PREFIX}OSError"]
 
+    @pytest.mark.parametrize("before", [_OLD, None], ids=["draft", "no-draft"])
+    def test_bytes_written_during_a_rejected_turn_are_backed_up(
+        self, tmp_path: Path, before: bytes | None
+    ) -> None:
+        """An operator edit made while the turn ran is not lost (#4601)."""
+        path = _draft(tmp_path, before)
+        with _open(tmp_path):
+            path.write_text("an operator edit", encoding="utf-8")
+        assert (path.read_bytes() if path.exists() else None) == before
+        backups = list(path.parent.glob(f"{path.name}.bak-*"))
+        assert [backup.read_bytes() for backup in backups] == [b"an operator edit"]
+
+    def test_an_untouched_draft_is_not_rewritten(self, tmp_path: Path) -> None:
+        """An unwritable ``.cw/`` must not replace the turn's own blocker (#4601)."""
+        path = _draft(tmp_path, _OLD)
+        denied = PermissionError("read-only directory")
+        with (
+            patch("cw.codex_plan._turn_io.atomic_write_bytes", side_effect=denied),
+            patch("cw.codex_plan._draft_store.atomic_write_bytes", side_effect=denied),
+            patch("cw.codex_plan._turn_io.save_pre_turn_draft", return_value=False),
+            _open(tmp_path),
+        ):
+            pass
+        assert path.read_bytes() == _OLD
+        assert list(path.parent.glob(f"{path.name}.bak-*")) == []
+
     def test_a_record_the_turn_does_not_own_survives(self, tmp_path: Path) -> None:
         save_pre_turn_draft(
             client=_CLIENT, ticket_id=_TICKET, worktree=tmp_path, content=b"outer"
