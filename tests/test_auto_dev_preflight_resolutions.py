@@ -225,7 +225,9 @@ def _older_helper_paragraph() -> str:
 def test_an_older_helper_stops_a_ticket_with_an_unmarked_marker() -> None:
     """Stop case: a report without `binding`, and a resolutions marker to miss."""
     paragraph = _older_helper_paragraph()
-    assert "entries have no `binding` key" in paragraph
+    assert (
+        "A trust report with at least one `trust.comments[]` entry and no `binding` key"
+    ) in paragraph
     assert (
         "Look for the resolutions marker in the ticket body and in every fetched "
         "comment without the agent marker line `<!-- cw-agent-authored -->`. If one "

@@ -2448,9 +2448,9 @@ posts must carry the marker) is the "Comment provenance rule" in
 applies and the shape it prints.
 
 Install this version of cw before its command docs. The stage docs read `trust`,
-and a cw that prints none stops every stage with `ticket helper failed`. A cw
-whose `trust.comments[]` entries have no `binding` key is checked at PLAN only:
-the run stops the same way, saying to upgrade cw, when the ticket body or a
+and a cw that prints none stops every stage with `ticket helper failed`. A trust
+report with at least one `trust.comments[]` entry and no `binding` key is checked
+at PLAN only: the run stops the same way, saying to upgrade cw, when the ticket body or a
 comment without the agent marker line carries the resolutions marker. Agent-marked
 comments are ignored for this check. Any other ticket runs on with a
 `ticket-helper-outdated:` friction line and binds no comment.
