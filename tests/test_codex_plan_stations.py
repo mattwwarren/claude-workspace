@@ -541,8 +541,22 @@ class TestLaunch:
         assert CW_POSTS_RULE not in prompt
         assert prompt.count(CODEX_SESSION_POSTS_RULE) == 1
         assert prompt.endswith(f"{output_instructions}\n\n{posting.rstrip()}\n")
+        assert '--header "## Blocking Review Findings"' in posting
         assert f'--subheading "### {role}"' in posting
         assert "Only if your document has a MUST_FIX finding" in posting
+
+    def test_each_station_is_launched_with_its_posting_section(
+        self, tmp_path: Path
+    ) -> None:
+        """cw posts no blocking finding, so the launch must carry this."""
+        runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
+        _stations(runner, tmp_path)
+        roles = (PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER)
+        for call, role in zip(runner.calls, roles, strict=True):
+            posting = render_blocking_posting(
+                TEST_OWNER.ticket_id, TEST_OWNER.client, role
+            )
+            assert posting.rstrip() in str(call["stdin"])
 
     def test_no_posting_section_means_no_post_rule(self) -> None:
         prompt = build_station_prompt(PLAN_REVIEWER, "SPEC TEXT", _PLAN, posting="")
