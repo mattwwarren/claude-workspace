@@ -2318,7 +2318,6 @@ _NO_DOCUMENT = CodexRunResult(returncode=0, stdout="", stderr="")
         *(
             pytest.param(
                 _scan_reply(
-                    plan,
                     status="blocked",
                     blocker={
                         "stage": "stage1_plan",
@@ -2327,11 +2326,9 @@ _NO_DOCUMENT = CodexRunResult(returncode=0, stdout="", stderr="")
                     },
                 ),
                 reason,
-                id=f"{reason}-{wrote}",
+                id=reason,
             )
             for reason in ("plan_missing_context", "plan_draft_unwritable")
-            # With no draft written, reading the file first would report it missing.
-            for plan, wrote in ((SMALL_PLAN, "wrote"), (None, "wrote-nothing"))
         ),
     ],
 )
@@ -2346,6 +2343,23 @@ def test_a_scan_cw_does_not_accept_puts_the_draft_back(
     assert reason is None or actual == reason
     assert h.draft_path().read_text(encoding="utf-8") == _OLD_DRAFT
     assert not pre_turn_draft_path("test", TICKET).exists()
+
+
+@pytest.mark.parametrize("reason", ["plan_missing_context", "plan_draft_unwritable"])
+def test_a_blocked_scan_that_wrote_no_draft_keeps_its_reason(
+    harness: Callable[..., Harness], reason: str
+) -> None:
+    """#4601: the blocker is checked before the draft, so none is not missing.
+
+    A fresh run: a resumed one may leave its draft alone, so it cannot tell.
+    """
+    h = harness()
+    blocker = {"stage": "stage1_plan", "reason": reason, "details": "the tool failed"}
+    reply = _scan_reply(None, status="blocked", blocker=blocker)
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+    result = h.run()
+    assert _blocked_reason(result) == reason
+    assert not h.draft_path().exists()
 
 
 def test_questions_that_differ_from_the_sentinel_are_the_files(
