@@ -6,6 +6,9 @@ from typing import Final
 #: ``__version__`` of a source tree with no installed distribution.
 UNKNOWN_VERSION: Final = "0.0.0+unknown"
 
+#: ``session.spawned`` payload key carrying the spawning process's version.
+CW_VERSION_KEY: Final = "cw_version"
+
 
 def _resolve_version() -> str:
     """Single source of truth: the installed distribution's version (built from
