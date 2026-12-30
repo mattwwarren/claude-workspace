@@ -76,6 +76,7 @@ from tests._shared.plan_round_harness import (
 )
 from tests._shared.review_builders import reviewer_reply
 from tests._tool_fakes import (
+    ScriptedCodexRunner,
     plan_sentinel,
     plan_turn_result,
     revise_turn_result,
@@ -96,6 +97,8 @@ from tests.test_codex_plan_run import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from pathlib import Path
+
+    from tests._tool_fakes import CodexReply, WritingReply
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 __all__ = ["harness"]
@@ -162,17 +165,25 @@ def _resolution(at: datetime, round_: int = 1) -> OperatorResolution:
 
 
 def _scan(
-    h: Harness, plan: str, settlements: Sequence[dict[str, str]] = (), **sentinel: Any
+    h: Harness,
+    plan: str,
+    settlements: Sequence[dict[str, str]] = (),
+    *,
+    records: bool = False,
+    **sentinel: Any,
 ) -> None:
-    h.runner.add(
-        stdin_contains(PLAN_TURN),
-        plan_turn_result(
-            plan,
-            plan_sentinel(tier="small", ticket_id=TICKET, **sentinel),
-            settlements=settlements,
-        ),
-        times=1,
+    """Script one scan turn; with *records* it stores a ticket snapshot mid-turn."""
+    reply = plan_turn_result(
+        plan,
+        plan_sentinel(tier="small", ticket_id=TICKET, **sentinel),
+        settlements=settlements,
     )
+
+    def _recording(_argv: list[str], _stdin: str | None) -> WritingReply:
+        record_ticket_snapshot(TICKET, "test", h.worktree)
+        return reply
+
+    h.runner.add(stdin_contains(PLAN_TURN), _recording if records else reply, times=1)
 
 
 def _park_first(h: Harness, reply: CodexRunResult | None = None) -> str:
@@ -741,6 +752,166 @@ def test_an_off_github_repark_over_a_reopened_decision_takes_the_next_number(
     assert stored.decision_park is not None
     assert stored.decision_park.ordinal == 3
     assert stored.decision_park.finding_ids == tuple(d.id for d in _decisions(stored))
+
+
+def _first_park_off_github(
+    h: Harness,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    records: bool = True,
+) -> str:
+    """Dispatch 1 on a lane that never read GitHub itself; the posted text."""
+    snapshot(h)
+    _other_tracker(h, tmp_path, monkeypatch, servers={"codex": "linear"})
+    _scan(h, PLAN, records=records)
+    stations(h, reviewer=[_decisions_doc(MUST_FIX)])
+    with freeze_time(PARKED_AT):
+        result = h.run()
+    assert result.status == _PENDING
+    return _text(h)
+
+
+def _requeue_off_github(
+    h: Harness,
+    at: str,
+    *,
+    comments: Sequence[tuple[str, str, str]] = (),
+    body: str | None = None,
+    reply: CodexReply | None = None,
+    plan: str = PLAN,
+) -> AutoDevResult:
+    """A dispatch with no answer, whose scan turn records the snapshot."""
+    redispatch(h, comments=comments, body=body)
+    _scan(h, plan, records=True)
+    stations(h, reviewer=[reply or open_reply()])
+    with freeze_time(at):
+        return h.run()
+
+
+def _settle_by_item_id(
+    h: Harness, comments: Sequence[tuple[str, str, str]]
+) -> AutoDevResult:
+    """The row answers ``A1`` to the printed park; the dispatch that reads it."""
+    answer = _resolution(_AFTER + timedelta(hours=2))
+    _answer_round(
+        h,
+        resolutions=[answer.model_copy(update={"text": "A1: use redis"})],
+        comments=comments,
+        settlements=[_claim()],
+    )
+    record_ticket_snapshot(TICKET, "test", h.worktree)
+    stations(h, reviewer=[reviewer_reply()])
+    with freeze_time("2026-12-15 15:00:00"):
+        return h.run()
+
+
+@pytest.mark.parametrize("posted", [True, False])
+@pytest.mark.parametrize("first_turn_records", [True, False])
+def test_a_park_first_made_off_github_keeps_its_number(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first_turn_records: bool,
+    posted: bool,
+) -> None:
+    """No snapshot exists before the first turn, and it may record none (#4601)."""
+    h = harness()
+    text = _first_park_off_github(h, tmp_path, monkeypatch, records=first_turn_records)
+    first_park = ledger().decision_park
+    comments = [_seen(text)] if posted else []
+    for at in (REDISPATCHED_AT, "2026-12-15 12:30:00"):
+        again = _requeue_off_github(h, at, comments=comments)
+        assert again.status == _PENDING
+        assert ledger().decision_park == first_park
+        assert (_UNPOSTED in again.friction_highlights) is not posted
+
+    answered = _settle_by_item_id(h, comments)
+    assert answered.status == "stage_complete"
+    assert not [t for t in answered.friction_highlights if "unattributed" in t]
+    (decision,) = _decisions(ledger())
+    assert decision.status is FindingStatus.RESOLVED
+
+
+def test_an_off_github_body_edit_takes_the_next_number_once(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness()
+    _first_park_off_github(h, tmp_path, monkeypatch)
+    edited = "the ticket body changed"
+    second = _requeue_off_github(h, REDISPATCHED_AT, body=edited)
+    assert f"{DECISION_PARK_UNPOSTED_PREFIX}2" in second.friction_highlights
+    second_park = ledger().decision_park
+    assert second_park is not None
+    assert second_park.ordinal == 2
+
+    _requeue_off_github(h, "2026-12-15 12:30:00", body=edited)
+    assert ledger().decision_park == second_park
+
+
+@pytest.mark.parametrize("severity", ["NIT", "SHOULD_FIX"])
+def test_an_off_github_repark_over_a_new_advisory_finding_keeps_its_number(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    severity: str,
+) -> None:
+    h = harness()
+    _first_park_off_github(h, tmp_path, monkeypatch)
+    first_park = ledger().decision_park
+    remark = reviewer_reply(default_status="open", severity=severity)
+    again = _requeue_off_github(h, REDISPATCHED_AT, reply=remark)
+    assert again.status == _PENDING
+    assert len(_gaps(ledger())) == 1
+    assert ledger().decision_park == first_park
+
+
+def test_an_off_github_repark_over_an_answered_then_reopened_decision_is_new(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Park 1 was answered and resolved; only the reviews opened it again."""
+    h = harness()
+    snapshot(h)
+    text = _park_first(h)
+    answer = (
+        "c1",
+        "Answers\n<!-- auto-dev-preflight-resolutions -->\nA1: use redis",
+        "2026-12-15T11:00:00Z",
+    )
+    comments = [_seen(text), answer]
+    h.runner = ScriptedCodexRunner()
+    redispatch(h, comments=comments)
+    revision(h, revise_turn_result(conforming(take(1))), times=1)
+    _scan(h, conforming(take(1)), [_claim(source="c1")])
+    stations(
+        h,
+        reviewer=[reviewer_reply()],
+        soundness=must_fix(PLAN_SOUNDNESS_REVIEWER),
+    )
+    blocked = _run_later(h)
+    assert blocked.blocker is not None
+    (decision,) = _decisions(ledger())
+    assert decision.status is FindingStatus.RESOLVED
+
+    _off_github_requeue(h, tmp_path, monkeypatch, comments=comments)
+    _scan(h, conforming(take(1)))
+    reopens = reviewer_reply(
+        default_status="open", reopen={0: "the answer was changed"}
+    )
+    stations(h, reviewer=[reopens])
+    with freeze_time("2026-12-15 13:00:00"):
+        third = h.run()
+    assert third.status == _PENDING
+    assert f"{DECISION_PARK_UNPOSTED_PREFIX}2" in third.friction_highlights
+    park = ledger().decision_park
+    assert park is not None
+    assert park.ordinal == 2
+    assert park.parked_at == datetime(2026, 12, 15, 13, 0, tzinfo=UTC)
+
+    _requeue_off_github(
+        h, "2026-12-15 14:00:00", comments=comments, plan=conforming(take(1))
+    )
+    assert ledger().decision_park == park
 
 
 def _row_digest() -> str | None:

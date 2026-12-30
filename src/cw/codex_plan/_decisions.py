@@ -21,7 +21,8 @@ block, then gap revision, then ``plan_review_unconverged``.
   a session reported posting the applied comment itself.
 - :func:`standing_park` is the non-GitHub form of that rule, judged after the
   turn (#4601): :func:`park_exit` then repeats the park under its own number
-  and records nothing, unless the reviews changed it.
+  and records nothing, unless the reviews added a MUST_FIX finding or changed
+  which decisions are open.
 - :func:`note_answered_decisions` attributes this dispatch's accepted
   settlements to the stored park; the ledger gate keeps a reviewer's
   ``resolved`` on a decision only for an attributed one.
@@ -139,12 +140,18 @@ def _repeated(
 ) -> list[LedgerFinding] | None:
     """The records of *standing*'s park when the reviews left it as it was.
 
-    ``None`` when they added a finding or changed which decisions are open.
+    ``None`` when they added a MUST_FIX finding or changed which decisions are
+    open. A lower-severity remark changes neither. The severity is the one the
+    reviewer filed: on an unchanged plan the delta rule carries every new gap
+    below the gating bar.
     """
     if standing is None or standing.decision_park is None:
         return None
     known = {finding.id for finding in standing.findings}
-    if any(finding.id not in known for finding in ledger.findings):
+    if any(
+        finding.id not in known and finding.original_severity == "MUST_FIX"
+        for finding in ledger.findings
+    ):
         return None
     records = _park_records(ledger, standing.decision_park)
     if records is None or len(records) != len(open_decisions(ledger)):
@@ -232,15 +239,14 @@ def _hold_hides_applied(run: _Run, block: LeadingBlock, state: TrackerState) -> 
     )
 
 
-def _quiet(
+def _unanswered(
     run: _Run, block: LeadingBlock, state: TrackerState, park: DecisionPark
 ) -> bool:
-    """No tracker delta, no unapplied source, no resolution newer than the park.
+    """No unapplied source and no resolution newer than the park.
 
-    *block* is the draft's leading block the round is judged against.
+    *block* is the draft's leading block the round is judged against. The ticket
+    body is the caller's to compare.
     """
-    if state.observation.body_changed(block.last_evaluated):
-        return False
     if _unapplied_source(
         block.applied, state.source.current
     ) and not _hold_hides_applied(run, block, state):
@@ -267,7 +273,12 @@ def reemit_unanswered(
     if ledger is None or park is None:
         return None
     records = _park_records(ledger, park)
-    if records is None or not _quiet(run, run.book.block, state, park):
+    block = run.book.block
+    if (
+        records is None
+        or state.observation.body_changed(block.last_evaluated)
+        or not _unanswered(run, block, state, park)
+    ):
         return None
     bound = draft_fingerprint_on_disk(run.worktree) is not None
     result = _parked(run, synthesize(), records, bind_draft=bound)
@@ -286,14 +297,23 @@ def standing_park(
     gate, so a source the gate applied in this dispatch still counts as news.
     ``None`` for *block* (any other round) stands for nothing. Taken before the
     reviews run; :func:`park_exit` compares it with what they leave.
+
+    A park with an item already resolved was answered, so it does not stand even
+    if the reviews reopen that item. A block with no recorded body says nothing
+    about a body change: an earlier turn may have stored no snapshot.
     """
     if block is None:
         return None
     ledger = readable_ledger(run)
     park = ledger.decision_park if ledger is not None else None
-    if park is None or state.park.last_ordinal != park.ordinal:
+    if ledger is None or park is None or state.park.last_ordinal != park.ordinal:
         return None
-    return ledger if _quiet(run, block, state, park) else None
+    if _park_records(ledger, park) is None:
+        return None
+    recorded = block.last_evaluated
+    if recorded is not None and state.observation.body_changed(recorded):
+        return None
+    return ledger if _unanswered(run, block, state, park) else None
 
 
 def hardening_newer_than_approval(

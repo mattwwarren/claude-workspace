@@ -586,7 +586,9 @@ def _after_turn(
     )
     settled, outcome = _settle_claims(run, check.result, round_)
     note_answered_decisions(run, outcome, round_.claims_state)
-    settle_fingerprint(run.book, round_.state.observation, row_delta=round_.row_delta)
+    # Off GitHub the pre-turn read is the stored snapshot: absent or a round old.
+    seen = round_.state if round_.target.github else round_.claims_state
+    settle_fingerprint(run.book, seen.observation, row_delta=round_.row_delta)
     return _route(run, plan_text, replace(check, result=settled), outcome, round_)
 
 
