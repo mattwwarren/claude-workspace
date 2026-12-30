@@ -44,6 +44,7 @@ from cw.plan_review._decisions import (
 )
 from cw.plan_review._friction import (
     ADVISORY_UNUSABLE_PREFIX,
+    DECISION_PARK_UNPOSTED_PREFIX,
     PLAN_DECISION_UNATTRIBUTED_PREFIX,
     PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX,
     PLAN_DISPUTE_IGNORED_PREFIX,
@@ -105,7 +106,6 @@ from cw.plan_review._verdict import (
     reason_of,
     render_blocking_comment,
     render_blocking_sections,
-    render_deadlock_comment,
     render_deadlock_sections,
 )
 from cw.plan_review._view import OPEN_DECISIONS_HEADER
@@ -115,6 +115,7 @@ __all__ = [
     "ADVISORY_UNUSABLE_PREFIX",
     "ALT_OTHER",
     "CLAUDE_BARE_JSON_RULE",
+    "DECISION_PARK_UNPOSTED_PREFIX",
     "ITEM_ID",
     "LEGAL_REASONS",
     "MAX_PLAN_REVISIONS",
@@ -178,7 +179,6 @@ __all__ = [
     "reason_of",
     "render_blocking_comment",
     "render_blocking_sections",
-    "render_deadlock_comment",
     "render_deadlock_sections",
     "render_rule_list",
     "source_times",

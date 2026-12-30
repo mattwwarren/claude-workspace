@@ -339,7 +339,7 @@ elements:
   plan.comments-and-body-are-live:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "cw prefetches the ticket body and comments on GitHub; on any other tracker the turn reads them through the tracker's MCP server in the operator's codex configuration"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "the turn reads the ticket body and comments itself: gh on GitHub, and the tracker's MCP server in the operator's codex configuration on any other tracker"}
       opencode: {disposition: implemented, ref: {kind: prompt, stage: plan, needle: "body and ALL comments"}}
   plan.returned-plan:
     cells:
@@ -349,17 +349,17 @@ elements:
   plan.check-for-existing-plan:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "cw prefetches the ticket body and comments on GitHub; on any other tracker the turn reads them through the tracker's MCP server in the operator's codex configuration"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "the turn reads the ticket body and comments itself: gh on GitHub, and the tracker's MCP server in the operator's codex configuration on any other tracker"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.resume-check:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_result.py, symbol: read_resume_draft}, note: "cw reads the draft and injects it into the prompt; an approved draft is taken through the resume gate fast path with no turn"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_result.py, symbol: read_resume_draft}, note: "cw reads the draft and injects it into the prompt, and the turn edits the file in place; on GitHub an approved draft is taken through the resume gate fast path with no turn"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.tracked-tickets:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "cw prefetches the ticket body and comments on GitHub; on any other tracker the turn reads them through the tracker's MCP server in the operator's codex configuration"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "the turn reads the ticket body and comments itself: gh on GitHub, and the tracker's MCP server in the operator's codex configuration on any other tracker"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.setup-pre-flight-resolution-pre-extraction:
     cells:
@@ -474,7 +474,7 @@ elements:
   plan.blocking-findings-comment-rule:
     cells:
       claude-native: {disposition: implemented, note: "on a dispatched row, cw dev-queue plan-ledger record renders the comment body (--comment-out) from the findings ledger; the parent posts it through cw post-comment"}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_revise.py, symbol: blocking_findings_exit}, note: "a Plan Reviewer MUST_FIX still open after three revisions (plan_review_unconverged), a deadlock (plan_review_deadlock, via _rounds.deadlock_comment) or a Plan Soundness MUST_FIX posts the Blocking Review Findings comment under a blocking- marker, with any open decisions listed after it"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_revise.py, symbol: blocking_findings_exit}, note: "a Plan Reviewer MUST_FIX still open after three revisions (plan_review_unconverged), a deadlock (plan_review_deadlock) or a Plan Soundness MUST_FIX blocks the run; the station that found a MUST_FIX posts the Blocking Review Findings comment itself (cw.codex_plan._prompt.render_blocking_posting)"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "the opencode PLAN prompt has no plan-review stations"}
   plan.ticket-quote-pre-pass:
     cells:
@@ -515,12 +515,12 @@ elements:
   plan.then:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "cw posts the plan after the result persists (cw.codex_plan._post.post_plan_comment)"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_posting_section}, note: "the turn posts its own draft with cw plan-comment and cw post-comment before it ends, and reports the comment ids or the failure"}
       opencode: {disposition: implemented, ref: {kind: prompt, stage: plan, needle: tracker_tool_unavailable}, note: "the audit-copy post uses the resolved tracker operations; the marker is tracked on orch.comment-provenance-rule and orch.marker-cw-agent-authored"}
   plan.never-background-this-post:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "cw posts the plan after the result persists (cw.codex_plan._post.post_plan_comment)"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_posting_section}, note: "the turn posts its own draft with cw plan-comment and cw post-comment before it ends, and reports the comment ids or the failure"}
       opencode: {disposition: implemented, ref: {kind: prompt, stage: plan, needle: tracker_tool_unavailable}, note: "failure leg only: opencode has no background-run tool, and a failed post is loud"}
   plan.gate-release-mention:
     cells:
@@ -585,12 +585,12 @@ elements:
   plan.consolidated-park:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "cw renders and posts the park comment (cw.codex_plan._post.render_park_comment); cw signal-park writes no marker on codex: the stage runs inside run_guarded_stage, so every exit carries a sentinel in-process and no Stop hook reads one"}
+      codex: {disposition: not-applicable, reason: "cw renders the park comment (cw.codex_plan._post.render_park_comment, through cw plan-comment) and the turn posts it; cw signal-park writes no marker on codex: the stage runs inside run_guarded_stage, so every exit carries a sentinel in-process and no Stop hook reads one"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.consolidated-park-single-exit-rule:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "cw renders and posts the park comment (cw.codex_plan._post.render_park_comment); cw signal-park writes no marker on codex: the stage runs inside run_guarded_stage, so every exit carries a sentinel in-process and no Stop hook reads one"}
+      codex: {disposition: not-applicable, reason: "cw renders the park comment (cw.codex_plan._post.render_park_comment, through cw plan-comment) and the turn posts it; cw signal-park writes no marker on codex: the stage runs inside run_guarded_stage, so every exit carries a sentinel in-process and no Stop hook reads one"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.gate-interactive-plan-approval:
     cells:

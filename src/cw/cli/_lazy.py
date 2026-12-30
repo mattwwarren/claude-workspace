@@ -227,6 +227,11 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "peek",
         "Emit the last N lines of worker output for a session.",
     ),
+    "plan-comment": LazyCommand(
+        "cw.cli.plan_comment",
+        "plan_comment",
+        "Print a codex PLAN ticket comment for the caller to post.",
+    ),
     "post-comment": LazyCommand(
         "cw.cli.post_comment",
         "post_comment",

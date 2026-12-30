@@ -3,8 +3,8 @@
 A binding station block enters :func:`review_rounds`, which loops while the
 stations still block, in this order:
 
-1. ``plan_review_deadlock`` (the ledger stamped a deadlock): park with the
-   ``## Blocking Review Findings`` comment naming both sides and the rule.
+1. ``plan_review_deadlock`` (the ledger stamped a deadlock): park; the blocker
+   details name both sides and the rule.
 2. An open decision on the ledger (a Plan Reviewer block with a decision
    section): the decision park (:func:`cw.codex_plan._decisions.park_exit`),
    ``ambiguities_pending_resolution``, with the open gaps left unrevised.
@@ -44,10 +44,13 @@ from cw.codex_plan._exits import (
 from cw.codex_plan._ledger_review import (
     binding_resolutions,
     record_revision_disputes,
-    resolve_command,
 )
 from cw.codex_plan._reemit import repair_gate_set_b
-from cw.codex_plan._result import PARK_STATUSES, STAGE_PLAN_REVIEWED
+from cw.codex_plan._result import (
+    PARK_STATUSES,
+    STAGE_PLAN_REVIEWED,
+    draft_fingerprint_on_disk,
+)
 from cw.codex_plan._revise import (
     BLOCKING_FRICTION_PREFIX,
     blocking_findings_exit,
@@ -57,27 +60,23 @@ from cw.codex_plan._stations import PLAN_REVIEWER, StationBlock
 from cw.codex_plan._text_turn import refusal_block
 from cw.codex_review import CODEX_ERROR
 from cw.exceptions import CwError
-from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
+from cw.plan_fingerprint import compute_plan_draft_fingerprint
 from cw.plan_review import (
     MAX_PLAN_REVISIONS,
     NextAction,
     next_action,
-    render_deadlock_comment,
 )
-from cw.stage_verification.plan_gates import check_large_tier_approval
+from cw.stage_verification.plan_gates import (
+    CODEX_PLAN_ARTIFACT_MISSING,
+    check_large_tier_approval,
+)
 
 if TYPE_CHECKING:
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_plan._run import _McpTarget, _Run
     from cw.codex_plan._stations import StationsOutcome
+    from cw.codex_plan._text_turn import RevisionOutcome
     from cw.plan_ledger import PlanLedger
-
-
-def deadlock_comment(run: _Run, block: StationBlock) -> str:
-    """The ``## Blocking Review Findings`` comment of a deadlock park."""
-    return render_deadlock_comment(
-        resolve_command(run), block.must_fix, block.decision_section
-    )
 
 
 def _deadlock_exit(run: _Run, plan_text: str, block: StationBlock) -> _Exit:
@@ -91,12 +90,7 @@ def _deadlock_exit(run: _Run, plan_text: str, block: StationBlock) -> _Exit:
     result = _with_friction(
         exit_.result, [f"{BLOCKING_FRICTION_PREFIX}{PLAN_REVIEWER}"]
     )
-    return _Exit(
-        result,
-        deadlock_comment(run, block),
-        run.worktree / PLAN_DRAFT_RELATIVE_PATH,
-        "blocking",
-    )
+    return _Exit(result)
 
 
 def _unconverged(block: StationBlock) -> StationBlock:
@@ -205,6 +199,35 @@ def _after_revision(
     return revised, binding_stations(run, revised).carrying(prior)
 
 
+def _failed_revision(
+    run: _Run, plan_text: str, block: StationBlock, outcome: RevisionOutcome
+) -> _Exit:
+    """The block for a revision that gave no usable plan.
+
+    The turn's own exit, a backend refusal and a draft it left missing or
+    unchanged each block as such; a rejected plan keeps the findings' block.
+    """
+    if outcome.exit is not None:
+        return outcome.exit
+    if outcome.backend_refusal:
+        reason, details = refusal_block(outcome, "the plan revision turn")
+        return run.blocked(
+            STAGE_PLAN_REVIEWED,
+            reason,
+            details,
+            retry_eligible=True,
+            plan_draft_fingerprint=_write_draft_best_effort(run, plan_text),
+        )
+    if outcome.artifact_missing:
+        return run.blocked(
+            STAGE_PLAN_REVIEWED,
+            CODEX_PLAN_ARTIFACT_MISSING,
+            outcome.reason,
+            plan_draft_fingerprint=draft_fingerprint_on_disk(run.worktree),
+        )
+    return blocking_findings_exit(run, plan_text, block, revision_ran=True)
+
+
 def _revise_once(
     run: _Run,
     result: AutoDevResult,
@@ -214,7 +237,18 @@ def _revise_once(
     *,
     target: _McpTarget,
 ) -> tuple[str, StationsOutcome] | _Exit:
-    """One findings revision of *block*, its ledger record, then the stations."""
+    """One findings revision of *block*, its ledger record, then the stations.
+
+    The turn edits the draft in place, so the reviewed text is written first.
+    """
+    if _write_draft_best_effort(run, plan_text) is None:
+        exit_ = run.blocked(
+            STAGE_PLAN_REVIEWED,
+            CODEX_PLAN_ARTIFACT_MISSING,
+            "the reviewed plan could not be written to .cw/plan-draft.md, so no "
+            "revision ran",
+        )
+        return _with_station_record(exit_, stations)
     outcome = revise_plan(
         run,
         target,
@@ -222,21 +256,10 @@ def _revise_once(
         findings=block.must_fix,
         resolutions=binding_resolutions(run),
         sentinel_tier=result.scope.tier,
+        asked_ids=block.asked_ids,
     )
-    if outcome.exit is not None:
-        return _with_station_record(outcome.exit, stations)
-    if outcome.backend_refusal:
-        reason, details = refusal_block(outcome, "the plan revision turn")
-        exit_ = run.blocked(
-            STAGE_PLAN_REVIEWED,
-            reason,
-            details,
-            retry_eligible=True,
-            plan_draft_fingerprint=_write_draft_best_effort(run, plan_text),
-        )
-        return _with_station_record(exit_, stations)
     if outcome.text is None:
-        exit_ = blocking_findings_exit(run, plan_text, block, revision_ran=True)
+        exit_ = _failed_revision(run, plan_text, block, outcome)
         return _with_station_record(exit_, stations)
     try:
         record_revision_disputes(run, block.asked_ids, outcome.disputes)
@@ -277,4 +300,4 @@ def review_rounds(
         plan_text, stations = step
 
 
-__all__ = ["deadlock_comment", "review_rounds"]
+__all__ = ["review_rounds"]

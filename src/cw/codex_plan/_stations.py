@@ -16,7 +16,8 @@ friction token. cw stamps each sign-off marker only from its station's clean
 verdict; the model is never asked to stamp one. On a completing exit the
 stations are binding (a non-clean verdict blocks, and the soundness station
 does not run after a blocking Plan Reviewer); on a park exit they are
-advisory, and their findings ride in the park comment.
+advisory. A station posts its own MUST_FIX findings to the ticket (#4601) and
+reports the comment ids on its document.
 
 From #4254 the Plan Reviewer is ledgered: the caller passes the ledger's
 context (inserted before the output instructions) and a reviewer gate, which
@@ -45,6 +46,7 @@ from cw.codex_plan._plan_record import (
     spec_record,
     station_friction,
 )
+from cw.codex_plan._prompt import render_blocking_posting
 from cw.codex_plan._soundness_schema import (
     PLAN_SOUNDNESS_OUTPUT_SCHEMA,
     parse_plan_soundness_output,
@@ -81,7 +83,7 @@ from cw.plan_review._plan_schema import (
 from cw.plan_review._post_report import PostReportFields
 from cw.plan_review._verdict import VerdictReason
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
-from cw.stage_preamble import CW_POSTS_RULE
+from cw.stage_preamble import CODEX_SESSION_POSTS_RULE
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -241,9 +243,13 @@ if TYPE_CHECKING:
 
 
 def build_station_prompt(
-    role: str, spec: str, plan_text: str, *, context: str = ""
+    role: str, spec: str, plan_text: str, *, posting: str, context: str = ""
 ) -> str:
     """The station's prompt: its agent spec, the plan, then the output rules.
+
+    *posting* is the station's Posting section
+    (:func:`cw.codex_plan._prompt.render_blocking_posting`); empty: the station
+    is given no post commands, and no rule that names them.
 
     *context* (the findings ledger, #4254) goes between the plan and the
     output rules, for the Plan Reviewer only.
@@ -256,13 +262,16 @@ def build_station_prompt(
         else PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS
     )
     ledger = f"{context.rstrip()}\n\n" if is_reviewer and context.strip() else ""
+    rule = f" {CODEX_SESSION_POSTS_RULE}" if posting else ""
+    # After the instructions, whose "you write no files" it makes an exception to.
+    commands = f"\n\n{posting.rstrip()}\n" if posting else ""
     return (
         f"You are the {role}, reviewing an implementation plan before any code "
         "is written. This is one turn. Do not write; cw verifies and refuses any "
-        f"change. {CW_POSTS_RULE}\n\n"
+        f"change.{rule}\n\n"
         f"## Agent Specification\n\n{spec_section}\n\n"
         f"## Plan Under Review\n\n{plan_text.rstrip()}\n\n"
-        f"{ledger}{instructions}"
+        f"{ledger}{instructions}{commands}"
     )
 
 
@@ -493,7 +502,11 @@ def _run_station(
         roles=[role],
         prompts_by_role={
             role: build_station_prompt(
-                role, resolution.text, plan_text, context=context
+                role,
+                resolution.text,
+                plan_text,
+                posting=render_blocking_posting(owner.ticket_id, owner.client, role),
+                context=context,
             )
         },
         model=model,

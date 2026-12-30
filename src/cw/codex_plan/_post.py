@@ -1,47 +1,51 @@
-"""Post the codex PLAN comment after the result persists (#3060 R9).
+"""Render the codex PLAN stage's ticket comments; nothing here posts (#4601).
 
-A completing exit posts the stamped ``.cw/plan.md`` (both sign-off markers on
-its first lines) as the plan of record; a park exit posts the consolidated
-park comment (:func:`render_park_comment`), never the draft as a plan of
-record. A capped or stub-blocked round posts the park comment too (it is the
-consolidated park, #3464); any other blocked exit and ``no_op`` post nothing.
+``cw plan-comment`` prints one of these and the session that runs it posts it:
 
-The post itself is the shared best-effort stage post in
-:mod:`cw.codex_stage_post` (#3062), with ``kind: "plan"``: a refusal or an
-unconfirmed post is an event, never a row hold, and ``.cw/plan.md`` (or
-``.cw/plan-draft.md``) is the durable copy.
+- :func:`compose_plan_post` is a turn's own comment, from the draft and the
+  questions file it wrote: the consolidated park when something is open for an
+  answer or an approval, else the plain draft.
+- :func:`render_park_comment` is that park, and also the ledger's decision park,
+  whose items carry ids an answer must name.
+
+A turn's comment never carries the sign-off markers: the review stations run
+after it is posted.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final
 
 from cw.auto_dev_result import SCOPE_TIER_LARGE
-from cw.codex_stage_post import post_stage_comment
-from cw.plan_review import decision_park_heading
+from cw.codex_plan._result import draft_body
+from cw.plan_files import parse_plan_scope_tier
+from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.plan_review import decision_item_id, decision_park_heading
+from cw.stage_verification.plan_gates import has_approval_evidence
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
-    from pathlib import Path
 
-    from cw.auto_dev_result import AutoDevResult
-    from cw.models import ClientConfig, TicketTask
+    from cw.models import TicketTask
+    from cw.plan_questions import PlanQuestions
 
 __all__ = [
     "ASSOCIATION_UNKNOWN_HINT",
     "PARK_HEADER",
-    "PLAN_COMMENT_KIND",
+    "PLAN_MARKER_PREFIX",
+    "PLAN_POST_HEADER",
+    "PLAN_PRODUCER",
     "CommentNotes",
-    "PlanCommentKind",
-    "post_plan_comment",
+    "compose_plan_post",
+    "fingerprint_line",
+    "render_decision_items",
     "render_park_comment",
 ]
 
-#: The verdict-comment event kind used by the codex PLAN lane.
-PLAN_COMMENT_KIND: Final = "plan"
-
 PARK_HEADER: Final = "## Pending Verification Scan"
+#: The first line of a draft posted with nothing for the operator to answer.
+PLAN_POST_HEADER: Final = "## Draft plan (unreviewed)"
 
 #: Why a resolutions comment or body with no recorded author association failed.
 ASSOCIATION_UNKNOWN_HINT: Final = (
@@ -98,6 +102,11 @@ class CommentNotes:
 _DEFAULT_NOTES: Final = CommentNotes()
 
 
+def fingerprint_line(fingerprint: str) -> str:
+    """The line that names the draft a comment shows."""
+    return f"Draft fingerprint: `{fingerprint}`"
+
+
 def _how_to_answer(ticket_id: str, client_name: str, *, notes: CommentNotes) -> str:
     text = (
         "### How to answer\n\n"
@@ -110,6 +119,19 @@ def _how_to_answer(ticket_id: str, client_name: str, *, notes: CommentNotes) -> 
             f"{ASSOCIATION_UNKNOWN_HINT}."
         )
     return text
+
+
+def _how_to_answer_decisions(
+    ticket_id: str, client_name: str, *, ordinal: int, count: int
+) -> str:
+    ids = ", ".join(f"`{decision_item_id(ordinal, n)}`" for n in range(1, count + 1))
+    return (
+        "### How to answer\n\n"
+        f"The items above are, in order: {ids}. Write your answers to a decisions "
+        "file, starting each answer line with its item id, then run "
+        f"`cw dev-queue resolve {ticket_id} -c {client_name} --file <file>`. An "
+        "answer that does not name its id may not be applied."
+    )
 
 
 def _approval_requested(
@@ -143,62 +165,50 @@ def render_park_comment(
     *,
     ticket_id: str,
     client_name: str,
-    result: AutoDevResult,
-    draft_body: str,
+    ambiguities: Sequence[Mapping[str, Any]],
+    premises: Sequence[Mapping[str, Any]],
+    tier: str | None,
+    fingerprint: str,
     approved_fingerprint: str | None,
-    advisory_findings: Sequence[str],
+    draft_body: str,
     mismatch: bool = False,
-    note: str | None = None,
-    open_findings: Sequence[str] = (),
     decision_ordinal: int | None = None,
-    advisory_failures: Sequence[str] = (),
     comments: CommentNotes = _DEFAULT_NOTES,
 ) -> str:
-    """The consolidated park comment for a park exit.
+    """The consolidated park comment.
 
-    Sections, in order: the numbered open items, the decision park line
-    (when *decision_ordinal* is given, #4256), *note* (a capped or
-    stub-blocked round's ``### Round blocked`` explanation, #3464), ``### How
-    to answer`` (when an item is open), the advisory station findings (when
-    any), the findings still open on the plan findings ledger (when any,
-    #4254), what failed during the advisory run without blocking it (when
-    anything did, #4397), ``### Approval requested`` (Large tier, never on a
-    decision park) and the draft. It never prints the pre-flight resolutions
+    Sections, in order: the header, the draft's fingerprint, the numbered open
+    items, the decision park line (when *decision_ordinal* is given, #4256),
+    ``### How to answer`` (when an item is open), ``### Approval requested``
+    (Large tier, never on a decision park) and the draft. The header stays first:
+    a park comment is recognised by it. The fingerprint comes before the items, so
+    no item's text runs on into it. It never prints the pre-flight resolutions
     marker literal. *comments* adds why the body's resolutions did not bind.
     """
-    sections = [PARK_HEADER, _scan_items(result.ambiguities, result.premises)]
+    sections = [
+        PARK_HEADER,
+        fingerprint_line(fingerprint),
+        _scan_items(ambiguities, premises),
+    ]
+    count = len(ambiguities) + len(premises)
     if decision_ordinal is not None:
         sections.append(
             f"{decision_park_heading(decision_ordinal)}\n\n"
             "The numbered items above are open decisions from plan review."
         )
-    if note is not None:
-        sections.append(f"### Round blocked\n\n{note}")
-    if result.ambiguities or result.premises:
         sections.append(
-            _how_to_answer(
-                ticket_id,
-                client_name,
-                notes=comments,
+            _how_to_answer_decisions(
+                ticket_id, client_name, ordinal=decision_ordinal, count=count
             )
         )
-    if advisory_findings:
-        sections.append(
-            "### Advisory plan-review findings (address in the same round)\n\n"
-            + "\n".join(advisory_findings)
-        )
-    if open_findings:
-        sections.append(
-            "### Findings still open on the ledger\n\n" + "\n".join(open_findings)
-        )
-    if advisory_failures:
-        sections.append("### Advisory run failures\n\n" + "\n".join(advisory_failures))
-    if decision_ordinal is None and result.scope.tier == SCOPE_TIER_LARGE:
+    elif count:
+        sections.append(_how_to_answer(ticket_id, client_name, notes=comments))
+    if decision_ordinal is None and tier == SCOPE_TIER_LARGE:
         sections.append(
             _approval_requested(
                 ticket_id,
                 client_name,
-                result.plan_draft_fingerprint,
+                fingerprint,
                 approved_fingerprint,
                 mismatch=mismatch,
             )
@@ -209,51 +219,62 @@ def render_park_comment(
     return "\n\n".join(sections) + "\n"
 
 
-#: The marker prefix of a park comment; a plan of record uses ``plan``.
-PARK_MARKER_PREFIX: Final = "park"
-#: The marker prefix of a completing plan's comment.
-PLAN_MARKER_PREFIX: Final = "plan"
-#: The marker prefix of the ``## Blocking Review Findings`` comment (#3464);
-#: plan-of-record recovery keys on ``plan-``, so it is never read as a plan.
-BLOCKING_MARKER_PREFIX: Final = "blocking"
-
-#: Which of the three codex PLAN comments an exit posts.
-PlanCommentKind = Literal["plan", "park", "blocking"]
-_MARKER_PREFIXES: Final[dict[str, str]] = {
-    "plan": PLAN_MARKER_PREFIX,
-    "park": PARK_MARKER_PREFIX,
-    "blocking": BLOCKING_MARKER_PREFIX,
-}
-#: The producer slug both the plan and park comments enqueue under (T2 reads it).
-PLAN_PRODUCER: Final = "codex-plan"
-
-
-def post_plan_comment(
+def compose_plan_post(
     *,
-    task: TicketTask,
-    client: ClientConfig,
-    worktree: Path,
-    sid: str,
-    text: str,
-    artifact_path: Path | None,
-    kind: PlanCommentKind,
-) -> None:
-    """Enqueue *text* as the plan, park or blocking comment; never raises.
+    ticket_id: str,
+    client_name: str,
+    draft_text: str,
+    questions: PlanQuestions,
+    row: TicketTask | None,
+    plan_only: bool,
+    comments: CommentNotes,
+) -> str:
+    """The comment a PLAN turn posts for *draft_text*, as the turn wrote it.
 
-    *artifact_path* is the durable copy the events name (``None`` when the
-    file is absent). *kind* selects the marker prefix (``plan-``, ``park-`` or
-    ``blocking-``), so a park or blocking comment and a plan of record never
-    share a marker. A thin wrapper over
-    :func:`cw.codex_stage_post.post_stage_comment` with ``kind="plan"``.
+    The park text when a question is open, or when a Large draft has no row
+    approval of exactly this text; *plan_only* (a revision, whose questions are
+    already on the ticket) and everything else get the plain draft. The
+    fingerprint is the one cw computes from the same file after the turn.
     """
-    post_stage_comment(
-        task=task,
-        client=client,
-        worktree=worktree,
-        sid=sid,
-        text=text,
-        artifact_path=artifact_path,
-        kind=PLAN_COMMENT_KIND,
-        producer=PLAN_PRODUCER,
-        marker_prefix=_MARKER_PREFIXES[kind],
+    body = draft_body(draft_text)
+    fingerprint = compute_plan_draft_fingerprint(body)
+    tier = parse_plan_scope_tier(body)
+    evidence = row is not None and has_approval_evidence(row)
+    approved = row.plan_approved_fingerprint if row is not None else None
+    needs_approval = tier == SCOPE_TIER_LARGE and not (
+        evidence and approved == fingerprint
     )
+    items = questions.ambiguities or questions.premises
+    if not plan_only and (items or needs_approval):
+        return render_park_comment(
+            ticket_id=ticket_id,
+            client_name=client_name,
+            ambiguities=questions.ambiguities,
+            premises=questions.premises,
+            # An approved Large draft with open questions asks for no approval.
+            tier=tier if needs_approval else None,
+            fingerprint=fingerprint,
+            approved_fingerprint=approved,
+            draft_body=body,
+            mismatch=evidence and approved != fingerprint,
+            comments=comments,
+        )
+    sections = [PLAN_POST_HEADER, fingerprint_line(fingerprint)]
+    if needs_approval:
+        sections.append(
+            _approval_requested(
+                ticket_id,
+                client_name,
+                fingerprint,
+                approved,
+                mismatch=evidence,
+            )
+        )
+    sections.append(body.rstrip())
+    return "\n\n".join(sections) + "\n"
+
+
+#: The marker prefix and producer slug of the plan comments cw itself enqueued
+#: before #4601. Nothing writes them now; outbox recovery still reads old entries.
+PLAN_MARKER_PREFIX: Final = "plan"
+PLAN_PRODUCER: Final = "codex-plan"

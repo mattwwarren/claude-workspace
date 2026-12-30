@@ -1,13 +1,14 @@
 """The PLAN turn's output document, the cw-stamped sentinel, and the artifacts.
 
-cw, never the model, emits the PLAN sentinel (#3060 R5): the turn returns a
-strict ``{plan_markdown, sentinel, settlements}`` document, the framed
-sentinel is parsed with the strict :class:`~cw.auto_dev_result.AutoDevResult`
-validation (never the lenient ``parse_stdout``), and every field cw owns is
-stamped over the model's. The REVIEW stamper (``stamp_stage_facts``) is not
+cw, never the model, emits the PLAN sentinel (#3060 R5): the turn writes the
+plan to ``.cw/plan-draft.md`` and returns a strict document with its framed
+sentinel, its settlement claims and what it posted (#4601). The sentinel is
+parsed with the strict :class:`~cw.auto_dev_result.AutoDevResult` validation
+(never the lenient ``parse_stdout``), and every field cw owns is stamped over
+the model's. The REVIEW stamper (``stamp_stage_facts``) is not
 used: it would overwrite ``plan_source``, ``commits`` and ``fork_point_sha``.
 
-cw also owns the two artifacts. ``.cw/plan-draft.md`` is written with the
+cw takes over the draft once the turn ends: it is rewritten with the
 leading bookkeeping block the caller passes (rendered in grammar order, so
 the round line, settled lines and resolutions lines are cw's alone);
 ``.cw/plan.md`` is written atomically
@@ -18,8 +19,8 @@ side of the resume check.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -49,6 +50,7 @@ from cw.plan_fingerprint import (
     render_leading_block,
 )
 from cw.plan_review import PlanSettlement
+from cw.plan_review._post_report import PostReportFields
 from cw.stage_verification.plan_gates import (
     PLAN_PENDING_APPROVAL,
     PLAN_STAGE_COMPLETE,
@@ -114,26 +116,35 @@ _SENTINEL_OPEN: Final = "<<<AUTO_DEV_RESULT"
 _FINGERPRINT_CLAIM: Final = "0" * 64
 
 
-class PlanTurnDocument(BaseModel):
-    """The PLAN turn's ``-o`` document: plan text, framed sentinel, settlements.
+class PlanTurnDocument(PostReportFields):
+    """The PLAN turn's ``-o`` document: framed sentinel, settlements, post report.
 
+    The plan itself is the ``.cw/plan-draft.md`` the turn wrote (#4601).
     ``settlements`` is required, not defaulted: strict mode would make a
     defaulted field nullable, and an empty list is the "none settled" answer.
     """
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
-    plan_markdown: str
     sentinel: str
     settlements: list[PlanSettlement]
 
 
-class ReviseTurnDocument(BaseModel):
-    """The revision turn's ``-o`` document: the whole revised plan (#3464)."""
+class TurnBlocker(BaseModel):
+    """Why a text turn could not do its work: it could not read or write a file."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
-    plan_markdown: str
+    reason: Literal["plan_missing_context", "plan_draft_unwritable"]
+    details: str
+
+
+class ReviseTurnDocument(PostReportFields):
+    """The revision turn's ``-o`` document: its post report, or a blocker (#3464)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    blocker: TurnBlocker | None = None
 
 
 class FindingDispute(BaseModel):
@@ -146,7 +157,7 @@ class FindingDispute(BaseModel):
 
 
 class DisputingReviseDocument(ReviseTurnDocument):
-    """A findings revision's ``-o`` document: the plan plus its disputes (#4254).
+    """A findings revision's ``-o`` document: its disputes as well (#4254).
 
     ``disputes`` is nullable because strict mode makes a defaulted field so;
     ``None`` and ``[]`` both mean none.
@@ -157,19 +168,26 @@ class DisputingReviseDocument(ReviseTurnDocument):
 
 @dataclass(frozen=True)
 class PlanTurn:
-    """A parsed turn: the model's plan text, the stamped result, the claims."""
+    """A parsed turn: the stamped result, the claims and the post report."""
 
-    plan_markdown: str
     result: AutoDevResult
     settlements: tuple[PlanSettlement, ...] = ()
+    posted_comment_ids: tuple[str, ...] = ()
+    post_failure_reason: str | None = None
 
 
 @dataclass(frozen=True)
 class PlanTurnFailure:
-    """Why a turn's output could not become a result (a blocked reason)."""
+    """Why a turn's output could not become a result (a blocked reason).
+
+    The post report is set when the document parsed and only its sentinel did
+    not: the comment is on the ticket all the same.
+    """
 
     reason: str
     details: str
+    posted_comment_ids: tuple[str, ...] = ()
+    post_failure_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -287,11 +305,28 @@ def parse_plan_turn(
         document = PlanTurnDocument.model_validate_json(content)
     except ValidationError as exc:
         details = (
-            "the -o document is not a {plan_markdown, sentinel, settlements} "
-            f"object: {exc}"
+            "the -o document is not a {sentinel, settlements, posted_comment_ids, "
+            f"post_failure_reason}} object: {exc}"
         )
         return PlanTurnFailure(BLOCKER_REASON_NO_RESULT_EMITTED, details)
-    payload = _sentinel_payload(document.sentinel)
+    parsed = _parse_sentinel(document.sentinel, ticket_id=ticket_id, worktree=worktree)
+    ids = tuple(document.posted_comment_ids)
+    failure = document.post_failure_reason
+    if isinstance(parsed, PlanTurnFailure):
+        return replace(parsed, posted_comment_ids=ids, post_failure_reason=failure)
+    return PlanTurn(
+        result=parsed,
+        settlements=tuple(document.settlements),
+        posted_comment_ids=ids,
+        post_failure_reason=failure,
+    )
+
+
+def _parse_sentinel(
+    sentinel: str, *, ticket_id: str, worktree: Path
+) -> AutoDevResult | PlanTurnFailure:
+    """The framed *sentinel* as a stamped result, or its ``validation_failed``."""
+    payload = _sentinel_payload(sentinel)
     if isinstance(payload, str):
         return PlanTurnFailure(BLOCKER_REASON_VALIDATION_FAILED, payload)
     status = payload.get("status")
@@ -299,16 +334,11 @@ def parse_plan_turn(
         details = f"status {status!r} is not a plan-stage status"
         return PlanTurnFailure(BLOCKER_REASON_VALIDATION_FAILED, details)
     try:
-        result = stamp_plan_result(payload, ticket_id=ticket_id, worktree=worktree)
+        return stamp_plan_result(payload, ticket_id=ticket_id, worktree=worktree)
     except ValidationError as exc:
         return PlanTurnFailure(
             BLOCKER_REASON_VALIDATION_FAILED, f"sentinel failed validation: {exc}"
         )
-    return PlanTurn(
-        plan_markdown=document.plan_markdown,
-        result=result,
-        settlements=tuple(document.settlements),
-    )
 
 
 def read_resume_draft(worktree: Path) -> ResumeDraft | None:

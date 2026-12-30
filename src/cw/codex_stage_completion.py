@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import Any
 
-    from cw.auto_dev_result import StageReached
+    from cw.auto_dev_result import AutoDevResult, StageReached
     from cw.codex_usage import UsageAccumulator
     from cw.models import CwState, TicketTask
 
@@ -216,6 +216,7 @@ def complete_session_as_unexpected_error(
     *,
     stage_reached: StageReached = STAGE3_REVIEW,
     usage: UsageAccumulator = NO_USAGE,
+    decorate: Callable[[AutoDevResult], AutoDevResult] | None = None,
 ) -> None:
     """Complete a session with a blocked/unexpected-error payload via the door.
 
@@ -223,16 +224,21 @@ def complete_session_as_unexpected_error(
     completion door's success path, hence ``guard_already_completed=True``.
     *stage_reached* names the stage that failed (#3060); the REVIEW default
     keeps the review thread's payload byte-identical. *usage* (#3063) persists
-    the tokens a crashed run spent before it failed.
+    the tokens a crashed run spent before it failed. *decorate* adds what the run
+    already knew to the result: the PLAN stage's post report, whose comments are
+    on the ticket whatever failed later (#4601).
     """
+    result = make_codex_blocked(
+        ticket_id=task.ticket_id,
+        worktree=worktree,
+        reason=UNEXPECTED_ERROR,
+        stage_reached=stage_reached,
+    )
+    if decorate is not None:
+        result = decorate(result)
     complete_session_through_door(
         sid,
-        make_codex_blocked(
-            ticket_id=task.ticket_id,
-            worktree=worktree,
-            reason=UNEXPECTED_ERROR,
-            stage_reached=stage_reached,
-        ).model_dump(mode="json"),
+        result.model_dump(mode="json"),
         guard_already_completed=True,
         usage=usage,
     )
@@ -263,6 +269,7 @@ def run_guarded_stage(
     stage_reached: StageReached,
     body: Callable[[], None],
     usage: UsageAccumulator = NO_USAGE,
+    decorate: Callable[[AutoDevResult], AutoDevResult] | None = None,
 ) -> None:
     """Run a codex stage *body* under the shared top-frame guard (#3060).
 
@@ -272,7 +279,7 @@ def run_guarded_stage(
     other fault), a fault completes the session as ``unexpected_error`` with
     *stage_reached* and returns the claimed row to PENDING, and the marker is
     cleared in ``finally`` on every exit path, including an exception outside
-    the tuple, which propagates.
+    the tuple, which propagates. *decorate* is applied to that fault's result only.
     """
     try:
         save_stage_blocked_marker(
@@ -287,7 +294,12 @@ def run_guarded_stage(
             stage_reached,
         )
         complete_session_as_unexpected_error(
-            sid, task, worktree, stage_reached=stage_reached, usage=usage
+            sid,
+            task,
+            worktree,
+            stage_reached=stage_reached,
+            usage=usage,
+            decorate=decorate,
         )
         revert_claimed_row_after_unexpected_error(
             client_name=client_name, ticket_id=task.ticket_id, session_id=sid

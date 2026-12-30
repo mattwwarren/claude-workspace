@@ -43,6 +43,10 @@ PLAN_DISPUTE_IGNORED_PREFIX: Final = "plan dispute ignored: "
 #: recorded as ``open`` instead (#4256):
 #: ``<prefix>Plan Reviewer <id> reason=no_attributable_answer``.
 PLAN_DECISION_UNATTRIBUTED_PREFIX: Final = "plan decision answer unattributed: "
+#: A ledger decision park no turn authors, so none posted it (#4601):
+#: ``<prefix><ordinal>``. Dispatch routing reads it to tell the orchestrator
+#: which command prints the park.
+DECISION_PARK_UNPOSTED_PREFIX: Final = "plan decision park not on the ticket: "
 #: A Plan Reviewer MUST_FIX the rule classifier downgrades (#4246); it stops
 #: gating only while the rule bar is on.
 PLAN_RULE_DOWNGRADE_FRICTION_PREFIX: Final = "plan rule downgrade: "
@@ -81,6 +85,7 @@ def unparsed_output_token(source: str) -> str:
 
 __all__ = [
     "ADVISORY_UNUSABLE_PREFIX",
+    "DECISION_PARK_UNPOSTED_PREFIX",
     "PLAN_DECISION_UNATTRIBUTED_PREFIX",
     "PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX",
     "PLAN_DISPUTE_IGNORED_PREFIX",

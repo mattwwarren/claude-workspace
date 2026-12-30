@@ -130,6 +130,7 @@ _REMAINING_CODEX_MODULES = {
         "_stations",
         "_text_turn",
         "_tracker",
+        "_turn_io",
     },
 }
 

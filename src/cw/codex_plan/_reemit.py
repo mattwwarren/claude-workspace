@@ -1,11 +1,12 @@
-"""The codex PLAN format re-emit: at most one extra read-only turn per dispatch (#4247).
+"""The codex PLAN format re-emit: at most one extra turn per dispatch (#4247).
 
 A codex PLAN turn whose text fails only a named mechanical format gate (see
 :data:`cw.stage_verification.plan_gates.MECHANICAL_FORMAT_GATES`) gets one
-re-emit turn that fixes only that format. cw then checks the new text against
-the original line by line (:func:`reemit_rejection`) and reruns every gate on
-it. A re-emit that is refused, fails, or runs out of budget keeps the original
-text, so the existing gate blocks with its original details.
+re-emit turn that fixes only that format in the draft and posts it. cw then
+checks the new text against the original line by line
+(:func:`reemit_rejection`) and reruns every gate on it. A re-emit that is
+refused, fails, or runs out of budget keeps the original draft, so the existing
+gate blocks with its original details.
 
 The budget lives on the run (:class:`ReemitBudget`), in memory only. It is
 shared across a dispatch, so a revision reached after a re-emit cannot spend a
@@ -20,10 +21,14 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
 from cw.codex_plan._exits import _gate
+from cw.codex_plan._prompt import render_posting_section
 from cw.codex_plan._result import clean_plan_text
 from cw.codex_plan._text_turn import RevisionOutcome, plan_text_turn, refusal_block
-from cw.stage_preamble import CW_POSTS_RULE
+from cw.codex_plan._turn_io import draft_turn
+from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH
+from cw.stage_preamble import CODEX_SESSION_POSTS_RULE
 from cw.stage_verification.plan_gates import (
+    CODEX_PLAN_ARTIFACT_MISSING,
     SCOPE_TIER_LINE_GATE,
     WORKING_PLAN_HEADING_GATE,
     FormatDefects,
@@ -85,19 +90,39 @@ def _fix_bullets(defects: FormatDefects) -> list[str]:
     return bullets
 
 
-def render_reemit_prompt(*, text: str, defects: FormatDefects) -> str:
-    """The re-emit's stdin: the named fixes and the plan to fix, nothing else."""
+def edit_in_place_rule(change: str) -> str:
+    """What a text turn is told about the one file it writes; *change* in the middle."""
+    return (
+        f"Edit {PLAN_DRAFT_RELATIVE_PATH} in place. It is the only file you write: cw "
+        "refuses any other change, checks your edit, and undoes it if it does not "
+        "pass. Keep the file's leading plan-stage- lines as they are, and add no "
+        f"bookkeeping line and no sign-off marker. {change} If you cannot write the "
+        "file, post nothing and return blocker {reason: plan_draft_unwritable, "
+        "details: the write that failed and its error}. After the edit, post the plan "
+        "as the Posting section says."
+    )
+
+
+def render_reemit_prompt(
+    *, ticket_id: str, client_name: str, text: str, defects: FormatDefects
+) -> str:
+    """The re-emit's stdin: the named fixes, the posting commands and the plan."""
     rules = (
         f"{REEMIT_HEADER}.\n\n"
-        "cw refused one plan on formatting only. You write no files and run no "
-        f"state-changing command. {CW_POSTS_RULE} Return one JSON object with one "
-        "string field, plan_markdown: the whole plan.\n\n"
-        "Change only what is listed under ## Fix. Return every other non-blank line "
+        "cw refused one plan on formatting only. "
+        f"{edit_in_place_rule('The file must change.')} {CODEX_SESSION_POSTS_RULE} "
+        "Return one JSON object with three fields: posted_comment_ids, "
+        "post_failure_reason, and blocker (null unless you could not do the work)."
+        "\n\n"
+        "Change only what is listed under ## Fix. Keep every other non-blank line "
         "exactly as written and in order. Do not add, remove, reword or reorder any "
         "assertion, scope statement or file.\n"
     )
     fixes = "\n".join(_fix_bullets(defects))
-    return f"{rules}\n## Fix\n\n{fixes}\n\n## Current plan\n\n{text.rstrip()}\n"
+    posting = render_posting_section(ticket_id, client_name, plan_only=True)
+    return (
+        f"{rules}\n## Fix\n\n{fixes}\n\n{posting}\n## Current plan\n\n{text.rstrip()}\n"
+    )
 
 
 def _gates_text(defects: FormatDefects) -> str:
@@ -126,25 +151,39 @@ def reemit_format(
 
     On success the outcome carries the cleaned, accepted text. An exit or a
     backend refusal (capacity or usage limit) is passed through for the caller
-    to block on. Any other failure returns a rejection, which the caller uses
-    to keep the original.
+    to block on, and so is a missing or unchanged draft (``artifact_missing``).
+    Any other failure returns a rejection, which the caller uses to keep the
+    original. *text* is the draft on disk, and stays there unless this returns text.
     """
     if run.reemit.used:
         return None
     run.reemit.used = True
     original = clean_plan_text(text)
-    prompt = render_reemit_prompt(text=original, defects=defects)
-    outcome = plan_text_turn(run, target, prompt, label="format re-emit")
-    if outcome.exit is not None or outcome.backend_refusal or outcome.text is None:
-        _note(run, f"not applied gates={_gates_text(defects)} ({outcome.reason})")
-        return outcome
-    cleaned = clean_plan_text(outcome.text)
-    rejection = reemit_rejection(original, cleaned, defects) or rerun(cleaned)
-    if rejection is not None:
-        _note(run, f"not applied gates={_gates_text(defects)} ({rejection})")
-        return RevisionOutcome(None, rejection)
+    prompt = render_reemit_prompt(
+        ticket_id=run.task.ticket_id,
+        client_name=run.client.name,
+        text=original,
+        defects=defects,
+    )
+    with draft_turn(
+        run.worktree,
+        client=run.client.name,
+        ticket_id=run.task.ticket_id,
+        log=run.posts,
+    ) as draft:
+        outcome = plan_text_turn(run, target, prompt, label="format re-emit")
+        if outcome.text is None:
+            _note(run, f"not applied gates={_gates_text(defects)} ({outcome.reason})")
+            return outcome
+        rejection = reemit_rejection(original, outcome.text, defects) or rerun(
+            outcome.text
+        )
+        if rejection is not None:
+            _note(run, f"not applied gates={_gates_text(defects)} ({rejection})")
+            return RevisionOutcome(None, rejection)
+        draft.keep()
     _note(run, f"applied gates={_gates_text(defects)}")
-    return RevisionOutcome(cleaned)
+    return outcome
 
 
 def _scan_rerun(result: AutoDevResult) -> Callable[[str], str | None]:
@@ -169,8 +208,9 @@ def repair_gate_set_b(
     """Re-emit a mechanically defective plan once, or return *plan_text* unchanged.
 
     Returning *plan_text* lets the existing gate set B block with its original
-    details. A backend refusal of the re-emit turn (capacity or usage limit) is
-    the only refusal this makes itself, and it is retry-eligible.
+    details. This blocks by itself only for a backend refusal of the re-emit turn
+    (capacity or usage limit, retry-eligible), an exit the turn made, and a turn
+    that left the draft missing or unchanged.
     """
     defects = _repairable_defects(run, result, clean_plan_text(plan_text))
     if defects is None:
@@ -208,6 +248,13 @@ def _repaired_text(
         return outcome.exit
     if outcome.backend_refusal:
         return _refusal_block(run, outcome, stage, fingerprint)
+    if outcome.artifact_missing:
+        return run.blocked(
+            stage,
+            CODEX_PLAN_ARTIFACT_MISSING,
+            outcome.reason,
+            plan_draft_fingerprint=fingerprint,
+        )
     if outcome.text is None:
         return plan_text
     return outcome.text
@@ -280,7 +327,7 @@ def repair_revision_headings(
     )
     if outcome is None:
         return RevisionOutcome(None, rejection)
-    if outcome.exit is not None or outcome.backend_refusal:
+    if outcome.exit is not None or outcome.backend_refusal or outcome.artifact_missing:
         return outcome
     if outcome.text is None:
         return RevisionOutcome(None, rejection)
@@ -291,6 +338,7 @@ __all__ = [
     "REEMIT_FRICTION_PREFIX",
     "REEMIT_HEADER",
     "ReemitBudget",
+    "edit_in_place_rule",
     "reemit_format",
     "render_reemit_prompt",
     "repair_gate_set_b",

@@ -1,11 +1,12 @@
-"""The codex PLAN text turn: one read-only turn that returns ``plan_markdown`` (#3464).
+"""The codex PLAN text turn: one turn that edits ``.cw/plan-draft.md`` (#3464, #4601).
 
 Shared by the Working-plan revision (:mod:`cw.codex_plan._revise`) and the
 format re-emit (:mod:`cw.codex_plan._reemit`). Both launch the same strict
 :class:`~cw.codex_plan._result.ReviseTurnDocument` schema through
 :meth:`cw.codex_plan._run._Run.turn`, and both need the same launch, capacity
-and parse handling. This module does that once. It never validates the text:
-each caller applies its own rules to what comes back.
+and parse handling. This module does that once: it takes over the edited draft,
+or puts the old one back, and records what the turn posted. It never validates
+the text: each caller applies its own rules to what comes back.
 
 A findings revision (#4254) answers with
 :class:`~cw.codex_plan._result.DisputingReviseDocument` instead, so the
@@ -14,6 +15,7 @@ reviser can dispute a finding; its disputes ride back on the outcome.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -21,10 +23,12 @@ from pydantic import ValidationError
 
 from cw.codex_plan._exits import _Exit
 from cw.codex_plan._result import (
+    STAGE_PLAN_GENERATED,
     DisputingReviseDocument,
     FindingDispute,
     ReviseTurnDocument,
 )
+from cw.codex_plan._turn_io import adopt_draft, draft_turn
 from cw.codex_review import (
     CODEX_MODEL_CAPACITY,
     CODEX_USAGE_LIMIT,
@@ -33,10 +37,18 @@ from cw.codex_review import (
     _terminal_message_detail,
 )
 from cw.openai_strict_schema import to_openai_strict_schema
+from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH
+from cw.plan_review import kept_disputes
+from cw.stage_verification.plan_gates import CODEX_PLAN_ARTIFACT_MISSING
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from cw.codex_plan._run import _McpTarget, _Run
+    from cw.codex_plan._turn_io import DraftTurn
     from cw.codex_runner import CodexRunResult
+
+_log = logging.getLogger(__name__)
 
 #: The strict ``-o`` schema the text turn answers with.
 REVISE_TURN_SCHEMA: Final[dict[str, Any]] = to_openai_strict_schema(
@@ -55,7 +67,8 @@ class RevisionOutcome:
     ``backend_refusal`` names a retryable backend refusal
     (``codex_usage_limit`` or ``codex_model_capacity``, #4171); ``message`` is
     codex's own redacted failure message; ``exit`` is a cw-built exit the turn
-    itself returned (a read-only guard refusal).
+    itself returned (a read-only guard refusal, or the blocker the turn reported).
+    ``artifact_missing``: the turn ran and left the draft missing or unchanged.
     """
 
     text: str | None
@@ -64,6 +77,7 @@ class RevisionOutcome:
     message: str = ""
     exit: _Exit | None = None
     disputes: tuple[FindingDispute, ...] = ()
+    artifact_missing: bool = False
 
 
 #: The short note each backend refusal leaves in ``RevisionOutcome.reason``.
@@ -102,49 +116,134 @@ def _refusal_of(turn: CodexRunResult) -> str | None:
     return None
 
 
-def _parse(
-    content: str | None, *, disputing: bool
-) -> tuple[str, tuple[FindingDispute, ...]] | None:
+def _parse(content: str | None, *, disputing: bool) -> ReviseTurnDocument | None:
     if content is None or not content.strip():
         return None
+    model = DisputingReviseDocument if disputing else ReviseTurnDocument
     try:
-        if disputing:
-            document = DisputingReviseDocument.model_validate_json(content)
-            return document.plan_markdown, tuple(document.disputes or ())
-        return ReviseTurnDocument.model_validate_json(content).plan_markdown, ()
+        return model.model_validate_json(content)
     except ValidationError:
         return None
 
 
-def plan_text_turn(
-    run: _Run, target: _McpTarget, prompt: str, *, label: str, disputing: bool = False
-) -> RevisionOutcome:
-    """Launch one text turn on *prompt* and return its raw ``plan_markdown``.
+def _failed_turn(turn: CodexRunResult, label: str) -> RevisionOutcome | None:
+    """Why *turn* did not finish, or ``None`` when it did."""
+    if turn.returncode == 0 and not turn.timed_out:
+        return None
+    message = _terminal_message_detail(turn.stdout)
+    refusal = _refusal_of(turn)
+    if refusal is not None:
+        return RevisionOutcome(
+            None, _REFUSAL_NOTES[refusal], backend_refusal=refusal, message=message
+        )
+    reason = f"the {label} turn exited {turn.returncode}"
+    if message:
+        reason = f"{reason}: {message}"
+    return RevisionOutcome(None, reason, message=message)
 
-    The text is not cleaned or checked here. *label* names the turn in the
-    failure reasons: ``"revision"`` keeps the revision's historical strings.
-    *disputing* selects the findings-revision schema and returns its disputes.
+
+def _adopted(
+    run: _Run, draft: DraftTurn, *, label: str, require_change: bool
+) -> str | None:
+    """The turn's draft, taken over by cw; ``None`` when there is no usable one."""
+    try:
+        return adopt_draft(
+            run.worktree,
+            draft,
+            book=run.book.block,
+            require_change=require_change,
+        )
+    except OSError as exc:
+        _log.warning(
+            "codex plan draft not adopted ticket=%s turn=%s error=%s",
+            run.task.ticket_id,
+            label,
+            type(exc).__name__,
+        )
+        return None
+
+
+def _record_posts(
+    run: _Run, document: ReviseTurnDocument, *, label: str, changed: bool
+) -> None:
+    """The turn's post report; a changed draft that reports nothing is a failure.
+
+    Without that, the scan's comment id would hide a revision that posted nothing.
+    """
+    failure = document.post_failure_reason
+    if changed and not document.posted_comment_ids and failure is None:
+        failure = f"the {label} turn reported neither a comment id nor a post failure"
+    run.posts.add(document.posted_comment_ids, failure)
+
+
+def plan_text_turn(
+    run: _Run,
+    target: _McpTarget,
+    prompt: str,
+    *,
+    label: str,
+    disputing: bool = False,
+    asked_ids: Sequence[str] = (),
+) -> RevisionOutcome:
+    """Launch one text turn on *prompt* and return the draft body it left.
+
+    The text is not checked here. *label* names the turn in the failure reasons:
+    ``"revision"`` keeps the revision's historical strings. *disputing* selects
+    the findings-revision schema and returns its disputes. The draft must change,
+    unless the turn disputes every one of *asked_ids* with evidence. An outcome
+    with no text leaves the pre-turn draft on disk.
     """
     schema = DISPUTING_REVISE_TURN_SCHEMA if disputing else REVISE_TURN_SCHEMA
-    turn = run.turn(prompt, target, schema=schema)
-    if isinstance(turn, _Exit):
-        return RevisionOutcome(None, f"the {label} turn could not launch", exit=turn)
-    if turn.returncode != 0 or turn.timed_out:
-        message = _terminal_message_detail(turn.stdout)
-        refusal = _refusal_of(turn)
-        if refusal is not None:
-            return RevisionOutcome(
-                None, _REFUSAL_NOTES[refusal], backend_refusal=refusal, message=message
-            )
-        reason = f"the {label} turn exited {turn.returncode}"
-        if message:
-            reason = f"{reason}: {message}"
-        return RevisionOutcome(None, reason, message=message)
-    parsed = _parse(turn.output_file_content, disputing=disputing)
-    if parsed is None:
-        return RevisionOutcome(None, f"the {label} turn wrote no valid document")
-    text, disputes = parsed
-    return RevisionOutcome(text, disputes=disputes)
+    with draft_turn(
+        run.worktree,
+        client=run.client.name,
+        ticket_id=run.task.ticket_id,
+        log=run.posts,
+    ) as draft:
+        turn = run.turn(prompt, target, schema=schema)
+        if isinstance(turn, _Exit):
+            reason = f"the {label} turn could not launch"
+            return RevisionOutcome(None, reason, exit=turn)
+        failed = _failed_turn(turn, label)
+        if failed is not None:
+            return failed
+        document = _parse(turn.output_file_content, disputing=disputing)
+        if document is None:
+            return RevisionOutcome(None, f"the {label} turn wrote no valid document")
+        return _accept(run, draft, document, label=label, asked_ids=asked_ids)
+
+
+def _accept(
+    run: _Run,
+    draft: DraftTurn,
+    document: ReviseTurnDocument,
+    *,
+    label: str,
+    asked_ids: Sequence[str],
+) -> RevisionOutcome:
+    """The outcome of a turn that returned *document*."""
+    if document.blocker is not None:
+        _record_posts(run, document, label=label, changed=False)
+        blocker = document.blocker
+        exit_ = run.blocked(STAGE_PLAN_GENERATED, blocker.reason, blocker.details)
+        return RevisionOutcome(None, blocker.details, exit=exit_)
+    disputes: tuple[FindingDispute, ...] = ()
+    if isinstance(document, DisputingReviseDocument):
+        disputes = tuple(document.disputes or ())
+    kept, _ = kept_disputes(asked_ids, disputes)
+    all_disputed = bool(asked_ids) and set(asked_ids) <= kept.keys()
+    body = _adopted(run, draft, label=label, require_change=not all_disputed)
+    if body is None:
+        _record_posts(run, document, label=label, changed=False)
+        return RevisionOutcome(
+            None,
+            f"{CODEX_PLAN_ARTIFACT_MISSING}: the {label} turn left "
+            f"{PLAN_DRAFT_RELATIVE_PATH} missing or unchanged",
+            artifact_missing=True,
+        )
+    draft.keep()
+    _record_posts(run, document, label=label, changed=not draft.holds(body))
+    return RevisionOutcome(body, disputes=disputes)
 
 
 __all__ = [

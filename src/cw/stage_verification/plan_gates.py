@@ -64,9 +64,7 @@ def check_artifact(plan_text: str) -> GateFailure | None:
     """The plan text must be non-empty."""
     if plan_text.strip():
         return None
-    return GateFailure(
-        CODEX_PLAN_ARTIFACT_MISSING, "the PLAN turn returned an empty plan_markdown"
-    )
+    return GateFailure(CODEX_PLAN_ARTIFACT_MISSING, "the PLAN turn left no plan text")
 
 
 def check_plan_files(plan_text: str) -> GateFailure | None:

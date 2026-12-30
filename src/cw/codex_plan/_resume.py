@@ -43,7 +43,6 @@ from cw.codex_plan._decisions import (
     applied_source_claimed,
     hardening_newer_than_approval,
     reemit_unanswered,
-    stale_hardening_friction,
 )
 from cw.codex_plan._exits import _Exit, _with_friction
 from cw.codex_plan._post import ASSOCIATION_UNKNOWN_HINT
@@ -56,19 +55,17 @@ from cw.codex_plan._result import (
     write_plan_draft,
 )
 from cw.codex_plan._revise import revise_plan
-from cw.codex_plan._settle import park_state
 from cw.codex_plan._text_turn import refusal_block
 from cw.codex_plan._tracker import (
     BODY_SOURCE_PREFIX,
     COMMENT_SOURCE_PREFIX,
     ROW_SOURCE_PREFIX,
     SOURCE_NONE,
-    discover_resolutions_source,
     join_resolutions,
-    observe_tracker,
     source_observed,
     unbound_line,
 )
+from cw.codex_plan._turn_io import TrackerState, tracker_state
 from cw.dev_queue.approval import revoke_plan_approval
 from cw.exceptions import CwError
 from cw.plan_files import (
@@ -86,17 +83,15 @@ from cw.plan_fingerprint import (
     compute_plan_draft_fingerprint,
     is_plan_draft_fingerprint,
 )
-from cw.posted_comments import claim_hold, claimed_ids, unresolved_claims
+from cw.posted_comments import claimed_ids, unresolved_claims
 from cw.stage_verification.plan_gates import PLAN_STAGE_COMPLETE, has_approval_evidence
 from cw.ticket_snapshot import BindReason
 
 if TYPE_CHECKING:
     from cw.codex_plan._result import ResumeDraft
     from cw.codex_plan._run import _McpTarget, _Run
-    from cw.codex_plan._settle import ParkState
-    from cw.codex_plan._tracker import ResolutionsSource, TrackerObservation
+    from cw.codex_plan._tracker import TrackerObservation
     from cw.models import TicketTask
-    from cw.ticket_snapshot import SnapshotContext, TicketSnapshot
 
 #: The round cap: a park at N >= ROUND_CAP blocks instead of re-parking.
 ROUND_CAP: Final = 2
@@ -125,33 +120,6 @@ class RoundBook:
 
     def update(self, **changes: Any) -> None:
         self.block = dataclasses.replace(self.block, **changes)
-
-
-@dataclass(frozen=True)
-class TrackerState:
-    """What the round read from the tracker and the row."""
-
-    observation: TrackerObservation
-    source: ResolutionsSource
-    park: ParkState
-
-
-def tracker_state(
-    snapshot: TicketSnapshot | None, ctx: SnapshotContext, task: TicketTask
-) -> TrackerState:
-    observation = observe_tracker(
-        snapshot,
-        ctx,
-        claimed_ids=claimed_ids(task),
-        claim_hold=claim_hold(task),
-    )
-    source = discover_resolutions_source(task.operator_resolutions, observation)
-    stale = stale_hardening_friction(task, observation)
-    return TrackerState(
-        observation=observation,
-        source=dataclasses.replace(source, friction=(*source.friction, *stale)),
-        park=park_state(snapshot),
-    )
 
 
 @dataclass(frozen=True)
@@ -554,7 +522,6 @@ def resume_gate(
     """
     parked = reemit_unanswered(
         run,
-        resume.body,
         state,
         synthesize=functools.partial(synthesize_fast_path_result, run, resume.body),
     )

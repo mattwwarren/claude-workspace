@@ -3,8 +3,8 @@
 The argv itself comes from :func:`cw.codex_runner.build_codex_exec_argv`, the
 one builder every codex stage uses (#4594): the turn runs with the MCP servers,
 tools, sandbox and approval policy the developer's codex configuration selects.
-The PLAN turn is told to write nothing (cw writes the plan artifacts itself),
-and cw verifies the checkout after the turn.
+The PLAN turn is told to write only the draft and its questions file (#4601), and
+cw verifies the checkout after the turn.
 """
 
 from __future__ import annotations

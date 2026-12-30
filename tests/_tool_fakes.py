@@ -1380,8 +1380,37 @@ def fake_codex_job_runner(
 
 #: What a :class:`ScriptedCodexRunner` rule matches on: ``(argv, stdin)``.
 CodexMatcher = Callable[[list[str], str | None], bool]
-#: A rule's reply: a fixed result, or one computed from ``(argv, stdin)``.
-CodexReply = Callable[[list[str], str | None], CodexRunResult] | CodexRunResult
+
+
+@dataclass(frozen=True)
+class WritingReply:
+    """A reply that writes *files* (worktree-relative path to text), then answers.
+
+    How a scripted turn edits the worktree, as a codex PLAN turn edits its draft
+    (#4601). A path under ``.cw/`` is the usual case; parents are created.
+    """
+
+    files: Mapping[str, str]
+    result: CodexRunResult
+
+    @property
+    def output_file_content(self) -> str | None:
+        """The ``-o`` document, as a plain result has it."""
+        return self.result.output_file_content
+
+    def play(self, worktree: Path) -> CodexRunResult:
+        """Write the files under *worktree* and hand back the result."""
+        for name, text in self.files.items():
+            path = worktree / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return self.result
+
+
+#: What a call is answered with: a result, or one that first writes files.
+CodexAnswer = CodexRunResult | WritingReply
+#: A rule's reply: a fixed answer, or one computed from ``(argv, stdin)``.
+CodexReply = Callable[[list[str], str | None], CodexAnswer] | CodexAnswer
 
 
 def stdin_contains(*fragments: str) -> CodexMatcher:
@@ -1415,8 +1444,8 @@ class ScriptedCodexRunner:
 
     Records every call in ``calls``. A result's ``output_file_content`` is
     handed back as-is, which is what the real runner reads from the ``-o`` file.
-    A reply may be a callable, which is how a test makes a call touch the
-    worktree.
+    A :class:`WritingReply` writes its files under the call's worktree first. A
+    reply may also be a callable, which is how a test makes a call do anything else.
     """
 
     def __init__(self) -> None:
@@ -1451,9 +1480,14 @@ class ScriptedCodexRunner:
                 continue
             if rule.remaining is not None:
                 rule.remaining -= 1
-            if isinstance(rule.reply, CodexRunResult):
-                return rule.reply
-            return rule.reply(argv, stdin)
+            answer = (
+                rule.reply
+                if isinstance(rule.reply, (CodexRunResult, WritingReply))
+                else rule.reply(argv, stdin)
+            )
+            if isinstance(answer, WritingReply):
+                return answer.play(worktree)
+            return answer
         msg = f"ScriptedCodexRunner: no rule answers argv={argv!r}"
         raise AssertionError(msg)
 
@@ -1584,38 +1618,91 @@ def plan_sentinel(*, tier: str = "small", **overrides: object) -> str:
     return f"<<<AUTO_DEV_RESULT\n{json.dumps(payload, indent=2)}\nAUTO_DEV_RESULT>>>"
 
 
+_PLAN_DRAFT_FILE = ".cw/plan-draft.md"
+_PLAN_QUESTIONS_FILE = ".cw/plan-questions.json"
+
+
+def _sentinel_questions(sentinel: str) -> dict[str, object]:
+    """The questions file that matches the framed *sentinel*."""
+    lines = sentinel.strip().splitlines()
+    try:
+        payload = json.loads("\n".join(lines[1:-1]))
+    except json.JSONDecodeError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return {key: payload.get(key) or [] for key in ("ambiguities", "premises")}
+
+
 def plan_turn_result(
-    plan_markdown: str,
+    plan_markdown: str | None,
     sentinel: str,
     *,
     returncode: int = 0,
     stderr: str = "",
     settlements: Sequence[Mapping[str, str]] = (),
-) -> CodexRunResult:
-    """A PLAN turn's result: the ``{plan_markdown, sentinel, settlements}`` doc."""
-    return CodexRunResult(
-        returncode=returncode,
-        stdout="",
-        stderr=stderr,
-        output_file_content=json.dumps(
-            {
-                "plan_markdown": plan_markdown,
-                "sentinel": sentinel,
-                "settlements": [dict(item) for item in settlements],
-            }
+    posted_comment_ids: Sequence[str] = (),
+    post_failure_reason: str | None = None,
+    questions: Mapping[str, object] | str | None = None,
+) -> WritingReply:
+    """A PLAN scan turn: it writes the draft and the questions file, then answers.
+
+    ``None`` for *plan_markdown* leaves the draft alone. *questions* replaces the
+    file built from the sentinel's own lists; a string is written as it is.
+    """
+    listed = _sentinel_questions(sentinel) if questions is None else questions
+    files = {
+        _PLAN_QUESTIONS_FILE: listed if isinstance(listed, str) else json.dumps(listed)
+    }
+    if plan_markdown is not None:
+        files[_PLAN_DRAFT_FILE] = plan_markdown
+    document = {
+        "sentinel": sentinel,
+        "settlements": [dict(item) for item in settlements],
+        "posted_comment_ids": list(posted_comment_ids),
+        "post_failure_reason": post_failure_reason,
+    }
+    return WritingReply(
+        files,
+        CodexRunResult(
+            returncode=returncode,
+            stdout="",
+            stderr=stderr,
+            output_file_content=json.dumps(document),
         ),
     )
 
 
 def revise_turn_result(
-    plan_markdown: str, *, returncode: int = 0, stderr: str = ""
-) -> CodexRunResult:
-    """A PLAN revision turn's result: the ``{plan_markdown}`` ``-o`` document."""
-    return CodexRunResult(
-        returncode=returncode,
-        stdout="",
-        stderr=stderr,
-        output_file_content=json.dumps({"plan_markdown": plan_markdown}),
+    plan_markdown: str | None,
+    *,
+    returncode: int = 0,
+    stderr: str = "",
+    disputes: Sequence[Mapping[str, str]] | None = None,
+    blocker: Mapping[str, str] | None = None,
+    posted_comment_ids: Sequence[str] = (),
+    post_failure_reason: str | None = None,
+) -> WritingReply:
+    """A PLAN revision or format re-emit turn: it edits the draft, then answers.
+
+    ``None`` for *plan_markdown* leaves the draft alone. *disputes* belongs to the
+    findings revision's schema and is left out when ``None``.
+    """
+    document: dict[str, object] = {
+        "posted_comment_ids": list(posted_comment_ids),
+        "post_failure_reason": post_failure_reason,
+        "blocker": None if blocker is None else dict(blocker),
+    }
+    if disputes is not None:
+        document["disputes"] = [dict(item) for item in disputes]
+    return WritingReply(
+        {} if plan_markdown is None else {_PLAN_DRAFT_FILE: plan_markdown},
+        CodexRunResult(
+            returncode=returncode,
+            stdout="",
+            stderr=stderr,
+            output_file_content=json.dumps(document),
+        ),
     )
 
 
