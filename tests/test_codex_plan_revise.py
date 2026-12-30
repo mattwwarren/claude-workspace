@@ -14,6 +14,7 @@ import pytest
 
 from cw.codex_plan._exits import _Exit
 from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
+from cw.codex_plan._reemit import REEMIT_HEADER
 from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
     STAGE_PLAN_REVIEWED,
@@ -303,16 +304,36 @@ def test_an_accepted_revision_must_report_its_post(
     assert result.post_failure_reason == failure
 
 
+@pytest.mark.parametrize(
+    "rejected",
+    [
+        # A tier line that disagrees with the sentinel: the gate itself refuses.
+        PLAN.replace("small", "large"),
+        # No tier line: the re-emit is tried, and leaves the draft as it was.
+        PLAN.replace("**Scope tier:** small", ""),
+    ],
+    ids=["gate", "re-emit"],
+)
 def test_a_revised_tier_mismatch_fails_gate_set_b(
-    harness: Callable[..., Harness],
+    harness: Callable[..., Harness], rejected: str
 ) -> None:
+    """#4601: the reviewed draft is put back, so no rejected text is resumed."""
     h = harness()
     add_turn(h.runner, PLAN)
     _stations(h, reviewer=[_must_fix()])
-    _revision(h, revise_turn_result(PLAN.replace("small", "large")))
+    _revision(h, revise_turn_result(rejected))
+    h.runner.add(stdin_contains(REEMIT_HEADER), revise_turn_result(None))
     result = h.run()
     assert result.blocker is not None
-    assert result.blocker.reason == "codex_plan_gate_failed"
+    assert result.blocker.reason in {
+        "codex_plan_gate_failed",
+        "codex_plan_artifact_missing",
+    }
+    draft = h.draft_path().read_bytes()
+    assert draft.endswith(PLAN.encode())
+    assert b"large" not in draft
+    fingerprint = compute_plan_draft_fingerprint(draft.decode())
+    assert result.plan_draft_fingerprint == fingerprint
 
 
 def test_a_revised_large_plan_parks_for_fresh_approval(

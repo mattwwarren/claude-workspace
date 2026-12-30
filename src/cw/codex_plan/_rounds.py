@@ -60,7 +60,10 @@ from cw.codex_plan._stations import PLAN_REVIEWER, StationBlock
 from cw.codex_plan._text_turn import refusal_block
 from cw.codex_review import CODEX_ERROR
 from cw.exceptions import CwError
-from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.plan_fingerprint import (
+    PLAN_DRAFT_FINGERPRINT_KEY,
+    compute_plan_draft_fingerprint,
+)
 from cw.plan_review import (
     MAX_PLAN_REVISIONS,
     NextAction,
@@ -158,20 +161,33 @@ def _terminal(
     return _with_station_record(exit_, stations)
 
 
+def _with_reviewed_draft(run: _Run, exit_: _Exit, reviewed: str) -> _Exit:
+    """*exit_*, which rejects the revision, with the *reviewed* draft put back.
+
+    No rejected text is left for the next dispatch to resume, and the result's
+    fingerprint is that of the draft left on disk (#4601).
+    """
+    _write_draft_best_effort(run, reviewed)
+    update = {PLAN_DRAFT_FINGERPRINT_KEY: draft_fingerprint_on_disk(run.worktree)}
+    return _Exit(exit_.result.model_copy(update=update))
+
+
 def _after_revision(
     run: _Run,
     result: AutoDevResult,
     revised: str,
     target: _McpTarget,
     *,
+    reviewed: str,
     prior: StationsOutcome,
 ) -> tuple[str, StationsOutcome] | _Exit:
     """Checkpoint, format repair, gate set B, the approval check, then the stations.
 
     A row approval of the pre-revision plan does not cover a revised one, which
     parks here. A re-emitted text is checkpointed again before
-    the gates run on it. Every exit, and the returned outcome, carries
-    *prior*'s station records (#4246).
+    the gates run on it. A gate set B refusal puts *reviewed*, the draft the
+    stations blocked, back on disk. Every exit, and the returned outcome,
+    carries *prior*'s station records (#4246).
     """
     fingerprint = _write_draft_best_effort(run, revised)
     repaired = repair_gate_set_b(
@@ -183,15 +199,16 @@ def _after_revision(
         fingerprint=fingerprint,
     )
     if isinstance(repaired, _Exit):
-        return _with_station_record(repaired, prior)
+        rejected = _with_reviewed_draft(run, repaired, reviewed)
+        return _with_station_record(rejected, prior)
     if repaired != revised:
         revised = repaired
         _write_draft_best_effort(run, revised)
     failure = _gate(result, revised)
     if failure is not None:
-        return _with_station_record(
-            run.gate_blocked(failure, STAGE_PLAN_REVIEWED), prior
-        )
+        blocked = run.gate_blocked(failure, STAGE_PLAN_REVIEWED)
+        rejected = _with_reviewed_draft(run, blocked, reviewed)
+        return _with_station_record(rejected, prior)
     check = check_large_tier_approval(
         result, run.task, compute_plan_draft_fingerprint(revised)
     )
@@ -272,7 +289,9 @@ def _revise_once(
             plan_draft_fingerprint=_write_draft_best_effort(run, outcome.text),
         )
         return _with_station_record(exit_, stations)
-    return _after_revision(run, result, outcome.text, target, prior=stations)
+    return _after_revision(
+        run, result, outcome.text, target, reviewed=plan_text, prior=stations
+    )
 
 
 def review_rounds(
