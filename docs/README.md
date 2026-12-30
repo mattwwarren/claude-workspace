@@ -160,6 +160,7 @@ Design proposals for larger changes. Copy the [template](rfcs/TEMPLATE.md) to st
 - [0027](rfcs/0027-one-config-surface.md): One config surface: layers, presets, one
   directory
 - [0028](rfcs/0028-the-session-owns-ticket-io.md): The session owns ticket I/O
+- [0029](rfcs/0029-one-review-loop.md): One review loop
 
 ## Agent-facing contracts
 
