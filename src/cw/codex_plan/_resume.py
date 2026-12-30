@@ -496,7 +496,10 @@ def source_park(run: _Run, state: TrackerState) -> Callable[[], _Exit] | None:
     if current != SOURCE_NONE or not state.observation.held or claimed:
         return None
     newest = _newer_held_marker(applied, state)
-    return None if newest is None else functools.partial(_held_park, run, newest)
+    # One that bound before the turn still binds, so the hold is not on it.
+    if newest is None or newest in state.observation.granting_marker_comment_ids():
+        return None
+    return functools.partial(_held_park, run, newest)
 
 
 def _revoke_claimed_source(run: _Run, body: str) -> GateOutcome | _Exit:

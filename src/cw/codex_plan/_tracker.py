@@ -24,6 +24,7 @@ arguments and only classify; the resume gate decides what to do.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 from dataclasses import dataclass
@@ -269,6 +270,27 @@ def observe_tracker(
     )
 
 
+def keeping_bound(
+    observation: TrackerObservation,
+    unreported: TrackerObservation,
+    bound_before: Collection[str],
+) -> TrackerObservation:
+    """*observation* with back each resolutions comment that bound before a turn.
+
+    *observation* claims what this run's turns reported posting; *unreported* is
+    the same snapshot without those claims. A report can stop a comment from
+    binding for the first time, such as the turn's own, but never takes away one
+    in *bound_before* (#4601). One the snapshot no longer shows stays gone.
+    """
+    kept = tuple(
+        comment
+        for comment in unreported.resolutions_comments
+        if str(comment["id"]) in bound_before
+        or comment in observation.resolutions_comments
+    )
+    return dataclasses.replace(observation, resolutions_comments=kept)
+
+
 def body_resolutions_section(body: str) -> str | None:
     """The body's resolutions section, stripped; ``None`` without the marker.
 
@@ -429,6 +451,7 @@ __all__ = [
     "hardening_text",
     "is_pipeline_written",
     "join_resolutions",
+    "keeping_bound",
     "observe_tracker",
     "resolutions_section_text",
     "source_observed",

@@ -7,6 +7,7 @@ are in ``tests/test_codex_plan_run.py``.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
@@ -17,6 +18,7 @@ from cw.auto_dev_result import AutoDevResult
 from cw.auto_dev_result.parse import extract_block
 from cw.codex_plan._draft_store import pre_turn_draft_path, save_pre_turn_draft
 from cw.codex_plan._post import PARK_HEADER
+from cw.codex_plan._resume import source_park
 from cw.codex_plan._run import _McpTarget, _Round, _Run
 from cw.codex_plan._turn_io import (
     APPROVED_DRAFT_COMPLETED,
@@ -35,6 +37,7 @@ from cw.codex_plan._turn_io import (
 )
 from cw.config import get_client
 from cw.models import Stage
+from cw.models.bindings import Bindings
 from cw.plan_fingerprint import (
     PLAN_DRAFT_RELATIVE_PATH,
     LeadingBlock,
@@ -42,6 +45,7 @@ from cw.plan_fingerprint import (
 )
 from cw.plan_questions import PLAN_QUESTIONS_RELATIVE_PATH
 from cw.stage_verification.plan_gates import CODEX_PLAN_GATE_FAILED, GateFailure
+from tests._shared.bindings_builders import bindings_linear_mcp
 from tests._shared.cli_preflight import _write_tracker_config
 from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._ticket_view_helpers import (
@@ -436,11 +440,12 @@ def _after(
     *,
     server: str | None,
     posted: tuple[str, ...] = (),
+    before_comments: tuple[SnapshotComment, ...] = (_ANSWERED,),
 ) -> tuple[TrackerState, TrackerState]:
     """The state before the turn, and the one after it when *snapshot* is read."""
     target = _McpTarget(server)
     ctx = snapshot_context(run, target)
-    before = tracker_state(make_snapshot_from([_ANSWERED]), ctx, run.task)
+    before = tracker_state(make_snapshot_from(list(before_comments)), ctx, run.task)
     round_ = _Round(state=before, resume=None, target=target)
     with patch("cw.codex_plan._turn_io.tracker_snapshot", return_value=snapshot):
         return before, post_turn_state(run, round_, posted, _LAUNCHED)
@@ -518,3 +523,69 @@ def test_a_reported_comment_is_claimed_in_the_post_turn_observation(
     bound = [c["id"] for c in after.observation.resolutions_comments]
     binds = github_binds if server is None else linear_binds
     assert bound == (["IC_own"] if binds else [])
+
+
+_PRIOR = make_comment("IC_prior", body=_RESOLUTIONS, created_at=_BEFORE)
+_URL = "https://example.test/comment/1"
+
+
+def _bound_ids(state: TrackerState) -> list[object]:
+    return [c["id"] for c in state.observation.resolutions_comments]
+
+
+@pytest.mark.parametrize(
+    "reported",
+    [("IC_prior",), ("IC_own",), (_URL,)],
+    ids=["the-bound-comments-id", "own-id", "url"],
+)
+@pytest.mark.parametrize("server", [None, "linear"])
+def test_a_reported_claim_never_unbinds_what_bound_before_the_turn(
+    run: _Run, server: str | None, reported: tuple[str, ...]
+) -> None:
+    """It may still keep the turn's own comment from binding (#4601)."""
+    tracker = "github-issues" if server is None else "linear"
+    _write_tracker_config(run.client.workspace_path, tracker)
+    own = make_comment("IC_own", body=_RESOLUTIONS, created_at=_LATER)
+    snapshot = make_snapshot_from([_PRIOR, own], fetched_at=_LAUNCHED)
+    run.posts.add(reported)
+    _, after = _after(run, snapshot, server=server, before_comments=(_PRIOR,))
+    # Off GitHub an id names one comment; on GitHub an unmatched URL holds all.
+    own_excluded = reported == ("IC_own",) or (server is None and reported == (_URL,))
+    expected = ["IC_prior"] if own_excluded else ["IC_prior", "IC_own"]
+    assert _bound_ids(after) == expected
+    if not after.observation.held:
+        assert after.source.current == f"comment:{expected[-1]}"
+
+
+@pytest.mark.parametrize("server", [None, "linear"])
+def test_a_resolution_deleted_during_the_turn_stays_gone(
+    run: _Run, server: str | None
+) -> None:
+    snapshot = make_snapshot_from([_ANSWERED], fetched_at=_LAUNCHED)
+    run.posts.add((_URL,))
+    _, after = _after(run, snapshot, server=server, before_comments=(_PRIOR,))
+    assert _bound_ids(after) == []
+
+
+@pytest.mark.parametrize(
+    ("newer", "parks"), [(False, False), (True, True)], ids=["bound", "new-mid-turn"]
+)
+def test_a_reported_url_parks_a_resume_only_for_a_comment_it_holds(
+    run: _Run, newer: bool, parks: bool
+) -> None:
+    """A binding with no system is off GitHub to PLAN, yet the hold applies."""
+    tickets = bindings_linear_mcp().tickets
+    assert tickets is not None
+    bindings = Bindings(tickets=tickets.model_copy(update={"system": None}))
+    client = run.client.model_copy(update={"bindings": bindings})
+    run = replace(run, client=client)
+    applied = make_comment("IC_applied", body=_RESOLUTIONS, created_at=_BEFORE)
+    fresh = make_comment("IC_fresh", body=_RESOLUTIONS, created_at=_LATER)
+    comments = (applied, _PRIOR, *((fresh,) if newer else ()))
+    snapshot = make_snapshot_from(list(comments), fetched_at=_LAUNCHED)
+    run.posts.add((_URL,))
+    run.book.update(applied="comment:IC_applied")
+    _, after = _after(run, snapshot, server="linear", before_comments=(applied, _PRIOR))
+    assert after.observation.held
+    assert _bound_ids(after) == ["IC_applied", "IC_prior"]
+    assert (source_park(run, after) is not None) is parks

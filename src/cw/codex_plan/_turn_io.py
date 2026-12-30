@@ -42,7 +42,11 @@ from cw.codex_plan._draft_store import (
 )
 from cw.codex_plan._result import clean_plan_text, draft_body, write_plan_draft
 from cw.codex_plan._settle import effective_park_state, park_state
-from cw.codex_plan._tracker import discover_resolutions_source, observe_tracker
+from cw.codex_plan._tracker import (
+    discover_resolutions_source,
+    keeping_bound,
+    observe_tracker,
+)
 from cw.exceptions import CwError
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH
 from cw.plan_questions import (
@@ -325,11 +329,13 @@ def tracker_state(
     task: TicketTask,
     *,
     reported_ids: Sequence[str] = (),
+    bound_before: Collection[str] = (),
 ) -> TrackerState:
     """The round's reading of *snapshot* and *task*'s row resolutions.
 
     *reported_ids* are the comments this run's own turns say they posted, which
-    no row carries yet: they are claimed like the row's.
+    no row carries yet: they are claimed like the row's, except that none of
+    them takes away a resolutions comment in *bound_before*.
     """
     reported, holds = reported_claims(reported_ids)
     observation = observe_tracker(
@@ -338,6 +344,11 @@ def tracker_state(
         claimed_ids=claimed_ids(task) | reported,
         claim_hold=claim_hold(task) or holds,
     )
+    if reported:
+        unreported = observe_tracker(
+            snapshot, ctx, claimed_ids=claimed_ids(task), claim_hold=claim_hold(task)
+        )
+        observation = keeping_bound(observation, unreported, bound_before)
     source = discover_resolutions_source(task.operator_resolutions, observation)
     stale = stale_hardening_friction(task, observation)
     return TrackerState(
@@ -419,7 +430,13 @@ def post_turn_state(
         run.posts.note(SNAPSHOT_NOT_REFRESHED)
     if snapshot is None:
         return round_.state
-    state = tracker_state(snapshot, ctx, run.task, reported_ids=run.posts.ids)
+    state = tracker_state(
+        snapshot,
+        ctx,
+        run.task,
+        reported_ids=run.posts.ids,
+        bound_before=round_.state.observation.granting_marker_comment_ids(),
+    )
     if round_.target.github:
         return replace(state, park=round_.state.park)
     park = effective_park_state(

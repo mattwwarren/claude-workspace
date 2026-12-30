@@ -2418,6 +2418,29 @@ def test_a_refused_station_turns_report_is_not_read(
     assert result.posted_comment_ids == ["IC_plan"]
 
 
+@pytest.mark.parametrize(
+    "posted",
+    [f"https://github.com/o/r/issues/{TICKET}#issuecomment-1", "IC_A"],
+    ids=["url", "the-binding-comments-id"],
+)
+def test_a_reported_id_never_strips_a_bound_resolution_from_the_revision(
+    harness: Callable[..., Harness], posted: str
+) -> None:
+    """The scan's own report cannot drop what bound before it launched (#4601)."""
+    h = _hardened(harness())
+    must_fix = station_findings_doc(
+        PLAN_REVIEWER, severity="MUST_FIX", plan_fields=MISSING_TEST_RULE
+    )
+    scan = _scan_reply(posted=(posted,))
+    add_stations(h.runner.add(stdin_contains(PLAN_TURN), scan), reviewer=must_fix)
+    _failed_revision(h.runner)
+    h.run()
+    (revision,) = [
+        call for call in h.runner.calls if REVISION_HEADER in str(call["stdin"])
+    ]
+    assert _HARDENING in str(revision["stdin"])
+
+
 def test_a_bad_sentinel_keeps_the_post_report(harness: Callable[..., Harness]) -> None:
     h = harness()
     reply = plan_turn_result(SMALL_PLAN, "garbage", posted_comment_ids=["IC_plan"])

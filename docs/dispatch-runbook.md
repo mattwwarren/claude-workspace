@@ -5884,7 +5884,8 @@ never in it. cw, outside the turn, does everything else:
     `posted_comment_ids` and `post_failure_reason`, a turn that exited nonzero
     after writing a valid report included. When cw reads the ticket after a turn,
     those ids are claimed like the row's, so a turn cannot cite its own comment
-    as an operator answer. When a plan awaiting approval
+    as an operator answer. Such a claim never removes a resolutions comment that
+    bound before the turn launched. When a plan awaiting approval
     is not on the ticket, the attention event's breadcrumb names the draft file.
   - **Outcomes that are not posted.** What cw decides after a turn, and every exit
     with no turn, posts nothing: the reviewed `.cw/plan.md`, a gate or review
