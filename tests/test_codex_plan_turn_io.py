@@ -7,6 +7,7 @@ are in ``tests/test_codex_plan_run.py``.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
@@ -15,15 +16,23 @@ import pytest
 from cw.auto_dev_result import AutoDevResult
 from cw.auto_dev_result.parse import extract_block
 from cw.codex_plan._draft_store import pre_turn_draft_path, save_pre_turn_draft
+from cw.codex_plan._post import PARK_HEADER
+from cw.codex_plan._run import _McpTarget, _Round, _Run
 from cw.codex_plan._turn_io import (
     DRAFT_NOT_PERSISTED_PREFIX,
     QUESTIONS_MISMATCH_PREFIX,
+    SNAPSHOT_NOT_REFRESHED,
     DraftTurn,
     TurnLog,
     adopt_draft,
     draft_turn,
+    post_turn_state,
     reconcile_questions,
+    snapshot_context,
+    tracker_state,
 )
+from cw.config import get_client
+from cw.models import Stage
 from cw.plan_fingerprint import (
     PLAN_DRAFT_RELATIVE_PATH,
     LeadingBlock,
@@ -31,11 +40,21 @@ from cw.plan_fingerprint import (
 )
 from cw.plan_questions import PLAN_QUESTIONS_RELATIVE_PATH
 from cw.stage_verification.plan_gates import CODEX_PLAN_GATE_FAILED, GateFailure
-from tests._tool_fakes import plan_sentinel
+from tests._shared.ticket_context import make_comment, make_snapshot_from
+from tests._ticket_view_helpers import (
+    ACME,
+    install_acme_client,
+    make_task,
+    seed_queue,
+)
+from tests._tool_fakes import ScriptedCodexRunner, plan_sentinel
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
     from pathlib import Path
+
+    from cw.codex_plan._turn_io import TrackerState
+    from cw.ticket_snapshot import SnapshotComment, TicketSnapshot
 
 _CLIENT = "acme"
 _TICKET = "ACM-1"
@@ -308,3 +327,96 @@ class TestReconcileQuestions:
         failure = reconcile_questions(tmp_path, _result())
         assert isinstance(failure, GateFailure)
         assert f"does not have ({kind})" in failure.details
+
+
+# --- the ticket after the turn --------------------------------------------------
+
+_LAUNCHED = datetime(2026, 11, 18, 12, 0, 0, 500_000, tzinfo=UTC)
+_BEFORE = "2026-11-18T11:00:00Z"
+_LATER = "2026-11-18T13:00:00Z"
+
+
+@pytest.fixture
+def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Run:
+    """A PLAN run of the queued ``ACM-1`` row, with no turn launched."""
+    install_acme_client(tmp_path, monkeypatch)
+    task = make_task(stage=Stage.PLAN)
+    seed_queue([task])
+    return _Run(
+        runner=ScriptedCodexRunner(),
+        task=task,
+        client=get_client(ACME),
+        worktree=tmp_path,
+        sid="sid",
+        sess_name="acme/plan",
+        model=None,
+        reasoning_effort=None,
+    )
+
+
+def _park(comment_id: str, item: str, created_at: str) -> SnapshotComment:
+    body = f"{PARK_HEADER}\n\n1. {item}\n"
+    return make_comment(
+        comment_id, body=body, created_at=created_at, agent_authored=True
+    )
+
+
+_ANSWERED = _park("old", "Which store?", _BEFORE)
+_OWN = _park("new", "Which cache?", _LATER)
+
+
+def _after(
+    run: _Run,
+    snapshot: TicketSnapshot | None,
+    *,
+    server: str | None,
+    posted: tuple[str, ...] = (),
+) -> tuple[TrackerState, TrackerState]:
+    """The state before the turn, and the one after it when *snapshot* is read."""
+    target = _McpTarget(server)
+    ctx = snapshot_context(run, target)
+    before = tracker_state(make_snapshot_from([_ANSWERED]), ctx, run.task)
+    round_ = _Round(state=before, resume=None, target=target)
+    with patch("cw.codex_plan._turn_io.tracker_snapshot", return_value=snapshot):
+        return before, post_turn_state(run, round_, posted, _LAUNCHED)
+
+
+@pytest.mark.parametrize("server", [None, "linear"])
+def test_the_turns_own_park_is_never_the_one_it_answered(
+    run: _Run, server: str | None
+) -> None:
+    snapshot = make_snapshot_from([_ANSWERED, _OWN], fetched_at=_LAUNCHED)
+    _, after = _after(run, snapshot, server=server)
+    assert after.park.ordinal == 1
+    assert after.park.item_block(1) == "1. Which store?"
+    assert run.posts.friction == []
+
+
+def test_a_reported_id_is_left_out_whatever_the_tracker_clock_says(run: _Run) -> None:
+    own = _park("new", "Which cache?", _BEFORE)
+    snapshot = make_snapshot_from([_ANSWERED, own], fetched_at=_LAUNCHED)
+    _, after = _after(run, snapshot, server="linear", posted=("new",))
+    assert after.park.ordinal == 1
+    assert after.park.item_block(1) == "1. Which store?"
+
+
+@pytest.mark.parametrize("server", [None, "linear"])
+def test_with_no_snapshot_the_pre_turn_state_stands(
+    run: _Run, server: str | None
+) -> None:
+    before, after = _after(run, None, server=server)
+    assert after is before
+    assert run.posts.friction == ([] if server is None else [SNAPSHOT_NOT_REFRESHED])
+
+
+@pytest.mark.parametrize(
+    ("age", "expected"),
+    [(timedelta(0), []), (timedelta(seconds=1), [SNAPSHOT_NOT_REFRESHED])],
+)
+def test_a_snapshot_the_turn_did_not_refresh_is_friction_off_github(
+    run: _Run, age: timedelta, expected: list[str]
+) -> None:
+    """Recorded times are whole seconds, so the launch second itself is fresh."""
+    fetched = _LAUNCHED.replace(microsecond=0) - age
+    _after(run, make_snapshot_from([_ANSWERED], fetched_at=fetched), server="linear")
+    assert run.posts.friction == expected

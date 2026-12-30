@@ -67,6 +67,7 @@ from cw.plan_review import (
 )
 from cw.plan_review._plan_rules import PLAN_RULE_LIST_VERSION
 from cw.stage_verification.posted_text import WITHHELD
+from cw.ticket_snapshot import SnapshotRefusedError
 from cw.tracker import TRACKER_GITHUB_ISSUES, TRACKER_LINEAR
 from tests._backend_mcp_helpers import (
     McpStage,
@@ -2363,3 +2364,31 @@ def test_an_unreadable_interrupted_record_blocks_and_names_it(
     assert str(record) in result.blocker.details
     assert h.runner.calls == []
     assert record.exists()
+
+
+def test_a_draft_cw_cannot_rewrite_blocks_and_is_put_back(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    _old_draft(h)
+    h.runner.add(stdin_contains(PLAN_TURN), _scan_reply())
+    with patch(
+        "cw.codex_plan._turn_io.write_plan_draft", side_effect=OSError("disk full")
+    ):
+        result = h.run()
+    assert _blocked_reason(result) == "codex_plan_artifact_missing"
+    assert result.blocker is not None
+    assert "could not be rewritten (OSError)" in result.blocker.details
+    assert h.draft_path().read_text(encoding="utf-8") == _OLD_DRAFT
+
+
+def test_a_ticket_id_with_no_record_path_still_runs(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(add_turn(h.runner))
+    with patch(
+        "cw.codex_plan._run.restore_interrupted_draft",
+        side_effect=SnapshotRefusedError("ticket id is not a safe identifier"),
+    ):
+        assert h.run().status == "stage_complete"

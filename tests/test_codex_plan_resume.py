@@ -82,6 +82,7 @@ from tests._shared.ticket_context import (
 )
 from tests._ticket_view_helpers import make_task
 from tests._tool_fakes import (
+    CodexAnswer,
     ScriptedCodexRunner,
     plan_sentinel,
     plan_turn_result,
@@ -1269,6 +1270,45 @@ def test_an_accepted_settlement_writes_its_line_and_stamps_the_evidence(
     assert result.resolution_consumed is True
     assert result.resolution_evidence == {"comment_id": "c9", "items": ["A1"]}
     assert "park ordinal: 1" in str(h.plan_calls[0]["stdin"])
+
+
+def test_an_answer_posted_during_the_turn_can_settle_its_item(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4601: the turn reads the ticket itself, so it may read a newer answer."""
+    h = harness()
+    _settle_setup(h)
+    claim = {"item_id": "A2", "token": "ADOPTED", "source": "c10"}
+    sentinel = plan_sentinel(tier="large", ticket_id=TICKET, **_PARK_TURN)
+
+    def reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
+        _snap(
+            h,
+            (
+                ("p1", _PARK_BODY, "2026-11-01T00:00:00Z"),
+                ("c9", f"1: use redis\n{MARKER}", "2026-11-02T00:00:00Z"),
+                ("c10", f"2: use redis\n{MARKER}", "2026-11-03T00:00:00Z"),
+            ),
+        )
+        return plan_turn_result(BODY, sentinel, settlements=[claim])
+
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+    add_stations(h.runner)
+    h.run()
+    assert _book(h).settled == ("A2: ADOPTED",)
+
+
+def test_cw_fetches_no_ticket_text_when_it_has_a_snapshot(
+    harness: Callable[..., Harness],
+) -> None:
+    """The turn reads the ticket; cw's own prefetch is for a missing snapshot."""
+    h = harness()
+    _settle_setup(h)
+    _settling_turn(h, [])
+    add_stations(h.runner)
+    h.run()
+    assert h.plan_calls
+    assert not [argv for argv in h.gh.argvs() if argv[-2:] == ["--json", "body"]]
 
 
 def test_a_rejected_settlement_writes_nothing(harness: Callable[..., Harness]) -> None:

@@ -134,6 +134,13 @@ def test_an_approval_of_another_draft_shows_both_fingerprints(worktree: Path) ->
     assert compute_plan_draft_fingerprint(_LARGE) in text
 
 
+def test_a_fingerprint_with_no_approval_time_is_no_approval(worktree: Path) -> None:
+    fingerprint = compute_plan_draft_fingerprint(_LARGE)
+    seed_queue([make_task(stage=Stage.PLAN, plan_approved_fingerprint=fingerprint)])
+    _write(worktree, _LARGE)
+    assert "### Approval requested" in _text()
+
+
 def test_plan_only_never_prints_a_park(worktree: Path) -> None:
     _write(worktree, _SMALL, _ITEMS)
     text = _text("--plan-only")
@@ -299,6 +306,31 @@ def test_no_printable_decision_park_exits_1(
     result = _invoke("--decision-park")
     assert result.exit_code == 1
     assert needle in result.output
+
+
+def test_a_park_naming_a_lost_finding_exits_1(worktree: Path) -> None:
+    """The item numbers are positional, so a gap would renumber the rest."""
+    _write(worktree, _SMALL)
+    digest = seed_ledger(
+        make_ledger_finding(_FIRST, kind="decision"),
+        ticket_id=ACME_TICKET,
+        client=ACME,
+        decision_park=DecisionPark(
+            ordinal=1, parked_at=_PARKED_AT, finding_ids=(_CARRIED, _FIRST)
+        ),
+    )
+    seed_queue(
+        [
+            make_task(
+                stage=Stage.PLAN,
+                plan_ledger_digest=digest,
+                worktree_path=str(worktree),
+            )
+        ]
+    )
+    result = _invoke("--decision-park")
+    assert result.exit_code == 1
+    assert f"the ledger lacks: {_CARRIED}" in result.output
 
 
 def test_a_row_with_no_worktree_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
