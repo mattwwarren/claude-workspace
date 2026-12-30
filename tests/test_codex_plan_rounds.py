@@ -10,7 +10,6 @@ gate: persistence is modelled by a reply that keeps the original id open.
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -23,7 +22,6 @@ from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH, write_plan_draft
 from cw.codex_plan._revise import REVISION_HEADER
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_review import CODEX_MODEL_CAPACITY
-from cw.codex_runner import CodexRunResult
 from cw.models.operator_resolution import OperatorResolution
 from cw.plan_fingerprint import LeadingBlock, compute_plan_draft_fingerprint
 from cw.plan_ledger import FindingStatus
@@ -46,13 +44,16 @@ from tests._shared.plan_round_harness import (
     RESOLVED_AT as _RESOLVED_AT,
 )
 from tests._shared.plan_round_harness import (
-    comment as _comment,
+    assert_cw_posted_nothing as _assert_cw_posted_nothing,
 )
 from tests._shared.plan_round_harness import (
     conforming as _conforming,
 )
 from tests._shared.plan_round_harness import (
     decision as _decision,
+)
+from tests._shared.plan_round_harness import (
+    elsewhere as _elsewhere,
 )
 from tests._shared.plan_round_harness import (
     errored as _errored,
@@ -65,6 +66,9 @@ from tests._shared.plan_round_harness import (
 )
 from tests._shared.plan_round_harness import (
     must_fix as _must_fix,
+)
+from tests._shared.plan_round_harness import (
+    must_fix_in_summary as _must_fix_in_summary,
 )
 from tests._shared.plan_round_harness import (
     open_reply as _open,
@@ -104,7 +108,7 @@ from tests.test_codex_plan_run import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from tests._tool_fakes import CodexReply
+    from tests._tool_fakes import CodexAnswer, CodexReply
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 __all__ = ["harness"]
@@ -116,26 +120,19 @@ _FINDING_REF = re.compile(r"\[MUST_FIX\] (PF-\S+)")
 
 def _disputing(
     plan_markdown: str, evidence: str
-) -> Callable[[list[str], str | None], CodexRunResult]:
+) -> Callable[[list[str], str | None], CodexAnswer]:
     """A revision reply that disputes every finding its prompt lists.
 
     The ids are random per lineage, so the reply reads them from the prompt.
     """
 
-    def reply(_argv: list[str], stdin: str | None) -> CodexRunResult:
+    def reply(_argv: list[str], stdin: str | None) -> CodexAnswer:
         disputes = [
             {"id": finding_id, "evidence": evidence}
             for finding_id in _FINDING_REF.findall(stdin or "")
         ]
         assert disputes, "the revision prompt listed no finding"
-        return CodexRunResult(
-            returncode=0,
-            stdout="",
-            stderr="",
-            output_file_content=json.dumps(
-                {"plan_markdown": plan_markdown, "disputes": disputes}
-            ),
-        )
+        return revise_turn_result(plan_markdown, disputes=disputes)
 
     return reply
 
@@ -182,8 +179,7 @@ def test_success_in_round_three(harness: Callable[..., Harness]) -> None:
     assert ledger.completed
     assert ledger.round == 4
     assert _gap(ledger).status is FindingStatus.RESOLVED
-    (entry,) = h.entries()
-    assert entry.entry.marker.startswith("plan-")
+    _assert_cw_posted_nothing(h)
 
 
 def test_unresolved_at_the_cap_parks_unconverged(
@@ -203,9 +199,8 @@ def test_unresolved_at_the_cap_parks_unconverged(
         "plan review unresolved after 3 revisions:\n- Plan Reviewer [MUST_FIX] PF-"
     )
     assert "open decisions" not in result.blocker.details
-    text = _comment(h)
-    assert text.startswith("## Blocking Review Findings\n\n")
-    assert f"### {PLAN_REVIEWER} — MUST_FIX\n\n{_gap_line(_gap(ledger))}" in text
+    assert _gap_line(_gap(ledger)) in result.blocker.details
+    _assert_cw_posted_nothing(h)
     assert _errored()[-1]["error_kind"] == "plan_review_unconverged"
     assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
     assert not ledger.completed
@@ -221,8 +216,10 @@ def test_deadlock_before_the_cap_on_an_unchanged_section(
     late_decision = reviewer_reply(
         default_status="open", severity=_MUST_FIX, plan_fields={"kind": "decision"}
     )
-    _stations(h, reviewer=[_must_fix(), _open(), late_decision])
-    _revision(h, revise_turn_result(REVISED))
+    _stations(h, reviewer=[_must_fix_in_summary(), _open(), late_decision])
+    # The second revision changes the file, but not the finding's section.
+    _revision(h, revise_turn_result(REVISED), times=1)
+    _revision(h, revise_turn_result(_elsewhere(REVISED)), times=1)
     result = h.run()
     assert result.blocker is not None
     assert result.blocker.reason == "plan_review_deadlock"
@@ -236,18 +233,7 @@ def test_deadlock_before_the_cap_on_an_unchanged_section(
         f"{PLAN_REVIEWER} deadlock on {gap.id}. Release it with: {_RESOLVE}\n"
         f"{_gap_line(gap)}\n{section}"
     )
-    assert _comment(h) == (
-        "## Blocking Review Findings\n\n"
-        f"### {PLAN_REVIEWER} — deadlock\n\n"
-        f"Release it with: {_RESOLVE}\n\n"
-        f"{_gap_line(gap)}\n"
-        f"  Reviewer evidence: {gap.evidence}\n"
-        "  Planner dispute: none\n"
-        "  Rule: section unchanged across 2 post-revision reviews\n\n"
-        f"{section}\n"
-    )
-    (entry,) = h.entries()
-    assert entry.entry.marker.startswith("blocking-")
+    _assert_cw_posted_nothing(h)
     assert _errored()[-1]["error_kind"] == "plan_review_deadlock"
     assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
 
@@ -267,11 +253,7 @@ def test_a_dispute_held_twice_parks_with_both_sides(
     gap = _gap(_ledger())
     assert gap.dispute_count == 2
     assert gap.dispute_evidence == ("round one evidence", "round two evidence")
-    text = _comment(h)
-    assert "  Planner dispute: round one evidence\n" in text
-    assert "  Planner dispute: round two evidence\n" in text
-    assert "  Rule: dispute held 2 times\n" in text
-    assert "section unchanged" not in text
+    _assert_cw_posted_nothing(h)
 
 
 @freeze_time(_PARKED_AT)
@@ -301,7 +283,7 @@ def test_the_same_dispute_across_dispatches_deadlocks(
     gap = _gap(after)
     assert gap.dispute_count == 2
     assert gap.dispute_evidence == ("round one evidence", "round two evidence")
-    assert "  Rule: dispute held 2 times\n" in "".join(h.entries()[-1].parts)
+    _assert_cw_posted_nothing(h)
 
 
 def test_a_row_resolution_releases_the_deadlock_and_reaches_the_reviewer(
@@ -451,8 +433,8 @@ def test_a_soundness_must_fix_after_a_revision_blocks_at_once(
     assert result.blocker is not None
     assert result.blocker.reason == "plan_unsound"
     assert len(_revision_calls(h)) == 1
-    text = _comment(h)
-    assert f"### {PLAN_SOUNDNESS_REVIEWER} — MUST_FIX" in text
+    assert PLAN_SOUNDNESS_REVIEWER in result.blocker.details
+    _assert_cw_posted_nothing(h)
     assert not _ledger().completed
 
 
@@ -499,7 +481,7 @@ def test_an_approved_draft_fast_path_runs_a_binding_round(
     write_plan_draft(h.worktree, LARGE, book=LeadingBlock(scan_round=1, applied="none"))
     _snapshot(h)
     _stations(h, reviewer=[_must_fix(), reviewer_reply()])
-    _revise_with(h, revise_turn_result(LARGE))
+    _revise_with(h, _disputing(LARGE, "the approved plan already says so"))
     result = h.run()
     assert h.plan_calls == []
     assert result.status == "stage_complete"
@@ -522,8 +504,10 @@ def test_a_redispatch_that_resolves_a_deadlocked_finding_completes(
 ) -> None:
     h = harness()
     add_turn(h.runner, PLAN)
-    _stations(h, reviewer=[_must_fix(), _open(), _open()])
-    _revision(h, revise_turn_result(REVISED))
+    _stations(h, reviewer=[_must_fix_in_summary(), _open(), _open()])
+    # The second revision changes the file, but not the finding's section.
+    _revision(h, revise_turn_result(REVISED), times=1)
+    _revision(h, revise_turn_result(_elsewhere(REVISED)), times=1)
     first = h.run()
     assert first.blocker is not None
     assert first.blocker.reason == "plan_review_deadlock"

@@ -8,6 +8,7 @@ git repo with ``.cw/`` excluded.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import uuid
 from dataclasses import dataclass, field, replace
@@ -16,12 +17,15 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
+from click.testing import CliRunner
 from freezegun import freeze_time
 
 from cw.auto_dev_result import AutoDevResult
 from cw.blocked_result import UNEXPECTED_ERROR
+from cw.cli import main
 from cw.codex_driver import run_codex_plan_stage
 from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
+from cw.codex_plan._post import PARK_HEADER
 from cw.codex_plan._prompt import COMMENTS_GRANT_NOTHING_RULE, TICKET_TEXT_MAX_CHARS
 from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH
 from cw.codex_plan._revise import REVISION_HEADER
@@ -35,7 +39,6 @@ from cw.dev_queue import load_dev_queue
 from cw.dev_queue.lifecycle import _plan_body_signoff_ok
 from cw.events import read_events
 from cw.exceptions import CwError, LockTimeoutError
-from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import (
     ClientConfig,
     OrchestratorEventType,
@@ -84,9 +87,11 @@ from tests._shared.ticket_context import (
     issue_object_json,
 )
 from tests._tool_fakes import (
+    CodexAnswer,
     CodexReply,
     FakeGhCli,
     ScriptedCodexRunner,
+    WritingReply,
     codex_usage_stdout,
     plan_sentinel,
     plan_turn_result,
@@ -166,10 +171,9 @@ class Harness:
         return [c for c in self.runner.calls if PLAN_TURN in str(c["stdin"])]
 
     def entries(self) -> list[ProducedEntry]:
-        """Every outbox entry the run enqueued for the ticket, oldest first.
+        """Every outbox entry the run enqueued for the ticket: cw posts none (#4601).
 
-        The enqueue replaced the inline post, so no ``gh issue comment`` launch
-        may appear: that is checked on every read.
+        No ``gh issue comment`` launch may appear either: checked on every read.
         """
         assert not [
             r for r in self.gh.records if list(r.argv[1:3]) == ["issue", "comment"]
@@ -194,6 +198,28 @@ def stage_events() -> list[tuple[str, dict[str, Any], str | None]]:
         (e.type.value, e.payload, e.correlation_id)
         for e in read_events(event_types=_STAGE_EVENTS)
     ]
+
+
+def plan_comment_text(h: Harness, *flags: str) -> str:
+    """What ``cw plan-comment`` prints in the run's worktree, as a turn runs it."""
+    lookup = (
+        contextlib.nullcontext()
+        if h.client is None
+        else patch("cw.cli._context_client.get_client", return_value=h.client)
+    )
+    with lookup, contextlib.chdir(h.worktree):
+        printed = CliRunner().invoke(
+            main, ["plan-comment", TICKET, "-c", "test", *flags]
+        )
+    assert printed.exit_code == 0, printed.output
+    return printed.stdout
+
+
+def park_text(h: Harness, *flags: str) -> str:
+    """:func:`plan_comment_text`, which must be a park."""
+    text = plan_comment_text(h, *flags)
+    assert text.startswith(PARK_HEADER)
+    return text
 
 
 def script_gh(
@@ -228,7 +254,8 @@ def add_turn(
 
 def _failed_revision(runner: ScriptedCodexRunner) -> ScriptedCodexRunner:
     """A Plan Reviewer revision whose text fails the Working-plan rule (#3464)."""
-    return runner.add(stdin_contains(REVISION_HEADER), revise_turn_result(SMALL_PLAN))
+    text = SMALL_PLAN.replace("Add the widget.", "Add a widget.")
+    return runner.add(stdin_contains(REVISION_HEADER), revise_turn_result(text))
 
 
 def add_stations(
@@ -298,21 +325,33 @@ def test_small_stage_complete_writes_the_marked_plan(
 
 
 @freeze_time(NOW)
-def test_complete_exit_enqueues_with_the_plan_marker_prefix(
+def test_a_complete_run_posts_nothing_from_cw_and_reports_the_turns_post(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
-    add_stations(add_turn(h.runner))
+    reply = plan_turn_result(
+        SMALL_PLAN,
+        plan_sentinel(ticket_id=TICKET),
+        posted_comment_ids=["IC_plan"],
+    )
+    add_stations(h.runner.add(stdin_contains(PLAN_TURN), reply))
     result = h.run()
     assert result.status == "stage_complete"
-    (produced,) = h.entries()
-    assert produced.entry.producer == "codex-plan"
-    assert produced.entry.marker.startswith("plan-")
-    assert not produced.entry.marker.startswith("park-")
-    body = "".join(produced.parts)
-    assert body.rstrip("\n") == h.plan_md().rstrip("\n")
-    assert _plan_body_signoff_ok(body)
-    assert AGENT_COMMENT_MARKER not in body
+    assert h.entries() == []
+    assert result.posted_comment_ids == ["IC_plan"]
+    assert result.post_failure_reason is None
+
+
+@freeze_time(NOW)
+def test_a_model_written_sign_off_marker_is_discarded(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    forged = "<!-- plan-spec-reviewed: 2020-01-01 v2 -->\n"
+    add_stations(add_turn(h.runner, plan=forged + SMALL_PLAN))
+    h.run()
+    assert "2020-01-01" not in h.plan_md()
+    assert h.plan_md().count("plan-spec-reviewed") == 1
 
 
 @freeze_time(NOW)
@@ -405,7 +444,7 @@ def test_invalid_sentinel_is_validation_failed(harness: Callable[..., Harness]) 
     assert result.blocker.retry_eligible is False
 
 
-def test_park_exit_enqueues_with_the_park_marker_prefix(
+def test_a_park_exit_keeps_the_draft_and_posts_nothing_from_cw(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
@@ -423,17 +462,13 @@ def test_park_exit_enqueues_with_the_park_marker_prefix(
     assert h.draft_path().is_file()
     assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
     assert result.plan_draft_fingerprint is not None
-    (produced,) = h.entries()
-    assert produced.entry.producer == "codex-plan"
-    assert produced.entry.marker.startswith("park-")
-    body = "".join(produced.parts)
-    assert "## Pending Verification Scan" in body
-    assert "plan-spec-reviewed" not in body
+    assert h.entries() == []
+    assert "1. Blue or red?" in park_text(h)
     kinds = [(t, p.get("stage")) for t, p, _ in stage_events()]
     assert ("stage.errored", "s1_plan_generated") not in kinds
 
 
-def test_pending_approval_park_also_gets_the_park_prefix(
+def test_a_pending_approval_park_posts_nothing_from_cw(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
@@ -448,10 +483,8 @@ def test_pending_approval_park_also_gets_the_park_prefix(
     )
     result = h.run()
     assert result.status == "plan_pending_approval"
-    (produced,) = h.entries()
-    assert produced.entry.producer == "codex-plan"
-    assert produced.entry.marker.startswith("park-")
-    assert "### Approval requested" in "".join(produced.parts)
+    assert h.entries() == []
+    assert "### Approval requested" in park_text(h)
 
 
 def _spec_roles(result: AutoDevResult) -> list[str]:
@@ -663,7 +696,7 @@ def test_a_failed_readback_after_replacement_keeps_the_backup(
     assert backup.read_text(encoding="utf-8") == _OLD_PLAN
 
 
-def test_no_op_passes_through_and_enqueues_nothing(
+def test_no_op_passes_through_and_leaves_no_draft(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
@@ -946,27 +979,6 @@ def test_an_event_write_failure_is_swallowed(
     with patch("cw.codex_review_signals.record_event", side_effect=OSError("disk")):
         result = h.run()
     assert result.status == "stage_complete"
-
-
-def test_an_enqueue_fault_leaves_the_result_and_plan(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    add_stations(add_turn(h.runner))
-    with patch("cw.outbox_producer.enqueue", side_effect=OSError("disk")):
-        result = h.run()
-    assert result.status == "stage_complete"
-    assert persisted_result() == result
-    assert _plan_body_signoff_ok(h.plan_md())
-    (task,) = load_dev_queue().tasks
-    assert task.status is QueueItemStatus.RUNNING
-    assert h.entries() == []
-    (event,) = read_events(
-        event_types=[OrchestratorEventType.REVIEW_VERDICT_COMMENT_SKIPPED]
-    )
-    assert event.payload["reason"] == "outbox_enqueue_failed"
-    assert event.payload["kind"] == "plan"
-    assert event.payload["entry_id"] is None
 
 
 def test_prefetch_failure_is_plan_missing_context(
@@ -1354,7 +1366,7 @@ def test_github_and_unset_launch_with_no_mcp_tool(
     argv = call["argv"]
     assert isinstance(argv, list)
     assert not any("enabled_tools" in a for a in argv)
-    assert "=== BEGIN CW-INJECTED: Ticket ===" in str(call["stdin"])
+    assert "=== BEGIN CW-INJECTED: Ticket ===" not in str(call["stdin"])
 
 
 # --- run-time delivery of operator resolutions --------------------------------
@@ -1513,7 +1525,9 @@ def _priced_config() -> StageExecutorConfig:
     )
 
 
-def _with_usage(reply: CodexRunResult) -> CodexRunResult:
+def _with_usage(reply: CodexAnswer) -> CodexAnswer:
+    if isinstance(reply, WritingReply):
+        return replace(reply, result=replace(reply.result, stdout=_USAGE_STDOUT))
     return replace(reply, stdout=_USAGE_STDOUT)
 
 
@@ -1595,8 +1609,8 @@ def test_a_turn_without_usage_is_unavailable_with_a_friction_token(
 # --- the read-only turn guard (#4249) ----------------------------------------
 
 
-def _writing(repo: Path, reply: CodexRunResult) -> Callable[..., CodexRunResult]:
-    def _reply(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+def _writing(repo: Path, reply: CodexAnswer) -> Callable[..., CodexAnswer]:
+    def _reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
         (repo / "stray.txt").write_text("wrote\n", encoding="utf-8")
         return reply
 
@@ -1636,36 +1650,23 @@ _PARK_TURN: dict[str, Any] = {
     "ambiguities": [{"question": "Blue or red?"}],
     "next_actions": ["user_resolve_ambiguities"],
 }
-_FAILURES_HEADER = "### Advisory run failures\n\n"
 _RESTORED_TOKEN = f"{PLAN_STATION_WRITE_RESTORED_PREFIX}{PLAN_REVIEWER}"
 
 
-def _switching(repo: Path, reply: CodexRunResult) -> Callable[..., CodexRunResult]:
+def _switching(repo: Path, reply: CodexAnswer) -> Callable[..., CodexAnswer]:
     """A station whose write the guard cannot restore."""
 
-    def _reply(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+    def _reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
         switch_branch_write(repo)
         return reply
 
     return _reply
 
 
-def park_text(h: Harness) -> str:
-    """The one park comment the run enqueued."""
-    (entry,) = h.entries()
-    assert entry.entry.marker.startswith("park-")
-    return "".join(entry.parts)
-
-
-def failure_lines(text: str) -> list[str]:
-    """The ``### Advisory run failures`` lines of a park comment."""
-    return text.split(_FAILURES_HEADER, 1)[1].split("\n\n", 1)[0].splitlines()
-
-
 def test_an_advisory_station_write_that_is_restored_keeps_the_park(
     harness: Callable[..., Harness],
 ) -> None:
-    """#4397 R7: restored, so the park posts and records the reverted write."""
+    """#4397 R7: restored, so the run parks and records the reverted write."""
     h = harness()
     add_stations(
         add_turn(h.runner, **_PARK_TURN),
@@ -1676,11 +1677,6 @@ def test_an_advisory_station_write_that_is_restored_keeps_the_park(
 
     assert result.status == "ambiguities_pending_resolution"
     assert result.friction_highlights.count(_RESTORED_TOKEN) == 1
-    text = park_text(h)
-    (line,) = failure_lines(text)
-    assert line.startswith(f"- {_RESTORED_TOKEN}")
-    assert "`cw event tail --type read_only_role.refused`" in line
-    assert "stray.txt" in text
     assert not (h.worktree / "stray.txt").exists()
     [(payload, correlation)] = _refusal_events()
     assert correlation == TICKET
@@ -1868,7 +1864,7 @@ def test_an_untrusted_ledger_keeps_an_advisory_park(
     status: str,
     reason: str | None,
 ) -> None:
-    """#4397 R1, R2: noted in the park comment and in the friction."""
+    """#4397 R1, R2: noted in the friction."""
     h = harness(task_updates={"plan_ledger_digest": _UNTRUSTED_DIGEST})
     add_stations(add_turn(h.runner, **turn))
     result = h.run()
@@ -1879,7 +1875,6 @@ def test_an_untrusted_ledger_keeps_an_advisory_park(
         f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}LedgerUntrustedError",
     ]
     assert [t for t in result.friction_highlights if t in tokens] == tokens
-    assert failure_lines(park_text(h)) == [f"- {token}" for token in tokens]
     assert _ledger_row().plan_ledger_digest == _UNTRUSTED_DIGEST
 
 
@@ -1965,7 +1960,6 @@ def test_a_failed_advisory_ledger_write_is_a_friction_token(
     assert result.status == "ambiguities_pending_resolution"
     token = f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}OSError"
     assert _not_recorded(result) == [token]
-    assert failure_lines(park_text(h)) == [f"- {token}"]
 
 
 _UNPARSEABLE = CodexRunResult(
@@ -1983,7 +1977,6 @@ def test_an_unusable_advisory_review_is_recorded_like_the_claude_lane(
     assert result.status == "ambiguities_pending_resolution"
     token = f"{ADVISORY_UNUSABLE_PREFIX}reviewer_output_unparseable"
     assert result.friction_highlights.count(token) == 1
-    assert failure_lines(park_text(h)) == [f"- {token}"]
 
 
 def test_an_unusable_binding_review_has_no_advisory_token(
@@ -1996,15 +1989,6 @@ def test_an_unusable_binding_review_has_no_advisory_token(
     assert not [
         t for t in result.friction_highlights if t.startswith(ADVISORY_UNUSABLE_PREFIX)
     ]
-
-
-def test_a_park_with_no_failure_has_no_failures_section(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    add_stations(add_turn(h.runner, **_PARK_TURN))
-    h.run()
-    assert "Advisory run failures" not in park_text(h)
 
 
 @freeze_time(NOW)
