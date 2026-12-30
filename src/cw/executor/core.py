@@ -12,6 +12,7 @@ import subprocess
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, runtime_checkable
 
+from cw import __version__
 from cw.auto_dev_result import AutoDevResult
 from cw.blocked_result import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR
 from cw.codex_review._const import _CODEX_VERSION_RE
@@ -452,6 +453,7 @@ def _create_executor_session(
         worktree_path=worktree,
         stage=stage,
         lane=task.lane,
+        cw_version=__version__,
     )
     with sessions_lock():
         state = load_state()

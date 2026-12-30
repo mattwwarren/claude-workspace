@@ -18,6 +18,7 @@ import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
+from cw import __version__
 from cw.config import _load_concurrency_overrides
 from cw.dev_queue import (
     _impl_bypass_plan_available,
@@ -573,6 +574,7 @@ def _finish_launched_task(
             "client": client.name,
             "session_id": session_id,
             "lane": task.lane,
+            "cw_version": __version__,
         },
     )
 

@@ -9,6 +9,7 @@ import subprocess
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from cw import __version__
 from cw._text import redact
 from cw.atomic import atomic_write_text
 from cw.auto_dev_result import AUTO_DEV_RESULT_CURRENT_SCHEMA_VERSION
@@ -692,6 +693,7 @@ def spawn_create_impl(
         # Staged-pipeline spawns carry their stage; task-less ones stay None.
         stage=task.stage if task is not None else None,
         is_orchestrator=orchestrator,
+        cw_version=__version__,
     )
     if session_id is not None:
         sess.id = session_id
