@@ -111,7 +111,7 @@ def test_a_capable_probe_resets_the_streak(
         lambda: CodexCapabilityDiagnosis(None, "codex-cli 0.136.0"),
     )
     monkeypatch.setattr(
-        "cw.dispatch.claim.preflight_reach.resolve_executor_config",
+        "cw.executor._resolve.resolve_executor_config",
         lambda *_a, **_k: StageExecutorConfig(backend=CODEX_BACKEND),
     )
 

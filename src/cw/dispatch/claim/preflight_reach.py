@@ -29,7 +29,7 @@ from cw.dispatch.claim.codex_capability import _cached_codex_capability_diagnosi
 from cw.dispatch.claim.events import _emit_codex_usage_limited_skip_event
 from cw.dispatch.claim.outcome import park_before_spawn, reset_park_streak
 from cw.dispatch.claim.scope_recovery_gate import hold_unready_scope_recovery
-from cw.executor import resolve_executor_config
+from cw.executor import resolve_executor_config, stage_runs_on_codex
 from cw.models import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
@@ -394,11 +394,6 @@ def resolve_binding_hits(
     return hits
 
 
-def _stage_runs_on_codex(task: TicketTask, client: ClientConfig) -> bool:
-    """Whether *task*'s current stage resolves to the codex backend."""
-    return resolve_executor_config(task.stage, task, client).backend == CODEX_BACKEND
-
-
 def skip_for_codex_usage_limit(
     task: TicketTask,
     *,
@@ -419,7 +414,7 @@ def skip_for_codex_usage_limit(
     """
     if until is None or now >= until:
         return False
-    if not _stage_runs_on_codex(task, client):
+    if not stage_runs_on_codex(task, client):
         return False
     _emit_codex_usage_limited_skip_event(client_name, task.ticket_id)
     return True
@@ -440,7 +435,7 @@ def preflight_before_spawn(
     held = hold_unready_scope_recovery(task, client)
     if held is not None:
         return held
-    if not _stage_runs_on_codex(task, client):
+    if not stage_runs_on_codex(task, client):
         return None
     probe = _cached_codex_capability_diagnosis()
     if probe.diagnosis is None:
