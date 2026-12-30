@@ -6,11 +6,11 @@ worktree. On a ``github-issues`` client cw fetches the issue itself; on any
 other tracker (including an unset one, strictly by ``resolve_tracker``) it reads
 one cw-defined stdin document (``--from-json -``), which is model-reported.
 
-The command also reports, per comment, which purposes it binds for and why
-(``trust``, RFC 0028 H1). When cw's state cannot be written, or its queue row
-cannot be locked or keeps changing, the run still succeeds: ``recorded`` is
-false, the report is complete, and the submission is left in ``.cw/`` for cw to
-record later (:mod:`cw.ticket_snapshot._pending`).
+The command also reports, per comment, whether it is the binding pre-flight
+resolutions and why (``trust``, RFC 0028 C1). When cw's state cannot be written,
+or its queue row cannot be locked or keeps changing, the run still succeeds:
+``recorded`` is false, the report is complete, and the submission is left in
+``.cw/`` for cw to record later (:mod:`cw.ticket_snapshot._pending`).
 
 Exit codes: 0 ok, 1 refused (a ``CwError``: bad input, no fetchable ticket,
 size cap, nothing writable under ``.cw/``), 2 usage.
@@ -153,7 +153,7 @@ def _row_claims(snapshot: TicketSnapshot) -> _Claims:
 
 
 def _posted_claims(posted: Sequence[str]) -> _Claims:
-    """``--posted-id`` as claims: the caller can only take grants away."""
+    """``--posted-id`` as claims: they can only stop a comment from binding."""
     ids = normalize_posted_comment_ids(list(posted))
     return _Claims(frozenset(ids), any(not is_node_id(value) for value in ids))
 
@@ -312,7 +312,8 @@ def _trust(
     "snapshot",
     help=(
         "Snapshot TICKET into the store and render .cw/context.json here."
-        " It reports which comments bind. It does not detect omitted comments,"
+        " It reports which comment binds as the pre-flight resolutions, and why"
+        " the others do not. It does not detect omitted comments,"
         " altered text or a misreported author id."
     ),
 )
@@ -332,9 +333,9 @@ def _trust(
     "posted_id",
     multiple=True,
     help=(
-        "Id of a comment this session posted; it then grants nothing. Repeatable."
-        " On GitHub pass the comment's node id: any other form withholds"
-        " approvals and answers from every comment."
+        "Id of a comment this session posted; it then never binds as resolutions."
+        " Repeatable. On GitHub pass the comment's node id: with any other form"
+        " no comment binds."
     ),
 )
 @handle_errors

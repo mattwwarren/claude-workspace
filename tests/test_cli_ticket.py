@@ -57,7 +57,7 @@ def _invoke(*args: str, stdin: str | None = None) -> Any:
     return CliRunner().invoke(main, ["ticket", "snapshot", *args], input=stdin)
 
 
-#: The one comment that grants: any commenter off GitHub, the repo's own on it.
+#: The one comment that binds: any commenter off GitHub, the repo's own on it.
 _RESOLUTIONS_COMMENT = f"a comment\n{RESOLUTIONS_MARKER}"
 
 
@@ -324,9 +324,11 @@ def _report(*args: str, stdin: str | None = None) -> dict[str, Any]:
     return payload
 
 
-def _grants(payload: dict[str, Any]) -> list[str]:
+def _reason(payload: dict[str, Any]) -> str:
+    """Why the one comment binds as the pre-flight resolutions, or does not."""
     (entry,) = payload["trust"]["comments"]
-    return list(entry["grants"])
+    assert entry["binding"] is (entry["reason"] == "bound")
+    return str(entry["reason"])
 
 
 def _github_envelope(monkeypatch: pytest.MonkeyPatch, *, comment_id: str) -> None:
@@ -360,34 +362,30 @@ def test_json_keys_and_types(operator_client: Path, worktree: Path) -> None:
         "trust": dict,
     }
     assert (payload["recorded"], payload["row_found"]) == (True, True)
-    trust = payload["trust"]
-    assert trust["operator_ids_configured"] is True
-    assert trust["purposes"] == [
-        "operator_text",
-        "constraints",
-        "preflight_resolutions",
-    ]
-    (entry,) = trust["comments"]
-    assert entry["grants"] == []
+    assert payload["trust"] == {
+        "body_resolutions_bind": True,
+        "comments": [{"id": "c1", "binding": False, "reason": "not_resolutions"}],
+    }
     text = json.dumps(payload)
     assert "secret words" not in text
     assert "Ada Name" not in text
 
 
-def test_no_operator_ids_is_reported(linear_client: Path, worktree: Path) -> None:
-    payload = _report(stdin=_doc(_comment()))
-    assert payload["trust"]["operator_ids_configured"] is False
-    (entry,) = payload["trust"]["comments"]
-    assert (entry["holds"], entry["grants"]) == (True, [])
-    # No queue row for the ticket: that is known, not unreadable.
+def test_a_missing_row_is_known_and_not_unreadable(
+    linear_client: Path, worktree: Path
+) -> None:
+    payload = _report(stdin=_stdin_doc())
     assert payload["row_found"] is False
+    assert _reason(payload) == "bound"
 
 
 def test_help_names_what_is_not_detected() -> None:
     text = " ".join(_invoke("--help").output.split())
+    assert "it then never binds as resolutions" in text
     assert (
-        "It reports which comments bind. It does not detect omitted comments,"
-        " altered text or a misreported author id."
+        "It reports which comment binds as the pre-flight resolutions, and why the"
+        " others do not. It does not detect omitted comments, altered text or a"
+        " misreported author id."
     ) in text
 
 
@@ -486,10 +484,10 @@ def test_a_read_only_state_directory_is_not_a_failure(
     finally:
         directory.chmod(mode)
     assert payload["recorded"] is False
-    assert _grants(payload) == ["preflight_resolutions"]
+    assert _reason(payload) == "bound"
 
 
-def test_an_unreadable_queue_withholds_grants_and_keeps_objections(
+def test_an_unreadable_queue_leaves_the_comment_undetermined(
     operator_client: Path, worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for module in (cli_ticket, _record):
@@ -498,21 +496,19 @@ def test_an_unreadable_queue_withholds_grants_and_keeps_objections(
     assert payload["recorded"] is False
     assert payload["row_found"] is None
     assert payload["previous_digest"] is None
-    (entry,) = payload["trust"]["comments"]
-    assert (entry["holds"], entry["grants"]) == (True, [])
-    assert entry["bindings"]["preflight_resolutions"]["reason"] == "undetermined"
+    assert _reason(payload) == "undetermined"
 
 
-def test_unreadable_claims_withhold_grants_of_a_recorded_run(
+def test_unreadable_claims_withhold_binding_of_a_recorded_run(
     operator_client: Path, worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(cli_ticket, "load_dev_queue", _raise(OSError("denied")))
     payload = _report(stdin=_stdin_doc())
     assert payload["recorded"] is True
-    assert _grants(payload) == []
+    assert _reason(payload) == "undetermined"
 
 
-def test_a_row_that_became_unreadable_during_the_run_withholds_grants(
+def test_a_row_that_became_unreadable_during_the_run_withholds_binding(
     operator_client: Path, worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     states = iter(
@@ -525,7 +521,7 @@ def test_a_row_that_became_unreadable_during_the_run_withholds_grants(
         cli_ticket, "previous_snapshot_status", lambda *_a: next(states)
     )
     _refuse_record(monkeypatch, "store_write")
-    assert _grants(_report(stdin=_stdin_doc())) == []
+    assert _reason(_report(stdin=_stdin_doc())) == "undetermined"
 
 
 def test_two_unrecorded_runs_still_see_the_author_conflict(
@@ -536,9 +532,7 @@ def test_two_unrecorded_runs_still_see_the_author_conflict(
     # The contradicted id is absent from the run in between.
     _report(stdin=_doc())
     payload = _report(stdin=_stdin_doc(OPERATOR_ID))
-    (entry,) = payload["trust"]["comments"]
-    assert entry["author_conflict"] is True
-    assert entry["grants"] == []
+    assert _reason(payload) == "author_conflict"
 
 
 def test_an_unrecorded_run_sees_a_conflict_with_the_row(
@@ -548,7 +542,7 @@ def test_an_unrecorded_run_sees_a_conflict_with_the_row(
     first = _report(stdin=_stdin_doc("u2"))
     _refuse_record(monkeypatch, "store_write")
     payload = _report(stdin=_stdin_doc(OPERATOR_ID))
-    assert payload["trust"]["comments"][0]["author_conflict"] is True
+    assert _reason(payload) == "author_conflict"
     assert payload["previous_digest"] == first["snapshot_digest"]
 
 
@@ -556,8 +550,12 @@ def test_one_unrecorded_document_contradicting_itself_is_flagged(
     operator_client: Path, worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _refuse_record(monkeypatch, "store_write")
-    payload = _report(stdin=_doc(_comment(), _comment(author_id="u2")))
-    assert [e["author_conflict"] for e in payload["trust"]["comments"]] == [True, True]
+    marked = {"body": _RESOLUTIONS_COMMENT}
+    payload = _report(
+        stdin=_doc(_comment(**marked), _comment(author_id="u2", **marked))
+    )
+    reasons = [entry["reason"] for entry in payload["trust"]["comments"]]
+    assert reasons == ["author_conflict", "author_conflict"]
 
 
 def test_a_refused_pending_document_is_kept_and_does_not_stop_the_run(
@@ -640,39 +638,36 @@ def test_an_unrecorded_run_says_when_no_hook_will_record_it(
 # --- --posted-id and the row's own claims ---
 
 
-def test_posted_id_takes_the_grants_of_that_comment(
+def test_posted_id_stops_that_comment_from_binding(
     operator_client: Path, worktree: Path
 ) -> None:
     payload = _report("--posted-id", "c1", "--posted-id", " ", stdin=_stdin_doc())
-    assert _grants(payload) == []
-    (entry,) = payload["trust"]["comments"]
-    assert entry["holds"] is True
-    assert entry["bindings"]["preflight_resolutions"]["reason"] == "claimed"
+    assert _reason(payload) == "claimed"
 
 
-def test_posted_id_never_adds_a_grant(linear_client: Path, worktree: Path) -> None:
-    assert _grants(_report("--posted-id", "c1", stdin=_stdin_doc())) == []
+def test_posted_id_never_makes_a_comment_bind(
+    linear_client: Path, worktree: Path
+) -> None:
+    payload = _report("--posted-id", "c1", stdin=_doc(_comment()))
+    assert _reason(payload) == "not_resolutions"
 
 
-def test_a_non_node_posted_id_holds_every_grant_on_github_only(
+def test_a_non_node_posted_id_holds_every_comment_on_github(
     github_client: Path, worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bind_operators(github_client, bindings_github_cli(operator_ids=[OPERATOR_ID]))
     _github_envelope(monkeypatch, comment_id=NODE_ID)
-    assert _grants(_report()) == ["preflight_resolutions"]
-    assert _grants(_report("--posted-id", "IC_other")) == ["preflight_resolutions"]
+    assert _reason(_report()) == "bound"
+    assert _reason(_report("--posted-id", "IC_other")) == "bound"
     url = "https://github.com/o/r/issues/7#issuecomment-1"
-    held = _report("--posted-id", url)
-    assert _grants(held) == []
-    (entry,) = held["trust"]["comments"]
-    assert entry["bindings"]["preflight_resolutions"]["reason"] == "claim_held"
+    assert _reason(_report("--posted-id", url)) == "claim_held"
 
 
 def test_an_unrelated_posted_id_does_not_hold_off_github(
     operator_client: Path, worktree: Path
 ) -> None:
     payload = _report("--posted-id", "c9", stdin=_stdin_doc())
-    assert _grants(payload) == ["preflight_resolutions"]
+    assert _reason(payload) == "bound"
 
 
 def test_claims_on_any_row_of_the_ticket_count(
@@ -683,10 +678,10 @@ def test_claims_on_any_row_of_the_ticket_count(
         ClaimedComment(comment_id="c1", session_id="s", stage=older.stage)
     ]
     seed_queue([older, make_task(ticket_id=GH_TICKET)])
-    assert _grants(_report(stdin=_stdin_doc())) == []
+    assert _reason(_report(stdin=_stdin_doc())) == "claimed"
 
 
-def test_an_unresolved_claim_on_the_row_holds_grants_on_github(
+def test_an_unresolved_claim_on_the_row_holds_every_comment_on_github(
     github_client: Path, worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bind_operators(github_client, bindings_github_cli(operator_ids=[OPERATOR_ID]))
@@ -696,7 +691,7 @@ def test_an_unresolved_claim_on_the_row_holds_grants_on_github(
         ClaimedComment(comment_id="12345", session_id="s", stage=row.stage)
     ]
     seed_queue([row])
-    assert _grants(_report()) == []
+    assert _reason(_report()) == "claim_held"
 
 
 def test_a_claim_stored_during_the_run_still_subtracts(
@@ -716,7 +711,7 @@ def test_a_claim_stored_during_the_run_still_subtracts(
         return record
 
     monkeypatch.setattr(cli_ticket, "record_snapshot", _record_then_claim)
-    assert _grants(_report(stdin=_stdin_doc())) == []
+    assert _reason(_report(stdin=_stdin_doc())) == "claimed"
 
 
 # --- a GitHub client never reads what a session left ---
@@ -735,7 +730,7 @@ def test_github_ignores_a_forged_submission(
     monkeypatch.setattr(_pending, "_open_submission", _raise(AssertionError("opened")))
     payload = _report()
     assert [e["id"] for e in payload["trust"]["comments"]] == [NODE_ID]
-    assert _grants(payload) == ["preflight_resolutions"]
+    assert _reason(payload) == "bound"
     stored = read(queue_row(GH_TICKET))
     assert stored is not None
     assert [(c.id, c.author_conflict) for c in stored.comments] == [(NODE_ID, False)]
@@ -788,42 +783,31 @@ def test_an_unset_tracker_binds_no_resolutions_and_says_why(
     """The stdin document carries no association, and nothing says who may write."""
     bind_operators(linear_client, bindings_github_cli(operator_ids=[OPERATOR_ID]))
     (linear_client / ".claude" / "project-config.yaml").unlink()
-    trust = _report(stdin=_marked_doc())["trust"]
-    (entry,) = trust["comments"]
-    assert entry["grants"] == []
-    for purpose in ("preflight_resolutions", "constraints"):
-        assert entry["bindings"][purpose] == {
-            "binds": False,
-            "reason": "association_unknown",
-        }
-    assert trust["body_resolutions_bind"] is False
-    assert trust["body_resolutions_reason"] == "association_unknown"
+    payload = _report(stdin=_marked_doc())
+    assert _reason(payload) == "association_unknown"
+    assert payload["trust"]["body_resolutions_bind"] is False
 
 
 def test_a_declared_non_github_tracker_binds_any_commenter_and_the_body(
     linear_client: Path, worktree: Path
 ) -> None:
-    trust = _report(stdin=_marked_doc())["trust"]
-    (entry,) = trust["comments"]
-    assert entry["grants"] == ["preflight_resolutions"]
-    assert trust["body_resolutions_bind"] is True
-    assert trust["body_resolutions_reason"] == "bound"
+    payload = _report(stdin=_marked_doc())
+    assert _reason(payload) == "bound"
+    assert payload["trust"]["body_resolutions_bind"] is True
 
 
 @pytest.mark.parametrize(
-    ("association", "reason"), [("COLLABORATOR", "bound"), ("NONE", "author_untrusted")]
+    ("association", "binds"), [("COLLABORATOR", True), ("NONE", False)]
 )
 def test_github_reports_the_issue_authors_association(
     github_client: Path,
     worktree: Path,
     monkeypatch: pytest.MonkeyPatch,
     association: str,
-    reason: str,
+    binds: bool,
 ) -> None:
     _github_envelope(monkeypatch, comment_id=NODE_ID)
     FakeGhCli().reply(
         *issue_api_args(GH_TICKET), stdout=issue_object_json(association)
     ).install(monkeypatch)
-    trust = _report()["trust"]
-    assert trust["body_resolutions_reason"] == reason
-    assert trust["body_resolutions_bind"] is (reason == "bound")
+    assert _report()["trust"]["body_resolutions_bind"] is binds

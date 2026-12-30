@@ -22,8 +22,8 @@ non-GitHub one (:attr:`SnapshotContext.declared_non_github`), so a default conte
 binds nothing. ``operator_ids`` are not read. The newest one, the last in snapshot
 order, wins.
 
-:attr:`Purpose.OPERATOR_TEXT` is context for a prompt and what may hold a stage. It
-has two rule sets, chosen by :attr:`SnapshotContext.github` (``resolve_tracker``
+:attr:`Purpose.OPERATOR_TEXT` is context for a prompt. It has two rule sets, chosen
+by :attr:`SnapshotContext.github` (``resolve_tracker``
 equals ``github-issues``; an unset tracker is NOT GitHub):
 
 - GitHub: every comment that is not agent-authored and not blank.
