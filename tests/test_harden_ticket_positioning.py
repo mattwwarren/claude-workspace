@@ -56,6 +56,13 @@ def test_harden_reactive_trigger_unchanged() -> None:
     assert "don't just re-dispatch and hope" in content
 
 
+def test_harden_comment_is_only_for_an_unparked_row() -> None:
+    """#4646: a parked row takes its answer from the row command."""
+    content = _normalized("harden-ticket/SKILL.md")
+    assert "The comment is for before a row is parked" in content
+    assert "a parked row is answered with `cw dev-queue resolve" in content
+
+
 def test_harden_description_reflects_targeted_default() -> None:
     """The skill's trigger description no longer claims every non-trivial ticket."""
     content = _normalized("harden-ticket/SKILL.md")

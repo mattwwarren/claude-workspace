@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Approving or answering in a ticket comment no longer works, on any lane.** Approve a plan with `cw dev-queue approve <ticket> -c <client>` and answer a parked plan with `cw dev-queue resolve <ticket> -c <client>`. Decisions recorded only in comments no longer apply: an approval, a settled item, a send-back or an objection in a comment is context, and no stage edits, approves, settles or re-opens work because of one. The pre-flight resolutions comment still binds (#4646).
+- **A Large plan found on a ticket needs a row approval.** It is still extracted and used as the plan text, but writing it on the ticket no longer approves it: it parks `plan_pending_approval` for `cw dev-queue approve`. A Small one still runs on (#4646).
+- `cw ticket snapshot --json` has a new `trust` shape: `{body_resolutions_bind, comments: [{id, binding, reason}]}`. `operator_ids_configured`, `body_resolutions_reason`, `purposes` and the per-comment `agent_authored`, `author_conflict`, `pipeline_header`, `plan_of_record`, `holds`, `grants` and `bindings` are gone, with no compatibility path (#4646).
+- The codex PLAN park comment names only `cw dev-queue resolve` as the way to answer (#4646).
+- **Upgrade order:** pause dispatch, install this cw, then merge the default branch into in-flight branches and worktrees. In a mixed state (old docs with this cw, or these docs with an older cw), a run stops with "upgrade cw" only when the ticket body, or a comment without the agent marker, carries the pre-flight resolutions marker. Any other ticket adds a `ticket-helper-outdated:` friction line, binds no comment and continues. With these docs the check runs at PLAN (#4646).
+
+### Removed
+
+- The `destructive_directive_requires_operator` blocker reason and the park behind it. A comment directs nothing, so there is no directive to park; the harness's own permission checks still cover force-push and branch deletion (#4646).
+- Plan recovery from a ticket comment on the Claude and opencode IMPL lanes. A missing plan is restored from cw's copy, or the ticket blocks `plan_missing` (#4646).
+
 ## [1.139.0] - 2026-12-29
 
 ### Changed

@@ -30,7 +30,7 @@ ADR-0023's invariants.
 5. One comment binds: the `/harden-ticket` pre-flight resolutions, decided by
    cw code in `src/cw/ticket_snapshot/`. It is unmarked, not reported as posted
    by a session and, on GitHub, written by an owner, member or collaborator.
-   Code that still grants from other comments is removed by RFC 0028 C1.
+   RFC 0028 C1 removed the code that granted from other comments.
 6. A stored snapshot records what one session submitted. No stage requires one
    to launch, and no decision rests on one.
 7. Launch flags, stripped settings, tool denies, environment allowlists and

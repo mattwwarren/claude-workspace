@@ -35,6 +35,6 @@ def test_orchestrate_sprint_declares_retry_eligibility_rule() -> None:
 def test_orchestrate_sprint_names_the_delta_and_release_verbs() -> None:
     """The rule names what counts as a delta and the release verbs."""
     normalized = " ".join(_skill("orchestrate-sprint/SKILL.md").split())
-    assert "a new operator comment, a body edit, or an approval reply" in normalized
+    assert "a body edit or a row command" in normalized
     assert "`cw dev-queue requeue`/`approve`" in normalized
     assert "never by `cw dev-queue add`" in normalized

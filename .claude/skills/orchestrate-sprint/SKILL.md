@@ -476,12 +476,12 @@ be read in light of that arithmetic — it is not evidence of "N real failures."
   (#1653).** A ticket parked on `ambiguities_pending_resolution` /
   `premises_pending_verification` / `plan_pending_approval` /
   `review_pending_approval` may be re-dispatched ONLY after its tracker state
-  has changed since the park — a new operator comment, a body edit, or an
-  approval reply. A retry without a state delta feeds a timer-driven loop:
+  has changed since the park — a body edit or a row command (`cw dev-queue
+  resolve`, `cw dev-queue approve`). A retry without a state delta feeds a timer-driven loop:
   it burns an attempt, re-derives the identical park, and pages you again to
   learn nothing (observed: 10 mechanical retries on a fixed ~2h39m cadence,
   ~20.5h, ending in manual queue removal). Your job as orchestrator is to
-  supply the delta (answer/harden/approve on the ticket) and THEN release —
+  supply the delta (answer or approve on the row) and THEN release —
   via `cw dev-queue requeue`/`approve`, never by `cw dev-queue add` (a
   re-add against a parked row is refused and would otherwise mint a
   duplicate row that later surfaces as `terminal_sibling` noise). For a

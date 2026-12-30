@@ -346,10 +346,9 @@ is the single biggest lever for first-try ships.
 > **What makes resolutions binding is a marker, not the heading.** The plan stage greps
 > the live-fetched ticket comments and body for the literal string
 > `<!-- auto-dev-preflight-resolutions -->`. Only a source carrying that marker is injected
-> into the plan agent's prompt as binding constraints. On GitHub its author must be an owner,
-> member or collaborator of the repository; on a declared non-GitHub tracker any commenter
-> qualifies. Anything else is ordinary comment
-> text the agent may or may not follow. `harden-ticket` appends it for you.
+> into the plan agent's prompt as binding constraints. Who may write it is stated in
+> `docs/headless-contract.md` section 14. Every other comment is context. `harden-ticket`
+> appends the marker for you.
 >
 > **If you write a resolutions comment by hand, you must append the marker yourself.**
 > Omitting it fails silently — the comment still reads as authoritative to a human, the plan
@@ -359,9 +358,8 @@ is the single biggest lever for first-try ships.
 > reviewer's "missing conformance section" finding is a false positive in that case — check
 > for the marker before acting on it.
 >
-> Use **exactly one** marker-bearing source per ticket. Two trip a multi-marker gate. When
-> re-resolving on a later round, post one consolidated comment restating every prior
-> resolution plus the new ones, and leave the earlier unmarked comments as history.
+> Write the resolutions comment before a row is parked; the newest marked comment wins.
+> Answer a parked row with `cw dev-queue resolve <ticket> -c <client>`, not with a comment.
 
 **Readiness check.** `cw preflight <ticket> -c <client>` runs the mechanical dispatch
 checks (ticket open, no open PR, not already queued, `cw doctor` healthy, reviewer agents
