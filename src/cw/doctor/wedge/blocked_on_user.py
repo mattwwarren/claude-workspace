@@ -122,17 +122,27 @@ def _is_tool_denied_park(task: TicketTask) -> bool:
 
 
 def _record_decision_step(task: TicketTask) -> str:
-    """The row command that records the operator decision at *task* stage.
+    """The operator's next step after reading the denial, by *task* stage.
 
     ``cw dev-queue resolve`` accepts only a plan-stage park and requeues the row
-    itself. Any other stage records a constraint, then requeues.
+    itself. ``cw review constrain`` text is read by IMPL and REVIEW. No row
+    command records a decision any other stage reads.
     """
     target = f"{task.ticket_id} -c {task.client}"
+    requeue = f"cw dev-queue requeue {target}"
+    constrain = f"cw review constrain {target} --file <decisions.md>"
     if task.stage == Stage.PLAN:
-        return f"cw dev-queue resolve {target} --file <decisions.md>"
+        return (
+            f"record the decision with cw dev-queue resolve {target}"
+            " --file <decisions.md>"
+        )
+    if task.stage in (Stage.IMPL, Stage.REVIEW):
+        return f"record the decision with {constrain} followed by {requeue}"
     return (
-        f"cw review constrain {target} --file <decisions.md> "
-        f"followed by cw dev-queue requeue {target}"
+        "correct the cause of the denial (the text the denial cites) and run "
+        f"{requeue}; no row command records a decision the {task.stage.value} "
+        f"stage reads. When the remedy is a code change, use {constrain} "
+        f"followed by {requeue} --stage impl --regress"
     )
 
 
@@ -153,7 +163,7 @@ def _tool_denied_recipe(task: TicketTask) -> str:
         "session: the Comment provenance rule in docs/headless-contract.md section 14 "
         "treats it as agent analysis, so the worker rightly refused to act on it. "
         "Read the denial in the parked session's blocker (cw session result <ref>), "
-        f"then record the decision with {_record_decision_step(task)}. "
+        f"then {_record_decision_step(task)}. "
         "A denial unrelated to provenance clears with "
         f"cw dev-queue requeue {task.ticket_id} -c {task.client}."
     )
