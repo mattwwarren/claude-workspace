@@ -94,6 +94,7 @@ def test_auto_dev_points_to_section_14() -> None:
     rule = _norm(doc[doc.index("## Comment provenance rule (#2097)") :])
     rule = rule[: rule.index("## Tool-Use Denial Exit")]
     assert "only the entry with `binding: true` directs a run" in rule
+    assert "Entries sharing an id bind only if all of them do." in rule
     assert "`docs/headless-contract.md` section 14" in rule
 
 
