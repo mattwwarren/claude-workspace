@@ -489,9 +489,7 @@ def source_park(run: _Run, state: TrackerState) -> Callable[[], _Exit] | None:
     if current is not None and current.startswith(ROW_SOURCE_PREFIX):
         return None
     channel = _is_channel_source(applied)
-    if channel and (
-        current is None or not source_observed(str(applied), state.observation)
-    ):
+    if channel and not source_observed(str(applied), state.observation):
         return functools.partial(_unobserved_park, run, str(applied), state.observation)
     claimed = applied_source_claimed(applied, claimed_ids(run.task))
     if current != SOURCE_NONE or not state.observation.held or claimed:

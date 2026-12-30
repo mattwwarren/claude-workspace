@@ -115,6 +115,14 @@ class TestApprovedDraft:
         assert parsed.result.status == "plan_pending_approval"
         assert parsed.result.health.downgrade_applied is False
 
+    def test_a_malformed_health_fails_validation(self, tmp_path: Path) -> None:
+        content = _doc(plan_sentinel(status="review_pending_approval", health=None))
+        parsed = parse_plan_turn(
+            content, ticket_id="T-9", worktree=tmp_path, approved_draft=True
+        )
+        assert isinstance(parsed, PlanTurnFailure)
+        assert parsed.reason == "validation_failed"
+
     def test_without_the_flag_it_is_no_plan_status(self, tmp_path: Path) -> None:
         parsed = _parse(tmp_path, self._asked())
         assert isinstance(parsed, PlanTurnFailure)

@@ -21,7 +21,7 @@ from cw.dispatch.routing.plan_post import (
 from cw.events import read_events
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
 from cw.plan_review import DECISION_PARK_UNPOSTED_PREFIX
-from tests._clients_yaml import ClientSpec, executor_backend_extra, write_clients_yaml
+from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._shared.session_seeding import _make_ticket_task
 
 if TYPE_CHECKING:
@@ -41,7 +41,9 @@ _PRINT_IT = (
 
 
 def _clients(tmp_path: Path, backend: str | None = "codex") -> dict[str, ClientConfig]:
-    extra = {} if backend is None else executor_backend_extra("plan", backend)
+    stages = {} if backend is None else dict.fromkeys(("plan", "impl"), backend)
+    executors = {stage: {"backend": name} for stage, name in stages.items()}
+    extra: dict[str, object] = {"pipeline": {"executors": executors}}
     write_clients_yaml(
         ClientSpec(_CLIENT, tmp_path / "ws", extra=extra), ensure_workspaces=True
     )

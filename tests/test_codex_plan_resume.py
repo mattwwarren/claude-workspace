@@ -10,6 +10,7 @@ envelope. Unit-level tests drive :func:`resume_gate` with a tracker state the
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -1162,6 +1163,7 @@ def test_the_row_route_unblocks_an_unobserved_park(
 
 _MCP = SnapshotContext(operator_ids=("operator",), holds_claims=False)
 _MCP_NO_IDS = SnapshotContext(holds_claims=False)
+_HOLDS = SnapshotContext(operator_ids=("operator",), holds_claims=True)
 
 
 def _unit_run(tmp_path: Path, block: LeadingBlock) -> _Run:
@@ -1245,6 +1247,38 @@ def test_no_source_park_is_due(
     comment = make_comment("A", body=f"x\n{MARKER}")
     state = tracker_state(make_snapshot_from([comment]), _MCP, task)
     assert source_park(run, state) is None
+
+
+@pytest.mark.parametrize(
+    ("applied", "claims", "newer", "body", "parks"),
+    [
+        ("comment:IC_A", (_URL_CLAIM,), True, "", True),
+        ("comment:IC_A", (_URL_CLAIM,), False, "", False),
+        ("comment:IC_A", ("IC_A", _URL_CLAIM), True, "", False),
+        ("none", (_URL_CLAIM,), True, f"## Answers\nx\n{MARKER}", False),
+        ("none", ("IC_B",), True, "", False),
+    ],
+    ids=["newer", "applied-is-newest", "applied-claimed", "body-binds", "not-held"],
+)
+def test_a_source_park_over_a_hold_needs_a_newer_marker(
+    tmp_path: Path,
+    applied: str,
+    claims: tuple[str, ...],
+    newer: bool,
+    body: str,
+    parks: bool,
+) -> None:
+    run = _unit_run(tmp_path, LeadingBlock(applied=applied))
+    task = run.task.model_copy(update={"posted_comments": _claims(*claims)})
+    run = replace(run, task=task)
+    comments = [make_comment("IC_A", body=f"x\n{MARKER}", created_at=_OLD)]
+    if newer:
+        comments.append(make_comment("IC_B", body=f"y\n{MARKER}", created_at=_NEW))
+    if claims == ("IC_B",):
+        comments = comments[1:]
+    snapshot = make_snapshot_from(comments, body=body)
+    state = tracker_state(snapshot, _HOLDS, task)
+    assert (source_park(run, state) is not None) is parks
 
 
 @pytest.mark.parametrize("ctx", [_MCP, _MCP_NO_IDS], ids=["other-ids", "no-ids"])
@@ -1426,14 +1460,47 @@ def test_an_unapproved_draft_gets_no_approval_reading_off_github(
     assert result.blocker.reason == "validation_failed"
 
 
-def test_github_never_reads_a_review_status_as_an_approval_request(
-    harness: Callable[..., Harness],
+def test_an_unapproved_draft_still_asks_for_approval_off_github(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h = harness()
+    h = _off_github(harness, tmp_path, monkeypatch, approval={})
+    _off_github_turn(h, **_ASKS_APPROVAL[0])
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == "plan_pending_approval"
+    assert APPROVED_DRAFT_COMPLETED not in result.friction_highlights
+
+
+def test_a_fresh_scan_is_not_parked_over_the_hold_off_github(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """There is no draft and no approval for a source park to protect."""
+    h = _off_github(
+        harness,
+        tmp_path,
+        monkeypatch,
+        tracker="",
+        comments=(make_comment("B", body=f"y\n{MARKER}", created_at=_NEW),),
+        approval={},
+        posted_comments=_claims(_URL_CLAIM),
+    )
+    h.draft_path().unlink()
+    _off_github_turn(h, **_ASKS_APPROVAL[0])
+    add_stations(h.runner)
+    assert h.run().status == "plan_pending_approval"
+
+
+@pytest.mark.parametrize("approval", [{}, _approve()], ids=["unapproved", "approved"])
+def test_github_never_reads_a_review_status_as_an_approval_request(
+    harness: Callable[..., Harness], approval: dict[str, object]
+) -> None:
+    """With no snapshot GitHub scans an approved draft too, and reads it as today."""
+    h = harness(task_updates=approval)
     _seed(h, LeadingBlock(applied="none"))
     _snap(h)
     add_turn(h.runner, BODY, tier="large", **_ASKS_APPROVAL[1])
-    result = h.run()
+    with patch(_FROM_GITHUB, side_effect=CwError("no snapshot")):
+        result = h.run()
     assert result.blocker is not None
     assert result.blocker.reason == "validation_failed"
 
