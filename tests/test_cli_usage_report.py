@@ -678,6 +678,37 @@ class TestFlowBaseline:
         assert "flow baseline" in result.output
         assert "secret-dir" not in result.output
 
+    def test_help_names_the_file_to_pass(self) -> None:
+        command = main.get_command(click.Context(main), "usage-report")
+        assert command is not None
+        option = next(p for p in command.params if p.name == "flow_baseline")
+        assert isinstance(option, click.Option)
+        assert option.help == (
+            "Compare with a saved baseline: the file written by --flow --json, or"
+            " its flow object alone. Needs --flow."
+        )
+
+    def test_a_saved_report_loads_unedited(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        _seed_flow_state()
+        saved = _run("--flow", "--json", *_FLOW_WINDOW)
+        assert saved.exit_code == 0, saved.output
+        path = tmp_path / "base.json"
+        path.write_text(saved.stdout)
+
+        flow = _obj(
+            _json("--flow", "--flow-baseline", str(path), *_FLOW_WINDOW)["flow"]
+        )
+
+        comparison = _obj(flow["comparison"])
+        assert comparison["baseline"] == {
+            "schema_version": 2,
+            "window": flow["window"],
+        }
+        accepted = _obj(_obj(comparison["figures"])["accepted_plans"])
+        assert accepted["baseline"] == accepted["current"]
+
     def test_saved_baseline(self, tmp_config_dir: Path) -> None:
         _seed_flow_state()
         path = (
