@@ -33,6 +33,7 @@ from cw.codex_plan._tracker import is_pipeline_written
 from cw.contract_manifest import render_stage_prompt
 from cw.contract_manifest._render import _STAGE_DOCS
 from cw.gh import (
+    BLOCKING_FINDINGS_HEADER,
     FETCH_COMMENTS_TIMEOUT,
     fetch_issue_body,
     fetch_issue_comments,
@@ -357,7 +358,7 @@ def render_posting_section(ticket_id: str, client_name: str, *, plan_only: bool)
 
 def render_blocking_posting(ticket_id: str, client_name: str, role: str) -> str:
     """How the *role* review station posts its MUST_FIX findings."""
-    options = f' --header "## Blocking Review Findings" --subheading "### {role}"'
+    options = f' --header "{BLOCKING_FINDINGS_HEADER}" --subheading "### {role}"'
     return (
         "## Posting\n\n"
         "Only if your document has a MUST_FIX finding: write one bullet per MUST_FIX "
