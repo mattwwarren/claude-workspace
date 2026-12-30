@@ -35,6 +35,23 @@ if TYPE_CHECKING:
 _M0 = _REPO_ROOT / "docs" / "rfc-0024-m0-baseline-2026-12.json"
 M0_PLANNING = FlowTokens(2771096, 434033, 18768288)
 M0_ALL_STAGES = FlowTokens(6379660, 757588, 63991904)
+_NOT_JSON = "content that is not valid JSON"
+_NOT_OBJECT = "JSON that is not an object"
+_NO_FLOW = "an object with no flow key that is not a flow object either"
+_BAD_FLOW = "an object whose flow key is not a valid flow object"
+_WINDOWED_REPORT = (
+    b'{"schema_version": 1, "sessions": {},'
+    b' "window": {"start": "2026-01-01T00:00:00+00:00",'
+    b' "end": "2026-01-02T00:00:00+00:00"}}'
+)
+
+
+def _refusal(found: str) -> str:
+    return (
+        f"cannot read flow baseline: found {found}; expected the file written by"
+        " `cw usage-report --flow --json`, or its flow object alone, at flow"
+        " schema_version 1 or 2"
+    )
 
 
 def _m0_payload() -> dict[str, object]:
@@ -89,6 +106,25 @@ class TestLoad:
 
         assert load_baseline(_write(tmp_path, payload)).schema_version == 2
 
+    def test_a_full_report_loads_its_flow_section(self, tmp_path: Path) -> None:
+        flow = _m0_payload()
+        flow["schema_version"] = 2
+        report = {
+            "schema_version": 1,
+            "window": {
+                "start": "2026-01-01T00:00:00+00:00",
+                "end": "2026-01-02T00:00:00+00:00",
+            },
+            "totals": None,
+            "flow": flow,
+        }
+
+        baseline = load_baseline(_write(tmp_path, report))
+
+        assert baseline == load_baseline(_write(tmp_path, flow, "bare.json"))
+        assert baseline.schema_version == 2
+        assert baseline.window_start == "2026-12-12T14:14:30+00:00"
+
     def test_nullable_fields_may_be_null(self, tmp_path: Path) -> None:
         payload = _m0_payload()
         payload["per_accepted_plan"] = {"planning": None, "all_stages": None}
@@ -120,7 +156,7 @@ class TestLoadErrors:
             load_baseline(path)
 
         assert "secret-dir" not in str(exc_info.value)
-        assert "flow baseline" in str(exc_info.value)
+        assert str(exc_info.value) == _refusal("a file that cannot be opened")
 
     def test_bad_json(self, tmp_path: Path) -> None:
         path = tmp_path / "secret-dir.json"
@@ -181,9 +217,43 @@ class TestLoadErrors:
         with pytest.raises(CwError):
             load_baseline(_write(tmp_path, payload))
 
-    def test_not_an_object(self, tmp_path: Path) -> None:
-        with pytest.raises(CwError):
-            load_baseline(_write(tmp_path, [1, 2]))
+    @pytest.mark.parametrize(
+        ("content", "found"),
+        [
+            pytest.param(b"{not json", _NOT_JSON, id="bad-json"),
+            pytest.param(b"[" * 100_000, _NOT_JSON, id="deeply-nested"),
+            pytest.param(b"[1, 2]", _NOT_OBJECT, id="array"),
+            pytest.param(b"null", _NOT_OBJECT, id="null"),
+            pytest.param(b"{}", _NO_FLOW, id="empty-object"),
+            pytest.param(_WINDOWED_REPORT, _NO_FLOW, id="report-without-flow"),
+            pytest.param(b'{"flow": null}', _BAD_FLOW, id="null-flow"),
+            pytest.param(
+                b'{"flow": {"schema_version": 3}}', _BAD_FLOW, id="unknown-flow"
+            ),
+        ],
+    )
+    def test_any_other_content_says_what_was_found(
+        self, tmp_path: Path, content: bytes, found: str
+    ) -> None:
+        path = tmp_path / "b.json"
+        path.write_bytes(content)
+
+        with pytest.raises(CwError) as exc_info:
+            load_baseline(path)
+
+        assert str(exc_info.value) == _refusal(found)
+
+    def test_a_refusal_keeps_the_path_and_values_private(self, tmp_path: Path) -> None:
+        path = tmp_path / "secret-dir" / "b.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps({"flow": {"schema_version": "private-text"}}))
+
+        with pytest.raises(CwError) as exc_info:
+            load_baseline(path)
+
+        assert "secret-dir" not in str(exc_info.value)
+        assert "private-text" not in str(exc_info.value)
+        assert exc_info.value.__suppress_context__ is True
 
 
 def _baseline(tmp_path: Path, **totals: int | None) -> FlowBaseline:
