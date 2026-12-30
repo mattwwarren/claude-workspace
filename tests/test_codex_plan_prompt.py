@@ -259,6 +259,12 @@ class TestRender:
         # The denylist guards the contract, not the draft's own data.
         assert "Agent tool" in text
 
+    def test_the_grants_rule_excepts_a_binding_trust_report_entry(self) -> None:
+        """#4601: a literal needle, so the constant cannot be reworded unseen."""
+        section = _resolutions_section(_render(resolutions="R1: BOUND"))
+        rule = " ".join(section.split())
+        assert "trust report marks binding: true" in rule
+
     def test_the_turn_reads_the_ticket_itself(self) -> None:
         """#4601: cw injects no ticket text, and lists the reported ids."""
         assert TICKET_SECTION not in _render().split(_PLAN_CODEX_ADDENDUM)[-1]
