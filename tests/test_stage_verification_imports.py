@@ -109,7 +109,6 @@ _REMAINING_CODEX_MODULES = {
     },
     "cw.codex_plan": {
         "__init__",
-        "_approval",
         "_argv",
         "_decisions",
         "_exits",

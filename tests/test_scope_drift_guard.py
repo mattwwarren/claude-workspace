@@ -35,7 +35,12 @@ from cw.dev_queue.scope_drift_guard import (
 )
 from cw.dev_queue.storage import dev_queue_lock
 from cw.events import inbox_path, read_events, record_event
-from cw.models import OrchestratorEventType, QueueItemStatus, Stage
+from cw.models import (
+    DevQueueStore,
+    OrchestratorEventType,
+    QueueItemStatus,
+    Stage,
+)
 from cw.models.events import PrState
 from cw.review_adjudication import Adjudication, apply_adjudication
 from cw.review_convergence import (
@@ -72,7 +77,6 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import IO
 
-    from cw.models import DevQueueStore
     from cw.review_convergence import ConvergenceLedger
     from cw.review_findings import ReviewVerdict
 
@@ -1267,10 +1271,15 @@ def _assert_grant_settle_order(
     ledger = load_ledger(ledger_path)
     assert ledger is not None
     assert len(ledger.settled) == 1
+    # The reject is recorded on the row too (#4654); nothing else of it moved.
+    store = load_dev_queue()
+    (record,) = store.tasks[0].finding_dispositions.values()
+    assert record.outcome == "REJECTED"
     if fail_audit:
-        assert dev_queue_file().read_bytes() == queue_before
+        store.tasks[0].finding_dispositions = {}
+        assert store == DevQueueStore.model_validate_json(queue_before)
     else:
-        assert len(load_dev_queue().tasks[0].scope_grants) == 1
+        assert len(store.tasks[0].scope_grants) == 1
     assert [event.type for event in read_events()] == [
         OrchestratorEventType.TASK_TRANSITION,
         (

@@ -20,7 +20,7 @@ all refused, never recorded as clean.
 Submodules, each importing only the ones above it:
 
 - ``_identity`` -- :class:`FindingIdentity`, the ``(severity, file, normalized
-  summary)`` anchor (the voided matcher's fingerprint minus ``evidence``).
+  summary)`` anchor (no ``evidence``).
 - ``_models`` -- the ledger, its entries, the request/report envelopes and the
   vocabulary, plus :class:`ConvergenceError`.
 - ``_backend`` -- :func:`resolve_confirm_backend`,

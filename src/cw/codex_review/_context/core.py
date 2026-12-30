@@ -1,8 +1,8 @@
 """Per-pass context loading and the review-pass assembly entry point.
 
 The orchestration half of the prompt-context concern: the ticket/plan and live
-comment-thread reads every pass performs, the adjudication-ledger merge that
-persists what a pass learned, and :func:`_prepare_review_pass`, which drives
+comment-thread reads every pass performs, the row's finding dispositions, and
+:func:`_prepare_review_pass`, which drives
 every other ``_context`` submodule to produce one pass's
 :class:`_ReviewPassInputs`.
 
@@ -56,6 +56,7 @@ from cw.codex_review._diff import (
     _capture_tree_diff,
     _measure_large_diff,
 )
+from cw.exceptions import CwError
 from cw.gh import is_agent_authored
 from cw.models import CONTEXT_JSON_RELATIVE_PATH, HOOK_CONTEXT_RELATIVE_PATH
 from cw.models.operator_constraint import (
@@ -71,16 +72,7 @@ from cw.posted_comments import (
     claim_hold,
     claimed_ids,
 )
-from cw.review_adjudication import parse_voided_findings_block
 from cw.review_convergence import AUTOFIX_KIND
-from cw.review_finding_dispositions import (
-    REVERSED,
-    disposition_event_payload,
-    disposition_event_type,
-    log_refused_dispositions,
-    merge_finding_dispositions,
-    parse_finding_disposition_block,
-)
 from cw.ticket_snapshot import (
     DEFAULT_SNAPSHOT_CONTEXT,
     Purpose,
@@ -89,13 +81,12 @@ from cw.ticket_snapshot import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
     from pathlib import Path
 
     from cw.codex_review._context._roster import EngineRoster
     from cw.executor_diagnostics import ExecutorName
     from cw.models import TicketTask
-    from cw.review_adjudication import VoidedFinding
     from cw.review_convergence import ResolutionSpec
     from cw.review_finding_dispositions import FindingDisposition
     from cw.review_findings import (
@@ -104,7 +95,6 @@ if TYPE_CHECKING:
         Finding,
         ReviewConfigStatus,
     )
-    from cw.review_markers import RefusedDisposition
     from cw.ticket_snapshot import TicketSnapshot
 
     #: ``render_prompts(diff, changed_files)``: every role's prompt (#2864).
@@ -172,7 +162,7 @@ def _load_operator_comments(
     result (#2213) was byte-identical verdicts across runs and MUST_FIX
     findings citing files absent from the diff — the model was quoting the
     thread, not the code. Cross-round memory is the structured ledger's job
-    (``adjudicated_findings``, the voided-findings record); the raw thread is
+    (``adjudicated_findings``); the raw thread is
     an unfiltered second channel that swamps it. Exclusion is
     provenance-keyed, never content-keyed: an operator's own comment, a pasted
     payload included, stays visible by design, and an unmarked comment is
@@ -213,97 +203,26 @@ def _load_operator_comments(
     return "\n\n".join(rendered) or None
 
 
-def _void_and_settle_comments(
-    snapshot: TicketSnapshot | None, ctx: SnapshotContext, claimed: Collection[str]
-) -> list[dict[str, object]]:
-    """The comments whose void and disposition blocks bind.
+def _current_finding_dispositions(task: TicketTask) -> dict[str, FindingDisposition]:
+    """The finding dispositions on *task*'s dev-queue row, read now (#4654).
 
-    The hold is not passed: GitHub binds these from every comment, and no other
-    tracker has one (#4598).
+    *task* is the claim-time copy, so a ``cw review settle`` made while the
+    review runs is only on the row. When the row cannot be read, the pass uses
+    the copy: a settle it misses leaves the finding blocking.
     """
-    return bound_comments(
-        snapshot,
-        ctx,
-        Purpose.VOIDED_AND_SETTLE,
-        claimed_ids=claimed,
-        claim_hold=False,
-    )
+    # Deferred import: cw.dev_queue imports back into the review packages.
+    from cw.dev_queue.review_records import find_ticket_row
 
-
-def _string_bodies(comments: Iterable[Mapping[str, object]]) -> list[str]:
-    return [body for c in comments if isinstance(body := c.get("body"), str)]
-
-
-def _load_voided_findings(
-    snapshot: TicketSnapshot | None,
-    ctx: SnapshotContext,
-    claimed: Collection[str],
-) -> list[VoidedFinding]:
-    """Parse the operator-voided findings recorded on the ticket (#1814).
-
-    The codex backend re-derives its findings mechanically every pass, so an
-    operator's plain-English rejection of one has no effect here unless it was
-    given a structured anchor. That anchor is a JSON sentinel inside a ticket
-    comment (``review_adjudication.parse_voided_findings_block``), which this
-    reads back on every Stage-3 entry.
-
-    The bodies come from the pass's snapshot through
-    :func:`~cw.ticket_snapshot.bound_comments`.
-
-    Same degrade-never-raise contract as :func:`_load_operator_comments`, plus
-    one reason specific to this record: it lives on the tracker thread rather
-    than in ``.cw/`` precisely because ``dispatch/gating/context_json.py`` deletes
-    ``.cw/context.json`` on the rescued-respawn path this ticket exists to
-    survive. Degrading to ``[]`` means a void goes unhonored and the finding
-    re-appears — visible and correctable, unlike a silent false suppression.
-    """
-    comments = _void_and_settle_comments(snapshot, ctx, claimed)
-    return parse_voided_findings_block(_string_bodies(comments))
-
-
-def _load_finding_dispositions(
-    snapshot: TicketSnapshot | None,
-    ctx: SnapshotContext,
-    claimed: Collection[str],
-) -> tuple[dict[str, FindingDisposition], list[RefusedDisposition]]:
-    """Parse the operator's cross-round finding adjudications off the ticket.
-
-    Sibling of :func:`_load_voided_findings` in every respect that matters —
-    same snapshot source, same degrade-to-empty-and-never-raise contract — but
-    reading the ``REVIEW-FINDING-DISPOSITIONS`` marker (#1838) rather than
-    ``VOIDED-REVIEW-FINDINGS`` (#1814).
-
-    Kept a separate loader rather than folded into the voided one because the
-    two records are separate contracts with separate identities and lifetimes:
-    a void lapses when the code moves, an adjudication does not. Merging the
-    reads would couple two grammars that must be free to diverge.
-
-    Returns ``(enforceable, refused)`` for only what the CURRENT comment thread
-    carries (#2210 round 3): a record that fails provenance is in ``refused``
-    and never in ``enforceable``, so it cannot reach the ledger. The durable
-    half of the ledger lives on ``TicketTask.finding_dispositions``, and
-    :func:`_prepare_review_pass` merges the two — so a degraded fetch costs the
-    pass nothing it already knew.
-
-    Off GitHub a comment a session reported posting settles nothing, but its
-    ``REVERSED`` records still count (#4598): a reversal brings a finding back,
-    and a claim never removes an objection. On GitHub no comment is refused.
-    """
-    granting = _void_and_settle_comments(snapshot, ctx, claimed)
-    kept = {comment["id"] for comment in granting}
-    denied = [
-        comment
-        for comment in _void_and_settle_comments(snapshot, ctx, frozenset())
-        if comment["id"] not in kept
-    ]
-    settled, refused = parse_finding_disposition_block(_string_bodies(granting))
-    # One comment at a time: a later claimed ACCEPTED must not hide a reversal.
-    for body in _string_bodies(denied):
-        parsed, body_refused = parse_finding_disposition_block([body])
-        reversals = {k: r for k, r in parsed.items() if r.outcome == REVERSED}
-        settled = merge_finding_dispositions(settled, reversals)
-        refused = [*refused, *body_refused]
-    return settled, refused
+    try:
+        return find_ticket_row(task.ticket_id, task.client).finding_dispositions
+    except (CwError, OSError, ValueError):
+        _log.warning(
+            "auto-dev: could not re-read the dev-queue row; using the finding "
+            "dispositions from when this session claimed it (ticket=%s, client=%s)",
+            task.ticket_id,
+            task.client,
+        )
+        return task.finding_dispositions
 
 
 def _load_pending_operator_comment_marker(worktree: Path) -> bool:
@@ -353,27 +272,12 @@ class _ReviewPassInputs(NamedTuple):
     it on the verdict rather than re-reading the filesystem to reconstruct
     where each spec came from.
 
-    ``voided_findings`` (#1814) is the operator-settled REJECT record fetched
-    off the ticket thread. It never reaches a prompt —
-    it is consumed after synthesis, by ``apply_voided_suppression``. It rides
-    here anyway so the fetch happens once per pass, at the one place both
-    ``run_review`` and the fix loop's per-cycle re-review already share.
-
-    ``finding_dispositions`` (#1838) is the cross-round adjudication ledger:
-    the durable ``TicketTask.finding_dispositions`` merged with whatever the
-    live comment thread's ``REVIEW-FINDING-DISPOSITIONS`` marker adds. Unlike
-    ``voided_findings`` it reaches BOTH ends — the reviewer prompt (so the
-    model is told not to re-raise) and post-synthesis suppression (so it does
-    not matter if the model ignores that). Merged here, at the one place
-    ``run_review`` and the fix loop's per-cycle re-review already share, so
-    both paths see the same ledger.
-
-    ``refused_dispositions`` (#2210 round 3) are the marker records this pass
-    REFUSED to write into that ledger for failing provenance. They are not in
-    ``finding_dispositions`` (validate first, write second), so they ride
-    separately to post-synthesis, where they are stamped onto the verdict so
-    the posted comment reports the attempt. Already logged by the time they
-    are returned.
+    ``finding_dispositions`` (#1838) is the cross-round adjudication ledger,
+    re-read from the dev-queue row for this pass. It reaches BOTH ends — the
+    reviewer prompt (so the model is told not to re-raise) and post-synthesis
+    suppression (so it does not matter if the model ignores that). Read here,
+    at the one place ``run_review`` and the fix loop's per-cycle re-review
+    already share, so both paths see the same ledger.
 
     ``delta_diff``/``delta_changed_files`` (#1837) are the fix-loop re-review
     pair: the diff between the previous reviewed head and this one, and its
@@ -408,9 +312,7 @@ class _ReviewPassInputs(NamedTuple):
     diff: CapturedDiff
     reviewed_sha: str
     agent_spec_status: list[AgentSpecStatus]
-    voided_findings: list[VoidedFinding]
     finding_dispositions: dict[str, FindingDisposition]
-    refused_dispositions: list[RefusedDisposition]
     changed_files: tuple[str, ...]
     render_prompts: _PromptRenderer
     delta_diff: CapturedDiff | None = None
@@ -442,122 +344,6 @@ def _delta_pass_inputs(
         else {}
     )
     return diff, changed, MappingProxyType(context)
-
-
-def _emit_thread_reversal_events(
-    task: TicketTask,
-    merged: dict[str, FindingDisposition],
-) -> None:
-    """Audit every withdrawal this pass's comment thread brought in (#2232).
-
-    The settle COMMAND emits one audit event per record it writes
-    (``cw.cli.review.commands._emit_settle_events``); this path — the review
-    pass folding the ticket thread's marker into the durable ledger — wrote
-    nothing to the audit log at all. That predates this ticket (#2210's
-    architecture), but #2232 is what makes a ``REVERSED`` record reachable
-    through it, and a withdrawal of a load-bearing suppression is materially
-    higher stakes than a hand-authored ``ACCEPTED``/``REJECTED``: it un-does a
-    decision someone made, through a surface with no command invocation to
-    point at afterwards. Same event type and same payload as the command
-    (:func:`~cw.review_finding_dispositions.disposition_event_type` /
-    :func:`~cw.review_finding_dispositions.disposition_event_payload`), so one
-    ``cw event tail --type review.finding_disposition_reverted`` sees both.
-
-    Emitted for a withdrawal that is NEW to the ledger — absent before this
-    merge, or replacing a different record under the same key. The marker is
-    re-parsed on every review pass, so emitting over ``parsed`` wholesale
-    would re-record the same withdrawal every round; what is audited is the
-    state change, which is what happened once.
-
-    Only ``REVERSED`` is emitted here, deliberately. The other two outcomes
-    reaching the ledger through this path is #2210's existing, unchanged
-    behaviour, and auditing them is its own question with its own blast
-    radius — not one to settle inside this ticket.
-
-    **Degrades rather than raising**, unlike the command. There the audited act
-    CREATES a durable suppression and the caller can refuse to write the
-    marker; here the operator's decision already exists — durably, on the
-    ticket thread — and there is nothing to hold back. Aborting a review pass
-    over an event-store ``OSError`` would park a run to protect a record that
-    the next pass re-reads and re-emits anyway. Same direction, and the same
-    reasoning, as ``review_finding_dispositions.emit._emit_stale``.
-    """
-    reversals = [
-        (key, entry)
-        for key, entry in sorted(merged.items())
-        if entry.outcome == REVERSED and task.finding_dispositions.get(key) != entry
-    ]
-    if not reversals:
-        return
-    # Deferred import: same cycle-avoidance as the sync import below.
-    from cw.events import record_event
-
-    for key, entry in reversals:
-        try:
-            record_event(
-                disposition_event_type(entry),
-                payload=disposition_event_payload(key, entry),
-                correlation_id=task.ticket_id,
-            )
-        except OSError:
-            _log.warning(
-                "auto-dev: could not record the disposition-reverted audit "
-                "event (ticket=%s, key=%s)",
-                task.ticket_id,
-                key,
-                exc_info=True,
-            )
-
-
-def _merge_and_persist_finding_dispositions(
-    task: TicketTask, snapshot: TicketSnapshot | None, ctx: SnapshotContext
-) -> tuple[dict[str, FindingDisposition], list[RefusedDisposition]]:
-    """Fold this pass's marker entries into *task*'s ledger, and persist them.
-
-    Two records, one answer (#1838). The tracker marker is the operator's INPUT
-    surface — hand-authored, live-fetched, and lost the moment a fetch degrades.
-    ``TicketTask.finding_dispositions`` is the durable record derived from it,
-    which survives the worktree teardown and regress/redispatch cycle a review
-    memory has to outlive. This merges the two and writes the delta back so the
-    NEXT round starts from what this one learned, even if the comment thread is
-    unreachable then.
-
-    The persistence write is skipped entirely when the thread carried no marker:
-    there is nothing new to record, and every review pass paying for a
-    dev-queue lock + read + write to store what is already stored would be a
-    real cost for no benefit.
-
-    **Validate first, write second** (#2210 round 3). The marker is the
-    hand-pasteable surface, so what it parsed is split BEFORE anything is
-    written: only the enforceable delta is merged and persisted to the running
-    dev-queue row, and every record that failed provenance is logged once at
-    WARNING here — naming the ticket and key — and returned as the second
-    element. It is never written and never replaces an existing entry, so a
-    malformed or pasted block cannot destroy the provenance of a legitimately
-    settled finding. The caller carries the refusals to the verdict so the
-    review output reports them too.
-    """
-    parsed, refused = _load_finding_dispositions(snapshot, ctx, claimed_ids(task))
-    log_refused_dispositions(refused, task.ticket_id)
-    merged = merge_finding_dispositions(task.finding_dispositions, parsed)
-    # Audit BEFORE the write, for the same reason the settle command does
-    # (#2232): the record of a withdrawal must not be able to lag the
-    # withdrawal itself.
-    _emit_thread_reversal_events(task, merged)
-    if parsed:
-        # Deferred import: cw.codex_background imports cw.codex_fix_loop, which
-        # imports this package — a module-level import here would close that
-        # cycle. Same shape as codex_background's own deferred cw.executor
-        # import (#1727). Sanctioned via pyproject's PLC0415 per-file ignore.
-        from cw.codex_background import _sync_finding_dispositions_to_running_task
-
-        _sync_finding_dispositions_to_running_task(
-            client_name=task.client,
-            ticket_id=task.ticket_id,
-            created_at=task.created_at,
-            dispositions=parsed,
-        )
-    return merged, refused
 
 
 def _prepare_review_pass(
@@ -625,10 +411,10 @@ def _prepare_review_pass(
     :func:`~cw.codex_review._context._roster.resolve_roster`).
 
     ``snapshots`` (#3712) says how this pass obtains the ticket snapshot its
-    comment readers bind against; ``snapshots.resolve`` runs once, before the
+    comment reader binds against; ``snapshots.resolve`` runs once, before the
     ticket context is read, because a refreshing context re-renders
-    ``.cw/context.json``. The call also supplies the snapshot the comment,
-    voided-finding and disposition readers consume, so it is not the switch for
+    ``.cw/context.json``. The call also supplies the snapshot the comment
+    reader consumes, so it is not the switch for
     the per-pass refresh: that reversal is removing ``refresh=True`` from the
     ``context_for_client(...)`` calls (the non-refreshing context then reads
     the stored snapshot); the stage-entry refresh stays.
@@ -672,10 +458,7 @@ def _prepare_review_pass(
     operator_constraints_text = render_constraint_entries(operator_entries) or None
     decided_scope_text = render_decided_entries(plan_entries) or None
     pending_operator_comment = _load_pending_operator_comment_marker(worktree)
-    voided_findings = _load_voided_findings(snapshot, snapshots, claimed_ids(task))
-    finding_dispositions, refused_dispositions = (
-        _merge_and_persist_finding_dispositions(task, snapshot, snapshots)
-    )
+    finding_dispositions = _current_finding_dispositions(task)
     ruff_lint_config = _load_ruff_lint_config(worktree)
     quality_gates_text = _load_claude_md_quality_gates(worktree)
     lint_grounding = _render_lint_grounding_block(
@@ -725,9 +508,7 @@ def _prepare_review_pass(
         diff=diff,
         reviewed_sha=reviewed_sha,
         agent_spec_status=agent_spec_status,
-        voided_findings=voided_findings,
         finding_dispositions=finding_dispositions,
-        refused_dispositions=refused_dispositions,
         delta_diff=delta_diff,
         delta_changed_files=delta_changed_files,
         changed_files=tuple(changed_files),

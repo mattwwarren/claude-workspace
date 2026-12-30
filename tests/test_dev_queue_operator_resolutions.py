@@ -67,11 +67,7 @@ def acme_daemon(
 ) -> FakeNativeDaemonClient:
     fake = install_acme_client(tmp_path, monkeypatch)
     monkeypatch.setattr("cw.operator_identity.cached_gh_login", lambda: _LOGIN)
-    # No live gh in a unit test: the #968 tracker fetch and the #2311 body
-    # fetch both degrade to "nothing found".
-    monkeypatch.setattr(
-        "cw.dev_queue.lifecycle.fetch_approved_plan_comment", lambda *_a, **_k: None
-    )
+    # No live gh in a unit test: the #2311 body fetch degrades to "nothing found".
     monkeypatch.setattr(
         "cw.dev_queue.approval.fetch_issue_body", lambda *_a, **_k: None
     )
@@ -598,9 +594,6 @@ class TestApproveAtGate:
 
         monkeypatch.setattr(
             "cw.dev_queue.approval._read_persisted_body_sha", lambda *_a: _SHA_A
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment", _no_gh
         )
         monkeypatch.setattr("cw.dev_queue.approval.fetch_issue_body", _no_gh)
         result = _approve()

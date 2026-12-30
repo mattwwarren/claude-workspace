@@ -89,7 +89,7 @@ from cw.models import (
 )
 from cw.models.gate_release import GateRelease
 from cw.models.pr_ref import PrRef
-from cw.plan_fingerprint import compute_body_sha
+from cw.plan_fingerprint import compute_body_sha, parse_leading_block
 from cw.reconcile.liveness_page import close_command
 from cw.worktree import is_genuinely_live_home_reason, worktree_path_for
 from tests._adopt_pr_helpers import make_repair_feedback
@@ -108,7 +108,12 @@ from tests._shared.daemon_fakes import (
 )
 from tests._shared.default_paths import default_path
 from tests._shared.lock_helpers import _seed_lock_holds
-from tests._shared.review_builders import plan_body, stub_fetch_plan
+from tests._shared.review_builders import (
+    plan_body,
+    store_plan_copy,
+    stub_local_plan,
+    stub_signed_tracker_comment,
+)
 from tests._shared.scope_grant_builders import make_grant
 from tests._shared.scope_park_builders import (
     RECOVERY_ONLY_FIELDS,
@@ -6783,10 +6788,10 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess0001")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -6820,10 +6825,10 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         stale_parked_at = datetime(2020, 1, 1, tzinfo=UTC)
         stale_fired_at = datetime(2020, 1, 1, tzinfo=UTC)
@@ -7059,10 +7064,10 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-plain-1")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -7361,10 +7366,10 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         events = capture_events(
             "cw.dev_queue.lifecycle", OrchestratorEventType.TASK_STAGE_CHANGED
@@ -7402,11 +7407,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         events = capture_events(
             "cw.dev_queue.lifecycle", OrchestratorEventType.TASK_STAGE_CHANGED
         )
@@ -7434,11 +7434,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-unrev1")
         save_dev_queue(DevQueueStore(tasks=[task]))
         session = _make_session(
@@ -7469,11 +7464,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-fallback1")
         task.worktree_path = tmp_path / "wt"
         (task.worktree_path / ".cw").mkdir(parents=True)
@@ -7503,11 +7493,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-noplanmd")
         task.worktree_path = tmp_path / "wt-noplanmd"
         task.worktree_path.mkdir(parents=True)
@@ -7543,10 +7528,10 @@ class TestApproveTicket:
             "<!-- plan-spec-reviewed: 2026-07-08 v2 -->\n"
             "<!-- plan-soundness-reviewed: 2026-07-08 v1 unterminated, no close"
         )
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             unclosed_body,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-unclosed1")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -7573,11 +7558,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-planmderr")
         task.worktree_path = tmp_path / "wt-planmderr"
         (task.worktree_path / ".cw" / "plan.md").mkdir(parents=True)
@@ -7607,11 +7587,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-promote1")
         cw_dir = _seed_plan_worktree(
             task,
@@ -7653,11 +7628,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-promote2")
         cw_dir = _seed_plan_worktree(
             task, tmp_path / "wt-promote2", draft=_RECONCILED_DRAFT_BODY
@@ -7752,11 +7722,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-promote4")
         worktree = tmp_path / "wt-promote4"
         cw_dir = _seed_plan_worktree(task, worktree, plan=plan_body())
@@ -7805,11 +7770,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id=session_id)
         if draft is not None or plan is not None:
             _seed_plan_worktree(
@@ -10305,10 +10265,10 @@ class TestApproveTicketLockedResolved:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         row_a = _make_blocked_task(stage=Stage.PLAN, session_id="sess0001")
         row_a.created_at = datetime(2026, 7, 1, tzinfo=UTC)
@@ -10802,10 +10762,10 @@ class TestApproveTicketLockedForceHold:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(spec=False, soundness=False),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-fh-4")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -10826,10 +10786,10 @@ class TestApproveTicketLockedForceHold:
         assert requeued["finalize_held"] is False
 
         # Now the reviewed-plan advance path.
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         advanced_task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-fh-5")
         save_dev_queue(DevQueueStore(tasks=[advanced_task]))
@@ -11217,11 +11177,6 @@ class TestStageStopRelease:
     @pytest.fixture(autouse=True)
     def _no_reviewed_plan(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """No plan carries review markers unless a test says so."""
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
 
     def test_one_approve_releases_one_stop(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -11533,10 +11488,10 @@ class TestReviewApprovalRecord:
         events = capture_events(
             "cw.dev_queue.approval_audit", OrchestratorEventType.SCOPE_ROUTING_DECISION
         )
-        target = "cw.dev_queue.lifecycle.fetch_approved_plan_comment"
+        target = "cw.dev_queue.lifecycle._local_plan_body"
         plan_result: dict[str, object] = {"status": "plan_pending_approval"}
         for reviewed, disposition in ((False, "plan_requeued"), (True, "advanced")):
-            stub_fetch_plan(
+            stub_local_plan(
                 monkeypatch, plan_body(spec=reviewed, soundness=reviewed), target=target
             )
             events.clear()
@@ -11654,15 +11609,8 @@ class TestRequeueTicket:
         from cw.dev_queue import requeue_ticket
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        # No worktree exists in this test, so the #1681 impl-bypass guard
-        # falls through to the tracker check -- stub it deterministically
-        # rather than let it hit a real (unstubbed) `gh` call.
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess9002")
+        store_plan_copy(task, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         result = requeue_ticket("GEN-500", "genhealth", stage_override="impl")
@@ -11722,17 +11670,11 @@ class TestRequeueTicket:
         from cw.dev_queue import requeue_ticket
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        # No worktree exists in this test; stub the tracker fallback the
-        # #1681 impl-bypass guard falls through to (see test above).
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         events = capture_events(
             "cw.dev_queue.lifecycle", OrchestratorEventType.TASK_STAGE_CHANGED
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-fwd1")
+        store_plan_copy(task, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         requeue_ticket("GEN-500", "genhealth", stage_override="impl")
@@ -12003,14 +11945,8 @@ class TestRequeueTicket:
         from cw.dev_queue import requeue_ticket
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        # No worktree exists in this test; stub the tracker fallback the
-        # #1681 impl-bypass guard falls through to.
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess9104")
+        store_plan_copy(task, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         result = requeue_ticket(
@@ -12034,14 +11970,6 @@ class TestRequeueTicket:
         from cw.dev_queue import requeue_ticket
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        # No worktree exists in this test; stub the tracker fallback the
-        # #1681 impl-bypass guard falls through to for the forward GEN-501
-        # call below (backward regress calls are unaffected by the guard).
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.REVIEW, session_id="sess9105")
         save_dev_queue(DevQueueStore(tasks=[task]))
 
@@ -12055,6 +11983,7 @@ class TestRequeueTicket:
         task2 = _make_blocked_task(
             ticket_id="GEN-501", stage=Stage.PLAN, session_id="sess9106"
         )
+        store_plan_copy(task2, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task2]))
         result2 = requeue_ticket("GEN-501", "genhealth", stage_override="impl")
         assert result2["regressed"] is False
@@ -12605,11 +12534,6 @@ class TestRequeueTicket:
             "cw.dev_queue.requeue.plan_guard.worktree_path_for",
             lambda _client, _branch: missing_wt,
         )
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-1")
         save_dev_queue(DevQueueStore(tasks=[task]))
 
@@ -12651,11 +12575,6 @@ class TestRequeueTicket:
             "cw.dev_queue.requeue.plan_guard._checked_out_branch",
             lambda _wt_path: "some-other-branch",
         )
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-2")
         save_dev_queue(DevQueueStore(tasks=[task]))
 
@@ -12684,11 +12603,6 @@ class TestRequeueTicket:
             "cw.dev_queue.requeue.plan_guard._checked_out_branch",
             lambda _wt_path: branch,
         )
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-3")
         save_dev_queue(DevQueueStore(tasks=[task]))
 
@@ -12701,9 +12615,7 @@ class TestRequeueTicket:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Reused worktree with a validly-marked .cw/plan.md -> succeeds, and
-        the tracker network call is never made (common reused-worktree path
-        must stay zero-network-cost)."""
+        """Reused worktree with a validly-marked .cw/plan.md -> succeeds."""
         from cw.dev_queue import requeue_ticket
 
         _write_client_yaml(tmp_config_dir, tmp_path)
@@ -12720,15 +12632,6 @@ class TestRequeueTicket:
             "cw.dev_queue.requeue.plan_guard._checked_out_branch",
             lambda _wt_path: branch,
         )
-
-        def _fail_if_called(_ticket_id: str, **_kwargs: object) -> str | None:
-            msg = "fetch_approved_plan_comment must not be called on the local-hit path"
-            raise AssertionError(msg)
-
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-            _fail_if_called,
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-4")
         save_dev_queue(DevQueueStore(tasks=[task]))
 
@@ -12736,14 +12639,14 @@ class TestRequeueTicket:
 
         assert result["to_stage"] == "impl"
 
-    def test_requeue_stage_impl_bypass_tracker_fallback_recovers_succeeds(
+    def test_requeue_stage_impl_bypass_reads_the_durable_copy(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """No local worktree, but the tracker carries a reviewed plan comment
-        -> the tracker-fallback recovers it and the requeue succeeds."""
+        """No local worktree, but the row is bound to a signed durable copy
+        -> the guard reads it and the requeue succeeds."""
         from cw.dev_queue import requeue_ticket
 
         _write_client_yaml(tmp_config_dir, tmp_path)
@@ -12752,27 +12655,21 @@ class TestRequeueTicket:
             "cw.dev_queue.requeue.plan_guard.worktree_path_for",
             lambda _client, _branch: missing_wt,
         )
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-5")
+        store_plan_copy(task, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         result = requeue_ticket("GEN-500", "genhealth", stage_override="impl")
 
         assert result["to_stage"] == "impl"
 
-    def test_requeue_stage_impl_bypass_tracker_unmarked_comment_raises(
+    def test_requeue_stage_impl_bypass_unsigned_copy_raises(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A tracker comment with no signoff markers doesn't count as reviewed
-        -- proves the guard uses _plan_body_signoff_ok, not a bare "comment
-        exists" check."""
+        """A copy with a missing signoff marker doesn't count as reviewed."""
         from cw.dev_queue import requeue_ticket
         from cw.exceptions import RequeueStageError
 
@@ -12782,78 +12679,40 @@ class TestRequeueTicket:
             "cw.dev_queue.requeue.plan_guard.worktree_path_for",
             lambda _client, _branch: missing_wt,
         )
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(spec=False),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-6")
+        store_plan_copy(task, plan_body(spec=False))
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         with pytest.raises(RequeueStageError):
             requeue_ticket("GEN-500", "genhealth", stage_override="impl")
 
-    # -- #1906: honest tracker gate for the impl-bypass plan-availability
-    # guard -- fetch_approved_plan_comment is GitHub-only; skip the call
-    # (and the misleading "was found on the tracker" claim) when the
-    # resolved tracker is positively known to be non-GitHub. -------------
-
-    def _assert_fetch_approved_plan_comment_not_called(
-        self, _ticket_id: str, **_kwargs: object
-    ) -> str | None:
-        msg = (
-            "fetch_approved_plan_comment must not be called for a"
-            " known non-GitHub tracker"
-        )
-        raise AssertionError(msg)
-
-    def test_requeue_stage_impl_bypass_honest_for_non_github_tracker(
+    def test_requeue_stage_impl_bypass_ignores_a_signed_tracker_comment(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A Linear-tracked client's impl-bypass guard never calls the
-        GitHub-only fetch_approved_plan_comment -- it isn't the right
-        tracker to ask -- and the resulting refusal message must not claim
-        the tracker was checked for a reviewed plan comment, since it
-        wasn't."""
+        """#4654: a signed plan comment with no file and no copy releases nothing."""
         from cw.dev_queue import requeue_ticket
         from cw.exceptions import RequeueStageError
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        _write_project_config_yaml(
-            tmp_path / "ws", "tracking:\n  primary:\n    system: linear\n"
-        )
-        missing_wt = tmp_path / "no-such-worktree"
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.worktree_path_for",
-            lambda _client, _branch: missing_wt,
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-            self._assert_fetch_approved_plan_comment_not_called,
-        )
+        stub_signed_tracker_comment(monkeypatch)
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-7a")
         save_dev_queue(DevQueueStore(tasks=[task]))
 
-        with pytest.raises(RequeueStageError) as exc_info:
+        with pytest.raises(RequeueStageError):
             requeue_ticket("GEN-500", "genhealth", stage_override="impl")
 
-        msg = str(exc_info.value)
-        assert "was found on the tracker" not in msg
-        assert "linear" in msg
-        assert "GEN-500" in msg
+        assert load_dev_queue().tasks[0].stage == Stage.PLAN
 
-    def test_requeue_stage_impl_bypass_github_tracker_message_unchanged(
+    def test_requeue_stage_impl_bypass_refusal_message(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Regression: a github-issues (or unconfigured) tracker's refusal
-        message is byte-identical to the pre-#1906 text -- the GitHub/
-        default path is untouched."""
+        """One refusal for every tracker: it names the file and the copy only."""
         from cw.dev_queue import requeue_ticket
         from cw.dev_queue.lifecycle import _PLAN_SOUNDNESS_MARKER, _PLAN_SPEC_MARKER
         from cw.exceptions import RequeueStageError
@@ -12863,11 +12722,6 @@ class TestRequeueTicket:
         monkeypatch.setattr(
             "cw.dev_queue.requeue.plan_guard.worktree_path_for",
             lambda _client, _branch: missing_wt,
-        )
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-7c")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -12879,10 +12733,10 @@ class TestRequeueTicket:
         expected = (
             f"Cannot requeue ticket 'GEN-500' to stage 'impl':"
             f" no approved plan is available. '{wt_path / '.cw' / 'plan.md'}'"
-            " is missing or stale, and no reviewed plan comment"
-            f" ('{_PLAN_SPEC_MARKER}' + '{_PLAN_SOUNDNESS_MARKER}')"
-            " was found on the tracker. Let Stage 1 (plan) run and post its"
-            " approved plan first, or requeue at --stage plan instead."
+            " and cw's plan copy are missing, stale or not signed off"
+            f" ('{_PLAN_SPEC_MARKER}' + '{_PLAN_SOUNDNESS_MARKER}')."
+            " Let Stage 1 (plan) run and sign its plan"
+            " first, or requeue at --stage plan instead."
             " To re-run planning:"
             " `cw dev-queue requeue GEN-500 -c genhealth --stage plan`."
         )
@@ -12952,186 +12806,6 @@ class TestRequeueTicket:
             "GEN-504", "genhealth", stage_override="finalize"
         )
         assert result_finalize["to_stage"] == "finalize"
-
-    # -- #1286: allow_tracker_fallback -- lets the automatic dispatch-time
-    # caller (claim.py) skip the network-bound tracker fallback while leaving
-    # the manual CLI's default behavior byte-identical. -------------------
-
-    def test_impl_bypass_plan_available_no_tracker_fallback_skips_network_on_local_miss(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """No worktree/plan.md locally, allow_tracker_fallback=False -> the
-        tracker (resolve_tracker + fetch_approved_plan_comment) is never
-        consulted at all -- the whole point of the flag on dispatch's hot
-        per-claim path."""
-        from cw.config import get_client
-        from cw.dev_queue.requeue import (
-            _impl_bypass_plan_available,
-            _ImplBypassPlanCheck,
-        )
-
-        _write_client_yaml(tmp_config_dir, tmp_path)
-        wt_path = tmp_path / "reused-worktree"
-        wt_path.mkdir()
-        branch = "dev/GEN-500"
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.worktree_path_for",
-            lambda _client, _branch: wt_path,
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard._checked_out_branch",
-            lambda _wt_path: branch,
-        )
-
-        def _fail_if_called(*_args: object, **_kwargs: object) -> str | None:
-            msg = "resolve_tracker/fetch_approved_plan_comment must not be called"
-            raise AssertionError(msg)
-
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.resolve_tracker", _fail_if_called
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-            _fail_if_called,
-        )
-        task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-9a")
-        client_cfg = get_client("genhealth")
-
-        result = _impl_bypass_plan_available(
-            task, client_cfg, allow_tracker_fallback=False
-        )
-
-        assert result == _ImplBypassPlanCheck(
-            False, tracker_checked=False, tracker=None
-        )
-
-    def test_impl_bypass_plan_available_default_still_falls_back_to_tracker(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """No allow_tracker_fallback arg at all -> default (True) preserves the
-        existing manual-CLI behavior: the tracker fallback still runs and can
-        recover an approved plan comment."""
-        from cw.config import get_client
-        from cw.dev_queue.requeue import _impl_bypass_plan_available
-
-        _write_client_yaml(tmp_config_dir, tmp_path)
-        wt_path = tmp_path / "reused-worktree"
-        wt_path.mkdir()
-        branch = "dev/GEN-500"
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.worktree_path_for",
-            lambda _client, _branch: wt_path,
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard._checked_out_branch",
-            lambda _wt_path: branch,
-        )
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
-        task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-9b")
-        client_cfg = get_client("genhealth")
-
-        result = _impl_bypass_plan_available(task, client_cfg)
-
-        assert result.available is True
-        assert result.tracker_checked is True
-
-    def test_impl_bypass_plan_available_scopes_tracker_fetch_to_client_repo(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """The tracker fallback reads the ticket's own client repo, not ambient
-        CWD (#2884): the cwd passed is ``_git_dir(client_cfg)``."""
-        from cw.config import get_client
-        from cw.dev_queue.requeue import _impl_bypass_plan_available
-        from cw.worktree import _git_dir
-
-        _write_client_yaml(tmp_config_dir, tmp_path)
-        wt_path = tmp_path / "reused-worktree"
-        wt_path.mkdir()
-        repo_path = tmp_path / "client-repo"
-        repo_path.mkdir()
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.worktree_path_for",
-            lambda _client, _branch: wt_path,
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard._checked_out_branch",
-            lambda _wt_path: "dev/GEN-500",
-        )
-        seen_cwds: list[Path | None] = []
-
-        def _fake_fetch(_ticket_id: str, *, cwd: Path | None = None) -> str:
-            seen_cwds.append(cwd)
-            return plan_body()
-
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment", _fake_fetch
-        )
-        task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-cwd")
-        client_cfg = get_client("genhealth").model_copy(update={"repo_path": repo_path})
-
-        result = _impl_bypass_plan_available(task, client_cfg)
-
-        assert result.tracker_checked is True
-        assert seen_cwds == [_git_dir(client_cfg)]
-        assert seen_cwds == [repo_path]
-
-    def test_impl_bypass_plan_available_local_hit_ignores_fallback_flag(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """A valid signed-off .cw/plan.md is present -> the local-hit fast path
-        returns True and never consults the tracker, regardless of
-        allow_tracker_fallback -- the flag only affects the fallback, not the
-        local-hit short-circuit."""
-        from cw.config import get_client
-        from cw.dev_queue.requeue import _impl_bypass_plan_available
-
-        _write_client_yaml(tmp_config_dir, tmp_path)
-        wt_path = tmp_path / "reused-worktree"
-        cw_dir = wt_path / ".cw"
-        cw_dir.mkdir(parents=True)
-        (cw_dir / "plan.md").write_text(plan_body(), encoding="utf-8")
-        branch = "dev/GEN-500"
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.worktree_path_for",
-            lambda _client, _branch: wt_path,
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard._checked_out_branch",
-            lambda _wt_path: branch,
-        )
-
-        def _fail_if_called(_ticket_id: str, **_kwargs: object) -> str | None:
-            msg = "fetch_approved_plan_comment must not be called on the local-hit path"
-            raise AssertionError(msg)
-
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-            _fail_if_called,
-        )
-        task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-9c")
-        client_cfg = get_client("genhealth")
-
-        result = _impl_bypass_plan_available(
-            task, client_cfg, allow_tracker_fallback=False
-        )
-
-        assert result.available is True
 
     # -- #2695: reset_attempts -------------------------------------------------
 
@@ -14165,11 +13839,6 @@ class TestRequeueReviewDeliveryDegrade:
 
         _write_client_yaml(tmp_config_dir, tmp_path)
         _stub_review_backend(monkeypatch, _SYNTHETIC_BACKEND, "linear")
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         events = capture_events(
             "cw.dev_queue.requeue.core",
             OrchestratorEventType.REQUEUE_REVIEW_DELIVERY_DEGRADED,
@@ -14177,6 +13846,7 @@ class TestRequeueReviewDeliveryDegrade:
         task_impl = _make_blocked_task(
             ticket_id="GEN-510", stage=Stage.PLAN, session_id="sess-degrade-7a"
         )
+        store_plan_copy(task_impl, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task_impl]))
         assert (
             requeue_ticket("GEN-510", "genhealth", stage_override="impl")["to_stage"]
@@ -14921,10 +14591,10 @@ class TestCLIApprove:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess7001")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -14984,11 +14654,6 @@ class TestCLIApprove:
         runner = CliRunner()
 
         # Case 1: unreviewed plan -> plan_requeued=True, echoed re-queue message.
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-evt1")
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(
@@ -15014,12 +14679,17 @@ class TestCLIApprove:
             " — re-queued at plan stage to run Plan Quality Review."
             " Re-run auto-dev-plan (or dispatch) to proceed."
         ) in result.output
+        assert (
+            "accepts it only while that draft's fingerprint is unchanged. A changed"
+            " draft re-parks plan_pending_approval"
+        ) in result.output
+        assert "operator comment" not in result.output
 
         # Case 2: reviewed plan -> plan_requeued=False, ordinary advance message.
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         task2 = _make_blocked_task(
             ticket_id="GEN-501", stage=Stage.PLAN, session_id="sess-evt2"
@@ -15053,11 +14723,6 @@ class TestCLIApprove:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess7101")
         cw_dir = _seed_plan_worktree(
             task,
@@ -15099,11 +14764,6 @@ class TestCLIApprove:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess7102")
         worktree = tmp_path / "wt-cli-fail"
         cw_dir = _seed_plan_worktree(task, worktree, plan=plan_body())
@@ -15202,14 +14862,8 @@ class TestCLIRequeue:
     ) -> None:
         """--stage impl from plan advances forward."""
         _write_client_yaml(tmp_config_dir, tmp_path)
-        # No worktree exists in this test; stub the tracker fallback the
-        # #1681 impl-bypass guard falls through to.
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess6002")
+        store_plan_copy(task, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         runner = CliRunner()
@@ -15334,11 +14988,6 @@ class TestCLIRequeue:
         monkeypatch.setattr(
             "cw.dev_queue.requeue.plan_guard.worktree_path_for",
             lambda _client, _branch: missing_wt,
-        )
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-cli-bypass")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -15506,14 +15155,8 @@ class TestCLIRequeue:
     ) -> None:
         """Plain forward requeue omits the regress_attempts key entirely."""
         _write_client_yaml(tmp_config_dir, tmp_path)
-        # No worktree exists in this test; stub the tracker fallback the
-        # #1681 impl-bypass guard falls through to.
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess6105")
+        store_plan_copy(task, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         captured: list[dict[str, object]] = []
@@ -16037,10 +15680,10 @@ class TestCLIApproveRoutedOrphan:
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         world = _seed_cli_orphan(tmp_config_dir, tmp_path, monkeypatch)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         pending_copy = world.task.model_copy(update={"status": QueueItemStatus.PENDING})
         reason = resolve_occupied_ticket_ids(
@@ -16074,10 +15717,10 @@ class TestCLIApproveRoutedOrphan:
         shape: str,
     ) -> None:
         world = _seed_cli_orphan(tmp_config_dir, tmp_path, monkeypatch)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         approved = capture_events(
             "cw.cli.dev_queue.approve", OrchestratorEventType.TICKET_APPROVED
@@ -16108,10 +15751,10 @@ class TestCLIApproveRoutedOrphan:
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         world = _seed_cli_orphan(tmp_config_dir, tmp_path, monkeypatch)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         _write_agent_spawn_stamp(
             world.worktree,
@@ -16183,10 +15826,10 @@ class TestCLIApproveRoutedOrphan:
             session_id=_ORPHAN_ID,
         )
         save_dev_queue(DevQueueStore(tasks=[world.task, other]))
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
 
         result = _invoke("approve")
@@ -18572,13 +18215,6 @@ class TestUnproductiveAttempts:
 _LINEAR_PROJECT_CONFIG = "tracking:\n  primary:\n    system: linear\n"
 
 
-def _assert_fetch_not_called(_ticket_id: str, **_kwargs: object) -> str | None:
-    msg = (
-        "fetch_approved_plan_comment must not be called for a known non-GitHub tracker"
-    )
-    raise AssertionError(msg)
-
-
 def _seed_plan_pending(
     tmp_config_dir: Path,
     tmp_path: Path,
@@ -18710,11 +18346,6 @@ class TestPlanApprovedAtStamp:
         that is exactly the round the re-dispatched plan stage must see it."""
         from cw.dev_queue import approve_ticket
 
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-stamp1")
 
         result = approve_ticket("GEN-500", "genhealth")
@@ -18729,10 +18360,10 @@ class TestPlanApprovedAtStamp:
     ) -> None:
         from cw.dev_queue import approve_ticket
 
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-stamp2")
 
@@ -19409,11 +19040,6 @@ class TestPlanApprovedFingerprintStamp:
         names the exact draft the operator saw."""
         from cw.dev_queue import approve_ticket
 
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         _seed_plan_pending(
             tmp_config_dir,
             tmp_path,
@@ -19434,11 +19060,6 @@ class TestPlanApprovedFingerprintStamp:
         records the absence rather than inventing a value."""
         from cw.dev_queue import approve_ticket
 
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-fp2")
 
         result = approve_ticket("GEN-500", "genhealth")
@@ -19460,11 +19081,6 @@ class TestPlanApprovedFingerprintStamp:
         the length, not the untrusted value."""
         from cw.dev_queue import approve_ticket
 
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         _seed_plan_pending(
             tmp_config_dir,
             tmp_path,
@@ -19570,11 +19186,6 @@ class TestPlanApprovedFingerprintStamp:
         from tests._shared.session_seeding import _plan_pending_payload
 
         fingerprint = "f" * 64
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         _write_client_yaml(tmp_config_dir, tmp_path)
         save_dev_queue(
             DevQueueStore(
@@ -19607,11 +19218,6 @@ class TestPlanApprovedFingerprintStamp:
         same approved draft."""
         from cw.dev_queue import approve_ticket
 
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         _seed_plan_pending(
             tmp_config_dir,
             tmp_path,
@@ -19627,55 +19233,82 @@ class TestPlanApprovedFingerprintStamp:
         assert t.plan_approved_fingerprint == "e" * 64
 
 
-class TestPlanIsReviewedScopesFetchToClientRepo:
-    """`_plan_is_reviewed` runs the tracker read in the client's repo (#2884)."""
+class TestPlanIsReviewedSources:
+    """`_plan_is_reviewed` reads the local file, then cw's copy, never a comment."""
 
-    def _record_fetch(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> list[tuple[str, Path | None]]:
-        seen: list[tuple[str, Path | None]] = []
-
-        def _fake_fetch(ticket_id: str, *, cwd: Path | None = None) -> str:
-            seen.append((ticket_id, cwd))
-            return plan_body()
-
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment", _fake_fetch
-        )
-        return seen
-
-    def test_client_cfg_passes_git_dir_as_cwd(
+    def test_a_signed_tracker_comment_alone_is_not_reviewed(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from cw.config import get_client
         from cw.dev_queue.lifecycle import _plan_is_reviewed
-        from cw.worktree import _git_dir
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        repo_path = tmp_path / "client-repo"
-        repo_path.mkdir()
-        client_cfg = get_client("genhealth").model_copy(update={"repo_path": repo_path})
-        seen = self._record_fetch(monkeypatch)
-        task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-rev-cwd")
+        stub_signed_tracker_comment(monkeypatch)
+        task = _make_blocked_task(stage=Stage.PLAN)
 
-        assert _plan_is_reviewed(task, client_cfg) is True
-        assert seen == [("GEN-500", _git_dir(client_cfg))]
-        assert seen[0][1] == repo_path
+        assert _plan_is_reviewed(task, get_client("genhealth")) is False
+        assert _plan_is_reviewed(task, None) is False
 
-    def test_no_client_cfg_keeps_ambient_cwd(
-        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("local", [None, "# unsigned\n"])
+    def test_a_signed_copy_is_reviewed_without_a_signed_file(
+        self, tmp_path: Path, local: str | None
     ) -> None:
         from cw.dev_queue.lifecycle import _plan_is_reviewed
 
-        seen = self._record_fetch(monkeypatch)
-        task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-rev-none")
+        task = _make_blocked_task(stage=Stage.PLAN)
+        task.worktree_path = tmp_path / "wt-copy"
+        if local is not None:
+            (task.worktree_path / ".cw").mkdir(parents=True)
+            (task.worktree_path / ".cw" / "plan.md").write_text(local, encoding="utf-8")
+        assert _plan_is_reviewed(task, None) is False
+
+        store_plan_copy(task, plan_body())
 
         assert _plan_is_reviewed(task, None) is True
-        assert seen == [("GEN-500", None)]
+
+    def test_an_unsigned_or_unbound_copy_is_not_reviewed(self) -> None:
+        from cw.dev_queue.lifecycle import _plan_is_reviewed
+
+        task = _make_blocked_task(stage=Stage.PLAN)
+        store_plan_copy(task, plan_body(soundness=False))
+        assert _plan_is_reviewed(task, None) is False
+        store_plan_copy(task, plan_body())
+        task.plan_copy_fingerprint = "0" * 64
+        assert _plan_is_reviewed(task, None) is False
 
 
-class TestPlanIsReviewedTrackerAware:
-    """`_plan_is_reviewed` never asks GitHub about a Linear-tracked ticket, and
+def test_a_row_carrying_pre_4654_comment_state_still_loads() -> None:
+    """R4: the stored fields and values that named a comment keep loading."""
+    record = {
+        "ticket_id": "GEN-500",
+        "client": "genhealth",
+        "stage": "plan",
+        "status": "blocked_on_user",
+        "created_at": "2026-12-01T00:00:00Z",
+        "plan_approved_at": "2026-12-01T01:00:00Z",
+        "plan_approved_fingerprint": "a" * 64,
+        "pending_operator_comment": True,
+        "blocked_reason": "destructive_directive_requires_operator",
+    }
+    store = DevQueueStore.model_validate(
+        {"schema_version": DEV_QUEUE_SCHEMA_VERSION, "tasks": [record]}
+    )
+    (task,) = store.tasks
+    assert task.plan_approved_fingerprint == "a" * 64
+    assert task.plan_approved_at is not None
+    assert task.pending_operator_comment is True
+    assert task.blocked_reason == "destructive_directive_requires_operator"
+    block = parse_leading_block(
+        "<!-- plan-stage-scan-round: 1 -->\n"
+        f"<!-- plan-stage-last-evaluated: operator_comment=IC_1|body_sha={'b' * 64}"
+        " -->\n"
+        "<!-- plan-stage-resolutions-applied: source=comment:IC_1 -->\n"
+    )
+    assert block.applied == "comment:IC_1"
+
+
+class TestPlanIsReviewedWorktree:
+    """`_plan_is_reviewed`
     resolves the real branch-derived worktree for dispatch-driven rows whose
     ``worktree_path`` is never stamped."""
 
@@ -19702,10 +19335,6 @@ class TestPlanIsReviewedTrackerAware:
 
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-lin1")
         _write_project_config_yaml(tmp_path / "ws", _LINEAR_PROJECT_CONFIG)
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-            _assert_fetch_not_called,
-        )
         wt = tmp_path / "wt-lin1"
         self._write_wt_plan(wt, plan_body())
         self._point_lifecycle_at(monkeypatch, wt)
@@ -19724,10 +19353,6 @@ class TestPlanIsReviewedTrackerAware:
 
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-lin2")
         _write_project_config_yaml(tmp_path / "ws", _LINEAR_PROJECT_CONFIG)
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-            _assert_fetch_not_called,
-        )
         wt = tmp_path / "wt-lin2"
         self._write_wt_plan(wt, plan_body(soundness=False))
         self._point_lifecycle_at(monkeypatch, wt)
@@ -19744,10 +19369,6 @@ class TestPlanIsReviewedTrackerAware:
 
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-lin3")
         _write_project_config_yaml(tmp_path / "ws", _LINEAR_PROJECT_CONFIG)
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-            _assert_fetch_not_called,
-        )
         wt = tmp_path / "wt-lin3"
         self._write_wt_plan(wt, plan_body())
         self._point_lifecycle_at(monkeypatch, wt, checked_out="dev/OTHER-1")
@@ -19763,44 +19384,11 @@ class TestPlanIsReviewedTrackerAware:
 
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-lin4")
         _write_project_config_yaml(tmp_path / "ws", _LINEAR_PROJECT_CONFIG)
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-            _assert_fetch_not_called,
-        )
         self._point_lifecycle_at(monkeypatch, tmp_path / "no-such-wt")
 
         result = approve_ticket("GEN-500", "genhealth")
 
         assert result["plan_requeued"] is True
-
-    def test_github_tracker_still_fetches_first(
-        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Regression: a positively-GitHub tracker keeps the tracker-first
-        order -- the fetch is consulted and wins over a stale local file."""
-        from cw.dev_queue import approve_ticket
-
-        _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-gh1")
-        _write_project_config_yaml(
-            tmp_path / "ws", "tracking:\n  primary:\n    system: github-issues\n"
-        )
-        calls: list[str] = []
-
-        def _fetch(ticket_id: str, **_k: object) -> str | None:
-            calls.append(ticket_id)
-            return plan_body()
-
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment", _fetch
-        )
-        wt = tmp_path / "wt-gh1"
-        self._write_wt_plan(wt, plan_body(spec=False))
-        self._point_lifecycle_at(monkeypatch, wt)
-
-        result = approve_ticket("GEN-500", "genhealth")
-
-        assert calls == ["GEN-500"]
-        assert result["to_stage"] == "impl"
 
     def test_explicit_worktree_path_wins_over_branch_derivation(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -19811,10 +19399,6 @@ class TestPlanIsReviewedTrackerAware:
 
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-wt1")
         _write_project_config_yaml(tmp_path / "ws", _LINEAR_PROJECT_CONFIG)
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-            _assert_fetch_not_called,
-        )
 
         def _boom(_client: object, _branch: object) -> Path:
             msg = "worktree_path_for must not run when worktree_path is stamped"

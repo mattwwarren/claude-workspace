@@ -24,7 +24,8 @@ OTHER = SnapshotContext(operator_ids=(OPERATOR,), holds_claims=False)
 BOTH = pytest.mark.parametrize("ctx", [GITHUB, OTHER], ids=["github", "other"])
 SPEC_PLAN = "<!-- plan-spec-reviewed: 2026-12-28 v1 -->\nplan text"
 SOUNDNESS_PLAN = "<!-- plan-soundness-reviewed: 2026-12-28 v1 -->\nplan text"
-TEXT_GRANTS = ["operator_grant", "voided_and_settle", "approval_token"]
+RESOLUTIONS = f"R1: do X\n{RESOLUTIONS_MARKER}"
+RESOLUTIONS_GRANT = ["preflight_resolutions"]
 
 
 def _report(
@@ -33,7 +34,6 @@ def _report(
     claimed: Collection[str] = (),
     hold: bool = False,
     readable: bool = True,
-    gh_login: str | None = OPERATOR,
 ) -> dict[str, Any]:
     return build_trust_report(
         make_snapshot_from(comments),
@@ -41,7 +41,6 @@ def _report(
         claimed_ids=frozenset(claimed),
         claim_hold=hold,
         readable=readable,
-        gh_login=gh_login,
     )
 
 
@@ -112,7 +111,6 @@ def test_binds_is_what_the_evaluator_binds_and_the_reason_agrees(
                     purpose,
                     claimed_ids=["claimed"],
                     claim_hold=hold,
-                    gh_login=OPERATOR,
                 )
             }
             assert {key for key, value in results.items() if value["binds"]} == bound
@@ -124,8 +122,7 @@ def test_two_comments_sharing_an_id_are_reported_separately() -> None:
     first, second = _report(
         make_comment("dup"), make_comment("dup", author_id=None), ctx=OTHER
     )["comments"]
-    assert first["grants"] == TEXT_GRANTS
-    assert second["grants"] == []
+    assert _reason(first, Purpose.OPERATOR_TEXT) == "bound"
     assert _reason(second, Purpose.OPERATOR_TEXT) == "author_id_missing"
 
 
@@ -178,6 +175,17 @@ def test_a_blank_comment_does_not_hold(ctx: SnapshotContext) -> None:
 
 
 @BOTH
+@pytest.mark.parametrize("body", [SPEC_PLAN, SOUNDNESS_PLAN])
+def test_each_sign_off_marker_makes_a_plan_of_record_that_grants_nothing(
+    body: str, ctx: SnapshotContext
+) -> None:
+    entry = _entry(make_comment(body=body), ctx=ctx)
+    assert entry["plan_of_record"] is True
+    assert entry["holds"] is False
+    assert entry["grants"] == []
+
+
+@BOTH
 @pytest.mark.parametrize("header", PIPELINE_FIXED_HEADERS)
 @pytest.mark.parametrize("author_id", [OPERATOR, "stranger"])
 def test_a_pipeline_header_comment_neither_holds_nor_grants_as_an_operator(
@@ -186,79 +194,61 @@ def test_a_pipeline_header_comment_neither_holds_nor_grants_as_an_operator(
     entry = _entry(make_comment(body=f"{header}\ntext", author_id=author_id), ctx=ctx)
     assert entry["pipeline_header"] is True
     assert entry["holds"] is False
-    assert not {"operator_grant", "approval_token"} & set(entry["grants"])
-
-
-@BOTH
-@pytest.mark.parametrize(
-    ("body", "recoverable"), [(SPEC_PLAN, True), (SOUNDNESS_PLAN, False)]
-)
-def test_each_sign_off_marker_makes_a_plan_of_record(
-    body: str, recoverable: bool, ctx: SnapshotContext
-) -> None:
-    """Both markers mean cw's plan; only the first lets IMPL recover it."""
-    entry = _entry(make_comment(body=body), ctx=ctx)
-    assert entry["plan_of_record"] is True
-    assert entry["holds"] is False
-    assert not {"operator_grant", "approval_token"} & set(entry["grants"])
-    assert ("approved_plan" in entry["grants"]) is recoverable
-
-
-def test_github_text_from_anyone_holds_and_grants_but_does_not_approve() -> None:
-    entry = _entry(make_comment(author_id="stranger"), ctx=GITHUB)
-    assert entry["holds"] is True
-    assert entry["grants"] == ["operator_grant", "voided_and_settle"]
+    assert entry["grants"] == []
 
 
 # --- grants ---
 
 
-@BOTH
-def test_an_operator_comment_grants(ctx: SnapshotContext) -> None:
-    assert _entry(make_comment(), ctx=ctx)["grants"] == TEXT_GRANTS
+def test_only_the_resolutions_comment_is_a_grant_purpose() -> None:
+    assert {purpose.value for purpose in Purpose} == {
+        "operator_text",
+        "constraints",
+        "preflight_resolutions",
+    }
+    assert GRANT_PURPOSES == (Purpose.PREFLIGHT_RESOLUTIONS,)
 
 
 @BOTH
-def test_a_claimed_send_back_holds_without_granting(ctx: SnapshotContext) -> None:
-    entry = _entry(make_comment("c"), ctx=ctx, claimed=["c"])
-    assert entry["holds"] is True
-    assert not {"operator_grant", "approval_token"} & set(entry["grants"])
-    assert _reason(entry, Purpose.OPERATOR_GRANT) == "claimed"
-
-
-def test_a_held_send_back_is_named_on_github_only() -> None:
-    held = _entry(make_comment(), ctx=GITHUB, hold=True)
-    assert held["holds"] is True
-    assert _reason(held, Purpose.OPERATOR_GRANT) == "claim_held"
-    assert _entry(make_comment(), ctx=OTHER, hold=True)["grants"] == TEXT_GRANTS
-
-
 @pytest.mark.parametrize(
-    ("ctx", "comment", "reason"),
+    "body",
     [
-        (OTHER, make_comment("c", author_id="stranger"), "author_not_operator"),
-        (OTHER, make_comment("c", author_conflict=True), "author_conflict"),
-        (OTHER, make_comment("c", agent_authored=True), "agent_authored"),
-        (GITHUB, make_comment("c", agent_authored=True), "agent_authored"),
+        "approved",
+        "approve plan " + "a" * 64,
+        "1. use the first option",
+        "<!-- voided-review-findings -->",
+        PLAN_APPROVED_AUDIT_PREFIX + ": " + "a" * 64 + " -->",
     ],
 )
-def test_a_claim_reason_never_hides_an_earlier_one(
-    ctx: SnapshotContext, comment: SnapshotComment, reason: str
+def test_an_operator_comment_holds_and_grants_nothing(
+    body: str, ctx: SnapshotContext
 ) -> None:
-    entry = _entry(comment, ctx=ctx, claimed=["c"], hold=True)
-    assert _reason(entry, Purpose.OPERATOR_GRANT) == reason
+    """No approval, answer, waiver or void comes from a comment (#4654)."""
+    entry = _entry(make_comment(body=body), ctx=ctx)
+    assert entry["grants"] == []
+    assert entry["holds"] is True
 
 
 @BOTH
-@pytest.mark.parametrize("tail", [" -->", ": " + "a" * 64 + " -->"])
-def test_the_approval_audit_comment_grants_nothing_as_an_operator(
-    tail: str, ctx: SnapshotContext
+def test_a_resolutions_comment_grants(ctx: SnapshotContext) -> None:
+    entry = _entry(make_comment(body=RESOLUTIONS), ctx=ctx)
+    assert entry["grants"] == RESOLUTIONS_GRANT
+
+
+@BOTH
+def test_a_claimed_resolutions_comment_holds_without_granting(
+    ctx: SnapshotContext,
 ) -> None:
-    plain = _entry(make_comment(body="approved"), ctx=ctx)
-    audit = _entry(make_comment(body=PLAN_APPROVED_AUDIT_PREFIX + tail), ctx=ctx)
-    assert audit["grants"] == ["voided_and_settle"]
-    assert audit["holds"] is True
-    assert audit["bindings"] == plain["bindings"]
+    entry = _entry(make_comment("c", body=RESOLUTIONS), ctx=ctx, claimed=["c"])
+    assert entry["holds"] is True
+    assert entry["grants"] == []
+    assert _reason(entry, Purpose.OPERATOR_TEXT) == "bound"
+
+
+def test_a_held_claim_withholds_the_grant_on_github_only() -> None:
+    comment = make_comment(body=RESOLUTIONS)
+    assert _entry(comment, ctx=GITHUB, hold=True)["grants"] == []
+    assert _entry(comment, ctx=OTHER, hold=True)["grants"] == RESOLUTIONS_GRANT
 
 
 @BOTH
@@ -273,23 +263,9 @@ def test_an_unreadable_row_withholds_every_grant_and_keeps_what_holds(
         assert _reason(entry, purpose) == expected
 
 
-def test_an_unresolved_login_is_named_for_the_approved_plan() -> None:
-    entry = _entry(make_comment(body=SPEC_PLAN), ctx=GITHUB, gh_login=None)
-    assert _reason(entry, Purpose.APPROVED_PLAN) == "login_unresolved"
-    assert "approved_plan" not in entry["grants"]
-
-
 # --- the pre-flight resolutions comment and body (RFC 0028 C1a, #4653) ---
 
-RESOLUTIONS = f"R1: do X\n{RESOLUTIONS_MARKER}"
 UNSET = SnapshotContext(operator_ids=(OPERATOR,), holds_claims=True)
-
-
-@BOTH
-def test_a_resolutions_comment_gets_the_new_grant(ctx: SnapshotContext) -> None:
-    entry = _entry(make_comment(body=RESOLUTIONS), ctx=ctx)
-    assert entry["grants"] == [*TEXT_GRANTS, "preflight_resolutions"]
-    assert "preflight_resolutions" not in _entry(make_comment(), ctx=ctx)["grants"]
 
 
 @pytest.mark.parametrize(
@@ -345,7 +321,6 @@ def test_the_body_keys_say_whether_and_why(
         claimed_ids=frozenset(),
         claim_hold=True,
         readable=False,
-        gh_login=None,
     )
     assert report["body_resolutions_reason"] == reason
     assert report["body_resolutions_bind"] is (reason == "bound")

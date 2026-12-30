@@ -16,6 +16,7 @@ from cw.dev_queue import add_ticket, load_dev_queue
 from cw.dev_queue.requeue import requeue_ticket
 from cw.events import read_events
 from cw.gh import agent_marked_body
+from cw.gh.issues import RESOLUTIONS_MARKER
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
 from cw.models.posted_comment import ClaimedComment
 from cw.posted_comments import (
@@ -375,11 +376,13 @@ def test_failed_then_add_carries_claims_and_still_denies(tmp_path: Path) -> None
     row = load_dev_queue().tasks[-1]
     assert row.status is QueueItemStatus.PENDING
     assert _ids(row) == [NODE]
-    snapshot = make_snapshot_from([make_comment(NODE), make_comment("IC_operator")])
+    snapshot = make_snapshot_from(
+        [make_comment(i, body=RESOLUTIONS_MARKER) for i in (NODE, "IC_operator")]
+    )
     bound = bound_comments(
         snapshot,
-        SnapshotContext(operator_ids=("operator",), github=True),
-        Purpose.APPROVAL_COMMENT,
+        SnapshotContext(github=True),
+        Purpose.PREFLIGHT_RESOLUTIONS,
         claimed_ids=claimed_ids(row),
         claim_hold=claim_hold(row),
     )

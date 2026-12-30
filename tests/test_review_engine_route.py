@@ -71,8 +71,10 @@ def _route(
     finding: Finding,
     adjudication: Adjudication,
     defers: frozenset[str] = frozenset(),
+    *,
+    row_backed: bool = False,
 ) -> RoutedOutcome | EngineRouteRefusal:
-    return engine_route(finding, adjudication, defers)
+    return engine_route(finding, adjudication, defers, row_backed=row_backed)
 
 
 @pytest.mark.parametrize("severity", SEVERITIES)
@@ -91,7 +93,37 @@ def test_reject_refused_for_every_severity_and_rule(
     assert routed.fingerprint == FP
 
 
-def test_no_engine_finding_can_end_with_reject() -> None:
+@pytest.mark.parametrize("severity", SEVERITIES)
+def test_a_row_backed_reject_is_allowed(severity: str) -> None:
+    """#4654: the operator settled it on the dev-queue row."""
+    routed = _route(
+        _finding(severity), _adjudication("reject", severity), row_backed=True
+    )
+
+    assert isinstance(routed, RoutedOutcome)
+    assert routed.outcome == "reject"
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "non_deferrable"),
+    [("coverage.tests", False), ("acceptance.criteria", False), ("style.naming", True)],
+)
+@pytest.mark.parametrize("defers", [frozenset(), frozenset({FP})])
+def test_a_row_record_never_rejects_a_non_deferrable_finding(
+    rule_id: str, non_deferrable: bool, defers: frozenset[str]
+) -> None:
+    routed = _route(
+        _finding("MUST_FIX", rule_id),
+        _adjudication("reject", "MUST_FIX", non_deferrable=non_deferrable),
+        defers,
+        row_backed=True,
+    )
+
+    assert isinstance(routed, EngineRouteRefusal)
+    assert routed.code is EngineRouteRefusalCode.ENGINE_REJECT_FORBIDDEN
+
+
+def test_no_engine_finding_can_end_with_an_unbacked_reject() -> None:
     for severity, rule_id, outcome, defer, non_deferrable in itertools.product(
         SEVERITIES, RULES, OUTCOMES, (True, False), (True, False)
     ):

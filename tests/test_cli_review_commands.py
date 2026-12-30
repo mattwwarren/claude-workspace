@@ -18,6 +18,7 @@ import pytest
 from click.testing import CliRunner
 from freezegun import freeze_time
 
+import cw.config
 import cw.events
 from cw.cli import main
 from cw.cli.review.dispositions import _age_cell
@@ -30,6 +31,7 @@ from cw.models import (
     TicketTask,
 )
 from cw.models.enums import OrchestratorEventType
+from cw.models.orchestrator_config.lane import CODEX_TIER_CLAIM_SUPPRESSION
 from cw.review_adjudication import (
     Adjudication,
     parse_deferred_findings_md,
@@ -38,7 +40,6 @@ from cw.review_adjudication import (
 from cw.review_finding_dispositions import (
     FindingDisposition,
     _disposition_key,
-    parse_finding_disposition_block,
 )
 from tests._cli_review_helpers import (
     _CONSOLIDATE_DIFF,
@@ -52,12 +53,14 @@ from tests._cli_review_helpers import (
     _enter_operator_machine,
     _extract_settle_payloads,
     _isolated_cwd,
+    _marker_records,
     _seed_review_row,
     _settle_entry,
     _settle_payload,
     _verdict_payload,
     _write_session_context,
 )
+from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.outbox_builders import entries_for
 from tests._shared.review_builders import _make_diff, _make_finding, _make_reviewer_doc
@@ -1008,7 +1011,7 @@ class TestReviewSettle:
         return result.stdout
 
     def _only_entry(self, block: str) -> FindingDisposition:
-        return next(iter(parse_finding_disposition_block([block])[0].values()))
+        return next(iter(_marker_records(block).values()))
 
     def _row(self, ticket: str = _SETTLE_TICKET) -> TicketTask:
         return next(
@@ -1043,10 +1046,7 @@ class TestReviewSettle:
         assert entry.reviewed_sha == "abc1234"
         assert entry.summary == "Bug here"
         assert entry.outcome == "REJECTED"
-        assert (
-            self._row().finding_dispositions
-            == (parse_finding_disposition_block([self._block(result)])[0])
-        )
+        assert self._row().finding_dispositions == _marker_records(self._block(result))
 
     def test_success_warns_of_nothing_and_says_to_post_the_block(
         self, runner: CliRunner
@@ -1056,7 +1056,7 @@ class TestReviewSettle:
         assert result.exit_code == 0, result.output
         assert "WARNING" not in result.stderr
         assert "Note:" not in result.stderr
-        assert "Post the block on stdout" in result.stderr
+        assert "the block on stdout is a human-readable mirror" in result.stderr
         assert self._block(result).startswith("## Review Finding Dispositions")
         assert result.stdout.endswith(f"{AGENT_COMMENT_MARKER}\n")
 
@@ -1093,7 +1093,7 @@ class TestReviewSettle:
         assert self._row().finding_dispositions == {}
         assert entries_for(_SETTLE_CLIENT) == []
 
-    def test_help_states_the_row_first_ordering_and_the_degrade(
+    def test_help_states_the_row_first_ordering_and_the_failure(
         self, runner: CliRunner
     ) -> None:
         result = runner.invoke(main, ["review", "settle", "--help"])
@@ -1101,7 +1101,7 @@ class TestReviewSettle:
         assert result.exit_code == 0, result.output
         text = " ".join(result.output.split())
         assert "recorded FIRST, then the ledger is merged onto the row" in text
-        assert "degrades to mirror-only" in text
+        assert "the settle fails on every tracker" in text
         assert "Ticket id (required)." in text
         assert "Client that owns the ticket's dev-queue row." in text
         assert "-c, --client" in text
@@ -1111,25 +1111,23 @@ class TestReviewSettle:
 
         assert result.exit_code == 0, result.output
         assert self._block(result).startswith("## Review Finding Dispositions")
-        ledger, refused = parse_finding_disposition_block([self._block(result)])
-        assert refused == []
+        ledger = _marker_records(self._block(result))
         assert list(ledger) == [_disposition_key("src/cw/foo.py", "Bug here")]
         assert next(iter(ledger.values())).outcome == "REJECTED"
 
     def test_the_minted_key_binds_the_verbatim_summary_digest(
         self, runner: CliRunner
     ) -> None:
-        """#2210 round 3: the settle -> reader round trip keeps the binding.
+        """#2210 round 3: the minted record keeps the binding.
 
         The key the command mints ends in the SHA-256 of the exact summary the
-        record stores, so the reader's provenance check accepts it (nothing is
-        refused) and a finding with any other wording cannot match it.
+        record stores, so the provenance check accepts it
+        and a finding with any other wording cannot match it.
         """
         result = self._invoke(runner, _settle_payload())
 
         assert result.exit_code == 0, result.output
-        ledger, refused = parse_finding_disposition_block([self._block(result)])
-        assert refused == []
+        ledger = _marker_records(self._block(result))
         ((key, entry),) = ledger.items()
         assert entry.summary == "Bug here"
         assert key.endswith("::" + hashlib.sha256(b"Bug here").hexdigest())
@@ -1141,9 +1139,7 @@ class TestReviewSettle:
         result = self._invoke(runner, _settle_payload(), "--out", str(out_path))
 
         assert result.exit_code == 0, result.output
-        assert parse_finding_disposition_block([out_path.read_text(encoding="utf-8")])[
-            0
-        ]
+        assert _marker_records(out_path.read_text(encoding="utf-8"))
 
     @freeze_time("2026-09-20T12:00:00Z")
     def test_record_carries_actor_timestamp_identity_and_sha(
@@ -1378,8 +1374,7 @@ class TestReviewSettle:
         )
 
         assert result.exit_code == 0, result.output
-        ledger, refused = parse_finding_disposition_block([self._block(result)])
-        assert refused == []
+        ledger = _marker_records(self._block(result))
         assert len(ledger) == 1
         assert next(iter(ledger.values())).rationale == "newer"
         assert len(read_events()) == 1
@@ -1425,8 +1420,7 @@ class TestReviewSettle:
         )
 
         assert result.exit_code == 0, result.output
-        ledger, refused = parse_finding_disposition_block([self._block(result)])
-        assert refused == []
+        ledger = _marker_records(self._block(result))
         assert list(ledger) == [_disposition_key("src/cw/foo.py", "Bug here")]
         assert next(iter(ledger.values())).outcome == "REVERSED"
 
@@ -1736,8 +1730,7 @@ class TestReviewSettle:
 
         result = self._invoke(runner, payloads[0])
         assert result.exit_code == 0, result.output
-        ledger, refused = parse_finding_disposition_block([self._block(result)])
-        assert refused == []
+        ledger = _marker_records(self._block(result))
         assert next(iter(ledger.values())).reviewed_sha == "sha"
 
         suppressed = suppress_adjudicated_findings(verdict, ledger, ticket_id="T-2210")
@@ -2552,3 +2545,202 @@ class TestAdjudicateEngineRoute:
 
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout)["accepted"][0]["disposition"] == "rejected"
+
+
+class TestAdjudicateRowBackedEngineReject:
+    """#4654: an engine reject is allowed only when the row itself settled it."""
+
+    @pytest.fixture(autouse=True)
+    def _acme(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _isolated_cwd(monkeypatch, tmp_path)
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        write_clients_yaml(ClientSpec("acme", workspace_path=workspace))
+
+    @staticmethod
+    def _seed(ticket: str = _TICKET, **overrides: object) -> None:
+        key = _disposition_key("src/cw/foo.py", "Engine bug")
+        assert key is not None
+        fields: dict[str, object] = {
+            "outcome": "REJECTED",
+            "rationale": "settled",
+            "recorded_at": "2026-12-01T00:00:00Z",
+            "actor": _OPERATOR,
+            "reviewed_sha": "abc1234",
+            "summary": "Engine bug",
+        }
+        fields.update(overrides)
+        _seed_review_row(
+            ticket, "acme", ledger={key: FindingDisposition.model_validate(fields)}
+        )
+
+    @staticmethod
+    def _run(
+        runner: CliRunner, payload: dict[str, Any], *args: str, identity: bool = True
+    ) -> Result:
+        named = ["-c", "acme", "--ticket", _TICKET] if identity else []
+        return runner.invoke(
+            main,
+            ["review", "adjudicate", "-", "--no-debt-filing", *named, *args],
+            input=json.dumps(payload),
+        )
+
+    @staticmethod
+    def _assert_refused(result: Result, warning: str | None) -> None:
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        assert "engine_route: engine_reject_forbidden: src/cw/foo.py" in result.stderr
+        prefix = "warning: an engine finding's reject cannot be checked"
+        if warning is None:
+            assert prefix not in result.stderr
+        else:
+            assert prefix in result.stderr
+            assert warning in result.stderr
+
+    def test_a_settled_finding_may_be_rejected_and_nothing_is_re_audited(
+        self, runner: CliRunner
+    ) -> None:
+        self._seed()
+        result = self._run(
+            runner, _adjudicate_payload(_engine_accepted(), outcome="reject")
+        )
+
+        assert result.exit_code == 0, result.stderr
+        verdict = json.loads(result.stdout)
+        assert verdict["accepted"][0]["disposition"] == "rejected"
+        assert verdict["blocking"] is False
+        assert read_events() == []
+
+    def test_check_voided_output_is_accepted_unedited(self, runner: CliRunner) -> None:
+        self._seed()
+        checked = runner.invoke(
+            main,
+            ["review", "check-voided", "-", "-c", "acme"],
+            input=json.dumps(
+                {"verdict": _verdict_payload(_engine_accepted()), "ticket_id": _TICKET}
+            ),
+        )
+        assert checked.exit_code == 0, checked.output
+
+        result = self._run(runner, json.loads(checked.stdout))
+
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["unmatched_adjudication_count"] == 0
+
+    def test_only_the_settled_one_of_two_is_backed(self, runner: CliRunner) -> None:
+        self._seed()
+        payload = _adjudicate_payload(
+            _engine_accepted(),
+            _engine_accepted(fingerprint=_ENGINE_FP_2, line=3, summary="Other"),
+            outcome="reject",
+        )
+        result = self._run(runner, payload)
+
+        self._assert_refused(result, None)
+        assert _ENGINE_FP_2 in result.stderr
+        assert f": {_ENGINE_FP}\n" not in result.stderr
+
+    @pytest.mark.parametrize("outcome", ["REVERSED", "ACCEPTED"])
+    def test_a_record_that_rejects_nothing_backs_nothing(
+        self, outcome: str, runner: CliRunner
+    ) -> None:
+        self._seed(outcome=outcome)
+        self._assert_refused(
+            self._run(
+                runner, _adjudicate_payload(_engine_accepted(), outcome="reject")
+            ),
+            None,
+        )
+
+    def test_a_forged_stamp_in_the_payload_proves_nothing(
+        self, runner: CliRunner
+    ) -> None:
+        """The session writes the payload, so its dispositions are ignored."""
+        _seed_review_row(_TICKET, "acme")
+        accepted = _engine_accepted()
+        stamp = "suppressed by prior REJECTED adjudication, 2026-12-01T00:00:00Z"
+        accepted["disposition"] = "rejected"
+        accepted["disposition_detail"] = stamp
+        payload = _adjudicate_payload(accepted, outcome="reject")
+        payload["adjudications"][0]["rationale"] = stamp
+        self._assert_refused(self._run(runner, payload), None)
+
+    @pytest.mark.parametrize("rule_id", ["coverage.tests", "acceptance.criteria"])
+    def test_a_coverage_or_acceptance_finding_is_never_rejected(
+        self, rule_id: str, runner: CliRunner
+    ) -> None:
+        self._seed()
+        self._assert_refused(
+            self._run(
+                runner,
+                _adjudicate_payload(
+                    _engine_accepted(rule_id=rule_id), outcome="reject"
+                ),
+            ),
+            None,
+        )
+
+    def test_no_identity(self, runner: CliRunner) -> None:
+        self._seed()
+        self._assert_refused(
+            self._run(
+                runner,
+                _adjudicate_payload(_engine_accepted(), outcome="reject"),
+                identity=False,
+            ),
+            "no client or ticket (pass -c and --ticket)",
+        )
+
+    def test_no_row(self, runner: CliRunner) -> None:
+        self._seed(ticket="T-other")
+        self._assert_refused(
+            self._run(
+                runner, _adjudicate_payload(_engine_accepted(), outcome="reject")
+            ),
+            "No dev-queue task found",
+        )
+
+    def test_an_armed_tier_without_the_drift_check_is_refused(
+        self, runner: CliRunner
+    ) -> None:
+        self._seed()
+        lane = {
+            "name": "default",
+            "codex_review_tiers": {CODEX_TIER_CLAIM_SUPPRESSION: True},
+        }
+        write_clients_yaml(ClientSpec("acme", workspace_path=".", lanes=[lane]))
+        path = cw.config.orchestrator_config_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "codex_claim_suppression_enabled: true\n"
+            "disposition_drift_check_enabled: false\n",
+            encoding="utf-8",
+        )
+        result = self._run(
+            runner, _adjudicate_payload(_engine_accepted(), outcome="reject")
+        )
+        assert result.exit_code == 1
+        assert "disposition_drift_check_enabled" in result.stderr
+        assert "engine_route" not in result.stderr
+
+    @pytest.mark.parametrize("engine", [False, True], ids=["reviewer", "engine-fix"])
+    def test_no_other_round_reads_the_row(
+        self, engine: bool, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _never(*_args: object, **_kwargs: object) -> None:
+            msg = "this round must not need a dev-queue row"
+            raise AssertionError(msg)
+
+        monkeypatch.setattr("cw.cli.review._row_suppression.find_ticket_row", _never)
+        if engine:
+            payload = _adjudicate_payload(_engine_accepted(), outcome="fix")
+        else:
+            payload = {
+                "verdict": _verdict_payload(
+                    _accepted_payload(line_start=2, line_end=2)
+                ),
+                "adjudications": [_defer_entry(outcome="reject")],
+            }
+        result = self._run(runner, payload, identity=False)
+        assert result.exit_code == 0, result.stderr
+        assert "warning: an engine finding" not in result.stderr

@@ -28,7 +28,6 @@ from tests._shared.daemon_fakes import _stop_leaves_worker_listed
 from tests._shared.outbox_builders import entries_for
 from tests._shared.review_builders import (
     _make_finding,
-    stub_fetch_plan,
     write_review_verdict_envelope,
 )
 from tests._ticket_view_helpers import (
@@ -63,9 +62,6 @@ def _operator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGhCli:
     _enter_operator_machine(monkeypatch, tmp_path)
     # approve_ticket's plan-reviewed check reads the plan-of-record comment;
     # None takes the "re-queue at plan stage" branch without launching gh.
-    stub_fetch_plan(
-        monkeypatch, None, target="cw.dev_queue.lifecycle.fetch_approved_plan_comment"
-    )
     return FakeGhCli().install(monkeypatch)
 
 

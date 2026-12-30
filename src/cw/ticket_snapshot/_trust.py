@@ -7,9 +7,8 @@ adds no rule about who binds, and says why a comment does not.
 
 Two fields are derived for the stages:
 
-- ``grants``: the grant purposes that bind. ``operator_grant`` and
-  ``approval_token`` are left out for a comment the pipeline wrote (a fixed
-  header, a plan of record, the plan-approval audit comment).
+- ``grants``: the grant purposes that bind. The pre-flight resolutions comment is
+  the only one; no other comment changes what a stage may do (#4654).
 - ``holds``: the comment is an objection, a constraint and newer operator
   authority. Off GitHub an unmarked comment whose author could not be matched to
   ``operator_ids`` still holds, so a failed identity check never drops an
@@ -29,11 +28,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from cw.gh.issues import (
-    PLAN_APPROVED_AUDIT_PREFIX,
-    has_pipeline_header,
-    is_plan_of_record,
-)
+from cw.gh.issues import has_pipeline_header, is_plan_of_record
 from cw.ticket_snapshot._binding import (
     BindReason,
     Purpose,
@@ -49,15 +44,7 @@ if TYPE_CHECKING:
     from cw.ticket_snapshot._models import SnapshotComment, TicketSnapshot
 
 #: The purposes that let a comment change what a stage may do.
-GRANT_PURPOSES: Final = (
-    Purpose.OPERATOR_GRANT,
-    Purpose.VOIDED_AND_SETTLE,
-    Purpose.APPROVAL_COMMENT,
-    Purpose.APPROVED_PLAN,
-    Purpose.PREFLIGHT_RESOLUTIONS,
-)
-#: Grants a comment the pipeline wrote never gives, whoever its author is.
-_OPERATOR_ONLY: Final = frozenset({Purpose.OPERATOR_GRANT, Purpose.APPROVAL_COMMENT})
+GRANT_PURPOSES: Final = (Purpose.PREFLIGHT_RESOLUTIONS,)
 _IDENTITY_REASONS: Final = frozenset(
     {
         BindReason.NO_OPERATOR_IDS,
@@ -76,7 +63,6 @@ def _binding(
     *,
     claimed_ids: Collection[str],
     claim_hold: bool,
-    gh_login: str | None,
 ) -> dict[str, object]:
     """One comment's result for *purpose*.
 
@@ -90,7 +76,6 @@ def _binding(
         purpose,
         claimed_ids=claimed_ids,
         claim_hold=claim_hold,
-        gh_login=gh_login,
     )
     reason = binding_reason(
         comment,
@@ -98,7 +83,6 @@ def _binding(
         purpose,
         claimed_ids=claimed_ids,
         claim_hold=claim_hold,
-        gh_login=gh_login,
     )
     return {"binds": bool(bound), "reason": reason.value}
 
@@ -124,7 +108,6 @@ def build_trust_report(
     claimed_ids: Collection[str],
     claim_hold: bool,
     readable: bool,
-    gh_login: str | None,
 ) -> dict[str, object]:
     """The ``trust`` object: one entry per comment, in snapshot order.
 
@@ -142,7 +125,6 @@ def build_trust_report(
                 purpose,
                 claimed_ids=claimed_ids,
                 claim_hold=claim_hold,
-                gh_login=gh_login,
             )
             if readable or purpose not in GRANT_PURPOSES
             else {"binds": False, "reason": BindReason.UNDETERMINED.value}
@@ -150,8 +132,6 @@ def build_trust_report(
         }
         header = has_pipeline_header(comment.body)
         plan = is_plan_of_record(comment.body)
-        audit = PLAN_APPROVED_AUDIT_PREFIX in comment.body
-        withheld = _OPERATOR_ONLY if header or plan or audit else frozenset()
         entries.append(
             {
                 "id": comment.id,
@@ -167,7 +147,7 @@ def build_trust_report(
                 "grants": [
                     purpose.value
                     for purpose in GRANT_PURPOSES
-                    if bindings[purpose]["binds"] and purpose not in withheld
+                    if bindings[purpose]["binds"]
                 ],
                 "bindings": {p.value: result for p, result in bindings.items()},
             }

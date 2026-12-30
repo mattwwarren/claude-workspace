@@ -19,7 +19,6 @@ from cw.models.posted_comment import ClaimedComment
 from cw.ticket_snapshot import (
     MAX_COMMENTS,
     PreviousSnapshot,
-    Purpose,
     SnapshotRecord,
     StdinDocument,
     _fetch,
@@ -58,6 +57,10 @@ def _invoke(*args: str, stdin: str | None = None) -> Any:
     return CliRunner().invoke(main, ["ticket", "snapshot", *args], input=stdin)
 
 
+#: The one comment that grants: any commenter off GitHub, the repo's own on it.
+_RESOLUTIONS_COMMENT = f"a comment\n{RESOLUTIONS_MARKER}"
+
+
 def _stdin_doc(author_id: str = "u1") -> str:
     return json.dumps(
         {
@@ -70,7 +73,7 @@ def _stdin_doc(author_id: str = "u1") -> str:
                     "author_id": author_id,
                     "author": "someone",
                     "created_at": "2026-01-01T00:00:00Z",
-                    "body": "a comment",
+                    "body": _RESOLUTIONS_COMMENT,
                     "minimized": False,
                 }
             ],
@@ -333,7 +336,8 @@ def _github_envelope(monkeypatch: pytest.MonkeyPatch, *, comment_id: str) -> Non
             **envelope["comments"][0],
             "id": comment_id,
             "author": {"login": OPERATOR_ID},
-            "body": "a comment",
+            "body": _RESOLUTIONS_COMMENT,
+            "authorAssociation": "OWNER",
         }
     ]
     monkeypatch.setattr(_fetch, "fetch_issue_snapshot", lambda *_a, **_k: envelope)
@@ -358,9 +362,13 @@ def test_json_keys_and_types(operator_client: Path, worktree: Path) -> None:
     assert (payload["recorded"], payload["row_found"]) == (True, True)
     trust = payload["trust"]
     assert trust["operator_ids_configured"] is True
-    assert trust["purposes"] == [purpose.value for purpose in Purpose]
+    assert trust["purposes"] == [
+        "operator_text",
+        "constraints",
+        "preflight_resolutions",
+    ]
     (entry,) = trust["comments"]
-    assert entry["grants"] == ["operator_grant", "voided_and_settle", "approval_token"]
+    assert entry["grants"] == []
     text = json.dumps(payload)
     assert "secret words" not in text
     assert "Ada Name" not in text
@@ -478,7 +486,7 @@ def test_a_read_only_state_directory_is_not_a_failure(
     finally:
         directory.chmod(mode)
     assert payload["recorded"] is False
-    assert "operator_grant" in _grants(payload)
+    assert _grants(payload) == ["preflight_resolutions"]
 
 
 def test_an_unreadable_queue_withholds_grants_and_keeps_objections(
@@ -492,7 +500,7 @@ def test_an_unreadable_queue_withholds_grants_and_keeps_objections(
     assert payload["previous_digest"] is None
     (entry,) = payload["trust"]["comments"]
     assert (entry["holds"], entry["grants"]) == (True, [])
-    assert entry["bindings"]["operator_grant"]["reason"] == "undetermined"
+    assert entry["bindings"]["preflight_resolutions"]["reason"] == "undetermined"
 
 
 def test_unreadable_claims_withhold_grants_of_a_recorded_run(
@@ -639,7 +647,7 @@ def test_posted_id_takes_the_grants_of_that_comment(
     assert _grants(payload) == []
     (entry,) = payload["trust"]["comments"]
     assert entry["holds"] is True
-    assert entry["bindings"]["operator_grant"]["reason"] == "claimed"
+    assert entry["bindings"]["preflight_resolutions"]["reason"] == "claimed"
 
 
 def test_posted_id_never_adds_a_grant(linear_client: Path, worktree: Path) -> None:
@@ -651,19 +659,20 @@ def test_a_non_node_posted_id_holds_every_grant_on_github_only(
 ) -> None:
     bind_operators(github_client, bindings_github_cli(operator_ids=[OPERATOR_ID]))
     _github_envelope(monkeypatch, comment_id=NODE_ID)
-    assert "operator_grant" in _grants(_report())
-    assert "operator_grant" in _grants(_report("--posted-id", "IC_other"))
+    assert _grants(_report()) == ["preflight_resolutions"]
+    assert _grants(_report("--posted-id", "IC_other")) == ["preflight_resolutions"]
     url = "https://github.com/o/r/issues/7#issuecomment-1"
     held = _report("--posted-id", url)
-    assert _grants(held) == ["voided_and_settle"]
+    assert _grants(held) == []
     (entry,) = held["trust"]["comments"]
-    assert entry["bindings"]["approval_token"]["reason"] == "claim_held"
+    assert entry["bindings"]["preflight_resolutions"]["reason"] == "claim_held"
 
 
 def test_an_unrelated_posted_id_does_not_hold_off_github(
     operator_client: Path, worktree: Path
 ) -> None:
-    assert "operator_grant" in _grants(_report("--posted-id", "c9", stdin=_stdin_doc()))
+    payload = _report("--posted-id", "c9", stdin=_stdin_doc())
+    assert _grants(payload) == ["preflight_resolutions"]
 
 
 def test_claims_on_any_row_of_the_ticket_count(
@@ -687,7 +696,7 @@ def test_an_unresolved_claim_on_the_row_holds_grants_on_github(
         ClaimedComment(comment_id="12345", session_id="s", stage=row.stage)
     ]
     seed_queue([row])
-    assert _grants(_report()) == ["voided_and_settle"]
+    assert _grants(_report()) == []
 
 
 def test_a_claim_stored_during_the_run_still_subtracts(
@@ -726,7 +735,7 @@ def test_github_ignores_a_forged_submission(
     monkeypatch.setattr(_pending, "_open_submission", _raise(AssertionError("opened")))
     payload = _report()
     assert [e["id"] for e in payload["trust"]["comments"]] == [NODE_ID]
-    assert "operator_grant" in _grants(payload)
+    assert _grants(payload) == ["preflight_resolutions"]
     stored = read(queue_row(GH_TICKET))
     assert stored is not None
     assert [(c.id, c.author_conflict) for c in stored.comments] == [(NODE_ID, False)]
@@ -781,7 +790,7 @@ def test_an_unset_tracker_binds_no_resolutions_and_says_why(
     (linear_client / ".claude" / "project-config.yaml").unlink()
     trust = _report(stdin=_marked_doc())["trust"]
     (entry,) = trust["comments"]
-    assert entry["grants"] == ["operator_grant", "voided_and_settle", "approval_token"]
+    assert entry["grants"] == []
     for purpose in ("preflight_resolutions", "constraints"):
         assert entry["bindings"][purpose] == {
             "binds": False,

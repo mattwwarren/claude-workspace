@@ -1001,6 +1001,28 @@ def test_a_claimed_comment_with_no_prohibition_does_not_drop_the_older_ones() ->
     assert found.forbidden_tokens == {"older.py"}
 
 
+@pytest.mark.parametrize("ctx", [_GITHUB, _MCP], ids=["github", "mcp"])
+def test_a_reported_marker_comment_adds_a_prohibition_and_grants_nothing(
+    ctx: SnapshotContext,
+) -> None:
+    """The one thing a session's own unmarked marker comment can do (#4654)."""
+    reported = _marked("IC_9", "Do not add `foo_bar`.")
+    assert not reported.agent_authored
+
+    found = _loaded([reported], ctx, "IC_9")
+
+    assert found is not None
+    assert found.forbidden_tokens == {"foo_bar"}
+    granted = bound_comments(
+        make_snapshot_from([reported]),
+        ctx,
+        Purpose.PREFLIGHT_RESOLUTIONS,
+        claimed_ids={"IC_9"},
+        claim_hold=False,
+    )
+    assert list(granted) == []
+
+
 def test_a_claimed_only_comment_still_constrains() -> None:
     found = _loaded([_OLDER], _GITHUB, "IC_1")
 

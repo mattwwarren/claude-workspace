@@ -41,7 +41,6 @@ from cw.codex_background import (
     _run_codex_review_and_complete,
     _stamp_session_id_on_running_task,
     _start_daemon_thread,
-    _sync_finding_dispositions_to_running_task,
     join_outstanding_codex_threads,
 )
 from cw.codex_clean_confirm import CleanConfirmOutcome
@@ -1556,11 +1555,6 @@ def test_the_arming_refusal_message_names_both_settings_and_the_fix(
     assert "codex_claim_suppression_enabled" in logged
 
 
-# ---------------------------------------------------------------------------
-# _sync_finding_dispositions_to_running_task (#1838)
-# ---------------------------------------------------------------------------
-
-
 def _disposition(**overrides: object) -> FindingDisposition:
     """A record with the full provenance set the reader requires (#2210).
 
@@ -1587,147 +1581,6 @@ def _ledger_entry(
     assert key is not None
     overrides.setdefault("summary", summary)
     return {key: _disposition(**overrides)}
-
-
-class TestSyncFindingDispositionsToRunningTask:
-    """#1838 R1: the merged ledger is persisted onto the RUNNING queue row.
-
-    Structurally identical to ``_stamp_session_id_on_running_task``'s
-    lock/load/find-matching-RUNNING-row/mutate/save shape.
-    """
-
-    def _running(self, **overrides: object) -> TicketTask:
-        payload: dict[str, object] = {
-            "ticket_id": "T-1838",
-            "client": "test",
-            "stage": Stage.REVIEW,
-            "status": QueueItemStatus.RUNNING,
-        }
-        payload.update(overrides)
-        return TicketTask.model_validate(payload)
-
-    def test_merges_entries_onto_the_matching_running_row(self) -> None:
-        task = self._running()
-        add_ticket(task)
-        fresh = _ledger_entry()
-        _sync_finding_dispositions_to_running_task(
-            client_name="test",
-            ticket_id="T-1838",
-            created_at=task.created_at,
-            dispositions=fresh,
-        )
-        stored = load_dev_queue().tasks[0]
-        assert stored.finding_dispositions == fresh
-
-    def test_merge_is_additive_and_idempotent(self) -> None:
-        old = _ledger_entry("src/cw/old.py", "Old bug")
-        task = self._running(finding_dispositions=old)
-        add_ticket(task)
-        fresh = _ledger_entry()
-        _sync_finding_dispositions_to_running_task(
-            client_name="test",
-            ticket_id="T-1838",
-            created_at=task.created_at,
-            dispositions=fresh,
-        )
-        _sync_finding_dispositions_to_running_task(
-            client_name="test",
-            ticket_id="T-1838",
-            created_at=task.created_at,
-            dispositions=fresh,
-        )
-        stored = load_dev_queue().tasks[0]
-        assert stored.finding_dispositions == {**old, **fresh}
-
-    def test_an_invalid_record_never_replaces_a_valid_row_entry(self) -> None:
-        """Validate first, write second (#2210 round 3), at the persistence hop.
-
-        The dev-queue row is the DURABLE ledger. A record that fails provenance
-        — here one with a LATER ``recorded_at`` that would win a newest-wins
-        merge — must leave the valid entry already on the row exactly as it
-        was, even if a caller forgets to filter it out first.
-        """
-        settled = _ledger_entry(rationale="the settled one")
-        task = self._running(finding_dispositions=settled)
-        add_ticket(task)
-        hijack = _ledger_entry(
-            actor="", rationale="hijack", recorded_at="2099-01-01T00:00:00Z"
-        )
-        _sync_finding_dispositions_to_running_task(
-            client_name="test",
-            ticket_id="T-1838",
-            created_at=task.created_at,
-            dispositions=hijack,
-        )
-        assert load_dev_queue().tasks[0].finding_dispositions == settled
-
-    def test_an_invalid_record_is_not_persisted_as_a_new_entry(self) -> None:
-        task = self._running()
-        add_ticket(task)
-        _sync_finding_dispositions_to_running_task(
-            client_name="test",
-            ticket_id="T-1838",
-            created_at=task.created_at,
-            dispositions=_ledger_entry(reviewed_sha=""),
-        )
-        assert load_dev_queue().tasks[0].finding_dispositions == {}
-
-    def test_a_valid_newer_record_replaces_the_row_entry(self) -> None:
-        task = self._running(finding_dispositions=_ledger_entry(rationale="old"))
-        add_ticket(task)
-        newer = _ledger_entry(rationale="new", recorded_at="2026-09-01T00:00:00Z")
-        _sync_finding_dispositions_to_running_task(
-            client_name="test",
-            ticket_id="T-1838",
-            created_at=task.created_at,
-            dispositions=newer,
-        )
-        assert load_dev_queue().tasks[0].finding_dispositions == newer
-
-    def test_no_matching_running_row_is_a_no_op(self) -> None:
-        task = self._running(status=QueueItemStatus.PENDING)
-        add_ticket(task)
-        _sync_finding_dispositions_to_running_task(
-            client_name="test",
-            ticket_id="T-1838",
-            created_at=task.created_at,
-            dispositions=_ledger_entry(),
-        )
-        assert load_dev_queue().tasks[0].finding_dispositions == {}
-
-    def test_empty_dispositions_is_a_no_op(self) -> None:
-        task = self._running()
-        add_ticket(task)
-        _sync_finding_dispositions_to_running_task(
-            client_name="test",
-            ticket_id="T-1838",
-            created_at=task.created_at,
-            dispositions={},
-        )
-        assert load_dev_queue().tasks[0].finding_dispositions == {}
-
-    def test_duplicate_running_rows_only_the_created_at_matched_row_merges(
-        self,
-    ) -> None:
-        """#2219: two RUNNING rows for one (ticket_id, client) -- only the row
-        whose ``created_at`` the caller supplied gets the ledger, not the
-        first one in the store."""
-        earlier = datetime(2026, 1, 1, tzinfo=UTC)
-        row_a = self._running(created_at=earlier)
-        row_b = self._running(created_at=earlier + timedelta(days=1))
-        save_dev_queue(DevQueueStore(tasks=[row_a, row_b]))
-        fresh = _ledger_entry()
-
-        _sync_finding_dispositions_to_running_task(
-            client_name="test",
-            ticket_id="T-1838",
-            created_at=row_b.created_at,
-            dispositions=fresh,
-        )
-
-        stored = {t.created_at: t for t in load_dev_queue().tasks}
-        assert stored[row_a.created_at].finding_dispositions == {}
-        assert stored[row_b.created_at].finding_dispositions == fresh
 
 
 # ---------------------------------------------------------------------------

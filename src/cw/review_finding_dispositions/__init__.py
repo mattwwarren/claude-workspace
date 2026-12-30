@@ -2,20 +2,12 @@
 
 The codex backend re-derives its findings mechanically on every review round,
 so a finding an operator has already settled comes back identical on the next
-round — and re-parks the run. :mod:`cw.review_adjudication`'s
-:class:`~cw.review_adjudication.VoidedFinding` seam (#1814) closes half of
-that: it suppresses a re-derived finding an operator voided, but only
-*mechanically, after synthesis*, only for as long as the finding's **evidence**
-still matches verbatim, and with no memory persisted on the queue row at all.
-
-This module is the other half, and is deliberately a **parallel seam** rather
-than a generalization of that one (#1838 R6). Two things are genuinely new
-here:
+round — and re-parks the run. This package is the memory that stops it, on
+both review lanes (#4654). Two things carry it:
 
 1. **The reviewer is told.** The ledger reaches the prompt as a
    "previously adjudicated, do not re-raise" block
-   (``codex_review._context._render_adjudicated_findings_block``) — the
-   ``VoidedFinding`` record never does, by its own documented design.
+   (``codex_review._context._render_adjudicated_findings_block``).
 2. **The memory is durable on the queue row.** ``TicketTask``'s
    ``finding_dispositions`` (schema v31) survives worktree teardown, regress,
    and redispatch, so round N+2 remembers what round N settled without
@@ -24,8 +16,8 @@ here:
 Identity starts from #1837's :func:`cw.review_debt.fingerprint_v1` — ``(file,
 normalized_summary)``, with **no evidence and no severity** — and (#2210 round
 3) adds a digest of the VERBATIM summary, so the exact tier matches a
-byte-identical finding only. That is a deliberate divergence from
-``_voided_fingerprint``: an evidence-anchored identity lapses the moment the
+byte-identical finding only. Evidence is left out on purpose: an
+evidence-anchored identity lapses the moment the
 code moves, which is exactly the memory loss this ticket exists to remove. The
 cost — a suppression that outlives the code it was granted for — is paid down by
 making every suppression VISIBLE rather than by adding an expiry: see
@@ -82,17 +74,15 @@ Submodules:
   the gated #2210 claim tier.
 - ``emit`` — every audit event and log line a disposition produces, and the
   shared :func:`disposition_event_type`/:func:`disposition_event_payload`.
-- ``parse`` — the ticket-comment marker:
-  :func:`render_finding_disposition_block`,
-  :func:`parse_finding_disposition_block` and the producer-side
-  :func:`build_finding_disposition_ledger`.
+- ``parse`` — the ticket-comment mirror's renderer,
+  :func:`render_finding_disposition_block`, and the ledger builder,
+  :func:`build_finding_disposition_ledger`. Nothing parses a comment back.
 - ``suppress`` — :func:`suppress_adjudicated_findings`, the mechanical
   backstop where every other submodule meets.
 
 Public surface: :class:`FindingDisposition`, :data:`Outcome`, ``REVERSED``,
 :func:`build_finding_disposition_ledger`,
 :func:`render_finding_disposition_block`,
-:func:`parse_finding_disposition_block`,
 :func:`partition_enforceable_dispositions`, :func:`log_refused_dispositions`,
 :func:`merge_finding_dispositions`, :func:`split_disposition_key`,
 :func:`debt_key`,
@@ -126,7 +116,6 @@ from cw.review_finding_dispositions.model import (
 )
 from cw.review_finding_dispositions.parse import (
     build_finding_disposition_ledger,
-    parse_finding_disposition_block,
     render_finding_disposition_block,
 )
 from cw.review_finding_dispositions.provenance import (
@@ -148,7 +137,6 @@ __all__ = [
     "disposition_event_type",
     "log_refused_dispositions",
     "merge_finding_dispositions",
-    "parse_finding_disposition_block",
     "partition_enforceable_dispositions",
     "render_finding_disposition_block",
     "split_disposition_key",

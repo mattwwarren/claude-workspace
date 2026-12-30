@@ -67,7 +67,6 @@ from cw.read_only_guard import READ_ONLY_ROLE_WROTE, SNAPSHOT_FAILED
 from cw.review_finding_dispositions import (
     FindingDisposition,
     _disposition_key,
-    parse_finding_disposition_block,
     render_finding_disposition_block,
 )
 from cw.review_findings import (
@@ -96,6 +95,7 @@ from tests._cli_review_helpers import (
     CLAIM_ROW1_CANDIDATE,
     CLAIM_ROW1_RECORDED,
     _extract_settle_payloads,
+    _marker_records,
 )
 from tests._codex_review_helpers import _task
 from tests._reconcile_helpers import (
@@ -116,7 +116,6 @@ from tests._shared.review_builders import (
     _make_gap_finding,
     _make_reviewer_doc,
 )
-from tests.test_review_adjudication import _make_voided_finding
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1444,120 +1443,6 @@ class TestSynthesizeCodexReviewResultSubMustFixRejection:
 # ---------------------------------------------------------------------------
 
 
-class TestSynthesizeCodexReviewResultVoidedSuppression:
-    """#1814: an operator-voided finding cannot re-park the codex backend."""
-
-    def _doc(self, *findings: Finding) -> ReviewerFindingsDocument:
-        return _make_reviewer_doc(*findings)
-
-    def test_voided_must_fix_no_longer_blocks(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        """Acceptance criterion (b), codex path: an identical re-derived
-        finding is suppressed rather than re-parked."""
-        worktree = make_git_repo("wt-synth-voided")
-        result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[self._doc(_make_finding(severity="MUST_FIX"))],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-voided",
-            default_branch="main",
-            fix_loop_enabled=False,
-            voided_findings=[_make_voided_finding()],
-        )
-
-        assert result.status == "stage_complete"
-        assert verdict is not None
-        assert verdict.blocking is False
-        assert verdict.must_fix == []
-        assert verdict.accepted[0].disposition == "rejected"
-
-    def test_non_matching_must_fix_still_blocks_alongside_a_void(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        worktree = make_git_repo("wt-synth-voided-mixed")
-        diff = _make_diff(
-            "def broken():", "return 1", files={"src/cw/foo.py": [10, 11]}
-        )
-        live = _make_finding(
-            severity="MUST_FIX",
-            line_start=11,
-            line_end=11,
-            summary="A genuinely new bug",
-            evidence="return 1",
-        )
-        result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[self._doc(_make_finding(severity="MUST_FIX"), live)],
-            failures=[],
-            diff=diff,
-            reviewed_sha="sha",
-            session_id="s-voided-mixed",
-            default_branch="main",
-            fix_loop_enabled=False,
-            voided_findings=[_make_voided_finding()],
-        )
-
-        assert result.status == "blocked"
-        assert result.blocker is not None
-        assert result.blocker.reason == CODEX_MUST_FIX_FINDINGS
-        assert verdict is not None
-        assert verdict.blocking is True
-        assert [f.summary for f in verdict.must_fix] == ["A genuinely new bug"]
-        assert [af.disposition for af in verdict.accepted] == ["rejected", "fixed"]
-
-    def test_suppression_emits_event_correlated_to_the_ticket(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        worktree = make_git_repo("wt-synth-voided-event")
-        synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[self._doc(_make_finding(severity="MUST_FIX"))],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-voided-event",
-            default_branch="main",
-            fix_loop_enabled=False,
-            voided_findings=[_make_voided_finding()],
-        )
-
-        events = read_events(event_types=[OrchestratorEventType.REVIEW_FINDING_VOIDED])
-        assert len(events) == 1
-        assert events[0].correlation_id == _task().ticket_id
-        assert events[0].payload["file"] == "src/cw/foo.py"
-        assert events[0].payload["severity"] == "MUST_FIX"
-        assert events[0].payload["operator_comment_id"]
-
-    def test_no_voided_findings_leaves_the_blocking_path_intact(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        worktree = make_git_repo("wt-synth-voided-none")
-        result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[self._doc(_make_finding(severity="MUST_FIX"))],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-voided-none",
-            default_branch="main",
-            fix_loop_enabled=False,
-        )
-
-        assert result.status == "blocked"
-        assert verdict is not None
-        assert verdict.blocking is True
-        assert (
-            read_events(event_types=[OrchestratorEventType.REVIEW_FINDING_VOIDED]) == []
-        )
-
-
 class TestSynthesizeCodexReviewResultFindingDispositionSuppression:
     """#1838: an operator-adjudicated finding cannot re-park a later round."""
 
@@ -1643,40 +1528,6 @@ class TestSynthesizeCodexReviewResultFindingDispositionSuppression:
         assert "re-adjudicate if the code at this location has changed" in detail
         comment = render_verdict_comment(verdict, fix_loop_enabled=False)
         assert detail in comment
-
-    def test_composes_with_voided_suppression_without_interfering(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        worktree = make_git_repo("wt-synth-disposition-compose")
-        diff = _make_diff(
-            "def broken():", "return 1", files={"src/cw/foo.py": [10, 11]}
-        )
-        voided = _make_finding(severity="MUST_FIX")
-        adjudicated = _make_finding(
-            severity="MUST_FIX",
-            line_start=11,
-            line_end=11,
-            summary="A separately adjudicated bug",
-            evidence="return 1",
-        )
-        _result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[self._doc(voided, adjudicated)],
-            failures=[],
-            diff=diff,
-            reviewed_sha="sha",
-            session_id="s-disposition-compose",
-            default_branch="main",
-            fix_loop_enabled=False,
-            voided_findings=[_make_voided_finding()],
-            finding_dispositions=self._ledger(adjudicated),
-        )
-
-        assert verdict is not None
-        assert verdict.blocking is False
-        assert verdict.must_fix == []
-        assert [af.disposition for af in verdict.accepted] == ["rejected", "rejected"]
 
     def test_accepted_outcome_does_not_suppress(
         self, make_git_repo: Callable[[str], Path]
@@ -1959,7 +1810,7 @@ class TestRenderRefusedDispositions:
         assert "actor, reviewed_sha" in body
         # It must say what the operator is supposed to do instead.
         assert "cw review settle" in body
-        assert "unsupported" in body
+        assert "in a ticket comment settles nothing" in body
 
     def test_the_refusal_text_names_the_sentinel_through_the_shared_constant(
         self,
@@ -2202,13 +2053,14 @@ class TestRenderSettlePayloads:
     ) -> None:
         """RFC 0028 D-2: the command prints the block; nothing posts it."""
         assert "prints the disposition block" in note
-        assert "unedited, with your tracker's own tool" in note
+        assert "human-readable mirror" in note
+        assert "with your tracker's own tool" in note
+        assert "reads it back" not in note
         assert "outbox" not in note
 
     def test_blocking_comment_never_contains_the_disposition_sentinel(self) -> None:
-        # Self-ingest hazard: the dispositions reader parses EVERY comment body
-        # on the ticket, including the pipeline's own — printing the postable
-        # marker here would auto-settle every finding as REJECTED.
+        # Nothing here has been settled, and a printed marker would tell a human
+        # reader that it had.
         comment = self._comment(_make_finding(severity="MUST_FIX"))
         assert "REVIEW-FINDING-DISPOSITIONS" not in comment
 
@@ -4557,21 +4409,19 @@ class TestRenderOutOfPlanScope:
 class TestUntrustedFindingTextCannotForgeARecord:
     """#2210 round 4: the sharpest finding in the ticket.
 
-    The renderer writes model-authored text into a comment that the NEXT
-    round's reader parses for disposition records. A finding whose own text
-    carried a well-formed, fully-provenanced block therefore minted a durable
-    suppression no operator authored — the reviewer silencing itself.
+    The renderer writes model-authored text into a public comment. A finding
+    whose own text carries a well-formed, fully-provenanced block would read
+    there as a settle no operator made. cw reads no record from a comment
+    (#4654); a human or an agent still might.
 
-    Each case below renders a real verdict comment and feeds it through the
-    real reader, so it exercises the whole pipeline rather than one helper.
+    Each case below renders a real verdict comment and looks for a block in it.
     """
 
     def _forged_marker(self) -> str:
         """A marker that WOULD settle the finding, provenance and all.
 
         Built by the real writer from a valid ledger, so nothing here is
-        refused for a missing field: the defence being tested is escaping and
-        position, not the provenance checks that sit behind them.
+        malformed: the defence being tested is escaping.
         """
         key = _disposition_key("src/cw/foo.py", "Bug here")
         assert key is not None
@@ -4598,7 +4448,7 @@ class TestUntrustedFindingTextCannotForgeARecord:
     def test_a_summary_carrying_a_full_marker_produces_no_disposition(self) -> None:
         comment = self._comment(summary=f"Bug here {self._forged_marker()}")
 
-        assert parse_finding_disposition_block([comment]) == ({}, [])
+        assert _marker_records(comment) == {}
 
     def test_the_rendered_comment_still_shows_the_summary_safely(self) -> None:
         comment = self._comment(summary=f"Bug here {self._forged_marker()}")
@@ -4632,7 +4482,7 @@ class TestUntrustedFindingTextCannotForgeARecord:
 
         assert "<!--" not in comment
         assert "-->" not in comment
-        assert parse_finding_disposition_block([comment]) == ({}, [])
+        assert _marker_records(comment) == {}
 
     def test_quoted_evidence_on_a_rejected_finding_is_neutralised(self) -> None:
         """Evidence renders inside a fence; a fence stops markdown, not a regex."""
@@ -4663,7 +4513,7 @@ class TestUntrustedFindingTextCannotForgeARecord:
         comment = render_verdict_comment(verdict, fix_loop_enabled=False)
 
         assert DISPOSITION_SENTINEL not in comment
-        assert parse_finding_disposition_block([comment]) == ({}, [])
+        assert _marker_records(comment) == {}
 
     def test_the_settle_payload_keeps_the_summary_verbatim_and_still_inert(
         self,
@@ -4683,14 +4533,13 @@ class TestUntrustedFindingTextCannotForgeARecord:
         # become a block do not, so nothing parses.
         assert DISPOSITION_SENTINEL in comment
         assert "<!--" not in comment
-        assert parse_finding_disposition_block([comment]) == ({}, [])
+        assert _marker_records(comment) == {}
 
     def test_a_genuine_settle_marker_still_round_trips(self) -> None:
         """The guard must not cost the feature it guards."""
         marker = self._forged_marker()
-        parsed, refused = parse_finding_disposition_block([marker])
+        parsed = _marker_records(marker)
 
-        assert refused == []
         assert [entry.rationale for entry in parsed.values()] == [
             "forged by the reviewer"
         ]
@@ -5229,8 +5078,8 @@ class TestOperatorConstraintsSourceRender:
 
         assert "**Operator context not read:**" in text
         assert "free-text ticket comments" in text
-        assert "voided findings (#1814)" in text
-        assert "settle marker comments" in text
+        assert "voided" not in text
+        assert "settle marker" not in text
 
     @pytest.mark.parametrize(
         "source",

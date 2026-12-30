@@ -12,7 +12,6 @@ from unittest.mock import patch
 import pytest
 
 from cw.auto_dev_result.parse import extract_block
-from cw.codex_plan._approval import APPROVAL_LINE, has_approval_token
 from cw.codex_plan._post import (
     ASSOCIATION_UNKNOWN_HINT,
     PARK_HEADER,
@@ -390,7 +389,7 @@ class TestParkComment:
         assert "fingerprint mismatch" in text
         assert "approved fingerprint: `none`" in text
 
-    def test_approval_section_names_the_token_and_the_operator_ids(
+    def test_approval_section_names_the_row_command_and_no_comment_route(
         self, tmp_path: Path
     ) -> None:
         result = _result(tmp_path, tier="large", status="plan_pending_approval")
@@ -403,10 +402,11 @@ class TestParkComment:
             advisory_findings=[],
         )
         section = text.split("### Approval requested", 1)[1]
-        assert APPROVAL_LINE in section
-        assert "bindings.tickets.operator_ids" in section
-        assert "operator-authority alternate" in section
-        assert "not available on the codex PLAN lane" not in section
+        assert f"Run `cw dev-queue approve {_TICKET} -c acme`" in section
+        assert "No ticket comment approves a plan." in section
+        assert "auto-dev-comment-approval" not in text
+        assert "operator_ids" not in text
+        assert "alternate" not in section
 
     def _park(self, tmp_path: Path, notes: CommentNotes, status: str) -> str:
         items = status != "plan_pending_approval"
@@ -447,46 +447,6 @@ class TestParkComment:
             f"{ASSOCIATION_UNKNOWN_HINT}." in text
         )
         assert "auto-dev-preflight-resolutions" not in text
-
-    def test_no_operator_ids_offers_no_comment_approval(self, tmp_path: Path) -> None:
-        notes = CommentNotes(comment_path=False, unbound_reason="no_operator_ids")
-        section = self._park(tmp_path, notes, "plan_pending_approval").split(
-            "### Approval requested", 1
-        )[1]
-        assert APPROVAL_LINE not in section
-        assert "A comment approval counts" not in section
-        assert (
-            "`bindings.tickets.operator_ids` is empty, so no comment can approve; "
-            f"run `cw dev-queue approve {_TICKET} -c acme`." in section
-        )
-
-    def test_an_unbound_token_comment_is_explained(self, tmp_path: Path) -> None:
-        notes = CommentNotes(unbound_reason="author_not_operator")
-        section = self._park(tmp_path, notes, "plan_pending_approval").split(
-            "### Approval requested", 1
-        )[1]
-        assert APPROVAL_LINE in section
-        assert (
-            "A comment carrying the approval token did not bind: "
-            "`author_not_operator`. Check `bindings.tickets.operator_ids`, or run "
-            f"`cw dev-queue approve {_TICKET} -c acme`." in section
-        )
-
-    def test_the_park_text_never_carries_the_token_as_its_own_line(
-        self, tmp_path: Path
-    ) -> None:
-        """A park that quoted the bare token would approve itself on resume."""
-        result = _result(tmp_path, tier="large", status="plan_pending_approval")
-        text = render_park_comment(
-            ticket_id=_TICKET,
-            client_name="acme",
-            result=result,
-            draft_body="DRAFT",
-            approved_fingerprint=None,
-            advisory_findings=[],
-        )
-        assert all(line.strip() != APPROVAL_LINE for line in text.splitlines())
-        assert has_approval_token(text) is False
 
     def test_park_post_names_the_draft(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -123,12 +123,20 @@ def _match_adjudications(
     an index already claimed by an earlier entry is never re-claimed
     (first-entry-wins), so a duplicate-entry payload degrades to "the later
     entry matched nothing" rather than raising or silently re-stamping.
+
+    A second ``reject`` of an already rejected finding is one decision
+    recorded by two sources (``cw review check-voided`` from the row, ``cw
+    review converge suppress`` from the ledger, #4654), so it is neither
+    matched again nor unconsumed.
     """
     matched: dict[int, Adjudication] = {}
     unconsumed: list[Adjudication] = []
     for entry in adjudications:
         index = _resolve_entry(entry, accepted, _candidates_for_entry(entry, accepted))
-        if index is None or index in matched:
+        claimed = matched.get(index) if index is not None else None
+        if claimed is not None and claimed.outcome == entry.outcome == "reject":
+            continue
+        if index is None or claimed is not None:
             unconsumed.append(entry)
             continue
         matched[index] = entry
@@ -232,10 +240,25 @@ def _stamp(accepted: AcceptedFinding, entry: Adjudication | None) -> AcceptedFin
     )
 
 
+def has_engine_reject(
+    accepted: list[AcceptedFinding], adjudications: list[Adjudication]
+) -> bool:
+    """Whether a ``reject`` entry decides an engine finding (#4654).
+
+    ``cw review adjudicate`` reads the dev-queue row only then.
+    """
+    matched, _ = _match_adjudications(accepted, adjudications)
+    return any(
+        entry.outcome == "reject" and accepted[index].finding.source == "engine"
+        for index, entry in matched.items()
+    )
+
+
 def _engine_refusals(
     accepted: list[AcceptedFinding],
     matched: dict[int, Adjudication],
     operator_defers: frozenset[str],
+    row_backed_rejects: frozenset[int],
 ) -> list[EngineRouteRefusal]:
     """Refusals for every matched engine row :func:`engine_route` rejects."""
     refusals: list[EngineRouteRefusal] = []
@@ -243,7 +266,9 @@ def _engine_refusals(
         finding = accepted[index].finding
         if finding.source != "engine":
             continue
-        routed = engine_route(finding, entry, operator_defers)
+        routed = engine_route(
+            finding, entry, operator_defers, row_backed=index in row_backed_rejects
+        )
         if isinstance(routed, EngineRouteRefusal):
             refusals.append(routed)
     return refusals
@@ -254,6 +279,7 @@ def apply_adjudication(
     adjudications: list[Adjudication],
     *,
     operator_defers: frozenset[str] = frozenset(),
+    row_backed_rejects: frozenset[int] = frozenset(),
 ) -> ReviewVerdict:
     """Stamp *verdict*'s accepted findings from *adjudications* and recompute.
 
@@ -284,12 +310,19 @@ def apply_adjudication(
     recomputing them from a disposition-stamped list would silently corrupt
     them.
 
+    ``row_backed_rejects`` (#4654) are the indices into ``verdict.accepted``
+    whose ``reject`` the caller proved against the dev-queue row's
+    dispositions. Only those engine findings may be rejected; every other
+    engine reject is refused.
+
     Never raises on a per-item mismatch (only pydantic's own ``ValidationError``
     on structurally malformed input can): an unmatched entry is logged and
     counted in ``unmatched_adjudication_count`` instead.
     """
     matched, unconsumed = _match_adjudications(verdict.accepted, adjudications)
-    refusals = _engine_refusals(verdict.accepted, matched, operator_defers)
+    refusals = _engine_refusals(
+        verdict.accepted, matched, operator_defers, row_backed_rejects
+    )
     if refusals:
         raise EngineRouteError(refusals)
     stamped = [_stamp(af, matched.get(i)) for i, af in enumerate(verdict.accepted)]

@@ -169,14 +169,35 @@ def test_review_send_back_reads_the_grant() -> None:
     ) in bullet
 
 
-def test_review_voided_check_takes_exactly_the_granting_bodies() -> None:
-    step = _after(
-        _cmd("auto-dev-review.md"), "3.5. **Consult the voided-findings record", 1200
-    )
+def test_review_voided_check_reads_the_row_and_no_comment() -> None:
+    doc = _cmd("auto-dev-review.md")
+    step = _after(doc, "3.5. **Consult the voided-findings record", 1200)
 
-    assert "lists `voided_and_settle` in `grants`" in step
-    assert "`--posted-id <id>`" in step
-    assert "leave out of `comment_bodies`" not in step
+    assert (
+        '`{"verdict": <the verdict step 3 just printed>, "ticket_id": "<ticket id>"}`'
+    ) in step
+    assert "a ticket comment settles nothing" in step
+    assert "pass `-c <client>`" in step
+    for retired in (
+        "comment_bodies",
+        "new_voided_entries",
+        "NEW_VOIDED_FINDINGS",
+        "--voided-findings-out",
+        "--allow-unmatched-voided",
+        "voided_and_settle",
+    ):
+        assert retired not in doc, retired
+
+
+def test_an_engine_round_rejects_only_what_the_row_settled() -> None:
+    bullet = _after(_cmd("auto-dev-review.md"), "- Never `reject` an engine", 700)
+
+    assert (
+        "The one exception is a `reject` that `cw review check-voided` printed for a"
+        " settled row record: append it verbatim"
+    ) in bullet
+    assert "only after it re-checks the row" in bullet
+    assert "`-c <client> --ticket <ticket-id>`" in bullet
 
 
 def test_impl_appendix_filters_pass_only_licensed_comments() -> None:

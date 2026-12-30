@@ -35,7 +35,6 @@ from cw.events import read_events
 from cw.exceptions import CwError
 from cw.models.engine_round import EngineRoundInput
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
-from cw.review_adjudication import VoidedFinding
 from cw.review_engine.constants import (
     ENGINE_AGGREGATOR_PREAMBLE,
     ENGINE_PREAMBLE,
@@ -966,7 +965,7 @@ class TestNeverRejected:
         monkeypatch: pytest.MonkeyPatch,
         record_event_spy: MagicMock,
     ) -> None:
-        """R20: neither the disposition ledger nor a void reaches the verdict."""
+        """R20: the disposition ledger does not reach the verdict."""
         key = _disposition_key("src/a.py", "Unsafe command construction.")
         assert key is not None
         ledger = {
@@ -981,17 +980,6 @@ class TestNeverRejected:
                 }
             )
         }
-        void = VoidedFinding(
-            severity="MUST_FIX",
-            file="src/a.py",
-            summary="Unsafe command construction.",
-            evidence="x = 1",
-            operator_comment_id="c-1",
-        )
-        monkeypatch.setattr(
-            "cw.codex_review._context.core._load_voided_findings",
-            lambda *_args, **_kwargs: [void],
-        )
         captured: dict[str, Any] = {}
 
         def _spy(**kwargs: Any) -> Any:
@@ -1014,16 +1002,12 @@ class TestNeverRejected:
         )
 
         assert outcome.prepared is not None
-        assert outcome.prepared.voided_findings == [void]
         assert key in outcome.prepared.finding_dispositions
-        assert captured["voided_findings"] == []
         assert captured["finding_dispositions"] == {}
-        assert captured["refused_dispositions"] == []
         assert outcome.verdict is not None
         assert outcome.verdict.blocking is True
         assert [f.rule_id for f in outcome.verdict.must_fix] == ["security.injection"]
         assert outcome.verdict.rejected == []
-        assert outcome.verdict.unmatched_voided_count == 0
         record_event_spy.assert_not_called()
         assert read_events() == []
 

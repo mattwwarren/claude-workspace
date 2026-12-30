@@ -41,7 +41,6 @@ from tests._shared.review_builders import (
 )
 from tests._shared.scope_grant_builders import install_real_guard_script
 from tests._shared.stop_hook_context import _write_hook_context_file
-from tests._shared.ticket_context import make_comment
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -103,20 +102,12 @@ def _facts(repo: Path) -> Any:
     return git_facts(repo, "main")
 
 
-def _plan(
-    repo: Path,
-    tmp_path: Path,
-    task: TicketTask | None = None,
-    *,
-    comments: Any = (),
-) -> ReentryPlan | ImplBlock | None:
+def _plan(repo: Path, task: TicketTask | None = None) -> ReentryPlan | ImplBlock | None:
     return plan_reentry(
         task=task or _task(),
         worktree=repo,
         base_branch="main",
         facts=_facts(repo),
-        comments=comments,
-        scratch=tmp_path / "scratch",
     )
 
 
@@ -277,19 +268,19 @@ def test_past_s2_advances_only_when_not_stale() -> None:
 
 class TestPlanReentry:
     def test_a_fresh_row_returns_none(self, repo: Path, tmp_path: Path) -> None:
-        assert _plan(repo, tmp_path) is None
+        assert _plan(repo) is None
 
     def test_an_exempt_row_without_a_merge_returns_none(
         self, repo: Path, tmp_path: Path
     ) -> None:
         _commit(repo, "a.py")
-        assert _plan(repo, tmp_path, _task(review_feedback=_feedback())) is None
+        assert _plan(repo, _task(review_feedback=_feedback())) is None
 
     def test_s2_not_stale_resumes(
         self, repo: Path, tmp_path: Path, staleness_script: Path
     ) -> None:
         _commit(repo, "a.py")
-        plan = _reentry(_plan(repo, tmp_path))
+        plan = _reentry(_plan(repo))
         assert plan.disposition is Disposition.RESUME
         assert plan.merge is None
         assert plan.staleness is not None
@@ -302,7 +293,7 @@ class TestPlanReentry:
     ) -> None:
         _commit(repo, "a.py")
         _seed_marker(repo)
-        plan = _reentry(_plan(repo, tmp_path))
+        plan = _reentry(_plan(repo))
         assert plan.disposition is Disposition.RESUME
         assert plan.staleness is not None
         assert plan.staleness.stale is True
@@ -312,7 +303,7 @@ class TestPlanReentry:
         self, repo: Path, tmp_path: Path, staleness_script: Path
     ) -> None:
         _commit(repo, "a.py", trailer=_TRAILER)
-        plan = _reentry(_plan(repo, tmp_path))
+        plan = _reentry(_plan(repo))
         assert plan.disposition is Disposition.ADVANCE
         head = git_in(repo, "rev-parse", "HEAD")
         assert (
@@ -330,7 +321,7 @@ class TestPlanReentry:
         repo, origin = repo_origin
         diverge_origin_default(repo, origin, _BRANCH, tmp_path / "side")
         _commit(repo, "a.py", trailer=_TRAILER)
-        plan = _reentry(_plan(repo, tmp_path))
+        plan = _reentry(_plan(repo))
         assert plan.disposition is Disposition.RESUME
         head = git_in(repo, "rev-parse", "HEAD")
         assert f"impl_resumed_from: {head}" in plan.friction
@@ -346,7 +337,7 @@ class TestPlanReentry:
             "cw.stage_verification.impl_feedback.fetch_default_branch",
             return_value="no network",
         ):
-            plan = _reentry(_plan(repo, tmp_path))
+            plan = _reentry(_plan(repo))
         assert plan.disposition is Disposition.ADVANCE
         assert "merge_probe_unavailable: no network" in plan.friction
         assert plan.probe is None
@@ -356,7 +347,7 @@ class TestPlanReentry:
     ) -> None:
         _commit(repo, "a.py", trailer=_TRAILER)
         head = git_in(repo, "rev-parse", "HEAD")
-        plan = _reentry(_plan(repo, tmp_path, _task(finalize_regress_branch_head=head)))
+        plan = _reentry(_plan(repo, _task(finalize_regress_branch_head=head)))
         assert plan.disposition is Disposition.RESUME
         assert plan.staleness is not None
         assert plan.staleness.reasons == ("regressed_to_impl",)
@@ -366,7 +357,7 @@ class TestPlanReentry:
     ) -> None:
         _commit(repo, "a.py", trailer=_TRAILER)
         _seed_marker(repo)
-        plan = _reentry(_plan(repo, tmp_path))
+        plan = _reentry(_plan(repo))
         assert plan.disposition is Disposition.RESUME
         assert plan.staleness is not None
         assert plan.staleness.stale is True
@@ -377,60 +368,15 @@ class TestPlanReentry:
     ) -> None:
         old = git_in(repo, "rev-parse", "HEAD")
         _commit(repo, "a.py", trailer=_TRAILER)
-        plan = _reentry(_plan(repo, tmp_path, _task(finalize_regress_branch_head=old)))
+        plan = _reentry(_plan(repo, _task(finalize_regress_branch_head=old)))
         assert plan.disposition is Disposition.ADVANCE
-
-    def test_past_s2_with_an_operator_comment_after_head_resumes(
-        self, repo: Path, tmp_path: Path, staleness_script: Path
-    ) -> None:
-        _commit(repo, "a.py", trailer=_TRAILER)
-        newer = make_comment("c1", body="please also do X", created_at=_FAR_FUTURE)
-        plan = _reentry(_plan(repo, tmp_path, comments=[newer]))
-        assert plan.disposition is Disposition.RESUME
-        assert plan.staleness is not None
-        assert plan.staleness.operator_comments == (newer,)
-
-    def test_past_s2_with_only_an_agent_authored_newer_comment_advances(
-        self, repo: Path, tmp_path: Path, staleness_script: Path
-    ) -> None:
-        _commit(repo, "a.py", trailer=_TRAILER)
-        newer = make_comment("c1", created_at=_FAR_FUTURE, agent_authored=True)
-        plan = _reentry(_plan(repo, tmp_path, comments=[newer]))
-        assert plan.disposition is Disposition.ADVANCE
-        assert any("agent-authored" in line for line in plan.friction)
-
-    def test_missing_comments_on_a_re_entered_branch_add_the_load_friction(
-        self, repo: Path, tmp_path: Path, staleness_script: Path
-    ) -> None:
-        _commit(repo, "a.py", trailer=_TRAILER)
-        plan = _reentry(_plan(repo, tmp_path, comments=None))
-        assert plan.disposition is Disposition.ADVANCE
-        assert plan.friction.count("impl_guard_comments_load_failed") == 1
-
-    def test_missing_comments_are_not_recorded_twice_when_the_script_flags_them(
-        self, repo: Path, tmp_path: Path, staleness_script: Path
-    ) -> None:
-        _commit(repo, "a.py")
-        staleness_script.write_text(
-            "# cw-script-version: 2\nimport json\n"
-            "print(json.dumps({'reasons': [], 'comments_load_failed': True}))\n",
-            encoding="utf-8",
-        )
-        plan = _reentry(_plan(repo, tmp_path, comments=None))
-        assert plan.disposition is Disposition.RESUME
-        assert plan.friction.count("impl_guard_comments_load_failed") == 1
-
-    def test_a_fresh_row_with_missing_comments_proceeds_without_friction(
-        self, repo: Path, tmp_path: Path
-    ) -> None:
-        assert _plan(repo, tmp_path, comments=None) is None
 
     def test_a_stale_script_marker_blocks(self, repo: Path, tmp_path: Path) -> None:
         _commit(repo, "a.py")
         script = repo / ".claude" / "scripts" / _STALENESS_SCRIPT
         script.parent.mkdir(parents=True)
         script.write_text("# cw-script-version: 1\n", encoding="utf-8")
-        block = _plan(repo, tmp_path)
+        block = _plan(repo)
         assert isinstance(block, ImplBlock)
         assert block.details.startswith("Pre-Stage Detector Guard: HEADLESS BLOCK")
 
@@ -442,8 +388,6 @@ class TestPlanReentry:
             worktree=repo,
             base_branch="main",
             facts=facts,
-            comments=[],
-            scratch=tmp_path / "scratch",
         )
         assert isinstance(block, ImplBlock)
         assert "fork" in block.details
@@ -454,7 +398,7 @@ class TestPlanReentry:
         with patch(
             "cw.stage_verification.impl_resume.merge_in_progress", return_value=None
         ):
-            block = _plan(repo, tmp_path)
+            block = _plan(repo)
         assert isinstance(block, ImplBlock)
         assert block.details.startswith("merge_in_progress:")
 
@@ -473,7 +417,7 @@ class TestUnconcludedMerge:
         push_commit_to_origin(origin, "main", tmp_path / "side", "other.py")
         git_in(repo, "fetch", "origin")
         git_in(repo, "merge", "--no-commit", "--no-ff", "origin/main")
-        block = _plan(repo, tmp_path)
+        block = _plan(repo)
         assert isinstance(block, ImplBlock)
         assert block.details.startswith("merge_in_progress:")
         assert "no regress" in block.details
@@ -483,7 +427,7 @@ class TestUnconcludedMerge:
     ) -> None:
         repo, origin = repo_origin
         self._conflict(repo, origin, tmp_path)
-        block = _plan(repo, tmp_path, _task(review_feedback=_feedback()))
+        block = _plan(repo, _task(review_feedback=_feedback()))
         assert isinstance(block, ImplBlock)
         assert block.details.startswith("merge_in_progress:")
 
@@ -498,7 +442,7 @@ class TestUnconcludedMerge:
         git_in(repo, "fetch", "origin")
         git_in(repo, "merge", "--no-commit", "--no-ff", "origin/main")
         _seed_marker(repo)
-        plan = _reentry(_plan(repo, tmp_path))
+        plan = _reentry(_plan(repo))
         assert plan.disposition is Disposition.RESUME
         assert plan.entry is not None
         assert plan.entry.kind is EntryKind.FRESH
@@ -514,7 +458,7 @@ class TestUnconcludedMerge:
         repo, origin = repo_origin
         self._conflict(repo, origin, tmp_path)
         _seed_marker(repo)
-        plan = _reentry(_plan(repo, tmp_path, _task(review_feedback=_feedback())))
+        plan = _reentry(_plan(repo, _task(review_feedback=_feedback())))
         assert plan.disposition is Disposition.RESUME
         assert plan.entry is None
         assert plan.merge is not None
@@ -529,7 +473,7 @@ class TestUnconcludedMerge:
         repo, origin = repo_origin
         self._conflict(repo, origin, tmp_path)
         _seed_marker(repo)
-        plan = _reentry(_plan(repo, tmp_path))
+        plan = _reentry(_plan(repo))
         assert plan.disposition is Disposition.RESUME
         assert plan.entry is not None
         assert plan.entry.kind is EntryKind.S2_IMPLEMENTING
@@ -546,7 +490,7 @@ class TestUnconcludedMerge:
         _commit(repo, "done.py", trailer=_TRAILER)
         leave_conflicting_merge(repo)
         head = git_in(repo, "rev-parse", "HEAD")
-        plan = _reentry(_plan(repo, tmp_path, _task(finalize_regress_branch_head=head)))
+        plan = _reentry(_plan(repo, _task(finalize_regress_branch_head=head)))
         assert plan.entry is not None
         assert plan.entry.kind is EntryKind.PAST_S2
         assert plan.disposition is Disposition.RESUME
@@ -565,8 +509,6 @@ class TestUnconcludedMerge:
             worktree=repo,
             base_branch="main",
             facts=facts,
-            comments=[],
-            scratch=tmp_path / "scratch",
         )
         assert isinstance(block, ImplBlock)
         assert "fork" in block.details
@@ -578,6 +520,6 @@ class TestUnconcludedMerge:
         self._conflict(repo, origin, tmp_path)
         _seed_marker(repo)
         git_in(repo, "update-ref", "-d", "refs/remotes/origin/main")
-        block = _plan(repo, tmp_path)
+        block = _plan(repo)
         assert isinstance(block, ImplBlock)
         assert block.details.startswith("merge_in_progress:")

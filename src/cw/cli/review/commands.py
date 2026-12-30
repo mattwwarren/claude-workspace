@@ -3,9 +3,8 @@
 ``register``, ``adjudicate``, ``settle`` and ``verify-fixes`` — the commands
 left after ``consolidate``, the diff-integrity guards and ``check-voided``
 (:mod:`cw.cli.review.voided`, #2319) were given their own submodules. The
-``check-voided`` request/response envelopes and :func:`_utc_now_iso` stay
-here: the envelopes ride this module's ``TC001`` per-file entry alongside the
-adjudicate/verify-fixes ones, and ``settle`` shares the clock helper.
+``check-voided`` request/response envelopes stay here: they ride this module's
+``TC001`` per-file entry alongside the adjudicate/verify-fixes ones.
 
 ``cw review register <pr-url>`` records a PR you were asked to review as a
 watched PR (``DevQueueStore.watched_prs``). No ``list``/``remove`` subcommand
@@ -20,16 +19,15 @@ disposition the fix-cycle diff does not substantiate. Adjudication stays a
 judgment call made by the coordinating session — these commands only make its
 outcome machine-readable instead of re-typed into two places.
 
-``cw review settle <path>`` (#2210) is the cross-round adjudication ledger's
-first production writer. #1838 shipped that ledger's renderer, parser and
-mechanical backstop but nothing that ever CALLED the renderer, so the runbook
-told operators to compute the key by hand from a ``python -c`` one-liner. This
-turns a payload — the one every blocking codex review comment now prints — into
-the ``REVIEW-FINDING-DISPOSITIONS`` marker and prints it for the caller to post
-as the ticket's disposition comment (RFC 0028 D-2). As of #2701 it also records the
-ledger on the ticket's cw dev-queue row, the ledger every review pass reads
-first on every tracker, so the marker is the human-readable mirror of that
-record; the tracker-aware handling of a row it cannot record lives in
+``cw review settle <path>`` (#2210) is the cross-round adjudication ledger's first
+production writer. #1838 shipped that ledger's renderer, parser and mechanical backstop
+but nothing that ever CALLED the renderer, so the runbook told operators to compute the
+key by hand from a ``python -c`` one-liner. This turns a payload — the one every
+blocking codex review comment now prints — into the ``REVIEW-FINDING-DISPOSITIONS``
+marker and prints it for the caller to post as the ticket's disposition comment (RFC
+0028 D-2). As of #2701 it also records the ledger on the ticket's cw dev-queue row,
+which is the only record that settles a finding (#4654); the marker is its
+human-readable mirror. A row it cannot record fails the settle; that lives in
 :mod:`cw.cli.review._settle_store`.
 
 ``settle`` is the only command here that mints a durable, blocking
@@ -61,22 +59,22 @@ from cw.cli.review._group import (
     _parse_payload_or_exit,
     review,
 )
+from cw.cli.review._row_suppression import row_suppressed_verdict
 from cw.cli.review._settle_store import (
-    SettleRowOutcome,
     preflight_settle_row,
     record_settle_on_row,
     settle_stderr_lines,
 )
-from cw.cli.review.debt import run_debt_filing
+from cw.cli.review.debt import resolve_identity, run_debt_filing
 from cw.config import load_effective_config
 from cw.dev_queue.crud import resolve_client
-from cw.exceptions import CwError
+from cw.exceptions import ClaimTierArmingError, CwError
 from cw.gh import agent_marked_body
 from cw.review_adjudication import (
     REJECTED_ENTRY_SEVERITY,
     Adjudication,
-    VoidedFinding,
     apply_adjudication,
+    has_engine_reject,
     matched_adjudications,
     merge_deferred_adjudications,
     read_deferred_findings_md,
@@ -262,6 +260,14 @@ def review_adjudicate(
     verdict's `unmatched_adjudication_count` so the approval gate can see it,
     and is excluded from the rendered `--deferred-findings-out` artifact (an
     entry nobody's disposition reflects must not appear there as if it did).
+    A second reject of one finding (`check-voided` and `converge suppress`
+    both emitting it) is one decision and is not counted.
+
+    A repo review engine finding may be rejected only when the ticket's
+    dev-queue row settles it: cw re-reads the row (`-c`/`--ticket`, else
+    .claude/cw-context.json) and applies the same gates as `check-voided`.
+    Without that proof the reject is refused and the command exits 1. A
+    `coverage.*` or `acceptance.*` engine finding can never be rejected.
 
     When --deferred-findings-out is given, any prior content already at
     that path is read back and merged with this round's rejected/deferred
@@ -297,7 +303,10 @@ def review_adjudicate(
     parsed = _parse_payload_or_exit(path, _AdjudicateInput)
     defers = _operator_defers(ledger_path)
     verdict = apply_adjudication(
-        parsed.verdict, parsed.adjudications, operator_defers=defers
+        parsed.verdict,
+        parsed.adjudications,
+        operator_defers=defers,
+        row_backed_rejects=_row_backed_rejects(parsed, client, ticket),
     )
     applied = matched_adjudications(parsed.verdict.accepted, parsed.adjudications)
 
@@ -309,6 +318,59 @@ def review_adjudicate(
     if not no_debt_filing:
         run_debt_filing(client, ticket, deferred_findings_out, applied)
     click.echo(verdict.model_dump_json(indent=2))
+
+
+_ENGINE_REJECT_UNPROVEN = (
+    "warning: an engine finding's reject cannot be checked against the "
+    "dev-queue row: {reason}. It is refused."
+)
+_NO_TICKET_IDENTITY = "no client or ticket (pass -c and --ticket)"
+
+
+def _row_backed_rejects(
+    parsed: _AdjudicateInput, client: str | None, ticket: str | None
+) -> frozenset[int]:
+    """Indices of accepted findings the dev-queue row itself rejects (#4654).
+
+    Recomputed from the row, never read from the payload: every disposition the
+    session sent is reset first. The row is read only when an engine finding
+    has a ``reject`` entry, so no other round gains a prerequisite. Anything
+    that cannot be read proves nothing, and the reject is then refused.
+    """
+    accepted = parsed.verdict.accepted
+    if not has_engine_reject(accepted, parsed.adjudications):
+        return frozenset()
+    identity = resolve_identity(client, ticket)
+    if identity is None:
+        click.echo(_ENGINE_REJECT_UNPROVEN.format(reason=_NO_TICKET_IDENTITY), err=True)
+        return frozenset()
+    undecided = parsed.verdict.model_copy(
+        update={
+            "accepted": [
+                af.model_copy(update={"disposition": "fixed", "disposition_detail": ""})
+                for af in accepted
+            ]
+        }
+    )
+    try:
+        recomputed = row_suppressed_verdict(
+            undecided,
+            ticket_id=identity.ticket,
+            client=identity.client,
+            worktree=Path.cwd(),
+            emit_events=False,
+        )
+    except ClaimTierArmingError:
+        raise
+    except (CwError, OSError, ValueError) as exc:
+        reason = str(exc).rstrip(".") or exc.__class__.__name__
+        click.echo(_ENGINE_REJECT_UNPROVEN.format(reason=reason), err=True)
+        return frozenset()
+    return frozenset(
+        index
+        for index, af in enumerate(recomputed.accepted)
+        if af.disposition == "rejected"
+    )
 
 
 def _operator_defers(ledger_path: Path) -> frozenset[str]:
@@ -340,8 +402,7 @@ def _artifact_entry(entry: Adjudication, next_round: int, now: str) -> Adjudicat
 
     Two things happen here, both required for the merge to behave:
 
-    - **Stamping.** ``round``/``recorded_at`` are filled in exactly the way
-      :func:`cw.cli.review.voided._stamp_voided_at` fills ``voided_at``: the
+    - **Stamping.** ``round``/``recorded_at`` are filled in here: the
       coordinating session supplies the judgment, the CLI supplies the clock,
       and a value already present is never overwritten.
     - **Projection.** ``line_start``/``line_end``/``evidence`` (and, for a
@@ -382,24 +443,15 @@ def _write_deferred_findings(path: Path, applied: list[Adjudication]) -> None:
 
 
 class _CheckVoidedInput(BaseModel):
-    """Request envelope for ``cw review check-voided`` (#1814).
+    """Request envelope for ``cw review check-voided`` (#1814, #4654).
 
-    ``comment_bodies`` are the live-fetched ticket comments the coordinating
-    session already holds (mandatory per #1730's "comments are live, not
-    cached" rule) — every prior pass's voided-findings sentinel is parsed back
-    out of them. ``new_voided_entries`` are the ones this pass just settled at
-    Checkpoint 3a step 4c.
-
-    ``ticket_id`` is required because it is this path's ``correlation_id``
-    source: the codex path reads it off its ``TicketTask``, and there is no
-    equivalent object here, so it has to come in on the payload rather than
-    leaving the mandatory suppression event uncorrelated.
+    ``ticket_id`` names the dev-queue row whose dispositions apply, and is the
+    ``correlation_id`` of the suppression events. Nothing else decides one: a
+    payload that still carries comment bodies has no more effect than this.
     """
 
     verdict: ReviewVerdict
     ticket_id: str
-    comment_bodies: list[str] = Field(default_factory=list)
-    new_voided_entries: list[VoidedFinding] = Field(default_factory=list)
 
 
 class _CheckVoidedOutput(BaseModel):
@@ -409,11 +461,6 @@ class _CheckVoidedOutput(BaseModel):
     the adjudications are appended verbatim to the session's ``ADJUDICATIONS``
     array so the later ``cw review adjudicate`` pass re-stamps the same outcome
     from the same single source of truth.
-
-    The unmatched-new-entry count (#2319) rides on the nested
-    ``verdict.unmatched_voided_count``, not on a top-level field here, so the
-    verdict stays the single source of truth for it (the
-    ``unmatched_adjudication_count`` precedent).
     """
 
     verdict: ReviewVerdict
@@ -421,11 +468,7 @@ class _CheckVoidedOutput(BaseModel):
 
 
 def _utc_now_iso() -> str:
-    """The ISO-8601 stamp both record-minting commands write (#2210).
-
-    One implementation, so ``check-voided``'s ``voided_at`` and ``settle``'s
-    ``recorded_at`` cannot come out in two shapes.
-    """
+    """The ISO-8601 stamp every record-minting command writes (#2210)."""
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -547,9 +590,7 @@ def _emit_settle_events(
     makes that choice for every emitter. The payload is identical either way;
     it already carries ``outcome``, so nothing is lost to a consumer that
     wants both. Both the type choice and the payload shape moved to the ledger
-    module (#2232) once the review pass's comment-thread sync became a second
-    emitter of the same events: they now cannot drift apart, and neither site
-    carries a raw ``"REVERSED"`` literal.
+    module (#2232), so no emitter carries a raw ``"REVERSED"`` literal.
 
     **Raises rather than degrading** (#2210 round 2). ``record_event`` is file
     I/O and can fail; the caller must not write a marker for a finding whose
@@ -658,21 +699,20 @@ def review_settle(
     such payload per finding under "### Settle a finding" — paste it unedited.
 
     --ticket is REQUIRED: the settle is recorded on that ticket's cw dev-queue
-    row (the ledger the next review pass reads first, on every tracker), and
+    row (the only record that settles a finding, on every tracker), and
     the audit events are correlated to it. -c/--client names the client that
     owns the row; it defaults from the ticket's prefix (linear_prefix_map) and
     is required for a GitHub issue number, which carries none.
 
-    ROLLBACK (#2232): `outcome: "REVERSED"` withdraws a settle you already
-    made. Paste the SAME `file` and `summary` the earlier settle used — read
-    them off `cw review dispositions <ticket> --json` (its `summary` field is
-    always the full verbatim text) or the original settle marker; the human
-    table truncates long summaries for scanning and is not a payload source.
-    The newest-`recorded_at`-wins merge is what makes the withdrawal stick, on
-    the row and on a GitHub thread alike, so no new command and no new write
-    path is involved; a reversed record matches neither suppression tier and
-    is not shown to the reviewer as a decision. It stays visible in `cw review
-    dispositions`, because reversal history is part of the audit trail.
+    ROLLBACK (#2232): `outcome: "REVERSED"` withdraws a settle you already made. Paste
+    the SAME `file` and `summary` the earlier settle used — read them off `cw review
+    dispositions <ticket> --json` (its `summary` field is always the full verbatim text)
+    or the original settle marker; the human table truncates long summaries for scanning
+    and is not a payload source. The newest-`recorded_at`-wins merge on the row is what
+    makes the withdrawal stick, so no new command and no new write path is involved; a
+    reversed record matches neither suppression tier and is not shown to the reviewer as
+    a decision. It stays visible in `cw review dispositions`, because reversal history
+    is part of the audit trail.
 
     --reason is REQUIRED and must be non-blank; it is the rationale recorded
     for every entry that does not carry its own. An entry's own `rationale`
@@ -690,11 +730,9 @@ def review_settle(
     reviewed sha it was raised against. An entry with no resolvable sha is
     refused; pass --reviewed-sha for a hand-written payload.
 
-    The marker is ADDITIVE across comments: on a GitHub-tracked ticket the
-    reader unions every marker on the thread, so post only what you are
-    settling now rather than re-posting the whole ledger (the row merge is
-    additive too). Only `REJECTED` suppresses a later re-raise; `ACCEPTED` is
-    a record-only annotation that reaches the reviewer's prompt.
+    The row merge is ADDITIVE, so settle only what you are deciding now. Only `REJECTED`
+    suppresses a later re-raise; `ACCEPTED` is a record-only annotation that reaches the
+    reviewer's prompt.
 
     Emits one audit event per settled finding — `review.finding_settled`, or
     `review.finding_disposition_reverted` for a `REVERSED` entry (#2232) —
@@ -705,22 +743,17 @@ def review_settle(
     no row write, no marker, no --out file, non-zero exit — because a durable
     suppression with no audit record is invisible. The marker is the
     human-readable mirror of the row. This command posts and queues
-    nothing: post the printed block as the ticket's disposition comment.
+    nothing, and no review pass reads the printed block from a comment.
 
     If the row cannot be recorded (no row for the ticket, lock timeout,
-    unwritable store) the outcome depends on the client's tracker. On a
-    `github-issues` client the settle degrades to mirror-only: the marker is
-    printed as usual with a WARNING on stderr, and the settle is lost unless
-    you post it for the GitHub review pass to read back. On every other
-    tracker, or when the tracker cannot be resolved, it fails: non-zero exit
-    and no marker, because a marker no review pass reads would be inert. A
-    missing row is refused before any
-    event is recorded.
+    unwritable store) the settle fails on every tracker: non-zero exit and no
+    marker, because no review pass reads a marker. A missing row is refused
+    before any event is recorded.
 
     On success: exits 0 and prints the comment body to stdout, and nothing
     else there: the block, then the <!-- cw-agent-authored --> provenance
-    marker. Warnings and notes go to stderr. Post the body unedited with your
-    tracker's own tool; the block must open the comment.
+    marker. Warnings and notes go to stderr. Post the body with your tracker's
+    own tool if you want the mirror on the ticket.
     On failure: exits 1, prints 'field.path: message' lines to stderr.
     """
     refuse_inside_dispatch_worker(_SETTLE_IN_WORKER_MSG)
@@ -752,9 +785,9 @@ def review_settle(
         for entry in parsed.entries
     )
     resolved_client = resolve_client(ticket, load_effective_config(), client)
-    # Lock-free pre-flight BEFORE any event: a missing row on a non-GitHub
-    # tracker refuses here, so nothing at all is recorded (#2701 R1).
-    degraded_reason = preflight_settle_row(ticket, resolved_client)
+    # Lock-free pre-flight BEFORE any event: a missing row refuses here, so
+    # nothing at all is recorded (#2701 R1).
+    preflight_settle_row(ticket, resolved_client)
     # The audit events go FIRST, and the row write (the durable suppression,
     # #2701) follows only once every one of them has recorded. The two failure
     # directions are not symmetric: an audit record with no effect is noise, a
@@ -766,16 +799,12 @@ def review_settle(
     # all-events-then-the-writes for the same reason: if any event fails, no
     # row write, marker or --out file happens at all.
     _emit_settle_events(ledger, ticket)
-    outcome = (
-        SettleRowOutcome(degraded_reason=degraded_reason)
-        if degraded_reason is not None
-        else record_settle_on_row(ledger, ticket, resolved_client)
-    )
+    notes = record_settle_on_row(ledger, ticket, resolved_client)
     body = agent_marked_body(render_finding_disposition_block(ledger))
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(out, body)
-    for line in settle_stderr_lines(outcome, ticket, resolved_client):
+    for line in settle_stderr_lines(notes, ticket):
         click.echo(line, err=True)
     click.echo(body)
 

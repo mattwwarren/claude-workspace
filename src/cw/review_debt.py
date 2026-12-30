@@ -15,9 +15,8 @@ the repo's module-size ceiling.
 
 The fingerprint is deliberately NOT
 :func:`cw.review_findings._dedup_key` (positional and evidence-exact, so any
-line drift or reworded evidence mints a new identity) nor
-``review_adjudication._voided_fingerprint`` (severity- and evidence-keyed).
-Both encode "severity is part of identity", which is exactly wrong here: the
+line drift or reworded evidence mints a new identity). It encodes
+"severity is part of identity", which is exactly wrong here: the
 same problem downgraded from MUST_FIX to DEBT is still the same problem.
 """
 

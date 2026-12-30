@@ -262,8 +262,8 @@ ignore = [
     "TC002",
 ]
 "src/cw/review_adjudication/_models.py" = [
-    # `Adjudication.severity` / `VoidedFinding.severity` are pydantic field
-    # annotations, so `cw.review_findings.Severity` must be importable at
+    # `Adjudication.severity` is a pydantic field annotation, so
+    # `cw.review_findings.Severity` must be importable at
     # runtime for pydantic to resolve it at class-build time — a
     # TYPE_CHECKING-only import raises NameError there. The same case as the
     # two blocks above, and it only fires because the #2011
@@ -437,10 +437,10 @@ ignore = [
 # import at function level is the sanctioned mechanism, not a workaround (#698).
 "src/cw/reconcile/_shared/_routing.py" = ["PLC0415"]
 "src/cw/reconcile/_shared/_sentinels.py" = ["PLC0415"]
-# codex_background defers cw.dispatch.claim's _find_running_row inside
-# _sync_finding_dispositions_to_running_task (#1727): executor.py imports this
-# module at module top, and claim.py imports cw.executor, so a module-level import
-# here would hit a partially initialized module. The door, the revert and the
+# codex_background deferred cw.dispatch.claim's _find_running_row (#1727):
+# executor.py imports this module at module top, and claim.py imports cw.executor,
+# so a module-level import here would hit a partially initialized module. That
+# deferred import left with the comment-disposition sync (#4654). The door, the revert and the
 # stamp moved to codex_stage_completion (#3054), which carries its own ignore.
 # Inline import is the sanctioned mechanism.
 "src/cw/codex_background.py" = ["PLC0415"]
@@ -584,11 +584,10 @@ ignore = [
 "src/cw/review_finding_dispositions/drift.py" = ["PLC0415"]
 "src/cw/review_finding_dispositions/emit.py" = ["PLC0415"]
 "src/cw/review_finding_dispositions/suppress.py" = ["PLC0415"]
-# codex_review/_context defers cw.codex_background
-# ._sync_finding_dispositions_to_running_task inside _prepare_review_pass
-# (#1838): codex_background imports cw.codex_fix_loop, which imports
-# cw.codex_review, so a module-level import here would close that cycle. Same
-# shape and rationale as the codex_background.py entry above.
+# codex_review/_context defers cw.dev_queue.review_records.find_ticket_row inside
+# _current_finding_dispositions (#4654): importing cw.dev_queue runs its package
+# __init__, which reaches the review packages, so a module-level import here can
+# close a cycle.
 "src/cw/codex_review/_context/core.py" = ["PLC0415"]
 # codex_fix_loop/park defers cw.codex_fix_loop.commit._build_fix_codex_argv
 # inside _park_fix_failure (#2370): commit.py imports park.py at module top

@@ -119,10 +119,6 @@ _TRACKER_ALLOWLIST: Final[dict[str, tuple[int, str]]] = {
         "plan fetch is GitHub-only: unresolved or GitHub may fetch, a known other "
         "tracker may not",
     ),
-    "cw/dev_queue/requeue/plan_guard.py": (
-        1,
-        "impl-bypass plan fetch (plan_guard._impl_bypass_plan_available)",
-    ),
     "cw/dev_queue/requeue/review_delivery.py": (
         1,
         "review-reentry delivery (follow-up debt)",

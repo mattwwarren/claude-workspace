@@ -448,7 +448,7 @@ remains after its re-review, stop at `fix-cap` again. On "end the run", or witho
 clear go, report the finding, do not record Review, and end.
 
 **STOP `review-comment`.** Only when the review doc asks for a tracker comment, such
-as voided findings. Write the text to `.cw/review-comment.md` with the Write tool.
+as operator-actionable findings. Write the text to `.cw/review-comment.md` with the Write tool.
 Preview: that text.
 
 ```bash

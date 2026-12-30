@@ -52,12 +52,17 @@ from cw.reconcile.gate_recipes import (
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._reconcile_helpers import (
     detect_adopt_plan_prefetched,
-    forbidden_plan_fetch,
+    forbidden_plan_read,
     run_gate_recipes_prefetched,
 )
 from tests._shared.default_paths import default_path
 from tests._shared.outbox_builders import entries_for
-from tests._shared.review_builders import plan_body, stub_fetch_plan
+from tests._shared.review_builders import (
+    plan_body,
+    store_plan_copy,
+    stub_local_plan,
+    stub_signed_tracker_comment,
+)
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 from tests._tool_fakes import FakeGhCli
 from tests._worktree_helpers import patch_worktree
@@ -1627,7 +1632,7 @@ class TestDetectAdoptPlan:
     def test_detects_clean_plan_pending_row(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN, lane="fastlane")
         session = _make_session(last_result=_plan_result())
         state = CwState(sessions=[session])
@@ -1675,7 +1680,7 @@ class TestDetectAdoptPlan:
         would only re-park it again.
         """
         assert label
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(**{"stage": Stage.PLAN, **row_kwargs})
         session = _make_session(last_result=_plan_result(**result_kwargs))
 
@@ -1697,7 +1702,7 @@ class TestDetectAdoptPlan:
         The row's approval is bound to the earlier draft; this draft differs,
         so it is a new plan, not a loop.
         """
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(
             stage=Stage.PLAN,
             plan_approved_at=_NOW,
@@ -1715,7 +1720,7 @@ class TestDetectAdoptPlan:
         assert len(candidates) == 1
 
     def test_non_dict_scope_yields_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         result = _plan_result()
         result["scope"] = "not-a-dict"
         session = _make_session(last_result=result)
@@ -1733,7 +1738,7 @@ class TestDetectAdoptPlan:
     def test_missing_soundness_marker_releases_unreviewed(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body(soundness=False))
+        stub_local_plan(monkeypatch, plan_body(soundness=False))
         task = _make_task(stage=Stage.PLAN)
         session = _make_session(last_result=_plan_result())
         state = CwState(sessions=[session])
@@ -1747,7 +1752,7 @@ class TestDetectAdoptPlan:
     def test_missing_spec_marker_releases_unreviewed(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body(spec=False))
+        stub_local_plan(monkeypatch, plan_body(spec=False))
         task = _make_task(stage=Stage.PLAN)
         session = _make_session(last_result=_plan_result())
         state = CwState(sessions=[session])
@@ -1761,7 +1766,7 @@ class TestDetectAdoptPlan:
     def test_non_plan_pending_status_yields_none(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN)
         session = _make_session(
             last_result=_plan_result(status="review_pending_approval")
@@ -1778,7 +1783,7 @@ class TestDetectAdoptPlan:
     def test_non_blocked_status_yields_none(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN, status=QueueItemStatus.PENDING)
         session = _make_session(last_result=_plan_result())
         state = CwState(sessions=[session])
@@ -1791,7 +1796,7 @@ class TestDetectAdoptPlan:
         )
 
     def test_latched_failure_yields_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN, gate_recipe_failed_at=_NOW)
         session = _make_session(last_result=_plan_result())
         state = CwState(sessions=[session])
@@ -1804,7 +1809,7 @@ class TestDetectAdoptPlan:
         )
 
     def test_no_session_id_yields_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN, session_id=None)
         state = CwState(sessions=[])
 
@@ -1816,7 +1821,7 @@ class TestDetectAdoptPlan:
         )
 
     def test_missing_session_yields_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN, session_id="ghost")
         state = CwState(sessions=[])
 
@@ -1830,7 +1835,7 @@ class TestDetectAdoptPlan:
     def test_null_last_result_yields_none(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN)
         session = _make_session(last_result=None)
         state = CwState(sessions=[session])
@@ -1842,12 +1847,10 @@ class TestDetectAdoptPlan:
             == []
         )
 
-    def test_falls_back_to_cw_plan_md_when_tracker_returns_none(
+    def test_reads_cw_plan_md_from_the_worktree(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """R1: tracker-first, `.cw/plan.md` fallback. When the tracker read
-        returns None, the recipe falls back to the worktree's plan.md."""
-        stub_fetch_plan(monkeypatch, None)
+        """The recipe reads the signoff markers from the worktree's plan.md."""
         ws = tmp_path / "ws"
         (ws / ".cw").mkdir(parents=True)
         (ws / ".cw" / "plan.md").write_text(plan_body(), encoding="utf-8")
@@ -1862,12 +1865,11 @@ class TestDetectAdoptPlan:
         assert len(candidates) == 1
         assert candidates[0].evidence == _PLAN_SNAPSHOT
 
-    def test_no_worktree_path_when_tracker_returns_none_releases_unreviewed(
+    def test_no_worktree_path_releases_unreviewed(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A None tracker read AND a None worktree_path leaves no fallback —
+        """A None worktree_path and no copy leave nothing to read —
         the plan reads as unreviewed rather than raising on Path(None)."""
-        stub_fetch_plan(monkeypatch, None)
         task = _make_task(stage=Stage.PLAN, worktree_path=None)
         session = _make_session(last_result=_plan_result())
         state = CwState(sessions=[session])
@@ -1884,7 +1886,6 @@ class TestDetectAdoptPlan:
         """Tracker returns None and the worktree exists but has no
         `.cw/plan.md` on disk — the fallback is unavailable, so the plan reads
         as unreviewed (the ``plan_path.exists()`` False branch)."""
-        stub_fetch_plan(monkeypatch, None)
         ws = tmp_path / "ws"
         ws.mkdir()
         task = _make_task(stage=Stage.PLAN, worktree_path=ws)
@@ -1905,7 +1906,7 @@ class TestDetectAdoptPlan:
         consulted); even though plan.md on disk carries BOTH markers, the
         soundness marker is absent from the single body in scope -> read as
         unreviewed. Proves markers are never unioned across tracker + file."""
-        stub_fetch_plan(monkeypatch, plan_body(soundness=False))
+        stub_local_plan(monkeypatch, plan_body(soundness=False))
         ws = tmp_path / "ws"
         (ws / ".cw").mkdir(parents=True)
         (ws / ".cw" / "plan.md").write_text(plan_body(), encoding="utf-8")
@@ -1931,7 +1932,7 @@ class TestDetectAdoptPlan:
             "<!-- plan-spec-reviewed: 2026-07-08 v2 -->\n"
             "<!-- plan-soundness-reviewed: 2026-07-08 v1 unterminated, no close"
         )
-        stub_fetch_plan(monkeypatch, unclosed_body)
+        stub_local_plan(monkeypatch, unclosed_body)
         task = _make_task(stage=Stage.PLAN)
         session = _make_session(last_result=_plan_result())
         state = CwState(sessions=[session])
@@ -1952,7 +1953,6 @@ class TestDetectAdoptPlan:
         the entire reconcile tick, including the unrelated
         auto_approve_clean_review recipe processed in the same
         run_gate_recipes() call."""
-        stub_fetch_plan(monkeypatch, None)
         ws = tmp_path / "ws"
         (ws / ".cw").mkdir(parents=True)
         (ws / ".cw" / "plan.md").write_text(plan_body(), encoding="utf-8")
@@ -1982,7 +1982,6 @@ class TestDetectAdoptPlan:
         bytes to disk rather than monkeypatching, so this exercises the real
         decode failure read_text(encoding="utf-8") raises, not a simulated
         stand-in exception type."""
-        stub_fetch_plan(monkeypatch, None)
         ws = tmp_path / "ws"
         (ws / ".cw").mkdir(parents=True)
         (ws / ".cw" / "plan.md").write_bytes(b"\xff\xfe not valid utf-8")
@@ -2006,7 +2005,7 @@ class TestRunAdoptPlan:
         write_clients_yaml(
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN)
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
@@ -2028,7 +2027,7 @@ class TestRunAdoptPlan:
         write_clients_yaml(
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN, lane="fastlane")
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
@@ -2056,7 +2055,7 @@ class TestRunAdoptPlan:
         write_clients_yaml(
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN)
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
@@ -2081,7 +2080,6 @@ class TestRunAdoptPlan:
         write_clients_yaml(
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
-        stub_fetch_plan(monkeypatch, None)
         task = _make_task(stage=Stage.PLAN)
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
@@ -2107,7 +2105,7 @@ class TestRunAdoptPlan:
         write_clients_yaml(
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         review_task = _make_task(
             ticket_id="GEN-R", session_id="sess-r", stage=Stage.REVIEW
         )
@@ -2144,8 +2142,8 @@ class TestRunAdoptPlan:
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
         monkeypatch.setattr(
-            "cw.reconcile.gate_recipes.fetch_approved_plan_comment",
-            forbidden_plan_fetch(),
+            "cw.reconcile.gate_recipes._local_plan_body",
+            forbidden_plan_read(),
         )
         review_task = _make_task(
             ticket_id="GEN-R", session_id="sess-r", stage=Stage.REVIEW
@@ -2196,7 +2194,7 @@ class TestActAdoptPlanFailure:
         write_clients_yaml(
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN)
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
@@ -2253,7 +2251,7 @@ class TestActAdoptPlanFailure:
         write_clients_yaml(
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN)
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
@@ -2374,23 +2372,21 @@ class TestActAdoptRecheckRace:
     def test_fetch_not_recalled_during_act(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """R5: the plan-of-record network read is NOT held under the lock. Act
-        must reuse candidate.evidence and never re-call
-        fetch_approved_plan_comment. Asserts the approve still lands purely
-        from in-memory state + the detect-time snapshot."""
+        """R5: the plan-of-record read is NOT held under the lock. Act
+        must reuse candidate.evidence and never read the plan again. Asserts the
+        approve still lands purely from in-memory state + the detect-time
+        snapshot."""
         write_clients_yaml(
             ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
         )
         calls: list[str] = []
         no_refetch_msg = "fetch must not be re-called during act"
 
-        def _boom_fetch(ticket_id: str, **_k: Any) -> str | None:
-            calls.append(ticket_id)
+        def _boom_fetch(task: TicketTask, _cfg: object) -> str | None:
+            calls.append(task.ticket_id)
             raise AssertionError(no_refetch_msg)
 
-        monkeypatch.setattr(
-            "cw.reconcile.gate_recipes.fetch_approved_plan_comment", _boom_fetch
-        )
+        monkeypatch.setattr("cw.reconcile.gate_recipes._local_plan_body", _boom_fetch)
         task = _make_task(stage=Stage.PLAN)
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
@@ -2603,7 +2599,7 @@ class TestMasterSwitchVsLane:
     ) -> None:
         """A clean-plan row on a lane that disables auto_adopt_clean_plan is
         gated out even though the plan predicate holds."""
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         clients = {
             "acme": _client_with_lanes(
                 LaneConfig(
@@ -2691,22 +2687,13 @@ def _linear_clients(ws: Path) -> dict[str, ClientConfig]:
     }
 
 
-def _fetch_must_not_run(_ticket_id: str, **_k: Any) -> str | None:
-    msg = "fetch_approved_plan_comment must not be called for a linear tracker"
-    raise AssertionError(msg)
-
-
-class TestDetectAdoptPlanTrackerAware:
+class TestDetectAdoptPlanSources:
     def test_linear_tracker_reads_branch_worktree_without_gh(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """Linear client, reviewed plan.md in the branch-derived worktree,
         worktree_path=None on the row (the dispatch-driven shape): the
-        recipe fires from the local file and never shells out to gh."""
-        monkeypatch.setattr(
-            "cw.reconcile.gate_recipes.fetch_approved_plan_comment",
-            _fetch_must_not_run,
-        )
+        recipe fires from the local file."""
         wt = tmp_path / "wt"
         (wt / ".cw").mkdir(parents=True)
         (wt / ".cw" / "plan.md").write_text(plan_body(), encoding="utf-8")
@@ -2725,12 +2712,8 @@ class TestDetectAdoptPlanTrackerAware:
     def test_linear_tracker_no_worktree_releases_unreviewed(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """No local plan and no GitHub to ask: the plan reads as unreviewed
-        (released back to PLAN for its full review), and gh is untouched."""
-        monkeypatch.setattr(
-            "cw.reconcile.gate_recipes.fetch_approved_plan_comment",
-            _fetch_must_not_run,
-        )
+        """No local plan and no copy: the plan reads as unreviewed
+        (released back to PLAN for its full review)."""
         patch_worktree(
             monkeypatch,
             "worktree_path_for",
@@ -2748,26 +2731,36 @@ class TestDetectAdoptPlanTrackerAware:
             )
         )
 
-    def test_dangling_client_keeps_github_first_behavior(
+    def test_a_signed_tracker_comment_alone_releases_unreviewed(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A row whose client is absent from the clients dict resolves no
-        tracker, so the pre-existing GitHub-first fetch still runs."""
-        calls: list[str] = []
-
-        def _fetch(ticket_id: str, **_k: Any) -> str | None:
-            calls.append(ticket_id)
-            return None
-
-        monkeypatch.setattr(
-            "cw.reconcile.gate_recipes.fetch_approved_plan_comment", _fetch
-        )
-        task = _make_task(stage=Stage.PLAN, worktree_path=None)
+        """#4654: a signed comment with no file and no copy signs nothing."""
+        stub_signed_tracker_comment(monkeypatch)
         state = CwState(sessions=[_make_session(last_result=_plan_result())])
 
-        detect_adopt_plan_prefetched(state, [task], clients={}, config=_config())
+        _assert_released_unreviewed(
+            detect_adopt_plan_prefetched(
+                state,
+                [_make_task(stage=Stage.PLAN, worktree_path=None)],
+                clients=_SEAM1_CLIENTS,
+                config=_config(),
+            )
+        )
 
-        assert calls == ["GEN-1"]
+    @pytest.mark.parametrize("local", [None, "# unsigned\n"])
+    def test_a_signed_copy_without_a_signed_file_is_reviewed(
+        self, monkeypatch: pytest.MonkeyPatch, local: str | None
+    ) -> None:
+        stub_local_plan(monkeypatch, local)
+        task = _make_task(stage=Stage.PLAN, worktree_path=None)
+        store_plan_copy(task, plan_body())
+        state = CwState(sessions=[_make_session(last_result=_plan_result())])
+
+        (candidate,) = detect_adopt_plan_prefetched(
+            state, [task], clients=_SEAM1_CLIENTS, config=_config()
+        )
+
+        assert candidate.evidence == _PLAN_SNAPSHOT
 
 
 _CLAUDE_NATIVE = "claude-native"
@@ -2832,7 +2825,7 @@ class TestAdoptPlanLedger:
         from cw.events import read_events
 
         _ledger_client_yaml(tmp_path, backend=backend)
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
@@ -2862,7 +2855,7 @@ class TestAdoptPlanLedger:
         from cw.events import read_events
 
         _ledger_client_yaml(tmp_path, backend="codex")
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN)
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
@@ -2886,7 +2879,7 @@ class TestAdoptPlanLedger:
         from cw.events import read_events
 
         _ledger_client_yaml(tmp_path, backend="opencode")
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
@@ -2920,7 +2913,6 @@ class TestAdoptPlanLedger:
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _ledger_client_yaml(tmp_path, backend="opencode")
-        stub_fetch_plan(monkeypatch, None)
         task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
@@ -3002,8 +2994,8 @@ class TestImplStop:
 
     def test_detect_skips_a_stopped_row(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
-            "cw.reconcile.gate_recipes.fetch_approved_plan_comment",
-            forbidden_plan_fetch(),
+            "cw.reconcile.gate_recipes._local_plan_body",
+            forbidden_plan_read(),
         )
         state = CwState(sessions=[_make_session(last_result=_plan_result())])
         candidates = detect_adopt_plan_prefetched(
@@ -3028,8 +3020,8 @@ class TestImplStop:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            "cw.reconcile.gate_recipes.fetch_approved_plan_comment",
-            forbidden_plan_fetch(),
+            "cw.reconcile.gate_recipes._local_plan_body",
+            forbidden_plan_read(),
         )
         clients = self._without_impl(Stage.PLAN, Stage.REVIEW, Stage.FINALIZE)
         task = _make_task(stage=Stage.PLAN)
@@ -3057,7 +3049,7 @@ class TestImplStop:
     ) -> None:
         from cw.events import read_events
 
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN)
         save_dev_queue(DevQueueStore(tasks=[task]))
         state = CwState(sessions=[_make_session(last_result=_plan_result())])

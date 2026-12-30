@@ -34,7 +34,6 @@ from cw.dev_queue.review_attestation import (
 from cw.dev_queue.stage_entry import enter_stage
 from cw.dev_queue.storage import load_dev_queue
 from cw.events import record_event
-from cw.gh import fetch_approved_plan_comment
 from cw.gh.issues import _PLAN_SOUNDNESS_MARKER as _GH_PLAN_SOUNDNESS_MARKER
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
 from cw.models.scope_recovery import (
@@ -46,7 +45,7 @@ from cw.models.scope_recovery import (
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
 from cw.stage_stops import require_stage_entry
 from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
-from cw.worktree import _git_dir, resolve_task_worktree
+from cw.worktree import resolve_task_worktree
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -135,10 +134,7 @@ def _plan_body_signoff_ok(body: str) -> bool:
     incorrectly satisfy (#1567). Shared by :func:`_plan_is_reviewed` here and
     ``cw.reconcile.gate_recipes._clean_plan_snapshot``'s ``plan_reviewed`` read.
 
-    Distinct from ``cw.gh._comment_has_marker``: that helper selects *which*
-    GitHub comment on a ticket is the plan-of-record (matching a marker
-    substring across many comments); this predicate instead validates the
-    signoff state of a single already-selected body. Deliberately does not
+    Deliberately does not
     validate the marker's version-string *format* (e.g. that it matches a
     date/vN shape) — presence of a well-closed marker is the whole contract;
     a malformed version string inside a validly-closed marker is out of scope
@@ -874,14 +870,9 @@ def _stage_regress(
 def _tracker_allows_github_fetch(client_cfg: ClientConfig | None) -> bool:
     """True unless *client_cfg*'s tracker is positively known to be non-GitHub.
 
-    :func:`fetch_approved_plan_comment` is GitHub-only (``gh issue view``):
-    called against a Linear-tracked ticket id it fails and returns ``None``
-    after paying the ``gh`` subprocess cost, which masqueraded as "the tracker
-    was checked and had no reviewed plan" (#1906). Same fail-open polarity
-    as ``requeue._impl_bypass_plan_available``: an unresolvable tracker
-    (``None`` client, or no ``.claude/project-config.yaml``) still attempts
-    the GitHub fetch exactly as before; only a *known* non-GitHub tracker
-    skips it.
+    An unresolvable tracker (``None`` client, or no
+    ``.claude/project-config.yaml``) still allows a ``gh`` read; only a *known*
+    non-GitHub tracker skips it (#1906).
     """
     if client_cfg is None:
         return True
@@ -936,35 +927,32 @@ def _returned_plan_is_unchanged(
     )
 
 
+def _plan_copy_body(task: TicketTask) -> str | None:
+    """cw's durable plan copy for *task*, or None when unbound or refused."""
+    from cw.plan_copy import read_plan_copy  # cycle, as in _advance_task_pointer
+
+    return read_plan_copy(task)
+
+
 def _plan_is_reviewed(task: TicketTask, client_cfg: ClientConfig | None) -> bool:
     """True iff the plan-of-record for *task* carries both signoff markers.
 
-    Mirrors ``gate_recipes._plan_of_record_body``'s tracker-first,
-    ``.cw/plan.md``-fallback fetch shape: the tracker (GitHub issue comments)
-    is checked first via :func:`fetch_approved_plan_comment` -- skipped when
-    :func:`_tracker_allows_github_fetch` says the client's tracker is
-    positively non-GitHub -- then the worktree's ``.cw/plan.md`` resolved by
-    :func:`_local_plan_body`. Any miss degrades to "not reviewed"
-    (fail-closed) rather than raising. See GitHub #968. The reviewed-check
-    itself delegates to :func:`_plan_body_signoff_ok` (#1567), which fails
-    closed on a marker that is present but never closed with ``-->`` -- a
-    bare substring check would incorrectly accept that malformed body as
-    reviewed.
+    Checks the worktree's ``.cw/plan.md`` (:func:`_local_plan_body`), then cw's
+    durable copy (:func:`_plan_copy_body`), each with
+    :func:`_plan_body_signoff_ok` (#968, #1567). A ticket comment signs nothing
+    (#4654). Any miss degrades to "not reviewed".
 
-    A row holding an unsigned returned plan (#4042) is judged locally only: the
-    current session must have parked it as reviewed, and ``.cw/plan.md`` must
-    still be that text. A tracker comment or an earlier plan counts for nothing.
+    A row holding an unsigned returned plan (#4042) is judged on the file only:
+    the current session must have parked it as reviewed, and ``.cw/plan.md``
+    must still be that text. The copy or an earlier plan counts for nothing.
     """
     if awaits_plan_signature(task):
         return _returned_plan_is_unchanged(task, client_cfg)
-    body = None
-    if _tracker_allows_github_fetch(client_cfg):
-        # No client -> ambient CWD, same fail-open polarity as the tracker check.
-        cwd = _git_dir(client_cfg) if client_cfg is not None else None
-        body = fetch_approved_plan_comment(task.ticket_id, cwd=cwd)
-    if body is None:
-        body = _local_plan_body(task, client_cfg)
-    return body is not None and _plan_body_signoff_ok(body)
+    body = _local_plan_body(task, client_cfg)
+    if body is not None and _plan_body_signoff_ok(body):
+        return True
+    copy = _plan_copy_body(task)
+    return copy is not None and _plan_body_signoff_ok(copy)
 
 
 def _reset_for_same_stage_requeue(task: TicketTask) -> None:

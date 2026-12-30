@@ -623,9 +623,8 @@ def dev_queue_approve(
             " Re-run auto-dev-plan (or dispatch) to proceed. The approval"
             " is recorded on the dev-queue row (plan_approved_at +"
             " plan_approved_fingerprint), bound to the draft as it stands now;"
-            " the re-dispatched plan stage accepts it while that draft is"
-            " unchanged, or while no operator comment postdates the approval."
-            " A changed draft with a newer operator comment re-parks"
+            " the re-dispatched plan stage accepts it only while that draft's"
+            " fingerprint is unchanged. A changed draft re-parks"
             " plan_pending_approval, quoting both fingerprints."
         )
     else:

@@ -14,6 +14,7 @@ generically reusable builders.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -192,9 +193,8 @@ class TestSuppressAdjudicatedFindings:
         assert suppress_adjudicated_findings(verdict, {}, ticket_id=_TICKET) is verdict
 
     def test_already_rejected_sibling_is_not_resurrected_into_must_fix(self) -> None:
-        # This function runs AFTER apply_voided_suppression, so a MUST_FIX the
-        # void path already stamped "rejected" must stay out of must_fix even
-        # though this pass's own ledger never matched it.
+        # A MUST_FIX that arrives already stamped "rejected" must stay out of
+        # must_fix even though this pass's own ledger never matched it.
         voided = _accepted(
             _make_finding(severity="MUST_FIX", file="src/cw/voided.py"),
             disposition="rejected",
@@ -480,3 +480,78 @@ class TestReversedOutcome:
         )
         assert list(ledger) == [_key()]
         assert ledger[_key()].outcome == "REVERSED"
+
+
+class TestEngineFindings:
+    """#4654: which engine findings a ledger record may silence."""
+
+    def _engine(self, rule_id: str, *, source: str = "engine") -> Finding:
+        return _make_finding(
+            severity="MUST_FIX",
+            source=source,
+            rule_id=rule_id,
+            fingerprint="fp-000001",
+        )
+
+    def test_an_ordinary_engine_finding_is_suppressed(self) -> None:
+        finding = self._engine("security.injection")
+        result = suppress_adjudicated_findings(
+            _verdict(_accepted(finding)), _ledger(finding), ticket_id=_TICKET
+        )
+        assert result.accepted[0].disposition == "rejected"
+        assert result.blocking is False
+
+    @pytest.mark.parametrize("rule_id", ["coverage.tests", "acceptance.criteria"])
+    def test_a_coverage_or_acceptance_finding_keeps_blocking(
+        self, rule_id: str
+    ) -> None:
+        finding = self._engine(rule_id)
+        verdict = _verdict(_accepted(finding))
+        result = suppress_adjudicated_findings(
+            verdict, _ledger(finding), ticket_id=_TICKET
+        )
+        assert result == verdict
+        assert result.blocking is True
+        assert read_events() == []
+
+    def test_a_reviewer_finding_with_such_a_rule_is_not_an_engine_one(self) -> None:
+        finding = self._engine("coverage.tests", source="builtin")
+        result = suppress_adjudicated_findings(
+            _verdict(_accepted(finding)), _ledger(finding), ticket_id=_TICKET
+        )
+        assert result.accepted[0].disposition == "rejected"
+
+
+class TestEmitEventsOff:
+    """#4654: a recompute changes the verdict the same way and records nothing."""
+
+    def _run(self, *, emit: bool, claim: bool, drift: bool) -> ReviewVerdict:
+        finding = _make_finding(
+            severity="MUST_FIX", summary=CLAIM_ROW1_CANDIDATE if claim else "Bug here"
+        )
+        ledger = _ledger_for(finding.file, CLAIM_ROW1_RECORDED if claim else "Bug here")
+        return suppress_adjudicated_findings(
+            _verdict(_accepted(finding)),
+            ledger,
+            ticket_id=_TICKET,
+            reviewed_sha="fff9999" if drift else "abc1234",
+            worktree=Path("/nonexistent") if drift else None,
+            emit_events=emit,
+        )
+
+    @pytest.mark.parametrize(
+        ("claim", "drift"),
+        [(False, False), (True, False), (False, True)],
+        ids=["suppressed", "shadow", "stale"],
+    )
+    def test_silent_and_otherwise_identical(
+        self, claim: bool, drift: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "cw.review_finding_dispositions.suppress.disposition_drifted",
+            lambda *_args: True,
+        )
+        silent = self._run(emit=False, claim=claim, drift=drift)
+        assert read_events() == []
+        assert self._run(emit=True, claim=claim, drift=drift) == silent
+        assert len(read_events()) == 1

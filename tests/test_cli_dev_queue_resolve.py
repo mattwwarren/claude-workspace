@@ -79,9 +79,6 @@ def _operator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_acme_client(tmp_path, monkeypatch)
     _enter_operator_machine(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        "cw.dev_queue.lifecycle.fetch_approved_plan_comment", lambda *_a, **_k: None
-    )
-    monkeypatch.setattr(
         "cw.dev_queue.approval.fetch_issue_body", lambda *_a, **_k: None
     )
 
@@ -280,9 +277,6 @@ class TestLinear:
         _seed(_GATE)
         gh = FakeGhCli().install(monkeypatch)
         monkeypatch.setattr("cw.gh.fetch_issue_comments", _no_gh)
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment", _no_gh
-        )
         monkeypatch.setattr("cw.dev_queue.approval.fetch_issue_body", _no_gh)
         result = _resolve(decisions, *extra)
         assert result.exit_code == 0, result.output

@@ -4018,10 +4018,10 @@ NOT re-armed. That one is never retried.
 
 ### `review.finding_voided`
 
-**Emitter:** `apply_voided_suppression` (`cw.review_adjudication`), reached
-from `synthesize_codex_review_result` (`cw.codex_review._verdict`) on the codex
-backend and from `cw review check-voided` (`cw.cli.review`) on the
-Claude-native backend.
+**No longer emitted (#4654).** cw reads no void from a ticket comment any more. A
+finding the row settles emits `review.finding_disposition_suppressed` instead, on
+both review lanes. `cw review history` still reads events of this type that an
+older cw recorded, and the payload below is kept for that.
 **Payload:**
 ```json
 {
@@ -4033,31 +4033,12 @@ Claude-native backend.
   "original_rationale": "<str>"
 }
 ```
-**Semantics:** GitHub #1814. One event per re-derived review finding that was
-suppressed because its content fingerprint matched a `VoidedFinding` the
-operator had already settled — the finding is stamped
-`disposition="rejected"` and leaves `must_fix`/`blocking` without any reviewer
-or coordinating session adjudicating it in that pass.
-
-That is the whole reason this event is mandatory rather than optional. Every
-other way a finding stops blocking leaves a decision record somewhere in the
-same pass (an `Adjudication` entry, a fix commit, a `RejectedFinding`);
-suppression's record was written on an earlier pass, possibly by a different
-backend, so without this event a finding simply vanishes from one review to
-the next with nothing local explaining why. `apply_voided_suppression` emits
-it inline for that reason — suppressing and recording the suppression are not
-separable steps (see [ADR-0015](adr/0015-voided-finding-suppression-is-content-anchored.md)).
-
-`operator_comment_id` is the `"<author>@<created_at>"` composite the
-coordinating session recorded when it minted the void; `voided_at` and
-`original_rationale` come from the same record, so an operator reading this
-event can find the settling comment without re-fetching the whole thread.
-
-Deliberately **not** added to `_DEFAULT_OPERATOR_EVENT_TYPES`
-(`orchestrator_config/operator_forward.py`): a suppression firing is the *expected* outcome of
-an operator decision they already made, so forwarding it would page them about
-their own instruction being honored. It is an audit trail, consulted when a
-finding's disappearance needs explaining.
+**Semantics:** GitHub #1814. One event per re-derived review finding that an older
+cw suppressed because its content fingerprint matched a void recorded in a ticket
+comment (see
+[ADR-0015](adr/0015-voided-finding-suppression-is-content-anchored.md), superseded).
+`operator_comment_id` is `"<author>@<created_at>"` of the settling comment;
+`voided_at` and `original_rationale` come from the same record.
 
 `correlation_id` is the `ticket_id`.
 
@@ -4082,7 +4063,7 @@ found verbatim in the delta nor a `release_critical_exception` whose evidence
 is present in the current worktree. The finding is promoted into
 `ReviewVerdict.debt` instead of joining the open-findings set.
 
-Same rationale as `review.finding_voided` above: this is the one place a
+The event is mandatory: this is the one place a
 MUST_FIX stops blocking without any reviewer or coordinating session
 adjudicating it in that pass, so the refusal needs a durable record of its
 own. `fingerprint` is `review_debt.fingerprint_v1`'s `(file, normalized
@@ -4208,11 +4189,10 @@ which applies **only when armed** on the task's lane
 `matched_key` is the ledger key that won — including its trailing 64-hex
 digest — which for a claim match is NOT the finding's own key.
 
-Mandatory for the same reason as `review.finding_voided` above, and NOT a reuse
-of it: the two suppressions have different identities (fingerprint-keyed vs.
-evidence-anchored), different lifetimes (an adjudication does not lapse when
-the code moves; a void does), and different payloads — one event type would
-produce an audit trail that cannot say which mechanism fired. `outcome` is
+Mandatory, because nobody adjudicates the finding in the pass that suppresses it:
+without the event it vanishes from one review to the next with nothing local
+explaining why. The Claude lane's `cw review check-voided` emits it too (#4654).
+`outcome` is
 always `"REJECTED"`: an `ACCEPTED` ledger entry reaches the reviewer prompt but
 never the mechanical gate, so it emits nothing.
 
@@ -4256,8 +4236,7 @@ is the counterfactual record: reading these is how an operator judges the
 matcher's thresholds against real rewordings before arming a lane (ADR-0016).
 
 Deliberately a distinct type rather than a reuse of
-`review.finding_disposition_suppressed`, for the same reason that one is
-distinct from `review.finding_voided`: one type could not say whether a finding
+`review.finding_disposition_suppressed`: one type could not say whether a finding
 was actually suppressed or only *would* have been, and that distinction is the
 entire content of this event.
 

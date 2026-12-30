@@ -1,13 +1,10 @@
 """Tests for ``cw.cli.review._settle_store``: settle records onto the row (#2701).
 
 ``cw review settle`` records its ledger on the ticket's cw dev-queue row, which
-every review pass reads first on every tracker. When the row cannot be
-recorded the outcome depends on the client's tracker (R1): a client whose
-``tracking.primary.system`` is exactly ``github-issues`` degrades to
-mirror-only, because the GitHub review pass reads the posted marker back;
-every other tracker, and an unresolvable one, fails, because a marker no
-review pass reads would be inert. The table below drives every failure mode
-across every tracker shape.
+is the only thing a review pass reads (#4654). When the row cannot be recorded
+the settle fails, whatever the client's tracker: a posted block is never read
+back, so a settle that exists only as one would be inert. The table below
+drives every failure mode across every tracker shape.
 """
 
 from __future__ import annotations
@@ -30,11 +27,11 @@ from cw.models import QueueItemStatus
 from cw.review_finding_dispositions import (
     FindingDisposition,
     _disposition_key,
-    parse_finding_disposition_block,
 )
 from tests._cli_review_helpers import (
     _SETTLE_REASON,
     _enter_operator_machine,
+    _marker_records,
     _seed_review_row,
     _settle_entry,
     _settle_payload,
@@ -59,10 +56,10 @@ _TICKET = "T-2701"
 _MARKER_HEADING = "## Review Finding Dispositions"
 _DISK_FULL = "No space left on device"
 _POST_NOTE = (
-    f"settle: cw posted nothing. Post the block on stdout as a comment on"
-    f" {_TICKET}, unedited, with your tracker's own tool (`gh issue comment"
-    " --body-file` on GitHub, not `cw post-comment`: its header would stop the"
-    " block from opening the comment)."
+    "settle: recorded on the dev-queue row. cw posted nothing: the block on stdout"
+    f" is a human-readable mirror for a comment on {_TICKET}, and no review pass"
+    " reads it back. Post it with your tracker's own tool (`gh issue comment"
+    " --body-file` on GitHub)."
 )
 
 
@@ -71,16 +68,15 @@ def _system(system: str) -> str:
 
 
 #: tracker id -> (project-config.yaml text or None for no file, configured
-#: client?, a fragment the failure message must carry naming the tracker).
-_TRACKERS: dict[str, tuple[str | None, bool, str]] = {
-    "github": (_system("github-issues"), True, "github-issues"),
-    "linear": (_system("linear"), True, "'linear'"),
-    "jira": (_system("jira"), True, "'jira'"),
-    "unset-system": ("tracking:\n  primary: {}\n", True, "unset"),
-    "no-project-config": (None, True, "unset"),
-    "unconfigured-client": (None, False, "unresolvable"),
+#: client?).
+_TRACKERS: dict[str, tuple[str | None, bool]] = {
+    "github": (_system("github-issues"), True),
+    "linear": (_system("linear"), True),
+    "jira": (_system("jira"), True),
+    "unset-system": ("tracking:\n  primary: {}\n", True),
+    "no-project-config": (None, True),
+    "unconfigured-client": (None, False),
 }
-_NON_GITHUB = [tracker for tracker in _TRACKERS if tracker != "github"]
 
 
 @pytest.fixture(autouse=True)
@@ -95,7 +91,7 @@ def runner() -> CliRunner:
 
 def _configure(tracker: str, tmp_path: Path) -> Path:
     """Set up the *tracker* table row; returns the client's workspace path."""
-    config, configured, _label = _TRACKERS[tracker]
+    config, configured = _TRACKERS[tracker]
     workspace = tmp_path / "ws"
     workspace.mkdir(parents=True, exist_ok=True)
     if configured:
@@ -178,47 +174,10 @@ _CASES = ["missing_row", "oserror_on_save", "lock_timeout"]
 
 @pytest.mark.usefixtures("fake_lock_clock")
 class TestRowCannotBeRecorded:
-    """R1: the tracker decides between degrade-to-mirror and hard failure."""
+    """#4654: no row record, no settle, on every tracker."""
 
-    @pytest.mark.parametrize("case", _CASES)
-    def test_github_degrades_to_mirror_only(
-        self,
-        case: str,
-        runner: CliRunner,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-    ) -> None:
-        _configure("github", tmp_path)
-        reason = _arrange_failure(case, monkeypatch)
-        out = tmp_path / "marker.md"
-
-        result = _invoke_case(case, runner, out)
-
-        assert result.exit_code == 0, result.output
-        block = _printed_block(result)
-        ledger, refused = parse_finding_disposition_block([block])
-        assert refused == []
-        assert len(ledger) == 1
-        stderr = " ".join(result.stderr.split())
-        assert "WARNING: this settle was NOT recorded on the cw dev-queue row" in (
-            stderr
-        )
-        assert reason in stderr
-        assert f"ticket '{_TICKET}'" in stderr
-        assert f"client '{_CLIENT}'" in stderr
-        assert (
-            "Post the block below or the settle is lost: the comment is its only"
-            " record. The GitHub codex lane reads it back and folds it into the row"
-            " on the next review pass, and `cw review dispositions` will not list"
-            " it until then."
-        ) in stderr
-        assert _POST_NOTE in stderr
-        assert out.read_text(encoding="utf-8") == block
-        assert len(read_events()) == 1
-        assert all(row.finding_dispositions == {} for row in _rows())
-
-    @pytest.mark.parametrize("tracker", _NON_GITHUB)
-    def test_non_github_missing_row_refuses_and_records_nothing(
+    @pytest.mark.parametrize("tracker", sorted(_TRACKERS))
+    def test_a_missing_row_refuses_and_records_nothing(
         self, tracker: str, runner: CliRunner, tmp_path: Path
     ) -> None:
         _configure(tracker, tmp_path)
@@ -233,13 +192,15 @@ class TestRowCannotBeRecorded:
         assert entries_for(_CLIENT) == []
         stderr = " ".join(result.stderr.split())
         assert "Cannot record this settle: No dev-queue task found" in stderr
-        assert _TRACKERS[tracker][2] in stderr
-        assert "Nothing was recorded" in stderr
-        assert "a posted marker is never read back" in stderr
+        assert (
+            "Only the dev-queue row settles a finding, so nothing was recorded: no"
+            " audit event, no marker, no --out file."
+        ) in stderr
+        assert "Enqueue the ticket and re-run the same payload" in stderr
 
     @pytest.mark.parametrize("case", ["oserror_on_save", "lock_timeout"])
-    @pytest.mark.parametrize("tracker", _NON_GITHUB)
-    def test_non_github_write_failure_fails_after_the_events(
+    @pytest.mark.parametrize("tracker", sorted(_TRACKERS))
+    def test_a_write_failure_fails_after_the_events(
         self,
         tracker: str,
         case: str,
@@ -263,11 +224,13 @@ class TestRowCannotBeRecorded:
             "The settle audit events were recorded, but the dev-queue row write failed"
         ) in stderr
         assert reason in stderr
-        assert _TRACKERS[tracker][2] in stderr
-        assert "No marker was printed and no --out file was written" in stderr
+        assert (
+            "The finding is not settled. No marker was printed and no --out file was"
+            " written. Re-run the same payload"
+        ) in stderr
         assert all(row.finding_dispositions == {} for row in _rows())
 
-    def test_a_row_that_vanishes_after_the_preflight_fails_non_github(
+    def test_a_row_that_vanishes_after_the_preflight_fails(
         self,
         runner: CliRunner,
         monkeypatch: pytest.MonkeyPatch,
@@ -303,12 +266,10 @@ class TestRecordedOnTheRow:
 
         assert result.exit_code == 0, result.output
         assert result.stderr == f"{_POST_NOTE}\n"
-        ledger, refused = parse_finding_disposition_block([_printed_block(result)])
-        assert refused == []
+        ledger = _marker_records(_printed_block(result))
+        assert len(ledger) == 1
         assert _rows()[0].finding_dispositions == ledger
-        assert parse_finding_disposition_block([out.read_text(encoding="utf-8")])[
-            0
-        ] == (ledger)
+        assert _marker_records(out.read_text(encoding="utf-8")) == ledger
 
     def test_a_reversal_replaces_a_rejection_on_the_row(
         self, runner: CliRunner, tmp_path: Path
@@ -455,20 +416,6 @@ class TestPrintedMarker:
         assert result.stderr == f"{_POST_NOTE}\n"
         assert gh.records == []
 
-    def test_the_posted_body_round_trips_through_the_reader(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
-        """R7: the agent marker trails the block, so the reader's anchor holds."""
-        _configure("github", tmp_path)
-        _seed_review_row(_TICKET, _CLIENT)
-
-        result = _settle(runner, tmp_path / "m.md", None, "-c", _CLIENT)
-
-        ledger, refused = parse_finding_disposition_block([_printed_block(result)])
-        assert refused == []
-        assert ledger == _rows()[0].finding_dispositions
-        assert len(ledger) == 1
-
 
 class TestNoTrackerIO:
     @pytest.mark.parametrize("tracker", ["linear", "no-project-config"])
@@ -480,7 +427,11 @@ class TestNoTrackerIO:
         tmp_path: Path,
         make_git_repo: Callable[..., Path],
     ) -> None:
-        """Acceptance 1, settle half: no tracker I/O on a non-GitHub tracker."""
+        """Acceptance 1, settle half: no tracker I/O on a non-GitHub tracker.
+
+        The pass gets the copy claimed before the settle, so the settle can only
+        have come from the row (#4654).
+        """
         repo = make_git_repo("wt-2701-e2e")
         git_in(repo, "checkout", "-b", "feature")
         (repo / "mod.py").write_text("def broken():\n    pass\n", encoding="utf-8")
@@ -492,6 +443,8 @@ class TestNoTrackerIO:
             _write_project_config_yaml(repo, config)
         write_clients_yaml(ClientSpec(_CLIENT, workspace_path=repo))
         _seed_review_row(_TICKET, _CLIENT)
+        claimed = find_ticket_row(_TICKET, _CLIENT)
+        assert claimed.finding_dispositions == {}
         payload = _settle_payload(_settle_entry(file="mod.py", reviewed_sha=head))
 
         result = _settle(runner, tmp_path / "marker.md", payload, "-c", _CLIENT)
@@ -504,15 +457,14 @@ class TestNoTrackerIO:
         monkeypatch.setattr(
             "cw.ticket_snapshot._fetch.fetch_issue_snapshot", _no_tracker_io
         )
-        task = find_ticket_row(_TICKET, _CLIENT)
         prepared = _prepare_review_pass(
-            task,
+            claimed,
             repo,
             "main",
             config_branch="main",
         )
 
-        assert prepared.finding_dispositions == task.finding_dispositions
+        assert prepared.finding_dispositions == _rows()[0].finding_dispositions
         assert len(prepared.finding_dispositions) == 1
         assert prepared.roles
         for role in prepared.roles:

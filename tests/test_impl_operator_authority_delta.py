@@ -58,7 +58,7 @@ def test_staleness_check_trigger_no_longer_past_s2_only() -> None:
         "run before applying either bullet below, whenever the detector "
         "reports a stage past S2" not in _norm(section)
     )
-    window = _after(section, "Staleness/regress check (#1794)", span=300)
+    window = _after(section, "Staleness/regress check — run before", span=300)
     assert "every arrival at this section" in window
     assert "s2_implementing" in window
 

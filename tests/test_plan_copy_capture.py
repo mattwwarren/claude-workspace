@@ -45,7 +45,7 @@ from cw.plan_fingerprint import compute_plan_draft_fingerprint
 from cw.reconcile._shared import _apply_sentinel_to_task
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._reconcile_helpers import run_gate_recipes_prefetched
-from tests._shared.review_builders import plan_body, stub_fetch_plan
+from tests._shared.review_builders import plan_body, stub_local_plan
 from tests._shared.session_seeding import (
     _make_daemon_session,
     _plan_pending_payload,
@@ -144,9 +144,6 @@ def parked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A PLAN row parked for approval, its session, and its worktree."""
     client = _client(workspace=tmp_path)
     write_clients_yaml(client)
-    stub_fetch_plan(
-        monkeypatch, None, target="cw.dev_queue.lifecycle.fetch_approved_plan_comment"
-    )
     worktree = derived_worktree(client)
     _park(worktree)
     return worktree
@@ -462,7 +459,7 @@ def test_a_gate_recipe_approve_records_the_failure_and_latches(
     write_clients_yaml(
         ClientSpec("acme", tmp_path, default_branch="main", lanes=_GATE_LANES)
     )
-    stub_fetch_plan(monkeypatch, plan_body())
+    stub_local_plan(monkeypatch, plan_body())
     write_plan(tmp_path / "wt")
     break_store()
     row = _make_task(stage=Stage.PLAN, worktree_path=tmp_path / "wt")

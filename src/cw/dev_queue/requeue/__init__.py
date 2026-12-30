@@ -28,7 +28,6 @@ from cw.dev_queue.requeue.live_session import (
 from cw.dev_queue.requeue.plan_guard import (
     _impl_bypass_plan_available,
     _impl_bypass_worktree_path,
-    _ImplBypassPlanCheck,
 )
 from cw.dev_queue.requeue.stage_gate import (
     _apply_requeue_stage,
@@ -38,7 +37,6 @@ from cw.dev_queue.requeue.unblock import unblock_ticket
 
 __all__ = [
     "RequeueRefusalTag",
-    "_ImplBypassPlanCheck",
     "_apply_requeue_stage",
     "_impl_bypass_plan_available",
     "_impl_bypass_worktree_path",

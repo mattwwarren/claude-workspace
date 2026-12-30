@@ -222,7 +222,7 @@ def validate_settlements(
     """Accept the claims cw can verify; the rest are unmappable.
 
     *settled* is the draft's existing ``<item id>: <token>`` entries,
-    *comment_ids* the operator-authority comment ids the round observed and
+    *comment_ids* the binding resolutions comments the round observed and
     *row_rounds* the row resolutions' ``round`` values (``row:<round>``).
     A claim repeating an id accepted earlier in the same turn is rejected.
     """

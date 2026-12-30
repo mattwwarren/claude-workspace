@@ -93,7 +93,7 @@ def test_a_mismatched_copy_blocks_without_a_turn_or_a_fallback(
     assert result.blocker is not None
     assert result.blocker.details == (
         ".cw/plan.md is missing and cw's plan copy failed check fingerprint_mismatch;"
-        " cw does not fall back to the outbox or ticket comment for this row. Re-run"
+        " cw does not fall back to the outbox for this row. Re-run"
         f" planning with: cw dev-queue requeue {TICKET} -c {_CLIENT}"
         " --stage plan --regress"
     )

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Final
 import pytest
 
 from cw.config import get_client
-from cw.dev_queue import approve_ticket
+from cw.dev_queue import approve_ticket, load_dev_queue, save_dev_queue
 from cw.dev_queue.plan_ledger_gate import (
     PLAN_LEDGER_PENDING_KEY,
     plan_lane_clears_ledger,
@@ -27,7 +27,7 @@ from cw.models import DEFAULT_LANE, OrchestratorEventType, QueueItemStatus, Stag
 from cw.plan_ledger import ledger_path, write_ledger
 from tests._cli_review_helpers import _enter_operator_machine
 from tests._clients_yaml import ClientSpec, write_clients_yaml
-from tests._shared.review_builders import plan_body, stub_fetch_plan
+from tests._shared.review_builders import plan_body, store_plan_copy, stub_local_plan
 from tests._ticket_view_helpers import (
     ACME,
     ACME_TICKET,
@@ -49,7 +49,7 @@ if TYPE_CHECKING:
 
     from cw.models import TicketTask
 
-_LIFECYCLE_FETCH = "cw.dev_queue.lifecycle.fetch_approved_plan_comment"
+_LIFECYCLE_READ = "cw.dev_queue.lifecycle._local_plan_body"
 _GATE_LOGGER = "cw.dev_queue.plan_ledger_gate"
 _ECHO = (
     f"Re-queued {ACME_TICKET} ({ACME}) at the plan stage: the plan findings"
@@ -89,7 +89,6 @@ def _operator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGhCli:
     _write_client(tmp_path, backend=_CODEX)
     patch_roster(monkeypatch, set())
     _enter_operator_machine(monkeypatch, tmp_path)
-    stub_fetch_plan(monkeypatch, None, target=_LIFECYCLE_FETCH)
     return FakeGhCli().install(monkeypatch)
 
 
@@ -243,7 +242,7 @@ class TestApproveOnACodexLane:
     def test_approve_requeues_plan_despite_a_signed_plan_comment(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body(), target=_LIFECYCLE_FETCH)
+        stub_local_plan(monkeypatch, plan_body(), target=_LIFECYCLE_READ)
         _seed_plan_row(_blocking_gap_digest())
         result = approve_ticket(ACME_TICKET, ACME)
         assert result["plan_requeued"] is True
@@ -261,7 +260,7 @@ class TestApproveOnACodexLane:
     def test_approve_advances_when_the_ledger_is_clean(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body(), target=_LIFECYCLE_FETCH)
+        stub_local_plan(monkeypatch, plan_body(), target=_LIFECYCLE_READ)
         _seed_plan_row(write_ledger(_ledger(_record())))
         result = approve_ticket(ACME_TICKET, ACME)
         assert result["plan_requeued"] is False
@@ -278,7 +277,7 @@ class TestApproveOnACodexLane:
     def test_approve_cli_names_the_ledger_as_the_requeue_cause(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body(), target=_LIFECYCLE_FETCH)
+        stub_local_plan(monkeypatch, plan_body(), target=_LIFECYCLE_READ)
         _seed_plan_row(_blocking_gap_digest())
         result = invoke_dev_queue("approve", ACME_TICKET, "-c", ACME)
         assert result.exit_code == 0, result.output
@@ -294,7 +293,7 @@ class TestApproveOnAClaudeNativeLane:
     def test_approve_requeues_plan_despite_a_signed_plan_comment(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body(), target=_LIFECYCLE_FETCH)
+        stub_local_plan(monkeypatch, plan_body(), target=_LIFECYCLE_READ)
         _seed_plan_row(_blocking_gap_digest())
         result = approve_ticket(ACME_TICKET, ACME)
         assert result["plan_requeued"] is True
@@ -305,7 +304,7 @@ class TestApproveOnAClaudeNativeLane:
     def test_approve_advances_when_the_ledger_is_clean(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body(), target=_LIFECYCLE_FETCH)
+        stub_local_plan(monkeypatch, plan_body(), target=_LIFECYCLE_READ)
         _seed_plan_row(write_ledger(_ledger(_record())))
         result = approve_ticket(ACME_TICKET, ACME)
         assert result["plan_requeued"] is False
@@ -320,7 +319,7 @@ class TestApproveOnAnOpencodeLane:
     def test_approve_refuses_a_reviewed_plan_whose_lane_cannot_clear_the_ledger(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body(), target=_LIFECYCLE_FETCH)
+        stub_local_plan(monkeypatch, plan_body(), target=_LIFECYCLE_READ)
         _seed_plan_row(_blocking_gap_digest())
         before_row = queue_row().model_dump()
         before_events = _all_events()
@@ -347,13 +346,11 @@ class TestApproveOnAnOpencodeLane:
     def test_requeue_stage_impl_overrides_a_refused_row(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body(), target=_LIFECYCLE_FETCH)
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
+        stub_local_plan(monkeypatch, plan_body(), target=_LIFECYCLE_READ)
         _seed_plan_row(_blocking_gap_digest())
+        store = load_dev_queue()
+        store_plan_copy(store.tasks[0], plan_body())
+        save_dev_queue(store)
         refused = invoke_dev_queue("approve", ACME_TICKET, "-c", ACME)
         assert refused.exit_code != 0
         result = invoke_dev_queue(
@@ -365,7 +362,7 @@ class TestApproveOnAnOpencodeLane:
     def test_restoring_the_codex_backend_lets_approve_requeue(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body(), target=_LIFECYCLE_FETCH)
+        stub_local_plan(monkeypatch, plan_body(), target=_LIFECYCLE_READ)
         _seed_plan_row(_blocking_gap_digest())
         assert invoke_dev_queue("approve", ACME_TICKET, "-c", ACME).exit_code != 0
         _write_client(tmp_path, backend=_CODEX)

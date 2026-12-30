@@ -1,28 +1,17 @@
-"""Tracker-aware recording of ``cw review settle`` onto the dev-queue row (#2701).
+"""Recording ``cw review settle`` onto the dev-queue row (#2701, #4654).
 
-``settle`` records its ledger on the ticket's cw dev-queue row, the ledger
-every review pass reads first on every tracker. This module owns what happens
-when that row cannot be recorded, which depends on the client's tracker (R1):
+``settle`` records its ledger on the ticket's cw dev-queue row, the only record
+that settles a finding on either review lane. A row that cannot be recorded
+fails the settle on every tracker, with a non-zero exit and no marker: no review
+pass reads a marker comment, so posting one alone would settle nothing.
 
-- **GitHub-tracked** (``tracking.primary.system`` is exactly
-  ``github-issues``): degrade to mirror-only. The marker is still printed, with
-  a loud stderr WARNING that it must be posted, because the GitHub review pass
-  reads it back off the thread and folds it into the row.
-- **Anything else** (linear, jira, an unset or unreadable project-config, a
-  client missing from ``clients.yaml``): fail with a non-zero exit and no
-  marker. Nothing reads a marker there, so posting one would be the inert
-  settle this ticket removes.
-
-Once the row is recorded (or degraded on GitHub), ``settle`` prints the rendered
-block with the agent marker after it, for the caller to post as the ticket's
-disposition comment (RFC 0028 D-2). :func:`settle_stderr_lines` says so on
+Once the row is recorded, ``settle`` prints the rendered block with the agent
+marker after it, for the caller to post as the ticket's disposition comment (RFC
+0028 D-2), a human-readable mirror. :func:`settle_stderr_lines` says so on
 stderr, so stdout is the comment body and nothing else.
 
-The polarity is the strict one the codex review pass's snapshot context
-(``ticket_snapshot._binding.context_for_client``) uses: it reads a marker back
-only on exact equality. It is NOT the fail-open
-``lifecycle._tracker_allows_github_fetch``, whose unknown-means-GitHub answer
-would degrade exactly where no marker is ever read.
+:func:`client_tracker` lives here for review-debt filing (#3041), which picks
+its tracker mode from it.
 
 Kept out of :mod:`cw.cli.review.commands`, which already carries all of
 ``settle``'s payload, provenance and audit logic.
@@ -44,32 +33,21 @@ from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 if TYPE_CHECKING:
     from cw.review_finding_dispositions import FindingDisposition
 
-_DEGRADED_WARNING = (
-    "WARNING: this settle was NOT recorded on the cw dev-queue row for ticket "
-    "'{ticket}' (client '{client}'): {reason}. Post the block below or the "
-    "settle is lost: the comment is its only record. The GitHub codex lane "
-    "reads it back and folds it into the row on the next review pass, and "
-    "`cw review dispositions` will not list it until then."
-)
 _POST_NOTE = (
-    "settle: cw posted nothing. Post the block on stdout as a comment on "
-    "{ticket}, unedited, with your tracker's own tool (`gh issue comment "
-    "--body-file` on GitHub, not `cw post-comment`: its header would stop the "
-    "block from opening the comment)."
+    "settle: recorded on the dev-queue row. cw posted nothing: the block on "
+    "stdout is a human-readable mirror for a comment on {ticket}, and no review "
+    "pass reads it back. Post it with your tracker's own tool (`gh issue "
+    "comment --body-file` on GitHub)."
 )
 _NO_ROW_REFUSAL = (
-    "Cannot record this settle: {reason} Tracker for client '{client}' is "
-    "{tracker_label}, not github-issues, so a posted marker is never read "
-    "back and the settle would be inert. Nothing was recorded: no audit event, "
-    "no marker, no --out file. Enqueue the ticket and re-run the same payload."
+    "Cannot record this settle: {reason}. Only the dev-queue row settles a "
+    "finding, so nothing was recorded: no audit event, no marker, no --out "
+    "file. Enqueue the ticket and re-run the same payload."
 )
 _WRITE_FAILED = (
     "The settle audit events were recorded, but the dev-queue row write "
-    "failed: {reason}. Tracker for client '{client}' is {tracker_label}, not "
-    "github-issues, so a posted marker would never be read back and the "
-    "settle would be inert. No marker was printed and no --out file was written. "
-    "Re-run "
-    "the same payload once the cause is fixed."
+    "failed: {reason}. The finding is not settled. No marker was printed and no "
+    "--out file was written. Re-run the same payload once the cause is fixed."
 )
 _TERMINAL_ROW_NOTE = (
     "Note: ticket '{ticket}' only has a terminal row ({status}). A settle "
@@ -101,16 +79,6 @@ class _ClientTracker(NamedTuple):
     system: str | None = None
 
 
-class SettleRowOutcome(NamedTuple):
-    """How the row write went, for the caller to report on stderr."""
-
-    #: Why the row was NOT recorded on a GitHub-tracked client, or ``None``
-    #: when it was. A non-GitHub failure raises instead of returning one.
-    degraded_reason: str | None
-    #: Notes about a successful write (terminal row, not-applied keys).
-    notes: tuple[str, ...] = ()
-
-
 def client_tracker(client: str) -> _ClientTracker:
     """Resolve *client*'s tracker with the strict GitHub polarity (R1).
 
@@ -136,52 +104,36 @@ def _reason(exc: BaseException) -> str:
     return str(exc).rstrip(".") or exc.__class__.__name__
 
 
-def preflight_settle_row(ticket: str, client: str) -> str | None:
+def preflight_settle_row(ticket: str, client: str) -> None:
     """Check *ticket*'s row exists before any event is recorded (lock-free).
 
-    Returns ``None`` when the row exists, or the reason it does not when the
-    client is GitHub-tracked (the settle then degrades to mirror-only).
-
     Raises:
-        CwError: on any other tracker, so nothing is recorded: no event, no
-            marker, no ``--out`` file.
+        CwError: when it does not, so nothing is recorded: no event, no marker,
+            no ``--out`` file.
     """
     try:
         find_ticket_row(ticket, client)
     except (CwError, OSError) as exc:
-        tracker = client_tracker(client)
-        if tracker.github:
-            return _reason(exc)
-        msg = _NO_ROW_REFUSAL.format(
-            reason=f"{_reason(exc)}.", client=client, tracker_label=tracker.label
-        )
-        raise CwError(msg) from exc
-    return None
+        raise CwError(_NO_ROW_REFUSAL.format(reason=_reason(exc))) from exc
 
 
 def record_settle_on_row(
     ledger: dict[str, FindingDisposition], ticket: str, client: str
-) -> SettleRowOutcome:
-    """Merge *ledger* onto *ticket*'s row; degrade or fail by tracker (R1).
+) -> tuple[str, ...]:
+    """Merge *ledger* onto *ticket*'s row; the notes about a successful write.
 
     Bounded lock: ``settle`` is an operator entry point, so a wedged holder
     fails it fast instead of hanging it. A ``LockTimeoutError`` is a
     ``CwError``, so it lands with a vanished row and an unwritable store.
 
     Raises:
-        CwError: when the write fails and the client is not GitHub-tracked.
-            The audit events already exist at that point; the message says so.
+        CwError: when the write fails. The audit events already exist at that
+            point; the message says so.
     """
     try:
         recorded = record_finding_dispositions(ticket, client, ledger, bounded=True)
     except (CwError, OSError) as exc:
-        tracker = client_tracker(client)
-        if tracker.github:
-            return SettleRowOutcome(degraded_reason=_reason(exc))
-        msg = _WRITE_FAILED.format(
-            reason=_reason(exc), client=client, tracker_label=tracker.label
-        )
-        raise CwError(msg) from exc
+        raise CwError(_WRITE_FAILED.format(reason=_reason(exc))) from exc
     notes: list[str] = []
     if recorded.row_status in TERMINAL_ROW_STATUSES:
         notes.append(
@@ -196,20 +148,9 @@ def record_settle_on_row(
                 client=client,
             )
         )
-    return SettleRowOutcome(degraded_reason=None, notes=tuple(notes))
+    return tuple(notes)
 
 
-def settle_stderr_lines(
-    outcome: SettleRowOutcome, ticket: str, client: str
-) -> list[str]:
-    """The stderr lines for *outcome*: the degrade WARNING, notes, how to post."""
-    lines: list[str] = []
-    if outcome.degraded_reason is not None:
-        lines.append(
-            _DEGRADED_WARNING.format(
-                ticket=ticket, client=client, reason=outcome.degraded_reason
-            )
-        )
-    lines.extend(outcome.notes)
-    lines.append(_POST_NOTE.format(ticket=ticket))
-    return lines
+def settle_stderr_lines(notes: tuple[str, ...], ticket: str) -> list[str]:
+    """The stderr lines of a recorded settle: its notes, then how to post."""
+    return [*notes, _POST_NOTE.format(ticket=ticket)]

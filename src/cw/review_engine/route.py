@@ -4,7 +4,10 @@
 row for an *engine* finding may be applied. It runs before the pure ``_stamp``
 seam. Rows are checked top-down; the first matching row wins:
 
-1. ``reject`` is never allowed for an engine finding.
+1. ``reject`` is allowed only when the dev-queue row settled the finding
+   (``row_backed``, which cw recomputes and no payload can claim, #4654), and
+   never for a ``coverage.*``/``acceptance.*`` rule or a non-deferrable
+   adjudication.
 2. A MUST_FIX with a non-blank ``evidence_gap`` may ``defer``. It is held, not
    deferred: ``_stamp`` forces ``operator_actionable`` (#3822).
 3. ``coverage.*`` / ``acceptance.*`` rules, or a non-deferrable adjudication,
@@ -33,7 +36,7 @@ _MUST_FIX = "MUST_FIX"
 _DEFER = "defer"
 
 #: Outcomes an engine row may carry after routing.
-RoutedOutcomeName = Literal["fix", "defer", "operator_action"]
+RoutedOutcomeName = Literal["fix", "reject", "defer", "operator_action"]
 
 
 @dataclass(frozen=True)
@@ -85,10 +88,14 @@ def engine_route(
     finding: Finding,
     adjudication: Adjudication,
     operator_defers: frozenset[str],
+    *,
+    row_backed: bool = False,
 ) -> RoutedOutcome | EngineRouteRefusal:
     """Decide whether *adjudication* may be applied to an engine *finding*."""
     outcome = adjudication.outcome
     if outcome == "reject":
+        if row_backed and not _non_deferrable(finding, adjudication):
+            return RoutedOutcome(outcome=outcome)
         return _refuse(EngineRouteRefusalCode.ENGINE_REJECT_FORBIDDEN, finding)
     if outcome == _DEFER and _gap_held(finding):
         return RoutedOutcome(outcome=outcome)

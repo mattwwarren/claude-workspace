@@ -2,10 +2,9 @@
 
 ``cw review settle`` writes its ledger here, onto
 :attr:`TicketTask.finding_dispositions` of the row ``_find_ticket`` selects
-(live, then parked, then newest terminal). That field is the ledger every
-review pass reads first, whatever the ticket's tracker is, and the same one
-the review pass itself folds a GitHub marker comment into, so a settle
-recorded here applies on a Linear-tracked ticket exactly as on a GitHub one.
+(live, then parked, then newest terminal), and so does ``cw review converge
+operator-settle``. That field is the only record that settles a finding, on
+both review lanes and every tracker (#4654).
 
 Modelled on :mod:`cw.dev_queue.must_fix_override`: take the dev-queue lock,
 load, find the row, mutate, save. The merge goes through

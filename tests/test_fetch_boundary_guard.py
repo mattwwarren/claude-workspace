@@ -54,22 +54,16 @@ _ALLOWLIST: Final[dict[str, str]] = {
     "cw/adopt_pr.py": "approval-time: body fingerprint when adopting a PR",
     "cw/cli/body_sha.py": "approval-time: `cw body-sha` hashes the live body",
     "cw/dev_queue/approval.py": "approval-time: body drift check at approve",
-    # Sign-off reads (the operator releases a gate against the live plan).
-    "cw/reconcile/gate_recipes.py": "sign-off: gate recipe reads the plan of record",
-    "cw/dev_queue/lifecycle.py": "sign-off: lifecycle reads the plan of record",
-    "cw/dev_queue/requeue/plan_guard.py": "sign-off: requeue reads the plan of record",
     # With a stated reason.
     "cw/dispatch/claimed_comments.py": "id lookup for reported comments, not a"
     " stage read",
     "cw/tracker_post.py": "post-comment dedup read-back of the comment just posted",
     "cw/sprint.py": "sprint planning reads issue bodies, outside any stage",
     "cw/review_debt_filing/": "debt filing reads bodies to link and dedupe tickets",
-    "cw/gh/": "the package defining the readers; its approved-plan reader calls the"
-    " comment reader",
 }
 
 #: Pinned maximum entry count. Lower it when an entry is deleted.
-_ALLOWLIST_CEILING: Final = 15
+_ALLOWLIST_CEILING: Final = 11
 
 #: Files that had a fetch call before T2 and must now read the snapshot instead.
 _MUST_BE_CLEAN: Final = (
@@ -203,7 +197,6 @@ def test_scanner_reports_the_name_and_line() -> None:
 
 
 def test_prefix_entries_match_only_inside_the_package() -> None:
-    assert _is_allowed("cw/gh/issues.py")
     assert _is_allowed("cw/review_debt_filing/_file.py")
     assert not _is_allowed("cw/gh_other.py")
     assert not _is_allowed("cw/codex_impl/_run.py")

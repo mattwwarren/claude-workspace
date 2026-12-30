@@ -711,7 +711,7 @@ def test_a_snapshot_that_fails_the_trust_read_blocks_plan_missing_context(
 
 
 @pytest.mark.usefixtures("project_walk_stops_at_state_dir")
-def test_an_absent_plan_is_recovered_from_the_snapshot_with_a_friction_token(
+def test_an_approved_plan_comment_with_no_copy_and_no_outbox_blocks_plan_missing(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
     approved = "<!-- plan-spec-reviewed: 2026-11-19 -->\n" + PLAN
@@ -734,9 +734,10 @@ def test_an_absent_plan_is_recovered_from_the_snapshot_with_a_friction_token(
         update={"bindings": bindings_linear_mcp(operator_ids=["operator-1"])}
     )
     result = h.run()
-    assert result.status == "stage_complete"
-    assert "plan_recovered: snapshot" in result.friction_highlights
-    assert (h.worktree / ".cw" / "plan.md").read_text(encoding="utf-8") == approved
+    _assert_block(result, "plan_missing")
+    assert h.impl_calls == []
+    assert not (h.worktree / ".cw" / "plan.md").exists()
+    assert not [f for f in result.friction_highlights if "plan_recovered" in f]
 
 
 def test_no_recovery_source_leaves_no_friction_token(
@@ -2237,52 +2238,6 @@ def test_a_pending_plan_post_is_recovered_from_the_outbox_on_linear(
     assert plan_file.read_text(encoding="utf-8") == _APPROVED_LINEAR_PLAN
 
 
-@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
-def test_an_unbound_plan_comment_is_not_recovered_on_linear(
-    harness: Callable[..., Harness],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stage_mcp_config(monkeypatch, tmp_path, "codex", "enabled")
-    h = harness(plan=None)
-    h.runner.add(
-        stdin_contains(REFRESH_TURN_MARKER),
-        _refresh_reply(
-            comments=[
-                {
-                    "id": "p1",
-                    "author_id": "stranger",
-                    "body": _APPROVED_LINEAR_PLAN,
-                }
-            ]
-        ),
-    )
-    h.client = _courier_client(tmp_path)
-
-    result = h.run()
-
-    _assert_block(result, "plan_missing")
-    assert h.impl_calls == []
-    assert not (h.worktree / ".cw" / "plan.md").exists()
-    assert result.blocker is not None
-    assert "identity_unresolved" not in result.blocker.details
-
-
-@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
-def test_plan_missing_names_identity_unresolved_with_no_operator_ids(
-    harness: Callable[..., Harness], tmp_path: Path
-) -> None:
-    h = harness(plan=None)
-    h.client = _tracked_client(tmp_path, TRACKER_LINEAR)
-
-    result = h.run()
-
-    _assert_block(result, "plan_missing")
-    assert result.blocker is not None
-    assert result.blocker.details.startswith(".cw/plan.md is absent")
-    assert "identity_unresolved:" in result.blocker.details
-
-
 # --- plan obligations (#4255) -----------------------------------------------
 
 OBLIGATION_ID = "PF-aaaaaaaa-1"
@@ -2330,27 +2285,20 @@ def test_a_claude_plan_ledger_reaches_the_codex_impl_prompt(
 def test_a_recovered_plan_still_carries_the_obligations(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
-    approved = "<!-- plan-spec-reviewed: 2026-11-19 -->\n" + PLAN
-    snapshot = make_snapshot_from(
-        [make_comment("p1", body=approved, author_id="operator-1")],
-        ticket_id=normalize_ticket_id(TICKET),
-        client="test",
-    )
-    h = harness(plan=None, snapshot=snapshot, task_updates=_obligation_updates())
+    h = harness(plan=None, task_updates=_obligation_updates())
     h.turn()
-    h.runner.add(
-        stdin_contains(REFRESH_TURN_MARKER),
-        _refresh_reply(
-            comments=[{"id": "p1", "author_id": "operator-1", "body": approved}]
-        ),
+    enqueue(
+        client="test",
+        ticket=normalize_ticket_id(TICKET),
+        marker="plan-s1",
+        producer="codex-plan",
+        role=OutboxRole.TICKETS,
+        parts=[_APPROVED_LINEAR_PLAN],
     )
-    client = _tracked_client(tmp_path, TRACKER_LINEAR)
-    h.client = client.model_copy(
-        update={"bindings": bindings_linear_mcp(operator_ids=["operator-1"])}
-    )
+    h.client = _tracked_client(tmp_path, TRACKER_LINEAR)
     result = h.run()
     assert result.status == "stage_complete"
-    assert "plan_recovered: snapshot" in result.friction_highlights
+    assert "plan_recovered: outbox" in result.friction_highlights
     assert f"- id: {OBLIGATION_ID}" in _impl_prompt(h)
 
 

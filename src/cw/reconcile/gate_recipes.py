@@ -25,7 +25,7 @@ released through ``_approve_ticket_locked``'s #968 same-stage requeue: the
 row-path approval stamped there lets the re-dispatched plan stage pass
 Checkpoint 1 and run Plan Quality Review (the ambiguity scan already ran in
 the round that parked), which can still park the plan. A reviewed plan advances
-to IMPL directly, as before. The plan-of-record read (``gh``/``git``) runs in
+to IMPL directly, as before. The plan-of-record read (files, sometimes ``git``) runs in
 a lockless pre-pass, never under ``sessions_lock`` (#2545; see
 :mod:`cw.reconcile.gate_plan_probes`).
 
@@ -80,7 +80,6 @@ from cw.dev_queue import (
     _marker_version,
     _newest_by_created_at,
     _plan_body_signoff_ok,
-    _tracker_allows_github_fetch,
     dev_queue_lock,
     load_dev_queue,
     save_dev_queue,
@@ -94,9 +93,9 @@ from cw.dev_queue.plan_ledger_gate import (
 )
 from cw.events import record_event
 from cw.exceptions import ApproveGateError, CwError
-from cw.gh import fetch_approved_plan_comment
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
 from cw.models.gate_release import GateRelease
+from cw.plan_copy import read_plan_copy
 from cw.queue_rows import resolve_hold_finalize
 from cw.reconcile.gate_plan_probes import PlanProbeUnavailableError, lookup_plan_probe
 from cw.reconcile.gate_predicates import (
@@ -113,7 +112,6 @@ from cw.reconcile.gate_predicates import (
     _review_tier_verified,
     _row_eligible,
 )
-from cw.worktree import _git_dir
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -319,30 +317,19 @@ def gate_recipe_will_release(
 def _plan_of_record_body(
     task: TicketTask, client_cfg: ClientConfig | None
 ) -> str | None:
-    """Return the plan-of-record body, tracker-first with a `.cw/plan.md` fallback.
+    """The plan-of-record body: the worktree's ``.cw/plan.md``, then cw's copy.
 
-    Why tracker-first (the opposite of a ``.cw``-first cache read): this gate
-    checks *current* approval freshness, for which the tracker is the
-    authoritative, freshest source. The GitHub-only tracker
-    read is skipped when ``_tracker_allows_github_fetch`` says the client's
-    tracker is positively non-GitHub (a ``gh`` call against a Linear id can
-    only fail, and every reconcile tick would pay for it, #1906). Falls back
-    to the worktree's ``.cw/plan.md`` via ``_local_plan_body`` -- which
-    resolves the real branch-derived worktree for dispatch-driven rows whose
-    ``worktree_path`` is never stamped -- only when the tracker read returns
-    None. Every miss or read failure degrades to None rather than
-    propagating: an unhandled exception here would abort the entire
-    reconcile tick, including the unrelated auto_approve_clean_review recipe
-    processed in the same run_gate_recipes() call. Runs gh/git, so it is
-    called only from the lockless :func:`capture_plan_probes` (#2545).
+    The copy is read when the file is missing or not signed off, so this agrees
+    with ``lifecycle._plan_is_reviewed``. A ticket comment is never read (#4654).
+    Every miss degrades to None rather than raising, which would abort the
+    whole reconcile tick. The worktree lookup can run git, so this is called only
+    from the lockless :func:`capture_plan_probes` (#2545).
     """
-    if _tracker_allows_github_fetch(client_cfg):
-        # No client -> ambient CWD, same fail-open polarity as the tracker check.
-        cwd = _git_dir(client_cfg) if client_cfg is not None else None
-        body = fetch_approved_plan_comment(task.ticket_id, cwd=cwd)
-        if body is not None:
-            return body
-    return _local_plan_body(task, client_cfg)
+    body = _local_plan_body(task, client_cfg)
+    if body is not None and _plan_body_signoff_ok(body):
+        return body
+    copy = read_plan_copy(task)
+    return body if copy is None else copy
 
 
 def _adoptable_plan_snapshot(
@@ -366,7 +353,7 @@ def _clean_plan_snapshot(
     advances to IMPL, and any other plan goes back to PLAN through the #968
     same-stage requeue for Plan Quality Review. Both markers are read from
     the SAME body (R2 — there is exactly one ``body`` variable in scope, so
-    same-source is structural); a union across tracker + `.cw/plan.md` is
+    same-source is structural); a union across `.cw/plan.md` + cw's copy is
     impossible by construction. The raw plan body is never placed in the
     snapshot, the event payload, or the row's release record.
     """
@@ -537,7 +524,7 @@ def capture_plan_probes(
 
     Re-runs the plan detect with *probes*' capture as the body source, so the
     live read happens only for a row the detect would act on, by construction.
-    The candidates are discarded; *probes* keeps the bodies. Runs gh/git:
+    The candidates are discarded; *probes* keeps the bodies. Can run git:
     never call it with ``sessions_lock`` held.
     """
     live = partial(

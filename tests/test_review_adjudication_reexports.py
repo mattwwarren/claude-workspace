@@ -27,18 +27,14 @@ EXPECTED_EXPORTS = {
     "VOIDED_RATIONALE_PREFIX",
     # Models
     "Adjudication",
-    "VoidedFinding",
     # Public functions
     "apply_adjudication",
-    "apply_voided_suppression",
-    "find_voided_matches",
+    "has_engine_reject",
     "matched_adjudications",
     "merge_deferred_adjudications",
     "parse_deferred_findings_md",
-    "parse_voided_findings_block",
     "read_deferred_findings_md",
     "render_deferred_findings_md",
-    "render_voided_findings_block",
     "verify_fixed_dispositions",
     "with_tickets",
     # Private names with confirmed cross-module import sites

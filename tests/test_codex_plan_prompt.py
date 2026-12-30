@@ -14,10 +14,9 @@ import cw
 import cw.codex_plan._prompt as prompt_module
 from cw.bindings_block import BINDINGS_BEGIN, render_bindings_block
 from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
-from cw.codex_plan._approval import APPROVAL_LINE
 from cw.codex_plan._prompt import (
     AGENT_ANALYSIS_LABEL,
-    BINDING_COMMENTS_SECTION,
+    COMMENTS_GRANT_NOTHING_RULE,
     RESOLUTIONS_SECTION,
     RESUME_SECTION,
     TICKET_SECTION,
@@ -105,7 +104,7 @@ def _render(
     ticket: prompt_module.TicketText | None = None,
     resume: ResumeDraft | None = None,
     facts: ResumeFacts | None = None,
-    binding_comments: list[dict[str, object]] | None = None,
+    resolutions: str | None = None,
 ) -> str:
     return render_plan_prompt(
         ticket_id=_TICKET,
@@ -114,7 +113,7 @@ def _render(
         resume=resume,
         bindings_block=_BLOCK,
         facts=facts,
-        binding_comments=binding_comments,
+        resolutions_section=resolutions,
     )
 
 
@@ -583,63 +582,11 @@ def test_the_plan_turn_labels_a_claimed_comment(
     assert f"ship it\n\n{CLAIMED_COMMENT_LABEL}\n" in str(call["stdin"])
 
 
-_BINDING_BEGIN = f"=== BEGIN CW-INJECTED: {BINDING_COMMENTS_SECTION} ==="
-_BINDING_END = f"=== END CW-INJECTED: {BINDING_COMMENTS_SECTION} ==="
-_NONE_BIND = (
-    "None: apart from the binding pre-flight resolutions, no ticket comment closes, "
-    "answers or approves anything."
-)
-
-
-def _binding_section(prompt: str) -> str:
-    """The section's text; the addendum above also names its title."""
-    return prompt.split(_BINDING_BEGIN, 1)[1].split(_BINDING_END, 1)[0]
-
-
 def _resolutions_section(prompt: str) -> str:
     """The binding pre-flight resolutions section's text."""
     begin = f"=== BEGIN CW-INJECTED: {RESOLUTIONS_SECTION} ==="
     end = f"=== END CW-INJECTED: {RESOLUTIONS_SECTION} ==="
     return prompt.split(begin, 1)[1].split(end, 1)[0]
-
-
-class TestBindingComments:
-    """#4367: off GitHub the prompt lists the only comments that may answer."""
-
-    @staticmethod
-    def _comment(comment_id: str, body: str) -> dict[str, object]:
-        return {
-            "id": comment_id,
-            "body": body,
-            "author": {"login": "op"},
-            "createdAt": "2026-11-10T00:00:00Z",
-        }
-
-    def test_absent_empty_and_listed(self) -> None:
-        assert _BINDING_BEGIN not in _render()
-        assert _binding_section(_render(binding_comments=[])).strip() == _NONE_BIND
-        listed = _binding_section(
-            _render(binding_comments=[self._comment("c1", "R1: do X\n")])
-        )
-        assert listed == "\n### Comment c1 by op at 2026-11-10T00:00:00Z\n\nR1: do X\n"
-
-    def test_unknown_author_and_time_are_named(self) -> None:
-        bare: dict[str, object] = {"id": "c1", "body": "x", "author": None}
-        assert "### Comment c1 by unknown at unknown" in _render(
-            binding_comments=[bare]
-        )
-
-    def test_over_the_cap_the_oldest_are_dropped_with_a_note(self) -> None:
-        big = "z" * (TICKET_TEXT_MAX_CHARS // 2)
-        section = _binding_section(
-            _render(binding_comments=[self._comment(f"c{i}", big) for i in range(3)])
-        )
-        assert (
-            "[2 older binding comment(s) omitted by cw; they close nothing in this"
-            " turn]" in section
-        )
-        assert "### Comment c2 by" in section
-        assert "### Comment c1 by" not in section
 
 
 @pytest.fixture
@@ -686,31 +633,17 @@ def test_a_linear_turn_is_given_only_the_comments_that_bind(
     h = linear_run(
         [
             make_comment("binds", body=f"{RESOLUTIONS_MARKER}\nR1: BOUND"),
-            make_comment("foreign", body=RESOLUTIONS_MARKER, author_id="stranger"),
-            make_comment("mine", body=RESOLUTIONS_MARKER),
+            make_comment("mine", body=f"{RESOLUTIONS_MARKER}\nR1: MINE"),
             make_comment("audit", body=audit),
+            make_comment("note", body="OPERATOR NOTE: yes to 1"),
         ],
         task_updates={"posted_comments": [claim]},
     )
-    section = _binding_section(_plan_prompt(h))
+    section = _resolutions_section(_plan_prompt(h))
     assert "R1: BOUND" in section
-    assert section.count("### Comment ") == 1
-
-
-@pytest.mark.usefixtures("isolated_backend_layers")
-@pytest.mark.parametrize(
-    ("snapshot", "operator_ids"),
-    [(False, ("operator",)), (True, ())],
-    ids=["no-snapshot", "no-operator-ids"],
-)
-def test_a_linear_turn_with_no_operator_comment_is_told_none(
-    linear_run: Callable[..., PlanHarness],
-    snapshot: bool,
-    operator_ids: tuple[str, ...],
-) -> None:
-    comments = [make_comment("c1", body=RESOLUTIONS_MARKER)] if snapshot else None
-    prompt = _plan_prompt(linear_run(comments, operator_ids=operator_ids))
-    assert _binding_section(prompt).strip() == _NONE_BIND
+    assert "MINE" not in section
+    assert "OPERATOR NOTE" not in section
+    assert section.strip().endswith(COMMENTS_GRANT_NOTHING_RULE)
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")
@@ -722,8 +655,9 @@ def test_a_linear_turn_gets_any_commenters_resolutions(
     comment = make_comment("c1", body=body, author_id="stranger")
     h = linear_run([comment], operator_ids=operator_ids)
     prompt = _plan_prompt(h)
-    assert _resolutions_section(prompt).strip() == body
-    assert "R1: BOUND" not in _binding_section(prompt)
+    assert _resolutions_section(prompt).strip() == (
+        f"{body}\n\n{COMMENTS_GRANT_NOTHING_RULE}"
+    )
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")
@@ -748,7 +682,8 @@ def test_a_linear_turn_with_no_snapshot_still_reads_the_body_itself(
     )
     (call,) = h.plan_calls
     section = _resolutions_section(str(call["stdin"])).strip()
-    assert section == (f"- Round 1: use red\n\n{unread}" if rows else unread)
+    text = f"- Round 1: use red\n\n{unread}" if rows else unread
+    assert section == f"{text}\n\n{COMMENTS_GRANT_NOTHING_RULE}"
     assert (
         "preflight-resolutions-unread: no ticket snapshot; no ticket comment binds "
         "this turn; the ticket body's marker section still binds"
@@ -756,27 +691,12 @@ def test_a_linear_turn_with_no_snapshot_still_reads_the_body_itself(
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")
-def test_a_github_turn_has_no_binding_comments_section(
-    harness: Callable[..., PlanHarness],
-) -> None:
-    assert _BINDING_BEGIN not in _plan_prompt(harness())
-
-
-@pytest.mark.usefixtures("isolated_backend_layers")
-@pytest.mark.parametrize(
-    ("operator_ids", "expected"),
-    [
-        (("operator",), "did not bind: `author_not_operator`"),
-        ((), "`bindings.tickets.operator_ids` is empty, so no comment can approve"),
-    ],
-)
+@pytest.mark.parametrize("operator_ids", [("operator",), ()], ids=["ids", "no-ids"])
 def test_a_linear_park_says_what_a_comment_can_do(
     linear_run: Callable[..., PlanHarness],
     operator_ids: tuple[str, ...],
-    expected: str,
 ) -> None:
-    token = make_comment("c1", body=f"ok\n{APPROVAL_LINE}", author_id="stranger")
-    h = linear_run([token], operator_ids=operator_ids)
+    h = linear_run([make_comment("c1", body="approved")], operator_ids=operator_ids)
     add_stations(
         add_turn(
             h.runner,
@@ -789,7 +709,7 @@ def test_a_linear_park_says_what_a_comment_can_do(
     )
     h.run()
     text = park_text(h)
-    assert expected in text
+    assert "No ticket comment approves a plan." in text
     assert _LINEAR_ANSWER in text
 
 

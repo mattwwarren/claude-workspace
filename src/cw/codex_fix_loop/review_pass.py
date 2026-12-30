@@ -174,18 +174,10 @@ def _rereview(
         metrics_by_role=run.metrics_by_role,
         agent_spec_status=prepared.agent_spec_status,
         review_config=prepared.review_config,
-        # #1814: re-fetched and re-applied every cycle, not carried over from
-        # cycle 0 — an operator can void a finding mid-loop, and a fix cycle
-        # can rewrite the code out from under a void's content anchor.
-        voided_findings=prepared.voided_findings,
-        # #1838: the ledger `_prepare_review_pass` merged for THIS cycle — the
-        # running task's durable record plus any marker the operator posted
-        # mid-loop. Re-merged every cycle for the same reason the voids are
-        # re-fetched: an operator can settle a finding while the loop runs.
+        # #1838: the ledger `_prepare_review_pass` re-read from the dev-queue
+        # row for THIS cycle: an operator can settle a finding while the loop
+        # runs.
         finding_dispositions=prepared.finding_dispositions,
-        # #2210 round 3: marker records refused at parse time; not in the
-        # ledger above, so they ride beside it to reach the verdict.
-        refused_dispositions=prepared.refused_dispositions,
         # #2210: the lane-resolved claim-tier gate, forwarded unchanged.
         claim_tier_enabled=claim_tier_enabled,
         # #2232: the lane-resolved drift-check gate, likewise unchanged.

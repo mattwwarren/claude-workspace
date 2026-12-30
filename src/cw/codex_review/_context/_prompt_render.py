@@ -229,8 +229,9 @@ def _build_reviewer_prompt(
     *operator_comments_text* (#1730) is the live-fetched ticket comment thread,
     and *pending_operator_comment* the per-arrival marker saying this REVIEW
     re-entry followed a regress. When the marker is set, the comments section
-    is prefixed with a banner making them a binding adjudication input rather
-    than background context. Same safe-default convention again.
+    is prefixed with a banner saying to read them first and that a comment
+    settles no finding: only the row's settled findings bind (#4654). Same
+    safe-default convention again.
 
     *prior_open_findings* and *delta_mode* (#1837) are the fix-loop re-review
     pair: the MUST_FIX findings still open from earlier cycles, and the flag
@@ -284,8 +285,8 @@ def _build_reviewer_prompt(
         banner = (
             "## Pending Operator Send-Back (#1730)\nThis REVIEW re-entry"
             " follows a regress or requeue. Read the comments below before"
-            " finalizing findings -- a comment reflecting a prior operator"
-            " adjudication on a specific finding is binding, not advisory.\n\n"
+            " finalizing findings. A comment settles no finding: only the"
+            " findings listed as previously adjudicated are settled.\n\n"
             if pending_operator_comment
             else ""
         )

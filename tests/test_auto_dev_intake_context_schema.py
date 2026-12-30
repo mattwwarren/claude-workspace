@@ -12,7 +12,6 @@ Two contracts live here:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,7 +22,6 @@ from tests._codex_review_helpers import _task
 from tests._shared.git_repos import git_in
 from tests._shared.ticket_context import make_snapshot, write_context_json
 from tests._shared.workflow_text import _cmd
-from tests.test_check_impl_guard_staleness import _run
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -129,33 +127,6 @@ def test_rendered_file_pins_all_seven_2700_keys_by_name() -> None:
         "materialized_by_session",
     ):
         assert key in example
-
-
-def test_example_comment_shape_accepted_by_staleness_script(tmp_path: Path) -> None:
-    """The context.json comment shape (snake_case ``created_at``) is read by
-    the impl-guard staleness script, not silently skipped."""
-    # The captured comments include agent-marked ones, which the script skips by
-    # design (#2438); the operator-authored capture is the one this shape must reach.
-    comments = _example_context()["comments"]
-    assert isinstance(comments, list)
-    entry = dict(
-        next(
-            c
-            for c in comments
-            if isinstance(c, dict)
-            and "<!-- cw-agent-authored -->" not in str(c["body"])
-        )
-    )
-    entry["created_at"] = _STALE_COMMENT_AT
-    comments_file = tmp_path / "comments.json"
-    comments_file.write_text(json.dumps([entry]), encoding="utf-8")
-
-    code, verdict = _run(
-        "--head-commit-at", _HEAD_COMMIT_AT, "--comments-file", str(comments_file)
-    )
-
-    assert code == 0
-    assert verdict["stale"] is True
 
 
 def test_intake_example_adds_product_manager_to_small_tier_roster(

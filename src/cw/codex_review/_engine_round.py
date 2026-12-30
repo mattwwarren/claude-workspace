@@ -615,11 +615,9 @@ def _synthesize(
         metrics_by_role=run.metrics_by_role,
         agent_spec_status=prepared.agent_spec_status,
         review_config=prepared.review_config,
-        # R20: cw never rejects an engine finding, so neither suppression seam
-        # (operator voids, the finding-disposition ledger) is applied.
-        voided_findings=[],
+        # R20: this lane never rejects an engine finding, so the
+        # finding-disposition ledger is not applied.
         finding_dispositions={},
-        refused_dispositions=[],
         pre_validation_rejected=run.pre_validation_rejected,
         claim_tier_enabled=inputs.claim_tier_enabled,
         disposition_drift_check_enabled=inputs.disposition_drift_check_enabled,

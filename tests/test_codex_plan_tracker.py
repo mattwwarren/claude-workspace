@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
-from cw.codex_plan._approval import APPROVAL_LINE, unbound_token_reason
 from cw.codex_plan._tracker import (
     CLAIM_HOLD_FRICTION,
     SOURCE_NONE,
@@ -41,6 +40,7 @@ _MCP = SnapshotContext(operator_ids=("operator",), holds_claims=False)
 _UNSET = SnapshotContext(operator_ids=("operator",), holds_claims=True)
 _HINT = "the lookup may have failed, or check that tracking.primary.system is"
 _MARKED = f"Resolutions\n{RESOLUTIONS_MARKER}\nR1: do X"
+_RESOLUTIONS_BY_ANYONE = make_comment("r", body=_MARKED, author_id="anyone")
 
 
 def _observe(
@@ -65,53 +65,6 @@ def _resolution(round_: int = 1, text: str = "do X") -> OperatorResolution:
 
 
 class TestObserve:
-    def test_operator_comment_ignores_pipeline_and_agent_comments(self) -> None:
-        snapshot = make_snapshot_from(
-            [
-                make_comment("human", body="please do X"),
-                make_comment(
-                    "marked", body=f"hi\n{AGENT_COMMENT_MARKER}", agent_authored=True
-                ),
-                make_comment("fixed", body="## Pending Verification Scan\n\nA1"),
-                make_comment("por", body="<!-- plan-spec-reviewed: x -->\nplan"),
-                make_comment("selfdisc", body="x", agent_authored=True),
-            ]
-        )
-        observation = _observe(snapshot, _GITHUB)
-        assert observation.observed
-        assert observation.operator_comment == "human"
-
-    def test_operator_comment_is_none_when_no_comment_survives(self) -> None:
-        snapshot = make_snapshot_from([make_comment("a", agent_authored=True)])
-        observation = _observe(snapshot, _GITHUB)
-        assert observation.operator_comment == SOURCE_NONE
-        assert observation.fingerprint == (
-            f"operator_comment=none|body_sha={compute_body_sha(snapshot.body)}"
-        )
-
-    def test_a_minimized_operator_comment_still_counts(self) -> None:
-        snapshot = make_snapshot_from([make_comment("m", minimized=True)])
-        assert _observe(snapshot, _GITHUB).operator_comment == "m"
-
-    def test_non_github_rules_drop_foreign_and_conflicted_authors(self) -> None:
-        snapshot = make_snapshot_from(
-            [
-                make_comment("ok"),
-                make_comment("foreign", author_id="someone"),
-                make_comment("conflict", author_conflict=True),
-            ]
-        )
-        observation = _observe(snapshot, _MCP)
-        assert [c["id"] for c in observation.comments] == ["ok"]
-
-    def test_empty_operator_ids_observe_nothing(self) -> None:
-        snapshot = make_snapshot_from([make_comment("ok")])
-        observation = _observe(snapshot, SnapshotContext(holds_claims=False))
-        assert not observation.observed
-        assert observation.snapshot_read
-        assert observation.comments == ()
-        assert observation.fingerprint is None
-
     def test_empty_operator_ids_still_read_the_resolutions(self) -> None:
         body = f"## Res\nR1: X\n{RESOLUTIONS_MARKER}\n"
         ctx = SnapshotContext(holds_claims=False)
@@ -129,8 +82,35 @@ class TestObserve:
         observation = _observe(snapshot, _GITHUB)
         assert observation.body_sha == compute_body_sha("the body\n\n")
 
-    def test_an_absent_snapshot_is_unobserved(self) -> None:
-        assert _observe(None, _GITHUB) == TrackerObservation(observed=False)
+    @pytest.mark.parametrize(
+        "ctx",
+        [_GITHUB, _MCP, SnapshotContext(holds_claims=False)],
+        ids=["github", "mcp", "no-operator-ids"],
+    )
+    def test_the_fingerprint_names_no_comment(self, ctx: SnapshotContext) -> None:
+        """Whoever commented, only the ticket body is compared (#4654)."""
+        snapshot = make_snapshot_from(
+            [make_comment("a"), make_comment("b", body=_MARKED)]
+        )
+        observation = _observe(snapshot, ctx)
+        assert observation.fingerprint == (
+            f"operator_comment=none|body_sha={compute_body_sha(snapshot.body)}"
+        )
+
+    def test_body_changed_compares_only_the_body_sha(self) -> None:
+        observation = _observe(make_snapshot_from([]), _GITHUB)
+        sha = observation.body_sha
+        assert not observation.body_changed(observation.fingerprint)
+        assert not observation.body_changed(f"operator_comment=IC_1|body_sha={sha}")
+        assert observation.body_changed(f"operator_comment=none|body_sha={'0' * 64}")
+        assert observation.body_changed(None)
+        assert observation.body_changed("body_sha=zz")
+        assert not _observe(None, _GITHUB).body_changed(None)
+
+    def test_an_absent_snapshot_reads_nothing(self) -> None:
+        observation = _observe(None, _GITHUB)
+        assert observation == TrackerObservation()
+        assert observation.fingerprint is None
 
 
 class TestDiscover:
@@ -350,22 +330,11 @@ class TestSourceObserved:
     def test_other_sources_and_unobserved(self) -> None:
         observation = _observe(make_snapshot_from([]), _GITHUB)
         assert not source_observed("row:1", observation)
-        assert not source_observed("comment:A", TrackerObservation(observed=False))
+        assert not source_observed("comment:A", TrackerObservation())
 
 
 class TestReportedComments:
     """#4598: a comment a session reported posting never supplies authority."""
-
-    @pytest.mark.parametrize("ctx", [_GITHUB, _MCP], ids=["github", "mcp"])
-    def test_granting_comments_exclude_claimed_but_comments_keep_them(
-        self, ctx: SnapshotContext
-    ) -> None:
-        snapshot = make_snapshot_from([make_comment("IC_a"), make_comment("IC_b")])
-        observation = _observe(snapshot, ctx, claimed=["IC_b"])
-        assert [c["id"] for c in observation.comments] == ["IC_a", "IC_b"]
-        assert [c["id"] for c in observation.granting_comments] == ["IC_a"]
-        assert observation.operator_comment == "IC_b"
-        assert observation.fingerprint == _observe(snapshot, ctx).fingerprint
 
     def test_claimed_marker_is_never_the_resolutions_source(self) -> None:
         snapshot = make_snapshot_from([make_comment("IC_a", body=_MARKED)])
@@ -385,19 +354,12 @@ class TestReportedComments:
         assert observation.marker_comment_ids() == ["IC_a"]
         assert source_observed("comment:IC_a", observation)
         assert observation.resolutions_comments == ()
-        assert observation.settling_comment_ids == []
+        assert observation.granting_marker_comment_ids() == []
         assert hardening_text(observation) == ""
         assert discover_resolutions_source([], observation).current == SOURCE_NONE
         # The hold has its own line; a claim is named as the reason.
         named = [line for line in observation.unbound if line[0] == "IC_a"]
         assert named == ([] if hold else [("IC_a", "claimed")])
-
-    def test_a_settlement_may_name_each_grant_and_resolution_once(self) -> None:
-        snapshot = make_snapshot_from(
-            [make_comment("a"), make_comment("r", body=_MARKED, author_id="anyone")]
-        )
-        assert _observe(snapshot, _GITHUB).settling_comment_ids == ["a", "r"]
-        assert _observe(snapshot, _MCP).settling_comment_ids == ["a", "r"]
 
     def test_claimed_newer_marker_does_not_hide_older_resolution(self) -> None:
         snapshot = make_snapshot_from(
@@ -408,12 +370,17 @@ class TestReportedComments:
         )
         assert found.current == "comment:IC_a"
 
-    def test_hold_empties_granting_comments(self) -> None:
+    def test_only_resolutions_comments_may_direct_a_run(self) -> None:
+        """An operator's plain comment settles nothing (#4654)."""
+        snapshot = make_snapshot_from([make_comment("a"), _RESOLUTIONS_BY_ANYONE])
+        for ctx in (_GITHUB, _MCP):
+            assert _observe(snapshot, ctx).granting_marker_comment_ids() == ["r"]
+
+    def test_hold_empties_the_resolutions_comments(self) -> None:
         snapshot = make_snapshot_from([make_comment("IC_a", body=_MARKED)])
         observation = _observe(snapshot, _GITHUB, hold=True)
         assert observation.held
-        assert observation.granting_comments == ()
-        assert [c["id"] for c in observation.comments] == ["IC_a"]
+        assert observation.resolutions_comments == ()
         found = discover_resolutions_source([], observation)
         assert found.current == SOURCE_NONE
         assert any("posted-comment-id-unresolved" in line for line in found.friction)
@@ -440,88 +407,3 @@ class TestReportedComments:
         assert discover_resolutions_source(rows, observation).current == (
             operator_resolutions_source(rows)
         )
-
-
-class TestPipelineCommentsNeverGrant:
-    """#4599: the helper and codex PLAN leave the same comments out of grants."""
-
-    @pytest.mark.parametrize("ctx", [_GITHUB, _MCP], ids=["github", "mcp"])
-    @pytest.mark.parametrize(
-        "body",
-        [
-            "## Pending Verification Scan\n\nA1",
-            "<!-- plan-spec-reviewed: x -->\nplan",
-            "<!-- plan-soundness-reviewed: x -->\nplan",
-        ],
-        ids=["header", "plan-of-record", "soundness-only"],
-    )
-    def test_a_pipeline_comment_is_not_a_granting_comment(
-        self, ctx: SnapshotContext, body: str
-    ) -> None:
-        snapshot = make_snapshot_from(
-            [make_comment("c1"), make_comment("c2", body=body)]
-        )
-        observation = _observe(snapshot, ctx)
-        assert [c["id"] for c in observation.granting_comments] == ["c1"]
-
-    def test_a_soundness_only_comment_cannot_approve_but_still_counts(self) -> None:
-        body = f"<!-- plan-soundness-reviewed: x -->\nwait\n\n{APPROVAL_LINE}\n"
-        snapshot = make_snapshot_from([make_comment("c1", body=body)])
-        observation = _observe(snapshot, _MCP)
-        assert [c["id"] for c in observation.comments] == ["c1"]
-        (entry,) = observation.authority_stream
-        assert entry.operator
-        assert not entry.approver
-
-
-_TOKEN = f"ok\n\n{APPROVAL_LINE}\n"
-
-
-class TestUnboundApprovalToken:
-    """#4599: why a comment that carries the token could not approve."""
-
-    def test_the_newest_token_comment_that_did_not_bind_gives_the_reason(self) -> None:
-        snapshot = make_snapshot_from(
-            [
-                make_comment("a", body=_TOKEN, author_id=None),
-                make_comment("b", body=_TOKEN, author_id="stranger"),
-                make_comment("c", body="no token", author_id=None),
-            ]
-        )
-        observation = _observe(snapshot, _MCP)
-        assert observation.unapproving == (
-            (_TOKEN, "author_id_missing"),
-            (_TOKEN, "author_not_operator"),
-            ("no token", "author_id_missing"),
-        )
-        assert unbound_token_reason(observation) == "author_not_operator"
-
-    def test_an_approving_comment_is_not_recorded(self) -> None:
-        snapshot = make_snapshot_from([make_comment("a", body=_TOKEN)])
-        observation = _observe(snapshot, _MCP)
-        assert observation.unapproving == ()
-        assert unbound_token_reason(observation) is None
-
-    def test_pipeline_and_agent_comments_are_not_recorded(self) -> None:
-        """A park comment quotes the token; its author did not try to approve."""
-        snapshot = make_snapshot_from(
-            [
-                make_comment(
-                    "p", body=f"## Pending Verification Scan\n\n{_TOKEN}", author_id="x"
-                ),
-                make_comment("m", body=_TOKEN, author_id="x", agent_authored=True),
-            ]
-        )
-        assert _observe(snapshot, _MCP).unapproving == ()
-
-    @pytest.mark.parametrize(
-        ("claimed", "hold", "reason"),
-        [(["a"], False, "claimed"), ([], True, "claim_held")],
-    )
-    def test_claims_are_a_reason(
-        self, claimed: list[str], hold: bool, reason: str
-    ) -> None:
-        ctx = SnapshotContext(github=True, operator_ids=("operator",))
-        snapshot = make_snapshot_from([make_comment("a", body=_TOKEN)])
-        observation = _observe(snapshot, ctx, claimed=claimed, hold=hold)
-        assert unbound_token_reason(observation) == reason

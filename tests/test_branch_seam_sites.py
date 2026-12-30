@@ -156,15 +156,9 @@ def test_impl_bypass_reads_the_row_branch_worktree(
     task = _row(branch)
 
     assert _impl_bypass_worktree_path(task, sample_client_config) == worktree
-    verdict = _impl_bypass_plan_available(
-        task, sample_client_config, allow_tracker_fallback=False
-    )
-    assert verdict.available is True
+    assert _impl_bypass_plan_available(task, sample_client_config) is True
     checked_out["branch"] = "dev/someone-else"
-    verdict = _impl_bypass_plan_available(
-        task, sample_client_config, allow_tracker_fallback=False
-    )
-    assert verdict.available is False
+    assert _impl_bypass_plan_available(task, sample_client_config) is False
 
 
 @_ROWS

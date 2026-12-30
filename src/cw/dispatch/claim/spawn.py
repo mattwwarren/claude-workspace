@@ -147,9 +147,8 @@ def _apply_plan_bypass_if_available(
     GitHub #1286: closes the gap where every automatic re-entry at
     ``Stage.PLAN`` re-ran a full Stage 1 planning pass from scratch even when
     a valid, signed-off ``.cw/plan.md`` was already sitting in the ticket's
-    reused worktree. ``allow_tracker_fallback=False`` keeps this hot
-    per-claim-path check network-free -- Stage 1 is about to run and post the
-    plan anyway if the local check misses.
+    reused worktree. The check reads the file and cw's plan copy only, so this
+    hot per-claim path stays network-free.
 
     Extracted from :func:`_spawn_claimed_task` to keep that function inside
     the PLR branch/statement budget, mirroring :func:`preflight_before_spawn`
@@ -225,8 +224,7 @@ def _apply_plan_bypass_if_available(
         )
         return
 
-    bypass = _impl_bypass_plan_available(task, client, allow_tracker_fallback=False)
-    if not bypass.available or plan_ledger_pending(task):
+    if not _impl_bypass_plan_available(task, client) or plan_ledger_pending(task):
         return
 
     stored_task = None

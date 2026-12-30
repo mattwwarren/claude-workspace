@@ -226,6 +226,22 @@ def _checked_plan(task: TicketTask) -> str:
     raise PlanCopyRefusedError(check)
 
 
+def read_plan_copy(task: TicketTask) -> str | None:
+    """The stored plan *task* is bound to, or None when unbound or refused."""
+    if task.plan_copy_fingerprint is None:
+        return None
+    try:
+        return _checked_plan(task)
+    except PlanCopyRefusedError as exc:
+        _log.warning(
+            "plan copy: sign-off read refused client=%s ticket_id=%s check=%s",
+            task.client,
+            task.ticket_id,
+            exc.check,
+        )
+        return None
+
+
 def restore_plan_copy(task: TicketTask, worktree: Path) -> bool:
     """Put a missing ``.cw/plan.md`` back from cw's copy; True iff written.
 

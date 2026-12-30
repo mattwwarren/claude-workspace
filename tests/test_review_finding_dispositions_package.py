@@ -47,11 +47,10 @@ from cw.review_finding_dispositions import (
     _disposition_key,
     disposition_drifted,
     log_refused_dispositions,
-    parse_finding_disposition_block,
     suppress_adjudicated_findings,
 )
 from cw.review_findings import AcceptedFinding, Finding, ReviewVerdict
-from cw.review_markers import DISPOSITION_SENTINEL, RefusedDisposition
+from cw.review_markers import RefusedDisposition
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.review_builders import _make_finding
 
@@ -75,7 +74,7 @@ _SRC = Path(cw.__file__).parent
 _FLAT_FILE = _SRC / "review_finding_dispositions.py"
 _PACKAGE_DIR = _SRC / "review_finding_dispositions"
 
-# Owning module for every historic top-level name of the flat
+# Owning module for every surviving top-level name of the flat
 # ``review_finding_dispositions.py`` (``_log`` aside: every logging submodule
 # defines its own). Each extraction commit of the split edits only the entries
 # it moves.
@@ -91,7 +90,6 @@ _OWNER: dict[str, str] = {
     "_DIGEST_SUFFIX_RE": _MODEL,
     "_DISPOSITION_MD_TITLE": _PARSE,
     "_DISPOSITION_SCHEMA_VERSION": _PARSE,
-    "_DISPOSITION_BLOCK_RE": _PARSE,
     "_SUPPRESSION_SIGNAL": _SUPPRESS,
     "FindingDisposition": _MODEL,
     "_summary_digest": _MODEL,
@@ -101,8 +99,6 @@ _OWNER: dict[str, str] = {
     "_NO_ANCHOR_FILE": "cw.review_debt",
     "debt_key": _MODEL,
     "render_finding_disposition_block": _PARSE,
-    "_parse_one_disposition_block": _PARSE,
-    "parse_finding_disposition_block": _PARSE,
     "merge_finding_dispositions": _PROVENANCE,
     "_is_utc_timestamp": _PROVENANCE,
     "_identity_is_bound": _PROVENANCE,
@@ -158,7 +154,6 @@ _CONSTANTS = frozenset(
         "_NO_ANCHOR_FILE",
         "_DISPOSITION_MD_TITLE",
         "_DISPOSITION_SCHEMA_VERSION",
-        "_DISPOSITION_BLOCK_RE",
         "_SUPPRESSION_SIGNAL",
         "_MIN_TOKEN_LEN",
         "_ANCHORED_MIN_SHARED",
@@ -175,7 +170,7 @@ _CONSTANTS = frozenset(
     }
 )
 
-# The package's import surface: the 15 public names plus ``_disposition_key``,
+# The package's import surface: the 14 public names plus ``_disposition_key``,
 # which six test files outside this module's own tests import.
 _SURFACE = (
     "FindingDisposition",
@@ -189,7 +184,6 @@ _SURFACE = (
     "disposition_event_type",
     "log_refused_dispositions",
     "merge_finding_dispositions",
-    "parse_finding_disposition_block",
     "partition_enforceable_dispositions",
     "render_finding_disposition_block",
     "split_disposition_key",
@@ -306,8 +300,8 @@ def _raise_oserror(*_args: object, **_kwargs: object) -> None:
 
 
 def test_owner_table_covers_the_historic_surface() -> None:
-    """The owner table names exactly the 55 historic top-level names."""
-    assert len(_OWNER) == 58
+    """The owner table names every surviving top-level name."""
+    assert len(_OWNER) == 55
     assert _CONSTANTS.issubset(_OWNER)
     assert set(_SURFACE).issubset(_OWNER)
 
@@ -343,15 +337,6 @@ def test_constant_is_not_a_def(name: str) -> None:
 # ---------------------------------------------------------------------------
 # Logger pin: every logging module emits on the historic logger name
 # ---------------------------------------------------------------------------
-
-
-def _probe_parse(_monkeypatch: pytest.MonkeyPatch, _tmp_path: Path) -> None:
-    """A malformed sentinel body logs a WARNING and degrades to nothing."""
-    body = (
-        f"{_MARKER_TITLE}<!-- {DISPOSITION_SENTINEL}\n{{not json\n"
-        f"{DISPOSITION_SENTINEL} -->"
-    )
-    assert parse_finding_disposition_block([body]) == ({}, [])
 
 
 def _probe_provenance(_monkeypatch: pytest.MonkeyPatch, _tmp_path: Path) -> None:
@@ -400,7 +385,6 @@ def _probe_emit(monkeypatch: pytest.MonkeyPatch, _tmp_path: Path) -> None:
 # Keyed by a function whose owner is the logging module the probe exercises,
 # so the probe follows the owner table through every extraction commit.
 _LOG_PROBES: dict[str, Callable[[pytest.MonkeyPatch, Path], None]] = {
-    "_parse_one_disposition_block": _probe_parse,
     "log_refused_dispositions": _probe_provenance,
     "_ledger_matches": _probe_match,
     "disposition_drifted": _probe_drift,

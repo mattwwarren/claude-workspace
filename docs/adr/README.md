@@ -57,7 +57,7 @@ When an ADR is superseded, edit the old one's status line — don't delete it.
 | [0012](0012-cw-never-grants-github-review-approvals.md) | cw never grants a GitHub review approval | Accepted |
 | [0013](0013-agent-delegated-ticket-work.md) | Provider-portable ticket work is agent work; cw keeps one GitHub-only programmatic client | Accepted |
 | [0014](0014-timers-never-destroy-work.md) | Timers never destroy work — elapsed time is a signal, not a trigger | Accepted |
-| [0015](0015-voided-finding-suppression-is-content-anchored.md) | Voided-finding suppression is content-anchored, never positional | Accepted |
+| [0015](0015-voided-finding-suppression-is-content-anchored.md) | Voided-finding suppression is content-anchored, never positional | Superseded by RFC 0028 D-19 |
 | [0016](0016-ledger-claim-matching-is-gated-and-measured.md) | Ledger claim matching ships gated and measured, never on by default | Accepted |
 | [0017](0017-session-inbox-and-resume-trigger.md) | A session's inbound channel is a durable mailbox plus a paused-only resume trigger | Accepted |
 | [0018](0018-codex-runs-as-a-detached-local-liveness-job.md) | Codex runs as a detached, local-liveness-tracked job, not an in-process thread | Accepted |

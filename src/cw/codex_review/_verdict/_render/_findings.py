@@ -26,8 +26,8 @@ if TYPE_CHECKING:
 # case and stays unmarked to keep the common path uncluttered.
 _CONFIDENCE_ANNOTATION = " _({confidence} confidence)_"
 
-# A non-"fixed" disposition means the finding is no longer blocking — voided
-# by an operator ("rejected", #1814), deferred, or never decided ("dropped",
+# A non-"fixed" disposition means the finding is no longer blocking — settled
+# by an operator ("rejected", #1838), deferred, or never decided ("dropped",
 # #1805). Before this annotation existed, `_render_findings` filtered on
 # severity alone and discarded `disposition` before the loop body ran, so a
 # suppressed MUST_FIX rendered byte-identically to a live one and the posted
@@ -138,8 +138,8 @@ def _disposition_annotation(accepted: AcceptedFinding) -> str:
 
     ``""`` for the ``"fixed"`` default (the common case stays uncluttered,
     same convention as HIGH confidence). ``disposition_detail`` is appended
-    when the producer recorded one — it carries the *why* (which operator
-    comment voided it, which adjudication deferred it), which is the whole
+    when the producer recorded one — it carries the *why* (which row
+    record rejected it, which adjudication deferred it), which is the whole
     point of surfacing this on the posted comment rather than only in the
     persisted verdict artifact.
     """

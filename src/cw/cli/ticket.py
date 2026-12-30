@@ -33,7 +33,6 @@ from cw.cli._base import handle_errors, main
 from cw.config import get_client
 from cw.dev_queue import load_dev_queue
 from cw.exceptions import CwError, LockTimeoutError
-from cw.operator_identity import cached_gh_login
 from cw.posted_comments import claim_hold, claimed_ids, is_node_id, ticket_rows
 from cw.ticket_snapshot import (
     SnapshotRowMovedError,
@@ -306,7 +305,6 @@ def _trust(
         claimed_ids=claims.ids,
         claim_hold=claims.hold,
         readable=claims.readable and outcome.compared,
-        gh_login=cached_gh_login() if ctx.github else None,
     )
 
 

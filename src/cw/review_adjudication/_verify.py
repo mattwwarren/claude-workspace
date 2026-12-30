@@ -3,8 +3,7 @@
 :func:`verify_fixed_dispositions` downgrades every ``"fixed"`` disposition the
 fix-cycle diff does not substantiate. Record-only by design: it never triggers
 a new fix cycle and never recomputes ``blocking``/``must_fix``. A clean leaf —
-it touches neither :class:`~cw.review_adjudication._models.Adjudication` nor
-:class:`~cw.review_adjudication._models.VoidedFinding`.
+it does not touch :class:`~cw.review_adjudication._models.Adjudication`.
 
 Split out of the single ``review_adjudication.py`` module (#2011); import these
 names from :mod:`cw.review_adjudication`, not from this private submodule.
@@ -135,12 +134,12 @@ def verify_fixed_dispositions(
     site), so the honest reading of the field is "this pass walked back N fixed
     claims", and accumulating would misreport a re-run as a worse pass.
 
-    **Emits one ``review.fixed_disposition_downgraded`` event per downgrade,
-    inline, correlated to** ``ticket_id`` (#2009) — the same "one event per
-    mutation, not separable from it" contract as
-    :func:`apply_voided_suppression`. Without it the downgrade's only records
-    were the WARNING below and a bare count on the verdict artifact, neither
-    of which survives into the event audit trail.
+    **Emits one ``review.fixed_disposition_downgraded`` event per downgrade, inline,
+    correlated to** ``ticket_id`` (#2009) — the same "one event per mutation, not
+    separable from it" contract as
+    :func:`~cw.review_finding_dispositions.suppress_adjudicated_findings`. Without it
+    the downgrade's only records were the WARNING below and a bare count on the verdict
+    artifact, neither of which survives into the event audit trail.
     """
     accepted: list[AcceptedFinding] = []
     downgraded = 0

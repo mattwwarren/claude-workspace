@@ -121,13 +121,9 @@ def run_review(
     :func:`synthesize_codex_review_result`, which threads it into
     :func:`render_verdict_comment` on the blocking branch.
 
-    The prepared pass's ``voided_findings`` (#1814) are forwarded to the same
-    function, which applies them before deciding whether the pass blocks. Its
-    ``finding_dispositions`` (#1838) ride the same hop, for the same reason —
-    the prepared pass already merged the durable queue-row ledger with the
-    ticket thread's marker, so this only has to thread the result — along with
-    the marker records that merge refused (#2210 round 3), which are not in the
-    ledger and so must ride beside it to reach the review output.
+    The prepared pass's ``finding_dispositions`` (#1838), re-read from the
+    dev-queue row, are forwarded to the same function, which applies them
+    before deciding whether the pass blocks.
 
     ``claim_tier_enabled`` (#2210) is the lane-resolved gate for the ledger's
     fuzzy claim-match tier, forwarded to the same function. Defaulted False so
@@ -212,9 +208,7 @@ def run_review(
         metrics_by_role=run.metrics_by_role,
         agent_spec_status=prepared.agent_spec_status,
         review_config=prepared.review_config,
-        voided_findings=prepared.voided_findings,
         finding_dispositions=prepared.finding_dispositions,
-        refused_dispositions=prepared.refused_dispositions,
         claim_tier_enabled=claim_tier_enabled,
         disposition_drift_check_enabled=disposition_drift_check_enabled,
         pre_validation_rejected=run.pre_validation_rejected,

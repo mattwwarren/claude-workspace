@@ -606,14 +606,12 @@ cw `session_id` → `sessions.json` `surface_ref` / `claude_session_id` →
   answer was never executed.
 - **`approve` is approval evidence, bound to one draft:** `cw dev-queue approve` stamps
   `plan_approved_at` + `plan_approved_fingerprint` on the row, and the plan stage's
-  Checkpoint 1 reads them as operator approval (the row path). It accepts the row while the
-  approved draft is unchanged, or while no operator-authority comment postdates the approval
-  and the persisted `body_sha` still matches the live ticket body. Edit the body or post a
-  new operator comment *after* approving and the re-dispatched plan stage re-parks
+  Checkpoint 1 reads them as operator approval. It accepts the row while the
+  approved draft's fingerprint is unchanged. When the draft changes *after* you approve,
+  the re-dispatched plan stage re-parks
   `plan_pending_approval` quoting both fingerprints — a stale-approval re-ask, not operator
-  inaction. `approve` prints an audit-only comment for the caller to post; nothing reads it back. The comment
-  path (`<!-- auto-dev-comment-approval -->` as its own reply) is the CLI-free alternative;
-  Linear-tracked tickets have only the row path. `cw dev-queue resolve --approve` stamps
+  inaction. `approve` prints an audit-only comment for the caller to post; nothing reads it back.
+  No ticket comment approves a plan, on any tracker. `cw dev-queue resolve --approve` stamps
   through the same gate; an approval survives the plan stage's row-delivered revision
   only if the revised draft's fingerprint is unchanged, otherwise it is revoked and asked
   again.
