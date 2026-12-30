@@ -111,7 +111,7 @@ Rowless runs. An interactive `/auto-dev-review`, a `/guided-issue` review phase 
 
 No review stage. A lane whose pipeline has no review stage never writes a ledger, so finalize Step 4.0b parks its rows. That lane shape is the user's choice, and under the blocking default it ships. The tip check applies only where a review stage exists, in finalize and in the review-recipe repair fence, which runs the same check.
 
-Override. The override is reachable only from the `codex_must_fix_findings` and `review_confirm_must_fix` parks, under either loop. A `claude-native` review stop and a `review_not_converging` stop have no override today, and this RFC adds none. On a clean client the override needs a ledger whose last round it can converge, and its refusal names `blocking` as the way out. This epic records the dirty round on the default codex lane, lets the override converge a ledger whose last round is a dirty loop round when no confirm round applies, and removes that wording. Findings that can never be deferred stay refused.
+Override. The override is reachable only from the `codex_must_fix_findings` and `review_confirm_must_fix` parks, under either loop. A `claude-native` review stop and a `review_not_converging` stop have no override today, and this RFC adds none. On a clean client the override needs a ledger whose last round it can converge, and its refusal names `blocking` as the way out. This epic records the dirty round on the default codex lane, lets the override converge a ledger whose last round is a dirty loop round when no confirm round applies, and removes that wording. A never-deferrable MUST_FIX is refused on that round, as it is today on a dirty confirm round.
 
 ### Epic II — Remove the blocking loop
 
