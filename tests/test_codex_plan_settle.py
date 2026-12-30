@@ -204,6 +204,11 @@ class TestParkState:
             "1. same-second"
         )
 
+    def test_a_park_with_an_unreadable_time_still_counts(self) -> None:
+        launched = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+        snapshot = make_snapshot_from([_park("p1", "not a time")])
+        assert park_state(snapshot, posted_before=launched).ordinal == 1
+
     def test_an_equal_created_at_is_tie_broken_by_id(self) -> None:
         same = "2026-11-20T00:00:00Z"
         snapshot = make_snapshot_from(
