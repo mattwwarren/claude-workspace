@@ -24,7 +24,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     TicketTask,
@@ -37,6 +36,7 @@ from cw.models.usage import (
     UsageUnavailableReason,
 )
 from cw.orchestrate import TickSummary
+from tests._shared.default_paths import default_path
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -173,7 +173,6 @@ def _seed_daemon_session(
         "name": name or f"{client}/auto-dev/GEN-42",
         "client": client,
         "purpose": SessionPurpose.IMPL,
-        "origin": SessionOrigin.DAEMON,
         "status": status,
         "workspace_path": workspace,
         "surface_ref": surface_ref,
@@ -197,10 +196,9 @@ def _make_daemon_session(**overrides: object) -> Session:
         "name": "client-a/auto-dev/T-1",
         "client": "client-a",
         "purpose": SessionPurpose.IMPL,
-        "origin": SessionOrigin.DAEMON,
         "status": SessionStatus.ACTIVE,
-        "workspace_path": Path("/tmp/ws"),
-        "worktree_path": Path("/tmp/wt"),
+        "workspace_path": default_path("ws"),
+        "worktree_path": default_path("wt"),
         "surface_ref": "live-ref",
         "claude_session_id": None,
         "started_at": datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC),
@@ -230,7 +228,6 @@ def _seed_completed_session(
         name=f"{client}/auto-dev/{ticket_id}",
         client=client,
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=status,
         workspace_path=workspace,
         last_result=last_result,
@@ -279,6 +276,7 @@ def write_legacy_sessions_json(
     if sessions is None:
         sessions = [
             {
+                "origin": "daemon",
                 "id": "legacy01",
                 "name": "c/impl",
                 "client": "c",
@@ -346,12 +344,14 @@ def _make_usage(
     unavailable_turns: int = 0,
     unavailable_reason: UsageUnavailableReason | None = None,
     subagents: Mapping[str, TokenTotals] | None = None,
+    start_context_tokens: int | None = None,
+    subagent_transcripts: int = 0,
 ) -> SessionUsage:
     """Rich ``SessionUsage`` builder for the usage report (#3551).
 
     The sibling ``_usage`` builds one model ``"m"``; this one expresses
     multi-model, per-stage, PARTIAL (with ``unavailable_turns`` / a reason),
-    UNAVAILABLE (empty ``by_model``) and subagent shapes.
+    UNAVAILABLE (empty ``by_model``), subagent and start-context shapes.
     """
     return SessionUsage(
         state=state,
@@ -360,7 +360,62 @@ def _make_usage(
         unavailable_turns=unavailable_turns,
         unavailable_reason=unavailable_reason,
         subagents=dict(subagents or {}),
+        start_context_tokens=start_context_tokens,
+        subagent_transcripts=subagent_transcripts,
     )
+
+
+def _make_claude_usage(totals: TokenTotals, **kwargs: Any) -> SessionUsage:
+    """A Claude transcript record shape (#4103): one model ``"m"`` and the
+    ``UsageStage.SESSION`` key only ``cw.claude_usage`` writes. *kwargs* go to
+    :func:`_make_usage` (``state``, ``subagents``, ``start_context_tokens``...).
+    """
+    return _make_usage(
+        by_model={"m": totals}, by_stage={UsageStage.SESSION: totals}, **kwargs
+    )
+
+
+_USAGE_ANCHOR = datetime(2026, 12, 4, 12, tzinfo=UTC)
+
+
+def _tot(
+    inp: int = 0,
+    out: int = 0,
+    *,
+    cached: int = 0,
+    write: int = 0,
+    reasoning: int = 0,
+    turns: int = 1,
+) -> TokenTotals:
+    return TokenTotals(
+        input_tokens=inp,
+        cached_input_tokens=cached,
+        cache_write_input_tokens=write,
+        output_tokens=out,
+        reasoning_tokens=reasoning,
+        turns=turns,
+    )
+
+
+def _sess(
+    sid: str,
+    usage: SessionUsage | None,
+    *,
+    anchor: datetime = _USAGE_ANCHOR,
+    cost: dict[str, float] | None = None,
+    **overrides: object,
+) -> Session:
+    kwargs: dict[str, object] = {
+        "id": sid,
+        "name": f"client-a/auto-dev/T-{sid}",
+        "status": SessionStatus.COMPLETED,
+        "started_at": anchor,
+        "completed_at": anchor,
+        "usage": usage,
+        "cost_breakdown": cost,
+    }
+    kwargs.update(overrides)
+    return _make_daemon_session(**kwargs)
 
 
 def _route_blocked(task: TicketTask, last: dict[str, object]) -> TicketTask:

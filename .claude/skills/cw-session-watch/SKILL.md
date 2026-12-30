@@ -26,8 +26,8 @@ routing.
 - When the user asks "did 167 finish?" / "what was the exit?" / "is X done?"
 - When you previously dispatched something and need to surface its outcome
 
-Do **not** use this skill for interactive (USER-origin) sessions started via
-`cw start` — those don't emit sentinels and don't go through dev-queue.
+Do **not** use this skill for interactive sessions. They do not emit worker
+result sentinels or go through dev-queue.
 
 ## Required tools
 
@@ -89,8 +89,9 @@ cw dev-queue status --client <client> --json   # per-ticket routing decision
 
 - `active` / `idle` / `backgrounded` — still running; no terminal outcome yet.
 - `completed` — terminal; inspect `last_result` for the sentinel.
-- `timed_out` — terminal; headless budget exceeded (see the timed-out salvage
-  below before recommending re-dispatch).
+- `timed_out` — terminal; a legacy status on old rows, since cw no longer times
+  sessions out (see the timed-out salvage below before recommending
+  re-dispatch).
 
 `cw session show` exits 1 if the ref doesn't resolve; all three lookups
 returning empty means no spawn was ever recorded for that ticket/client.
@@ -147,8 +148,9 @@ Then read the outcome:
 cw session show <SID> --json
 ```
 
-Set `--timeout` to the headless budget (currently 3600s, see #265); the
-default is 300s, which is too short for a dispatch session.
+`--timeout` is how long this command waits, nothing more: exit 124 leaves the
+session running, so start the wait again. The default is 300s, which is too
+short for a dispatch session.
 
 #### Multi-session Mode B (parallel dispatch)
 
@@ -236,12 +238,12 @@ result`):
   `disposition` is always null. Report "cancelled, nothing to report" rather
   than waiting on a sentinel or treating the null as an error.
 - **If the session `status` is `timed_out` and no sentinel was recorded**:
-  the session never emitted a sentinel; elapsed time hit the headless budget.
+  this is a legacy row; the session never emitted a sentinel.
   **Before recommending re-dispatch, check the impl branch for un-PR'd
-  commits** — sessions routinely complete impl + push + run gates, then time
-  out at the Stage 3/4 boundary (between reviewers finishing and `gh pr
-  create`). Salvage path in that case is for the orchestrator to finalize the
-  PR itself, not redispatch. See "Salvaging timed-out impl" below.
+  commits** — such a row often had impl pushed and gates run, with only the PR
+  step lost (between reviewers finishing and `gh pr create`). Salvage path in
+  that case is for the orchestrator to finalize the PR itself, not redispatch.
+  See "Salvaging timed-out impl" below.
   Additionally, inspect the `branch_state` field on the `session.timed_out`
   event (via `cw event tail --type session.timed_out --json`):
   - `"absent_no_merged_pr"` — **anomaly**: worker died before push or branch
@@ -266,7 +268,7 @@ result`):
 | `validation_failed` | `completed` | `pending`/`failed` | Producer-side sentinel bug; check attempts vs 3-cap |
 | `premises_pending_verification` | `completed` | `pending` | Session surfaced premises; verify and re-dispatch |
 | `ambiguities_pending_resolution` | `completed` | `pending` | Session needs more info; resolve and re-dispatch |
-| (none) | `timed_out` | `pending` | Headless budget exceeded. **Check impl branch first** — often impl shipped, only Stage 3/4 transition lost. Otherwise redispatch. |
+| (none) | `timed_out` | `pending` | Legacy status; cw no longer times sessions out. **Check impl branch first** — often impl shipped, only Stage 3/4 transition lost. Otherwise redispatch. |
 | (none) | `completed` + `claude_session_id: null` | `pending` | **Reconcile-race regression.** Session actually ran fine; cw lost track. Scan worktree transcript dir for the latest sentinel (see "Salvaging crashed-but-actually-ran"). |
 | (none — always `disposition: null`) | any | `cancelled` | Operator-initiated task cancel, not a sentinel outcome. Report "cancelled, nothing to report"; don't wait on a sentinel. |
 
@@ -410,9 +412,9 @@ as context so the next attempt doesn't redo the same exploratory work.
 
 - `cw session` reports what cw state knows. If a session is still running but
   hasn't emitted Stop yet, `status` shows `active`/`idle` and `cw session
-  result` exits 1 (no result yet). The reconcile sweep (per-tick) is what
-  eventually transitions a dead surface to `timed_out` — that can take up to
-  `HEADLESS_TIMEOUT_SECONDS` (currently 3600s, see #265).
+  result` exits 1 (no result yet). The reconcile sweep (per-tick) detects a
+  dead session by its absence from the daemon roster, never by elapsed time.
+  `timed_out` is a legacy status on old rows.
 - The sentinel markers are `<<<AUTO_DEV_RESULT ... AUTO_DEV_RESULT>>>` —
   `<<<` opens, `>>>` closes. (Counterintuitive; ad-hoc grep usually has it
   backwards.) cw parses and stores the result in `last_result`, so prefer

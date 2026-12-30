@@ -60,31 +60,12 @@ def _is_native_surface_ref(ref: str) -> bool:
     return len(ref) == SHORT_SESSION_ID_LEN and all(c in _HEX_CHARS for c in ref)
 
 
-# Default permission mode for dispatched workers — non-interactive, so a
-# permission prompt would deadlock the session. ``auto`` matches the
-# behavior the issue documents.
-_DEFAULT_PERMISSION_MODE = "auto"
-
-# Every worker model defaults to ``auto`` (#3626, operator decision on dev-queue
-# row:2, 2026-11-19). There is no per-model allowlist and no bypass fallback:
-# ``auto`` is the default for all ``worker_model`` values, including unpinned
-# and unseen ids. A pinned model that does not support ``auto`` upstream fails
-# upstream; the per-call way to keep bypass is an explicit ``permission_mode``.
-# The operator has never used bypass permissions. See #1111 for the old
-# fallback this supersedes, and CONFIG_REFERENCE.md for the reversal.
-
-
 def resolve_permission_mode(
     worker_model: str | None, *, explicit: str | None = None
 ) -> str | None:
     """Derive the effective ``--permission-mode`` for a DAEMON-origin spawn.
 
-    Shared by both DAEMON-origin spawn chokepoints (``spawn_create_impl`` and
-    ``resume_session``) so the derivation can't drift between them. *explicit*
-    — a caller-supplied ``permission_mode`` — always wins. Otherwise returns
-    ``None`` for every *worker_model*, letting ``spawn_bg`` apply
-    ``_DEFAULT_PERMISSION_MODE`` (``auto``). *worker_model* is accepted so the
-    call sites keep one signature; the decision no longer depends on it (#3626).
+    Only a caller-supplied mode overrides Claude settings.
     """
     del worker_model  # decision is model-independent (#3626)
     return explicit
@@ -102,6 +83,13 @@ _FAKE_ROSTER_PATH = Path("/fake/claude/daemon/roster.json")
 # ``resumeSessionId`` (the full UUID the supervisor associates with the
 # session). See RFC 0001 Row 8 and GitHub issue #519.
 _JOBS_PATH = Path.home() / ".claude" / "jobs"
+
+# Values the harness writes into that file (#4597). Undocumented; observed on
+# Claude Code 2.1.358.
+_FAN_AGENT_KIND = "agent"
+_FAN_SHELL_KIND = "shell"
+_FAN_DONE_KEY = "doneAt"
+_TEAMMATE_IN_FLIGHT_KIND = "in_process_teammate"
 
 # Regex that matches the short session id Claude prints on a successful
 # ``claude --bg`` invocation: ``backgrounded · <8 hex chars>``.
@@ -355,8 +343,7 @@ class NativeDaemonClient(Protocol):
         session starts idle (tempo=blocked), ready for the user's first
         message.
 
-        *permission_mode* overrides ``_DEFAULT_PERMISSION_MODE`` for the
-        spawned session. Pass ``None`` to use the default (``"auto"``).
+        With no explicit mode, Claude selects its permission policy.
 
         Returns the 8-char short session id. Raises :class:`CwError` on
         spawn failure or unparseable stdout; a missing ``claude`` binary
@@ -457,17 +444,19 @@ def _read_roster_workers(path: Path) -> dict[str, object] | None:
 
 def _build_spawn_argv(
     *,
-    mode: str,
+    mode: str | None,
     extra_args: list[str] | None,
     prompt: str,
 ) -> list[str]:
     """Assemble the full ``claude --bg`` argv for a spawn call.
 
-    The prompt is always appended AFTER extra_args so no preceding
-    value-taking or variadic flag can consume it as a value.
-    See GitHub issue #733 (``--disallowed-tools`` variadic regression).
+    The prompt is appended after extra_args. That alone does not protect it
+    from a variadic flag: callers must pass such a flag as one ``=``-joined
+    token (#733, #4031).
     """
-    cmd = ["claude", "--bg", "--permission-mode", mode]
+    cmd = ["claude", "--bg"]
+    if mode is not None:
+        cmd.extend(["--permission-mode", mode])
     if extra_args:
         cmd.extend(extra_args)
     if prompt:
@@ -500,16 +489,16 @@ class RealNativeDaemonClient:
         before *prompt*. An empty *prompt* is omitted so the session starts
         idle (tempo=blocked), ready for the user's first message.
 
-        *permission_mode* overrides the default (``"auto"``). Pass ``None``
-        to use the default.
+        With no explicit mode, Claude selects its permission policy.
 
         Raises :class:`ClaudeBinaryNotFoundError` when the ``claude``
         executable is missing, a plain :class:`CwError` when *cwd* is missing
         (a per-ticket fault), on a non-zero exit, or on unparseable stdout
         (#2722).
         """
-        mode = _DEFAULT_PERMISSION_MODE if permission_mode is None else permission_mode
-        cmd = _build_spawn_argv(mode=mode, extra_args=extra_args, prompt=prompt)
+        cmd = _build_spawn_argv(
+            mode=permission_mode, extra_args=extra_args, prompt=prompt
+        )
         try:
             proc = subprocess.run(
                 cmd,
@@ -918,3 +907,65 @@ def read_supervisor_needs(
         return None
     value = data.get("needs")
     return value if isinstance(value, str) else None
+
+
+class SupervisorFan(NamedTuple):
+    """What one job state says about a session's background work (#4597).
+
+    ``agents`` maps each agent id to whether its turn has ended. ``open_shell``
+    is true while any background shell has not finished. ``tempo`` is ``None``
+    when absent or not a string.
+    """
+
+    agents: dict[str, bool]
+    open_shell: bool
+    tempo: str | None
+    teammate_in_flight: bool
+
+
+def _teammate_in_flight(in_flight: object) -> bool:
+    kinds = in_flight.get("kinds") if isinstance(in_flight, dict) else None
+    return isinstance(kinds, list) and _TEAMMATE_IN_FLIGHT_KIND in kinds
+
+
+def read_supervisor_fan(
+    short_id: str, *, jobs_path: Path | None = None
+) -> SupervisorFan | None:
+    """Return the background work in *short_id*'s job state, or None.
+
+    ``None`` means "assume it is working": the file cannot be read, or its
+    ``fan`` list does not have the observed shape. A missing or malformed
+    ``tempo`` or ``inFlight`` keeps the fan and reads as ``None`` / ``False``.
+
+    An entry is finished when it *has* ``doneAt``: the value is 0 for a
+    teammate and epoch milliseconds for an ordinary subagent. Entries of other
+    kinds are ignored. The file also holds a credential (``providerEnv``), so
+    nothing else from it leaves this function (#4597).
+    """
+    data = _read_supervisor_state(short_id, jobs_path)
+    if data is None:
+        return None
+    entries = data.get("fan")
+    if not isinstance(entries, list):
+        return None
+    agents: dict[str, bool] = {}
+    open_shell = False
+    for entry in entries:
+        kind = entry.get("kind") if isinstance(entry, dict) else None
+        if not isinstance(kind, str):
+            return None
+        done = _FAN_DONE_KEY in entry
+        if kind == _FAN_SHELL_KIND:
+            open_shell = open_shell or not done
+        elif kind == _FAN_AGENT_KIND:
+            agent_id = entry.get("id")
+            if not isinstance(agent_id, str) or not agent_id or agent_id in agents:
+                return None
+            agents[agent_id] = done
+    tempo = data.get("tempo")
+    return SupervisorFan(
+        agents=agents,
+        open_shell=open_shell,
+        tempo=tempo if isinstance(tempo, str) else None,
+        teammate_in_flight=_teammate_in_flight(data.get("inFlight")),
+    )

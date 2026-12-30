@@ -4,8 +4,7 @@ Extracted from the flat ``cw.dev_queue`` module (#1318, part 2). Owns the
 mutation-authority layer for a ``TicketTask``: ``transition_task_status`` (the
 single status-transition primitive), the terminal-status constants,
 the stage-pointer helpers (``_advance_task_pointer`` / ``_stage_regress`` /
-``_raise_stage_high_water`` / ``_stamp_salvage_stage`` /
-``_clear_signoff_gate``), the same-stage requeue
+``_raise_stage_high_water`` / ``_stamp_salvage_stage``), the same-stage requeue
 reset, the plan-review gate (``_plan_is_reviewed``), and the terminal-wait poll
 loop (``wait_for_terminal`` + its ``consume_completed_sessions`` dispatch
 wrapper). The disposition vocabulary and the sentinel-derivation helpers moved
@@ -26,7 +25,6 @@ from typing import TYPE_CHECKING, Literal
 
 from cw.dev_queue.dispositions import (
     _SALVAGE_NO_SENTINEL_DISPOSITION,
-    SIGNOFF_GATE_DISPOSITION,
 )
 from cw.dev_queue.rearm_owed import emit_cancelled_rearm_owed_attention
 from cw.dev_queue.review_attestation import (
@@ -36,11 +34,18 @@ from cw.dev_queue.review_attestation import (
 from cw.dev_queue.stage_entry import enter_stage
 from cw.dev_queue.storage import load_dev_queue
 from cw.events import record_event
-from cw.gh import fetch_approved_plan_comment
+from cw.gh.issues import _PLAN_SOUNDNESS_MARKER as _GH_PLAN_SOUNDNESS_MARKER
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
-from cw.models.enums import stage_position
+from cw.models.scope_recovery import (
+    awaits_plan_signature,
+    invalidate_open_retry,
+    settle_open_retry,
+    supersede_receipts,
+)
+from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.stage_stops import require_stage_entry
 from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
-from cw.worktree import _git_dir, resolve_task_worktree
+from cw.worktree import resolve_task_worktree
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -87,7 +92,9 @@ _RESET_DISPOSITION_STATUSES: frozenset[QueueItemStatus] = frozenset(
 # gate_recipes imports all four from cw.dev_queue instead of defining its own
 # copies. See #968 for the original duplication and #1567 for the unification.
 _PLAN_SPEC_MARKER = "<!-- plan-spec-reviewed"
-_PLAN_SOUNDNESS_MARKER = "<!-- plan-soundness-reviewed"
+# Defined in cw.gh.issues, whose is_plan_of_record reads it; re-exported here by
+# assignment, because a plain import is no re-export under mypy --strict.
+_PLAN_SOUNDNESS_MARKER = _GH_PLAN_SOUNDNESS_MARKER
 _PLAN_SPEC_MARKER_VERSION = "v2"
 _PLAN_SOUNDNESS_MARKER_VERSION = "v1"
 
@@ -107,7 +114,7 @@ def _marker_version(body: str, *, marker: str) -> str | None:
     whitespace. The closure check specifically prevents ``str.split`` from
     silently returning the rest of *body* verbatim, which would leak raw
     plan-of-record text into the predicate_snapshot, the GATE_AUTO_APPROVED
-    event payload, and the public audit comment.
+    event payload, and the release record on the queue row.
     """
     if marker not in body:
         return None
@@ -127,10 +134,7 @@ def _plan_body_signoff_ok(body: str) -> bool:
     incorrectly satisfy (#1567). Shared by :func:`_plan_is_reviewed` here and
     ``cw.reconcile.gate_recipes._clean_plan_snapshot``'s ``plan_reviewed`` read.
 
-    Distinct from ``cw.gh._comment_has_marker``: that helper selects *which*
-    GitHub comment on a ticket is the plan-of-record (matching a marker
-    substring across many comments); this predicate instead validates the
-    signoff state of a single already-selected body. Deliberately does not
+    Deliberately does not
     validate the marker's version-string *format* (e.g. that it matches a
     date/vN shape) — presence of a well-closed marker is the whole contract;
     a malformed version string inside a validly-closed marker is out of scope
@@ -292,6 +296,7 @@ def transition_task_status(
     # cleared here: they must survive IMPL parks and resumes, and are dropped
     # only when the row leaves IMPL (see _consume_red_recovery_evidence).
     task.shipped_red = None
+    _close_recovery_authority(task, new_status)
     if old_status != new_status:
         # Why: emit inline while callers still hold dev_queue_lock; the
         # inbox lock nests inside it as a leaf (ADR-0019). RFC 0008 W1.
@@ -322,6 +327,20 @@ def transition_task_status(
             },
             correlation_id=task.ticket_id,
         )
+
+
+def _close_recovery_authority(task: TicketTask, new_status: QueueItemStatus) -> None:
+    """Apply a status transition to the row's scope drift recovery state (#4042).
+
+    The recorded blocker digest belongs to one park, so every transition clears
+    it. Completion settles an open retry and cancellation invalidates it; a
+    pending signature hold survives both.
+    """
+    task.park_blocker_digest = None
+    if new_status is QueueItemStatus.COMPLETED:
+        settle_open_retry(task)
+    elif new_status is QueueItemStatus.CANCELLED:
+        invalidate_open_retry(task, "cancelled")
 
 
 def consume_completed_sessions() -> int:
@@ -446,7 +465,14 @@ def _consume_red_recovery_evidence(
         task.red_pr_recovery_sha = None
 
 
-def _advance_stage(task: TicketTask, stages: list[Stage], target_stage: Stage) -> Stage:
+def _advance_stage(
+    task: TicketTask,
+    stages: list[Stage],
+    target_stage: Stage,
+    *,
+    client: ClientConfig,
+    operator_release: bool = False,
+) -> Stage:
     """Advance ``task.stage`` forward, raise high-water, emit the change event.
 
     Shared tail for every forward stage-pointer mutation (GitHub #1286 Fix
@@ -459,10 +485,25 @@ def _advance_stage(task: TicketTask, stages: list[Stage], target_stage: Stage) -
     dev-queue-backed callers, holds under :func:`dev_queue_lock` for) --
     this helper does no locking, loading, or saving of its own; the caller
     keeps that ownership. Returns the pre-mutation stage.
+
+    Raises ``StageStopHeldError`` before any mutation when an operator stop
+    (#4420) guards a stage this move enters or jumps over, unless
+    *operator_release* says a person asked for the move. The default refuses,
+    so a caller that forgets the flag is treated as automatic. A same-stage
+    call enters nothing and checks nothing. Raises ``PlanCopyWriteError``, also
+    before any mutation, when the move releases a plan cw could not copy (#4600).
     """
+    # Deferred: cw.plan_copy's imports reach back into cw.dev_queue (#4600).
+    from cw.plan_copy import bind_release_copy, write_release_copy
+
     old_stage = task.stage
+    start = stages.index(old_stage) + 1 if old_stage in stages else 0
+    for entered in stages[start : stages.index(target_stage) + 1]:
+        require_stage_entry(task, client, entered, operator_release=operator_release)
+    plan_copy = write_release_copy(task, client, stages, target_stage)
     if target_stage != old_stage:
         enter_stage(task, target_stage)
+    bind_release_copy(task, stages, old_stage, plan_copy)
     _consume_red_recovery_evidence(task, old_stage, target_stage)
     _raise_stage_high_water(task, stages, target_stage)
     _emit_stage_change(task, old_stage, target_stage, "advance")
@@ -516,12 +557,20 @@ def _stamp_salvage_stage(task: TicketTask) -> None:
     """
     old_stage = task.stage
     if old_stage != Stage.FINALIZE:
-        enter_stage(task, Stage.FINALIZE)
+        enter_stage(task, Stage.FINALIZE, merged_salvage=True)
+    if old_stage in (Stage.HARDEN, Stage.PLAN):
+        task.plan_copy_fingerprint = None  # terminal: no IMPL reads a copy (#4600)
     _consume_red_recovery_evidence(task, old_stage, Stage.FINALIZE)
     _emit_stage_change(task, old_stage, Stage.FINALIZE, "advance")
 
 
-def _advance_task_pointer(task: TicketTask, stages: list[Stage]) -> None:
+def _advance_task_pointer(
+    task: TicketTask,
+    stages: list[Stage],
+    *,
+    client: ClientConfig,
+    operator_release: bool = False,
+) -> None:
     """Advance task to the next pipeline stage (no status precondition check).
 
     Mutates task in-place. The caller is responsible for any precondition checks.
@@ -533,10 +582,22 @@ def _advance_task_pointer(task: TicketTask, stages: list[Stage]) -> None:
     dispatch spawn or a forward requeue, both of which already clear that
     marker. Clearing it here would be a no-op; *reading* it here would
     resurrect the sticky-counter false positive the field exists to avoid.
+
+    Raises ``StageStopHeldError`` before any mutation when an operator stop
+    (#4420) guards the next stage and *operator_release* is not set, and
+    ``PlanCopyWriteError`` when cw could not copy the plan it releases; see
+    :func:`_advance_stage`.
     """
+    from cw.plan_copy import bind_release_copy, write_release_copy  # cycle, as above
+
     old_stage = task.stage
     idx = stages.index(task.stage)
+    require_stage_entry(
+        task, client, stages[idx + 1], operator_release=operator_release
+    )
+    plan_copy = write_release_copy(task, client, stages, stages[idx + 1])
     enter_stage(task, stages[idx + 1])
+    bind_release_copy(task, stages, old_stage, plan_copy)
     _consume_red_recovery_evidence(task, old_stage, task.stage)
     _raise_stage_high_water(task, stages, task.stage)
     # unproductive=False (GitHub #1750): this is the shared chokepoint for
@@ -686,12 +747,18 @@ def _review_approval_snapshot(task: TicketTask) -> dict[str, str | None]:
 
 
 def _stage_regress(
-    task: TicketTask, target_stage: Stage, *, merge_conflict_detected: bool = False
+    task: TicketTask,
+    target_stage: Stage,
+    *,
+    merge_conflict_detected: bool = False,
+    count_attempt: bool = True,
 ) -> None:
     """Regress task to a prior pipeline stage for self-heal.
 
     Mutates task in-place: sets stage to target_stage, increments
-    regress_attempts, reverts status to PENDING, and clears session anchors.
+    regress_attempts (unless ``count_attempt=False``), reverts status to
+    PENDING, and clears session anchors. Every scope drift recovery receipt is
+    superseded, which invalidates an open retry (#4042).
     worktree_path is preserved so the next impl session resumes the branch.
     Caller is responsible for stage selection and regress-cap enforcement.
     See GitHub #770. stage_high_water is deliberately NOT touched here --
@@ -705,7 +772,9 @@ def _stage_regress(
     Also clears ``plan_approved_at`` and its v36 companion
     ``plan_approved_fingerprint`` when *target_stage* is ``Stage.PLAN``
     (GitHub #2102) -- a regress into the plan stage means re-plan, and the
-    approval the operator gave the previous plan must not carry over.
+    approval the operator gave the previous plan must not carry over. Its
+    ``plan_signature`` goes with it, as does a signed ``plan_hold``; an
+    unsigned hold stays (#4042).
 
     Also clears ``must_fix_override`` when *target_stage* is ``Stage.REVIEW``
     (GitHub #2205) -- the re-review produces a new verdict, and an override
@@ -719,8 +788,8 @@ def _stage_regress(
     ``dispatch.scope_routing_decision`` event ``approve`` emitted.
 
     Also stamps ``pending_operator_comment = True`` (GitHub #1730) -- the
-    sibling per-arrival marker saying this re-entry may carry an operator
-    send-back the reviewer must treat as binding. Stamped unconditionally here,
+    sibling per-arrival marker saying this is a re-entry after a regress; it
+    gives no ticket comment any authority. Stamped unconditionally here,
     exactly like ``regressed_into_stage``; the stage gate lives at the
     *consumption* site (``dispatch/claim.py`` clears it only at a REVIEW-stage
     spawn), not at this shared stamp point, because Rule 5a's self-heal
@@ -733,10 +802,13 @@ def _stage_regress(
     function stays pure mutation, with no git I/O.
     """
     old_stage = task.stage
+    # Before the stage write, which would settle a retry this regress ends.
+    supersede_receipts(task, "regressed", datetime.now(UTC))
     if target_stage != old_stage:
         enter_stage(task, target_stage)
     _consume_red_recovery_evidence(task, old_stage, target_stage)
-    task.regress_attempts += 1
+    if count_attempt:
+        task.regress_attempts += 1
     task.regressed_into_stage = target_stage
     # Shared seam (#1717/#1730 unified re-entry contract, GitHub issue
     # comments posted 2026-08-10): both tickets stamp per-regress-arrival
@@ -771,6 +843,11 @@ def _stage_regress(
         task.plan_approved_at = None
         task.plan_approved_fingerprint = None
         task.scope_grants = []
+        task.plan_signature = None
+        if not awaits_plan_signature(task):
+            task.plan_hold = None
+    if target_stage in (Stage.HARDEN, Stage.PLAN):
+        task.plan_copy_fingerprint = None  # the next release binds its own (#4600)
     # A regress INTO review means a re-review, which supersedes the verdict the
     # operator's MUST_FIX override was bound to (#2205).
     if target_stage == Stage.REVIEW:
@@ -793,14 +870,9 @@ def _stage_regress(
 def _tracker_allows_github_fetch(client_cfg: ClientConfig | None) -> bool:
     """True unless *client_cfg*'s tracker is positively known to be non-GitHub.
 
-    :func:`fetch_approved_plan_comment` is GitHub-only (``gh issue view``):
-    called against a Linear-tracked ticket id it fails and returns ``None``
-    after paying the ``gh`` subprocess cost, which masqueraded as "the tracker
-    was checked and had no reviewed plan" (#1906). Same fail-open polarity
-    as ``requeue._impl_bypass_plan_available``: an unresolvable tracker
-    (``None`` client, or no ``.claude/project-config.yaml``) still attempts
-    the GitHub fetch exactly as before; only a *known* non-GitHub tracker
-    skips it.
+    An unresolvable tracker (``None`` client, or no
+    ``.claude/project-config.yaml``) still allows a ``gh`` read; only a *known*
+    non-GitHub tracker skips it (#1906).
     """
     if client_cfg is None:
         return True
@@ -840,29 +912,47 @@ def _local_plan_body(task: TicketTask, client_cfg: ClientConfig | None) -> str |
         return None
 
 
+def _returned_plan_is_unchanged(
+    task: TicketTask, client_cfg: ClientConfig | None
+) -> bool:
+    """True iff the reviewed returned plan is this session's and unchanged."""
+    hold = task.plan_hold
+    if hold is None or hold.reviewed_session_id is None:
+        return False
+    body = _local_plan_body(task, client_cfg)
+    return (
+        hold.reviewed_session_id == task.session_id
+        and body is not None
+        and compute_plan_draft_fingerprint(body) == hold.reviewed_fingerprint
+    )
+
+
+def _plan_copy_body(task: TicketTask) -> str | None:
+    """cw's durable plan copy for *task*, or None when unbound or refused."""
+    from cw.plan_copy import read_plan_copy  # cycle, as in _advance_task_pointer
+
+    return read_plan_copy(task)
+
+
 def _plan_is_reviewed(task: TicketTask, client_cfg: ClientConfig | None) -> bool:
     """True iff the plan-of-record for *task* carries both signoff markers.
 
-    Mirrors ``gate_recipes._plan_of_record_body``'s tracker-first,
-    ``.cw/plan.md``-fallback fetch shape: the tracker (GitHub issue comments)
-    is checked first via :func:`fetch_approved_plan_comment` -- skipped when
-    :func:`_tracker_allows_github_fetch` says the client's tracker is
-    positively non-GitHub -- then the worktree's ``.cw/plan.md`` resolved by
-    :func:`_local_plan_body`. Any miss degrades to "not reviewed"
-    (fail-closed) rather than raising. See GitHub #968. The reviewed-check
-    itself delegates to :func:`_plan_body_signoff_ok` (#1567), which fails
-    closed on a marker that is present but never closed with ``-->`` -- a
-    bare substring check would incorrectly accept that malformed body as
-    reviewed.
+    Checks the worktree's ``.cw/plan.md`` (:func:`_local_plan_body`), then cw's
+    durable copy (:func:`_plan_copy_body`), each with
+    :func:`_plan_body_signoff_ok` (#968, #1567). A ticket comment signs nothing
+    (#4654). Any miss degrades to "not reviewed".
+
+    A row holding an unsigned returned plan (#4042) is judged on the file only:
+    the current session must have parked it as reviewed, and ``.cw/plan.md``
+    must still be that text. The copy or an earlier plan counts for nothing.
     """
-    body = None
-    if _tracker_allows_github_fetch(client_cfg):
-        # No client -> ambient CWD, same fail-open polarity as the tracker check.
-        cwd = _git_dir(client_cfg) if client_cfg is not None else None
-        body = fetch_approved_plan_comment(task.ticket_id, cwd=cwd)
-    if body is None:
-        body = _local_plan_body(task, client_cfg)
-    return body is not None and _plan_body_signoff_ok(body)
+    if awaits_plan_signature(task):
+        return _returned_plan_is_unchanged(task, client_cfg)
+    body = _local_plan_body(task, client_cfg)
+    if body is not None and _plan_body_signoff_ok(body):
+        return True
+    copy = _plan_copy_body(task)
+    return copy is not None and _plan_body_signoff_ok(copy)
 
 
 def _reset_for_same_stage_requeue(task: TicketTask) -> None:
@@ -886,46 +976,8 @@ def _reset_for_same_stage_requeue(task: TicketTask) -> None:
     if task.stage == Stage.REVIEW:
         task.must_fix_override = None
         _clear_review_approval(task, path="same_stage_requeue")
+    if task.stage == Stage.PLAN:
+        task.plan_copy_fingerprint = None  # planning runs again (#4600)
     transition_task_status(task, QueueItemStatus.PENDING)
     task.session_id = None
     task.stage_base_ref = None
-
-
-def _clear_signoff_gate(task: TicketTask, stages: list[Stage]) -> None:
-    """Clear an operator-signoff gate parked on *task*, advancing the pipeline.
-
-    The gate was parked *before* the terminal/non-terminal advance decision
-    was made (dispatch's ``_stage_advance_unchecked`` was skipped in favor of
-    the park), so this helper makes that decision now: complete at the
-    pipeline's terminal stage, otherwise advance the stage pointer -- mirrors
-    ``_stage_advance_unchecked``'s branch shape. Mutates task in place.
-    See GitHub #990.
-
-    Not gated by the RFC 0011 A3 force hold (#1160): the automatic gate-recipe
-    reactor can never reach this function. Two independent facts combine to
-    prove it, both checkable in place (not merely asserted):
-
-    1. ``_approve_ticket_locked`` (``dev_queue/approval.py``) only calls this
-       function from its own explicit
-       ``if task.status == QueueItemStatus.AWAITING_OPERATOR_SIGNOFF:`` branch
-       -- checked after task resolution and the approvability/stage guard
-       clauses, but still before the ``operator_initiated``/force-hold branch
-       below it is ever reached.
-    2. The automatic reactor's candidates are produced by
-       ``_detect_auto_approve_review`` and re-resolved by
-       ``_find_blocked_task`` (both in ``cw.reconcile.gate_recipes``), and both
-       filter on ``task.status == QueueItemStatus.BLOCKED_ON_USER`` -- the
-       mutually exclusive status to (1)'s precondition.
-
-    So the reactor can only ever invoke ``_approve_ticket_locked`` on a row
-    whose status is ``BLOCKED_ON_USER``, which by (1) can never take the
-    ``_clear_signoff_gate`` branch. Only the human ``approve_ticket`` path
-    (which resolves an ``AWAITING_OPERATOR_SIGNOFF`` row) reaches here, so no
-    ``operator_initiated`` threading is needed.
-    """
-    if stage_position(task.stage, stages).is_terminal:
-        transition_task_status(
-            task, QueueItemStatus.COMPLETED, disposition=SIGNOFF_GATE_DISPOSITION
-        )
-    else:
-        _advance_task_pointer(task, stages)

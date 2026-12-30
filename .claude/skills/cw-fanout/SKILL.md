@@ -1,6 +1,6 @@
 ---
 name: cw-fanout
-description: Multi-ticket parallel dispatch with a monitoring handoff — takes a list of tickets, runs pre-flight per ticket, enqueues the batch, starts the cw dispatch loop, then watches the wave via the queue-peek ladder and the session.needs_attention / session.timed_out event bus, closes gate tickets inline via /cw-followup without hand-rolling, and drives the wave to terminal in one orchestrated motion. Use when the user wants to enqueue several tickets and then monitor the queue in one motion. Triggers on "fan out these tickets", "dispatch a wave", "enqueue these and watch them", "run /auto-dev on N tickets and monitor", "dispatch and babysit the queue".
+description: Multi-ticket parallel dispatch with a monitoring handoff — takes a list of tickets, runs pre-flight per ticket, enqueues the batch, starts the cw dispatch loop, then watches the wave via the queue-peek ladder and the session.needs_attention / session.timed_out event bus, closes gate tickets inline via /cw-followup without hand-rolling, and drives the wave to terminal in one orchestrated motion. Use when the user wants to enqueue several tickets and then monitor the queue in one motion. Triggers on "fan out these tickets", "dispatch a wave", "enqueue these and check them", "run /auto-dev on N tickets and monitor", "dispatch and babysit the queue".
 ---
 
 # cw-fanout
@@ -34,6 +34,7 @@ validation logic:
 
 Do **not** use this skill for:
 
+- Interactive sessions. They do not go through dev-queue.
 - Several tickets that are one design or share a merge order — that is a
   *swing*: one parent ticket with the children inlined (`/graduate-plan` swing
   track), enqueued as one row. Fanning those out produces N workers re-deriving
@@ -41,8 +42,6 @@ Do **not** use this skill for:
 - A single ticket end-to-end validation — use `/cw-smoke-test`.
 - Acting on one finished session's sentinel — use `/cw-followup`.
 - A forensic read of one session — use `/cw-validate-result`.
-- Interactive (USER-origin) sessions started via `cw start` — those don't go
-  through dev-queue.
 
 ## Inputs
 
@@ -113,9 +112,9 @@ cw dev-queue run --max-parallel <N>   # omit --max-parallel to use the configure
 ```
 
 `cw dev-queue run` (without `--once`) **loops forever** — it does not exit when
-the queue drains. Each tick it `reconcile()`s (which drives the idle/timeout
-watchdog and emits the attention events), spawns workers up to the concurrency
-cap, and consumes completion events. So:
+the queue drains. Each tick it `reconcile()`s (which emits the attention
+events), spawns workers up to the concurrency cap, and consumes completion
+events. So:
 
 - **Launch it in the background** and capture the moment you started it as the
   event-bus cursor for Step 4.
@@ -250,11 +249,12 @@ If the gate is one of `plan_pending_approval`, `review_pending_approval`,
      them on the row as binding resolutions and requeues it, with no tracker
      comment needed. At any other stage, fold the binding resolutions into the
      issue BODY under its single `auto-dev-preflight-resolutions` marker: that
-     fold carries the authority. Optionally post a short notice comment as a
-     re-read trigger only (the scanner's response-check is blind to body edits —
-     #980), marked per *Posting tracker comments* in `/cw-orchestration`. A
-     marked comment can never supply a settlement answer or an operator-authority
-     delta, so the comment is never the answer; authority lives in the body fold
+     fold carries the authority. On a GitHub issue whose author is not an
+     owner, member or collaborator of the repository, a body section there does not bind:
+     record the decision with `cw review constrain` instead. Optionally post a short notice comment as a
+     re-read trigger only (the scanner's response-check is blind to body edits),
+     marked per *Posting tracker comments* in `/cw-orchestration`. The
+     comment is never the answer; authority lives in the body fold
      or the row. Then `cw dev-queue requeue <T> -c <CLIENT>`
 5. On successful re-dispatch: print
    `gate closed: #<T> (<GATE>) → re-dispatched, watching` — resume the loop.
@@ -281,7 +281,7 @@ these; adjudicate it.)
 When the event is `session.timed_out`, check the `branch_state` field:
 `"absent_no_merged_pr"` means the worker died before push (an anomaly worth
 investigating); absent key means the branch is present or the check was
-unavailable (ordinary slow timeout).
+unavailable. Only old events carry the field: cw no longer times sessions out.
 See [`session-disposition.md §5a`](../../docs/session-disposition.md#5a-branch-absence-anomaly-on-session_timed_out-808).
 
 Resume the monitoring loop after handling any attention signal.
@@ -314,14 +314,14 @@ cw queue peek --client <CLIENT>
 ```
 
 Follow `/cw-queue-peek`: act on STOP / STOP-OR-PEEK rows (stuck post-PR-merge,
-retry loop, approaching the 60-min ceiling) per its ladder, using the close
+retry loop, long idle stall) per its ladder, using the close
 form and death checks it names (`cw spawn close --confirmed-dead <session_id>`
 only for a verified-dead session). Always close the session **before**
 `cw dev-queue remove`.
 
 Nothing changed means no output. Emit one CKPT line only when something
 changed (the wave shrinks, a ticket flips to needs-attention, a gate closes);
-otherwise stay quiet. `cw watch` shows the live board.
+otherwise stay quiet. `cw board` shows the live board.
 
 ### Fallback: Poll Ladder
 
@@ -413,7 +413,7 @@ fanout: client=claude-workspace wave=[204,205,206] → all shipped; 0 need atten
   check is `ticket_open`, `no_open_pr_for_ticket`, `not_already_queued`,
   `agents_present`, `client_repo_resolved`, or `repo_resolved`. State the
   checks and the benign evidence in the warning banner.
-- **Dispatch loop not running** — the watchdog only ticks while `cw dev-queue
+- **Dispatch loop not running** — reconcile only ticks while `cw dev-queue
   run` is alive; if it was killed, the wave stalls silently. Re-launch
   it (Step 3) and note the gap.
 - **A ticket sits `pending` forever** — concurrency cap is saturated by other
@@ -444,7 +444,7 @@ fanout: client=claude-workspace wave=[204,205,206] → all shipped; 0 need atten
 - Generating or rebasing the per-ticket branches — `/cw-followup` owns that.
 - Mutating the sentinel schema or the dispatch internals.
 - Continuous standing-queue operation — this skill drives one wave to terminal;
-  for an always-on queue, leave `cw dev-queue run` up and watch `cw watch`.
+  for an always-on queue, leave `cw dev-queue run` up and check `cw board`.
 
 ## Related
 

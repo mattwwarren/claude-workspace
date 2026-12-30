@@ -8,9 +8,9 @@ of the flat ``cli/stop_hook.py`` (#2496).
 
 #2688 adds :func:`_summarize_background_tasks`: the deferral snapshot also
 persists a *structural* summary of the ``background_tasks`` entries under
-``agent_spawn_stamp.entries``, because nothing records what an idle named
-teammate's entry looks like and the deferred reap rule (#2710) cannot be
-written honestly without one. The summary is key names, value type names,
+``agent_spawn_stamp.entries``, so an operator can see what a deferred session
+was waiting on. The idle-teammate rule (#4597) does not read it: an idle and a
+working teammate look the same here. The summary is key names, value type names,
 and short scalar values for an allow-list of structural keys; every other
 value is dropped outright, never truncated, so no free text reaches disk.
 ``entries`` is diagnostic-only (no reader) and is written only by this hook,
@@ -36,7 +36,7 @@ from cw.models import (
 logger = logging.getLogger(_LOGGER_NAME)
 
 # The diagnostic sub-key of ``agent_spawn_stamp`` the deferral snapshot writes
-# (#2688). No reader: it exists for an operator, and for #2710's capture.
+# (#2688). No reader: it exists for an operator.
 _ENTRIES_KEY = "entries"
 
 # Bounds on the summary. Only the first _MAX_ENTRIES entries are summarised;
@@ -47,12 +47,11 @@ _MAX_KEY_NAME_CHARS = 48
 _MAX_VALUE_CHARS = 64
 
 # The allow-list: the only keys whose *values* are ever persisted, matched
-# exactly (case-sensitive). ``type`` and ``status`` are the only structural
-# keys observed so far (``{"type": "subagent", "status": "running", ...}``);
-# the rest are conservative guesses. Free-text keys (``name``,
+# exactly (case-sensitive). ``id``, ``type`` and ``status`` are the only
+# structural keys observed, for a teammate as for a subagent (Claude Code
+# 2.1.358, #4597); the rest are conservative guesses. Free-text keys (``name``,
 # ``description``, ``prompt``, ``message``, ``summary``, ``output``,
-# ``result``) are deliberately absent. #2710 widens or narrows this set once a
-# teammate entry is captured on a guard-off lane.
+# ``result``) are deliberately absent.
 _ALLOWED_KIND_STATUS_KEYS = frozenset(
     {"type", "kind", "status", "state", "taskKind", "task_kind"}
 )
@@ -195,9 +194,10 @@ def _clear_agent_spawn_stamp(context: dict[str, object]) -> dict[str, object]:
     """Zero ``agent_spawn_stamp`` -- the counterpart of
     :func:`_snapshot_agent_spawn_stamp`.
 
-    Runs on every Stop whose ``background_tasks`` is empty/absent -- i.e. every
-    turn that is NOT deferring for pending background work -- unless the stamp
-    is already the resolved shape (:func:`_agent_spawn_stamp_is_clear`, #2229).
+    Runs on every Stop with no blocking ``background_tasks`` (none, or only
+    idle teammates, #4597) -- i.e. every turn that is NOT deferring for
+    pending background work -- unless the stamp is already
+    the resolved shape (:func:`_agent_spawn_stamp_is_clear`, #2229).
     This is what retires a snapshot written by a prior deferred turn once the
     harness's own accounting shows nothing outstanding -- see
     :func:`signal_stop`.
@@ -212,7 +212,7 @@ def _clear_agent_spawn_stamp(context: dict[str, object]) -> dict[str, object]:
     if prior_count > 0:
         logger.info(
             "agent_spawn_stamp cleared: unresolved_count %d -> 0 "
-            "(background_tasks drained)",
+            "(no blocking background work)",
             prior_count,
         )
     return _snapshot_agent_spawn_stamp(context, 0)

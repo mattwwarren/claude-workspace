@@ -1,0 +1,65 @@
+scenarios:
+  - label: unchanged section
+    rule_id: C1.1
+    check: '1'
+    evidence: unchanged quoted passage
+    plan_v1: '# Plan\nunchanged quoted passage\n'
+    plan_v2: '# Plan\nunchanged quoted passage\n'
+    before: [kept, ok]
+    after: [kept, ok]
+  - label: newly introduced defect
+    rule_id: C1.1
+    check: '1'
+    evidence: newly introduced quoted passage
+    plan_v1: '# Plan\n'
+    plan_v2: '# Plan\nnewly introduced quoted passage\n'
+    before: [would_downgrade, no_evidence]
+    after: [kept, ok]
+  - label: resolved defect
+    rule_id: C1.1
+    check: '1'
+    evidence: resolved quoted passage
+    plan_v1: '# Plan\nresolved quoted passage\n'
+    plan_v2: '# Plan\n'
+    before: [kept, ok]
+    after: [would_downgrade, no_evidence]
+    obligation: true
+    material: material
+    handling: verified
+    flagged: false
+  - label: media type grammar
+    case: media_type_grammar
+    rule_id: C1.1
+    check: '1'
+    evidence: media type grammar quote
+    plan_v1: null
+    plan_v2: null
+    after: [unknown, null]
+    obligation: true
+    material: material
+    handling: verified
+    flagged: false
+  - label: warm index after eviction
+    case: warm_index_after_eviction
+    rule_id: C1.1
+    check: '1'
+    evidence: warm index after eviction quote
+    plan_v1: null
+    plan_v2: null
+    after: [unknown, null]
+    obligation: true
+    material: unknown
+    handling: unknown
+    flagged: true
+  - label: stranded lease after failed admission
+    case: stranded_lease_after_failed_admission
+    rule_id: C1.1
+    check: '1'
+    evidence: stranded lease after failed admission quote
+    plan_v1: null
+    plan_v2: null
+    after: [unknown, null]
+    obligation: true
+    material: material
+    handling: not_handled
+    flagged: true

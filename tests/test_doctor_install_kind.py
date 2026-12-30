@@ -17,7 +17,6 @@ import pytest
 
 from cw.doctor._shared import CheckResult
 from cw.doctor.versions import (
-    _CW_REPO_URL,
     CwInstall,
     _classify_cw_install,
     _InstallKind,
@@ -85,6 +84,25 @@ def test_percent_encoded_space_stays_encoded(monkeypatch: pytest.MonkeyPatch) ->
 
     assert install.kind is _InstallKind.LOCAL
     assert install.source_path == Path("/tmp/my%20repo")
+
+
+def test_file_url_wheel_archive_is_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``uv tool install dist/*.whl`` records a ``file://`` archive URL.
+
+    PEP 610 marks it with ``archive_info``; the wheel is not a checkout, so it
+    must not route to the local-checkout git checks. Observed capture shape
+    (``uv pip install`` of a locally built wheel), path redacted; it is pinned
+    against a real install by tests/test_skills_wheel_integration.py.
+    """
+    _patch_cw_dist(
+        monkeypatch,
+        direct_url_text='{"url":"file:///tmp/x.whl","archive_info":{}}',
+    )
+
+    install = _classify_cw_install()
+
+    assert install.kind is _InstallKind.REGISTRY
+    assert install.source_path is None
 
 
 def test_https_archive_without_vcs_info_is_registry(
@@ -227,10 +245,6 @@ def test_git_label_flows_through_version_checks(
     assert result.ok is True
     assert result.warn is False
     assert "installed from git (v0.6.0); skipping source check" in result.detail
-
-
-def test_cw_repo_url_constant_matches_observed_origin() -> None:
-    assert _CW_REPO_URL == "https://github.com/mattwwarren/claude-workspace.git"
 
 
 def test_distribution_lookup_uses_package_name(monkeypatch: pytest.MonkeyPatch) -> None:

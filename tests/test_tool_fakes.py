@@ -28,6 +28,7 @@ from cw.gh import GhFailure
 from cw.sprint import GhClient, GhSurface
 from cw.stage_verification.finalize_result import FinalizeTurnDocument
 from tests import _changelog_repair_helpers, _tool_fakes
+from tests._shared.source_scan import mentions_identifier
 from tests._tool_fakes import (
     ARM_VIEW_ARMED,
     ARM_VIEW_OPEN,
@@ -81,6 +82,8 @@ _HOME = "tests/_tool_fakes.py"
 _SHARED_NAMES = frozenset(
     {
         "FakeGh",
+        "stub_gh_api",
+        "stub_gh_api_routes",
         "_FakeGh",
         "_ReadyGh",
         "ReadyGh",
@@ -207,6 +210,38 @@ class TestShellShims:
         ok = _run(["gh", "api", "-X", "GET", "x/status"], env)
         assert json.loads(ok.stdout) == {"total_count": 0, "statuses": []}
 
+    def test_stub_gh_ci_serves_the_required_check_reads(self, tmp_path: Path) -> None:
+        rules = [{"type": "required_status_checks", "ruleset_id": 1}]
+        ruleset = {"id": 1, "current_user_can_bypass": "never"}
+        branch = {"protected": False}
+        bin_dir = stub_gh_ci(
+            tmp_path,
+            pr=None,
+            check_runs=None,
+            statuses=None,
+            branch_rules=rules,
+            ruleset=ruleset,
+            branch=branch,
+        )
+        env = shim_env(bin_dir)
+
+        def read(path: str) -> object:
+            return json.loads(_run(["gh", "api", "-X", "GET", path], env).stdout)
+
+        # rules/branches also matches the plain branches route: order matters.
+        assert read("repos/o/r/rules/branches/main") == rules
+        assert read("repos/o/r/rulesets/1") == ruleset
+        assert read("repos/o/r/branches/main") == branch
+
+    def test_stub_gh_ci_required_check_reads_fail_by_default(
+        self, tmp_path: Path
+    ) -> None:
+        bin_dir = stub_gh_ci(tmp_path, pr=None, check_runs=None, statuses=None)
+        env = shim_env(bin_dir)
+        for path in ("rules/branches/main", "rulesets/1", "branches/main"):
+            argv = ["gh", "api", "-X", "GET", f"repos/o/r/{path}"]
+            assert _run(argv, env).returncode == 1, path
+
     def test_stub_gh_issue_create_captures_the_body(self, tmp_path: Path) -> None:
         bin_dir = stub_gh_issue_create(tmp_path)
         env = shim_env(bin_dir)
@@ -312,6 +347,8 @@ class TestShellShims:
             "stub_gh_ci",
             "stub_gh_issue_create",
             "stub_gh_issue_list",
+            "stub_gh_api",
+            "stub_gh_api_routes",
             "__init__",
         } <= set(writers)
         assert [name for name, records in writers.items() if not records] == []
@@ -653,7 +690,10 @@ class TestReExports:
 
 
 def _defined_shared_names(path: Path) -> list[tuple[str, int]]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    source = path.read_text(encoding="utf-8")
+    if not mentions_identifier(source, *_SHARED_NAMES):
+        return []
+    tree = ast.parse(source, filename=str(path))
     found: list[tuple[str, int]] = []
     # Module level only: a method that happens to share a name (a fixture
     # object's ``gh_calls()`` reader) is not a private copy of the helper.
@@ -851,6 +891,8 @@ def _reads_process_env(node: ast.AST) -> bool:
 
 def _open_coded_path_prepends(source: str, filename: str) -> list[int]:
     """Line numbers of ``setenv("PATH", ...)`` calls that read the current PATH."""
+    if not mentions_identifier(source, "setenv"):
+        return []
     tree = ast.parse(source, filename=filename)
     lines: list[int] = []
     for node in ast.walk(tree):
@@ -968,26 +1010,6 @@ class TestScriptedCodexRunner:
 
         with pytest.raises(AssertionError, match="no rule answers"):
             self._run(runner)
-
-    def test_the_capability_probe_is_answered_and_excluded_from_review_calls(
-        self,
-    ) -> None:
-        runner = ScriptedCodexRunner()
-        probe_argv = [
-            "codex",
-            "exec",
-            "--sandbox",
-            "read-only",
-            "--skip-git-repo-check",
-        ]
-
-        probe = runner.run(self._WORKTREE, probe_argv, 120, stdin="p")
-        runner.add(any_call, CodexRunResult(0, "", ""))
-        self._run(runner)
-
-        assert "CW_CODEX_FS_PROBE" in probe.stdout
-        assert [call["probe"] for call in runner.calls] == [True, False]
-        assert len(runner.review_calls) == 1
 
 
 class TestFinalizeFakes:
@@ -1244,6 +1266,24 @@ class TestStationFindingsDoc:
 
         assert self._severities(reply) == ["MUST_FIX", "SHOULD_FIX", "NIT"]
 
+    def test_plan_fields_are_merged_into_every_finding(self) -> None:
+        """#4246: the Plan Reviewer's own fields reach every finding."""
+        reply = station_findings_doc(
+            "Plan Reviewer",
+            severity="MUST_FIX",
+            severities=("SHOULD_FIX",),
+            plan_fields={"rule_id": "C1.1", "check": "1"},
+        )
+        plain = station_findings_doc("Plan Reviewer", severity="MUST_FIX")
+
+        assert reply.output_file_content is not None
+        assert plain.output_file_content is not None
+        findings = json.loads(reply.output_file_content)["findings"]
+        assert [f["rule_id"] for f in findings] == ["C1.1", "C1.1"]
+        assert [f["check"] for f in findings] == ["1", "1"]
+        (bare,) = json.loads(plain.output_file_content)["findings"]
+        assert "rule_id" not in bare
+
 
 class TestSharedGhFixture:
     """The suite-wide ``gh`` fixture (#3861) installs a ``FakeGhCli``."""
@@ -1284,3 +1324,57 @@ def test_stub_prep_pr_finalize_refuses_the_first_arms_then_answers(
     assert json.loads(replies[0][1])["gh_stderr"] == first
     assert json.loads(replies[1][1])["gh_stderr"] == second
     assert len(stub.calls()) == 3
+
+
+class TestStubGhApi:
+    def test_records_argv_applies_jq_and_passes_exit_through(
+        self, tmp_path: Path
+    ) -> None:
+        body = '{"workflow_runs":[{"conclusion":"success"}]}'
+        fake_bin = _tool_fakes.stub_gh_api(tmp_path, response=body)
+        env = shim_env(fake_bin)
+        query = ["api", "repos/o/r/actions", "--jq", ".workflow_runs[0].conclusion"]
+        result = _run(["gh", *query], env)
+        assert (result.returncode, result.stdout.strip()) == (0, "success")
+
+        rejected = _run(["gh", "issue", "list"], env)
+        assert rejected.returncode == 2
+        assert_gh_calls(fake_bin, [query, ["issue", "list"]])
+
+        failing_dir = tmp_path / "failing"
+        failing_dir.mkdir()
+        failing_bin = _tool_fakes.stub_gh_api(failing_dir, response="", exit_code=4)
+        failed = _run(["gh", "api", "x"], shim_env(failing_bin))
+        assert failed.returncode == 4
+        assert_gh_calls(failing_bin, [["api", "x"]])
+
+
+class TestStubGhApiRoutes:
+    def test_routes_by_url_applies_jq_and_records_argv(self, tmp_path: Path) -> None:
+        fake_bin = _tool_fakes.stub_gh_api_routes(
+            tmp_path,
+            {
+                "/jobs": (0, '{"jobs":[{"id":7}]}'),
+                "/runs?a=1&b=2": (0, '{"total_count":2}'),
+                "/rerun": (4, '{"ignored":true}'),
+            },
+        )
+        env = shim_env(fake_bin)
+        jobs = ["api", "repos/o/r/jobs?per_page=1", "--jq", ".jobs[].id"]
+        runs = ["api", "-X", "GET", "repos/o/r/runs?a=1&b=2"]
+        rerun = ["api", "-X", "POST", "repos/o/r/rerun"]
+        unrouted = ["api", "repos/o/r/other"]
+        non_api = ["issue", "list", "/jobs"]
+
+        first = _run(["gh", *jobs], env)
+        second = _run(["gh", *runs], env)
+        failed = _run(["gh", *rerun], env)
+        missed = _run(["gh", *unrouted], env)
+        rejected = _run(["gh", *non_api], env)
+
+        assert (first.returncode, first.stdout.strip()) == (0, "7")
+        assert (second.returncode, second.stdout) == (0, '{"total_count":2}')
+        assert (failed.returncode, failed.stdout) == (4, "")
+        assert missed.returncode == 2
+        assert rejected.returncode == 2
+        assert_gh_calls(fake_bin, [jobs, runs, rerun, unrouted, non_api])

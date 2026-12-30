@@ -754,7 +754,7 @@ def _job_and_state(ledger_path: Path, remap: CleanShaRemap) -> tuple[Any, Any, A
         fence=SimpleNamespace(ledger_path=ledger_path),
     )
     prep = SimpleNamespace(pr_number=7)
-    state = SimpleNamespace(clean_remap=remap)
+    state = SimpleNamespace(clean_remap=remap, fence=job.fence)
     return job, prep, state
 
 

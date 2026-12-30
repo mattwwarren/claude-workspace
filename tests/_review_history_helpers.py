@@ -10,9 +10,9 @@ prefix, so pytest does not collect it (same convention as
 
 Every ledger is built THROUGH the real engine (``record_round``,
 ``operator_settle``, ``reconcile_ledger_for_init``), never a hand-typed dict,
-and every ``review.finding_voided`` event is emitted by the real
-``apply_voided_suppression``; only the deliberately foreign event of the
-cross-client tests is recorded directly, through the real ``record_event``.
+Nothing writes a ``review.finding_voided`` event any more (#4654). History still
+reads the ones on disk, so :func:`voided_suppression` records what the removed
+comment-void path recorded, through the real ``record_event``.
 """
 
 from __future__ import annotations
@@ -34,8 +34,7 @@ from cw.models import (
     Stage,
 )
 from cw.models.enums import SessionPurpose, SessionStatus, StageIdentifier
-from cw.review_adjudication import VoidedFinding, apply_voided_suppression
-from cw.review_adjudication._voided import _voided_rationale
+from cw.review_adjudication import VOIDED_RATIONALE_PREFIX
 from cw.review_convergence import (
     LEDGER_RELATIVE_PATH,
     ConvergenceLedger,
@@ -71,7 +70,11 @@ if TYPE_CHECKING:
 
     from cw.models import OrchestratorEvent, Session, TicketTask
     from cw.models.review_history import ReviewHistory
-    from cw.review_convergence import ConvergenceLedger, RoundKind
+    from cw.review_convergence import (
+        ConvergenceLedger,
+        GatingSeverity,
+        RecordableRoundKind,
+    )
     from cw.review_findings import Finding, ReviewVerdict, Severity
 
 #: Round ``recorded_at`` stamps the fixtures apply through :func:`timed`.
@@ -147,7 +150,7 @@ def record_verdict_round(
     ledger: ConvergenceLedger,
     verdict: ReviewVerdict,
     sha: str,
-    kind: RoundKind = "loop",
+    kind: RecordableRoundKind = "loop",
 ) -> tuple[ConvergenceLedger, ReviewVerdict]:
     """Record *verdict* as one round through the real engine (verdict form)."""
     findings, unread = from_verdict(verdict)
@@ -170,6 +173,16 @@ def write_round_verdict(worktree: Path, n: int, verdict: ReviewVerdict) -> Path:
     return save_round_verdict(worktree / LEDGER_RELATIVE_PATH, n, verdict)
 
 
+def _gating(severity: Severity) -> GatingSeverity:
+    """*severity* as a ledger severity; a ledger holds no advisory finding."""
+    match severity:
+        case "MUST_FIX" | "SHOULD_FIX":
+            return severity
+        case _:
+            msg = f"{severity} is not a gating severity"
+            raise ValueError(msg)
+
+
 def write_held_ledger(
     worktree: Path,
     held_by_round: Sequence[Sequence[Finding]],
@@ -188,7 +201,7 @@ def write_held_ledger(
     rounds = [
         [
             round_finding(summary=f"fix cycle {n} work"),
-            *(round_finding(f.severity, f.summary, file=f.file) for f in held),
+            *(round_finding(_gating(f.severity), f.summary, file=f.file) for f in held),
         ]
         for n, held in enumerate(held_by_round, start=1)
     ]
@@ -197,7 +210,9 @@ def write_held_ledger(
         ledger, report = operator_settle(
             ledger,
             [
-                SettleTarget(severity=f.severity, file=f.file, summary=f.summary)
+                SettleTarget(
+                    severity=_gating(f.severity), file=f.file, summary=f.summary
+                )
                 for f in settle
             ],
             actor="mattwwarren",
@@ -258,6 +273,14 @@ def stage_entered_event(
         )
 
 
+def _voided_rationale(comment_id: str, voided_at: str, original: str) -> str:
+    """The rationale the removed comment-void path stamped on a finding."""
+    return (
+        f"{VOIDED_RATIONALE_PREFIX}{comment_id} ({voided_at}) "
+        f"— original rejection: {original}"
+    )
+
+
 def voided_suppression(
     ticket: str,
     verdict: ReviewVerdict,
@@ -267,27 +290,46 @@ def voided_suppression(
     original_rationale: str = ORIGINAL_RATIONALE,
     voided_at: str = VOIDED_AT,
 ) -> ReviewVerdict:
-    """Suppress *verdict*'s finding *summary* through the real voided path.
+    """Suppress *verdict*'s finding *summary* the way a comment void did.
 
-    Builds the :class:`VoidedFinding` from the accepted finding's own identity
-    fields, so the real matcher fires: the real ``review.finding_voided`` event
-    is emitted and the finding is stamped ``rejected`` with the real voided
-    rationale. Returns the stamped verdict, ready for
+    Records the ``review.finding_voided`` event and stamps the finding
+    ``rejected`` with the voided rationale. Returns the stamped verdict, ready for
     :func:`record_verdict_round`.
     """
-    accepted = next(a for a in verdict.accepted if a.finding.summary == summary)
-    void = VoidedFinding(
-        severity=accepted.finding.severity,
-        file=accepted.finding.file,
-        summary=summary,
-        evidence=accepted.finding.evidence,
-        operator_comment_id=comment_id,
-        voided_at=voided_at,
-        original_rationale=original_rationale,
+    voided = next(a for a in verdict.accepted if a.finding.summary == summary)
+    record_event(
+        OrchestratorEventType.REVIEW_FINDING_VOIDED,
+        {
+            "file": voided.finding.file,
+            "severity": voided.finding.severity,
+            "summary": summary,
+            "operator_comment_id": comment_id,
+            "voided_at": voided_at,
+            "original_rationale": original_rationale,
+        },
+        correlation_id=ticket,
     )
-    stamped, adjudications = apply_voided_suppression(verdict, [void], ticket_id=ticket)
-    assert len(adjudications) == 1
-    return stamped
+    stamped = voided.model_copy(
+        update={
+            "disposition": "rejected",
+            "disposition_detail": _voided_rationale(
+                comment_id, voided_at, original_rationale
+            ),
+        }
+    )
+    accepted = [stamped if a is voided else a for a in verdict.accepted]
+    must_fix = [
+        a.finding
+        for a in accepted
+        if a.finding.severity == "MUST_FIX" and a.disposition != "rejected"
+    ]
+    return verdict.model_copy(
+        update={
+            "accepted": accepted,
+            "must_fix": must_fix,
+            "blocking": bool(must_fix),
+        }
+    )
 
 
 def write_voided_ledger(
@@ -299,8 +341,8 @@ def write_voided_ledger(
 ) -> None:
     """Write *ticket*'s one-round ledger to *worktree*, a SHOULD_FIX voided in it.
 
-    The settled entry carries the real voided rationale, which names
-    *comment_id*; the real ``review.finding_voided`` event is emitted too.
+    The settled entry carries the voided rationale, which names
+    *comment_id*; the ``review.finding_voided`` event is recorded too.
     """
     verdict = consolidated_verdict(
         accepted=[("MUST_FIX", "Real bug"), ("SHOULD_FIX", VOIDED_SUMMARY)]
@@ -340,18 +382,8 @@ def write_rejected_ledger(
 
 
 def producer_rationale(comment_id: str = COMMENT_ID) -> str:
-    """The rationale the real producer stamps on a finding voided by *comment_id*."""
-    return _voided_rationale(
-        VoidedFinding(
-            severity="SHOULD_FIX",
-            file="src/cw/foo.py",
-            summary=VOIDED_SUMMARY,
-            evidence="e",
-            operator_comment_id=comment_id,
-            voided_at=VOIDED_AT,
-            original_rationale=ORIGINAL_RATIONALE,
-        )
-    )
+    """The rationale of a finding voided by *comment_id*."""
+    return _voided_rationale(comment_id, VOIDED_AT, ORIGINAL_RATIONALE)
 
 
 def review_task(**overrides: object) -> TicketTask:
@@ -378,12 +410,13 @@ def history_for(
     worktree: Path | None = None,
     client_cfg: ClientConfig | None = None,
     now: str | None = None,
-    **extra: object,
+    row_ends_at: datetime | None = None,
 ) -> ReviewHistory:
     """Collect and build *task*'s history, as ``cw review history`` does.
 
     *now* freezes the clock around the collection, which is what stamps
-    ``HistoryInputs.now`` (#3792); *extra* goes to ``collect_history_inputs``.
+    ``HistoryInputs.now`` (#3792); *row_ends_at* goes to
+    ``collect_history_inputs``.
     """
     cfg = client_cfg or (client_config(tmp_path) if configured else None)
     with freeze_time(now) if now else nullcontext():
@@ -392,7 +425,7 @@ def history_for(
             cfg,
             CwState(sessions=list(sessions)),
             worktree_override=worktree,
-            **extra,
+            row_ends_at=row_ends_at,
         )
     return build_review_history(inputs)
 
@@ -411,7 +444,7 @@ def foreign_voided_event(ticket: str, **payload: str) -> OrchestratorEvent:
     """A ``review.finding_voided`` event for a finding in no ledger of this row.
 
     Stands for another client's suppression of a ticket that shares the id:
-    the real emitter carries no client, session or worktree, only
+    the event carries no client, session or worktree, only
     ``correlation_id=ticket``.
     """
     body: dict[str, object] = {
@@ -431,7 +464,7 @@ def foreign_voided_event(ticket: str, **payload: str) -> OrchestratorEvent:
 def other_client_voided_event() -> None:
     """Fire another client's suppression of its own ticket ``ACM-1``.
 
-    Emitted by the real ``apply_voided_suppression``, so the event's severity,
+    Recorded by :func:`voided_suppression`, so the event's severity,
     file and summary equal acme's voided finding (``write_voided_ledger`` /
     ``write_rejected_ledger``); only the comment id and original rationale
     differ. The event carries no client, so content cannot tell the two apart.

@@ -9,20 +9,30 @@ from __future__ import annotations
 
 import json
 import re
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
+import click
 import pytest
 from click.testing import CliRunner, Result
 
 from cw.cli import main
 from cw.config import load_state, state_dir
 from cw.exceptions import CwError, SpawnUnregisteredError, WorkerLaunchedError
+from cw.models import HOOK_CONTEXT_RELATIVE_PATH, SessionStatus
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.orchestrator_session import orchestrator_mcp_config_path
 from tests._clients_yaml import ClientSpec, write_clients_yaml
+from tests._shared.session_seeding import _make_daemon_session, _seed_sessions
+from tests._shared.stop_hook_context import (
+    _invoke_hook_command,
+    _stop_payload,
+    _write_hook_context_file,
+)
 
 _SPAWNED_RE = re.compile(r"Spawned orchestrator session: (\S+)")
+_UNCONFIRMED_NOTICE = "Push delivery is unconfirmed for this background launch (#4031)"
 
 
 @pytest.fixture(autouse=True)
@@ -99,19 +109,60 @@ def test_launch_argv_loads_cw_operator_via_per_session_mcp_config(
     sid = _spawned_id(result)
     extra = daemon.spawn_extra_args[0]
     assert extra is not None
-    assert extra[-6:] == [
+    # One =-joined token: the flag is variadic, so a separate value token
+    # would let it consume the launch prompt that follows.
+    assert extra[-5:] == [
         "--agent",
         "cw-orchestrator",
         "--mcp-config",
         str(orchestrator_mcp_config_path(sid)),
-        "--dangerously-load-development-channels",
-        "server:cw-operator",
+        "--dangerously-load-development-channels=server:cw-operator",
     ]
     assert "--strict-mcp-config" not in extra
     assert "server:cw-pr-events" not in extra
     # #3957: a registered orchestrator is exempt from the worker deny.
     assert not any("EnterWorktree" in arg for arg in extra)
-    assert daemon.spawn_permission_modes[0] == "acceptEdits"
+    assert daemon.spawn_permission_modes[0] is None
+
+
+def test_plugin_monitor_scopes_watch_without_channel_or_second_monitor(
+    daemon: FakeNativeDaemonClient,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    attach_recorder: _AttachRecorder,
+) -> None:
+    ws = make_git_repo("ws-monitor")
+    write_clients_yaml(ClientSpec("watch-client", ws))
+    _tty(monkeypatch)
+    attach_recorder.result = 0
+
+    def _no_probe(_base_url: str) -> bool:
+        pytest.fail("plugin delivery must not probe the channel")
+
+    monkeypatch.setattr("cw.cli.orchestrate.operator_channel_reachable", _no_probe)
+    result = _invoke("-c", "watch-client", "--delivery", "plugin-monitor")
+
+    assert result.exit_code == 0, result.output
+    assert attach_recorder.refs == ["00000001"]
+    sid = _spawned_id(result)
+    path = state_dir() / "orchestrator" / f"{sid}.monitor.zip"
+    assert _orchestrator_files() == [path]
+    extra = daemon.spawn_extra_args[0]
+    assert extra is not None
+    assert extra[-4:] == ["--agent", "cw-orchestrator", "--plugin-dir", str(path)]
+    assert not any("channel" in arg or "mcp-config" in arg for arg in extra[:-1])
+    with zipfile.ZipFile(path) as archive:
+        manifest = json.loads(archive.read(".claude-plugin/plugin.json"))
+    (monitor,) = manifest["experimental"]["monitors"]
+    assert monitor["when"] == "always"
+    assert (
+        monitor["command"] == "cw orchestrate watch --client=watch-client --all-lanes"
+    )
+    assert "Verify cw-attention" in result.output
+    prompt = daemon.spawn_calls[0][1]
+    assert "Do not arm or re-arm" in prompt
+    assert "`cw dev-queue tasks -c watch-client`" in prompt
+    assert "`cw orchestrate retire`" in prompt
 
 
 @pytest.mark.parametrize("reachable", [True, False])
@@ -137,6 +188,32 @@ def test_prompt_reads_state_at_start_and_arms_monitor_only_when_down(
     assert "live only" in prompt
     assert ("watch Monitor" in prompt) is not reachable
     assert ("until it is up" in prompt) is not reachable
+    assert "unconfirmed (#4031)" in prompt
+    assert "silence is normal" not in prompt
+
+
+def test_launch_prompt_is_delivered_after_the_channel_flag(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    """#4031: the variadic channel flag must not consume the launch prompt."""
+    from cw.native_daemon import _build_spawn_argv
+
+    ws = make_git_repo("ws-argv")
+    write_clients_yaml(ClientSpec("argv-client", ws))
+
+    result = _invoke("-c", "argv-client")
+
+    assert result.exit_code == 0, result.output
+    prompt = daemon.spawn_calls[0][1]
+    argv = _build_spawn_argv(
+        mode=daemon.spawn_permission_modes[0],
+        extra_args=daemon.spawn_extra_args[0],
+        prompt=prompt,
+    )
+    assert "--bg" in argv
+    assert argv[-2] == "--dangerously-load-development-channels=server:cw-operator"
+    assert argv[-1] == prompt
+    assert prompt.startswith("You are the cw orchestrator session")
 
 
 def test_mcp_config_file_contents_and_location(
@@ -176,8 +253,8 @@ def test_repo_mcp_json_untouched(
 
     assert result.exit_code == 0, result.output
     assert not (ws / ".mcp.json").exists()
-    # spawn_create_impl writes its Stop-hook files under <ws>/.claude/; no MCP
-    # config may land there.
+    # An orchestrator spawn writes no files under <ws>/.claude/ (#3967), and no
+    # MCP config may land there either.
     assert list(ws.rglob("*.mcp.json")) == []
     assert daemon.spawn_calls
 
@@ -214,8 +291,9 @@ def test_reachable_server_prints_no_warning(
     assert len(daemon.spawn_calls) == 1
 
 
-def test_spawn_failure_removes_mcp_config(
-    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("delivery", ["channel", "plugin-monitor"])
+def test_spawn_failure_removes_delivery_config(
+    delivery: str, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ws = make_git_repo("ws-fail")
     write_clients_yaml(ClientSpec("c", ws))
@@ -228,7 +306,7 @@ def test_spawn_failure_removes_mcp_config(
 
     monkeypatch.setattr("cw.cli.orchestrate.spawn_create_impl", _boom)
 
-    result = _invoke("-c", "c")
+    result = _invoke("-c", "c", "--delivery", delivery)
 
     assert result.exit_code != 0
     assert "spawn failed" in result.output
@@ -540,6 +618,107 @@ def test_state_lookup_miss_falls_back_to_generic_hint(
     assert "claude agents" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("tty", "args"),
+    [
+        pytest.param(False, (), id="non-tty"),
+        pytest.param(True, ("--detach",), id="detach"),
+        pytest.param(True, (), id="tty"),
+    ],
+)
+def test_channel_launch_says_push_delivery_is_unconfirmed(
+    daemon: FakeNativeDaemonClient,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    tty: bool,
+    args: tuple[str, ...],
+) -> None:
+    ws = make_git_repo("ws-notice")
+    write_clients_yaml(ClientSpec("notice-client", ws))
+    monkeypatch.setattr("cw.cli.orchestrate.stdio_is_tty", lambda: tty)
+
+    result = _invoke("-c", "notice-client", *args)
+
+    assert result.exit_code == 0, result.output
+    assert _UNCONFIRMED_NOTICE in result.stdout
+    assert "cw dev-queue tasks -c notice-client" in result.stdout
+    assert len(daemon.spawn_calls) == 1
+
+
+def test_unconfirmed_notice_is_printed_before_the_attach(
+    daemon: FakeNativeDaemonClient,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The attach blocks, so a notice printed after it would come too late."""
+    ws = make_git_repo("ws-notice-order")
+    write_clients_yaml(ClientSpec("order-client", ws))
+    _tty(monkeypatch)
+
+    def _marking_attach(_ref: str) -> int:
+        click.echo("ATTACHED")
+        return 0
+
+    monkeypatch.setattr("cw.cli.orchestrate.attach_session", _marking_attach)
+
+    result = _invoke("-c", "order-client")
+
+    assert result.exit_code == 0, result.output
+    assert daemon.spawn_calls
+    assert result.stdout.index(_UNCONFIRMED_NOTICE) < result.stdout.index("ATTACHED")
+
+
+def test_plugin_monitor_prints_no_unconfirmed_notice(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    ws = make_git_repo("ws-notice-plugin")
+    write_clients_yaml(ClientSpec("plugin-client", ws))
+
+    result = _invoke("-c", "plugin-client", "--delivery", "plugin-monitor")
+
+    assert result.exit_code == 0, result.output
+    assert daemon.spawn_calls
+    assert "Verify cw-attention" in result.stdout
+    assert "unconfirmed" not in result.output
+
+
+def test_failed_spawn_prints_no_unconfirmed_notice(
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = make_git_repo("ws-notice-fail")
+    write_clients_yaml(ClientSpec("c", ws))
+
+    def _boom(**_kwargs: object) -> str:
+        msg = "spawn failed"
+        raise CwError(msg)
+
+    monkeypatch.setattr("cw.cli.orchestrate.spawn_create_impl", _boom)
+
+    result = _invoke("-c", "c")
+
+    assert result.exit_code != 0
+    assert "spawn failed" in result.output
+    assert "unconfirmed" not in result.output
+
+
+def test_help_says_push_delivery_is_unconfirmed_and_how_to_check() -> None:
+    result = CliRunner().invoke(
+        main, ["orchestrator-start", "--help"], terminal_width=200
+    )
+
+    assert result.exit_code == 0, result.output
+    text = _whitespace_collapsed(result.output)
+    for needle in (
+        "#4031",
+        "unconfirmed",
+        "claude --bg",
+        "known to deliver",
+        "Channel notifications skipped",
+        "mcp-logs-cw-operator/",
+    ):
+        assert needle in text, needle
+
+
 def test_detach_in_help() -> None:
     result = CliRunner().invoke(main, ["orchestrator-start", "--help"])
     assert result.exit_code == 0
@@ -585,3 +764,152 @@ def test_registers_session_as_orchestrator_with_impl_purpose(
     assert sess is not None
     assert sess.is_orchestrator is True
     assert sess.purpose is SessionPurpose.IMPL
+
+
+# ---------------------------------------------------------------------------
+# No hook or context files for an orchestrator session (#3967)
+# ---------------------------------------------------------------------------
+
+
+def _cw_files(ws: Path) -> list[Path]:
+    """The two files cw's worker spawn writes under ``<ws>/.claude/``."""
+    context = ws / HOOK_CONTEXT_RELATIVE_PATH
+    return [context, context.with_name("settings.local.json")]
+
+
+def _whitespace_collapsed(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_first_stop_does_not_complete_the_orchestrator(
+    daemon: FakeNativeDaemonClient,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduction: with the worker hooks written, its own first Stop completed it.
+
+    The daemon fixture patches only ``cw.spawn``'s client; the Stop hook reads
+    its own seam, so without this patch ``stop_calls == []`` would pass whether
+    or not the hook stopped anything.
+    """
+    monkeypatch.setattr(
+        "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
+    )
+    ws = make_git_repo("ws-first-stop")
+    write_clients_yaml(ClientSpec("stop-client", ws))
+    result = _invoke("-c", "stop-client")
+    assert result.exit_code == 0, result.output
+    sess = load_state().find_by_name_or_id(_spawned_id(result))
+    assert sess is not None
+    assert sess.surface_ref is not None
+
+    hook = _invoke_hook_command(
+        "signal-stop",
+        _stop_payload(ws, session_id=f"{sess.surface_ref}-0000-0000-0000-000000000000"),
+    )
+
+    assert hook.exit_code == 0, hook.output
+    after = load_state().find_by_name_or_id(sess.id)
+    assert after is not None
+    assert after.status is SessionStatus.ACTIVE
+    assert daemon.stop_calls == []
+
+
+def test_writes_no_hook_or_context_files(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    ws = make_git_repo("ws-no-files")
+    write_clients_yaml(ClientSpec("nf-client", ws))
+
+    result = _invoke("-c", "nf-client")
+
+    assert result.exit_code == 0, result.output
+    assert [p.exists() for p in _cw_files(ws)] == [False, False]
+    assert daemon.spawn_calls
+
+
+def test_operator_settings_local_json_is_left_byte_identical(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    ws = make_git_repo("ws-operator-settings")
+    write_clients_yaml(ClientSpec("op-client", ws))
+    settings = ws / ".claude" / "settings.local.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_bytes(b'{"permissions": {"allow": ["Bash(ls)"]}}\n')
+
+    result = _invoke("-c", "op-client")
+
+    assert result.exit_code == 0, result.output
+    assert settings.read_bytes() == b'{"permissions": {"allow": ["Bash(ls)"]}}\n'
+
+
+def test_stale_files_of_a_terminal_session_are_removed_at_start(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    ws = make_git_repo("ws-stale")
+    write_clients_yaml(ClientSpec("stale-client", ws))
+    _write_hook_context_file(ws, workspace_path=ws, session_id="old00001")
+    _seed_sessions(_make_daemon_session(id="old00001", status=SessionStatus.COMPLETED))
+
+    result = _invoke("-c", "stale-client")
+
+    assert result.exit_code == 0, result.output
+    assert [p.exists() for p in _cw_files(ws)] == [False, False]
+    assert "warning:" not in result.stderr
+
+
+def test_files_of_an_unknown_session_are_kept_and_named(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    ws = make_git_repo("ws-unknown-owner")
+    write_clients_yaml(ClientSpec("unk-client", ws))
+    _write_hook_context_file(ws, workspace_path=ws, session_id="ghost001")
+    before = [p.read_bytes() for p in _cw_files(ws)]
+
+    result = _invoke("-c", "unk-client")
+
+    assert result.exit_code == 0, result.output
+    assert [p.read_bytes() for p in _cw_files(ws)] == before
+    stderr = _whitespace_collapsed(result.stderr)
+    assert "ghost001" in stderr
+    assert str(_cw_files(ws)[0]) in stderr
+    assert str(_cw_files(ws)[1]) in stderr
+    assert len(daemon.spawn_calls) == 1
+
+
+def test_files_of_a_live_session_are_kept_and_named(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    ws = make_git_repo("ws-live-owner")
+    write_clients_yaml(ClientSpec("live-client", ws))
+    _write_hook_context_file(ws, workspace_path=ws, session_id="live0001")
+    _seed_sessions(_make_daemon_session(id="live0001", status=SessionStatus.ACTIVE))
+    before = [p.read_bytes() for p in _cw_files(ws)]
+
+    result = _invoke("-c", "live-client")
+
+    assert result.exit_code == 0, result.output
+    assert [p.read_bytes() for p in _cw_files(ws)] == before
+    stderr = _whitespace_collapsed(result.stderr)
+    assert "live0001" in stderr
+    assert "cw spawn close live0001" in stderr
+    assert len(daemon.spawn_calls) == 1
+
+
+def test_help_states_the_idle_stop_limit_and_the_file_policy() -> None:
+    result = CliRunner().invoke(main, ["orchestrator-start", "--help"])
+
+    assert result.exit_code == 0, result.output
+    text = _whitespace_collapsed(result.output)
+    for needle in (
+        "about an hour",
+        "Ctrl+T",
+        "claude agents",
+        "#4309",
+        "No Stop hook or context file is written",
+        "does NOT keep the",
+        "dangerously-load-development-channels",
+        "start a new one with",
+    ):
+        assert needle in text, needle
+    assert "respawn" not in text

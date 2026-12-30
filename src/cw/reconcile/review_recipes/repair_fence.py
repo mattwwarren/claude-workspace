@@ -46,12 +46,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from cw.models import resolve_base_branch, resolve_feature_branch
-from cw.review_approval import (
-    ApprovalInputs,
-    evaluate_review_approval,
-    resolve_row_scope_tier,
+from cw.large_tier_release import (
+    RowAttestation,
+    evaluate_large_tier_release,
+    resolve_large_tier_release,
+    row_attestation,
 )
+from cw.models import resolve_base_branch, resolve_feature_branch
+from cw.models.large_tier_release import (
+    DEFAULT_LARGE_TIER_RELEASE,
+    LargeTierRelease,
+)
+from cw.review_approval import ApprovalInputs, resolve_row_scope_tier
 from cw.review_convergence import (
     LEDGER_RELATIVE_PATH,
     TIP_CHECK_FETCH_FAILED,
@@ -91,6 +97,10 @@ class FenceSnapshot(NamedTuple):
     # Set only for a derived (unstamped) worktree: (path, branch it must be on),
     # probed after the lock before its ledger is trusted (#4040).
     derived_checkout: tuple[Path, str] | None = None
+    # ``large_tier_release`` (#4209): the lane's mode and, for ``attestation``,
+    # the row's attestation inputs. The default is today's behaviour.
+    large_tier_release: LargeTierRelease = DEFAULT_LARGE_TIER_RELEASE
+    attestation: RowAttestation | None = None
 
 
 class FenceVerdict(NamedTuple):
@@ -127,13 +137,16 @@ def build_fence_snapshot(task: TicketTask, client_cfg: ClientConfig) -> FenceSna
     so the snapshot is safe under ``sessions_lock``. A derived worktree's
     checkout is probed later, after the lock, in :func:`_load_own_ledger`.
     """
-    # task.review_attestation (#3040) is deliberately not a fence input: the
-    # fence guards the review approval; the attestation is a separate claim.
+    # task.review_attestation (#3040) is a fence input only when the lane opts
+    # in with ``large_tier_release: attestation`` (#4209); by default the fence
+    # guards the review approval and the attestation is a separate claim.
     kind = task.review_approver_kind
     worktree = resolve_task_worktree(task, client_cfg, verify_checkout=False)
     derived: tuple[Path, str] | None = None
     if worktree is not None and task.worktree_path is None:
         derived = (worktree, resolve_feature_branch(task.ticket_id, client_cfg, task))
+    release = resolve_large_tier_release(client_cfg, task.lane).mode
+    base_branch = resolve_base_branch(client_cfg, task)
     return FenceSnapshot(
         ticket_id=task.ticket_id,
         tier=resolve_row_scope_tier(task),
@@ -141,9 +154,13 @@ def build_fence_snapshot(task: TicketTask, client_cfg: ClientConfig) -> FenceSna
         review_approved_sha=task.review_approved_sha,
         clean_mode=client_cfg.review.is_clean,
         ledger_path=None if worktree is None else worktree / LEDGER_RELATIVE_PATH,
-        base_branch=resolve_base_branch(client_cfg, task),
+        base_branch=base_branch,
         default_merge_tolerance=client_cfg.review.default_merge_tolerance,
         derived_checkout=derived,
+        large_tier_release=release,
+        attestation=row_attestation(
+            task, client_cfg, worktree=worktree, base_branch=base_branch
+        ),
     )
 
 
@@ -238,18 +255,25 @@ def evaluate_repair_fence(
     *repo* is the client git dir (it shares objects with the scratch tree the
     head was built in); *origin_tip* is ``ls-remote``'s answer for the
     branch, None when it could not be read. Passes only when the approval
-    token is ``not_required`` or ``recorded`` and, in clean mode, the ledger
+    token is ``not_required``, ``recorded`` or (``large_tier_release:
+    attestation``, #4209) ``attested`` and, in clean mode, the ledger
     accepts the tip. *remap* (#2921) is applied to the ledger in clean mode
     only; a remap that makes the tip accept is returned on the verdict, never
     written here. *remap_refusal* (#3375) is why no remap was proven, shown in
     the detail. Never raises.
     """
-    approval = evaluate_review_approval(
+    approval = evaluate_large_tier_release(
         ApprovalInputs(
             snapshot.tier,
             snapshot.review_approver_kind,
             snapshot.review_approved_sha,
             snapshot.base_branch,
+        ),
+        release=snapshot.large_tier_release,
+        attestation=(
+            None
+            if snapshot.attestation is None
+            else snapshot.attestation.probe(repo=repo, head_sha=new_sha)
         ),
         repo=repo,
         head_sha=new_sha,

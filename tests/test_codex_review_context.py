@@ -3,7 +3,6 @@ assembly, incl. ``_prepare_review_pass`` (#1236)."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 from datetime import UTC, datetime
@@ -32,26 +31,16 @@ from cw.codex_review import (
     _select_reviewer_roles,
     is_test_path,
     resolve_review_config_source,
-)
-from cw.codex_review._capability import (
-    _PROBE_SENTINEL,
-    _CodexFilesystemCapability,
-    _CodexFingerprint,
+    run_review,
 )
 from cw.codex_review._context import (
-    _CAPABLE_ONLY_MARKER,
     _DELTA_MODE_MARKER,
-    _INLINED_ONLY_MARKER,
-    _OUTPUT_INSTRUCTIONS_CAPABLE,
-    _OUTPUT_INSTRUCTIONS_INLINED_ONLY,
+    _OUTPUT_INSTRUCTIONS,
     _REVIEWER_ROLE_AGENT_FILES,
     EngineRoster,
-    _load_finding_dispositions,
     _load_operator_comments,
     _load_pending_operator_comment_marker,
-    _load_voided_findings,
     _render_adjudicated_findings_block,
-    _select_output_instructions,
 )
 from cw.codex_review._context._agent_spec import TRANSITIVE_IMPACT_REVIEWER_ROLE
 from cw.codex_review._context._prompt_text import (
@@ -64,23 +53,24 @@ from cw.codex_review._context._prompt_text import (
     _OUTPUT_SPEC_PRECEDENCE,
     _TRANSITIVE_IMPACT_RESPONSIBILITY,
 )
-from cw.codex_runner import FakeCodexRunner
-from cw.events import read_events
+from cw.config import dev_queue_file
+from cw.dev_queue import load_dev_queue
 from cw.gh import AGENT_COMMENT_MARKER
-from cw.models import HOOK_CONTEXT_RELATIVE_PATH, SessionOrigin
-from cw.models.enums import OrchestratorEventType
+from cw.models import HOOK_CONTEXT_RELATIVE_PATH, QueueItemStatus, Stage
 from cw.models.operator_constraint import OperatorConstraint
+from cw.models.posted_comment import ClaimedComment
 from cw.plan_files import SMALL_TIER_MAX_FILES
-from cw.review_adjudication import render_voided_findings_block
+from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
+from cw.review_engine.constants import ENGINE_ROLE_PREAMBLE
 from cw.review_finding_dispositions import (
     FindingDisposition,
     _disposition_key,
-    disposition_event_payload,
     render_finding_disposition_block,
 )
 from cw.review_findings import CapturedDiff
 from cw.review_markers import DISPOSITION_SENTINEL, SETTLE_SECTION_HEADING
 from cw.spawn import _write_hook_context
+from cw.stage_preamble import CW_POSTS_RULE
 from cw.ticket_snapshot import (
     DEFAULT_SNAPSHOT_CONTEXT,
     SnapshotContext,
@@ -88,11 +78,14 @@ from cw.ticket_snapshot import (
     write_context_json,
 )
 from tests import _git_sandbox
+from tests._cli_review_helpers import _seed_review_row
 from tests._codex_review_helpers import (
     _doc_json,
     _finding_payload,
+    _ok_result,
     _populate_global_agents_dir,
     _seed_default_branch_config,
+    _SequencedRunner,
     _serve_comments,
     _task,
     _write,
@@ -107,12 +100,12 @@ from tests._shared.review_builders import (
 )
 from tests._shared.session_seeding import _make_ticket_task
 from tests._shared.ticket_context import make_comment, make_snapshot_from
-from tests.test_review_adjudication import _make_voided_finding
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     from cw.codex_review import _ReviewPassInputs
+    from cw.executor_diagnostics import ExecutorName
     from cw.models import TicketTask
     from cw.ticket_snapshot import TicketSnapshot
 
@@ -132,7 +125,6 @@ def _write_real_hook_context(worktree: Path, *, pending: bool) -> None:
         client="test-client",
         purpose="review",
         ticket_id="1730",
-        origin=SessionOrigin.DAEMON,
         task=_make_ticket_task(pending_operator_comment=pending),
     )
 
@@ -556,15 +548,25 @@ class TestLoadTicketContext:
         assert ticket_text is None
 
 
+def _operator_comments(
+    snapshot: TicketSnapshot | None,
+    ctx: SnapshotContext,
+    *,
+    claimed: Collection[str] = (),
+    hold: bool = False,
+) -> str | None:
+    return _load_operator_comments(snapshot, ctx, frozenset(claimed), hold)
+
+
 class TestLoadOperatorComments:
     """#1730: the comment thread of the pass's snapshot for the codex review path."""
 
     def test_returns_none_without_a_snapshot(self) -> None:
         """No readable snapshot (never fetched, or untrusted) binds nothing."""
-        assert _load_operator_comments(*thread_of(None)) is None
+        assert _operator_comments(*thread_of(None)) is None
 
     def test_returns_none_on_empty_thread(self) -> None:
-        assert _load_operator_comments(*thread_of([])) is None
+        assert _operator_comments(*thread_of([])) is None
 
     def test_skips_bodiless_comments_and_renders_the_rest(self) -> None:
         """A whitespace-only or body-less entry contributes nothing; a comment
@@ -576,16 +578,16 @@ class TestLoadOperatorComments:
                 {"body": "REAL BODY"},
             ]
         )
-        assert _load_operator_comments(snapshot, ctx) == "### unknown\nREAL BODY"
+        assert _operator_comments(snapshot, ctx) == "### unknown\nREAL BODY"
 
     def test_returns_none_when_every_comment_is_bodiless(self) -> None:
         """A thread of empty bodies is indistinguishable from no thread."""
-        assert _load_operator_comments(*thread_of([{"body": ""}])) is None
+        assert _operator_comments(*thread_of([{"body": ""}])) is None
 
     def test_joins_multiple_comments_with_blank_line(self) -> None:
         """#1730: this ticket delivers the full operator thread, not just a
         single comment -- the multi-comment join path must be covered."""
-        rendered = _load_operator_comments(
+        rendered = _operator_comments(
             *thread_of(
                 [
                     {
@@ -610,13 +612,13 @@ class TestLoadOperatorComments:
         snapshot, _ = thread_of([{"author": {"login": "op"}, "body": "BOUND"}])
         unbound = SnapshotContext(github=False)
         bound = SnapshotContext(github=False, operator_ids=("OP",))
-        assert _load_operator_comments(snapshot, unbound) is None
-        assert _load_operator_comments(snapshot, bound) == "### op\nBOUND"
+        assert _operator_comments(snapshot, unbound) is None
+        assert _operator_comments(snapshot, bound) == "### op\nBOUND"
 
     # -- #2210/#2213: pipeline-authored comments never reach the reviewer -----
 
     def _rendered(self, *bodies: str) -> str | None:
-        return _load_operator_comments(
+        return _operator_comments(
             *thread_of([{"author": {"login": "op"}, "body": body} for body in bodies])
         )
 
@@ -713,69 +715,6 @@ class TestLoadOperatorComments:
         review_text = render_verdict_comment(verdict, fix_loop_enabled=False)
         body = f"{review_text}\n\n{AGENT_COMMENT_MARKER}"
         assert self._rendered(body) is None
-
-
-class TestLoadVoidedFindings:
-    """#1814: the voided-findings sentinel read, degrading to [] throughout.
-
-    Same snapshot source and the same never-raise contract as
-    :class:`TestLoadOperatorComments` above — a Stage-3 pass without a readable
-    snapshot must still review, it just cannot honor a void it never saw.
-    """
-
-    def test_returns_empty_without_a_snapshot(self) -> None:
-        assert _load_voided_findings(*thread_of(None)) == []
-
-    def test_returns_empty_on_empty_thread(self) -> None:
-        assert _load_voided_findings(*thread_of([])) == []
-
-    def test_returns_empty_when_no_comment_carries_a_sentinel(self) -> None:
-        snapshot, ctx = thread_of([{"author": {"login": "a"}, "body": "just prose"}])
-        assert _load_voided_findings(snapshot, ctx) == []
-
-    def test_parses_the_sentinel_out_of_the_comment_thread(self) -> None:
-        entry = _make_voided_finding()
-        snapshot, ctx = thread_of(
-            [
-                {"author": {"login": "a"}, "body": "unrelated send-back"},
-                {"author": None, "body": None},
-                {
-                    "author": {"login": "b"},
-                    "body": render_voided_findings_block([entry]),
-                },
-            ]
-        )
-        assert _load_voided_findings(snapshot, ctx) == [entry]
-
-    def test_off_github_reads_only_operator_id_comments(self) -> None:
-        """#3712: off GitHub the sentinel binds only from an operator id."""
-        entry = _make_voided_finding()
-        snapshot, _ = thread_of(
-            [{"author": {"login": "b"}, "body": render_voided_findings_block([entry])}]
-        )
-        assert _load_voided_findings(snapshot, SnapshotContext(github=False)) == []
-        bound = SnapshotContext(github=False, operator_ids=("b",))
-        assert _load_voided_findings(snapshot, bound) == [entry]
-
-    def test_prepare_review_pass_carries_voided_findings(
-        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The loader's output reaches ``_ReviewPassInputs`` (#1814)."""
-        repo = make_git_repo("wt-prepare-voided")
-        entry = _make_voided_finding()
-        monkeypatch.setattr(
-            "cw.codex_review._context.core._load_voided_findings",
-            lambda *_a, **_kw: [entry],
-        )
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-voided",
-        )
-        assert prepared.voided_findings == [entry]
 
 
 class TestLoadPendingOperatorCommentMarker:
@@ -892,16 +831,17 @@ class TestLoadReviewPolicy:
             {".claude/review-policy.md": "## Code Quality Reviewer\nx"},
         )
         calls: list[str] = []
+
+        def _exists(_self: ReviewConfigSource, relpath: str) -> bool:
+            calls.append(relpath)
+            return False
+
         monkeypatch.setattr(
             ReviewConfigSource,
             "read",
             lambda _self, relpath: calls.append(relpath),
         )
-        monkeypatch.setattr(
-            ReviewConfigSource,
-            "exists",
-            lambda _self, relpath: bool(calls.append(relpath)),
-        )
+        monkeypatch.setattr(ReviewConfigSource, "exists", _exists)
         result = _load_review_policy(source, "small")
         assert result == {}
         assert calls == []
@@ -1242,6 +1182,8 @@ class TestBuildReviewerPrompt:
             pending_operator_comment=True,
         )
         assert "Pending Operator Send-Back" in banner_prompt
+        assert "A comment settles no finding" in banner_prompt
+        assert "binding" not in banner_prompt.split("Send-Back")[1].split("FOO")[0]
 
     def test_optional_sections_absent(self) -> None:
         prompt = _build_reviewer_prompt(
@@ -1420,7 +1362,7 @@ class TestBuildReviewerPrompt:
 
 
 # ---------------------------------------------------------------------------
-# Capability-driven output-instruction selection (#1709)
+# Backend-specific output instructions
 # ---------------------------------------------------------------------------
 
 
@@ -1466,56 +1408,50 @@ class TestTransitiveImpactFraming:
         assert _REVIEWER_ROLE_AGENT_FILES[_TRANSITIVE] == "sysadmin-reviewer.md"
 
 
+class TestCodexPostingRule:
+    """#4594: a codex reviewer has the user's tracker tools; cw posts."""
+
+    @staticmethod
+    def _prompt(spec: str, backend: ExecutorName) -> str:
+        return _build_reviewer_prompt(
+            "SysAdmin Reviewer",
+            agent_spec_text=spec,
+            diff=_make_diff(),
+            changed_files=["src/cw/foo.py"],
+            plan_text=None,
+            ticket_text=None,
+            project_rubrics=None,
+            repo_policy_section=None,
+            sensitive_hits=[],
+            backend=backend,
+        )
+
+    def test_codex_prompt_carries_it_once_before_the_output_instructions(self) -> None:
+        prompt = self._prompt("SPEC", "codex")
+        assert prompt.count(CW_POSTS_RULE) == 1
+        assert prompt.index(CW_POSTS_RULE) < prompt.index(_OUTPUT_INSTRUCTIONS)
+
+    def test_claude_prompt_does_not_carry_it(self) -> None:
+        assert CW_POSTS_RULE not in self._prompt("SPEC", "claude")
+
+    def test_an_engine_role_keeps_only_its_own_preamble(self) -> None:
+        prompt = self._prompt(f"{ENGINE_ROLE_PREAMBLE}\n\nSPEC", "codex")
+        assert CW_POSTS_RULE not in prompt
+        assert "push or post anything" in prompt
+
+
 class TestSelectOutputInstructions:
-    def test_capable_selects_the_capable_variant(self) -> None:
-        assert _select_output_instructions(True) is _OUTPUT_INSTRUCTIONS_CAPABLE
-
-    def test_incapable_selects_the_inlined_only_variant(self) -> None:
-        assert _select_output_instructions(False) is _OUTPUT_INSTRUCTIONS_INLINED_ONLY
-
-    def test_inlined_only_variant_is_the_back_compat_alias(self) -> None:
-        """``_OUTPUT_INSTRUCTIONS`` must stay byte-identical to the pre-#1709
-        single-variant text so the #1548 regression-lock above keeps meaning
-        what it meant."""
-        from cw.codex_review._context import _OUTPUT_INSTRUCTIONS
-
-        assert _OUTPUT_INSTRUCTIONS == _OUTPUT_INSTRUCTIONS_INLINED_ONLY
-
-    def test_both_variants_keep_the_shared_schema_and_precedence_rules(self) -> None:
-        for variant in (
-            _OUTPUT_INSTRUCTIONS_CAPABLE,
-            _OUTPUT_INSTRUCTIONS_INLINED_ONLY,
-        ):
+    def test_review_uses_available_reads_without_assuming_access(self) -> None:
+        for variant in (_OUTPUT_INSTRUCTIONS, _OUTPUT_INSTRUCTIONS_CLAUDE):
+            assert "Use repository reads where available" in variant
+            assert "probed" not in variant
             assert 'status="degraded"' in variant
             assert 'confidence: "LOW"' in variant
             assert "advisory here, not blocking" in variant
             assert "Report no prose outside the JSON object." in variant
-            # #1806: `detail` is required and non-empty whenever status is
-            # "degraded" or "failed" -- must appear in both variants.
             assert (
                 "`detail` is REQUIRED and MUST be non-empty whenever `status` "
                 'is "degraded" or "failed"' in variant
-            )
-            # #2292: sandbox baseline, non-degradation, and degraded/failed
-            # boundary clarifications -- must appear in both variants.
-            assert (
-                "This is a read-only sandbox: running the test suite, `uv`, a "
-                "linter, or a type-checker is not expected of you unless the "
-                "reviewer role's own rubric explicitly mandates that check." in variant
-            )
-            assert (
-                "Being unable to run a gate the rubric does not mandate is not "
-                'degradation — report `status="ok"` for that gate and, if useful, '
-                "note the sandbox limitation in `detail`." in variant
-            )
-            assert (
-                "Total inability to execute a mandated gate is still "
-                "`degraded`, never `failed`." in variant
-            )
-            assert (
-                '`status="failed"` is reserved for being unable to evaluate the '
-                "diff itself — the diff is missing or unreadable, a required file "
-                "is inaccessible, or your own output would be malformed." in variant
             )
 
 
@@ -1529,10 +1465,10 @@ class TestOutputSchemaRulesSandboxClarification:
         from cw.codex_review._context._prompt_text import _OUTPUT_SCHEMA_RULES
 
         assert (
-            "This is a read-only sandbox: running the test suite, `uv`, a "
-            "linter, or a type-checker is not expected of you unless the "
-            "reviewer role's own rubric explicitly mandates that check."
-            in _OUTPUT_SCHEMA_RULES
+            "Do not write; cw verifies and refuses any change. This is a review "
+            "turn: running the test suite, `uv`, a linter, or a type-checker "
+            "is not expected of you unless the reviewer role's own rubric "
+            "explicitly mandates that check." in _OUTPUT_SCHEMA_RULES
         )
         assert (
             "Being unable to run a gate the rubric does not mandate is "
@@ -1552,142 +1488,12 @@ class TestOutputSchemaRulesSandboxClarification:
         )
 
 
-class TestBuildReviewerPromptCapability:
-    """R8 anti-vacuous seam: each capability value must produce a prompt that
-    carries its own marker and NOT the other's. Either direction of regression
-    (always-capable, always-inlined) fails one of these two tests."""
-
-    def _prompt(self, *, capable: bool) -> str:
-        return _build_reviewer_prompt(
-            "SysAdmin Reviewer",
-            agent_spec_text="SPEC",
-            diff=_make_diff(),
-            changed_files=["src/cw/foo.py"],
-            plan_text=None,
-            ticket_text=None,
-            project_rubrics=None,
-            repo_policy_section=None,
-            sensitive_hits=[],
-            capable=capable,
-        )
-
-    def test_capable_prompt_grants_read_only_repo_access(self) -> None:
-        prompt = self._prompt(capable=True)
-        assert _CAPABLE_ONLY_MARKER in prompt
-        assert _INLINED_ONLY_MARKER not in prompt
-
-    def test_incapable_prompt_keeps_the_inlined_only_premise(self) -> None:
-        prompt = self._prompt(capable=False)
-        assert _INLINED_ONLY_MARKER in prompt
-        assert _CAPABLE_ONLY_MARKER not in prompt
-
-    def test_capable_defaults_to_false(self) -> None:
-        """The parameter is additive-with-default so ``TestBuildReviewerPrompt``'s
-        variant-agnostic call sites stay byte-identical; production always
-        passes it explicitly."""
-        prompt = _build_reviewer_prompt(
-            "SysAdmin Reviewer",
-            agent_spec_text="SPEC",
-            diff=_make_diff(),
-            changed_files=["src/cw/foo.py"],
-            plan_text=None,
-            ticket_text=None,
-            project_rubrics=None,
-            repo_policy_section=None,
-            sensitive_hits=[],
-        )
-        assert _INLINED_ONLY_MARKER in prompt
-
-
-def _sha256(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-def _variant_prompt(*, capable: bool) -> str:
-    """A minimal reviewer prompt built with the default backend."""
-    return _build_reviewer_prompt(
-        "SysAdmin Reviewer",
-        agent_spec_text="SPEC",
-        diff=_make_diff(),
-        changed_files=["src/cw/foo.py"],
-        plan_text=None,
-        ticket_text=None,
-        project_rubrics=None,
-        repo_policy_section=None,
-        sensitive_hits=[],
-        capable=capable,
-    )
-
-
-class TestCodexPromptBytesPinned:
-    """#2808: the codex prompt text is pinned byte for byte, so rebuilding the
-    shared schema rules from a backend-aware builder cannot change a single
-    character codex receives. Digests captured on the pre-#2808 tree."""
-
-    def test_schema_rules_bytes_are_pinned(self) -> None:
-        from cw.codex_review._context._prompt_text import _OUTPUT_SCHEMA_RULES
-
-        # re-pinned on purpose by #3996 (severity bar in the shared schema rules)
-        assert len(_OUTPUT_SCHEMA_RULES) == 2600
-        assert _sha256(_OUTPUT_SCHEMA_RULES) == (
-            "1156e6375b73ca4df253e1a0652e5f164ec96f5acb1249bab3117215debe5777"
-        )
-
-    def test_capable_variant_bytes_are_pinned(self) -> None:
-        # re-pinned on purpose by #3996 (severity bar in the shared schema rules)
-        assert _sha256(_OUTPUT_INSTRUCTIONS_CAPABLE) == (
-            "fc999687ed8f6e56031bb1b5999c816e184545a0ce32338b5486cd8a52a0acbb"
-        )
-
-    def test_inlined_only_variant_bytes_are_pinned(self) -> None:
-        # re-pinned on purpose by #3996 (severity bar in the shared schema rules)
-        assert _sha256(_OUTPUT_INSTRUCTIONS_INLINED_ONLY) == (
-            "a69ea299705b3d222e299615f9c5f4ae2e578bbe4476a74f3cda9a6f429ef6dc"
-        )
-
-    @pytest.mark.parametrize(
-        ("capable", "variant"),
-        [
-            (True, _OUTPUT_INSTRUCTIONS_CAPABLE),
-            (False, _OUTPUT_INSTRUCTIONS_INLINED_ONLY),
-        ],
-    )
-    def test_default_prompt_ends_with_the_pinned_variant(
-        self, *, capable: bool, variant: str
-    ) -> None:
-        assert _variant_prompt(capable=capable).endswith(variant)
-
-    @pytest.mark.parametrize(
-        ("capable", "variant"),
-        [
-            (True, _OUTPUT_INSTRUCTIONS_CAPABLE),
-            (False, _OUTPUT_INSTRUCTIONS_INLINED_ONLY),
-        ],
-    )
-    def test_explicit_codex_backend_prompt_ends_with_the_pinned_variant(
-        self, *, capable: bool, variant: str
-    ) -> None:
-        prompt = _build_reviewer_prompt(
-            "SysAdmin Reviewer",
-            agent_spec_text="SPEC",
-            diff=_make_diff(),
-            changed_files=["src/cw/foo.py"],
-            plan_text=None,
-            ticket_text=None,
-            project_rubrics=None,
-            repo_policy_section=None,
-            sensitive_hits=[],
-            capable=capable,
-            backend="codex",
-        )
-        assert prompt.endswith(variant)
-
-
 class TestClaudeOutputInstructions:
     """#2808: the Claude confirm reviewer returns its document through the
-    ``--json-schema`` envelope with only Read/Grep/Glob, so its prompt must not
-    tell it about codex's ``-o`` output file or a sandbox -- while still
-    carrying the shared schema/degraded/failed contract text."""
+    ``--json-schema`` envelope, so its prompt must not tell it about codex's
+    ``-o`` output file or a sandbox -- while still carrying the shared
+    schema/degraded/failed contract text. #4595: nor may it claim a tool limit
+    cw no longer applies."""
 
     def _prompt(self) -> str:
         return _build_reviewer_prompt(
@@ -1700,7 +1506,6 @@ class TestClaudeOutputInstructions:
             project_rubrics=None,
             repo_policy_section=None,
             sensitive_hits=[],
-            capable=True,
             backend="claude",
         )
 
@@ -1710,10 +1515,12 @@ class TestClaudeOutputInstructions:
         assert "output file" not in prompt
         assert "sandbox" not in prompt.lower()
 
-    def test_names_the_json_schema_channel_and_the_claude_tools(self) -> None:
+    def test_names_the_json_schema_channel_and_claims_no_tool_limit(self) -> None:
         prompt = self._prompt()
-        for token in ("--json-schema", "Read", "Grep", "Glob"):
-            assert token in prompt
+        assert "--json-schema" in prompt
+        assert "Do not write; cw verifies and refuses any change" in prompt
+        assert "no shell" not in prompt
+        assert "You have only" not in prompt
 
     def test_keeps_the_shared_contract_text(self) -> None:
         prompt = self._prompt()
@@ -1721,20 +1528,8 @@ class TestClaudeOutputInstructions:
         assert "Report no prose outside the JSON object." in prompt
         assert _OUTPUT_SPEC_PRECEDENCE in prompt
 
-    def test_carries_the_capable_marker_only(self) -> None:
-        prompt = self._prompt()
-        assert _CAPABLE_ONLY_MARKER in prompt
-        assert _INLINED_ONLY_MARKER not in prompt
-
     def test_ends_with_the_claude_variant(self) -> None:
         assert self._prompt().endswith(_OUTPUT_INSTRUCTIONS_CLAUDE)
-
-    @pytest.mark.parametrize("capable", [True, False])
-    def test_selector_ignores_capability_for_claude(self, *, capable: bool) -> None:
-        assert (
-            _select_output_instructions(capable, "claude")
-            is _OUTPUT_INSTRUCTIONS_CLAUDE
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -2055,8 +1850,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare",
         )
 
         # A python-only small-scope change selects code/sysadmin + data-safety
@@ -2091,8 +1884,6 @@ class TestPrepareReviewPass:
             repo,
             default_branch,
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-large-diff",
             delta_from_sha=delta_from_sha,
             engine_roster=engine_roster,
         )
@@ -2193,8 +1984,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-render",
         )
         assert prepared.changed_files == ("mod.py",)
         assert (
@@ -2215,8 +2004,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-shard",
         )
         empty = prepared.render_prompts(CapturedDiff(text=""), [])
         assert set(empty) == set(prepared.prompts_by_role)
@@ -2226,62 +2013,6 @@ class TestPrepareReviewPass:
                 + len("\n".join(prepared.changed_files))
                 + len(prepared.diff.text)
             )
-
-    def test_default_still_runs_the_capability_probe(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        """#2791 regression pin: no ``capability`` argument keeps the probe."""
-        repo = self._repo_with_change(make_git_repo, "wt-probe-default", None)
-        runner = FakeCodexRunner()
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=runner,
-            session_id="s-probe",
-        )
-        assert len(runner.calls) == 1
-        assert prepared.capability.capable is False
-
-    def test_a_supplied_capability_skips_the_probe(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        """#2791: the Claude confirm supplies its own capability, no runner."""
-        repo = self._repo_with_change(make_git_repo, "wt-probe-skip", None)
-        capability = _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude", "claude-tools")
-        )
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=None,
-            session_id="s-skip",
-            capability=capability,
-        )
-        assert prepared.capability is capability
-        assert all(_CAPABLE_ONLY_MARKER in p for p in prepared.prompts_by_role.values())
-
-    def test_a_supplied_capability_never_touches_a_runner(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        repo = self._repo_with_change(make_git_repo, "wt-probe-unused", None)
-        runner = FakeCodexRunner()
-        capability = _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude", "claude-tools")
-        )
-        _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=runner,
-            session_id="s-unused",
-            capability=capability,
-        )
-        assert runner.calls == []
 
     def test_default_backend_prompts_end_with_the_codex_variant(
         self, make_git_repo: Callable[[str], Path]
@@ -2293,14 +2024,10 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=None,
-            session_id="s-backend-default",
-            capability=self._claude_capability(),
         )
         assert prepared.prompts_by_role
         assert all(
-            p.endswith(_OUTPUT_INSTRUCTIONS_CAPABLE)
-            for p in prepared.prompts_by_role.values()
+            p.endswith(_OUTPUT_INSTRUCTIONS) for p in prepared.prompts_by_role.values()
         )
 
     def test_claude_backend_prompts_end_with_the_claude_variant(
@@ -2312,9 +2039,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=None,
-            session_id="s-backend-claude",
-            capability=self._claude_capability(),
             backend="claude",
         )
         assert prepared.prompts_by_role
@@ -2322,26 +2046,6 @@ class TestPrepareReviewPass:
             p.endswith(_OUTPUT_INSTRUCTIONS_CLAUDE)
             for p in prepared.prompts_by_role.values()
         )
-
-    @staticmethod
-    def _claude_capability() -> _CodexFilesystemCapability:
-        return _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude", "claude-tools")
-        )
-
-    def test_neither_runner_nor_capability_is_a_value_error(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        repo = self._repo_with_change(make_git_repo, "wt-probe-none", None)
-        with pytest.raises(ValueError, match="runner or a capability"):
-            _prepare_review_pass(
-                _task(),
-                repo,
-                "main",
-                config_branch="main",
-                runner=None,
-                session_id="s-none",
-            )
 
     def _repo_with_change(
         self, make_git_repo: Callable[[str], Path], name: str, tracker: str | None
@@ -2383,8 +2087,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1730-comments",
             snapshots=served.ctx,
         )
 
@@ -2409,8 +2111,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-fetch-once",
             snapshots=served.ctx,
         )
 
@@ -2433,8 +2133,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1730-linear",
             snapshots=served.ctx,
         )
 
@@ -2456,8 +2154,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1730-banner",
             snapshots=served.ctx,
         )
 
@@ -2480,8 +2176,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1730-no-banner",
             snapshots=served.ctx,
         )
 
@@ -2490,55 +2184,6 @@ class TestPrepareReviewPass:
             prompt = prepared.prompts_by_role[role]
             assert "SENDBACK-MARKER-1730" in prompt
             assert "Pending Operator Send-Back" not in prompt
-
-    def test_capable_probe_threads_into_every_role_prompt(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        """A runtime whose probe returns the sentinel gets the capable prompt
-        variant on EVERY selected role, and the verdict-bound capability on the
-        prepared inputs (#1709)."""
-        repo = make_git_repo("wt-prepare-capable")
-        git_in(repo, "checkout", "-b", "feature")
-        (repo / "mod.py").write_text("def broken():\n", encoding="utf-8")
-        git_in(repo, "add", "mod.py")
-        git_in(repo, "commit", "-m", "add mod.py")
-
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(stdout=f"codex\n{_PROBE_SENTINEL}\n"),
-            session_id="s-prepare-capable",
-        )
-
-        assert prepared.capability.capable is True
-        assert prepared.roles
-        for role in prepared.roles:
-            assert _CAPABLE_ONLY_MARKER in prepared.prompts_by_role[role]
-            assert _INLINED_ONLY_MARKER not in prepared.prompts_by_role[role]
-
-    def test_incapable_probe_threads_the_inlined_only_variant(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        repo = make_git_repo("wt-prepare-incapable")
-        git_in(repo, "checkout", "-b", "feature")
-        (repo / "mod.py").write_text("def broken():\n", encoding="utf-8")
-        git_in(repo, "add", "mod.py")
-        git_in(repo, "commit", "-m", "add mod.py")
-
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(stdout="NO_FILESYSTEM_ACCESS\n"),
-            session_id="s-prepare-incapable",
-        )
-
-        assert prepared.capability.capable is False
-        for role in prepared.roles:
-            assert _INLINED_ONLY_MARKER in prepared.prompts_by_role[role]
 
     def test_lint_grounding_included_when_pyproject_and_claude_md_present(
         self, make_git_repo: Callable[[str], Path]
@@ -2565,8 +2210,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare-lint-grounding",
         )
 
         assert prepared.roles
@@ -2589,8 +2232,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare-no-lint-grounding",
         )
 
         assert prepared.roles
@@ -2613,8 +2254,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare-agent-spec-repo",
         )
         for role in prepared.roles:
             _write(
@@ -2626,8 +2265,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare-agent-spec-repo",
         )
 
         assert prepared.roles
@@ -2654,8 +2291,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare-agent-spec-none",
         )
 
         assert prepared.roles
@@ -2727,8 +2362,6 @@ class TestRowConstraintsInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2964-linear",
         )
 
         assert prepared.roles
@@ -2753,8 +2386,6 @@ class TestRowConstraintsInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2964-github",
             snapshots=served.ctx,
         )
 
@@ -2762,7 +2393,8 @@ class TestRowConstraintsInReviewPrompt:
             prompt = prepared.prompts_by_role[role]
             assert self._section() in prompt
             assert "## Ticket Comments" not in prompt
-            assert AGENT_COMMENT_MARKER not in prompt
+            # The posting rule names the marker itself (#4594).
+            assert AGENT_COMMENT_MARKER not in prompt.replace(CW_POSTS_RULE, "")
 
     def test_no_constraints_leaves_the_prompt_unchanged(
         self, make_git_repo: Callable[[str], Path]
@@ -2773,16 +2405,12 @@ class TestRowConstraintsInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2964-a",
         )
         empty = _prepare_review_pass(
             _make_ticket_task(ticket_id="T-1", client="test", operator_constraints=[]),
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2964-b",
         )
 
         for role, prompt in bare.prompts_by_role.items():
@@ -2798,8 +2426,6 @@ class TestRowConstraintsInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2964-shard",
         )
         shard = prepared.render_prompts(CapturedDiff(text=""), [])
         assert shard
@@ -2877,8 +2503,6 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-decided",
         )
 
         assert prepared.roles
@@ -2900,8 +2524,6 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-order",
         )
 
         for role in prepared.roles:
@@ -2919,8 +2541,6 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-split",
         )
 
         for role in prepared.roles:
@@ -2943,8 +2563,6 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-opsonly",
         )
 
         for prompt in prepared.prompts_by_role.values():
@@ -2959,16 +2577,12 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-a",
         )
         empty = _prepare_review_pass(
             _make_ticket_task(ticket_id="T-1", client="test", operator_constraints=[]),
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-b",
         )
 
         for role, prompt in bare.prompts_by_role.items():
@@ -2984,11 +2598,6 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=None,
-            session_id="s-2984-claude",
-            capability=_CodexFilesystemCapability(
-                True, None, _CodexFingerprint(None, "claude", "claude", "claude-tools")
-            ),
             backend="claude",
         )
 
@@ -3006,8 +2615,6 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-shard",
         )
         shard = prepared.render_prompts(CapturedDiff(text=""), [])
 
@@ -3100,8 +2707,6 @@ class TestDeltaModeReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-d0",
         )
 
         assert prepared.delta_diff is None
@@ -3122,16 +2727,12 @@ class TestDeltaModeReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-d1",
         )
         delta = _prepare_review_pass(
             _task(),
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-d1",
             delta_from_sha=first,
         )
 
@@ -3169,8 +2770,6 @@ class TestDeltaModeReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-d2",
             delta_from_sha=first,
             prior_open_findings=[_make_finding(summary="STILL BROKEN HERE")],
         )
@@ -3232,6 +2831,17 @@ class TestBuildReviewerPromptDeltaKwargs:
 # ---------------------------------------------------------------------------
 
 
+#: The block an operator pasted to void a finding before #4654.
+_OLD_VOID_COMMENT = """## Voided Review Findings
+
+<!-- VOIDED-REVIEW-FINDINGS
+{"schema_version": 1, "voided": [
+  {"severity": "MUST_FIX", "file": "src/cw/foo.py", "summary": "Bug here",
+   "evidence": "def broken():", "operator_comment_id": "op@2026-08-11T02:43:30Z"}]}
+VOIDED-REVIEW-FINDINGS -->
+"""
+
+
 def _disposition_ledger(
     file: str = "src/cw/foo.py",
     summary: str = "Bug here",
@@ -3254,62 +2864,58 @@ def _disposition_ledger(
     return {key: FindingDisposition.model_validate(payload)}
 
 
-class TestLoadFindingDispositions:
-    """#1838: the disposition-marker read, degrading to {} throughout.
+class TestReportedComments:
+    """#4598: what a comment a session reported posting still does to a review."""
 
-    Same tracker gate, same fetch op, and the same never-raise contract as
-    :class:`TestLoadVoidedFindings` — a Stage-3 pass that cannot reach the
-    tracker must still review; it just cannot see an adjudication posted since
-    the last pass persisted one onto the queue row.
-    """
+    _CLAIMED = "IC_kwDORXDxKc8AAAAB5JTa6A"
+    _MCP = SnapshotContext(github=False, operator_ids=("op",))
 
-    def test_returns_empty_without_a_snapshot(self) -> None:
-        assert _load_finding_dispositions(*thread_of(None)) == ({}, [])
-
-    def test_returns_empty_when_no_comment_carries_a_sentinel(self) -> None:
-        snapshot, ctx = thread_of([{"author": {"login": "a"}, "body": "just prose"}])
-        assert _load_finding_dispositions(snapshot, ctx) == ({}, [])
-
-    def test_parses_the_sentinel_out_of_the_thread(self) -> None:
-        ledger = _disposition_ledger()
-        snapshot, ctx = thread_of(
+    def _thread(self, *bodies: str) -> tuple[TicketSnapshot | None, SnapshotContext]:
+        """One operator comment per body; the last one is the reported one."""
+        ids = [f"IC_{n}" for n in range(len(bodies) - 1)] + [self._CLAIMED]
+        return thread_of(
             [
-                {"author": {"login": "a"}, "body": "unrelated send-back"},
-                {"author": None, "body": None},
-                {
-                    "author": {"login": "b"},
-                    "body": render_finding_disposition_block(ledger),
-                },
+                {"id": cid, "author": {"login": "op"}, "body": body}
+                for cid, body in zip(ids, bodies, strict=True)
             ]
         )
-        assert _load_finding_dispositions(snapshot, ctx) == (ledger, [])
 
-    def test_a_record_failing_provenance_is_reported_not_returned(self) -> None:
-        bad = _disposition_ledger(actor="")
-        snapshot, ctx = thread_of(
-            [{"author": {"login": "b"}, "body": render_finding_disposition_block(bad)}]
+    def test_a_claimed_operator_comment_is_kept_under_a_label(self) -> None:
+        snapshot, ctx = self._thread("FIRST", "OBJECTION")
+        rendered = _operator_comments(snapshot, ctx, claimed=[self._CLAIMED])
+        assert rendered == (
+            f"### op\nFIRST\n\n### op\n{CLAIMED_COMMENT_LABEL}\nOBJECTION"
         )
-        enforceable, refused = _load_finding_dispositions(snapshot, ctx)
-        assert enforceable == {}
-        assert [(r.key, r.missing) for r in refused] == [(next(iter(bad)), ["actor"])]
 
-    def test_off_github_reads_only_operator_id_comments(self) -> None:
-        """#3712: off GitHub the marker binds only from an operator id."""
-        ledger = _disposition_ledger()
-        snapshot, _ = thread_of(
-            [
-                {
-                    "author": {"login": "b"},
-                    "body": render_finding_disposition_block(ledger),
-                }
-            ]
+    def test_hold_labels_every_comment(self) -> None:
+        snapshot, ctx = self._thread("FIRST", "OBJECTION")
+        rendered = _operator_comments(snapshot, ctx, hold=True)
+        assert rendered is not None
+        assert rendered.count(HELD_COMMENT_LABEL) == 2
+        off_github = _operator_comments(snapshot, self._MCP, hold=True)
+        assert off_github is not None
+        assert HELD_COMMENT_LABEL not in off_github
+
+    def test_the_pass_reads_the_rows_claims(
+        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The row's reported ids reach the reviewer's prompt input."""
+        repo = make_git_repo("wt-reported")
+        served = _serve_comments(
+            monkeypatch,
+            [{"id": self._CLAIMED, "author": {"login": "op"}, "body": "OBJECTION"}],
         )
-        assert _load_finding_dispositions(snapshot, SnapshotContext(github=False)) == (
-            {},
-            [],
+        task = _task()
+        task.posted_comments.append(
+            ClaimedComment(
+                comment_id=self._CLAIMED, session_id="s-0", stage=Stage.REVIEW
+            )
         )
-        bound = SnapshotContext(github=False, operator_ids=("b",))
-        assert _load_finding_dispositions(snapshot, bound) == (ledger, [])
+        prepared = _prepare_review_pass(
+            task, repo, "main", config_branch="main", snapshots=served.ctx
+        )
+        prompts = "\n".join(prepared.prompts_by_role.values())
+        assert f"{CLAIMED_COMMENT_LABEL}\nOBJECTION" in prompts
 
 
 class TestRenderAdjudicatedFindingsBlock:
@@ -3466,7 +3072,7 @@ class TestBuildReviewerPromptAdjudicatedFindings:
 
 
 class TestPrepareReviewPassFindingDispositions:
-    """#1838: the ledger is merged, prompted, and carried on the pass inputs."""
+    """#1838, #4654: the row's ledger is prompted and carried on the pass inputs."""
 
     def _repo(
         self,
@@ -3510,8 +3116,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id=f"s-2701-row-{tracker}",
         )
 
         assert prepared.finding_dispositions == ledger
@@ -3520,69 +3124,6 @@ class TestPrepareReviewPassFindingDispositions:
             assert (
                 "## Previously Adjudicated Findings" in prepared.prompts_by_role[role]
             )
-
-    @pytest.mark.parametrize(
-        ("row_at", "thread_at", "winner"),
-        [
-            ("2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z", "thread"),
-            ("2026-10-02T00:00:00Z", "2026-10-01T00:00:00Z", "row"),
-        ],
-    )
-    def test_row_and_thread_resolve_newest_wins_on_github(
-        self,
-        row_at: str,
-        thread_at: str,
-        winner: str,
-        make_git_repo: Callable[[str], Path],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """#2701 (char): a settle on the row and a GitHub marker, same key."""
-        repo = self._repo(make_git_repo, f"wt-2701-newest-{winner}")
-        row = _disposition_ledger(rationale="row decision", recorded_at=row_at)
-        thread = _disposition_ledger(
-            outcome="ACCEPTED", rationale="thread decision", recorded_at=thread_at
-        )
-        self._thread(monkeypatch, thread)
-        monkeypatch.setattr(
-            "cw.codex_background._sync_finding_dispositions_to_running_task",
-            lambda **_kwargs: None,
-        )
-
-        prepared = _prepare_review_pass(
-            _make_ticket_task(ticket_id="T-1", client="test", finding_dispositions=row),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id=f"s-2701-newest-{winner}",
-            snapshots=self._ctx,
-        )
-
-        assert prepared.finding_dispositions == (thread if winner == "thread" else row)
-
-    def test_marker_only_ledger_is_unchanged_on_github(
-        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """#2701 (char): acceptance 2, a marker with no row entry still applies."""
-        repo = self._repo(make_git_repo, "wt-2701-marker-only")
-        fresh = _disposition_ledger()
-        self._thread(monkeypatch, fresh)
-        monkeypatch.setattr(
-            "cw.codex_background._sync_finding_dispositions_to_running_task",
-            lambda **_kwargs: None,
-        )
-
-        prepared = _prepare_review_pass(
-            _make_ticket_task(ticket_id="T-1", client="test"),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2701-marker-only",
-            snapshots=self._ctx,
-        )
-
-        assert prepared.finding_dispositions == fresh
 
     def test_stored_ledger_alone_reaches_the_prompt_and_the_inputs(
         self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
@@ -3596,8 +3137,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1838-stored",
         )
 
         assert prepared.finding_dispositions == ledger
@@ -3607,28 +3146,7 @@ class TestPrepareReviewPassFindingDispositions:
                 "## Previously Adjudicated Findings" in prepared.prompts_by_role[role]
             )
 
-    def test_marker_entries_are_merged_with_the_stored_ledger(
-        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        repo = self._repo(make_git_repo, "wt-1838-merge")
-        stored = _disposition_ledger(file="src/cw/stored.py", summary="Stored bug")
-        fresh = _disposition_ledger(file="src/cw/fresh.py", summary="Fresh bug")
-        self._thread(monkeypatch, fresh)
-        prepared = _prepare_review_pass(
-            _make_ticket_task(
-                ticket_id="T-1", client="test", finding_dispositions=stored
-            ),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1838-merge",
-            snapshots=self._ctx,
-        )
-
-        assert prepared.finding_dispositions == {**stored, **fresh}
-
-    def test_no_marker_and_no_stored_ledger_leaves_the_prompt_untouched(
+    def test_no_stored_ledger_leaves_the_prompt_untouched(
         self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = self._repo(make_git_repo, "wt-1838-absent")
@@ -3637,8 +3155,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1838-absent",
         )
 
         assert prepared.finding_dispositions == {}
@@ -3648,309 +3164,177 @@ class TestPrepareReviewPassFindingDispositions:
                 not in prepared.prompts_by_role[role]
             )
 
-    def test_parsed_marker_entries_are_persisted_onto_the_running_row(
-        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("on_row", [True, False], ids=["row", "comment"])
+    def test_only_the_row_settles_a_finding(
+        self,
+        on_row: bool,
+        make_git_repo: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The merged ledger survives this session: R1's durability half."""
-        repo = self._repo(make_git_repo, "wt-1838-persist")
-        fresh = _disposition_ledger()
-        self._thread(monkeypatch, fresh)
-        calls: list[dict[str, object]] = []
-        monkeypatch.setattr(
-            "cw.codex_background._sync_finding_dispositions_to_running_task",
-            lambda **kwargs: calls.append(kwargs),
-        )
-        task = _make_ticket_task(ticket_id="T-1", client="test")
-        _prepare_review_pass(
-            task,
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1838-persist",
-            snapshots=self._ctx,
-        )
-
-        assert calls == [
-            {
-                "client_name": "test",
-                "ticket_id": "T-1",
-                "created_at": task.created_at,
-                "dispositions": fresh,
-            }
-        ]
-
-    def _thread(
-        self, monkeypatch: pytest.MonkeyPatch, *ledgers: dict[str, FindingDisposition]
-    ) -> None:
-        """Serve one marker comment per ledger as every pass's snapshot."""
-        self._ctx = _serve_comments(
+        """#4654: an operator's marker comment carries no disposition."""
+        ledger = _disposition_ledger()
+        served = _serve_comments(
             monkeypatch,
             [
                 {
                     "author": {"login": "op"},
                     "body": render_finding_disposition_block(ledger),
-                }
-                for ledger in ledgers
+                },
+                {"author": {"login": "op"}, "body": _OLD_VOID_COMMENT},
             ],
-        ).ctx
-
-    def _reverted_events(self) -> list[object]:
-        return [
-            event.payload
-            for event in read_events(
-                event_types=[OrchestratorEventType.REVIEW_FINDING_DISPOSITION_REVERTED]
-            )
-        ]
-
-    def test_a_withdrawal_arriving_from_the_thread_is_audited(
-        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """#2232 MUST_FIX 3: the sync path emits the reversal audit event.
-
-        ``cw review settle`` records one event per record it writes; this path
-        — the review pass folding the ticket thread's marker into the durable
-        ledger — recorded nothing. #2232 is what makes a withdrawal of a
-        load-bearing suppression reachable through it.
-        """
-        repo = self._repo(make_git_repo, "wt-2232-thread-revert")
-        stored = _disposition_ledger(rationale="settled in round 1")
-        key = next(iter(stored))
-        withdrawal = _disposition_ledger(
-            outcome="REVERSED",
-            rationale="the code moved, withdraw it",
-            recorded_at="2026-09-01T00:00:00Z",
         )
-        self._thread(monkeypatch, withdrawal)
-        monkeypatch.setattr(
-            "cw.codex_background._sync_finding_dispositions_to_running_task",
-            lambda **_kwargs: None,
-        )
-
-        _prepare_review_pass(
+        prepared = _prepare_review_pass(
             _make_ticket_task(
-                ticket_id="T-1", client="test", finding_dispositions=stored
+                ticket_id="T-1",
+                client="test",
+                finding_dispositions=ledger if on_row else {},
             ),
-            repo,
+            self._repo(make_git_repo, f"wt-4654-settle-{on_row}"),
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2232-thread-revert",
-            snapshots=self._ctx,
+            snapshots=served.ctx,
         )
 
-        assert self._reverted_events() == [
-            disposition_event_payload(key, withdrawal[key])
-        ]
+        assert prepared.finding_dispositions == (ledger if on_row else {})
+        for role in prepared.roles:
+            prompt = prepared.prompts_by_role[role]
+            assert ("## Previously Adjudicated Findings" in prompt) is on_row
 
-    def test_a_settle_arriving_from_the_thread_emits_no_reversal(
-        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+    def test_a_settle_made_after_the_claim_is_read_from_the_row(
+        self, make_git_repo: Callable[[str], Path], caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Only REVERSED is audited here; #2210's other two outcomes are unchanged."""
-        repo = self._repo(make_git_repo, "wt-2232-thread-settle")
-        self._thread(monkeypatch, _disposition_ledger())
-        monkeypatch.setattr(
-            "cw.codex_background._sync_finding_dispositions_to_running_task",
-            lambda **_kwargs: None,
-        )
-
-        _prepare_review_pass(
-            _make_ticket_task(ticket_id="T-1", client="test"),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2232-thread-settle",
-            snapshots=self._ctx,
-        )
-
-        assert self._reverted_events() == []
-
-    def test_a_withdrawal_already_on_the_row_is_not_re_audited(
-        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The marker is re-parsed every pass; the audited act happened once."""
-        repo = self._repo(make_git_repo, "wt-2232-thread-idempotent")
-        withdrawal = _disposition_ledger(
-            outcome="REVERSED", recorded_at="2026-09-01T00:00:00Z"
-        )
-        self._thread(monkeypatch, withdrawal)
-        monkeypatch.setattr(
-            "cw.codex_background._sync_finding_dispositions_to_running_task",
-            lambda **_kwargs: None,
-        )
-
-        _prepare_review_pass(
-            _make_ticket_task(
-                ticket_id="T-1", client="test", finding_dispositions=withdrawal
-            ),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2232-thread-idempotent",
-            snapshots=self._ctx,
-        )
-
-        assert self._reverted_events() == []
-
-    def test_a_failed_audit_write_does_not_abort_the_review_pass(
-        self,
-        make_git_repo: Callable[[str], Path],
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """Degrades where the settle command raises, for a documented reason.
-
-        There the caller can still refuse to write the marker; here the
-        operator's decision already exists durably on the ticket thread and
-        there is nothing to hold back. Parking a run over an event-store
-        OSError would trade a safe outcome for a stalled one.
-        """
-        repo = self._repo(make_git_repo, "wt-2232-thread-emit-fails")
-        withdrawal = _disposition_ledger(
-            outcome="REVERSED", recorded_at="2026-09-01T00:00:00Z"
-        )
-        key = next(iter(withdrawal))
-        self._thread(monkeypatch, withdrawal)
-        monkeypatch.setattr(
-            "cw.codex_background._sync_finding_dispositions_to_running_task",
-            lambda **_kwargs: None,
-        )
-
-        def _raise(*_args: object, **_kwargs: object) -> None:
-            msg = "event store is gone"
-            raise OSError(msg)
-
-        monkeypatch.setattr("cw.events.record_event", _raise)
+        """#4654: each pass re-reads the row; the claim-time copy is stale."""
+        ledger = _disposition_ledger()
+        _seed_review_row("T-1", "test", ledger=ledger)
         with caplog.at_level(logging.WARNING, logger="cw.codex_review._context.core"):
             prepared = _prepare_review_pass(
                 _make_ticket_task(ticket_id="T-1", client="test"),
-                repo,
+                self._repo(make_git_repo, "wt-4654-row-reread"),
                 "main",
                 config_branch="main",
-                runner=FakeCodexRunner(),
-                session_id="s-2232-thread-emit-fails",
-                snapshots=self._ctx,
             )
+        assert prepared.finding_dispositions == ledger
+        assert "could not re-read" not in caplog.text
 
-        assert prepared.finding_dispositions == withdrawal
-        warnings = [
-            r.getMessage()
-            for r in caplog.records
-            if r.levelno == logging.WARNING
-            and r.name == "cw.codex_review._context.core"
-        ]
-        assert len(warnings) == 1
-        assert "T-1" in warnings[0]
-        assert key in warnings[0]
-
-    def test_an_invalid_marker_record_never_evicts_the_stored_entry(
-        self,
-        make_git_repo: Callable[[str], Path],
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """Validate first, write second (#2210 round 3), through the real seam.
-
-        The marker is the hand-pasteable surface. A record for a key the
-        durable ledger already settled — with a LATER ``recorded_at`` that
-        would win a newest-wins merge — must not replace it, must not be
-        persisted onto the running row, must be logged once at WARNING naming
-        the ticket and key, and must come back on the pass inputs so the
-        verdict can report it.
-        """
-        repo = self._repo(make_git_repo, "wt-1838-evict")
-        stored = _disposition_ledger(rationale="the settled one")
-        key = next(iter(stored))
-        hijack = _disposition_ledger(
-            actor="", rationale="hijack", recorded_at="2099-01-01T00:00:00Z"
-        )
-        self._thread(monkeypatch, hijack)
-        calls: list[dict[str, object]] = []
-        monkeypatch.setattr(
-            "cw.codex_background._sync_finding_dispositions_to_running_task",
-            lambda **kwargs: calls.append(kwargs),
-        )
-        with caplog.at_level(logging.WARNING, logger="cw.review_finding_dispositions"):
-            prepared = _prepare_review_pass(
-                _make_ticket_task(
-                    ticket_id="T-1", client="test", finding_dispositions=stored
-                ),
-                repo,
-                "main",
-                config_branch="main",
-                runner=FakeCodexRunner(),
-                session_id="s-1838-evict",
-                snapshots=self._ctx,
-            )
-
-        assert prepared.finding_dispositions == stored
-        assert [(r.key, r.missing) for r in prepared.refused_dispositions] == [
-            (key, ["actor"])
-        ]
-        assert calls == []
-        warnings = [
-            r.getMessage()
-            for r in caplog.records
-            if r.levelno == logging.WARNING
-            and r.name == "cw.review_finding_dispositions"
-        ]
-        assert len(warnings) == 1
-        assert "T-1" in warnings[0]
-        assert key in warnings[0]
-
-    def test_only_the_enforceable_delta_is_persisted_from_a_mixed_thread(
+    def test_a_review_pass_never_writes_the_row(
         self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        repo = self._repo(make_git_repo, "wt-1838-mixed")
-        good = _disposition_ledger()
-        bad = _disposition_ledger(file="src/cw/bad.py", summary="Bad bug", actor="")
-        self._thread(monkeypatch, {**good, **bad})
-        calls: list[dict[str, object]] = []
-        monkeypatch.setattr(
-            "cw.codex_background._sync_finding_dispositions_to_running_task",
-            lambda **kwargs: calls.append(kwargs),
+        """#4654: the marker comments a pass reads are not copied to the queue."""
+        row = _seed_review_row(
+            "T-1",
+            "test",
+            ledger=_disposition_ledger(),
+            status=QueueItemStatus.RUNNING,
         )
-        prepared = _prepare_review_pass(
-            _make_ticket_task(ticket_id="T-1", client="test"),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1838-mixed",
-            snapshots=self._ctx,
+        store = dev_queue_file()
+        (stored,) = load_dev_queue().tasks
+        assert (stored.status, stored.created_at) == (row.status, row.created_at)
+        before = (store.read_bytes(), store.stat().st_mtime_ns, store.stat().st_ino)
+        other = _disposition_ledger("mod.py", "Another bug")
+        served = _serve_comments(
+            monkeypatch,
+            [
+                {
+                    "author": {"login": "op"},
+                    "body": render_finding_disposition_block(other),
+                },
+                {"author": {"login": "op"}, "body": _OLD_VOID_COMMENT},
+            ],
         )
 
-        assert prepared.finding_dispositions == good
-        assert [r.key for r in prepared.refused_dispositions] == list(bad)
-        assert [call["dispositions"] for call in calls] == [good]
+        result, verdict = run_review(
+            runner=_SequencedRunner([_ok_result() for _ in range(20)]),
+            task=_make_ticket_task(
+                ticket_id="T-1",
+                client="test",
+                stage=Stage.REVIEW,
+                scope_hint="small",
+                created_at=row.created_at,
+            ),
+            worktree=self._repo(make_git_repo, "wt-4654-no-row-write"),
+            default_branch="main",
+            base_branch="main",
+            model=None,
+            reasoning_effort=None,
+            wall_clock_budget_seconds=None,
+            session_id="s-4654-no-row-write",
+            fix_loop_enabled=False,
+            snapshots=served.ctx,
+        )
 
-    def test_a_valid_newer_marker_record_still_replaces_the_stored_entry(
+        assert verdict is not None, result.blocker
+        after = (store.read_bytes(), store.stat().st_mtime_ns, store.stat().st_ino)
+        assert after == before
+
+    def test_a_void_comment_leaves_a_matching_finding_blocking(
         self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        repo = self._repo(make_git_repo, "wt-1838-replace")
-        stored = _disposition_ledger(rationale="old")
-        newer = _disposition_ledger(rationale="new", recorded_at="2026-09-01T00:00:00Z")
-        self._thread(monkeypatch, newer)
-        monkeypatch.setattr(
-            "cw.codex_background._sync_finding_dispositions_to_running_task",
-            lambda **_kwargs: None,
+        """#4654: a void block in an operator comment suppresses nothing."""
+        repo = self._repo(make_git_repo, "wt-4654-void-comment")
+        _write(repo / "src" / "cw" / "foo.py", "def broken():\n    pass\n")
+        git_in(repo, "add", "src/cw/foo.py")
+        git_in(repo, "commit", "-m", "add foo.py")
+        served = _serve_comments(
+            monkeypatch, [{"author": {"login": "op"}, "body": _OLD_VOID_COMMENT}]
         )
+        results = [_ok_result() for _ in range(20)]
+        results[0] = _ok_result(
+            findings=[_finding_payload(line_start=1, line_end=1)],
+        )
+
+        result, verdict = run_review(
+            runner=_SequencedRunner(results),
+            task=_task(),
+            worktree=repo,
+            default_branch="main",
+            base_branch="main",
+            model=None,
+            reasoning_effort=None,
+            wall_clock_budget_seconds=None,
+            session_id="s-4654-void-comment",
+            fix_loop_enabled=False,
+            snapshots=served.ctx,
+        )
+
+        assert verdict is not None, result.blocker
+        assert verdict.blocking is True
+        assert [(af.finding.file, af.finding.summary) for af in verdict.accepted] == [
+            ("src/cw/foo.py", "Bug here")
+        ]
+        assert verdict.accepted[0].disposition != "rejected"
+
+    def test_a_withdrawal_made_after_the_claim_replaces_the_copy(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        reversal = _disposition_ledger(outcome="REVERSED")
+        _seed_review_row("T-1", "test", ledger=reversal)
         prepared = _prepare_review_pass(
             _make_ticket_task(
-                ticket_id="T-1", client="test", finding_dispositions=stored
+                ticket_id="T-1",
+                client="test",
+                finding_dispositions=_disposition_ledger(),
             ),
-            repo,
+            self._repo(make_git_repo, "wt-4654-row-reversed"),
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1838-replace",
-            snapshots=self._ctx,
         )
+        assert prepared.finding_dispositions == reversal
 
-        assert prepared.finding_dispositions == newer
-        assert prepared.refused_dispositions == []
+    def test_an_unreadable_row_falls_back_to_the_claimed_copy(
+        self, make_git_repo: Callable[[str], Path], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ledger = _disposition_ledger()
+        with caplog.at_level(logging.WARNING, logger="cw.codex_review._context.core"):
+            prepared = _prepare_review_pass(
+                _make_ticket_task(
+                    ticket_id="T-1", client="test", finding_dispositions=ledger
+                ),
+                self._repo(make_git_repo, "wt-4654-no-row"),
+                "main",
+                config_branch="main",
+            )
+        assert prepared.finding_dispositions == ledger
+        assert "could not re-read the dev-queue row" in caplog.text
 
 
 class TestPerPassSnapshotRefresh:
@@ -3987,8 +3371,6 @@ class TestPerPassSnapshotRefresh:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-3712",
             snapshots=ctx,
         )
 
@@ -4036,7 +3418,7 @@ class TestPerPassSnapshotRefresh:
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         """R6: a pass with no readable snapshot reviews with ``ticket=None``-like
-        context. No comment, void or marker binds, while the row's constraints
+        context. No comment binds, while the row's constraints
         and its durable finding dispositions still reach the prompt."""
         repo = self._repo(make_git_repo, "wt-3712-nosnap")
         ledger = _disposition_ledger()
@@ -4051,8 +3433,6 @@ class TestPerPassSnapshotRefresh:
 
         prompts = self._prompts(prepared)
         assert "## Ticket Comments" not in prompts
-        assert prepared.voided_findings == []
-        assert prepared.refused_dispositions == []
         assert prepared.finding_dispositions == ledger
         assert _ROW_CONSTRAINT in prompts
         assert "## Previously Adjudicated Findings" in prompts

@@ -29,6 +29,7 @@ from tests._clients_yaml import (
     staged_client,
     write_clients_yaml,
 )
+from tests._shared.default_paths import default_path
 
 _FOUR_STAGES = [Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE]
 
@@ -149,7 +150,7 @@ class TestRoundTrip:
             "priority": 5,
             "reap_policy": ReapPolicy.AUTO,
             "gate_recipes": {"auto_approve_clean_review": True},
-            "subagent_spawn_guard_enabled": False,
+            "disposition_drift_check_enabled": False,
             "park_on_abandoned_exit": {"park_on_abandoned_exit": True},
         }
         lane: LaneConfig | dict[str, object] = (
@@ -161,7 +162,7 @@ class TestRoundTrip:
 
         assert loaded == [LaneConfig.model_validate(fields)]
         assert loaded[0].reap_policy is ReapPolicy.AUTO
-        assert loaded[0].subagent_spawn_guard_enabled is False
+        assert loaded[0].disposition_drift_check_enabled is False
 
     def test_extra_raw_keys(self) -> None:
         write_clients_yaml(
@@ -280,27 +281,36 @@ class TestCodexFixLoopEnabledTriState:
 
 
 _FIDELITY_CASES = {
-    "tracker_gate": ClientConfig(
-        name="gated",
-        workspace_path=Path("/tmp/ws-gated"),
-        tracker_mcp_gate=TrackerMcpGateConfig(enabled=True, plugin_id="tracker@mkt"),
+    # ``tracker_mcp_gate`` is accepted on input only, so these validate a mapping.
+    "tracker_gate": ClientConfig.model_validate(
+        {
+            "name": "gated",
+            "workspace_path": Path("/tmp/ws-gated"),
+            "tracker_mcp_gate": TrackerMcpGateConfig(
+                enabled=True, plugin_id="tracker@mkt"
+            ),
+        }
     ),
     # #3055: a servers-only gate (no plugin_id) and a plugin_id+servers gate.
-    "tracker_gate_servers_only": ClientConfig(
-        name="gated-servers",
-        workspace_path=Path("/tmp/ws-gated-servers"),
-        tracker_mcp_gate=TrackerMcpGateConfig(
-            enabled=True, servers={"opencode": "linear"}
-        ),
+    "tracker_gate_servers_only": ClientConfig.model_validate(
+        {
+            "name": "gated-servers",
+            "workspace_path": Path("/tmp/ws-gated-servers"),
+            "tracker_mcp_gate": TrackerMcpGateConfig(
+                enabled=True, servers={"opencode": "linear"}
+            ),
+        }
     ),
-    "tracker_gate_plugin_and_servers": ClientConfig(
-        name="gated-both",
-        workspace_path=Path("/tmp/ws-gated-both"),
-        tracker_mcp_gate=TrackerMcpGateConfig(
-            enabled=True,
-            plugin_id="tracker@mkt",
-            servers={"opencode": "linear", "codex": "linear"},
-        ),
+    "tracker_gate_plugin_and_servers": ClientConfig.model_validate(
+        {
+            "name": "gated-both",
+            "workspace_path": Path("/tmp/ws-gated-both"),
+            "tracker_mcp_gate": TrackerMcpGateConfig(
+                enabled=True,
+                plugin_id="tracker@mkt",
+                servers={"opencode": "linear", "codex": "linear"},
+            ),
+        }
     ),
     "occupancy_false": ClientConfig(
         name="occ", workspace_path=Path("/tmp/ws-occ"), occupancy_gate_enabled=False
@@ -464,7 +474,7 @@ class TestStagedClient:
 
         assert client.blocked_result_requeue_enabled is True
         assert client.pipeline.stages == _FOUR_STAGES
-        assert client.workspace_path == Path("/tmp/ws-staged")
+        assert client.workspace_path == default_path("ws-staged")
         assert client.default_branch == "main"
         assert client.sentinel_mismatch_veto_enabled is veto
         assert ("sentinel_mismatch_veto_enabled" in _raw_entries()["c"]) is veto

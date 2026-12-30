@@ -13,6 +13,7 @@ import pytest
 
 from cw.models import Stage, TicketTask
 from cw.models.operator_constraint import OperatorConstraint
+from cw.plan_fingerprint import compute_plan_draft_fingerprint
 from cw.review_findings import (
     CapturedDiff,
     Confidence,
@@ -25,7 +26,9 @@ from cw.review_findings import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Mapping, Sequence
+
+    from cw.codex_runner import CodexRunResult
 
 
 def plan_body(*, spec: bool = True, soundness: bool = True) -> str:
@@ -36,7 +39,7 @@ def plan_body(*, spec: bool = True, soundness: bool = True) -> str:
     ``<!-- plan-soundness-reviewed: YYYY-MM-DD vN -->``. Shared by
     test_reconcile_gate_recipes.py and test_dev_queue.py (#968) — both
     modules independently need a plan-of-record body shaped for the
-    tracker-first/`.cw/plan.md`-fallback two-marker "plan reviewed" check.
+    local-then-copy two-marker "plan reviewed" check.
     """
     lines = ["# Plan — some ticket", ""]
     if spec:
@@ -67,19 +70,40 @@ def _plan_text(paths: list[str]) -> str:
     )
 
 
-def stub_fetch_plan(
+def stub_local_plan(
     monkeypatch: pytest.MonkeyPatch,
     body: str | None,
     *,
-    target: str = "cw.reconcile.gate_recipes.fetch_approved_plan_comment",
+    target: str = "cw.reconcile.gate_recipes._local_plan_body",
 ) -> None:
-    """Patch ``fetch_approved_plan_comment`` at *target* to return *body*.
+    """Patch ``_local_plan_body`` at *target* to return *body*.
 
-    Default target matches ``gate_recipes``' module-level import binding;
-    pass ``target="cw.dev_queue.lifecycle.fetch_approved_plan_comment"`` to stub the
-    binding ``_plan_is_reviewed`` reads instead (#968).
+    Default target matches ``gate_recipes``' module-level import binding; pass
+    ``target="cw.dev_queue.lifecycle._local_plan_body"`` for the binding
+    ``_plan_is_reviewed`` reads. In ``lifecycle`` the patch also reaches
+    ``_returned_plan_is_unchanged``, so a ``plan_hold`` test writes a real file.
     """
-    monkeypatch.setattr(target, lambda _ticket_id, **_k: body)
+    monkeypatch.setattr(target, lambda _task, _client_cfg: body)
+
+
+def store_plan_copy(task: TicketTask, body: str) -> None:
+    """Store *body* as cw's durable plan copy and bind *task* to it (#4600)."""
+    from cw.plan_copy import _write
+
+    fingerprint = compute_plan_draft_fingerprint(body)
+    _write(task, body, fingerprint)
+    task.plan_copy_fingerprint = fingerprint
+
+
+def stub_signed_tracker_comment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ticket carries a signed plan comment by the gh user (#4654)."""
+    comment = {"author": {"login": "op"}, "body": plan_body()}
+    monkeypatch.setattr(
+        "cw.gh.issues.fetch_issue_comments", lambda *_a, **_k: [comment]
+    )
+    monkeypatch.setattr(
+        "cw.gh.issues.current_gh_login", lambda **_k: "op", raising=False
+    )
 
 
 def _make_escalation(**overrides: object) -> EscalationMetadata:
@@ -434,3 +458,77 @@ def write_review_verdict_envelope(
         render_review_verdict_envelope(verdict, ticket_id=ticket_id), encoding="utf-8"
     )
     return path
+
+
+_OPEN_FINDINGS_HEADING = "### Open findings"
+_RESOLVED_FINDINGS_HEADING = "### Resolved findings"
+
+
+def _listed_ids(stdin: str, heading: str) -> list[str]:
+    """The ``PF-`` ids listed under *heading* in a Plan Reviewer prompt."""
+    ids: list[str] = []
+    inside = False
+    for line in stdin.splitlines():
+        if line.startswith("#"):
+            inside = line.strip() == heading
+            continue
+        if inside and line.startswith("- PF-"):
+            ids.append(line[2:].split(" ", 1)[0])
+    return ids
+
+
+def open_finding_ids(stdin: str) -> list[str]:
+    """The ``PF-`` ids a Plan Reviewer prompt lists under ``### Open findings``.
+
+    Ledger ids carry a random lineage prefix (#4254), so a scripted station
+    reply reads them from the prompt it answers.
+    """
+    return _listed_ids(stdin, _OPEN_FINDINGS_HEADING)
+
+
+def resolved_finding_ids(stdin: str) -> list[str]:
+    """The ``PF-`` ids a Plan Reviewer prompt lists under ``### Resolved findings``."""
+    return _listed_ids(stdin, _RESOLVED_FINDINGS_HEADING)
+
+
+def reviewer_reply(
+    *,
+    default_status: str = "resolved",
+    overrides: Mapping[int, str] | None = None,
+    severity: str | None = None,
+    plan_fields: Mapping[str, object] | None = None,
+    reopen: Mapping[int, str] | None = None,
+) -> Callable[[list[str], str | None], CodexRunResult]:
+    """A Plan Reviewer reply giving every listed open id a status (#4254).
+
+    *overrides* is keyed by position in the prompt's open list; *severity*
+    and *plan_fields* add one finding, as ``station_findings_doc`` does.
+    *reopen* (#4256) is keyed by position in the prompt's resolved list and
+    gives that id ``reopened`` with the mapped cause.
+    """
+    from tests._tool_fakes import station_findings_doc
+
+    def reply(_argv: list[str], stdin: str | None) -> CodexRunResult:
+        ids = open_finding_ids(stdin or "")
+        statuses: list[dict[str, object]] = [
+            {
+                "id": finding_id,
+                "status": (overrides or {}).get(index, default_status),
+                "cause": None,
+            }
+            for index, finding_id in enumerate(ids)
+        ]
+        if reopen:
+            resolved = resolved_finding_ids(stdin or "")
+            statuses.extend(
+                {"id": resolved[index], "status": "reopened", "cause": cause}
+                for index, cause in reopen.items()
+            )
+        return station_findings_doc(
+            "Plan Reviewer",
+            severity=severity,
+            plan_fields=plan_fields,
+            document_fields={"statuses": statuses},
+        )
+
+    return reply

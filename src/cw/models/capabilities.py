@@ -24,7 +24,7 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict
 
 from cw.models.bindings import Harness
-from cw.models.enums import SandboxMode, Stage
+from cw.models.enums import Stage
 
 
 class RepairEntry(StrEnum):
@@ -80,21 +80,19 @@ class BindingProbeKind(StrEnum):
 class HarnessCapabilities(BaseModel):
     """What one harness declares it supports.
 
-    ``sandbox_modes`` empty means "the harness manages its own sandbox", not
-    "cannot write". Every field is required except ``schema_version``, so a
+    Every field is required except ``schema_version``, so a
     new harness must declare everything. The two ``*_context_narrowing``
     fields declare ability only; doctor reads them and no gate does.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: int = 1
+    schema_version: int = 2
     harness: Harness
     stages: frozenset[Stage]
     skills: bool
     subagents: bool
     binding_probe: BindingProbeKind
-    sandbox_modes: frozenset[SandboxMode]
     clean_mode_review: bool
     review_engine: bool
     repair_entry: RepairEntry

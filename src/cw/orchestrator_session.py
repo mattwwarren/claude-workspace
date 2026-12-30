@@ -1,6 +1,7 @@
 """Per-session ``cw-operator`` wiring for ``cw orchestrator-start`` (#3170).
 
-The orchestrator session subscribes to the ``cw-operator`` attention channel
+With plugin-monitor delivery, a per-session Claude plugin runs a local
+attention watch. By default the session subscribes to the ``cw-operator`` channel
 through a per-session ``--mcp-config`` file instead of the repo's shared
 ``.mcp.json``, so no other session in the workspace loads the server. The file
 lives at ``<state_dir>/orchestrator/<session_id>.mcp.json``, keyed on the cw
@@ -16,6 +17,7 @@ when the server is down; the session still starts and falls back to the
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import shlex
@@ -23,9 +25,10 @@ import socket
 import subprocess
 import sys
 import urllib.parse
+import zipfile
 from typing import TYPE_CHECKING
 
-from cw.atomic import atomic_write_text
+from cw.atomic import atomic_write_bytes, atomic_write_text
 from cw.config import state_dir
 from cw.cw_operator_events_channel import BASE_URL_ENV, resolve_base_url
 
@@ -79,6 +82,48 @@ def write_orchestrator_mcp_config(session_id: str, client_name: str) -> Path:
     return path
 
 
+def _monitor_path(session_id: str) -> Path:
+    return state_dir() / _CONFIG_DIR_NAME / f"{session_id}.monitor.zip"
+
+
+def monitor_launch_args(session_id: str, client_name: str) -> list[str]:
+    """Package a client-scoped plugin for this session alone.
+
+    Claude runs the command through a shell. Pass an explicit client because
+    daemon workers do not inherit the launcher's environment, and watch every
+    lane even if a focus pointer exists. A zip keeps cleanup to one unlink.
+    """
+    command = shlex.join(
+        ["cw", "orchestrate", "watch", f"--client={client_name}", "--all-lanes"]
+    )
+    monitor = {
+        "name": "cw-attention",
+        "description": "Watch for cw tickets that need attention",
+        "command": command,
+        "when": "always",
+    }
+    manifest = {
+        "name": "cw-attention",
+        "description": "Client-scoped cw orchestrator attention monitor",
+        "version": "1.0.0",
+        "author": {"name": "claude-workspace"},
+        "experimental": {"monitors": [monitor]},
+    }
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr(".claude-plugin/plugin.json", json.dumps(manifest))
+    path = _monitor_path(session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_bytes(path, payload.getvalue())
+    return ["--agent", ORCHESTRATOR_AGENT, "--plugin-dir", str(path)]
+
+
+def remove_orchestrator_config(session_id: str) -> None:
+    """Remove either delivery artifact, including on a repeated close."""
+    remove_orchestrator_mcp_config(session_id)
+    _remove_file(_monitor_path(session_id))
+
+
 def remove_orchestrator_mcp_config(session_id: str) -> bool:
     """Remove *session_id*'s per-session MCP config; idempotent.
 
@@ -86,16 +131,14 @@ def remove_orchestrator_mcp_config(session_id: str) -> bool:
     ``False`` when the unlink failed. A failure is logged and swallowed: the
     file is a small leftover, never a reason to fail a ``cw spawn close``.
     """
-    path = orchestrator_mcp_config_path(session_id)
+    return _remove_file(orchestrator_mcp_config_path(session_id))
+
+
+def _remove_file(path: Path) -> bool:
     try:
         path.unlink(missing_ok=True)
     except OSError as exc:
-        logger.warning(
-            "could not remove orchestrator MCP config %s for session %s: %s",
-            path,
-            session_id,
-            exc,
-        )
+        logger.warning("could not remove orchestrator config %s: %s", path, exc)
         return False
     return True
 
@@ -107,8 +150,11 @@ def orchestrator_launch_args(config_path: Path) -> list[str]:
         ORCHESTRATOR_AGENT,
         "--mcp-config",
         str(config_path),
-        "--dangerously-load-development-channels",
-        ORCHESTRATOR_CHANNEL,
+        # Why: the flag is variadic (`<servers...>`), and these args sit directly
+        # before the positional launch prompt, so a separate value token would
+        # let it consume the prompt. One =-joined token cannot (the same shape
+        # as build_disallowed_tools_arg, #733).
+        f"--dangerously-load-development-channels={ORCHESTRATOR_CHANNEL}",
     ]
 
 
@@ -154,6 +200,35 @@ def unreachable_warning(base_url: str) -> str:
         f"warning: cw-operator channel server not reachable at {base_url}; "
         f"start it with: {serve}. The session will still start and falls back "
         "to the cw orchestrate watch Monitor."
+    )
+
+
+def unconfirmed_delivery_notice(client_name: str) -> str:
+    """The stdout notice printed after every channel launch (#4031).
+
+    Whether ``claude --bg`` honours the development-channel flag is untested, so
+    the launcher says so instead of implying that pushes will arrive.
+    """
+    config = build_orchestrator_mcp_config(client_name, resolve_base_url())
+    command = shlex.join(
+        [
+            "claude",
+            "--mcp-config",
+            json.dumps(config, separators=(",", ":")),
+            f"--dangerously-load-development-channels={ORCHESTRATOR_CHANNEL}",
+        ]
+    )
+    return (
+        "Push delivery is unconfirmed for this background launch (#4031). Do not "
+        "rely on its pushes alone; read state with: "
+        f"cw dev-queue tasks -c {client_name}\n"
+        "To check delivery: a 'Channel notifications skipped' line in the "
+        f"session's MCP log (mcp-logs-{ORCHESTRATOR_MCP_SERVER}/ under the Claude "
+        "Code cache directory) means pushes are being dropped. No such line does "
+        f'not prove delivery; a <channel source="{ORCHESTRATOR_MCP_SERVER}"> turn '
+        "in the session does.\n"
+        "An interactive session is known to deliver pushes. To start one: "
+        f"{command}"
     )
 
 

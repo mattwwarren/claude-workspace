@@ -1,6 +1,6 @@
 # Nightly (opencode CLI contract integration) — #1671 R5
 #
-# Live contract suite that drives the real `opencode run --format json --pure`
+# Live contract suite that drives the real `opencode run --format json`
 # CLI to pin cw's opencode JSONL harvest contract against actual CLI behavior.
 # Separate from nightly-codex.yml (which exercises the codex review backend)
 # and nightly-native.yml (which exercises the claude --bg daemon).

@@ -18,13 +18,17 @@ from cw.dev_queue.dispositions import (
     BINDING_UNBOUND_DISPOSITION,
     BINDING_UNREACHABLE_DISPOSITION,
     FINALIZE_GATE_HELD_DISPOSITION,
+    GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
     LEGACY_ADOPT_PR_NOT_GREEN_DISPOSITION,
+    PLAN_COPY_WRITE_FAILED_DISPOSITION,
     REVIEW_APPROVAL_GATE_DISPOSITION,
     REVIEW_CAPABILITY_UNMET_DISPOSITION,
-    REVIEW_ENGINE_MODIFIED_DISPOSITION,
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
+    STAGE_STOP_HELD_DISPOSITION,
+    STAGE_STOP_UNENFORCEABLE_DISPOSITION,
     STALE_DISPATCH_GATE_DISPOSITION,
+    WORKTREE_SETUP_FAILED_DISPOSITION,
 )
 from cw.models import DispatchSkipReason
 from cw.models.enums import DEPENDENCY_HOLD_DISPOSITION
@@ -116,8 +120,18 @@ _OPERATOR_GATED_PARK_DISPOSITIONS: frozenset[str] = frozenset(
         # #3790: the claim-time capability park. Clears only by fixing config
         # and requeuing, so a reap revert would re-park it into the same refusal.
         REVIEW_CAPABILITY_UNMET_DISPOSITION,
-        REVIEW_ENGINE_MODIFIED_DISPOSITION,
         REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
+        # #4445: waits on the operator fixing the setup command or environment;
+        # a reap revert would run the same failing setup again.
+        WORKTREE_SETUP_FAILED_DISPOSITION,
+        # #4600: waits on the operator fixing the cw state directory; a reap
+        # revert would re-run a finished plan stage into the same failed write.
+        PLAN_COPY_WRITE_FAILED_DISPOSITION,
+        # #4420: an operator stop waits on `cw dev-queue approve`, and an
+        # unenforceable one on a config fix; a reap revert would only re-run a
+        # finished stage, or re-park the row into the same refusal.
+        STAGE_STOP_HELD_DISPOSITION,
+        STAGE_STOP_UNENFORCEABLE_DISPOSITION,
         # RFC 0019 H2b (#3744): the binding reachability parks. The reader
         # canonicalizes first, so a persisted legacy tracker_mcp_gate row
         # (TRACKER_MCP_GATE_DISPOSITION, read as binding_unreachable) stays
@@ -126,6 +140,7 @@ _OPERATOR_GATED_PARK_DISPOSITIONS: frozenset[str] = frozenset(
         BINDING_UNREACHABLE_DISPOSITION,
         BINDING_TOOL_MISSING_DISPOSITION,
         GATE_TIMEOUT_DISPOSITION,
+        GATE_NOT_RUN_DISPOSITION,
         AWAITING_CI_EVIDENCE_DISPOSITION,
     }
 )
@@ -167,7 +182,7 @@ _WEDGE_ACTIVE_DAEMON_STALE_NO_SENTINEL = "wedge/active-daemon-stale-no-sentinel"
 # against the client ceiling. Advisory only (ADR-0014): the eligibility test is
 # absence plus elapsed time, with no roster, PID, or terminal-result evidence,
 # so --reap never mutates it; the recipe names `cw spawn close <id>` instead.
-# For aider/opencode sessions it names stopping the process first (#2663):
+# For opencode sessions it names stopping the process first (#2663):
 # `cw spawn close` alone does not stop a fire-and-forget worker.
 _WEDGE_ACTIVE_NULL_LIVENESS_ORPHAN = "wedge/active-null-liveness-orphan"
 

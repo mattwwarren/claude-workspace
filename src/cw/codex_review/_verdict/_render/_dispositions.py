@@ -25,14 +25,14 @@ _REFUSED_DISPOSITION_NOTE = (
     "These recorded dispositions were IGNORED, not applied. Each is missing "
     "provenance that `cw review settle` always records, and a suppression "
     "that cannot say who settled the finding, when, against what code and "
-    f"why is not an audit record. Hand-authoring a `{DISPOSITION_SENTINEL}` "
-    "block is unsupported — `cw review settle` "
+    f"why is not an audit record. A `{DISPOSITION_SENTINEL}` block in a ticket "
+    "comment settles nothing — `cw review settle` "
     "is the only supported producer, because it is the only path that records "
     "provenance and refuses to run inside a dispatch worker. Re-settle each "
     "finding below with `cw review settle <file> --reason '<why>' --ticket "
     "<ticket> -c <client>`: that records the decision on the cw dev-queue row "
-    "and queues the disposition marker as the ticket's own comment through "
-    "the outbox."
+    "and prints the disposition block, a human-readable mirror you may post "
+    "with your tracker's own tool."
 )
 # Bounded for the same reason the settle section is: the rest of the comment
 # needs the remaining budget, and GitHub caps a body at 65,536 characters. A

@@ -201,6 +201,25 @@ def test_codex_fix_gate_slow_event_round_trips_and_is_cli_recordable(
     assert etype not in _DEFAULT_OPERATOR_EVENT_TYPES
 
 
+def test_read_only_role_refused_event_round_trips_and_is_cli_recordable(
+    tmp_events_dir: Path,
+) -> None:
+    """#4249: the read-only guard's refusal is a first-class, non-paging member."""
+    from cw.cli.queues import _VALID_EVENT_TYPES
+    from cw.models.orchestrator_config.operator_forward import (
+        _DEFAULT_OPERATOR_EVENT_TYPES,
+    )
+
+    etype = OrchestratorEventType.READ_ONLY_ROLE_REFUSED
+    assert etype.value == "read_only_role.refused"
+    ev = events_record_event(etype, {"ticket_id": "T-4249"}, correlation_id="T-4249")
+    restored = OrchestratorEvent.model_validate_json(ev.model_dump_json())
+    assert restored.type is etype
+    assert restored.correlation_id == "T-4249"
+    assert "read_only_role.refused" in _VALID_EVENT_TYPES
+    assert etype not in _DEFAULT_OPERATOR_EVENT_TYPES
+
+
 def test_orchestrator_event_defaults() -> None:
     """OrchestratorEvent auto-generates id, created_at, and defaults payload."""
     event = OrchestratorEvent(type=OrchestratorEventType.PR_REGISTERED)
@@ -1061,6 +1080,23 @@ def test_read_events_unknown_type_line_skipped_with_warning(
     warning_records = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warning_records) == 1
     assert "future.event.type" in warning_records[0].message
+
+
+def test_read_events_skips_a_removed_engine_allowed_line(
+    tmp_events_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An old log's ``review.engine_allowed`` line no longer parses: it is skipped."""
+    ev1 = events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    _append_raw_event(tmp_events_dir / "inbox.jsonl", type="review.engine_allowed")
+    ev2 = events_record_event(OrchestratorEventType.PR_MERGED, {"n": 2})
+
+    with caplog.at_level(logging.WARNING, logger="cw.events"):
+        result = read_events()
+
+    assert [e.id for e in result] == [ev1.id, ev2.id]
+    warning_records = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warning_records) == 1
+    assert "review.engine_allowed" in warning_records[0].message
 
 
 def test_read_events_multiple_unknown_types_single_summary_warning(
@@ -5176,6 +5212,31 @@ def test_dispatch_restart_stalled_event_round_trips_and_is_cli_recordable(
     assert restored.type is etype
     assert restored.payload["child_pid"] == 42
     assert "dispatch.restart_stalled" in _VALID_EVENT_TYPES
+    assert etype not in _DEFAULT_OPERATOR_EVENT_TYPES
+
+
+def test_dispatch_channel_down_event_round_trips_and_is_cli_recordable(
+    tmp_events_dir: Path,
+) -> None:
+    """#4358: a channel server ``cw up`` stopped restarting; non-paging."""
+    from cw.cli.queues import _VALID_EVENT_TYPES
+    from cw.models.orchestrator_config.operator_forward import (
+        _DEFAULT_OPERATOR_EVENT_TYPES,
+    )
+
+    etype = OrchestratorEventType.DISPATCH_CHANNEL_DOWN
+    assert etype.value == "dispatch.channel_down"
+    payload = {
+        "channel": "queue-channel",
+        "child_returncode": 1,
+        "failed_starts": 3,
+        "reason": "restart_budget_exhausted",
+    }
+    ev = events_record_event(etype, payload)
+    restored = OrchestratorEvent.model_validate_json(ev.model_dump_json())
+    assert restored.type is etype
+    assert restored.payload == payload
+    assert "dispatch.channel_down" in _VALID_EVENT_TYPES
     assert etype not in _DEFAULT_OPERATOR_EVENT_TYPES
 
 

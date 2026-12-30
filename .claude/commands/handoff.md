@@ -5,7 +5,7 @@ argument-hint: [--reason <context|debug-fork|scope>]
 
 # Session Handoff
 
-Generate a structured handoff document when a session can't continue normally. Use this instead of `/session-done` when you're forced to stop due to constraints.
+Generate a structured handoff document when a session can't continue normally.
 
 ## Usage
 
@@ -20,8 +20,8 @@ Generate a structured handoff document when a session can't continue normally. U
 
 | Situation | Command |
 |-----------|---------|
-| Work complete | Use `/session-done` instead |
-| Good stopping point | Use `/session-done` instead |
+| Work complete | Record the outcome on the ticket |
+| Good stopping point | Update the plan with the next step |
 | Context at 80%+ | `/handoff --reason context` |
 | Debug attempts >= 2 failed | `/handoff --reason debug-fork` |
 | Scope exploded beyond task | `/handoff --reason scope` |
@@ -107,4 +107,4 @@ When the session being handed off is an orchestrator, list the live tickets and 
 
 ## Related Skills
 
-- `/session-done` - Normal session wrap-up (work complete)
+- `/orchestrate-sprint` resumes monitoring for a sprint handed to another operator.

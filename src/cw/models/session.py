@@ -19,15 +19,16 @@ from cw.models.enums import (
     LastResultSource,
     LivenessBucket,
     ReapReason,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
 )
 from cw.models.usage import SessionUsage
 
-# The fire-and-forget backends that record a LocalLivenessHandle. A narrow
-# subset of cw.executor_diagnostics.ExecutorName, defined here because that
+# The fire-and-forget backends that record a LocalLivenessHandle ("aider" is a
+# legacy persisted value from the removed aider backend, #3995, and the default
+# for handles that predate the field). A narrow subset of
+# cw.executor_diagnostics.ExecutorName, defined here because that
 # module imports cw.config (which imports cw.models) — importing it would
 # break this package's DAG-leaf property. "codex" (RFC 0014 A1, #2387) is
 # harvested by an audited clean-requeue gate, not a result synthesizer.
@@ -76,13 +77,11 @@ class Session(BaseModel):
     client: str
     purpose: SessionPurpose
     status: SessionStatus = SessionStatus.ACTIVE
-    origin: SessionOrigin = SessionOrigin.USER
     workspace_path: Path
     worktree_path: Path | None = None
     branch: str | None = None
     surface_ref: str | None = None
     claude_session_id: str | None = None
-    auto_backgrounded: bool = False
     # #3789: set only by ``cw orchestrator-start`` (never inferred from name,
     # prompt or purpose). A registered orchestrator is exempt from
     # counts_toward_client_ceiling. Defaulted, so old rows load False and no
@@ -119,15 +118,8 @@ class Session(BaseModel):
     # constructs a brand-new Session object, so a fresh episode starts back at 0
     # for free. Same per-session latch shape as consecutive_park_vetoes above.
     consecutive_sentinel_mismatch_vetoes: int = 0
-    backgrounded_at: datetime | None = None
-    resumed_at: datetime | None = None
-    # #3339 — stamped under sessions_lock at the moment a fresh-spawn row that
-    # carries a surface_ref is appended to state (after spawn_bg and its
-    # roster-registration poll returned). started_at is stamped earlier, at
-    # Session() creation, and must not move: it floors transcript location and
-    # event reads. None for older sessions and for resumes (resumed_at covers
-    # those). Read only by session_may_postdate_roster. No schema bump: the
-    # field is defaulted (precedent #2437).
+    # Commit time of the current surface, whether first spawned or rebound
+    # by the resume trigger. Keep started_at as the transcript search floor.
     surface_bound_at: datetime | None = None
     completed_reason: CompletionReason | None = None
     completed_at: datetime | None = None
@@ -171,11 +163,12 @@ class Session(BaseModel):
     # RFC 0005 A1 — dormant; tracks which pipeline stage spawned this session.
     # None for sessions not spawned by the staged pipeline (GitHub #612).
     stage: Stage | None = None
-    # RFC 0005 F3 — process-liveness handle for a fire-and-forget LocalExecutor
-    # aider subprocess. Set when LocalExecutor.spawn() launches aider and leaves
-    # the session ACTIVE; reconcile/local harvest reads it to detect the dead
-    # process and synthesize the git-based completion. None for every non-LOCAL
-    # session (surface_ref-backed sessions use daemon-roster liveness). See #888.
+    # RFC 0005 F3 — process-liveness handle for a fire-and-forget opencode or
+    # codex subprocess (a persisted "aider" backend value is legacy, #3995). Set
+    # when the executor's spawn() launches the process and leaves the session
+    # ACTIVE; reconcile/local harvest reads it to detect the dead process.
+    # None for every session without such a process (surface_ref-backed
+    # sessions use daemon-roster liveness). See #888.
     local_liveness: LocalLivenessHandle | None = None
     # RFC 0008 W2 — latched transcript-staleness bucket, edge-triggered by
     # cw.reconcile.liveness on each crossing (no per-observation counter, unlike
@@ -242,7 +235,6 @@ def counts_toward_client_ceiling(session: Session, client_name: str) -> bool:
     """
     return (
         session.client == client_name
-        and session.origin == SessionOrigin.DAEMON
         and session.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
         and not session.is_orchestrator
     )

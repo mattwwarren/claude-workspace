@@ -24,17 +24,20 @@ from cw.auto_dev_result import (
     Scope,
 )
 from cw.auto_dev_result.schema._vocab import EMPTY_DIFF_STATUS
+from cw.blocked_result import BLOCKED_RESULT_SCHEMA_VERSION, make_blocked, resolve_tier
 from cw.codex_review._const import (
     _CODEX_FINALIZE_BLOCKED_NEXT_ACTIONS,
     _CODEX_IMPL_BLOCKED_NEXT_ACTIONS,
     _CODEX_PLAN_BLOCKED_NEXT_ACTIONS,
     _CODEX_REVIEW_BLOCKED_NEXT_ACTIONS,
+    CODEX_ERROR,
     CODEX_MUST_FIX_FINDINGS,
     CODEX_MUST_FIX_MECHANICALLY_REJECTED,
     CODEX_REVIEW_PARTIAL,
     CODEX_REVIEW_UNPARSEABLE,
     CODEX_REVIEWER_FAILURE_DISCARDED_FINDINGS,
     CODEX_REVIEWER_LABEL,
+    CODEX_USAGE_LIMIT,
     STAGE1_PLAN,
     STAGE2_IMPL,
     STAGE3_REVIEW,
@@ -51,13 +54,12 @@ from cw.codex_review._verdict._health import (
     _has_transient_failure,
 )
 from cw.codex_review._verdict._render import render_verdict_comment
-from cw.local_runner import _SCHEMA_VERSION, make_blocked, resolve_tier
 from cw.plan_files import (
     parse_plan_files_modified,
     parse_plan_scope_tier,
     resolve_review_scope_tier,
 )
-from cw.review_adjudication import apply_voided_suppression
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE, SNAPSHOT_FAILED
 from cw.review_finding_dispositions import suppress_adjudicated_findings
 from cw.review_findings import (
     consolidate_verdict,
@@ -71,9 +73,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.auto_dev_result import StageReached
-    from cw.codex_review._capability import _CodexFilesystemCapability
     from cw.models import TicketTask
-    from cw.review_adjudication import VoidedFinding
     from cw.review_finding_dispositions import FindingDisposition
     from cw.review_findings import (
         AgentSpecStatus,
@@ -85,7 +85,6 @@ if TYPE_CHECKING:
         ReviewerRunMetrics,
         ReviewVerdict,
     )
-    from cw.review_markers import RefusedDisposition
 
 _log = logging.getLogger(__name__)
 
@@ -101,32 +100,12 @@ _SCOPE_TIER_UNRESOLVABLE = "scope_tier_unresolvable"
 _REVIEW_OPERATOR_ACTIONABLE = REVIEW_OPERATOR_ACTIONABLE_BLOCKER_REASON
 
 
-def _with_capability(
-    verdict: ReviewVerdict, capability: _CodexFilesystemCapability | None
-) -> ReviewVerdict:
-    """Return *verdict* with the probed capability mode recorded on it (#1709).
-
-    ``consolidate_verdict`` is executor-neutral and knows nothing about codex
-    sandboxes, so the two fields are stamped on afterwards rather than threaded
-    through it. ``None`` in, unchanged verdict out — a caller that never probed
-    must not be reported as having run in some mode.
-    """
-    if capability is None:
-        return verdict
-    return verdict.model_copy(
-        update={
-            "capability_mode": "capable" if capability.capable else "degraded",
-            "capability_reason": capability.reason,
-        }
-    )
-
-
 def _with_agent_spec_status(
     verdict: ReviewVerdict, agent_spec_status: list[AgentSpecStatus] | None
 ) -> ReviewVerdict:
     """Return *verdict* with the per-role agent-spec resolution stamped on it.
 
-    Same shape and same reason as :func:`_with_capability` (#1773):
+    Per-role resolution (#1773):
     ``consolidate_verdict`` is executor-neutral and knows nothing about where
     ``.claude/agents/`` lives, so the record is stamped on afterwards. ``None``
     in, unchanged verdict out — a caller that resolved no specs must not be
@@ -174,7 +153,7 @@ def make_codex_blocked(
 ) -> AutoDevResult:
     """Codex-subsystem-owned blocked-result constructor (#1842).
 
-    Thin wrapper around ``local_runner.make_blocked()`` that permanently
+    Thin wrapper around ``cw.blocked_result.make_blocked()`` that permanently
     bakes in ``next_actions=_CODEX_REVIEW_BLOCKED_NEXT_ACTIONS`` — every
     Codex-subsystem call site uses this instead of raw ``make_blocked()``
     so a new Codex-subsystem call site inherits the correct label by
@@ -293,12 +272,12 @@ def _empty_diff_result(
 ) -> AutoDevResult:
     """The ``empty_diff_blocked`` result for a clean pass over a 0/0 diff (#1870).
 
-    ``Scope.tier`` keeps the hint-only :func:`~cw.local_runner.resolve_tier`:
+    ``Scope.tier`` keeps the hint-only :func:`~cw.blocked_result.resolve_tier`:
     the result blocks whatever the tier is, so nothing ships on it (#2767
     classifies this call site non-ship-path).
     """
     return AutoDevResult(
-        schema_version=_SCHEMA_VERSION,
+        schema_version=BLOCKED_RESULT_SCHEMA_VERSION,
         ticket_id=task.ticket_id,
         status=EMPTY_DIFF_STATUS,
         stage_reached=STAGE3_REVIEW,
@@ -397,6 +376,74 @@ def _tier_unresolvable_result(
     )
 
 
+def _no_review_result(
+    *,
+    task: TicketTask,
+    worktree: Path,
+    documents: list[ReviewerFindingsDocument],
+    failures: list[ReviewerRunFailure],
+    session_id: str,
+) -> AutoDevResult | None:
+    """The verdict-less block, or ``None`` when the round can be synthesized.
+
+    A role the read-only guard refused (#4249) outranks every document: the
+    round blocks ``read_only_role_wrote``, non-retryable, with that failure's
+    detail only (role, HEAD change, paths). A role that hit the codex usage
+    limit (#4171) blocks ``codex_usage_limit``, retryable, whatever documents
+    other roles wrote. Otherwise zero documents block
+    ``CODEX_REVIEW_UNPARSEABLE`` with the failures folded into the details.
+    """
+    refused = next(
+        (failure for failure in failures if failure.reason == READ_ONLY_ROLE_WROTE),
+        None,
+    )
+    if refused is not None:
+        return make_codex_blocked(
+            ticket_id=task.ticket_id,
+            worktree=worktree,
+            reason=READ_ONLY_ROLE_WROTE,
+            details=refused.detail,
+            retry_eligible=False,
+        )
+    snapshot_failed = next(
+        (
+            failure
+            for failure in failures
+            if failure.reason
+            == CODEX_ERROR  # A sharded round prefixes the detail with its shard number.
+            and failure.detail.endswith(SNAPSHOT_FAILED)
+        ),
+        None,
+    )
+    if snapshot_failed is not None:
+        return make_codex_blocked(
+            ticket_id=task.ticket_id,
+            worktree=worktree,
+            reason=CODEX_ERROR,
+            details=SNAPSHOT_FAILED,
+        )
+    if any(failure.reason == CODEX_USAGE_LIMIT for failure in failures):
+        # #4171: a usage limit discards the whole round, documents included;
+        # a partial or unparseable verdict would park the row for an operator
+        # when the hold and requeue re-run it once the limit resets.
+        return make_codex_blocked(
+            ticket_id=task.ticket_id,
+            worktree=worktree,
+            reason=CODEX_USAGE_LIMIT,
+            details=_format_failures_detail(failures, session_id=session_id),
+            retry_eligible=True,
+        )
+    if documents:
+        return None
+    return make_codex_blocked(
+        ticket_id=task.ticket_id,
+        worktree=worktree,
+        reason=CODEX_REVIEW_UNPARSEABLE,
+        details=_format_failures_detail(failures, session_id=session_id),
+        retry_eligible=_has_transient_failure(failures) or None,
+    )
+
+
 def synthesize_codex_review_result(
     *,
     task: TicketTask,
@@ -409,12 +456,9 @@ def synthesize_codex_review_result(
     default_branch: str,
     fix_loop_enabled: bool,
     metrics_by_role: dict[str, ReviewerRunMetrics] | None = None,
-    capability: _CodexFilesystemCapability | None = None,
     agent_spec_status: list[AgentSpecStatus] | None = None,
     review_config: ReviewConfigStatus | None = None,
-    voided_findings: list[VoidedFinding] | None = None,
     finding_dispositions: dict[str, FindingDisposition] | None = None,
-    refused_dispositions: list[RefusedDisposition] | None = None,
     claim_tier_enabled: bool = False,
     disposition_drift_check_enabled: bool = True,
     pre_validation_rejected: list[RejectedFinding] | None = None,
@@ -424,6 +468,10 @@ def synthesize_codex_review_result(
     """Map consolidated review documents to a typed AutoDevResult.
 
     Disposition:
+    - a role the read-only guard refused (#4249) → blocked/read_only_role_wrote,
+      ``retry_eligible=False``, no verdict, whatever documents other roles wrote.
+    - a role hit the codex usage limit (#4171) → blocked/codex_usage_limit,
+      ``retry_eligible=True``, no verdict, whatever documents other roles wrote.
     - zero documents (all roles failed/skipped) → blocked/CODEX_REVIEW_UNPARSEABLE,
       with ``failures`` folded into ``details`` and ``retry_eligible=True`` when
       at least one failure is transient (``codex_timeout``/``budget_exhausted``/
@@ -482,16 +530,9 @@ def synthesize_codex_review_result(
     is built there, so the telemetry has nowhere to attach. Nothing in the
     disposition table or :func:`_derive_health` reads it (R2).
 
-    ``capability`` (#1709) is the probed filesystem-capability verdict the
-    reviewer prompts were built against. Same shape and same non-influence as
-    ``metrics_by_role``: recorded onto the ``ReviewVerdict``, never read by the
-    disposition table or :func:`_derive_health`. It is optional so callers with
-    no such concept (and the direct-synthesis tests) record nothing rather than
-    a mode nobody probed.
-
     ``agent_spec_status`` (#1773) is the per-role agent-spec resolution record
     the reviewer prompts were built from. Same shape and same non-influence as
-    ``capability``: recorded onto the ``ReviewVerdict`` (and from there onto
+    ``metrics_by_role``: recorded onto the ``ReviewVerdict`` (and from there onto
     the rendered comment), never read by the disposition table or
     :func:`_derive_health` — a reviewer that ran unspecified still produced a
     document, and its degradation is reported, not adjudicated here.
@@ -502,30 +543,15 @@ def synthesize_codex_review_result(
     ``ReviewVerdict`` and rendered into the comment, never read by the
     disposition table or :func:`_derive_health`.
 
-    ``voided_findings`` (#1814) is the operator-settled REJECT record fetched
-    off the ticket thread. Unlike every optional argument above it is NOT
-    merely recorded: a matching re-derived finding is stamped
+    ``finding_dispositions`` (#1838) is the cross-round adjudication ledger on
+    the dev-queue row. Unlike every optional argument above it is NOT merely
+    recorded: a re-derived finding matching a REJECTED entry is stamped
     ``disposition="rejected"`` and drops out of ``must_fix``/``blocking``
     before the disposition table below is consulted. It has to be applied here
     rather than at either call site because both of them — ``core.run_review``
     and the fix loop's ``_rereview`` — reach the blocking check through this
-    function, and a suppression applied at only one would let the same voided
+    function, and a suppression applied at only one would let the same settled
     finding re-park the run from the other.
-
-    ``finding_dispositions`` (#1838) is the cross-round adjudication ledger,
-    and is applied the same way and in the same place as ``voided_findings``
-    directly above — a matching REJECTED entry is stamped
-    ``disposition="rejected"`` before the disposition table is consulted. It is
-    a SECOND suppression mechanism, not a replacement: a void is
-    evidence-anchored and lapses when the code moves, an adjudication is
-    fingerprint-keyed and does not. Applied here for the identical reason —
-    both call sites reach the blocking check through this function.
-
-    ``refused_dispositions`` (#2210 round 3) are the marker records the write
-    path refused for failing provenance. They never entered
-    ``finding_dispositions``, so they are forwarded to
-    ``suppress_adjudicated_findings`` to be reported on the verdict beside the
-    refusals it derives from the ledger itself.
 
     ``claim_tier_enabled`` (#2210) arms that ledger's fuzzy second matching
     tier for this pass. Default False — the fail-safe floor — so a call path
@@ -537,7 +563,7 @@ def synthesize_codex_review_result(
 
     ``pre_validation_rejected`` (#2029) is the findings ``run_codex_roles``
     rescued out of their documents at parse time, threaded straight into
-    :func:`consolidate_verdict`. Like ``voided_findings`` and unlike the purely
+    :func:`consolidate_verdict`. Like ``finding_dispositions`` and unlike the purely
     recorded arguments above, it is NOT merely recorded: a schema-invalid
     MUST_FIX among them populates ``verdict.rejected_must_fix`` and takes the
     mechanically-rejected branch below, through #1714's existing gate.
@@ -565,56 +591,44 @@ def synthesize_codex_review_result(
     names the backend that actually reviewed (``"Claude"`` for the confirm
     round). The ``"Codex"`` default keeps every existing caller unchanged.
 
-    ``settled_suppression`` (#2791) is a third suppression seam, applied after
-    the two above: the codex-lane confirm gate passes the convergence ledger's
+    ``settled_suppression`` (#2791) is a second suppression seam, applied after
+    the one above: the codex-lane confirm gate passes the convergence ledger's
     ``suppress_settled``, so a finding the ledger already settled is stamped
     before the blocking check and the result agrees with what the ledger
     records. ``None`` (every other caller) leaves the verdict unchanged.
     """
-    if not documents:
-        result = make_codex_blocked(
-            ticket_id=task.ticket_id,
-            worktree=worktree,
-            reason=CODEX_REVIEW_UNPARSEABLE,
-            details=_format_failures_detail(failures, session_id=session_id),
-            retry_eligible=_has_transient_failure(failures) or None,
-        )
-        return result, None
+    no_review = _no_review_result(
+        task=task,
+        worktree=worktree,
+        documents=documents,
+        failures=failures,
+        session_id=session_id,
+    )
+    if no_review is not None:
+        return no_review, None
     plan_text, _ticket_text = _load_ticket_context(worktree)
     planned_files = (
         parse_plan_files_modified(plan_text) if plan_text is not None else None
     )
     verdict = _with_review_config(
         _with_agent_spec_status(
-            _with_capability(
-                consolidate_verdict(
-                    documents,
-                    diff,
-                    reviewed_sha,
-                    worktree=worktree,
-                    failed_reviewers=failures,
-                    metrics_by_role=metrics_by_role,
-                    pre_validation_rejected=pre_validation_rejected,
-                    planned_files=planned_files,
-                ),
-                capability,
+            consolidate_verdict(
+                documents,
+                diff,
+                reviewed_sha,
+                worktree=worktree,
+                failed_reviewers=failures,
+                metrics_by_role=metrics_by_role,
+                pre_validation_rejected=pre_validation_rejected,
+                planned_files=planned_files,
             ),
             agent_spec_status,
         ),
         review_config,
     )
-    # #1814: applied between consolidation and the disposition table, so every
+    # #1838: applied between consolidation and the disposition table, so every
     # branch below (blocking, mechanically-rejected, partial, clean) sees the
-    # suppressed state. The returned adjudications are the Claude path's to
-    # record; this path has no ADJUDICATIONS array and needs none — the same
-    # outcome is already stamped on `verdict.accepted`.
-    verdict, _voided_adjudications = apply_voided_suppression(
-        verdict, voided_findings or [], ticket_id=task.ticket_id
-    )
-    # #1838: the second suppression seam, applied in the same window and for
-    # the same reason. Ordered AFTER the void pass deliberately — it recomputes
-    # must_fix from the stamped dispositions, so it composes with whatever the
-    # void pass already suppressed rather than resurrecting it.
+    # suppressed state.
     # #2232: `worktree` is what turns drift surfacing on — a match whose file
     # moved since the record's own reviewed_sha is reported instead of applied.
     # It costs nothing to thread: this function already takes the worktree the
@@ -625,7 +639,6 @@ def synthesize_codex_review_result(
         ticket_id=task.ticket_id,
         claim_tier_enabled=claim_tier_enabled,
         reviewed_sha=reviewed_sha,
-        refused=refused_dispositions,
         worktree=worktree,
         disposition_drift_check_enabled=disposition_drift_check_enabled,
     )
@@ -714,7 +727,7 @@ def synthesize_codex_review_result(
         )
         return unresolvable, verdict
     result = AutoDevResult(
-        schema_version=_SCHEMA_VERSION,
+        schema_version=BLOCKED_RESULT_SCHEMA_VERSION,
         ticket_id=task.ticket_id,
         status=(
             "review_pending_approval" if tier == SCOPE_TIER_LARGE else "stage_complete"

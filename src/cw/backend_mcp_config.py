@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
 # Backend names, equal to ``cw.models.orchestrator_config.CODEX_BACKEND`` and
 # ``OPENCODE_BACKEND`` (pinned by tests/test_backend_mcp_config.py). Literal
@@ -134,7 +134,9 @@ def user_layer_path(backend: str) -> Path | None:
         base = Path(codex_home) if codex_home else Path.home() / ".codex"
         return base / "config.toml"
     if backend == _OPENCODE:
-        return Path.home() / ".config" / "opencode" / "opencode.json"
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        base = Path(xdg) if xdg else Path.home() / ".config"
+        return base / "opencode" / "opencode.json"
     return None
 
 
@@ -170,6 +172,15 @@ def _read_layer(
     if not isinstance(parsed, dict):
         return f"{path} top level is not an object"
     return parsed
+
+
+def read_json_layer(path: Path) -> dict[str, object] | str | None:
+    """The parsed top-level JSON object at *path* (#4106).
+
+    ``None`` when the file is absent; a ``str`` names why it exists but cannot
+    be read, does not parse, or is not an object. Never raises ``OSError``.
+    """
+    return _read_layer(path, _parse_json)
 
 
 def _load(path: Path, parse: Callable[[str], object]) -> dict[str, object] | str:
@@ -270,6 +281,71 @@ class DeclaredServers:
 _NO_DECLARED = DeclaredServers((), False, ())
 
 
+def _codex_paths(root: Path | None) -> tuple[Path, ...]:
+    user_path = user_layer_path(_CODEX)
+    project = (
+        [
+            d / name
+            for d in _project_dirs(root)
+            for name in _PROJECT_LAYER_NAMES.get(_CODEX, ())
+        ]
+        if root is not None
+        else []
+    )
+    system = list(_SYSTEM_LAYERS.get(_CODEX, ()))
+    candidates = [p for p in ((user_path, *system, *project)) if p is not None]
+    return tuple(dict.fromkeys(candidates))
+
+
+def _table(value: object) -> dict[str, object]:
+    return value if isinstance(value, dict) else {}
+
+
+def _app_denies(config: dict[str, object], server: str, tools: Sequence[str]) -> bool:
+    apps = _table(config.get("apps"))
+    app = _table(apps.get(server))
+    defaults = _table(apps.get("_default"))
+    if app.get("enabled", defaults.get("enabled")) is False:
+        return True
+    entries = _table(app.get("tools"))
+    enabled = app.get("default_tools_enabled", defaults.get("default_tools_enabled"))
+    return any(
+        _table(entries.get(tool.replace("_", ".", 1))).get("enabled", enabled) is False
+        for tool in tools
+    )
+
+
+def codex_tool_restriction(
+    server: str, tools: Sequence[str], root: Path, *, app: bool
+) -> str | None:
+    """Refuse to widen a known restriction when narrowing a tracker turn.
+
+    A CLI allowlist replaces the configured list. Respect explicit exclusions
+    in each readable layer even if another layer would grant broader access.
+    """
+    for path in _codex_paths(root):
+        config = _read_layer(path, _parse_toml)
+        if not isinstance(config, dict):
+            continue
+        if app:
+            denied = _app_denies(config, server, tools)
+        else:
+            entry = _table(_table(config.get(_CODEX_SERVERS_KEY)).get(server))
+            allowed = entry.get("enabled_tools")
+            disabled = entry.get("disabled_tools")
+            denied = (
+                entry.get("enabled") is False
+                or (isinstance(allowed, list) and not set(tools).issubset(allowed))
+                or (
+                    isinstance(disabled, list)
+                    and bool(set(tools).intersection(disabled))
+                )
+            )
+        if denied:
+            return f"{path} restricts requested tools for {server}"
+    return None
+
+
 def scan_declared_servers(backend: str, root: Path | None = None) -> DeclaredServers:
     """Scan codex's config layers and separate absent from unreadable (O2b, R22).
 
@@ -280,22 +356,10 @@ def scan_declared_servers(backend: str, root: Path | None = None) -> DeclaredSer
     """
     if backend != _CODEX:
         return _NO_DECLARED
-    user_path = user_layer_path(backend)
-    project = (
-        [
-            d / name
-            for d in _project_dirs(root)
-            for name in _PROJECT_LAYER_NAMES.get(backend, ())
-        ]
-        if root is not None
-        else []
-    )
-    system = list(_SYSTEM_LAYERS.get(backend, ()))
-    candidates = [p for p in ((user_path, *system, *project)) if p is not None]
     names: list[str] = []
     unreadable: list[str] = []
     answered = False
-    for path in dict.fromkeys(candidates):
+    for path in _codex_paths(root):
         loaded = _read_layer(path, _parse_toml)
         if loaded is None:
             continue
@@ -335,6 +399,11 @@ def declared_server_names(
     return scan.names
 
 
+def is_codex_app(server: str) -> bool:
+    """Codex connector IDs live under apps, outside mcp_servers."""
+    return server.startswith("asdk_app_")
+
+
 def read_backend_mcp(backend: str, server: str, root: Path) -> McpConfigReading:
     """Read whether *backend*'s config declares MCP *server*.
 
@@ -353,6 +422,20 @@ def read_backend_mcp(backend: str, server: str, root: Path) -> McpConfigReading:
         return McpConfigReading(McpState.UNKNOWN, path, loaded)
     servers_key = _CODEX_SERVERS_KEY if is_codex else _OPENCODE_SERVERS_KEY
     state, reason = _server_state(loaded, servers_key, server)
+    if is_codex and state is McpState.ABSENT and is_codex_app(server):
+        apps = loaded.get("apps", {})
+        if isinstance(apps, dict):
+            app = apps.get(server, {})
+            defaults = apps.get("_default", {})
+            if (
+                isinstance(app, dict)
+                and isinstance(defaults, dict)
+                and app.get("enabled", defaults.get("enabled")) is False
+            ):
+                return McpConfigReading(McpState.DISABLED, path, "app disabled")
+        return McpConfigReading(
+            McpState.UNKNOWN, path, "Codex discovers apps at runtime"
+        )
     if state in (McpState.ABSENT, McpState.DISABLED):
         layer = _other_layers(backend, root, path)
         if layer is not None:

@@ -5,7 +5,8 @@ shared fixtures and helpers live in concern modules under ``tests/_shared/``,
 registered through conftest's ``pytest_plugins``. These pins keep the layer
 from re-growing into one oversized file and keep the pieces that make the
 split behavior-neutral (single autouse holder, assertion rewriting, the repo
-root constant) from drifting.
+root constant) from drifting. A final pin keeps the shared helpers from naming
+a path under the host ``/tmp`` (#4202).
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from pathlib import Path
 import pytest
 
 import cw
+from tests._shared.source_scan import mentions_identifier
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _TESTS_DIR = _REPO_ROOT / "tests"
@@ -251,10 +253,15 @@ def test_no_module_imports_tests_conftest() -> None:
     """Shared code is imported from its ``tests/_shared`` home, never conftest."""
     offenders = []
     for path in sorted(_TESTS_DIR.rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if not mentions_identifier(source, "conftest"):
+            continue
         rel_path = path.relative_to(_REPO_ROOT)
         offenders.extend(
             f"{rel_path.as_posix()}:{line}"
-            for line in _resolved_conftest_imports(rel_path, _parse(path))
+            for line in _resolved_conftest_imports(
+                rel_path, ast.parse(source, filename=str(path))
+            )
         )
     assert offenders == []
 
@@ -263,6 +270,7 @@ def test_no_module_imports_tests_conftest() -> None:
     ("source", "flagged"),
     [
         ("from tests.conftest import x", True),
+        ("from tests.\uff43onftest import x", True),
         ("from .conftest import x", True),
         ("from . import conftest", True),
         ("from tests import conftest", True),
@@ -273,6 +281,7 @@ def test_no_module_imports_tests_conftest() -> None:
 )
 def test_conftest_import_detector_flags_every_form(source: str, flagged: bool) -> None:
     """Positive control: the detector above sees every import form."""
+    assert not flagged or mentions_identifier(source, "conftest")
     hits = _resolved_conftest_imports(Path("tests/test_x.py"), ast.parse(source))
     assert bool(hits) is flagged
 
@@ -381,3 +390,105 @@ def test_matcher_sees_real_layer_autouse_fixtures() -> None:
     found = _fixture_decorators(_parse(_SHARED_DIR / "autouse_isolation.py"))
     assert found
     assert any(_keyword(decorator, "autouse") is True for _, decorator in found)
+
+
+def _shared_helper_modules() -> list[Path]:
+    """The files the host-/tmp guard scans: conftest, ``_*.py``, ``_shared/*.py``."""
+    return [_CONFTEST, *sorted(_TESTS_DIR.glob("_*.py")), *_shared_modules()]
+
+
+def _host_tmp_literal_lines(tree: ast.AST) -> list[int]:
+    """Lines holding a string literal that names a path under the host /tmp."""
+    interior = {
+        id(part)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.JoinedStr)
+        for part in node.values[1:]
+    }
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in interior
+        and (node.value == "/tmp" or node.value.startswith("/tmp/"))
+    )
+
+
+def test_shared_helpers_name_no_path_under_the_host_tmp() -> None:
+    """No shared helper hard-codes a path under the host ``/tmp`` (#4202).
+
+    A builder default such as ``Path("/tmp/x")`` is a real path on the host: a
+    test that creates or writes through it escapes ``tmp_path`` and is visible
+    to every concurrent worker. Use ``tests._shared.default_paths.default_path``.
+    """
+    offenders = [
+        f"{path.relative_to(_REPO_ROOT)}:{line}"
+        for path in _shared_helper_modules()
+        for line in _host_tmp_literal_lines(_parse(path))
+    ]
+    assert offenders == [], (
+        "shared test helpers must not name a path under the host /tmp; use "
+        f"tests._shared.default_paths.default_path: {offenders}"
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def f(p='/tmp/x'): ...\n",
+        "def f(p=None):\n    return p or '/tmp/ws'\n",
+        "def f(p=None):\n    return p if p is not None else Path('/tmp/x')\n",
+        "def f(**o):\n    base = {'repo_path': '/tmp/widgets'}\n    base.update(o)\n",
+        "_ROOT = '/tmp/ws'\n",
+        "def f(t):\n    return f'/tmp/wt/{t}'\n",
+        "_ROOT = '/tmp'\n",
+    ],
+    ids=[
+        "parameter-default",
+        "or-fallback",
+        "ternary-fallback",
+        "base-dict-value",
+        "module-constant",
+        "leading-fstring-segment",
+        "bare-tmp",
+    ],
+)
+def test_host_tmp_detector_flags_every_shape(source: str) -> None:
+    assert len(_host_tmp_literal_lines(ast.parse(source))) == 1
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "p = '/var/tmp/x'\n",
+        "p = '/tmpfs/x'\n",
+        "p = 'tmp/x'\n",
+        "p = f'{root}/tmp/x'\n",
+        'def f():\n    """Writes under /tmp/x when run live."""\n',
+        "# the old default was /tmp/x\np = 1\n",
+    ],
+    ids=[
+        "var-tmp",
+        "tmpfs",
+        "relative-tmp",
+        "interior-fstring",
+        "docstring-mention",
+        "comment",
+    ],
+)
+def test_host_tmp_detector_ignores_safe_literals(source: str) -> None:
+    assert _host_tmp_literal_lines(ast.parse(source)) == []
+
+
+def test_host_tmp_scan_covers_the_shared_helpers() -> None:
+    """Real-tree control: the scan is not empty, so the guard is not vacuous."""
+    scanned = {
+        path.relative_to(_TESTS_DIR).as_posix() for path in _shared_helper_modules()
+    }
+    assert {
+        "_doctor_helpers.py",
+        "_clients_yaml.py",
+        "_shared/session_seeding.py",
+        "conftest.py",
+    } <= scanned

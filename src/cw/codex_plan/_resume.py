@@ -13,25 +13,40 @@ show (deleted, unbound, partial or unavailable snapshot) never revokes: the
 round parks for the operator, blocked ``agent_block`` and retry-eligible,
 with the approval standing and the draft untouched.
 
-The codex fast path takes an approved draft in two ways, both with no turn:
-fingerprint equality with the row approval, or the operator-authority alternate
-(``OPERATOR_APPROVAL_NO_DELTA``, #3465), which holds only while no operator
-comment is newer than the row approval and the persisted ``body_sha`` equals the
-live body's. A row delta never takes the alternate. cw persists the
-``body_sha`` component that the alternate reads.
+A comment a session reported posting grants nothing (#4598). When the applied
+comment source is claimed afterwards and no other source is current, the approval
+is revoked and no revision runs. While an unresolved claim holds the ticket's
+comment grants, an unclaimed applied source is kept, and a newer marker comment
+parks the round retry-eligible with the approval standing.
+
+The codex fast path takes an approved draft with no turn, and only on fingerprint
+equality with the row approval (#4654). A resolutions comment newer than that
+approval is no delta: it revises and revokes nothing, and a friction line asks for
+a row entry. No other ticket comment is compared with the approval.
+
+A requeue of an unanswered decision park (no newer resolution, no unapplied
+source, no tracker delta) re-emits that park before any of this (#4256). An
+applied comment source that only the hold hides is not unapplied (#4598).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
 from cw.auto_dev_result import AutoDevResult, Health
 from cw.auto_dev_result.schema._vocab import AGENT_BLOCK_BLOCKER_REASON
-from cw.codex_plan._approval import alternate_holds
+from cw.codex_plan._decisions import (
+    applied_source_claimed,
+    hardening_newer_than_approval,
+    reemit_unanswered,
+    stale_hardening_friction,
+)
 from cw.codex_plan._exits import _Exit, _with_friction
+from cw.codex_plan._post import ASSOCIATION_UNKNOWN_HINT
 from cw.codex_plan._result import (
     PLAN_AMBIGUITIES_PENDING,
     PLAN_PREMISES_PENDING,
@@ -42,17 +57,18 @@ from cw.codex_plan._result import (
 )
 from cw.codex_plan._revise import revise_plan
 from cw.codex_plan._settle import park_state
+from cw.codex_plan._text_turn import refusal_block
 from cw.codex_plan._tracker import (
     BODY_SOURCE_PREFIX,
     COMMENT_SOURCE_PREFIX,
     ROW_SOURCE_PREFIX,
     SOURCE_NONE,
-    body_resolutions_section,
     discover_resolutions_source,
+    join_resolutions,
     observe_tracker,
     source_observed,
+    unbound_line,
 )
-from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.dev_queue.approval import revoke_plan_approval
 from cw.exceptions import CwError
 from cw.plan_files import (
@@ -70,7 +86,9 @@ from cw.plan_fingerprint import (
     compute_plan_draft_fingerprint,
     is_plan_draft_fingerprint,
 )
+from cw.posted_comments import claim_hold, claimed_ids, unresolved_claims
 from cw.stage_verification.plan_gates import PLAN_STAGE_COMPLETE, has_approval_evidence
+from cw.ticket_snapshot import BindReason
 
 if TYPE_CHECKING:
     from cw.codex_plan._result import ResumeDraft
@@ -86,11 +104,6 @@ ROUND_CAP: Final = 2
 ATTEMPT_LEASE: Final = timedelta(minutes=15)
 #: The ``reason`` of the fast path's ``s1_ambiguity_scan_skipped`` event.
 APPROVED_FINGERPRINT_MATCH: Final = "approved_fingerprint_match"
-#: The operator-authority alternate: the row approval stands, no newer operator comment.
-OPERATOR_APPROVAL_NO_DELTA: Final = "operator_approval_no_delta"
-FAST_PATH_REASONS: Final = frozenset(
-    {APPROVED_FINGERPRINT_MATCH, OPERATOR_APPROVAL_NO_DELTA}
-)
 NO_APPROVAL_EVIDENCE: Final = "no_approval_evidence"
 APPROVED_FINGERPRINT_MISMATCH: Final = "approved_fingerprint_mismatch"
 NO_SCOPE_TIER: Final = "no_scope_tier"
@@ -98,6 +111,7 @@ NO_SCOPE_TIER: Final = "no_scope_tier"
 REVOKE_SOURCE: Final = "codex_plan_resume"
 REVOKE_REASON: Final = "preflight_resolutions_delta"
 UNOBSERVED_FRICTION_PREFIX: Final = "resolutions-source-unobserved: "
+HELD_FRICTION_PREFIX: Final = "posted-comment-id-unresolved: "
 _UTC_FORMAT: Final = "%Y-%m-%dT%H:%M:%SZ"
 #: The Step 4c EXIT park statuses: the round counter counts only these.
 EXIT_STATUSES: Final = frozenset({PLAN_AMBIGUITIES_PENDING, PLAN_PREMISES_PENDING})
@@ -125,10 +139,17 @@ class TrackerState:
 def tracker_state(
     snapshot: TicketSnapshot | None, ctx: SnapshotContext, task: TicketTask
 ) -> TrackerState:
-    observation = observe_tracker(snapshot, ctx)
+    observation = observe_tracker(
+        snapshot,
+        ctx,
+        claimed_ids=claimed_ids(task),
+        claim_hold=claim_hold(task),
+    )
+    source = discover_resolutions_source(task.operator_resolutions, observation)
+    stale = stale_hardening_friction(task, observation)
     return TrackerState(
         observation=observation,
-        source=discover_resolutions_source(task.operator_resolutions, observation),
+        source=dataclasses.replace(source, friction=(*source.friction, *stale)),
         park=park_state(snapshot),
     )
 
@@ -144,7 +165,7 @@ class GateOutcome:
 
     @property
     def fast_path(self) -> bool:
-        return self.reason in FAST_PATH_REASONS
+        return self.reason == APPROVED_FINGERPRINT_MATCH
 
 
 def _now() -> str:
@@ -157,20 +178,15 @@ def _is_channel_source(source: str | None) -> bool:
     )
 
 
-def fast_path_reason(task: TicketTask, body: str, *, alternate: bool = False) -> str:
-    """Why *body* does or does not take the fast path.
-
-    Fingerprint equality, or the operator-authority *alternate* when the caller
-    has established it (a mismatch then takes ``OPERATOR_APPROVAL_NO_DELTA``).
-    """
+def fast_path_reason(task: TicketTask, body: str) -> str:
+    """Why *body* does or does not take the fast path (fingerprint equality)."""
     if not has_approval_evidence(task):
         return NO_APPROVAL_EVIDENCE
-    matched = task.plan_approved_fingerprint == compute_plan_draft_fingerprint(body)
-    if not matched and not alternate:
+    if task.plan_approved_fingerprint != compute_plan_draft_fingerprint(body):
         return APPROVED_FINGERPRINT_MISMATCH
     if parse_plan_scope_tier(body) is None:
         return NO_SCOPE_TIER
-    return APPROVED_FINGERPRINT_MATCH if matched else OPERATOR_APPROVAL_NO_DELTA
+    return APPROVED_FINGERPRINT_MATCH
 
 
 def synthesize_fast_path_result(run: _Run, body: str) -> AutoDevResult:
@@ -283,24 +299,8 @@ def _reserve(run: _Run, source: str, body: str) -> _Exit | None:
     return _checkpoint(run, body)
 
 
-def _resolutions_text(run: _Run, state: TrackerState, source: str) -> str:
-    """The resolutions the revision applies, verbatim from their channel."""
-    if source.startswith(ROW_SOURCE_PREFIX):
-        ordered = sorted(run.task.operator_resolutions, key=lambda r: r.round)
-        return "\n".join(f"- Round {r.round}: {r.text}" for r in ordered)
-    if source.startswith(BODY_SOURCE_PREFIX):
-        return body_resolutions_section(state.observation.body) or ""
-    comment_id = source.removeprefix(COMMENT_SOURCE_PREFIX)
-    bodies = [
-        str(c.get("body", ""))
-        for c in state.observation.comments
-        if str(c["id"]) == comment_id
-    ]
-    return bodies[-1] if bodies else ""
-
-
 def _revise_for_resolutions(
-    run: _Run, target: _McpTarget, body: str, state: TrackerState, source: str
+    run: _Run, target: _McpTarget, body: str, source: str
 ) -> str | _Exit:
     """The lease, then the one revision turn; the revised body or an exit."""
     prior = run.book.block.attempted
@@ -308,22 +308,26 @@ def _revise_for_resolutions(
     if reserved is not None:
         return reserved
     outcome = revise_plan(
-        run, target, body=body, resolutions=_resolutions_text(run, state, source)
+        run,
+        target,
+        body=body,
+        resolutions=join_resolutions(run.task.operator_resolutions, run.hardening),
     )
     if outcome.text is not None:
         return outcome.text
-    if outcome.capacity or outcome.exit is not None:
+    if outcome.backend_refusal or outcome.exit is not None:
         run.book.update(attempted=prior)
         released = _checkpoint(run, body)
         if released is not None:
             return released
-        return outcome.exit or run.blocked(
-            STAGE_PLAN_GENERATED,
-            CODEX_MODEL_CAPACITY,
-            "the resolutions revision hit a model capacity limit; the "
-            "reservation was released",
-            retry_eligible=True,
+        if outcome.exit is not None:
+            return outcome.exit
+        reason, details = refusal_block(
+            outcome,
+            "the resolutions revision",
+            suffix="; the reservation was released",
         )
+        return run.blocked(STAGE_PLAN_GENERATED, reason, details, retry_eligible=True)
     return _failed_revision(run, body, source, outcome.reason)
 
 
@@ -359,13 +363,13 @@ def _applied(run: _Run, revised: str, source: str, **book: Any) -> _Exit | None:
 
 
 def _non_row_delta(
-    run: _Run, target: _McpTarget, body: str, state: TrackerState, source: str
+    run: _Run, target: _McpTarget, body: str, source: str
 ) -> GateOutcome | _Exit:
     """Revoke first, then revise, then record the applied source."""
     revoked = _revoke_approval(run)
     if isinstance(revoked, _Exit):
         return revoked
-    revised = _revise_for_resolutions(revoked, target, body, state, source)
+    revised = _revise_for_resolutions(revoked, target, body, source)
     if isinstance(revised, _Exit):
         return revised
     written = _applied(revoked, revised, source)
@@ -393,32 +397,123 @@ def finish_row_delta(run: _Run, revised: str, source: str) -> GateOutcome | _Exi
 
 
 def _row_delta(
-    run: _Run, target: _McpTarget, body: str, state: TrackerState, source: str
+    run: _Run, target: _McpTarget, body: str, source: str
 ) -> GateOutcome | _Exit:
-    revised = _revise_for_resolutions(run, target, body, state, source)
+    revised = _revise_for_resolutions(run, target, body, source)
     if isinstance(revised, _Exit):
         return revised
     return finish_row_delta(run, revised, source)
 
 
-def _unobserved_park(run: _Run, applied: str) -> _Exit:
-    """The fail-closed park for an applied source this snapshot does not show."""
+def _unobserved_park(run: _Run, applied: str, observation: TrackerObservation) -> _Exit:
+    """The fail-closed park for an applied source this snapshot does not show.
+
+    A source that is there but does not bind names the reason. Only an unknown
+    author association (the lookup may have failed) or a source the snapshot
+    does not show can be cured by a re-dispatch; any other reason needs a row
+    resolution.
+    """
+    key = (
+        "body"
+        if applied.startswith(BODY_SOURCE_PREFIX)
+        else applied.removeprefix(COMMENT_SOURCE_PREFIX)
+    )
+    reason = dict(observation.unbound).get(key)
+    unknown = reason == BindReason.ASSOCIATION_UNKNOWN
+    details_hint = friction_hint = ""
+    if unknown:
+        label = "body section" if key == "body" else "comment"
+        details_hint = f" The {label}: {ASSOCIATION_UNKNOWN_HINT}."
+        friction_hint = f"; {ASSOCIATION_UNKNOWN_HINT}"
+    if reason is None or unknown:
+        finding = (
+            "is not shown by this round's ticket snapshot, so cw cannot tell "
+            "whether the operator changed it"
+        )
+        advice = (
+            "re-dispatch once the ticket snapshot is readable again, or record a "
+            "row resolution with cw dev-queue resolve"
+        )
+        state = "not shown by this round's snapshot"
+    else:
+        finding = f"no longer binds (reason={reason})"
+        advice = "record a row resolution with cw dev-queue resolve"
+        state = "not binding in this round's snapshot"
     exit_ = run.blocked(
         STAGE_PLAN_GENERATED,
         AGENT_BLOCK_BLOCKER_REASON,
-        f"the applied resolutions source {applied} is not shown by this round's "
-        "ticket snapshot, so cw cannot tell whether the operator changed it. The "
-        "plan approval stands. To unblock: re-dispatch once the ticket snapshot "
-        "is readable again, or record a row resolution with cw dev-queue "
-        "resolve (a new row source takes the normal delta path).",
+        f"the applied resolutions source {applied} {finding}. The plan approval "
+        f"stands. To unblock: {advice} (a new row source takes the normal delta "
+        f"path).{details_hint}",
+        retry_eligible=True,
+        plan_draft_fingerprint=draft_fingerprint_on_disk(run.worktree),
+    )
+    tokens = [
+        f"{UNOBSERVED_FRICTION_PREFIX}{applied} {state} "
+        f"— approval left standing, parked for the operator{friction_hint}"
+    ]
+    if reason is not None:
+        tokens.append(unbound_line(key, reason))
+    return dataclasses.replace(exit_, result=_with_friction(exit_.result, tokens))
+
+
+def _held_park(run: _Run, newest: str) -> _Exit:
+    """The park for a newer marker comment the hold does not let cw apply (#4598)."""
+    ids = ", ".join(unresolved_claims(run.task))
+    exit_ = run.blocked(
+        STAGE_PLAN_GENERATED,
+        AGENT_BLOCK_BLOCKER_REASON,
+        f"the resolutions comment {newest} cannot be applied yet: a session reported "
+        f"posting {ids}, which cw could not match to a comment of this ticket, so "
+        "no comment grants anything. The plan approval stands. To unblock: "
+        "re-dispatch once the comment lookup succeeds, or record a row resolution "
+        "with cw dev-queue resolve.",
         retry_eligible=True,
         plan_draft_fingerprint=draft_fingerprint_on_disk(run.worktree),
     )
     token = (
-        f"{UNOBSERVED_FRICTION_PREFIX}{applied} not shown by this round's snapshot "
-        "— approval left standing, parked for the operator"
+        f"{HELD_FRICTION_PREFIX}{ids} not matched to a comment; resolutions comment "
+        f"{newest} is held, approval left standing"
     )
     return dataclasses.replace(exit_, result=_with_friction(exit_.result, [token]))
+
+
+def _held_gate(run: _Run, state: TrackerState) -> _Exit | None:
+    """Under the hold, with no claimed applied source: keep it, or park.
+
+    The markers are read claim-blind: a newer one is a delta cw cannot judge yet.
+    """
+    applied = run.book.block.applied
+    markers = state.observation.marker_comment_ids()
+    if markers and applied != f"{COMMENT_SOURCE_PREFIX}{markers[-1]}":
+        return _held_park(run, markers[-1])
+    if applied is None:
+        run.book.update(applied=SOURCE_NONE)
+    return None
+
+
+def _revoke_claimed_source(run: _Run, body: str) -> GateOutcome | _Exit:
+    """The applied comment turned out to be a session's own: revoke, no revision.
+
+    No attempt is recorded, so the round goes on to its normal turn; the draft
+    keeps the text it was revised with, and the lost approval sends it back for
+    sign-off.
+    """
+    revoked = _revoke_approval(run)
+    if isinstance(revoked, _Exit):
+        return revoked
+    revoked.book.update(applied=SOURCE_NONE)
+    written = _checkpoint(revoked, body)
+    if written is not None:
+        return written
+    return GateOutcome(revoked, body, fast_path_reason(revoked.task, body))
+
+
+def _newer_than_approval(task: TicketTask, state: TrackerState, current: str) -> bool:
+    """Whether *current* is a comment posted after the plan was approved."""
+    return current.removeprefix(COMMENT_SOURCE_PREFIX) in hardening_newer_than_approval(
+        task, state.observation
+    )
 
 
 def _channel_gate(
@@ -426,14 +521,20 @@ def _channel_gate(
 ) -> GateOutcome | _Exit | None:
     """A non-row current source against the applied one; ``None``: no delta."""
     applied = run.book.block.applied
-    if _is_channel_source(applied):
-        if not source_observed(str(applied), state.observation):
-            return _unobserved_park(run, str(applied))
-        if current != applied:
-            return _non_row_delta(run, target, body, state, current)
-        return None
+    channel = _is_channel_source(applied)
+    if channel and not source_observed(str(applied), state.observation):
+        return _unobserved_park(run, str(applied), state.observation)
+    # A claimed applied source is revoked whatever else is held or newer.
+    claimed = applied_source_claimed(applied, claimed_ids(run.task))
     if current != SOURCE_NONE:
-        return _non_row_delta(run, target, body, state, current)
+        newer = not claimed and _newer_than_approval(run.task, state, current)
+        if current == applied or newer:
+            return None
+        return _non_row_delta(run, target, body, current)
+    if state.observation.held and not claimed:
+        return _held_gate(run, state)
+    if channel:
+        return _revoke_claimed_source(run, body)
     if applied is None:
         run.book.update(applied=SOURCE_NONE)
     return None
@@ -447,34 +548,44 @@ def resume_gate(
     Positive evidence only: a new row source is a row delta; a concrete
     comment or body source is a non-row delta when nothing channel-based was
     applied, or when the applied comment or body source is still observed and
-    differs. An applied comment or body source that is not observed parks.
+    differs. A comment newer than the row approval is no delta (#4654). An
+    applied comment or body source that is not observed parks.
+    An unanswered decision park is re-emitted first, with no turn (#4256).
     """
+    parked = reemit_unanswered(
+        run,
+        resume.body,
+        state,
+        synthesize=functools.partial(synthesize_fast_path_result, run, resume.body),
+    )
+    if parked is not None:
+        return parked
     applied = run.book.block.applied
     current = state.source.current
     body = resume.body
     if current is None:
         if _is_channel_source(applied):
-            return _unobserved_park(run, str(applied))
+            return _unobserved_park(run, str(applied), state.observation)
         return GateOutcome(run, body, "resolutions_source_unobserved")
     if current.startswith(ROW_SOURCE_PREFIX):
         if applied != current:
-            return _row_delta(run, target, body, state, current)
+            return _row_delta(run, target, body, current)
     else:
         delta = _channel_gate(run, target, body, state, current)
         if delta is not None:
             return delta
-    alternate = alternate_holds(
-        run.task, state.observation, run.book.block.last_evaluated
-    )
-    return GateOutcome(run, body, fast_path_reason(run.task, body, alternate=alternate))
+    return GateOutcome(run, body, fast_path_reason(run.task, body))
 
 
 def settle_fingerprint(
     book: RoundBook, observation: TrackerObservation, *, row_delta: bool
 ) -> None:
-    """Reset N on a tracker or row delta; persist the fresh fingerprint (never ++)."""
+    """Reset N on a ticket body or row delta; persist the fresh fingerprint.
+
+    A comment never resets N (#4654): only the ``body_sha`` is compared.
+    """
     fresh = observation.fingerprint
-    if row_delta or (fresh is not None and fresh != book.block.last_evaluated):
+    if row_delta or observation.body_changed(book.block.last_evaluated):
         book.update(scan_round=0)
     if fresh is not None:
         book.update(last_evaluated=fresh)
@@ -496,20 +607,17 @@ def unconverged_details(result: AutoDevResult, observation: TrackerObservation) 
         str(item.get("question") or item.get("claim") or item.get("premise") or item)
         for item in (*result.ambiguities, *result.premises)
     ]
-    comment = observation.operator_comment if observation.observed else "unobserved"
-    body_sha = observation.body_sha if observation.observed else "unobserved"
+    body_sha = observation.body_sha if observation.snapshot_read else "unobserved"
     return (
         f"the resumed scan reached the round cap (N={ROUND_CAP}) with items still "
         f"open: {'; '.join(items) or 'none listed'} "
-        f"(operator_comment={comment}, body_sha={body_sha})"
+        f"(body_sha={body_sha})"
     )
 
 
 __all__ = [
     "APPROVED_FINGERPRINT_MATCH",
     "EXIT_STATUSES",
-    "FAST_PATH_REASONS",
-    "OPERATOR_APPROVAL_NO_DELTA",
     "ROUND_CAP",
     "GateOutcome",
     "RoundBook",

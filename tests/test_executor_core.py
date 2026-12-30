@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR, make_blocked
 from cw.config import load_state
 from cw.exceptions import WorkerLaunchedError
 from cw.executor import (
@@ -36,23 +37,14 @@ from cw.executor_diagnostics import (
     diagnostics_bundle_dir,
     render_bundle_path,
 )
-from cw.local_runner import (
-    LIVENESS_UNAVAILABLE,
-    UNEXPECTED_ERROR,
-    make_blocked,
-    read_process_start_time_ns,
-)
 from cw.models import (
     CLAUDE_NATIVE_BACKEND,
-    CODEX_BACKEND,
     ClientConfig,
     CompletionReason,
     LaneConfig,
     LastResultSource,
     OrchestratorEventType,
-    SandboxMode,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -60,6 +52,8 @@ from cw.models import (
     StagePipelineConfig,
     TicketTask,
 )
+from cw.models.worktree_isolation_rule import WORKTREE_ISOLATION_RULE
+from cw.process_start_time import read_process_start_time_ns
 from cw.reconcile import AUTO_DEV_LABEL_PREFIX
 from tests._shared.daemon_fakes import (
     fire_and_forget_breadcrumb,
@@ -156,11 +150,7 @@ def test_spawn_effort_follows_effective_model_stage_wins(
 
     args = mock_native_daemon.spawn_extra_args[0]
     assert args is not None
-    assert args[-3:] == [
-        WORKER_EFFORT_FLAG,
-        "medium",
-        "--disallowed-tools=EnterWorktree",
-    ]
+    assert args[-2:] == [WORKER_EFFORT_FLAG, "medium"]
 
 
 def test_spawn_stage_sonnet_over_opus_pin_omits_effort(
@@ -214,11 +204,7 @@ def test_spawn_client_worker_effort_survives_model_copy(
 
     args = mock_native_daemon.spawn_extra_args[0]
     assert args is not None
-    assert args[-3:] == [
-        WORKER_EFFORT_FLAG,
-        "high",
-        "--disallowed-tools=EnterWorktree",
-    ]
+    assert args[-2:] == [WORKER_EFFORT_FLAG, "high"]
 
 
 def test_spawn_stage_model_wins(
@@ -293,7 +279,7 @@ def test_spawn_prompt_format(
     mock_native_daemon: FakeNativeDaemonClient,
     make_git_repo: Callable[[str], Path],
 ) -> None:
-    """spawn prompt is /auto-dev-<stage> <ticket_id> --headless."""
+    """Line one is /auto-dev-<stage> <ticket_id> --headless, then the rule."""
     worktree = make_git_repo("wt-prompt")
     client = _make_client(worktree)
     task = TicketTask(ticket_id="T-42", client="test")
@@ -304,7 +290,9 @@ def test_spawn_prompt_format(
     executor.spawn(stage=Stage.PLAN, task=task, worktree=worktree, client=client)
 
     assert len(mock_native_daemon.spawn_calls) == 1
-    assert mock_native_daemon.spawn_calls[0][1] == "/auto-dev-plan T-42 --headless"
+    prompt = mock_native_daemon.spawn_calls[0][1]
+    assert prompt.splitlines()[0] == "/auto-dev-plan T-42 --headless"
+    assert WORKTREE_ISOLATION_RULE in prompt
 
 
 def test_spawn_label_no_stage_suffix(
@@ -367,8 +355,8 @@ def test_spawn_prompt_per_stage(
     executor.spawn(stage=stage, task=task, worktree=worktree, client=client)
 
     prompt = mock_native_daemon.spawn_calls[0][1]
-    assert prompt.startswith(expected_cmd), f"Expected {expected_cmd!r}, got {prompt!r}"
-    assert "T-1 --headless" in prompt
+    assert prompt.splitlines()[0] == f"{expected_cmd} T-1 --headless"
+    assert WORKTREE_ISOLATION_RULE in prompt
 
 
 def test_spawn_wall_clock_budget_forwarded(
@@ -581,96 +569,6 @@ def test_resolve_executor_config_lane_without_stage_does_not_reach_later_lane(
     config = resolve_executor_config(Stage.PLAN, task, client)
 
     assert config.model == "opus"
-
-
-# ---------------------------------------------------------------------------
-# #1767 — per-role codex sandbox modes resolve lane > client > default
-# ---------------------------------------------------------------------------
-
-
-def _sandbox_client(
-    tmp_path: Path, *, lane_review: StageExecutorConfig | None
-) -> ClientConfig:
-    """A client whose REVIEW stage pins the fix mode; *lane_review* overrides."""
-    lane_executors = {} if lane_review is None else {Stage.REVIEW: lane_review}
-    return ClientConfig(
-        name="test",
-        workspace_path=tmp_path,
-        pipeline=StagePipelineConfig(
-            executors={
-                Stage.REVIEW: StageExecutorConfig(
-                    backend=CODEX_BACKEND,
-                )
-            }
-        ),
-        lanes=[
-            LaneConfig(
-                name="codex",
-                pipeline=StagePipelineConfig(executors=lane_executors),
-            )
-        ],
-    )
-
-
-def test_resolve_executor_config_sandbox_modes_default(
-    tmp_config_dir: Path, tmp_path: Path
-) -> None:
-    """No lane or client REVIEW entry -> both role defaults."""
-    client = ClientConfig(name="test", workspace_path=tmp_path)
-    task = TicketTask(ticket_id="T-1", client="test", lane="")
-
-    config = resolve_executor_config(Stage.REVIEW, task, client)
-
-    assert config.reviewer_sandbox_mode is SandboxMode.READ_ONLY
-    assert config.fix_sandbox_mode is SandboxMode.WORKSPACE_WRITE
-
-
-def test_resolve_executor_config_sandbox_modes_client_over_default(
-    tmp_config_dir: Path, tmp_path: Path
-) -> None:
-    """The lane declares no REVIEW entry -> the client's modes apply."""
-    client = _sandbox_client(tmp_path, lane_review=None)
-    task = TicketTask(ticket_id="T-1", client="test", lane="codex")
-
-    config = resolve_executor_config(Stage.REVIEW, task, client)
-
-    assert config is client.pipeline.executors[Stage.REVIEW]
-    assert config.reviewer_sandbox_mode is SandboxMode.READ_ONLY
-    assert config.fix_sandbox_mode is SandboxMode.WORKSPACE_WRITE
-
-
-def test_resolve_executor_config_sandbox_modes_lane_over_client(
-    tmp_config_dir: Path, tmp_path: Path
-) -> None:
-    """A lane REVIEW entry wins over the client's, field by field."""
-    lane_review = StageExecutorConfig(
-        backend=CODEX_BACKEND,
-        reviewer_sandbox_mode=SandboxMode.READ_ONLY,
-        fix_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-    )
-    client = _sandbox_client(tmp_path, lane_review=lane_review)
-    task = TicketTask(ticket_id="T-1", client="test", lane="codex")
-
-    config = resolve_executor_config(Stage.REVIEW, task, client)
-
-    assert config is lane_review
-    assert config.reviewer_sandbox_mode is SandboxMode.READ_ONLY
-    assert config.fix_sandbox_mode is SandboxMode.WORKSPACE_WRITE
-
-
-def test_resolve_executor_config_lane_omitting_sandbox_modes_gets_defaults(
-    tmp_config_dir: Path, tmp_path: Path
-) -> None:
-    """A lane config replaces the client's wholesale: omitted -> default, not client."""
-    lane_review = StageExecutorConfig(backend=CODEX_BACKEND, model="gpt-lane")
-    client = _sandbox_client(tmp_path, lane_review=lane_review)
-    task = TicketTask(ticket_id="T-1", client="test", lane="codex")
-
-    config = resolve_executor_config(Stage.REVIEW, task, client)
-
-    assert config.model == "gpt-lane"
-    assert config.reviewer_sandbox_mode is SandboxMode.READ_ONLY
-    assert config.fix_sandbox_mode is SandboxMode.WORKSPACE_WRITE
 
 
 # ---------------------------------------------------------------------------
@@ -895,7 +793,7 @@ def _faf_spawn(
     *,
     runner: FireAndForgetRunner,
     preflight: AutoDevResult | _PreflightOK,
-    executor_name: LocalLivenessBackend = "aider",
+    executor_name: LocalLivenessBackend = "opencode",
     purpose: SessionPurpose | None = None,
 ) -> str:
     return _spawn_fire_and_forget(
@@ -985,7 +883,7 @@ def test_fake_fire_and_forget_runner_records_call_and_returns_live_proc(
         _kill_procs(runner)
 
 
-@pytest.mark.parametrize("executor_name", ["aider", "opencode", "codex"])
+@pytest.mark.parametrize("executor_name", ["opencode", "codex"])
 def test_spawn_fire_and_forget_happy_path_stores_backend(
     executor_name: LocalLivenessBackend,
     tmp_config_dir: Path,
@@ -1006,7 +904,6 @@ def test_spawn_fire_and_forget_happy_path_stores_backend(
         assert runner.calls == [{"argv": _FAF_ARGV, "cwd": worktree, "env": _FAF_ENV}]
         session = next(s for s in load_state().sessions if s.id == sid)
         assert session.status == SessionStatus.ACTIVE
-        assert session.origin == SessionOrigin.DAEMON
         assert session.name == f"test/{AUTO_DEV_LABEL_PREFIX}{_FAF_TICKET}"
         assert session.last_result is None
         assert session.local_liveness is not None
@@ -1036,13 +933,13 @@ def test_spawn_fire_and_forget_forwards_purpose(
         _kill_procs(runner)
 
 
-@pytest.mark.parametrize("executor_name", ["aider", "opencode"])
-def test_spawn_fire_and_forget_local_backends_default_to_impl(
+@pytest.mark.parametrize("executor_name", ["opencode", "codex"])
+def test_spawn_fire_and_forget_backends_default_to_impl(
     executor_name: LocalLivenessBackend,
     tmp_config_dir: Path,
     make_git_repo: Callable[[str], Path],
 ) -> None:
-    """#3253: the local and opencode backends keep the IMPL purpose default."""
+    """#3253: the opencode and codex backends keep the IMPL purpose default."""
     worktree = make_git_repo(f"wt-faf-purpose-{executor_name}")
     runner = FakeFireAndForgetRunner()
     try:
@@ -1127,7 +1024,7 @@ def test_spawn_fire_and_forget_preflight_blocked_audit_failure_still_persists_re
     assert _audit_failure_logged(caplog, session_id=sid)
 
 
-@pytest.mark.parametrize("executor_name", ["aider", "opencode", "codex"])
+@pytest.mark.parametrize("executor_name", ["opencode", "codex"])
 def test_spawn_fire_and_forget_liveness_unavailable(
     executor_name: LocalLivenessBackend,
     tmp_config_dir: Path,
@@ -1331,7 +1228,7 @@ def _launch_expecting_worker_launched(
     return excinfo.value
 
 
-@pytest.mark.parametrize("executor_name", ["aider", "opencode", "codex"])
+@pytest.mark.parametrize("executor_name", ["opencode", "codex"])
 def test_spawn_fire_and_forget_handle_store_failure_keeps_worker_owned(
     executor_name: LocalLivenessBackend,
     tmp_config_dir: Path,
@@ -1341,8 +1238,8 @@ def test_spawn_fire_and_forget_handle_store_failure_keeps_worker_owned(
 ) -> None:
     """Handle store fails on both attempts → worker kept, paged, not respawned.
 
-    The parametrization drives both recovery-text variants: aider and opencode
-    get the stop-then-close text, codex the do-nothing-while-alive text.
+    The parametrization drives both recovery-text variants: opencode
+    gets the stop-then-close text, codex the do-nothing-while-alive text.
     """
     worktree = make_git_repo(f"wt-faf-store-fails-{executor_name}")
     runner = FakeFireAndForgetRunner()
@@ -1445,13 +1342,13 @@ def test_spawn_fire_and_forget_start_time_read_raises_keeps_worker_owned(
             patch("cw.executor.core._store_liveness_handle") as store_mock,
             patch("cw.executor.core._record_orchestrator_event") as record_mock,
         ):
-            err = _launch_expecting_worker_launched(worktree, runner, "aider")
+            err = _launch_expecting_worker_launched(worktree, runner, "opencode")
 
         store_mock.assert_not_called()
         assert isinstance(err.__cause__, OverflowError)
         assert err.surface_ref is None
         _assert_worker_owned(
-            err.session_id, runner, pages, "aider", "OverflowError: inf", record_mock
+            err.session_id, runner, pages, "opencode", "OverflowError: inf", record_mock
         )
     finally:
         _kill_procs(runner)
@@ -1564,7 +1461,7 @@ def test_spawn_fire_and_forget_preflight_blocked_event_failure_reraises(
     assert pages == []
 
 
-@pytest.mark.parametrize("executor_name", ["aider", "codex"])
+@pytest.mark.parametrize("executor_name", ["opencode", "codex"])
 def test_spawn_fire_and_forget_recovery_text_survives_the_error_cap(
     executor_name: LocalLivenessBackend,
     tmp_config_dir: Path,
@@ -1598,7 +1495,7 @@ def test_spawn_fire_and_forget_recovery_text_survives_the_error_cap(
         _kill_procs(runner)
 
 
-@pytest.mark.parametrize("executor_name", ["aider", "opencode"])
+@pytest.mark.parametrize("executor_name", ["opencode", "codex"])
 def test_persist_runtime_error_diagnostics_writes_bundle(
     executor_name: ExecutorName,
     tmp_config_dir: Path,

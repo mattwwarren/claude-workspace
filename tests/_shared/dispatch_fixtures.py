@@ -5,6 +5,7 @@ registered plugin. Moved from ``tests/conftest.py`` (#2668).
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -27,6 +28,19 @@ if TYPE_CHECKING:
 
     from cw.dispatch.tick import DispatchTickResult
     from tests._changelog_repair_helpers import FakeArmScript, FakeGhHead, LogEntry
+
+
+@pytest.fixture
+def no_loop_identity_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep ``run_dispatch_loop`` from forking git for its lock record (#4540).
+
+    ``process_code_identity`` is memoized per process, so whether a loop runs a
+    real ``git rev-parse`` depends on which tests the process ran before.
+    ``subprocess`` polls the child with the process-wide ``time.sleep``: a test
+    that patches ``time.sleep``, runs the loop and asserts on the recorded
+    calls needs this fixture, or it fails when the memo is cold.
+    """
+    monkeypatch.setattr("cw.dispatch.loop.loop_record_fields", dict)
 
 
 @pytest.fixture
@@ -57,6 +71,28 @@ def arm(repair_workspace: Path) -> FakeArmScript:
     from tests._changelog_repair_helpers import FakeArmScript
 
     return FakeArmScript(repair_workspace)
+
+
+@pytest.fixture
+def inline_repair_worker(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Run each launched repair job synchronously, in-process (#4269).
+
+    Replaces ``spawn_repair_worker`` (over the autouse refusing stand-in): the
+    job runs to its result while the launcher still holds the slot lock, so
+    the next harvest sees it FINISHED. Returns the slots run, in order.
+    """
+    from cw.reconcile.review_recipes import repair_job
+    from cw.reconcile.review_recipes.repair_job_worker import run_repair_job
+
+    ran: list[Path] = []
+
+    def _inline(slot: Path, _lock_fd: int) -> int:
+        ran.append(slot)
+        run_repair_job(slot)
+        return os.getpid()
+
+    monkeypatch.setattr(repair_job, "spawn_repair_worker", _inline)
+    return ran
 
 
 @pytest.fixture
@@ -323,6 +359,13 @@ def seed_usage_limit_window(client: str, until: datetime) -> None:
     from cw.dispatch_state import merge_and_save_usage_limited_until
 
     merge_and_save_usage_limited_until({client: until})
+
+
+def seed_codex_usage_limit_window(until: datetime) -> None:
+    """Persist the host-wide codex hold through its production writer (#4171)."""
+    from cw.codex_limit_window import merge_and_save_codex_usage_limited_until
+
+    merge_and_save_codex_usage_limited_until(until)
 
 
 def seed_stamped_row(

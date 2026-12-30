@@ -50,7 +50,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     TicketTask,
@@ -225,17 +224,17 @@ def test_claude_agents_timeout_is_a_named_module_constant() -> None:
 
 def test_compute_drift_registration_slack_protects_a_resumed_session() -> None:
     """#2550 registration slack: a resume rewrites ``surface_ref`` and stamps
-    ``resumed_at`` without moving ``started_at``; a ref the roster snapshot
+    ``surface_bound_at`` without moving ``started_at``; a ref the roster snapshot
     may predate is not a phantom."""
     captured = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC)
     now = captured + timedelta(seconds=15)
     old_start = captured - timedelta(hours=2)
     resumed = _mk_session("resumed", "new-ref", started_at=old_start).model_copy(
-        update={"resumed_at": captured + timedelta(seconds=1)}
+        update={"surface_bound_at": captured + timedelta(seconds=1)}
     )
     just_inside = _mk_session("inside", "in-ref", started_at=old_start).model_copy(
         update={
-            "resumed_at": captured
+            "surface_bound_at": captured
             - timedelta(seconds=ROSTER_REGISTRATION_SLACK_SECONDS)
         }
     )
@@ -255,7 +254,7 @@ def test_compute_drift_registration_slack_still_flags_an_old_session() -> None:
     before = captured - timedelta(seconds=ROSTER_REGISTRATION_SLACK_SECONDS + 0.5)
     old = _mk_session(
         "old", "gone-ref", started_at=captured - timedelta(hours=2)
-    ).model_copy(update={"resumed_at": before})
+    ).model_copy(update={"surface_bound_at": before})
     never_resumed = _mk_session(
         "never", "gone-too", started_at=captured - timedelta(hours=2)
     )
@@ -299,7 +298,7 @@ _OLD_START = _CAPTURED_AT - timedelta(hours=2)
         ),
         pytest.param(
             _CAPTURED_AT,
-            {"started_at": _OLD_START, "resumed_at": _CAPTURED_AT - _SLACK},
+            {"started_at": _OLD_START, "surface_bound_at": _CAPTURED_AT - _SLACK},
             True,
             id="resumed-at-slack-edge",
         ),
@@ -319,7 +318,6 @@ _OLD_START = _CAPTURED_AT - timedelta(hours=2)
             _CAPTURED_AT,
             {
                 "started_at": _OLD_START,
-                "resumed_at": _CAPTURED_AT - _SLACK - timedelta(seconds=1),
                 "surface_bound_at": _CAPTURED_AT - _SLACK - timedelta(seconds=1),
             },
             False,
@@ -500,7 +498,6 @@ def test_has_terminal_sentinel_unit(
         name="client-a/unit-sentinel",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.ACTIVE,
         workspace_path=Path("/tmp/ws"),
         started_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -534,7 +531,6 @@ def _staged_session(
         name="client-a/staged-pred",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.ACTIVE,
         workspace_path=Path("/tmp/ws"),
         started_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -937,6 +933,21 @@ def test_detect_dangling_tool_use_ignores_agent_and_task_tool_names(
     _stamp_after_start(transcript, started_at)
 
     assert _detect_dangling_tool_use(sess) is None
+
+
+def test_apply_tool_use_block_tracks_subagent_spawns_only_when_asked() -> None:
+    """#4636: queue peek opts in to Agent/Task calls; the default skips them."""
+    from cw.reconcile._shared._detectors import _apply_tool_use_block
+
+    block: dict[str, object] = {"type": "tool_use", "id": "tu1", "name": "Agent"}
+    default: dict[str, tuple[str, dict[str, object]]] = {}
+    opted_in: dict[str, tuple[str, dict[str, object]]] = {}
+
+    _apply_tool_use_block(default, block)
+    _apply_tool_use_block(opted_in, block, include_subagent_spawns=True)
+
+    assert default == {}
+    assert opted_in == {"tu1": ("Agent", block)}
 
 
 def test_detect_dangling_tool_use_handles_tool_without_command_input(
@@ -2069,18 +2080,14 @@ def test_salvage_dispatch_hold_membership_is_single_source_of_truth() -> None:
     from typing import get_args
 
     from cw.auto_dev_result import SALVAGE_HOLD_STATUSES, Status
-    from cw.dispatch.routing import (
-        PAUSED_FOR_USER_INPUT_STATUSES as _DISPATCH_PAUSED,
-    )
-    from cw.dispatch.routing import (
-        SCOPE_GATED_APPROVAL_STATUSES as _DISPATCH_SCOPE_GATED,
-    )
-    from cw.dispatch.routing import STAGE_FAILURE_STATUSES as _DISPATCH_STAGE_FAILURE
+    from cw.dispatch import routing
 
+    # Dispatch's own bindings, which routing imports but does not re-export.
+    dispatch: dict[str, frozenset[str]] = vars(routing)
     dispatch_hold_statuses = (
-        _DISPATCH_SCOPE_GATED
-        | _DISPATCH_PAUSED
-        | _DISPATCH_STAGE_FAILURE
+        dispatch["SCOPE_GATED_APPROVAL_STATUSES"]
+        | dispatch["PAUSED_FOR_USER_INPUT_STATUSES"]
+        | dispatch["STAGE_FAILURE_STATUSES"]
         | frozenset({"merge_pending"})
     )
     for status in get_args(Status):
@@ -2229,7 +2236,7 @@ def test_backfill_claude_session_id_guard_branches(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Guard branches: surface_ref=None and non-DAEMON sessions are not backfilled."""
+    """Guard branches: only sessions with a matching surface are backfilled."""
     full_uuid = "04bf1c48-6b3a-401b-bc3a-0d61b5b7a6ac"
     short_id = full_uuid[:8]
     worktree = tmp_path / "wt-guard"
@@ -2240,10 +2247,8 @@ def test_backfill_claude_session_id_guard_branches(
     )
     assert daemon_no_ref.claude_session_id is None
 
-    # USER ACTIVE with matching surface_ref — should NOT be backfilled
+    # A matching surface ref is sufficient for backfill.
     user_sess = _mk_session("guard-user", short_id, status=SessionStatus.ACTIVE)
-    # _mk_session defaults to USER origin
-    assert user_sess.origin is SessionOrigin.USER
 
     save_state(CwState(sessions=[daemon_no_ref, user_sess]))
     monkeypatch.setattr(
@@ -2255,7 +2260,7 @@ def test_backfill_claude_session_id_guard_branches(
     reloaded_no_ref = next(s for s in state.sessions if s.id == "guard-no-ref")
     reloaded_user = next(s for s in state.sessions if s.id == "guard-user")
     assert reloaded_no_ref.claude_session_id is None
-    assert reloaded_user.claude_session_id is None
+    assert reloaded_user.claude_session_id == full_uuid
 
 
 @freezegun.freeze_time(_BACKFILL_FROZEN_NOW)
@@ -2509,7 +2514,6 @@ def test_transcript_recently_active_finds_dotted_worktree(
         name="client-a/auto-dev/DOTTED-1",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.ACTIVE,
         workspace_path=ClientConfig(
             name="client-a", workspace_path=tmp_path / "ws"
@@ -3029,7 +3033,6 @@ class TestDetectPostReviewClean:
             name="client-a/sess-nopath",
             client="client-a",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=Path("/tmp/ws"),
             worktree_path=None,
@@ -3050,7 +3053,6 @@ class TestDetectPostReviewClean:
             name="client-a/sess-match",
             client="client-a",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=Path("/tmp/ws"),
             worktree_path=tmp_path / "wt",
@@ -3074,7 +3076,6 @@ class TestDetectPostReviewClean:
             name="client-a/sess-nomatch",
             client="client-a",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=Path("/tmp/ws"),
             worktree_path=tmp_path / "wt",
@@ -3101,7 +3102,6 @@ class TestDetectPostReviewClean:
             name="client-a/sess-exc",
             client="client-a",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=Path("/tmp/ws"),
             worktree_path=tmp_path / "wt",
@@ -3699,7 +3699,7 @@ class TestReadUnresolvedSubagentSpawn:
         assert _read_unresolved_subagent_spawn(tmp_path / "gone") is False
 
     def test_fail_open_on_missing_worktree_path(self) -> None:
-        """worktree_path=None (USER-origin sessions) → False."""
+        """worktree_path=None → False."""
         from cw.reconcile._shared import _read_unresolved_subagent_spawn
 
         assert _read_unresolved_subagent_spawn(None) is False
@@ -3832,7 +3832,7 @@ class TestUnresolvedSubagentSpawnAgeSeconds:
         assert _unresolved_subagent_spawn_age_seconds(tmp_path, now) is None
 
     def test_none_on_missing_worktree_path(self) -> None:
-        """worktree_path=None (USER-origin sessions) → None."""
+        """worktree_path=None → None."""
         from cw.reconcile._shared import _unresolved_subagent_spawn_age_seconds
 
         now = datetime(2026, 1, 1, tzinfo=UTC)

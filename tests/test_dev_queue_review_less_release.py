@@ -190,11 +190,15 @@ class TestFailClosed:
         _seed()
         _assert_refused_unchanged(_queue_bytes(), "worktree HEAD could not be read")
 
-    def test_non_oserror_from_git_propagates(
+    def test_non_oserror_from_reftable_git_fallback_propagates(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """Only a reftable repository runs git for HEAD (#4230)."""
         worktree = tmp_path / "wt"
-        worktree.mkdir()
+        (worktree / ".git").mkdir(parents=True)
+        (worktree / ".git" / "HEAD").write_text(
+            "ref: refs/heads/.invalid\n", encoding="utf-8"
+        )
         _seed(worktree_path=worktree)
         before = _queue_bytes()
 
@@ -202,7 +206,7 @@ class TestFailClosed:
             msg = "git timed out"
             raise GitTimeoutError(msg)
 
-        monkeypatch.setattr("cw.branch_ahead._run_git", _raise)
+        monkeypatch.setattr("cw.worktree._git._run_git", _raise)
         with pytest.raises(GitTimeoutError):
             approve_ticket(ACME_TICKET, ACME)
         assert _queue_bytes() == before

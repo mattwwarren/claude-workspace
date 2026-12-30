@@ -26,6 +26,7 @@ from cw.dev_queue.dispositions import (
     REVIEW_HEALTH_GATE_DISPOSITION,
     REVIEW_MUST_FIX_MECHANICALLY_REJECTED_DISPOSITION,
     REVIEW_STALENESS_GATE_DISPOSITION,
+    STAGE_STOP_HELD_DISPOSITION,
 )
 
 if TYPE_CHECKING:
@@ -122,10 +123,12 @@ def _not_at_approval_gate(session: Session, task: TicketTask) -> bool:
     ``plan_pending_approval`` / ``review_pending_approval`` release path), or
     the task's ``disposition`` records a park this entry point is authorised
     to release -- ``APPROVAL_GATE_REASON`` (the ``scope_hint`` escalation
-    gate, GitHub #1640) or ``FINALIZE_GATE_HELD_DISPOSITION`` (the RFC 0011 A3
-    force hold, GitHub #2410 -- a plain ``stage_complete`` completion never
-    satisfies the status condition, so without this the operator-initiated
-    bypass inside ``_approve_ticket_locked`` is never reached). ``approve``
+    gate, GitHub #1640), ``FINALIZE_GATE_HELD_DISPOSITION`` (the RFC 0011 A3
+    force hold, GitHub #2410) or ``STAGE_STOP_HELD_DISPOSITION`` (an operator
+    stop before implementation or review, GitHub #4420). The last two can hold
+    a plain ``stage_complete`` completion, which never satisfies the status
+    condition, so without them the operator-initiated release inside
+    ``_approve_ticket_locked`` is never reached. ``approve``
     proceeds if either condition holds -- unless the #1823 branch-staleness
     override below fires first, which vetoes both.
     """
@@ -160,6 +163,7 @@ def _not_at_approval_gate(session: Session, task: TicketTask) -> bool:
     not_at_disposition_gate = task.disposition not in (
         APPROVAL_GATE_REASON,
         FINALIZE_GATE_HELD_DISPOSITION,
+        STAGE_STOP_HELD_DISPOSITION,
     )
     return not_at_status_gate and not_at_disposition_gate
 

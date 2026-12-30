@@ -9,6 +9,8 @@ row would report false precision. For each RUNNING task (one client or all), loo
   in CW_STATE — falling back to the first user message in the worker's
   transcript when claim data is unavailable)
 - idle gap (last assistant message)
+- what an idle session is observably waiting on: a gate job, a subagent or
+  another tool call
 - last AUTO_DEV_RESULT sentinel status and stage
 - PR number and state (via ``gh pr view``)
 - attempt counters: raw ``attempts`` (display only) and ``unproductive_attempts``
@@ -17,6 +19,7 @@ row would report false precision. For each RUNNING task (one client or all), loo
 
 Then compute a WAIT / PEEK / STOP recommendation per row so the operator can
 decide whether to keep a session alive or close it via ``cw spawn close``.
+Age is display only: it never changes a recommendation (#4636).
 
 Reports only — never stops sessions itself.
 
@@ -26,6 +29,8 @@ from ``rows`` to the others:
 - ``locate`` -- session refs from ``CW_STATE`` and transcript location under
   ``CLAUDE_PROJECTS``.
 - ``parse`` -- transcript / opencode-log and sentinel parsing.
+- ``waiting`` -- names the gate job, tool call or background work a session
+  waits on.
 - ``ladder`` -- the WAIT / PEEK / STOP thresholds and scoring. No I/O.
 - ``rows`` -- report rows: ``build_peek_rows``, ``format_row``, PR state.
 - ``render`` -- ``print_table``.
@@ -45,11 +50,7 @@ from cw.queue_peek.ladder import (
     IDLE_PEEK_MIN,
     IDLE_POST_PR_MIN,
     IDLE_STALL_MIN,
-    PEEK_AGE_MIN,
-    STOP_AGE_MIN,
-    STOP_CEILING_MIN,
     STOP_UNPRODUCTIVE_ATTEMPTS_MIN,
-    WAIT_AGE_MIN,
     _gate_stop_on_liveness,
     _reached_deep_stage,
     _score_session,
@@ -109,14 +110,10 @@ __all__ = [
     "IDLE_PEEK_MIN",
     "IDLE_POST_PR_MIN",
     "IDLE_STALL_MIN",
-    "PEEK_AGE_MIN",
     "RECOMMEND_AWAITING_OPERATOR",
     "RECOMMEND_BLIND",
     "RECOMMEND_RED_SHIPPED_PR",
-    "STOP_AGE_MIN",
-    "STOP_CEILING_MIN",
     "STOP_UNPRODUCTIVE_ATTEMPTS_MIN",
-    "WAIT_AGE_MIN",
     "_AWAITING_OPERATOR_FALLBACK_REASON",
     "_BLIND_REASON_LOCAL_HANDLE",
     "_BLIND_REASON_NEVER_STARTED",

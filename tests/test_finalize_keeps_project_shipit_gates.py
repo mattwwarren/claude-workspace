@@ -52,24 +52,31 @@ def test_prep_pr_step8_skip_review_never_reaches_project_shipit() -> None:
     )
 
 
-def test_prep_pr_step8_ceiling_only_bounds_the_call() -> None:
-    """#4049: the Step 8 paragraph bounds how long a call runs; it does not
-    redefine the project ship-it's commands, retries or exit-code meanings."""
+def test_prep_pr_step8_gate_jobs_only_change_how_a_call_waits() -> None:
+    """The Step 8 paragraph runs ship-it gates and pushes as gate jobs; it does
+    not redefine the project ship-it's commands, retries or exit-code meanings."""
     section = _norm(
         _section_between(
             _cmd("prep-pr.md"),
-            "**Headless: a gate command is held to the foreground ceiling (#4049).**",
+            "**Ship-it gates and pushes run as gate jobs, in every mode.**",
             "- **If a command file was found**",
         )
     )
     for token in (
         'Precedence over "exactly as it says" above',
-        "on how long a call may run, this paragraph wins",
+        "on how a call waits, this paragraph wins",
         "polling protocol and exit-code meanings, the project ship-it takes precedence",
-        "`timeout` set to 600000",
-        "no call may run over that ceiling",
-        "`<N>` at 570 or more",
-        "A cut-off is not a failed gate",
+        "`python3 <GATE_JOB> run --name ship-it-<gate> --command '<the call>'`",
+        "`--name push`",
+        "at least 200000",
+        "The `CW_GATE_JOB_DONE` line is the only verdict",
+        "which is not a failed gate",
+        "`reason: gate_not_run`",
+        '`gate: "Step 8 ship-it: <gate name>"`',
+        '`gate: "Step 8 ship-it: push"`',
+        "substitute the printed `GATE_JOB=` path literally",
     ):
         assert token in section, token
     assert "any other non-zero" not in section
+    assert "foreground ceiling" not in section
+    assert "gate_timeout" not in section

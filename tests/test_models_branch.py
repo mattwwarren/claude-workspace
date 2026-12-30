@@ -9,13 +9,13 @@ stay byte-identical to the derivation every site used before.
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 
 import pytest
 
 import cw.models
 from cw.models import ClientConfig, resolve_base_branch, resolve_feature_branch
 from cw.models.branch import _DEFAULT_BASE_BRANCH
+from tests._shared.default_paths import default_path
 from tests._shared.session_seeding import _make_ticket_task
 from tests._shared.workflow_text import _SRC_ROOT
 
@@ -26,7 +26,7 @@ _SIBLING_MODULES = frozenset({"cw.models.client", "cw.models.tasks"})
 def _client(prefix: str = "dev", default_branch: str = "main") -> ClientConfig:
     return ClientConfig(
         name="client-a",
-        workspace_path=Path("/tmp/ws"),
+        workspace_path=default_path("ws"),
         feature_branch_prefix=prefix,
         default_branch=default_branch,
     )

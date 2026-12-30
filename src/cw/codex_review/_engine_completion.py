@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from cw.reconcile.review_recipes.mechanical_repair_git import run_declared_command
+from cw.declared_command import run_declared_command
 from cw.review_engine.constants import (
     COMPLETION_FAILED_REASONS,
     COMPLETION_REASON_CHECK_UNVERIFIABLE,
@@ -102,7 +102,7 @@ def _completion_failure(reason: str) -> SummaryFailure:
 def _fresh_evidence_dir(worktree: Path, round_dir: Path) -> Path | SummaryFailure:
     """Recreate ``<round dir>/completion`` empty, refusing any redirected ancestor.
 
-    A ``workspace-write`` role could replace ``.cw/review-engine`` (or the round
+    A write-capable role could replace ``.cw/review-engine`` (or the round
     directory, or ``.cw``) with a symlink, so the delete below would run outside
     the worktree. One resolve-and-compare covers every ancestor; a mismatch
     deletes nothing.

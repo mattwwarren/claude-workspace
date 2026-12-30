@@ -1,13 +1,8 @@
-"""The two adjudication data models and the outcome vocabulary (#1805/#1814).
+"""The adjudication data model and the outcome vocabulary (#1805).
 
-:class:`Adjudication` is one coordinating-session decision;
-:class:`VoidedFinding` is one operator-settled rejection recorded durably. They
-share nothing but the ``Severity``/``Disposition`` aliases they both borrow
-from :mod:`cw.review_findings` — the seams that consume them
-(:mod:`~cw.review_adjudication._match`,
-:mod:`~cw.review_adjudication._voided`,
-:mod:`~cw.review_adjudication._deferred_md`) stay deliberately apart, for the
-reason the package docstring records.
+:class:`Adjudication` is one coordinating-session decision, consumed by
+:mod:`~cw.review_adjudication._match` and
+:mod:`~cw.review_adjudication._deferred_md`.
 
 Split out of the single ``review_adjudication.py`` module (#2011); import these
 names from :mod:`cw.review_adjudication`, not from this private submodule.
@@ -17,7 +12,7 @@ from __future__ import annotations
 
 from typing import Final, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from cw.review_findings import Disposition, Severity
 
@@ -174,48 +169,3 @@ class Adjudication(BaseModel):
             )
             raise ValueError(msg)
         return self
-
-
-class VoidedFinding(BaseModel):
-    """One finding an operator settled as REJECTed, recorded durably (#1814).
-
-    Minted exactly once, by the Claude coordinating session, at the moment
-    Checkpoint 3a step 4c correlates a specific operator comment to a specific
-    finding — that correlation needs LLM judgment over free-text prose, so a
-    codex-only lane can consult existing voids but never create new ones.
-    Persisted as a JSON sentinel inside a ticket comment (see
-    :func:`render_voided_findings_block`) rather than a ``.cw/`` file, because
-    ``.cw/`` state does not survive the worktree teardown of the very
-    regress/redispatch cycle this record exists to survive.
-
-    ``severity``/``file``/``summary``/``evidence`` are the identity fields. The
-    absence of ``line_start``/``line_end`` is the design, not an omission:
-    matching on position is what a re-derived finding's drifted line anchor
-    (#1715) would break, and what an unrelated new finding at the same line
-    would falsely satisfy. See :func:`_voided_fingerprint` and ADR-0015.
-
-    The remaining fields are provenance, carried so an operator reading a
-    suppression can find the settling comment without re-fetching the thread.
-    ``voided_at`` may arrive blank from a producer that has no clock handy
-    (``cw review check-voided`` stamps it); it is never part of identity.
-    """
-
-    severity: Severity
-    file: str
-    summary: str
-    evidence: str
-    operator_comment_id: str
-    operator_comment_excerpt: str = ""
-    voided_at: str = ""
-    original_rationale: str = ""
-
-    @field_validator("file", "summary", "evidence", "operator_comment_id")
-    @classmethod
-    def _reject_blank(cls, v: str) -> str:
-        # Mirrors Finding._reject_blank: a blank identity field would make the
-        # fingerprint match findings it has no business matching, which is the
-        # one failure mode this ticket's zero-false-positive stance forbids.
-        if not v.strip():
-            msg = f"voided-finding field must be non-empty, non-whitespace (got {v!r})"
-            raise ValueError(msg)
-        return v

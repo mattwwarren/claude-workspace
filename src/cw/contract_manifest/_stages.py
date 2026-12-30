@@ -13,12 +13,9 @@ from cw.models.orchestrator_config.constants import CODEX_BACKEND
 __all__ = ["ORCH_GOVERNS", "SCOPE_STAGE", "STAGES", "scope_stage"]
 
 #: ``orch`` ids whose lead or first sentence names one stage (R23). Every
-#: other ``orch`` id is stage-agnostic: codex follows REVIEW rules and local
-#: follows IMPL rules for it.
+#: other ``orch`` id is stage-agnostic: codex follows REVIEW rules and every other
+#: backend follows IMPL rules for it.
 ORCH_GOVERNS: dict[str, str] = {
-    "orch.operator-authority-delta": "plan",
-    "orch.fast-path-composition-requires-third-condition": "plan",
-    "orch.impl-stage-consumption": "impl",
     "orch.marker-plan-signoff": "plan",
     "orch.clean-mode-dispatch-check": "review",
     "orch.post-impl-scope-conformance-threshold": "impl",
@@ -29,6 +26,7 @@ ORCH_GOVERNS: dict[str, str] = {
     "orch.sentinel-review": "review",
     "orch.sentinel-ambiguities": "plan",
     "orch.sentinel-premises": "plan",
+    "orch.check-session-inbox-between-steps": "impl",
 }
 
 STAGES: tuple[str, ...] = ("plan", "impl", "review", "finalize")

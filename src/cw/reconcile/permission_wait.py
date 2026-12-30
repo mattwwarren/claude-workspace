@@ -21,7 +21,6 @@ from cw.events import record_event
 from cw.models import (
     TERMINAL_SESSION_STATUSES,
     OrchestratorEventType,
-    SessionOrigin,
     SessionPurpose,
 )
 from cw.reconcile import _deps
@@ -51,8 +50,7 @@ def _is_permission_wait(entry: dict[str, object]) -> bool:
 def _is_candidate(session: Session) -> bool:
     """DAEMON-origin, live, worker-role sessions with a surface to inspect."""
     return (
-        session.origin == SessionOrigin.DAEMON
-        and session.status not in TERMINAL_SESSION_STATUSES
+        session.status not in TERMINAL_SESSION_STATUSES
         and bool(session.surface_ref)
         and not session.is_orchestrator
         and session.purpose != SessionPurpose.ORCHESTRATE

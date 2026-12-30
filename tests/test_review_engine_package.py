@@ -9,10 +9,12 @@ import cw.review_engine as package
 from cw.review_engine.constants import (
     AGGREGATION_FAILED_REASONS,
     COMPLETION_FAILED_REASONS,
+    ENGINE_AGGREGATOR_PREAMBLE,
     ENGINE_ARGS_PREFIX,
     ENGINE_MANIFEST_FILENAME,
     ENGINE_PREAMBLE,
     ENGINE_ROLE,
+    ENGINE_ROLE_PREAMBLE,
     FRICTION,
     ROLE_FAILED_REASONS,
     ROUND_ID_RE,
@@ -38,10 +40,8 @@ EXPECTED_ALL = {
 HEAVY = (
     "context",
     "skill",
-    "preflight",
     "materialize",
     "record",
-    "allow",
     "validate",
     "manifest_source",
 )
@@ -117,6 +117,7 @@ def test_failure_and_refusal_vocabularies_are_pinned() -> None:
         "engine_role_failed",
         "engine_aggregation_failed",
         "engine_completion_check_failed",
+        "engine_turn_failed",
     }
     assert {r.value for r in EngineRouteRefusalCode} == {
         "engine_reject_forbidden",
@@ -137,10 +138,23 @@ def test_constants_are_pinned() -> None:
     assert ROUND_ID_RE == r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
     assert ENGINE_PREAMBLE == (
         "This is a gate step. The worktree is read-only: do not edit, stage, "
-        "commit, push or post anything. Write only the summary file named in the "
-        "args line. Do not ask questions; report what you could not verify as "
+        "commit, push or post anything. "
+        "The summary file named in the args line is the only worktree "
+        "output. Use only one private per-round directory outside the "
+        "checkout and Git metadata for temporary evidence. Use the "
+        "supplied scratch directory or create one if none was supplied. "
+        "Clean up after the round. If unavailable, stop with "
+        "engine_scratch_unavailable. "
+        "Do not ask questions; report what you could not verify as "
         "coverage PARTIAL or FAILED."
     )
+
+
+def test_codex_preambles_tell_the_turn_not_to_write() -> None:
+    """#4253: cw passes no --sandbox, so neither preamble claims read-only."""
+    for preamble in (ENGINE_ROLE_PREAMBLE, ENGINE_AGGREGATOR_PREAMBLE):
+        assert "Do not write; cw verifies and refuses any change." in preamble
+        assert "read-only" not in preamble
 
 
 def test_codex_failure_reason_vocabularies_are_pinned() -> None:
@@ -158,6 +172,7 @@ def test_codex_failure_reason_vocabularies_are_pinned() -> None:
         "codex_error",
         "codex_model_capacity",
         "codex_input_too_large",
+        "codex_usage_limit",
         "missing_output",
         "empty_output",
         "invalid_json",

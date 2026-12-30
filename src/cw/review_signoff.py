@@ -131,6 +131,17 @@ def _debt_rows(debt: DebtView) -> list[str]:
     )
 
 
+def _rounds_line(att: ReviewAttestation) -> str:
+    """The ``review rounds`` scalar line; ints and a closed enum need no sanitize."""
+    rounds = att.rounds
+    if rounds is None:
+        return "- review rounds: not reported"
+    return (
+        f"- review rounds: {rounds.full} full, {rounds.delta} delta "
+        f"(confirm round: {rounds.confirm})"
+    )
+
+
 def render_section(
     att: ReviewAttestation, *, pr_head: str, debt: DebtView, with_lists: bool = True
 ) -> str:
@@ -151,6 +162,7 @@ def render_section(
         "- outstanding at head: "
         f"must_fix {att.counts.must_fix}, should_fix {att.counts.should_fix}",
         f"- risk: {att.risk or 'not reported'}",
+        _rounds_line(att),
     ]
     if with_lists:
         acceptance = (

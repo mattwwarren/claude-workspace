@@ -11,13 +11,12 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Protocol
 
-# The leaf module, not the ``cw.models`` package root: it imports only
-# ``enum``, so this runtime import (``_exec_policy_argv`` calls SandboxMode)
-# can never pull ``cw.codex_review`` back in.
 from cw.auto_dev_result.schema._vocab import CODEX_MUST_FIX_FINDINGS
-from cw.models.enums import SandboxMode
+from cw.codex_runner import _AUDIT_ARGV_FLAGS, _EPHEMERAL_FLAG, _JSON_FLAG
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from cw.auto_dev_result import StageReached
     from cw.executor_diagnostics import ExecutorFailureCategory
 
@@ -42,9 +41,7 @@ CODEX_REVIEWER_LABEL = "Codex"
 
 # Exit code Popen/RealCodexRunner reports when the codex binary is not on PATH
 # (FileNotFoundError -> CodexRunResult(returncode=127, ...)); paired with a
-# "command not found" stderr it classifies as a spawn_error (#1239). Lives here
-# rather than in ``_roles`` because ``_capability`` needs it too and cannot
-# import ``_roles`` (``_roles`` -> ``_context`` -> ``_capability`` would cycle).
+# "command not found" stderr it classifies as a spawn_error (#1239).
 _COMMAND_NOT_FOUND_RETURNCODE = 127
 
 # The stderr text paired with that exit code. Shared by the claude runner that
@@ -56,94 +53,30 @@ _COMMAND_NOT_FOUND_MARKER = "command not found"
 # `codex --version` output line (#1238). Real CLI banners are name-prefixed
 # (e.g. ``codex-cli 0.136.0``, confirmed live), not a bare version string —
 # search the whole line rather than assuming the version is the first
-# whitespace token. Shared by ``cw.executor``'s binary-presence probe and
-# ``_capability``'s filesystem-capability probe (#1709) — both parse the same
-# ``codex --version`` banner shape, so the pattern lives once, here.
+# whitespace token.
 _CODEX_VERSION_RE = re.compile(r"\d+(?:\.\d+){2}")
 
-# Headless approval override (#1767, operator Decision 2026-11-09, option (a)).
-# Every cw-launched ``codex exec`` carries ``-c approval_policy=never`` so an
-# escalation request (a write the sandbox blocked, retried "with permission")
-# is DENIED instead of answered by the host's approval setup.
-#
-# - ``codex exec`` (codex-cli 0.167.0) has no ``-a/--ask-for-approval`` flag
-#   (``codex exec -a never ...`` fails ``error: unexpected argument '-a'
-#   found``; only the top-level ``codex`` has it), so the override is the
-#   config form, which ``exec`` accepts.
-# - Why it is needed: a host ``~/.codex/config.toml`` with
-#   ``approvals_reviewer = "auto_review"`` auto-approved escalated writes.
-#   Live control, 2026-11-09, codex-cli 0.167.0, ``--sandbox read-only``: the
-#   model's blocked write was retried as an elevated request and the file WAS
-#   created outside the sandbox; the same prompt with this override exited 0,
-#   the file was NOT created, and the model reported a read-only filesystem.
-# - Scope: cw's headless launches only, as a per-argv ``-c``. It never reads or
-#   edits the operator's ``~/.codex/config.toml``; an interactive ``codex``
-#   keeps its own ``approvals_reviewer``. A hard-coded constant, deliberately
-#   not a config knob: a knob to re-enable approvals would reopen the escape.
-#   ``-c`` is a CLI-level setting, so it also survives ``--ignore-user-config``
-#   (#1711), which must keep it.
-_APPROVAL_POLICY_KEY_VALUE = "approval_policy=never"
-_APPROVAL_POLICY_ARGV = ("-c", _APPROVAL_POLICY_KEY_VALUE)
-_SANDBOX_FLAG = "--sandbox"
 
-
-def _exec_policy_argv(mode: str) -> list[str]:
-    """Return ``["--sandbox", <mode>, "-c", "approval_policy=never"]``.
-
-    The one seam every ``codex exec`` argv builder (reviewer roles, fix
-    cycles, capability probe) emits its sandbox and approval policy through,
-    so no launch site can carry one without the other. *mode* is coerced with
-    ``SandboxMode(mode)``: a raw string outside the enum (``danger-full-access``
-    included) raises ``ValueError`` here as well as at config load.
-    """
-    return [_SANDBOX_FLAG, SandboxMode(mode).value, *_APPROVAL_POLICY_ARGV]
-
-
-# The JSONL event stream and the no-rollout flags, emitted together by every
-# argv that wants its usage read (#3063). One definition for the reviewer,
-# PLAN, IMPL, FINALIZE and tracker-IO builders; the flag-rejection retries
-# strip exactly this pair. The fix argv takes ``_JSON_FLAG`` alone: it keeps
-# its rollouts, so no ``--ephemeral``.
-_JSON_FLAG = "--json"
-_EPHEMERAL_FLAG = "--ephemeral"
-_AUDIT_ARGV_FLAGS = (_JSON_FLAG, _EPHEMERAL_FLAG)
-
-# The lean reviewer profile (#1711), probed on codex-cli 0.167.0 only. Reviewer
-# and fix-cycle argvs append it right after the policy pair and before
-# ``--json``. ``-c`` overrides survive ``--ignore-user-config``, so the policy
-# pair stays unrepeated. The retry strips only ``_AUDIT_ARGV_FLAGS``, so a
-# codex that rejects a lean flag fails the role loudly. ``personality`` is
-# left out: 0.167.0 lists it as removed. ``-c mcp_servers={}`` is blanket
-# only; whether it clears system- or project-layer servers is unprobed.
-_IGNORE_USER_CONFIG_FLAG = "--ignore-user-config"
-_STRICT_CONFIG_FLAG = "--strict-config"
-_PROJECT_DOC_ARGV = ("-c", "project_doc_max_bytes=0")
-_NO_MCP_ARGV = ("-c", "mcp_servers={}")
-_LEAN_DISABLED_FEATURES = (
-    "hooks",
-    "memories",
-    "multi_agent",
-    "multi_agent_v2",
-    "plugins",
-    "plugin_sharing",
-    "browser_use",
-    "browser_use_external",
-    "browser_use_full_cdp_access",
-    "computer_use",
-)
-
-
-def _lean_profile_argv() -> list[str]:
-    """Return the lean profile block, a fresh list each call (#1711)."""
-    argv = [
-        _IGNORE_USER_CONFIG_FLAG,
-        _STRICT_CONFIG_FLAG,
-        *_PROJECT_DOC_ARGV,
-        *_NO_MCP_ARGV,
-    ]
-    for feature in _LEAN_DISABLED_FEATURES:
-        argv += ["--disable", feature]
-    return argv
+def _inherits_exec_policy(argv: Sequence[str]) -> bool:
+    """Check stage commands for approval or sandbox overrides before launch."""
+    if list(argv[:2]) != ["codex", "exec"]:
+        return False
+    for arg in argv[2:]:
+        key = arg.partition("=")[0].strip()
+        if key in {
+            "-a",
+            "--ask-for-approval",
+            "-s",
+            "--sandbox",
+            "--full-auto",
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--ignore-user-config",
+        }:
+            return False
+        setting = arg.removeprefix("--config=").removeprefix("-c").partition("=")[0]
+        if setting.strip() in {"approval_policy", "approvals_reviewer", "sandbox_mode"}:
+            return False
+    return True
 
 
 class _SpawnProbeResult(Protocol):
@@ -160,16 +93,7 @@ class _SpawnProbeResult(Protocol):
 
 
 def _is_spawn_error(result: _SpawnProbeResult) -> bool:
-    """True when *result* is a runner failing to spawn at all (binary missing).
-
-    Shared by ``_roles._classify_codex_failure`` (the fine-grained diagnostics
-    taxonomy) and ``_capability._is_probe_error`` (#1709) — both need to
-    recognize the same "codex binary not on PATH" signature, and a predicate
-    kept in two places can silently drift as codex's failure signatures
-    change. Does not check ``result.timed_out``: callers that also need to
-    treat a timeout as "no answer" check that separately, since a spawn
-    failure and a timeout are distinct outcomes worth telling apart upstream.
-    """
+    """True when *result* is a runner failing to spawn at all (binary missing)."""
     return (
         result.returncode == _COMMAND_NOT_FOUND_RETURNCODE
         and _COMMAND_NOT_FOUND_MARKER in result.stderr
@@ -184,8 +108,14 @@ CODEX_TIMEOUT = "codex_timeout"
 CODEX_ERROR = "codex_error"
 CODEX_REVIEW_UNPARSEABLE = "codex_review_unparseable"
 # CODEX_MUST_FIX_FINDINGS is imported above from the one definition in
-# cw.auto_dev_result.schema._vocab and re-exported by cw.codex_review.
-__all__ = ["CODEX_MUST_FIX_FINDINGS"]
+# cw.auto_dev_result.schema._vocab and re-exported by cw.codex_review. The argv
+# flags are defined beside their builder in cw.codex_runner (#4594).
+__all__ = [
+    "CODEX_MUST_FIX_FINDINGS",
+    "_AUDIT_ARGV_FLAGS",
+    "_EPHEMERAL_FLAG",
+    "_JSON_FLAG",
+]
 CODEX_BUDGET_EXHAUSTED = "budget_exhausted"
 # The provider reported its model momentarily out of capacity ("Selected model
 # is at capacity. Please try a different model.", codex exit 1 + a terminal
@@ -205,6 +135,13 @@ CODEX_BUDGET_EXHAUSTED = "budget_exhausted"
 #   _classify_codex_failure), so borrowing it would make a role that ran and
 #   got a turn indistinguishable from one never attempted.
 CODEX_MODEL_CAPACITY = "codex_model_capacity"
+# The codex account hit its usage limit (#4171): codex exits non-zero with a
+# terminal message containing "hit your usage limit", optionally naming the
+# reset time. A reclassification of ``nonzero_exit`` like CODEX_MODEL_CAPACITY.
+# It is transient (the limit resets) and a backend outage (nothing the prompt
+# can change), and dispatch routes it to a same-stage requeue held behind the
+# host-wide codex window (``cw.codex_limit_window``).
+CODEX_USAGE_LIMIT = "codex_usage_limit"
 # The backend refused the prompt for its size (#2864): codex exits non-zero
 # with an ``input_too_large`` message naming ``actual_chars`` and
 # ``max_chars``. A reclassification of ``nonzero_exit``, like
@@ -364,9 +301,10 @@ CODEX_MUST_FIX_MECHANICALLY_REJECTED = "codex_must_fix_mechanically_rejected"
 CODEX_REVIEWER_FAILURE_DISCARDED_FINDINGS = "codex_reviewer_failure_discarded_findings"
 
 # next_actions label for codex_review's own blocked-result synthesis (#1835)
-# — must NOT borrow local_runner._FIXED_NEXT_ACTIONS
-# ("user_resolve_local_executor_failure"), which mislabels a Codex CLI
-# subprocess failure as a LocalExecutor/aider failure. Kept prefixed
+# — must NOT borrow blocked_result._FIXED_NEXT_ACTIONS
+# ("user_resolve_local_executor_failure", a wire string kept for compatibility),
+# which mislabels a Codex CLI subprocess failure as a local-executor failure.
+# Kept prefixed
 # user_resolve_ so it satisfies schema.USER_DIRECTED_PREFIXES and the
 # blocked+terminal-reject next_actions invariant (see schema.py
 # _check_next_actions_invariants).
@@ -392,15 +330,16 @@ _CODEX_FINALIZE_BLOCKED_NEXT_ACTIONS: list[str] = [
 # unavailable`` park), not a content failure (exit 4). The Claude round
 # (``cw.claude_review.core``) and the codex path of ``cw review confirm`` both
 # classify against this one set so the two cannot disagree.
-BACKEND_DOWN_REASONS = frozenset({CODEX_ERROR, CODEX_MODEL_CAPACITY})
+BACKEND_DOWN_REASONS = frozenset({CODEX_ERROR, CODEX_MODEL_CAPACITY, CODEX_USAGE_LIMIT})
 
 # Failure reasons transient enough that a retry might succeed without any
 # code/config change on our side (the role either never got a turn at all,
 # codex itself timed out, or codex reported that the provider was momentarily
-# out of capacity) — used to set Blocker.retry_eligible so reconcile can
+# out of capacity, or the account hit its usage limit, #4171) — used to set
+# Blocker.retry_eligible so reconcile can
 # self-heal instead of parking the ticket (MUST_FIX 2; #1836 added the third).
 _TRANSIENT_FAILURE_REASONS = frozenset(
-    {CODEX_TIMEOUT, CODEX_BUDGET_EXHAUSTED, CODEX_MODEL_CAPACITY}
+    {CODEX_TIMEOUT, CODEX_BUDGET_EXHAUSTED, CODEX_MODEL_CAPACITY, CODEX_USAGE_LIMIT}
 )
 
 # Shared-deadline loop floor (Comment 3): never hand codex a per-role timeout
@@ -425,8 +364,9 @@ FIX_CYCLE_FLOOR_SECONDS = 2 * _MIN_ROLE_TIMEOUT_SECONDS
 # `elif result.returncode != 0` branch produced for both shapes, so
 # spawn_error's retry-eligibility (excluded from _TRANSIENT_FAILURE_REASONS)
 # is unchanged by this refactor. runtime_error and semantic_validation_failure
-# are unreachable through _classify_codex_failure today (the former is
-# aider-only; the latter is a reserved category with no live producer) — both
+# are unreachable through _classify_codex_failure today (the former was
+# aider-only, and aider is removed; the latter is a reserved category with no
+# live producer) — both
 # get the closest semantically-adjacent reason purely so the dict is total.
 _CATEGORY_TO_REASON: dict[ExecutorFailureCategory, str] = {
     "timeout": CODEX_TIMEOUT,

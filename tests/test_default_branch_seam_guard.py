@@ -24,7 +24,7 @@ from tests._shared.workflow_text import _SRC_ROOT, _iter_src_files
 
 _MARKER = "stays on client.default_branch:"
 _SEAM_FILES = frozenset({"cw/models/branch.py", "cw/models/client.py"})
-_MAX_ALLOWLIST_ENTRIES = 12
+_MAX_ALLOWLIST_ENTRIES = 11
 # Non-vacuity floor: the guard must see MORE than _MIN_READS reads. S3b (#3840)
 # moved the codex merge-target reads off .default_branch, so the read count
 # fell; the floor is one below the 35 reads measured after S3b.
@@ -100,12 +100,6 @@ _ALLOWLIST: tuple[_Entry, ...] = (
         "materialize_skill",
         "context",
         _TRUST + "engine skill copy source",
-    ),
-    _Entry(
-        "cw/review_engine/preflight.py",
-        "run_preflight",
-        "context",
-        _TRUST + "guard-set source",
     ),
     _Entry(
         "cw/spawn.py",

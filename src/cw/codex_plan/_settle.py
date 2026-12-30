@@ -1,7 +1,7 @@
 """Validate the PLAN turn's settlement claims and check the deferred stubs (#3464).
 
 The read-only turn transcribes operator replies into closed-vocabulary
-settlement tokens (:class:`~cw.codex_plan._result.PlanSettlement`); every
+settlement tokens (:class:`~cw.plan_review.PlanSettlement`); every
 claim is checked here before cw writes a ``plan-stage-settled`` line. A claim
 cw cannot verify is unmappable: the item stays open and re-parks, bounded by
 the round cap (fail closed).
@@ -25,26 +25,23 @@ from itertools import groupby
 from typing import TYPE_CHECKING, Final
 
 from cw.codex_plan._post import PARK_HEADER
+from cw.gh.issues import unlabelled
 from cw.plan_fingerprint import settled_line
+from cw.plan_review import ITEM_ID, ROW_SETTLEMENT_PREFIX
 from cw.tracker_post import strip_trailing_marker
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
 
-    from cw.codex_plan._result import PlanSettlement
+    from cw.plan_review import PlanSettlement
     from cw.ticket_snapshot import SnapshotComment, TicketSnapshot
 
-#: The source spelling of a row resolution (``row:<round>``).
-ROW_SETTLEMENT_PREFIX: Final = "row:"
 #: The stub text a deferred premise carries until a scan classifies it.
 DEFERRED_STUB: Final = "PENDING — agent must supply on next scan"
 _DEFERRED_HEADING: Final = "## Deferred Premises"
 
-_ITEM_ID = re.compile(r"(?:R(?P<round>[0-9]+)\.)?(?P<letter>[AP])(?P<number>[0-9]+)")
 _ALT_TOKEN = re.compile(r"ALT-(?P<letter>[a-z])")
 _NUMBERED_LINE = re.compile(r"^(?P<number>[0-9]+)\. ")
-#: The ``(part i of n)`` label ``cw.tracker_post.wrap_part`` puts first in a split.
-_PART_LABEL = re.compile(r"\(part (?P<index>[0-9]+) of (?P<total>[0-9]+)\)\n\n")
 
 
 @dataclass(frozen=True)
@@ -70,15 +67,6 @@ class ParkState:
                 block.append(follower)
             return "\n".join(block)
         return None
-
-
-def unlabelled(body: str) -> tuple[str, int, int]:
-    """``(text, index, total)``: the body past its part label; unlabelled is 1 of 1."""
-    text = body.lstrip()
-    match = _PART_LABEL.match(text)
-    if match is None:
-        return text, 1, 1
-    return text[match.end() :], int(match["index"]), int(match["total"])
 
 
 def _is_park_comment(comment: SnapshotComment) -> bool:
@@ -215,7 +203,7 @@ def _rejection(
     """Why *claim* is unmappable, or ``None`` when cw accepts it."""
     if park.ordinal == 0:
         return "no park comment"
-    match = _ITEM_ID.fullmatch(claim.item_id)
+    match = ITEM_ID.fullmatch(claim.item_id)
     if match is None:
         return "not an item id"
     return _grammar_rejection(claim, match, park) or _context_rejection(
@@ -234,7 +222,7 @@ def validate_settlements(
     """Accept the claims cw can verify; the rest are unmappable.
 
     *settled* is the draft's existing ``<item id>: <token>`` entries,
-    *comment_ids* the operator-authority comment ids the round observed and
+    *comment_ids* the binding resolutions comments the round observed and
     *row_rounds* the row resolutions' ``round`` values (``row:<round>``).
     A claim repeating an id accepted earlier in the same turn is rejected.
     """
@@ -267,11 +255,9 @@ def unresolved_stubs(plan_text: str) -> list[str]:
 
 __all__ = [
     "DEFERRED_STUB",
-    "ROW_SETTLEMENT_PREFIX",
     "ParkState",
     "SettleOutcome",
     "park_state",
-    "unlabelled",
     "unresolved_stubs",
     "validate_settlements",
 ]

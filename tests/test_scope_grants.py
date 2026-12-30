@@ -170,22 +170,14 @@ class TestReviewPolicyFingerprint:
             ReviewConfig(convergence="clean")
         ) != review_policy_fingerprint(ReviewConfig(convergence="blocking"))
 
-    def test_changes_with_engine_skill_and_guarded_paths(self) -> None:
+    def test_changes_with_engine_skill(self) -> None:
         base = ReviewConfig(
-            convergence="clean",
-            engine=ReviewEngineConfig(skill="review-x", guarded_paths=["a/*.py"]),
+            convergence="clean", engine=ReviewEngineConfig(skill="review-x")
         )
         other_skill = ReviewConfig(
-            convergence="clean",
-            engine=ReviewEngineConfig(skill="review-y", guarded_paths=["a/*.py"]),
+            convergence="clean", engine=ReviewEngineConfig(skill="review-y")
         )
-        other_guard = ReviewConfig(
-            convergence="clean",
-            engine=ReviewEngineConfig(skill="review-x", guarded_paths=["b/*.py"]),
-        )
-        fp = review_policy_fingerprint(base)
-        assert fp != review_policy_fingerprint(other_skill)
-        assert fp != review_policy_fingerprint(other_guard)
+        assert review_policy_fingerprint(base) != review_policy_fingerprint(other_skill)
 
 
 # --- ledger append ----------------------------------------------------------
@@ -505,7 +497,7 @@ class TestPrNumberAndSlugFallbacks:
         assert pr_number_from_url(None) is None
         assert pr_number_from_url("https://example.com/not-a-pr") is None
 
-    def test_grant_repo_slug_is_none_for_an_unknown_client(self) -> None:
-        from cw.cli.dev_queue.approve import _grant_repo_slug
+    def testclient_repo_slug_is_none_for_an_unknown_client(self) -> None:
+        from cw.cli.dev_queue.approve import client_repo_slug
 
-        assert _grant_repo_slug("no-such-client-3772") is None
+        assert client_repo_slug("no-such-client-3772") is None

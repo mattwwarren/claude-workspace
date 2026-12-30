@@ -31,17 +31,15 @@ from tests.test_auto_dev_preflight_resolutions import _after, _nearby
 DRAFT_FILE = ".cw/plan-draft.md"
 PLAN_FILE = ".cw/plan.md"
 
-UNREVIEWABLE_PERSISTS_ANCHOR = (
-    "**MUST_FIX persists after 1 revision cycle, headless** → EXIT "
-    '`blocked` with `blocker.reason: "plan_unreviewable"`.'
+BLOCKED_EXIT_ROW_ANCHOR = (
+    "- `plan_review_deadlock`, `plan_review_unconverged`, `plan_unsound`, "
+    "`plan_unreviewable` → EXIT `blocked`"
 )
-UNSOUND_FIRST_CYCLE_ANCHOR = (
-    "**MUST_FIX, 1st cycle, headless** → EXIT `blocked` with "
-    '`blocker.reason: "plan_unsound"`.'
-)
-UNSOUND_PERSISTS_ANCHOR = (
-    "**MUST_FIX persists after 1 revision cycle, headless** → EXIT "
-    '`blocked` with `blocker.reason: "plan_unsound"`.'
+BLOCKED_EXIT_REASONS = (
+    "plan_unreviewable",
+    "plan_unsound",
+    "plan_review_deadlock",
+    "plan_review_unconverged",
 )
 
 
@@ -85,21 +83,17 @@ def _step1g_section() -> str:
 # ---------------------------------------------------------------------------
 
 
-def test_step1f3_all_three_blocked_exits_write_draft() -> None:
-    """All 3 headless blocked-exit clauses instruct writing the draft file."""
+def test_step1f3_every_blocked_exit_writes_draft() -> None:
+    """The headless blocked-exit row of the action table writes the draft file.
+
+    RFC 0024 P8: one row covers every ledger-verdict ``blocked`` exit.
+    """
     section = _step1f3_section()
-
-    unreviewable_window = _after(section, UNREVIEWABLE_PERSISTS_ANCHOR, span=500)
-    assert DRAFT_FILE in unreviewable_window
-    assert "write the plan's current text" in unreviewable_window
-
-    unsound_first_cycle_window = _after(section, UNSOUND_FIRST_CYCLE_ANCHOR, span=500)
-    assert DRAFT_FILE in unsound_first_cycle_window
-    assert "write the plan's current text" in unsound_first_cycle_window
-
-    unsound_persists_window = _after(section, UNSOUND_PERSISTS_ANCHOR, span=500)
-    assert DRAFT_FILE in unsound_persists_window
-    assert "write the plan's current text" in unsound_persists_window
+    row = _after(section, BLOCKED_EXIT_ROW_ANCHOR, span=500)
+    for reason in BLOCKED_EXIT_REASONS:
+        assert f"`{reason}`" in section[section.index(BLOCKED_EXIT_ROW_ANCHOR) :][:200]
+    assert DRAFT_FILE in row
+    assert "write the plan's current text" in row
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +153,28 @@ def test_checkpoint1_auto_skip_covers_both_sources_in_one_condition() -> None:
     ) in section
     # Exactly one auto-skip clause — not a duplicated parallel branch.
     assert section.count("AUTO-SKIP plan-approval question") == 1
+
+
+def test_a_large_plan_from_either_source_needs_row_approval() -> None:
+    """#4646: finding a Large plan on the ticket approves nothing."""
+    section = _checkpoint1_section()
+    carve_out = _after(
+        section,
+        "**Large-scope carve-out on the ticket-plan and resumed-draft paths:**",
+        span=4000,
+    )
+    assert "when the plan came from either source" in carve_out
+    assert "`queue_metadata.plan_approved_at`" in carve_out
+    assert "Without it, EXIT `plan_pending_approval`" in carve_out
+
+
+def test_step1a_found_plan_is_extracted_and_never_pre_approved() -> None:
+    """The Decision branch extracts a ticket plan without approving it."""
+    section = _step1a_section()
+    branch = section[section.index("**Plan found (sufficient):**") :]
+    assert "never regenerate it" in branch
+    assert "Finding a plan on the ticket approves nothing" in branch
+    assert "pre-approved" not in branch
 
 
 # ---------------------------------------------------------------------------
@@ -330,17 +346,10 @@ def test_park_exits_do_not_delete_draft() -> None:
 
 
 def test_blocked_exits_do_not_delete_draft() -> None:
-    """The 3 headless blocked-exit clauses write the draft but never delete it."""
+    """The headless blocked-exit row writes the draft but never deletes it."""
     section = _step1f3_section()
-
-    unreviewable_window = _after(section, UNREVIEWABLE_PERSISTS_ANCHOR, span=500)
-    assert "delete" not in unreviewable_window.lower()
-
-    unsound_first_cycle_window = _after(section, UNSOUND_FIRST_CYCLE_ANCHOR, span=500)
-    assert "delete" not in unsound_first_cycle_window.lower()
-
-    unsound_persists_window = _after(section, UNSOUND_PERSISTS_ANCHOR, span=500)
-    assert "delete" not in unsound_persists_window.lower()
+    row = _after(section, BLOCKED_EXIT_ROW_ANCHOR, span=500)
+    assert "delete" not in row.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -354,7 +363,9 @@ STEP1B_TELEMETRY_HEADING = (
     "**Headless only — after plan agent returns, emit `stage.entered`"
 )
 STEP1F4_CHECKPOINT_HEADING = "**Headless only — checkpoint the revised draft (#1778).**"
-FORMAT_ONLY_HEADING = "**Format-only revision (defense-in-depth).**"
+REVISION_PARAGRAPH = (
+    'Re-spawn the **Plan** agent (`subagent_type: "Plan", model: "sonnet"`)'
+)
 EXHAUSTED_CYCLE_HEADING = "**Headless only — if the 1 revision cycle is exhausted"
 CHECKPOINT_ORIGIN_HEADING = "**Checkpoint-origin note (#1778):**"
 
@@ -443,21 +454,20 @@ def test_step1f4_checkpoints_after_revision_returns() -> None:
     assert "write the plan's current text" in window
 
 
-def test_step1f4_checkpoint_covers_both_revision_cycles() -> None:
-    """The Step 1f.4 checkpoint paragraph covers both revision cycle types."""
+def test_step1f4_checkpoint_covers_every_revision() -> None:
+    """The Step 1f.4 checkpoint paragraph covers every revision."""
     section = _step1f4_section()
     window = _after(section, STEP1F4_CHECKPOINT_HEADING, span=400)
-    assert "standard MUST_FIX revision cycle" in window
-    assert "format-only revision cycle" in window
+    assert "returns a new plan text — from a revision —" in window
 
 
 def test_step1f4_checkpoint_placed_before_exhausted_cycle_event() -> None:
-    """Checkpoint sits after format-only revision, before the exhausted-cycle event."""
+    """Checkpoint sits after the revision paragraph, before the exhausted event."""
     section = _step1f4_section()
-    format_only_idx = section.index(FORMAT_ONLY_HEADING)
+    revision_idx = section.index(REVISION_PARAGRAPH)
     checkpoint_idx = section.index(STEP1F4_CHECKPOINT_HEADING)
     exhausted_idx = section.index(EXHAUSTED_CYCLE_HEADING)
-    assert format_only_idx < checkpoint_idx < exhausted_idx
+    assert revision_idx < checkpoint_idx < exhausted_idx
 
 
 def test_step1f4_checkpoint_defers_authority_to_blocked_exit() -> None:

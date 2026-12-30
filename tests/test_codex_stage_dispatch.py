@@ -18,7 +18,6 @@ from cw.codex_runner import build_codex_run_argv
 from cw.executor.codex import CODEX_SUPPORTED_STAGES
 from cw.executor.core import _create_executor_session, purpose_for_stage
 from cw.models import ClientConfig, SessionPurpose, Stage, TicketTask
-from cw.models.enums import WORKER_PURPOSES
 
 
 def _invoke_run(stage: str) -> tuple[int, str]:
@@ -134,14 +133,6 @@ class TestPurposeForStage:
     )
     def test_maps_every_stage(self, stage: Stage, purpose: SessionPurpose) -> None:
         assert purpose_for_stage(stage) is purpose
-
-    def test_stage_purposes_stay_out_of_worker_purposes(self) -> None:
-        for purpose in (
-            SessionPurpose.PLAN,
-            SessionPurpose.REVIEW,
-            SessionPurpose.FINALIZE,
-        ):
-            assert purpose not in WORKER_PURPOSES
 
 
 class TestCreateExecutorSession:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cw-script-version: 3
+# cw-script-version: 4
 """Gate script: compare a delivered diff's file set against the plan's (#1779).
 
 Usage (from `/auto-dev` Stage 2.5, gate check 2):
@@ -17,7 +17,11 @@ an ancestor of the pushed branch.
 v3 (#2909): a bare filename in a bullet nested under a directory bullet
 (``- some/dir/`` then ``  - tool_a.py``) resolves to ``some/dir/tool_a.py`` in
 ``_parse_files_modified``, instead of being read as a root-level path and
-reported as drift. Gate 2 requires this version.
+reported as drift.
+
+v4 (#4443): a filename's own underscores survive (``_tasks.py``,
+``__init__.py``). ``_`` is stripped only as a matched pair around the path
+token, and never inside backticks. Gate 2 requires this version.
 
 Context: nothing in the pipeline used to measure the delivered diff against the
 approved plan's file enumeration. Step 2.5 gate 2 computed the touched-file set
@@ -90,7 +94,7 @@ _FILES_HEADING_PREFIX = "## Files"
 # is touched") and table header/separator rows ("| File |", "|---|---|") sit
 # under the heading without being counted as files.
 _PATH_MARKERS = ("/", ".")
-_STRIP_CHARS = "`*_'\",;:()[]"
+_STRIP_CHARS = "`*'\",;:()[]"  # no "_": it can be part of a filename
 
 # Plans routinely *illustrate* a files-modified section inside a fenced block,
 # so fenced lines are dropped before parsing — otherwise the illustration is
@@ -101,16 +105,40 @@ _STRIP_CHARS = "`*_'\",;:()[]"
 _FENCE_MARKERS = ("```", "~~~")
 
 
+def _strip_decoration(token: str) -> str:
+    """Strip markdown/punctuation decoration without eating a filename's ``_``."""
+    # Whatever sits before an opening backtick is decoration; inside the span
+    # every underscore belongs to the name.
+    head = token.lstrip("*_'\",;:()[]")
+    if head.startswith("`"):
+        return head.lstrip("`").partition("`")[0].strip(_STRIP_CHARS)
+    while True:
+        bare = token.strip(_STRIP_CHARS)
+        body = bare.lstrip("_")
+        lead = len(bare) - len(body)
+        trail = len(bare) - len(bare.rstrip("_"))
+        if lead and lead == trail:  # _x_, __x__
+            token = bare[lead:-trail]
+        elif lead and body.startswith("*"):  # _**a.py** (x)_
+            token = body
+        else:
+            return bare
+
+
 def _extract_path_token(text: str) -> str | None:
     """Return the first whitespace-delimited token in *text* if it looks
     like a file path, after stripping list/emphasis/table decoration.
 
+    ``_`` is stripped only as a matched pair around the token and never inside
+    backticks (#4443), so ``_tasks.py`` keeps its underscore and so does
+    ``_a/b.py (new)_``.
+
     The token is returned as written; ``_resolve_nested_path`` joins a bare
     filename to its parent directory bullet (#2909)."""
-    token = text.strip().lstrip("*_ ").split(maxsplit=1)[0:1]
+    token = text.strip().lstrip("* ").split(maxsplit=1)[0:1]
     if not token:
         return None
-    candidate = token[0].strip(_STRIP_CHARS)
+    candidate = _strip_decoration(token[0])
     return candidate if _looks_like_path(candidate) else None
 
 

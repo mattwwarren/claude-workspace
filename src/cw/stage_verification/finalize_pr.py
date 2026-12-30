@@ -11,8 +11,8 @@ helper lives anywhere else in :mod:`cw.codex_finalize`.
   every lookup is live (``gh repo view``, then ``gh pr view`` by URL) and it
   fails closed. Later reads address the PR by the bound URL.
 * :func:`probe_default` is a thin call into the C2 default-branch
-  fetch-and-probe (:func:`cw.stage_verification.impl_feedback.probe_default_branch` with
-  ``repair=True``, which never blocks). A conflict blocks
+  fetch-and-probe (:func:`cw.stage_verification.impl_feedback.probe_default_branch`,
+  which never blocks). A conflict blocks
   ``merge_conflict_post_push``; cw never merges before the push. After it,
   at most one merge is made, by the CHANGELOG-union repair (which the arm-time
   union repair of #3939 may supply) or the create-path semantic auto-resolve
@@ -279,7 +279,7 @@ def probe_default(
     Runs before the ahead-push, so a conflicting branch is never pushed. An
     unavailable fetch or probe is friction and the stage continues.
     """
-    probe = probe_default_branch(worktree, base_branch=base_branch, repair=True)
+    probe = probe_default_branch(worktree, base_branch=base_branch)
     if not probe.needs_merge:
         return None, probe.friction
     files = redact_and_cap(", ".join(probe.conflicted_files))

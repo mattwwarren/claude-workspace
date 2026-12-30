@@ -24,13 +24,15 @@ jobs:
 
             ```bash
             uv tool install "claude-workspace[mcp] @ git+https://github.com/${{ github.repository }}.git@${{ github.ref_name }}"
+            cw skills install
             ```
 
             ## First-time setup
 
             ```bash
             cw init my-project --path /path/to/repo
-            cw start my-project
+            cw doctor
+            cw guide
             ```
 
       - name: Close dispatch-drift issues

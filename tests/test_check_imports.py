@@ -56,6 +56,10 @@ def test_check_hook_pins_in_groups() -> None:
     assert "check_hook_pins" in _scripts_group()
 
 
+def test_replay_rule_bar_gate_in_groups() -> None:
+    assert "replay_rule_bar_gate" in _scripts_group()
+
+
 def test_check_premise_evidence_in_groups() -> None:
     assert "check_premise_evidence" in _scripts_group()
 
@@ -64,8 +68,16 @@ def test_check_ticket_quotes_in_groups() -> None:
     assert "check_ticket_quotes" in _scripts_group()
 
 
+def test_gate_job_in_groups() -> None:
+    assert "gate_job" in _scripts_group()
+
+
 def test_gate_key_in_groups() -> None:
     assert "gate_key" in _scripts_group()
+
+
+def test_gate_slot_in_groups() -> None:
+    assert "gate_slot" in _scripts_group()
 
 
 def test_landing_citations_in_groups() -> None:

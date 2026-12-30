@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from cw import merge_probe
+from cw._git import run_git
+from cw._text import WITHHELD
 from cw.merge_probe import (
     PROBE_TIMEOUT_SECONDS,
     merge_tree,
@@ -436,7 +438,10 @@ class TestPublicHelpers:
     def test_docstring_keeps_the_leaf_rule_and_names_the_script(self) -> None:
         doc = " ".join((merge_probe.__doc__ or "").split())
 
-        assert "The module is a leaf: it imports only :mod:`cw._git`." in doc
+        assert (
+            "The module is a leaf: it imports only :mod:`cw._git` and :mod:`cw._text`."
+            in doc
+        )
         assert "``.claude/scripts/check_changelog_frozen.py``" in doc
         assert "public for ``cw.changelog_sync``" in doc
 
@@ -575,3 +580,83 @@ class TestHeadKeyword:
 
         assert _snapshot(repo) == before
         assert git_in(repo, "rev-parse", "HEAD") == head_before
+
+
+class TestFailureDetailRedactsBeforeCut:
+    """A token straddling the 200-character cut leaves no fragment (#4043)."""
+
+    def test_token_straddling_the_cut_leaves_no_fragment(self) -> None:
+        token = "ghp_" + "a" * 36
+        prefix = "git merge-tree exited 129: "
+        line = "x" * (merge_probe._DETAIL_LIMIT - len(prefix) - 20) + token
+        detail = merge_probe.failure_detail(
+            "merge-tree",
+            subprocess.CompletedProcess(["merge-tree"], 129, "", line + "\n"),
+        )
+        assert "ghp_" not in detail
+        assert "aaaa" not in detail
+        assert "<redacted>" in detail
+
+    def test_probe_default_merge_seam_leaves_no_fragment(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The same straddling line through ``probe_default_merge`` (the seam)."""
+        repo = _diverged(
+            make_git_repo,
+            base={"a.txt": "a\n"},
+            branch={"b.txt": "b\n"},
+            main={"c.txt": "c\n"},
+        )
+        token = "ghp_" + "a" * 36
+        prefix = "git merge-tree exited 129: "
+        line = "x" * (merge_probe._DETAIL_LIMIT - len(prefix) - 20) + token
+
+        def _fake(
+            argv: list[str],
+            *,
+            cwd: Path | None = None,
+            timeout: float | None = None,
+            **_rest: object,
+        ) -> subprocess.CompletedProcess[str]:
+            if argv[0] == "merge-tree":
+                return subprocess.CompletedProcess(argv, 129, "", line + "\n")
+            return run_git(argv, cwd=cwd, capture_output=True, timeout=timeout)
+
+        monkeypatch.setattr(merge_probe, "run_git", _fake)
+
+        probe = probe_default_merge(repo, "main")
+
+        assert probe.state == "unavailable"
+        assert "ghp_" not in probe.detail
+        assert "aaaa" not in probe.detail
+        assert "<redacted>" in probe.detail
+
+
+class TestFailureDetailWithholdsSpacedAssignments:
+    """A spaced `password = value` that crosses the cap leaves no fragment (#4043)."""
+
+    def test_spaced_assignment_crossing_the_cap_is_withheld(self) -> None:
+        # The value starts 20 characters before the cut, so the unfixed head cut
+        # would keep the first 20 characters of the value. `redact` alone misses
+        # the spaced `password = value` form, so only withholding removes it.
+        prefix = "git merge-tree exited 129: "
+        assignment = "password = "
+        head = "x" * (merge_probe._DETAIL_LIMIT - len(prefix) - 20 - len(assignment))
+        line = head + assignment + "synthetic-pw-value" + "-tail" * 8
+        assert len(prefix + line) > merge_probe._DETAIL_LIMIT
+        detail = merge_probe.failure_detail(
+            "merge-tree",
+            subprocess.CompletedProcess(["merge-tree"], 129, "", line + "\n"),
+        )
+        assert "synthetic" not in detail
+        assert "pw-value" not in detail
+        assert detail.startswith(prefix)
+        assert WITHHELD in detail
+        assert len(detail) <= merge_probe._DETAIL_LIMIT
+
+    def test_clean_reason_keeps_its_text(self) -> None:
+        detail = merge_probe.failure_detail(
+            "merge-tree",
+            subprocess.CompletedProcess(["merge-tree"], 129, "", "unknown option\n"),
+        )
+        assert detail == "git merge-tree exited 129: unknown option"

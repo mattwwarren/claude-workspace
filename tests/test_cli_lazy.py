@@ -29,7 +29,13 @@ import click
 import pytest
 
 from cw.cli import main
-from cw.cli._lazy import LAZY_COMMANDS, LazyCommand, LazyGroup, truncate_short_help
+from cw.cli._lazy import (
+    LAZY_COMMANDS,
+    RETIRED_GUARD_NAMES,
+    LazyCommand,
+    LazyGroup,
+    truncate_short_help,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -49,7 +55,6 @@ _FORBIDDEN_EXACT = (
     "cw.reconcile",
     "cw.spawn",
     "cw.result",
-    "cw.session",
     "cw.cli.orchestrate",
     "cw.cli.dev_queue",
     "cw.cli.sessions",
@@ -72,6 +77,9 @@ _FORBIDDEN_CHECK = (
     "_bad = sorted(k for k in sys.modules if k in _exact or k.startswith(_prefixes))\n"
     "assert not _bad, _bad\n"
 )
+
+# Names ``--help`` and completion show; retired commands stay out of both.
+_VISIBLE = {name for name, spec in LAZY_COMMANDS.items() if not spec.hidden}
 
 # Renders a command's subtree as nested ``{name: subtree | None}`` dicts.
 _TREE_SOURCE = (
@@ -135,6 +143,11 @@ def _run_probe(
     return proc.stdout
 
 
+def _probe_import(module: str) -> None:
+    """Import *module* first in a fresh interpreter; fails on any import error."""
+    _run_probe(f"import {module}\n", forbid=False)
+
+
 @functools.cache
 def _import_everything() -> dict[str, Any]:
     """Registered commands and full subtrees with every ``cw.cli`` module loaded.
@@ -153,10 +166,6 @@ def _resolve(name: str) -> click.Command:
     return cmd
 
 
-def _group_names() -> list[str]:
-    return [n for n in LAZY_COMMANDS if isinstance(_resolve(n), click.Group)]
-
-
 def _regenerated_map() -> str:
     """A pasteable ``LAZY_COMMANDS`` literal built from the live tree."""
     for name in LAZY_COMMANDS:
@@ -173,6 +182,7 @@ def _regenerated_map() -> str:
         lines.append(
             f"    {name!r}: LazyCommand({module!r}, {attr!r}, {short!r}"
             + (f", also_import={also!r}" if also else "")
+            + (", hidden=True" if cmd.hidden else "")
             + "),"
         )
     lines.append("}")
@@ -209,7 +219,7 @@ class TestIsolationPin:
             for line in out.split("Commands:", 1)[1].splitlines()
             if line.startswith("  ") and line.strip()
         }
-        assert listed == set(LAZY_COMMANDS)
+        assert listed == _VISIBLE
 
     def test_top_level_completion_loads_no_heavy_module(self) -> None:
         out = _run_probe(
@@ -218,7 +228,8 @@ class TestIsolationPin:
             "items = main.shell_complete(click.Context(main), '')\n"
             "print('\\n'.join(i.value for i in items))\n"
         )
-        assert set(LAZY_COMMANDS) <= set(out.split())
+        offered = set(out.split())
+        assert offered & set(LAZY_COMMANDS) == _VISIBLE
 
     def test_positive_control_resolving_dev_queue_loads_it(self) -> None:
         """The probe is not vacuous: resolving a heavy command does load it."""
@@ -328,14 +339,17 @@ class TestLazyMapDrift:
 # --- subtree isolation ------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", _group_names())
-def test_group_resolves_its_full_subtree_alone(name: str) -> None:
-    """Resolving only *name* in a fresh interpreter yields the full subtree.
+@pytest.mark.parametrize("name", sorted(LAZY_COMMANDS))
+def test_command_resolves_alone(name: str) -> None:
+    """Resolving only *name* in a fresh interpreter yields its full subtree.
 
-    Fails when a module registering onto this group (fan-in) is missing from
-    the entry's ``also_import``. The reference tree comes from a second
-    interpreter that imported every ``cw.cli`` module first, so it does not
-    share the map's gap and does not depend on which test modules ran earlier.
+    Covers leaf commands too (their tree is ``None``): a leaf whose module
+    imports a cycle fails only when it is the first thing imported, which the
+    shared test process never does. Fails when a module registering onto this
+    group (fan-in) is missing from the entry's ``also_import``. The reference
+    tree comes from a second interpreter that imported every ``cw.cli`` module
+    first, so it does not share the map's gap and does not depend on which test
+    modules ran earlier.
     """
     out = _run_probe(
         "import json\n"
@@ -381,7 +395,7 @@ def _complete(comp_words: str, comp_cword: int, *, forbid: bool = False) -> set[
 class TestCompletionEndToEnd:
     def test_top_level_lists_every_command(self) -> None:
         items = _complete("cw ", 1, forbid=True)
-        assert {f"plain,{name}" for name in LAZY_COMMANDS} <= items
+        assert {f"plain,{name}" for name in _VISIBLE} <= items
 
     def test_top_level_prefix(self) -> None:
         assert _complete("cw dev-q", 1, forbid=True) == {"plain,dev-queue"}
@@ -455,10 +469,14 @@ class TestStockClickParity:
         if incomplete in ("", "d"):
             assert lazy
 
-    def test_every_mapped_command_is_visible_to_stock_click(self) -> None:
-        """The lazy listing assumes mapped commands are never hidden."""
-        group = _all_resolved_main()
-        assert [n for n in LAZY_COMMANDS if group.commands[n].hidden] == []
+    @pytest.mark.parametrize("name", sorted(LAZY_COMMANDS))
+    def test_static_hidden_flag_matches_the_command(self, name: str) -> None:
+        """The lazy listing reads ``hidden`` from the map, not the command."""
+        assert LAZY_COMMANDS[name].hidden is _resolve(name).hidden, _regenerated_map()
+
+    def test_retired_guard_names_are_the_hidden_commands(self) -> None:
+        hidden = {name for name, spec in LAZY_COMMANDS.items() if spec.hidden}
+        assert hidden == set(RETIRED_GUARD_NAMES)
 
 
 # --- LazyGroup unit tests ---------------------------------------------------
@@ -582,6 +600,16 @@ class TestLazyGroup:
         assert "zeta   Zeta is eager." in text
         assert "hid" not in text
         assert _CMDS_MODULE not in sys.modules
+
+    def test_hidden_mapped_command_is_unlisted_but_resolves(self) -> None:
+        specs = {**_SPECS, "alpha": _SPECS["alpha"]._replace(hidden=True)}
+        group = _make_group(specs=specs)
+        ctx = click.Context(group, terminal_width=80)
+
+        assert "alpha" not in group.get_help(ctx)
+        assert group.shell_complete(ctx, "al") == []
+        assert _CMDS_MODULE not in sys.modules
+        assert group.get_command(ctx, "alpha") is not None
 
     def test_help_truncates_to_width_like_click(self) -> None:
         group = _make_group()

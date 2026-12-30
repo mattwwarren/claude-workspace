@@ -173,6 +173,8 @@ class TestClientsAtomicWrite:
         finally:
             stop.set()
             t.join(timeout=2)
+        # A hung reader would otherwise pass the assert below (#4350).
+        assert not t.is_alive()
 
         assert not empty_snapshots, (
             "concurrent reader observed empty clients.yaml during write"

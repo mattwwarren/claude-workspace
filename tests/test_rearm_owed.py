@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 from cw.dev_queue import migrate_dev_queue
 from cw.dev_queue.rearm_owed import clear_after_verified_finalize_rearm
-from cw.models import TicketTask
+from cw.models import DEV_QUEUE_SCHEMA_VERSION, TicketTask
 
 
 def test_finalize_clears_only_after_verified_rearm() -> None:
@@ -49,7 +49,7 @@ def test_v54_migration_fills_new_row_markers() -> None:
         {"schema_version": 53, "tasks": [{"ticket_id": "GEN-1", "client": "acme"}]}
     )
 
-    assert migrated["schema_version"] == 66
+    assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION
     assert migrated["tasks"][0]["auto_merge_rearm_pr_url"] is None
     assert migrated["tasks"][0]["auto_merge_rearm_pr_state"] is None
     assert migrated["tasks"][0]["auto_merge_rearm_owed_at"] is None

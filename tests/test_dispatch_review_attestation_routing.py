@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from cw.codex_review import synthesize_codex_review_result
 from cw.dev_queue import approve_ticket, must_fix_override, review_less_release
 from cw.dispatch import apply_staged_decision
 from cw.models import ClientConfig, OrchestratorEventType, QueueItemStatus, Stage
@@ -24,9 +25,12 @@ from tests._review_attestation_helpers import (
     large_review_pending_result,
     review_row,
     with_engine_config,
+    with_review_backend,
     write_round_summary,
 )
+from tests._review_convergence_helpers import make_review_client
 from tests._review_engine_helpers import make_summary
+from tests._shared.review_builders import _make_diff, _make_reviewer_doc
 from tests._ticket_view_helpers import (
     bound_session_for,
     events_of,
@@ -37,6 +41,7 @@ from tests._ticket_view_helpers import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
     from types import ModuleType
 
@@ -101,6 +106,53 @@ def test_clean_review_advance_attests_then_advances(
     assert task.review_attestation is not None
     assert task.review_attestation.head_sha == SHA
     assert len(events_of(OrchestratorEventType.REVIEW_ATTESTATION_RECORDED)) == 1
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_codex_mutation_gap_with_converged_ledger(
+    tmp_path: Path,
+    make_git_repo: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    failed: bool,
+) -> None:
+    """#4393: preserve a real failure even with a clean ledger and an advisory."""
+    _stub_gates(monkeypatch)
+    worktree = make_git_repo("wt-health")
+    task = review_row(worktree, scope_hint="small")
+    client = with_review_backend(make_review_client(tmp_path), "codex")
+    converged_worktree_ledger(worktree, SHA, task.ticket_id)
+    result, _ = synthesize_codex_review_result(
+        task=task,
+        worktree=worktree,
+        documents=[
+            _make_reviewer_doc(status="degraded", detail="Mutation proof refused"),
+            _make_reviewer_doc(
+                reviewer_role="Architecture Reviewer",
+                status="failed" if failed else "ok",
+                detail="Unreadable diff" if failed else "Reviewed diff",
+            ),
+        ],
+        failures=[],
+        diff=_make_diff(),
+        reviewed_sha=SHA,
+        session_id="s-health",
+        default_branch="main",
+        fix_loop_enabled=False,
+    )
+    assert result.status == "stage_complete"
+    assert result.health.any_incomplete_risk
+    assert "Mutation proof refused" in result.friction_highlights[0]
+    apply_staged_decision(
+        task, result.status, result.model_dump(mode="json"), {client.name: client}
+    )
+    if failed:
+        assert task.stage == Stage.REVIEW
+        assert task.disposition == "review_health_gate"
+        assert task.review_attestation is None
+    else:
+        assert task.stage == Stage.FINALIZE
+        assert task.review_attestation is not None
+        assert task.review_attestation.head_sha == SHA
 
 
 def _engine_advance(

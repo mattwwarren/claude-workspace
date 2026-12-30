@@ -19,6 +19,7 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_review import STAGE3_REVIEW, make_codex_blocked
 from cw.codex_review_signals import COMMON_TURN_FAULTS
 from cw.codex_usage import NO_USAGE
@@ -30,7 +31,6 @@ from cw.dispatch_state import (
     save_executor_blocked_marker,
 )
 from cw.exceptions import CwError
-from cw.local_runner import UNEXPECTED_ERROR
 from cw.queue_rows import _find_running_row
 
 if TYPE_CHECKING:

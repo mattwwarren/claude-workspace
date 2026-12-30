@@ -20,7 +20,7 @@ from cw.exceptions import (
 from cw.models import (
     ClientConfig,
 )
-from cw.stage_verification.baseline import _CW_REVIEW_ARTIFACTS
+from cw.stage_verification.baseline import CW_REVIEW_ARTIFACTS
 from cw.worktree import (
     _CW_EXCLUDE_PATTERNS,
     TickFetchGate,
@@ -178,7 +178,7 @@ class TestRegisterCwExclude:
             for pattern in _CW_EXCLUDE_PATTERNS
             if pattern.startswith(_REVIEW_ARTIFACT_PREFIX)
         }
-        assert review_patterns == _CW_REVIEW_ARTIFACTS
+        assert review_patterns == CW_REVIEW_ARTIFACTS
         assert review_patterns == set(_REVIEW_ARTIFACTS)
 
     def test_plain_checkout_ignores_context_files_and_add_all_skips_them(

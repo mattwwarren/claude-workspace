@@ -23,8 +23,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from cw.models.orchestrator_config.constants import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
+    REMOVED_BACKENDS,
 )
 from cw.tracker import TRACKER_GITHUB_ISSUES, TRACKER_LINEAR
 
@@ -43,7 +43,6 @@ class Harness(StrEnum):
     """The harnesses an ``mcp`` map is keyed by (the backend constants)."""
 
     CLAUDE_NATIVE = CLAUDE_NATIVE_BACKEND
-    LOCAL = LOCAL_BACKEND
     CODEX = CODEX_BACKEND
     OPENCODE = OPENCODE_BACKEND
 
@@ -149,6 +148,17 @@ class RoleBinding(BaseModel):
     mcp: dict[Harness, McpRealization] | None = None
     cli: Literal["gh"] | None = None
 
+    @field_validator("mcp", mode="before")
+    @classmethod
+    def _reject_removed_harness_keys(cls, value: object) -> object:
+        """A removed backend's key gets the removal message, not an enum error."""
+        if isinstance(value, dict):
+            for key in value:
+                removed = REMOVED_BACKENDS.get(key) if isinstance(key, str) else None
+                if removed is not None:
+                    raise ValueError(removed)
+        return value
+
     def check(self, role: Role) -> None:
         """Raise ``ValueError`` naming ``bindings.<role>`` on a role-level rule."""
         where = f"bindings.{role.value}"
@@ -171,12 +181,6 @@ class RoleBinding(BaseModel):
     def _check_realization(
         where: str, role: Role, harness: Harness, realization: McpRealization
     ) -> None:
-        if harness is Harness.LOCAL:
-            msg = (
-                f"{where}.mcp: harness {Harness.LOCAL.value!r} is not allowed"
-                " -- the local backend has no MCP"
-            )
-            raise ValueError(msg)
         if realization.plugin_id is not None and harness is not Harness.CLAUDE_NATIVE:
             msg = (
                 f"{where}.mcp[{harness.value}].plugin_id is only valid under"
@@ -214,11 +218,13 @@ class TicketsBinding(RoleBinding):
     ``operator_ids`` are the operator's identities on the tracker, kept
     exactly as written (no normalisation, no dedupe). The trust evaluator
     (``cw.ticket_snapshot._binding``) reads them casefolded at evaluation: on a
-    non-GitHub tracker a comment binds when its ``author_id`` is one of them;
-    on GitHub an entry is the commenter's login and the list authorizes only a
-    plan-approval comment token (``Purpose.APPROVAL_COMMENT``, #3465). Empty
-    (the default) binds nothing, so an operator opts in. ``preflight`` is
-    always present and off by default.
+    non-GitHub tracker a comment is operator text when its ``author_id`` is one
+    of them, and an empty list (the default) makes none of them operator text.
+    GitHub does not read the list. Neither do the pre-flight resolutions
+    comment, the ticket body's section and the fix-loop constraints, which need
+    a trusted GitHub association or a declared non-GitHub tracker. No comment
+    approves a plan or settles a finding (#4654). ``preflight`` is always
+    present and off by default.
     """
 
     system: TicketsSystem | None = None

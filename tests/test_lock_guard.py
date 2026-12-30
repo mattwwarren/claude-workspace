@@ -580,6 +580,10 @@ _UNGUARDED: dict[tuple[str, str], str] = {
         "per-client long-held drain lease (#3706); non-blocking try_flock_until"
         " fails fast with DrainLeaseHeldError; never the rank-LEAF outbox lock"
     ),
+    ("cw/session_inbox.py", "hold_server_presence"): (
+        "per-server liveness marker held for the server's life; it locks a file"
+        " only it creates, so it never waits"
+    ),
 }
 
 _GUARDED: frozenset[tuple[str, str]] = frozenset(
@@ -588,6 +592,7 @@ _GUARDED: frozenset[tuple[str, str]] = frozenset(
         ("cw/config.py", "concurrency_override_lock"),
         ("cw/config.py", "clients_lock"),
         ("cw/dev_queue/storage.py", "_lock"),
+        ("cw/continuity_config.py", "scope_lock"),
         ("cw/dev_queue/storage.py", "_plan_lock"),
         ("cw/dispatch_state.py", "dispatch_state_lock"),
         ("cw/focus.py", "_lock"),
@@ -597,7 +602,8 @@ _GUARDED: frozenset[tuple[str, str]] = frozenset(
         ("cw/session_inbox.py", "_inbox_lock"),
         ("cw/history.py", "_history_lock"),
         ("cw/outbox/_lock.py", "_outbox_lock"),
-        ("cw/codex_fix_loop/cycle_restore.py", "_worktree_lock"),
+        ("cw/codex_fix_loop/cycle_restore.py", "worktree_restore_lock"),
+        ("cw/cli/guided.py", "_state_lock"),
     }
 )
 

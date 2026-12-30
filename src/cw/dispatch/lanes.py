@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, NamedTuple
 
+from cw.codex_limit_window import load_codex_usage_limited_until
 from cw.config import (
     _load_concurrency_overrides,
     _save_concurrency_overrides,
@@ -555,6 +556,7 @@ class _PreClaimScreens(NamedTuple):
     adopted_head_drifts: dict[str, AdoptedHeadDrift]
     review_approval_holds: dict[str, ReviewApprovalHold]
     closed_ticket_hits: dict[str, ClosedTicketHit]
+    codex_usage_limited_until: datetime | None
 
 
 def _resolve_pre_claim_screens(
@@ -605,6 +607,8 @@ def _resolve_pre_claim_screens(
       PENDING PLAN/IMPL rows in lanes that can claim this tick; see
       :func:`_resolve_closed_ticket_hits_if_gated`. The claim re-checks each
       hit's row identity under the lock.
+    * Host-wide codex usage-limit hold (#4171) -- one sidecar read; the claim
+      leaves codex-backend rows PENDING while it is live.
     """
     return _PreClaimScreens(
         stale_pr_ticket_ids=_resolve_stale_pr_ticket_ids_if_gated(
@@ -638,6 +642,7 @@ def _resolve_pre_claim_screens(
             priority_ids=priority_ids,
             available_client_slots=available_client_slots,
         ),
+        codex_usage_limited_until=load_codex_usage_limited_until(),
     )
 
 
@@ -795,6 +800,7 @@ def _dispatch_client_lanes(
                 adopted_head_drifts=screens.adopted_head_drifts,
                 review_approval_holds=screens.review_approval_holds,
                 closed_ticket_hits=screens.closed_ticket_hits,
+                codex_usage_limited_until=screens.codex_usage_limited_until,
             )
             spawn_backoff_skipped |= backoff_skipped
             if task is None:

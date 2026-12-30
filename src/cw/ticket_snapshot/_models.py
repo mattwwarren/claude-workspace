@@ -51,6 +51,14 @@ class SnapshotRefusedError(SnapshotError):
     """Input refused before anything is written. Messages never carry input values."""
 
 
+class SnapshotRowMovedError(SnapshotError):
+    """The queue row's snapshot kept changing while this record was computed."""
+
+
+class SnapshotUnreadableError(SnapshotError):
+    """The row or its stored snapshot could not be read for a comparison."""
+
+
 class SnapshotUntrustedError(SnapshotError):
     """A stored snapshot failed a read check; ``reason`` names which one."""
 
@@ -76,6 +84,9 @@ class SnapshotComment(BaseModel):
     # RFC 0019 T2 (#3712): set by cw at the recording step when this comment
     # id was reported with a contradicting author_id; never accepted as input.
     author_conflict: bool = False
+    # #4653: GitHub's authorAssociation as gh reported it; None off GitHub, for a
+    # snapshot stored before the field, or when gh gave no string.
+    author_association: str | None = None
 
 
 class TicketSnapshot(BaseModel):
@@ -91,6 +102,9 @@ class TicketSnapshot(BaseModel):
     title: str
     body: str
     comments: list[SnapshotComment]
+    # #4653: the issue author's association; None as for a comment, or when the
+    # lookup failed. Optional with a default, so an older snapshot still loads.
+    author_association: str | None = None
 
     @field_validator("ticket_id")
     @classmethod

@@ -70,6 +70,23 @@ CL_EXPECTED_POPULATED = (
     + RELEASED_1_0_0
 )
 GAMMA = "- Gamma fix (#3)."
+#: A branch point right after a release: ``[Unreleased]`` is empty (#4563).
+CL_BASE_EMPTY = PREAMBLE + "## [Unreleased]\n\n" + RELEASED_1_0_0
+_UNRELEASED_GAMMA = f"## [Unreleased]\n\n### Fixed\n\n{GAMMA}\n\n"
+CL_BRANCH_FROM_EMPTY = PREAMBLE + _UNRELEASED_GAMMA + RELEASED_1_0_0
+#: The same bullet under no ``###`` subsection, which the rebuild refuses.
+CL_BRANCH_NO_SUBSECTION = PREAMBLE + f"## [Unreleased]\n\n{GAMMA}\n\n" + RELEASED_1_0_0
+#: A 1.1.0 release holding only ``### Changed``. A shared ``### Fixed`` line in a
+#: fixture this small lets git's conflict refinement interleave the hunks.
+_RELEASED_CHANGED_ONLY = (
+    "## [1.1.0] - 2026-02-01\n\n### Changed\n\n- Epsilon change (#5).\n\n"
+)
+CL_MAIN_CHANGED_ONLY = (
+    PREAMBLE + "## [Unreleased]\n\n" + _RELEASED_CHANGED_ONLY + RELEASED_1_0_0
+)
+CL_EXPECTED_CHANGED_ONLY = (
+    PREAMBLE + _UNRELEASED_GAMMA + _RELEASED_CHANGED_ONLY + RELEASED_1_0_0
+)
 
 
 def pyproject(version: str) -> str:
@@ -109,6 +126,8 @@ def build_release_moved_repo(
     split_branch_commits: bool = False,
     changelog_eol: str = "\n",
     main_eol: str | None = None,
+    base_changelog: str = CL_BASE,
+    branch_changelog: str = CL_BRANCH,
     main_changelog: str = CL_MAIN,
     extra_base_files: dict[str, str] | None = None,
     tags: bool = False,
@@ -129,7 +148,7 @@ def build_release_moved_repo(
     main_nl = eol if main_eol is None else main_eol
     clone = make_git_repo("client")
     base_files = {
-        "CHANGELOG.md": CL_BASE.replace("\n", eol),
+        "CHANGELOG.md": base_changelog.replace("\n", eol),
         "src/app.py": "def app():\n    return 1\n",
         "src/other.py": "OTHER = 1\n",
         **(extra_base_files or {}),
@@ -142,16 +161,14 @@ def build_release_moved_repo(
     origin = init_bare_origin(clone)
     git_in(clone, "push", "origin", "main")
     git_in(clone, "checkout", "-b", BRANCH)
-    branch_changelog = CL_BRANCH.replace("\n", eol)
+    branch_files = {"CHANGELOG.md": branch_changelog.replace("\n", eol)}
     if split_branch_commits:
         commit_files(clone, {"src/app.py": branch_code}, "feat: gamma code (#3)")
-        branch_sha = commit_files(
-            clone, {"CHANGELOG.md": branch_changelog}, "docs: gamma entry (#3)"
-        )
+        branch_sha = commit_files(clone, branch_files, "docs: gamma entry (#3)")
     else:
         branch_sha = commit_files(
             clone,
-            {"CHANGELOG.md": branch_changelog, "src/app.py": branch_code},
+            {**branch_files, "src/app.py": branch_code},
             "feat: gamma (#3)",
         )
     git_in(clone, "push", "origin", BRANCH)
@@ -180,6 +197,8 @@ def cut_straddle_repo(
     *,
     populated_unreleased: bool = False,
     changelog_eol: str = "\n",
+    base_changelog: str = CL_BASE,
+    branch_changelog: str = CL_BRANCH,
     main_changelog: str | None = None,
 ) -> ReleaseMovedRepo:
     """A worker worktree whose PR was green before a release cut (#3190).
@@ -189,8 +208,9 @@ def cut_straddle_repo(
     exist and are pushed). *populated_unreleased* gives main's
     ``[Unreleased]`` a ``### Fixed`` / ``- Delta fix (#4).`` (case "moved");
     the default empty ``[Unreleased]`` is case "created-subsection".
-    *changelog_eol* and a non-``None`` *main_changelog* pass straight through
-    to :func:`build_release_moved_repo`.
+    *changelog_eol*, *base_changelog*, *branch_changelog* and a non-``None``
+    *main_changelog* pass straight through to
+    :func:`build_release_moved_repo`.
     """
     if main_changelog is None:
         main_changelog = CL_MAIN_POPULATED if populated_unreleased else CL_MAIN
@@ -201,6 +221,8 @@ def cut_straddle_repo(
         extra_base_files={"pyproject.toml": pyproject("1.0.0")},
         main_code_file="pyproject.toml",
         main_code=pyproject("1.1.0"),
+        base_changelog=base_changelog,
+        branch_changelog=branch_changelog,
         main_changelog=main_changelog,
         changelog_eol=changelog_eol,
     )

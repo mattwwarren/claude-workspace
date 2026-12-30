@@ -23,6 +23,7 @@ from cw.config import load_state
 from cw.dev_queue import save_dev_queue
 from cw.dispatch.routing import _accumulate_task_cost, apply_staged_decision
 from cw.models import QueueItemStatus
+from cw.posted_comments import spread_posted_comments, union_posted_comments
 from cw.queue_rows import _find_running_row
 from cw.reconcile import _USAGE_LIMITED_MID_TURN_REASON, ticket_id_for_session
 
@@ -163,8 +164,8 @@ def _apply_events_to_store(
     """Apply SESSION_COMPLETED events to an already-loaded DevQueueStore.
 
     Caller must hold ``dev_queue_lock``. Saves the store when tasks were
-    transitioned; does NOT advance the event cursor — cursor advancement
-    is the caller's responsibility after the lock is released.
+    transitioned or claims were added; does NOT advance the event cursor —
+    cursor advancement is the caller's responsibility after the lock is released.
 
     Every match routes through :func:`cw.dispatch.claim._find_running_row`
     keyed on the event's own ``session_id`` (GitHub #97: a stale event from
@@ -180,9 +181,13 @@ def _apply_events_to_store(
     non-``None`` that isn't a non-empty ``str``) is likewise skipped and
     logged, never treated as legacy.
 
+    The comment ids a result reports (#4598) are added to the row and its
+    sibling rows before the row can advance, and saved even when it does not.
+
     Returns the number of tasks transitioned to COMPLETED.
     """
     completed = 0
+    claims_changed = False
     for event in events:
         row = _running_row_for_event(store, event)
         if row is None:
@@ -191,13 +196,19 @@ def _apply_events_to_store(
         last_result = _session_last_result(state, row.session_id)
         status = last_result.get("status") if last_result is not None else None
 
+        claims_changed |= union_posted_comments(
+            row.task, last_result, session_id=row.session_id
+        )
+        claims_changed |= spread_posted_comments(store.tasks, row.task)
+
         # #1019: a stage-mismatch refusal is a true no-op (Pre-flight
         # Resolution #4) -- skip cost accumulation and the completed
         # count so a refused/stale sentinel doesn't mutate task state
-        # or trigger save_dev_queue below.
+        # or trigger save_dev_queue below (the claims above are not task
+        # state: the comments were posted whatever the route decides).
         if apply_staged_decision(row.task, status, last_result, clients):
             _accumulate_task_cost(row.task, row.session_id)
             completed += 1
-    if completed:
+    if completed or claims_changed:
         save_dev_queue(store)
     return completed

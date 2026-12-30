@@ -3,7 +3,8 @@
 The path a row takes once :func:`~cw.dispatch.claim.screening._claim_next_pending`
 has claimed it RUNNING: the codex capability gate, worktree creation (with the
 #2213 occupied-worktree deferral and the stale-tree liveness, dirty and removal
-guards), the #1286 approved-plan bypass, the executor spawn, and the failure
+guards), the client's opt-in ``worktree_setup`` commands (#4445), the #1286
+approved-plan bypass, the executor spawn, and the failure
 routing: back to PENDING for a failure before any worker exists, or, once a
 worker has launched, keeping the row RUNNING and paging the operator (#2502).
 Extracted verbatim from the historical flat ``cw.dispatch.claim`` module by the
@@ -24,12 +25,17 @@ from cw.dev_queue import (
     load_dev_queue,
     save_dev_queue,
 )
+from cw.dev_queue.dispositions import WORKTREE_SETUP_FAILED_DISPOSITION
 from cw.dev_queue.lifecycle import _advance_stage
-from cw.dev_queue.stage_entry import enter_stage
+from cw.dev_queue.next_commands import dev_queue_command
+from cw.dev_queue.plan_ledger_gate import plan_ledger_pending
+from cw.dev_queue.stage_entry import PlanSignatureHoldError, enter_stage
 from cw.dispatch.claim.claimed_row import _stamp_spawn_success
 from cw.dispatch.claim.events import _emit_worktree_occupied_skip_event
-from cw.dispatch.claim.outcome import _SpawnOutcome
+from cw.dispatch.claim.outcome import _SpawnOutcome, park_before_spawn
+from cw.dispatch.claim.plan_copy import park_plan_copy, restore_impl_plan
 from cw.dispatch.claim.preflight_reach import preflight_before_spawn
+from cw.dispatch.claim.worktree_setup import run_worktree_setup
 from cw.events import record_event
 from cw.exceptions import (
     ClaudeBinaryNotFoundError,
@@ -40,6 +46,8 @@ from cw.exceptions import (
     WorkerLaunchedError,
     WorktreeError,
     WorktreeOccupiedError,
+    WorktreeSetupClaimLostError,
+    WorktreeSetupError,
 )
 from cw.executor import resolve_executor, resolve_pipeline_stages
 from cw.models import (
@@ -48,6 +56,11 @@ from cw.models import (
     Stage,
     resolve_feature_branch,
 )
+from cw.models.scope_recovery import (
+    PLAN_SIGNATURE_HOLD_DISPOSITION,
+    awaits_plan_signature,
+)
+from cw.plan_copy import PlanCopyRefusedError, PlanCopyWriteError
 from cw.pr_hydrate import _resolve_repo_slug
 from cw.queue_rows import (
     _park_running_task_blocked_on_user,
@@ -55,6 +68,7 @@ from cw.queue_rows import (
 )
 from cw.scope_grants import carry_scope_grants
 from cw.spawn import emit_spawn_post_launch_attention
+from cw.stage_stops import is_stage_stopped
 from cw.worktree import (
     ReuseRefreshOptions,
     check_not_main_checkout,
@@ -133,9 +147,8 @@ def _apply_plan_bypass_if_available(
     GitHub #1286: closes the gap where every automatic re-entry at
     ``Stage.PLAN`` re-ran a full Stage 1 planning pass from scratch even when
     a valid, signed-off ``.cw/plan.md`` was already sitting in the ticket's
-    reused worktree. ``allow_tracker_fallback=False`` keeps this hot
-    per-claim-path check network-free -- Stage 1 is about to run and post the
-    plan anyway if the local check misses.
+    reused worktree. The check reads the file and cw's plan copy only, so this
+    hot per-claim path stays network-free.
 
     Extracted from :func:`_spawn_claimed_task` to keep that function inside
     the PLR branch/statement budget, mirroring :func:`preflight_before_spawn`
@@ -155,7 +168,14 @@ def _apply_plan_bypass_if_available(
     ...)`` builds the IMPL prompt, not PLAN) once the stored row is found and
     persisted.
 
-    Two guards run before the (file-I/O) plan check, cheapest first:
+    A row holding a returned plan awaiting signature (#4042) is never
+    advanced: whatever ``.cw/plan.md`` says, only the operator's signature takes
+    it past PLAN.
+
+    A row whose plan findings ledger still holds an open blocking gap or decision
+    is never advanced either (#4254); the PLAN session clears the ledger.
+
+    Two further guards run before the (file-I/O) plan check, cheapest first:
 
     - #1286 Fix B: ``task.regressed_into_stage == Stage.PLAN`` means an
       operator explicitly regressed this ticket back to PLAN (``cw dev-queue
@@ -170,6 +190,9 @@ def _apply_plan_bypass_if_available(
       would raise ``ValueError`` out of ``_raise_stage_high_water``'s
       ``stages.index()`` call.
     """
+    if awaits_plan_signature(task):
+        return
+
     if task.regressed_into_stage == Stage.PLAN:
         _log.debug(
             "dispatch: %r's approved-plan auto-bypass skipped -- task was"
@@ -190,8 +213,18 @@ def _apply_plan_bypass_if_available(
         )
         return
 
-    bypass = _impl_bypass_plan_available(task, client, allow_tracker_fallback=False)
-    if not bypass.available:
+    if is_stage_stopped(client, task.lane, Stage.IMPL):
+        # #4420: an approved plan is not a release of the operator's stop. The
+        # plan stage runs, and its result parks at the stop.
+        _log.debug(
+            "dispatch: %r's approved-plan auto-bypass skipped -- impl_gate stops"
+            " lane %s before implementation",
+            task.ticket_id,
+            task.lane,
+        )
+        return
+
+    if not _impl_bypass_plan_available(task, client) or plan_ledger_pending(task):
         return
 
     stored_task = None
@@ -213,7 +246,7 @@ def _apply_plan_bypass_if_available(
                 stored_task = candidate
                 break
         if stored_task is not None:
-            _advance_stage(stored_task, stages, Stage.IMPL)
+            _advance_stage(stored_task, stages, Stage.IMPL, client=client)
             save_dev_queue(store)
 
     if stored_task is not None:
@@ -221,6 +254,7 @@ def _apply_plan_bypass_if_available(
         # executor.spawn(stage=task.stage, ...) below builds the IMPL
         # prompt, not PLAN.
         enter_stage(task, stored_task.stage, entered_at=stored_task.stage_entered_at)
+        task.plan_copy_fingerprint = stored_task.plan_copy_fingerprint
         _log.info(
             "dispatch: %r has an approved, signed-off plan already"
             " on disk (%s) -- bypassing Stage 1 and spawning at"
@@ -242,6 +276,71 @@ def _apply_plan_bypass_if_available(
             task.ticket_id,
             client.name,
         )
+
+
+def _park_missed_signature_mover(
+    task: TicketTask, client: ClientConfig, exc: PlanSignatureHoldError
+) -> _SpawnOutcome:
+    """Park a claim that tried to move an unsigned plan past PLAN (#4042)."""
+    _log.error(
+        "plan_signature_missed_mover: ticket=%s client=%s stage=%s",
+        task.ticket_id,
+        client.name,
+        exc.refused_stage.value,
+    )
+    requeue = dev_queue_command("requeue", task)
+    return park_before_spawn(
+        task,
+        client,
+        disposition=PLAN_SIGNATURE_HOLD_DISPOSITION,
+        breadcrumbs=(
+            f"unsigned returned plan blocked from stage '{exc.refused_stage.value}';"
+            f" re-run planning: {requeue}"
+        ),
+        count_streak=False,
+    )
+
+
+def _handle_claim_refusal(
+    task: TicketTask,
+    client: ClientConfig,
+    exc: (
+        HookContextConflictError
+        | PlanCopyRefusedError
+        | PlanCopyWriteError
+        | PlanSignatureHoldError
+        | WorktreeSetupClaimLostError
+        | WorktreeSetupError
+    ),
+    *,
+    emit: Callable[[str], None] | None,
+) -> _SpawnOutcome:
+    """Route the refusals that must never reach the spawn-error path.
+
+    A hook-context conflict, a missed plan signature, a plan copy cw could not
+    write or would not trust (#4600), a failed
+    ``worktree_setup`` command (parked, uncharged), and a claim lost while
+    setup ran (#4445), whose row belongs to another process and is not touched.
+    """
+    if isinstance(exc, PlanSignatureHoldError):
+        return _park_missed_signature_mover(task, client, exc)
+    if isinstance(exc, (PlanCopyRefusedError, PlanCopyWriteError)):
+        return park_plan_copy(task, client, exc)
+    if isinstance(exc, WorktreeSetupClaimLostError):
+        _log.warning("dispatch_tick: %s; not spawning", exc)
+        return _SpawnOutcome()
+    if isinstance(exc, WorktreeSetupError):
+        _log.warning(
+            "dispatch_tick: parking %s/%s: %s", client.name, task.ticket_id, exc
+        )
+        return park_before_spawn(
+            task,
+            client,
+            disposition=WORKTREE_SETUP_FAILED_DISPOSITION,
+            breadcrumbs=str(exc),
+            count_streak=False,
+        )
+    return _handle_hook_context_conflict(task, client, exc, emit=emit)
 
 
 def _defer_occupied_claim(
@@ -730,8 +829,11 @@ def _spawn_claimed_task(
         # implementation could still return the same path.
         check_not_main_checkout(worktree_path, client)
 
+        run_worktree_setup(task, client, worktree_path)
+
         if task.stage == Stage.PLAN:
             _apply_plan_bypass_if_available(task, client, worktree_path)
+        restore_impl_plan(task, worktree_path)
         # #3772: re-derive the scope-drift transport from the verified ledger.
         # IMPL only (a no-op otherwise); runs after the plan bypass has
         # settled the in-memory stage. The slug is a git read, so it is taken
@@ -798,11 +900,19 @@ def _spawn_claimed_task(
         return _SpawnOutcome(
             usage_limit_detected=True, usage_limit_reset_at=exc.reset_at
         )
-    except HookContextConflictError as exc:
-        # Narrow catch ahead of the broad handler below (order matters —
-        # HookContextConflictError is a plain CwError subclass and would
-        # otherwise fall through). See _handle_hook_context_conflict.
-        return _handle_hook_context_conflict(task, client, exc, emit=emit)
+    except (
+        HookContextConflictError,
+        PlanCopyRefusedError,
+        PlanCopyWriteError,
+        PlanSignatureHoldError,
+        WorktreeSetupClaimLostError,
+        WorktreeSetupError,
+    ) as exc:
+        # Narrow catch ahead of the broad handler below (order matters — all
+        # are plain CwError subclasses and would otherwise fall through). One
+        # handler keeps this function inside its PLR0911 return budget. See
+        # _handle_claim_refusal.
+        return _handle_claim_refusal(task, client, exc, emit=emit)
     except WorktreeOccupiedError as exc:
         # Narrow catch ahead of the broad handler (order matters -- this is a
         # WorktreeError and would otherwise be reverted WITH a spawn-error

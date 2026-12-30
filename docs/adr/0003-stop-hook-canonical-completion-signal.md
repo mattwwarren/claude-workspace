@@ -148,7 +148,7 @@ baked in at injection time:
   that are not cw-managed; `cw doctor`'s `stop-hook-scope` check (WARN, never
   fatal) is what detects a user-level copy and names the file and the line
   to remove. Every doctor check that reads a user-level settings file does so
-  through one defensive reader (`cw.doctor._shared._read_settings`), so a
+  through one defensive reader (`cw.claude_settings.read_settings`), so a
   file that is unreadable, not UTF-8, malformed or not a JSON object is a
   WARN naming the file and the failure class — never an exception out of
   `run_doctor`, which would hide the finding on precisely the broken install
@@ -210,6 +210,124 @@ recorded status, and a payload digest -- never the sentinel payload itself.
   never a precondition for `last_result`. Only the append fails open -- a
   state-save failure still raises.
 
+## Amendment (#4034)
+
+Ticket #4034 found a stranded fix session that left no record of why its Stop
+returned early. Invariant 3's wording ("silent return, no state I/O") no
+longer describes the `background_tasks` deferral path, and this amendment
+replaces it.
+
+- **The deferral decision stands.** A Stop with non-empty `background_tasks`
+  still defers: it completes nothing, mutates no session and parks nothing.
+  The staged-result routing of #2458 is unchanged.
+- **The path now records that it returned early.** With nothing staged it
+  emits a log line on the pinned stop-hook logger and, only when DAEMON origin
+  is proven by one lockless, read-only `sessions.json` snapshot
+  (`_peek_session_for_stop`), persists a `session.stop_hook_early_return`
+  event with reason `background_tasks_pending`. USER-origin and unknown-origin
+  sessions are logged only (see `docs/events.md` for the payload). Recording
+  fails open: a read or write failure never changes whether the hook defers.
+- **The path was never free of state I/O.** Before this amendment it already
+  wrote the `agent_spawn_stamp` snapshot into `cw-context.json` under that
+  file's lock (#1947, #2688) and made the lock-free peek for a staged result
+  (#2458, a read of `cw-context.json`).
+- **Cost.** One extra lockless `sessions.json` read per deferring Stop that
+  carries no staged result, accepted in the #4034 plan.
+
+## Amendment (#3967)
+
+A `cw orchestrator-start` session is DAEMON-origin and created by
+`spawn_create_impl`, but it is not a worker. Under Invariant 1 as written, its
+first Stop completes it at the end of its first turn, and its files make
+`cw guard-cwd` block Bash in the main checkout it runs from. This amendment
+narrows Invariant 1 and records the consequences.
+
+- **Invariant 1 applies to workers.** For a registered orchestrator
+  (`Session.is_orchestrator`, set only by `cw orchestrator-start`),
+  `spawn_create_impl` does not call `_write_hook_context`, so no hook or
+  context file is injected. Every other DAEMON session, including a
+  `cw orchestrate start` binding, still gets both.
+- **How an orchestrator ends.** With no Stop hook it never signals its own
+  completion. It ends only through an operator command (`cw spawn close`,
+  `cw spawn complete` or `cw doctor --reap <SESSION>`) or through the phantom
+  sweep once its surface leaves the roster (under `reap_policy`). The Claude
+  daemon stopping an idle, unattached session is not a completion signal to cw
+  (#4309). Do not restore the hooks for it. Invariants 2 to 5 are unchanged.
+- **Removal is the one `settings.local.json` write outside spawn.**
+  `cw.spawn_hooks` strips only cw's own entries, and only while
+  `cw-context.json` names the session whose files are being removed. Operator
+  keys are preserved, so the USER-origin guarantee behind the "writes outside
+  spawn are forbidden" rule still holds. The owner is re-read before each
+  write; that narrows the race with a new spawn and does not close it, because
+  `_write_hook_context` takes no lock and writes the settings before the
+  context file.
+- **What removes the files.** Stop completion, `cw orchestrator-start` (for a
+  terminal owner), and any close that goes through
+  `cw.cli.spawn._spawn_close_impl`: `cw spawn close`,
+  `cw doctor --reap --routed-session-id <id>` (with no SESSION argument) and
+  the routed-result close that `cw dev-queue approve` and `requeue` run. The
+  finding-based class-11 `--reap` close
+  (`cw.doctor.routed_result_wedge.reap_routed_result_findings`), the general
+  `--reap` paths (`_reap_session_by_selector`, the phantom sweep) and
+  `cw spawn complete` do not remove them; the next `cw orchestrator-start`
+  does, once the owner is terminal. Files whose owner is live, or cannot be
+  found, are kept and reported on stderr.
+- **The wider tool surface is accepted.** The `cw-orchestrator` agent no longer
+  sets `tools:`, so an unattended session that reads `cw-operator` events,
+  whose content can originate outside the machine, reaches the operator's whole
+  tool surface: every MCP server and connector, Skill, Monitor and unrestricted
+  Bash, as far as the operator's permission settings allow. cw injects no
+  PreToolUse guard into it (the git-stash, hook-install and host-wide-kill
+  guards act only in headless workers, so they did not cover an orchestrator
+  before this change either) and pins no per-worktree TMPDIR. The one cw
+  setting that narrows the reach is `disallowed_mcp_tools`, which covers MCP
+  tools only and is not per client. Per-client worker profiles do not apply to
+  orchestrators. The ticket asks for this reach. It is accepted, and no new
+  narrowing mechanism is added.
+
+## Amendment (#4597)
+
+A named subagent runs as an in-process teammate. It goes idle instead of
+returning and stays in `background_tasks` while the session lives, so under
+Invariant 3 as written the worker's session never completes.
+
+- **What now counts as drained.** When a headless session's result is staged or
+  already routed, `background_tasks` holds only `type: "teammate"` entries, and
+  the harness's job state shows every agent and every background shell
+  finished, the Stop hook treats the list as empty: it completes the session
+  and stops the daemon worker on that Stop. Two reads at least 2 s apart must
+  agree. Any other entry type, any unfinished agent (listed or not), and any
+  job state that cannot be read or has an unexpected shape means "working", and
+  Invariant 3 applies unchanged. Reconcile has a backstop for what no Stop
+  reports (ADR-0006 amendment and ADR-0014 clarification, both #4597).
+- **The fields are undocumented.** The Stop payload reads
+  `type: "teammate"`, `status: "running"` for an idle and a working teammate
+  alike. The evidence is in `~/.claude/jobs/<short id>/state.json`: a `fan[]`
+  entry with `kind: "agent"` gains the key `doneAt` when its turn ends and loses
+  it when it is woken. The value is `0` for a teammate and epoch milliseconds
+  for an ordinary subagent, so only its presence is tested. The backstop also
+  reads `tempo`, `inFlight.kinds` and the roster's `status`. All were observed
+  on Claude Code 2.1.358 (`tests/fixtures/stop_payload_teammate_capture.json`).
+  A Stop that lists a teammate the job state does not show logs
+  `idle_teammate_rule job_state_unexpected`, so a harness change is visible.
+- **That file holds a credential** under `providerEnv`. cw reads the fields
+  above and never logs, stamps, persists or copies the rest.
+- **A teammate's own subagent.** When a finished one is resumed with
+  `SendMessage` it runs in the background while the teammate reads done.
+  Meanwhile the Stop payload holds a `subagent` entry, `fan[]` holds an agent
+  entry without `doneAt`, and the roster reads busy. The harness rejects a named
+  nested spawn.
+- **`SubagentStop` is not a completion signal.** It fired more than once before
+  the subagent finished.
+- **A teammate's background shell.** It holds the Stop hook through its `fan[]`
+  entry. That entry was also seen left open after the shell ended, so the
+  backstop ignores shells and relies on the roster status alone to hold off a
+  live one (`tempo` read idle in that capture).
+- **Not observed.** A directly backgrounded nested launch, a message racing a
+  teammate's idle transition, the tmux backend, and models other than haiku. A
+  backend that records another `inFlight` kind leaves the backstop inert, and
+  the session stays page-only.
+
 ## Alternatives considered
 
 - **Continue parsing the wrapper buffer for daemon sessions.** Rejected.
@@ -234,4 +352,4 @@ recorded status, and a payload digest -- never the sentinel payload itself.
 
 ## Referenced by
 
-- #147, #151, #165, #176, #184, #225, #2226, #2382, #2439, ADR-0002
+- #147, #151, #165, #176, #184, #225, #2226, #2382, #2439, #4597, ADR-0002

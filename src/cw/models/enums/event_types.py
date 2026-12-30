@@ -43,6 +43,12 @@ class OrchestratorEventType(StrEnum):
     # Emitted at most once per forwarded SIGHUP. Payload: child_pid,
     # stalled_seconds, checkout. Fleet-level, not a page.
     DISPATCH_RESTART_STALLED = "dispatch.restart_stalled"
+    # #4358 -- `cw up` stopped restarting one of its channel servers. Signal
+    # only: `cw up` and the dispatch loop keep running. Emitted once per
+    # give-up. Payload: channel, child_returncode (null when the server could
+    # not be started), failed_starts, reason ("restart_budget_exhausted" or
+    # "spawn_failed"). Fleet-level, not a page.
+    DISPATCH_CHANNEL_DOWN = "dispatch.channel_down"
     # #2965 -- audit record emitted by the dispatch loop's automatic session
     # prune once per run that archived or deleted at least one session. Payload:
     # archived_count, deleted_count, kept_count, cutoff (ISO-8601), age_days,
@@ -55,6 +61,12 @@ class OrchestratorEventType(StrEnum):
     # cycle, reason, ref, paths, reset_requested, head. Audit record for the
     # destructive reset; fleet-level, not a page.
     CODEX_FIX_CYCLE_PRESERVED = "codex_fix.cycle_preserved"
+    # #4249 -- a read-only role (reviewer, plan station, engine role or
+    # aggregator, PLAN, FINALIZE, courier, capability probe) wrote during its
+    # turn and was refused. Emitted once per refusal, before any reset.
+    # Payload: ticket_id, client, role, head_before, head_after, paths,
+    # paths_omitted, ref, reset_requested, why_not, failed_step. Fleet-level.
+    READ_ONLY_ROLE_REFUSED = "read_only_role.refused"
     # #3056 -- a codex fix-cycle gate subprocess (or the detect-gates /
     # gate-timeout helper that plans it) ran past its ceiling. Signal only:
     # nothing is killed, parked or reset, and the runner keeps waiting for the
@@ -113,11 +125,16 @@ class OrchestratorEventType(StrEnum):
     # RFC 0019 T2 (#3712) -- a stage ran on the last snapshot (or none) after a
     # refresh or read failure. NOT forwarded: per-pass noise, never parks.
     TICKET_SNAPSHOT_DEGRADED = "ticket.snapshot_degraded"
+    # RFC 0028 H2 (#4598) -- a comment a session reported posting carries no
+    # agent marker. Recorded once per id and ticket. NOT forwarded.
+    TICKET_CLAIMED_COMMENT_UNMARKED = "ticket.claimed_comment_unmarked"
     PLAN_APPROVAL_REVOKED = "plan.approval_revoked"
     # #2311 -- advisory audit trail: `cw dev-queue approve` found the ticket
     # body changed since the plan stage last evaluated it. Never blocks.
     PLAN_APPROVAL_BODY_DRIFT_WARNED = "plan.approval_body_drift_warned"
     PLAN_DRAFT_PROMOTED = "plan.draft_promoted"
+    # Usage report counts only, emitted after a ledger write (#4259).
+    PLAN_LEDGER_RECORDED = "plan.ledger_recorded"
     # Companion correction when a ticket approval event was written but the
     # queue mutation did not remain durable (#2337).
     TICKET_APPROVAL_FAILED = "ticket.approval_failed"
@@ -147,21 +164,10 @@ class OrchestratorEventType(StrEnum):
     # RFC 0008 W2 liveness producer (#1001): latched transcript-staleness
     # bucket crossings from the reconcile idle-watchdog pass.
     SESSION_LIVENESS_CHANGED = "session.liveness_changed"
-    # #1946 -- emitted by the `cw guard-busy-wait` PreToolUse hook subprocess
-    # every time it blocks a Bash call. A block is a refusal the worker sees
-    # only as stderr inside its own transcript; without a durable record a
-    # false positive is invisible to the operator and indistinguishable from
-    # a worker that simply never made the call. Same emitter class as
-    # `cw signal-stop` (cli/stop_hook/command.py), which already records from a hook
-    # subprocess. See docs/events.md.
+    # No longer emitted: the `cw guard-busy-wait` (#1946) and
+    # `cw background-tool-guard-pre` (#2303) hooks were removed by #4596. The
+    # values stay so event history written before then still loads.
     GUARD_BUSY_WAIT_BLOCKED = "guard.busy_wait_blocked"
-    # #2303 -- emitted by the `cw background-tool-guard-pre` PreToolUse hook
-    # subprocess every time it refuses a backgrounded Bash call
-    # (run_in_background: true) or the Monitor tool in a headless worker. Same
-    # emitter class and observability rationale as GUARD_BUSY_WAIT_BLOCKED
-    # immediately above: a refusal is visible to the worker only as its own
-    # stderr, so without a durable record it is indistinguishable from a call
-    # the worker never made. See docs/events.md.
     GUARD_BACKGROUND_TOOL_REFUSED = "guard.background_tool_refused"
     # RFC 0008 capstone (#1015) — daemon-side gate concierge. CONCIERGE_RECOVERED
     # is the mechanical-recovery-reactor's audit trail (emitted before every
@@ -311,15 +317,10 @@ class OrchestratorEventType(StrEnum):
     # _DEFAULT_OPERATOR_EVENT_TYPES (orchestrator_config/operator_forward.py).
     REQUEUE_REVIEW_DELIVERY_DEGRADED = "requeue.review_delivery_degraded"
     # GitHub #1814 -- one re-derived review finding was suppressed because it
-    # matched a VoidedFinding the operator had already settled. Namespaced by
-    # its owning module (review_adjudication.py), same convention as
-    # SCOPE_ROUTING_DECISION / REQUEUE_REVIEW_DELIVERY_DEGRADED above.
-    # Mandatory, not optional: suppression is the one act in the review
-    # pipeline that makes a finding disappear without any reviewer or
-    # coordinating session deciding so in that pass, and this event is the
-    # only durable record that it happened. `apply_voided_suppression` emits
-    # it inline for exactly that reason -- suppressing and recording the
-    # suppression are not separable steps (see ADR-0015).
+    # matched a void recorded in a ticket comment. No longer emitted: #4654
+    # removed comment-recorded voids, and a settled finding is suppressed from
+    # the dev-queue row as REVIEW_FINDING_DISPOSITION_SUPPRESSED below. Kept
+    # because `cw review history` still reads the events already recorded.
     REVIEW_FINDING_VOIDED = "review.finding_voided"
     # GitHub #1837 -- a fix-loop re-review raised a MUST_FIX on code the latest
     # fix cycle never touched, with no substantiated causal link, so the
@@ -344,16 +345,11 @@ class OrchestratorEventType(StrEnum):
     # prior round's operator adjudication had already REJECTED it. Namespaced
     # by its owning package (review_finding_dispositions), same convention as
     # REVIEW_FINDING_VOIDED / REVIEW_TREADMILL_DETECTED above.
-    # Mandatory, not optional, and for the identical reason REVIEW_FINDING_VOIDED
-    # is: this is the second mechanism by which a finding stops blocking with
+    # Mandatory, not optional: suppression is how a finding stops blocking with
     # nothing in the current pass deciding so, and the event is its only durable
     # local record. `suppress_adjudicated_findings` emits it inline -- suppressing
     # and recording the suppression are not separable steps (see ADR-0015).
-    # Distinct from REVIEW_FINDING_VOIDED rather than a reuse of it: the two
-    # suppressions have different identities (evidence-anchored vs.
-    # fingerprint_v1), different lifetimes (lapses on code motion vs. does not),
-    # and different payloads, so one event type would make an audit trail that
-    # cannot say which mechanism fired.
+    # Distinct from REVIEW_FINDING_VOIDED: the identity and the payload differ.
     REVIEW_FINDING_DISPOSITION_SUPPRESSED = "review.finding_disposition_suppressed"
     # GitHub #2210 -- the ledger's fuzzy CLAIM tier matched a re-derived finding
     # against a REJECTED entry, but the per-lane gate was closed, so nothing was
@@ -408,10 +404,6 @@ class OrchestratorEventType(StrEnum):
     # is the parent queue ticket. Not in _DEFAULT_OPERATOR_EVENT_TYPES.
     REVIEW_DEBT_ENQUEUED = "review.debt_enqueued"
     REVIEW_DEBT_ENQUEUE_SKIPPED = "review.debt_enqueue_skipped"
-    # GitHub #3039 -- an operator ran `cw review engine allow`, permitting one
-    # repo review engine round on the named HEAD after a review_engine_modified
-    # park. Event-first, correlation_id is the ticket. Not an operator default.
-    REVIEW_ENGINE_ALLOWED = "review.engine_allowed"
     # GitHub #3042 (RFC 0017 I3) -- `cw review converge record-round` parked a
     # confirm round recorded over a repo review engine pass (decision
     # stop_confirm_must_fix). Emitted after the ledger is saved; correlation_id
@@ -581,3 +573,32 @@ class OrchestratorEventType(StrEnum):
     # not "delivered". A non-paging audit record, deliberately NOT added to
     # _DEFAULT_OPERATOR_EVENT_TYPES (orchestrator_config/operator_forward.py).
     SESSION_STOP_CONTINUED = "session.stop_continued"
+    # Stop-hook early return (GitHub #4034): ``cw signal-stop`` returned without
+    # completing the session (a deferral, an idempotent skip or an anomaly).
+    # Recorded only for DAEMON-proven sessions, plus the anomalous
+    # ``session_not_found``. A non-paging audit record, deliberately NOT added
+    # to _DEFAULT_OPERATOR_EVENT_TYPES (orchestrator_config/operator_forward.py).
+    SESSION_STOP_HOOK_EARLY_RETURN = "session.stop_hook_early_return"
+    # Reviewer worktree setup (GitHub #4389): ``cw worktree setup`` started,
+    # finished or failed a client's ``worktree_setup`` commands. The durable
+    # record behind its ``--status`` and the ``cw doctor`` warning, since the
+    # agent worktree may be gone. A non-paging audit record, deliberately NOT
+    # added to WATCHED_TYPES or _DEFAULT_OPERATOR_EVENT_TYPES.
+    WORKTREE_SETUP = "worktree.setup"
+
+
+# The event types `cw orchestrate watch` pages on (#2693). One classifier for
+# the watch (cw.attention_watch / cw.attention_stream) and the cw-operator
+# channel, whose default forward set includes every member (#3976). Kept in the
+# models layer so the forward-set model can import it without a cycle.
+WATCHED_TYPES: frozenset[OrchestratorEventType] = frozenset(
+    {
+        OrchestratorEventType.SESSION_NEEDS_ATTENTION,
+        OrchestratorEventType.OPERATOR_ESCALATION,
+        OrchestratorEventType.SESSION_TIMED_OUT,
+        OrchestratorEventType.SESSION_REAP_PROPOSED,
+        OrchestratorEventType.SESSION_STAGE_TIMED_OUT_RETRIED,
+        OrchestratorEventType.SESSION_PHANTOM_REVERTED,
+        OrchestratorEventType.SESSION_LIVENESS_CHANGED,
+    }
+)

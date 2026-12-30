@@ -3,8 +3,8 @@
 Lessons from building out RFC 0011 / the `/sprint-buildout` plan (7 TDD tasks,
 #1174–#1180). The plan doc's literal code blocks are transcribed **verbatim**
 by the headless `/auto-dev` worker, so a defect in the plan is a defect in the
-implementation — and the plan reviewer allows only **one** revision cycle, so
-each defect it finds costs a full ~10-minute dispatch.
+implementation — and the plan reviewer's revision rounds are bounded (three per
+dispatch), so a defect it keeps finding still costs a full ~10-minute dispatch.
 
 ## The core rule
 
@@ -90,9 +90,11 @@ external fact. Distinguish:
 - **Genuinely un-verifiable in the sandbox** (e.g. a live Notion/OAuth read —
   headless workers lack those connectors by design): the park is *correct*.
   The orchestrator session has the connectors: it verifies the fact itself and
-  answers as a comment.
+  records it on the row with
+  `cw dev-queue resolve <T> -c <C> --file <decisions.md>`.
 - **Self-verifiable from authoritative sources** (`--help`, official docs, the
   merged dependency's source): the worker should proceed and log it as friction,
-  not park. When it parks anyway, that's the gate defect tracked in #1192 — a
-  per-ticket standing-authorization comment unblocks it; enumerating answers
+  not park. When it parks anyway, that's a gate defect: record a per-ticket
+  standing authorization with
+  `cw dev-queue resolve <T> -c <C> --file <decisions.md>`; enumerating answers
   never converges (there is always one more unlisted claim).

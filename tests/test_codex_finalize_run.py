@@ -21,28 +21,35 @@ from unittest.mock import Mock, patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_finalize_stage
 from cw.codex_finalize import _run
-from cw.codex_finalize._run import _context
+from cw.codex_finalize._prompt import render_finalize_prompt
+from cw.codex_finalize._ship import _context
 from cw.codex_review import _CODEX_FINALIZE_BLOCKED_NEXT_ACTIONS
 from cw.codex_runner import CodexRunResult
 from cw.config import load_state
 from cw.dev_queue import load_dev_queue
 from cw.dev_queue.dispositions import _extract_pr_url
 from cw.events import read_events
-from cw.local_runner import UNEXPECTED_ERROR
 from cw.merge_probe import MergeProbe
 from cw.models import (
     ClientConfig,
     OrchestratorEventType,
     QueueItemStatus,
+    Stage,
     StageExecutorConfig,
 )
 from cw.models.client import ReviewConfig
 from cw.models.orchestrator_config.stage import ModelPrice
+from cw.models.posted_comment import ClaimedComment
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
+from cw.posted_comments import CLAIMED_COMMENT_LABEL
+from cw.stage_verification import finalize_changelog_repair as repair
+from cw.stage_verification.finalize_arm import FREEZE_PREFIX
 from cw.stage_verification.finalize_changelog_repair import MergeabilityOutcome
 from cw.stage_verification.finalize_ci_evidence import CiContext
+from cw.stage_verification.finalize_pr import push_ahead
 from cw.stage_verification.finalize_result import (
     REVIEW_MONITOR_EXCLUDE_MARKER,
     with_review_monitor_exclusion,
@@ -54,15 +61,21 @@ from tests._backend_mcp_helpers import codex_tracker_client, stage_mcp_config
 from tests._codex_review_helpers import (
     fresh_finalize_repo,
     install_home_prep_pr_state,
+    moving_changelog_sync,
     seed_codex_finalize_run,
 )
 from tests._shared.base_branch_builders import ROW_BASE, push_epic_base
 from tests._shared.bindings_builders import bindings_linear_mcp
 from tests._shared.cli_preflight import _write_tracker_config
-from tests._shared.git_repos import git_in
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
+from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.outbox_builders import entries_for
 from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
-from tests._shared.ticket_context import make_snapshot
+from tests._shared.ticket_context import (
+    make_comment,
+    make_snapshot,
+    make_snapshot_from,
+)
 from tests._tool_fakes import (
     FakeCwCli,
     FakeGhCli,
@@ -82,6 +95,8 @@ from tests.test_codex_plan_run import SID, TICKET, persisted_result, script_gh
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+
+    from tests._backend_mcp_helpers import McpStage
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 
@@ -112,15 +127,18 @@ _COMMENT_EVENTS = [
     OrchestratorEventType.REVIEW_VERDICT_COMMENT_SKIPPED,
     OrchestratorEventType.REVIEW_VERDICT_COMMENT_UNVERIFIED,
 ]
+#: ``(module stem, name)``: each traced step on the module whose body reads it
+#: (#4174). ``run_finalize_quality_gates`` is read by both modules.
 _TRACED = (
-    "run_approval_fence",
-    "run_finalize_quality_gates",
-    "probe_default",
-    "push_ahead",
-    "create_pr_for",
-    "run_review_artifacts",
-    "check_automerge_allowed",
-    "arm",
+    ("_ship", "run_approval_fence"),
+    ("_run", "run_finalize_quality_gates"),
+    ("_ship", "run_finalize_quality_gates"),
+    ("_run", "probe_default"),
+    ("_run", "push_ahead"),
+    ("_run", "create_pr_for"),
+    ("_ship", "run_review_artifacts"),
+    ("_ship", "check_automerge_allowed"),
+    ("_ship", "arm"),
 )
 
 
@@ -224,10 +242,12 @@ class Harness:
 
     def trace(self) -> Harness:
         """Record the order of the flow's mechanical steps in :attr:`order`."""
-        from cw.codex_finalize import _run
+        from cw.codex_finalize import _run, _ship
 
-        for name in _TRACED:
-            real = getattr(_run, name)
+        modules = {"_run": _run, "_ship": _ship}
+        for stem, name in _TRACED:
+            module = modules[stem]
+            real = getattr(module, name)
 
             def _wrapper(
                 *args: Any, _real: Any = real, _name: str = name, **kw: Any
@@ -235,7 +255,7 @@ class Harness:
                 self.order.append(_name)
                 return _real(*args, **kw)
 
-            self.monkeypatch.setattr(f"cw.codex_finalize._run.{name}", _wrapper)
+            self.monkeypatch.setattr(module, name, _wrapper)
         return self
 
 
@@ -345,7 +365,9 @@ def harness(
             head=head,
             monkeypatch=monkeypatch,
         )
-        monkeypatch.setattr("cw.tracker_post._read_back", lambda *_a, **_k: None)
+        monkeypatch.setattr(
+            "cw.tracker_post._read_back", lambda *_a, **_k: (None, None)
+        )
         h.set_cw("review converge config", _BLOCKING)
         h.set_cw("dev-queue adopted-prs", GhReply(0, "", ""))
         h.set_cw("review debt file", _DEBT_COMPLETE)
@@ -573,7 +595,8 @@ def test_the_turn_is_read_only_and_has_no_timeout(
     (call,) = h.turns
     argv = call["argv"]
     assert isinstance(argv, list)
-    assert "read-only" in argv
+    assert "--sandbox" not in argv
+    assert not any(a.startswith("approval_policy=") for a in argv)
     assert "--output-schema" in argv
     assert call["timeout"] is None
     assert call["cwd"] == h.worktree
@@ -1507,7 +1530,7 @@ def test_an_epic_child_repair_hands_the_repaired_head_to_arm(
         )
 
     h.monkeypatch.setattr(
-        "cw.codex_finalize._run.check_mergeability_repairing", _repair
+        "cw.codex_finalize._ship.check_mergeability_repairing", _repair
     )
     result = h.run()
 
@@ -1557,6 +1580,45 @@ def test_model_capacity_is_retry_eligible(harness: Callable[..., Harness]) -> No
     assert result.blocker is not None
     assert result.blocker.retry_eligible is True
     assert h.created() == []
+
+
+def test_a_usage_limit_blocks_before_any_pr_work(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: retryable ``codex_usage_limit``, codex's message, no PR created."""
+    h = harness()
+    h.turn(result=usage_limit_result())
+    result = h.run()
+    _assert_block(result, "codex_usage_limit", stage="stage4b_pr_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is True
+    assert result.blocker.details.startswith(
+        f"the FINALIZE turn hit a codex usage limit: {USAGE_LIMIT_MESSAGE}"
+    )
+    assert h.created() == []
+
+
+def test_a_turn_that_writes_creates_no_pr_and_is_restored(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4249: the FINALIZE turn runs under the ``codex-finalize`` guard."""
+    h = harness()
+    reply = finalize_turn_result(finalize_document(pr_title=TITLE, pr_body=BODY))
+
+    def _writes(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+        (h.worktree / "stray.txt").write_text("wrote\n", encoding="utf-8")
+        return reply
+
+    h.runner.add(stdin_contains(FINALIZE_TURN), _writes)
+    result = h.run()
+    _assert_block(result, "read_only_role_wrote", stage="stage4b_pr_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is False
+    _assert_nothing_created(h)
+    assert not (h.worktree / "stray.txt").exists()
+    [event] = _events([OrchestratorEventType.READ_ONLY_ROLE_REFUSED])
+    assert event[1]["role"] == "codex-finalize"
+    assert event[1]["client"] == "test"
 
 
 def test_a_turn_failure_is_codex_error(harness: Callable[..., Harness]) -> None:
@@ -1865,7 +1927,7 @@ def test_an_absent_plan_source_is_friction_and_the_run_still_ships(
 
 
 def _linear_client(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worktree: Path, state: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worktree: Path, state: McpStage
 ) -> ClientConfig:
     client = codex_tracker_client(tmp_path, {"codex": "linear"})
     _write_tracker_config(client.workspace_path, TRACKER_LINEAR)
@@ -1905,7 +1967,7 @@ def test_no_usable_snapshot_continues_with_no_ticket_text_and_never_blocks(
     h.turn()
     with patch(
         "cw.codex_finalize._run.render_finalize_prompt",
-        wraps=_run.render_finalize_prompt,
+        wraps=render_finalize_prompt,
     ) as spy:
         result = h.run()
     assert result.status == "shipped"
@@ -1933,7 +1995,7 @@ def test_a_failed_refresh_continues_on_the_last_snapshot_with_one_degraded_event
 
 
 def _courier_client(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str = "enabled"
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: McpStage = "enabled"
 ) -> ClientConfig:
     """A Linear client with a codex MCP binding and one operator id (#3760)."""
     client = codex_tracker_client(tmp_path, None)
@@ -2004,7 +2066,7 @@ def test_the_finalize_refresh_does_not_depend_on_the_stage_having_the_tracker_mc
     assert 'mcp_servers.linear.enabled_tools=["get_issue","list_comments"]' in _argv_of(
         refresh
     )
-    assert "mcp_servers.linear.enabled=false" in _argv_of(turn)
+    assert not any("mcp_servers" in arg for arg in _argv_of(turn))
 
 
 @pytest.mark.usefixtures("project_walk_stops_at_state_dir")
@@ -2093,7 +2155,7 @@ def test_the_scratch_directory_is_removed_after_the_run(
 
 
 class TestContext:
-    """``_run._context``: the cw-context.json reader never raises."""
+    """``_ship._context``: the cw-context.json reader never raises."""
 
     def test_absent_is_empty(self, tmp_path: Path) -> None:
         assert _context(tmp_path) == {}
@@ -2268,6 +2330,76 @@ def test_a_deferred_gate_creates_the_pr_unarmed_and_parks(
     assert mergeability == []
 
 
+def test_a_deferred_gate_required_on_the_base_releases_the_hold_and_arms(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    h = harness(gates=_logged_gate(tmp_path, "lint", "fmt"))
+    h.gates.defer(("lint", ("ci-lint",)))
+    h.gates.reuse_plan(required=(("lint", ("ci-lint",)),), pending=("lint",))
+    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    result = h.run()
+    assert result.status == "shipped"
+    assert result.pr is not None
+    assert result.pr.auto_merge is True
+    assert _arm_names(h) == ["ci-hold", "check-automerge-allowed", "arm-automerge"]
+    assert h.arm.calls()[2][-2:] == ["--head-sha", h.head]
+    assert _gates_ran(tmp_path) == ["fmt"]
+    assert (
+        "create_path_gate_ci_required: lint via ci-lint" in result.friction_highlights
+    )
+    assert "ci-reuse-plan --pr 7 --base main" in h.gates.calls()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"skip": (("lint", ("ci-lint",)),)},
+        {"park": _park_plan("pending", "queued")},
+        {"park": _park_plan("red", "failure")},
+        None,
+    ],
+    ids=["green-not-required", "pending", "red", "unavailable"],
+)
+def test_a_deferred_gate_not_proven_required_parks_deferred_at_once(
+    harness: Callable[..., Harness], tmp_path: Path, answer: dict[str, Any] | None
+) -> None:
+    h = harness(gates=_logged_gate(tmp_path, "lint"))
+    h.gates.defer(("lint", ("ci-lint",)))
+    if answer is None:
+        h.gates.set(reuse_plan_exit=2)
+    else:
+        h.gates.reuse_plan(**answer)
+    h.turn()
+    result = h.run()
+    _assert_block(result, "awaiting_ci_evidence", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.details == (
+        f"ci_evidence_deferred: PR #{PR_NUMBER} ({PR_URL}) at head {h.head}: gate "
+        "lint mapped to check(s) ci-lint deferred to CI and not run locally. "
+        "cw did not arm auto-merge."
+    )
+    assert h.arm.calls() == []
+
+
+def test_a_failing_release_on_the_create_path_parks_hold_error(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    h = harness(gates=_logged_gate(tmp_path, "lint"))
+    h.gates.defer(("lint", ("ci-lint",)))
+    h.gates.reuse_plan(required=(("lint", ("ci-lint",)),))
+    h.arm = stub_prep_pr_finalize(Path.home(), hold_exit=1, hold_stderr="boom")
+    h.turn()
+    result = h.run()
+    _assert_block(result, "awaiting_ci_evidence", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.details == (
+        f"ci_evidence_hold_error: PR #{PR_NUMBER} ({PR_URL}) at head {h.head}: "
+        "ci-hold release failed (exit 1: boom). cw did not arm auto-merge."
+    )
+    assert _arm_names(h) == ["ci-hold"]
+    assert h.gh_argvs("pr", "merge") == []
+
+
 def test_a_partial_deferral_runs_the_unmapped_gate_before_the_park(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
@@ -2320,8 +2452,7 @@ def test_the_traced_gate_step_keeps_its_slot_and_receives_the_ci_context(
 ) -> None:
     h = harness().trace()
     h.turn()
-    spy = Mock(wraps=_run.run_finalize_quality_gates)
-    h.monkeypatch.setattr("cw.codex_finalize._run.run_finalize_quality_gates", spy)
+    spy = _spy(h, "run_finalize_quality_gates")
     result = h.run()
     assert result.status == "shipped"
     (call,) = spy.call_args_list
@@ -2347,8 +2478,7 @@ def test_the_gate_step_receives_the_clients_tolerated_paths(
         review=ReviewConfig(tolerated_worktree_paths=["tol.txt"]),
     )
     (h.worktree / "tol.txt").write_text("operator tool output\n", encoding="utf-8")
-    spy = Mock(wraps=_run.run_finalize_quality_gates)
-    h.monkeypatch.setattr("cw.codex_finalize._run.run_finalize_quality_gates", spy)
+    spy = _spy(h, "run_finalize_quality_gates")
     result = h.run()
     assert result.status == "shipped"
     (call,) = spy.call_args_list
@@ -2360,8 +2490,7 @@ def test_the_gate_step_receives_no_tolerated_paths_by_default(
 ) -> None:
     h = harness().trace()
     h.turn()
-    spy = Mock(wraps=_run.run_finalize_quality_gates)
-    h.monkeypatch.setattr("cw.codex_finalize._run.run_finalize_quality_gates", spy)
+    spy = _spy(h, "run_finalize_quality_gates")
     assert h.run().status == "shipped"
     (call,) = spy.call_args_list
     assert call.kwargs["tolerated"] == frozenset()
@@ -2372,8 +2501,7 @@ def test_a_reuse_pass_hands_the_bound_pr_to_the_consult(
 ) -> None:
     h = harness()
     h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("OPEN"))
-    spy = Mock(wraps=_run.run_finalize_quality_gates)
-    h.monkeypatch.setattr("cw.codex_finalize._run.run_finalize_quality_gates", spy)
+    spy = _spy(h, "run_finalize_quality_gates")
     assert h.run().status == "shipped"
     (call,) = spy.call_args_list
     assert call.kwargs["path"] == "reuse"
@@ -2464,6 +2592,119 @@ def test_a_pending_park_never_calls_the_hold_release(
     h.gates.reuse_plan(park=_park_plan("pending", "queued"))
     h.run()
     assert "ci-hold" not in _arm_names(h)
+
+
+# --- a head that moves after the CI-evidence consult (#4539) ---------------------
+
+_LINT = (("lint", ("ci-lint",)),)
+
+
+def _refuse_then_move(h: Harness, after: Callable[[], None]) -> None:
+    """Freeze-refuse the first arm; the repair commits and pushes a new head."""
+    h.arm = stub_prep_pr_finalize(
+        Path.home(), arm_refusals=(f"{FREEZE_PREFIX} a release was cut",)
+    )
+
+    def _push(worktree: Path, *, branch: str, head_sha: str) -> object:
+        block = push_ahead(worktree, branch=branch, head_sha=head_sha)
+        h.head = head_sha
+        _set_head(h)
+        return block
+
+    h.monkeypatch.setattr(repair, "sync_changelog", moving_changelog_sync([], after))
+    h.monkeypatch.setattr(repair, "push_ahead", _push)
+
+
+def _arm_count(h: Harness) -> int:
+    return _arm_names(h).count("arm-automerge")
+
+
+@pytest.mark.parametrize(
+    ("answer", "lead"),
+    [
+        ({"park": _park_plan("pending", "missing")}, "ci_evidence_pending: PR #"),
+        ({"park": _park_plan("red", "failure")}, "ci_evidence_red: PR #"),
+        ({}, "ci_evidence_pending: PR #"),
+        (None, "ci_evidence_pending: PR #"),
+    ],
+    ids=["pending", "red", "no-longer-skipped", "unavailable"],
+)
+def test_a_skip_on_green_is_not_re_armed_on_a_moved_head_without_proof(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    answer: dict[str, Any] | None,
+    lead: str,
+) -> None:
+    h = _reuse_harness(harness, tmp_path, "lint")
+    h.gates.reuse_plan(skip=_LINT)
+
+    def _moved() -> None:
+        if answer is None:
+            h.gates.set(reuse_plan_exit=2)
+        else:
+            h.gates.reuse_plan(**answer)
+
+    _refuse_then_move(h, _moved)
+    result, payload = _run_handing(h)
+    _assert_block(result, "awaiting_ci_evidence", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.details.startswith(lead)
+    assert _arm_count(h) == 1
+    assert payload["pr_info"]["auto_merge"] is False
+    assert _gates_ran(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{"skip": _LINT}, {"required": _LINT, "pending": ("lint",)}],
+    ids=["green-at-the-new-head", "required"],
+)
+def test_a_skip_still_proven_on_a_moved_head_is_re_armed(
+    harness: Callable[..., Harness], tmp_path: Path, answer: dict[str, Any]
+) -> None:
+    h = _reuse_harness(harness, tmp_path, "lint")
+    h.gates.reuse_plan(**answer)
+    _refuse_then_move(h, lambda: None)
+    old_head = h.head
+    result = h.run()
+    assert result.status == "shipped"
+    assert _arm_count(h) == 2
+    assert h.head != old_head
+    assert h.arm.calls()[-1][-2:] == ["--head-sha", h.head]
+    assert h.gates.calls().count("ci-reuse-plan --pr 7 --base main") == 2
+
+
+def test_a_pre_arm_merge_is_re_read_before_the_first_arm(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    h = _reuse_harness(harness, tmp_path, "lint")
+    h.gates.reuse_plan(skip=_LINT)
+
+    def _merged(worktree: Path, *_a: Any, **_k: Any) -> MergeabilityOutcome:
+        commit_tracked_file(worktree, "union.txt")
+        h.gates.reuse_plan(park=_park_plan("pending", "missing"))
+        return MergeabilityOutcome(None, [], git_in(worktree, "rev-parse", "HEAD"))
+
+    h.monkeypatch.setattr(
+        "cw.codex_finalize._ship.check_mergeability_repairing", _merged
+    )
+    result = h.run()
+    _assert_block(result, "awaiting_ci_evidence", stage="stage5_post_create")
+    assert _arm_count(h) == 0
+
+
+def test_a_create_on_required_checks_re_arms_a_moved_head_without_re_reading(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    h = harness(gates=_logged_gate(tmp_path, "lint"))
+    h.gates.defer(*_LINT)
+    h.gates.reuse_plan(required=_LINT, pending=("lint",))
+    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    _refuse_then_move(h, lambda: None)
+    result = h.run()
+    assert result.status == "shipped"
+    assert _arm_count(h) == 2
+    assert h.gates.calls().count("ci-reuse-plan --pr 7 --base main") == 1
 
 
 # --- the row's base: RFC 0020 S3b (#3840) ---------------------------------------
@@ -2610,3 +2851,25 @@ def test_an_inventory_without_base_ref_name_fails_closed(
     assert result.blocker is not None
     assert "open-PR inventory failed" in result.blocker.details
     assert h.created() == []
+
+
+def test_the_ticket_text_labels_a_claimed_comment(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4598: the row's reported ids reach the FINALIZE prompt."""
+    comment_id = "IC_kwDORXDxKc8AAAAB5JTa6A"
+    digest = write_snapshot(
+        make_snapshot_from(
+            [make_comment(comment_id, body="ship it")],
+            ticket_id=normalize_ticket_id(TICKET),
+            client="test",
+        )
+    )
+    claim = ClaimedComment(comment_id=comment_id, session_id="s-0", stage=Stage.REVIEW)
+    h = harness(
+        seed_snapshot=False,
+        task_updates={"snapshot_digest": digest, "posted_comments": [claim]},
+    )
+    h.turn()
+    h.run()
+    assert f"ship it\n\n{CLAIMED_COMMENT_LABEL}\n" in str(h.turns[0]["stdin"])

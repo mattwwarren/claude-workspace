@@ -21,7 +21,8 @@ description: >-
 ## Why this exists
 
 The auto-dev pipeline pauses a run when it finds an ambiguity, and its plan
-reviewer exits `plan_unreviewable` after a **single** revision cycle. For a
+reviewer ends the dispatch (`plan_unreviewable`, `plan_review_unconverged` or
+`plan_review_deadlock`) after at most three revision rounds. For a
 non-trivial ticket, the reviewer (and the ambiguity scanner) tends to surface
 problems **one at a time, across separate runs** — each run costs ~10 minutes
 plus a re-dispatch. A ticket can burn 4–6 runs converging on a plan the
@@ -31,7 +32,7 @@ This skill front-loads that convergence. It runs the same kind of review the
 auto-dev plan reviewer runs, but *before* dispatch, surfaces everything at
 once, resolves the mechanical questions itself, and asks the operator only the
 decisions that genuinely need a human. The output is a resolution comment the
-dispatched worker reads — so the worker plans correctly on attempt one.
+dispatched worker reads — so the worker plans correctly on attempt one. The comment is for before a row is parked: a parked row is answered with `cw dev-queue resolve <T> -c <C>`.
 
 Observed effect: in the run that motivated this skill, the first ticket took
 6 runs (ambiguity whack-a-mole → plan-review whack-a-mole); after hardening,
@@ -78,7 +79,7 @@ IS the hardening sweep, and a better one than a pre-flight pass:
   wrong first plan is expensive to walk back once anything consumes the shape.
 - **Tickets already bouncing** (the reactive trigger, unchanged): the moment a
   ticket comes back `ambiguities_pending_resolution` or `plan_unreviewable`,
-  harden — don't just re-dispatch and hope.
+  harden — don't just re-dispatch and hope. Record the result with `cw dev-queue resolve`.
 - **Batch waves where the operator explicitly wants zero mid-wave
   interrupts** — pre-answering everything up front trades one early operator
   round for an uninterrupted wave.
@@ -310,11 +311,11 @@ The pass also runs on a re-harden round's consolidated list.
 Author the comment body via the **Write tool** — see CLAUDE.md's **Agent File Operations** rule.
 
 Post it to the issue (`gh issue comment <N> --body-file ...`). The dispatched
-worker reads issue comments, so this is what makes the next plan correct.
+worker reads issue comments, so this is what makes the next plan correct. On a GitHub issue whose author is not an owner, member or collaborator of the repository, use a comment (or `cw dev-queue resolve` on a plan-parked row): a body section there does not bind.
 
-This is the one deliberately unmarked orchestrator post: the `<!-- auto-dev-preflight-resolutions -->` comment is binding under the operator's standing authorization, and adding the agent marker would strip its authority. Every other orchestrator post follows *Posting tracker comments* in `/cw-orchestration`. If the text would need to say it was relayed or authored by an orchestrator, it is not an operator-authored record: record it with `cw dev-queue resolve` instead, because a self-disclosing comment is demoted.
+This is the one deliberately unmarked orchestrator post: the `<!-- auto-dev-preflight-resolutions -->` comment is binding under the operator's standing authorization, and adding the agent marker would strip its authority. Every other orchestrator post follows *Posting tracker comments* in `/cw-orchestration`. If the text would need to say it was relayed or authored by an orchestrator, it is not an operator-authored record: record it with `cw dev-queue resolve` instead, because a self-disclosing comment is demoted. `cw dev-queue resolve` prints a marked relay block and posts nothing; post that block with your tracker's own tool if you want the ticket to show the answer.
 
-**Re-harden (2nd+ round) — supersede, don't append.** On any harden round after
+**Re-harden (2nd+ round) — supersede, don't append.** Only while no row is parked. On any harden round after
 the first, do NOT append to the prior comment. Post a NEW comment titled
 `## Pre-flight Resolutions (operator) — supersedes all prior` containing the
 FULL consolidated numbered list (every still-valid prior resolution plus the new
@@ -342,18 +343,14 @@ skill's contract is "ticket hardened, resolutions posted, ready to enqueue."
 
 - **Hardening is not perfect.** A worker may still surface 1–2 new questions
   during planning (the sweep cuts the count, it doesn't zero it). Treat those
-  the same way: resolve the technical ones, escalate the real forks, post a
-  fresh superseding comment (see Section 3 above), re-dispatch.
+  the same way: resolve the technical ones, escalate the real forks, and record
+  the answers with `cw dev-queue resolve`, which also requeues the row.
 - **Front-load resolutions; don't rely on between-requeue addendums.** The
   worker plans from the ticket context materialized at dispatch (body + the
   comments present then). Put your resolutions where they will be in that
-  context — the first-dispatch comment, or better, the ticket **body**.
-  Resolutions appended as comments *after* dispatch only reach a re-plan because
-  requeue now re-fetches comments (#837 fixed the stale-context bug that
-  silently dropped them); if a ticket keeps bouncing on questions you already
-  answered, suspect the worker never saw the answer — verify it's in the
-  materialized context, don't just append again. When in doubt, fold the
-  resolutions into the body and re-dispatch fresh. When folding resolutions into the body, the pre-flight resolutions HTML-comment marker `<!-- auto-dev-preflight-resolutions -->` moves with them — place it at the end of the body's resolutions section, exactly as it would end a marker-bearing comment. This keeps detection symmetric (marker-based) across both channels: the pipeline's Step 1b extraction (`auto-dev-plan.md`, #980) greps the body's resolutions section for the identical marker it greps comments for, and treats a marker-bearing body as the authoritative source when both channels carry it.
+  context — the first-dispatch comment, or better, the ticket **body**. If a
+  ticket keeps bouncing on questions you already answered, the answer is probably
+  not on the row: record it with `cw dev-queue resolve`, don't post another comment. When folding resolutions into the body, the pre-flight resolutions HTML-comment marker `<!-- auto-dev-preflight-resolutions -->` moves with them — place it at the end of the body's resolutions section, exactly as it would end a marker-bearing comment. This keeps detection symmetric (marker-based) across both channels: the pipeline's Step 1b extraction (`auto-dev-plan.md`) greps the body's resolutions section for the identical marker it greps comments for, and treats a marker-bearing body as the authoritative source when both channels carry it.
 - **For migration-style tickets, give a deriving grep, not a hand-list.** When
   the change is "route all N call sites through helper X" / "rename every Y" /
   "add a field at every Z", do NOT enumerate the sites by hand in the

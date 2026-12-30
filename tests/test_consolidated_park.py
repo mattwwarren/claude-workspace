@@ -111,7 +111,7 @@ def test_consolidated_park_approval_section_is_large_scope_only() -> None:
     """The approval sub-section appears only when Step 1d classified Large."""
     block = _park_block()
     window = _after(block, "### Approval requested", span=200)
-    assert "clears both gates on re-entry" in window
+    assert "as the one way to approve" in window
     assert "classified the draft Large" in block
 
 
@@ -119,6 +119,18 @@ def test_consolidated_park_advisory_section_omitted_when_clean() -> None:
     """The advisory sub-section is omitted on NO_ISSUES / marker-skip."""
     block = _park_block()
     assert "omit this sub-section when both stations returned NO_ISSUES" in block
+
+
+def test_consolidated_park_lists_ledger_ids_for_advisory_findings() -> None:
+    """The ledger id is a prefix: the finding and its `Decided:` line stay."""
+    block = _park_block()
+    start = block.index("On a dispatched headless row, keep each Plan Reviewer")
+    rule = block[start : block.index("Append the `advisory findings decided", start)]
+    assert "finding verbatim, with its grouping and any `Decided:` line" in rule
+    assert "prefix it with the ledger id (`PF-...`)" in rule
+    assert "the advisory `record` verdict's `open_findings`" in rule
+    assert "when that verdict has none, list the finding without an id" in rule
+    assert "starting a line with that id (`PF-...: <answer>`)" in rule
 
 
 # ---------------------------------------------------------------------------
@@ -207,9 +219,11 @@ def test_step1a_excludes_pipeline_authored_comments_from_plan_detection() -> Non
 
 
 def test_checkpoint1_resumed_large_draft_requires_approval_evidence() -> None:
-    """A resumed Large draft auto-skips approval only with an approving reply."""
+    """A Large ticket plan or resumed draft auto-skips only with a row approval."""
     section = _checkpoint1_section()
-    assert "Large-scope carve-out on the resumed-draft path (#1650, #2102)" in section
+    assert (
+        "Large-scope carve-out on the ticket-plan and resumed-draft paths:**" in section
+    )
     assert "the AUTO-SKIP additionally requires approval evidence" in section
     assert "must not slip through approval by being resumed" in section
 
@@ -232,10 +246,9 @@ def test_auto_dev_decision_rows_reference_consolidated_park() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 8. Approval evidence is tracker-neutral: `cw dev-queue approve` stamps
-#    queue_metadata.plan_approved_at, which Checkpoint 1 must honor alongside
-#    an approving tracker reply (the GitHub-only `--post-marker` comment can
-#    never reach a Linear-tracked ticket).
+# 8. Approval evidence is the row: `cw dev-queue approve` stamps
+#    queue_metadata.plan_approved_at and its fingerprint. No tracker comment,
+#    the audit comment `approve` prints included, is approval evidence (#4646).
 # ---------------------------------------------------------------------------
 
 
@@ -248,17 +261,18 @@ def test_checkpoint1_accepts_row_side_plan_approval_evidence() -> None:
     assert "`queue_metadata.plan_approved_at`" in window
     assert "`.claude/cw-context.json`" in window
     assert "`cw dev-queue approve`" in window
-    assert "Either source is sufficient" in window
-    assert "Absent both, EXIT `plan_pending_approval` again" in window
+    assert "no ticket comment ever does" in window
+    assert "Without it, EXIT `plan_pending_approval`" in window
 
 
-def test_consolidated_park_names_cw_approve_as_comment_equivalent() -> None:
-    """The park comment's `### Approval requested` ask tells the operator
-    `cw dev-queue approve` clears the gate without a tracker comment."""
-    appendix = _appendix("plan")
-    window = _after(appendix, "`### Approval requested`", span=500)
-    assert "cw dev-queue approve <ticket> -c <client>" in window
+def test_consolidated_park_names_cw_approve_as_the_only_approval_route() -> None:
+    """The park comment's `### Approval requested` ask names one command and
+    prints no approval token."""
+    window = _after(_appendix("plan"), "`### Approval requested`", span=500)
+    assert "name `cw dev-queue approve <ticket> -c <client>` as the one way" in window
+    assert "no ticket comment approves the plan" in window
     assert "`plan_approved_at`" in window
+    assert "approve plan" not in window.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -276,12 +290,15 @@ def _how_to_answer() -> str:
     return block[start : block.index("### Advisory plan-review findings", start)]
 
 
-def test_how_to_answer_is_conditional_on_a_binding_resolutions_source() -> None:
+def test_how_to_answer_names_only_the_resolve_command() -> None:
     clause = _how_to_answer()
-    assert "include it only when Step 1b setup's marker discovery found" in clause
-    assert "a binding resolutions source" in clause
-    assert "`queue_metadata.operator_resolutions`" in clause
-    assert "and omit it otherwise" in clause
+    assert "run `cw dev-queue resolve <ticket> -c <client>`" in clause
+    assert "an answer to each numbered item above, each led by its item id" in clause
+    assert "a reply on the ticket answers nothing" in clause
+    assert "Name no other route." in clause
+    assert "omit it otherwise" not in clause
+    assert "a NEW comment" not in clause
+    assert "cw dev-queue approve" not in clause
 
 
 def test_how_to_answer_sits_after_the_numbered_items_and_before_advisory_findings() -> (
@@ -296,39 +313,13 @@ def test_how_to_answer_sits_after_the_numbered_items_and_before_advisory_finding
     assert items < how_to_answer < findings
 
 
-def test_how_to_answer_names_the_marker_bearing_superseding_comment() -> None:
-    clause = _how_to_answer()
-    assert "a NEW comment titled" in clause
-    assert "## Pre-flight Resolutions (operator) — supersedes all prior" in clause
-    assert "ends with `Proceed.`" in clause
-    assert "the newest marker comment wins" in clause
-    assert "restate every earlier resolution that still binds" in clause
-    assert "an answer to each numbered item above" in clause
-
-
 def test_how_to_answer_never_prints_the_literal_resolutions_marker() -> None:
     """Step 1b greps every live-fetched comment for the marker; a park comment
     carrying it would become the newest marker comment (newest-wins)."""
     clause = _how_to_answer()
     assert RESOLUTIONS_MARKER not in clause
-    assert "Never print the literal marker string in this comment" in clause
+    assert (
+        "Never print the literal pre-flight resolutions marker string in this comment"
+        in clause
+    )
     assert "describe it by name" in clause
-
-
-def test_how_to_answer_keys_on_row_body_comment_precedence() -> None:
-    clause = _how_to_answer()
-    assert "(row, then body, then newest marker comment)" in clause
-    row = clause.index("Row source:")
-    body = clause.index("Body source:")
-    comment = clause.index("Comment source:")
-    assert comment < body < row
-    assert "cw dev-queue resolve <ticket> -c <client>" in clause[row:]
-    assert "the body's resolutions section is authoritative" in clause[body:row]
-    assert "a new marker comment would not supersede it" in clause[body:row]
-    assert "In every case also name `cw dev-queue resolve" in clause
-
-
-def test_how_to_answer_says_unmarked_replies_carry_no_resolutions_authority() -> None:
-    clause = _how_to_answer()
-    assert "an unmarked comment is still read for the numbered items" in clause
-    assert "carries no resolutions authority" in clause

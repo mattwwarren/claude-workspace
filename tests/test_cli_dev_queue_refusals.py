@@ -24,6 +24,7 @@ from cw.dev_queue import (
 from cw.events import read_events
 from cw.exceptions import RequeueStageError
 from cw.models import OrchestratorEventType, QueueItemStatus, SessionStatus, Stage
+from cw.models.operator_constraint import OPERATOR_CONSTRAIN_COMMAND
 from cw.native_daemon import FakeNativeDaemonClient
 from tests._cli_review_helpers import _enter_operator_machine
 from tests._ticket_view_helpers import (
@@ -109,6 +110,12 @@ def _acme(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeNativeDaemonCl
 
 def _requeued_events() -> list[object]:
     return list(read_events(event_types=[OrchestratorEventType.TICKET_REQUEUED]))
+
+
+def _requeue_reasons() -> list[object]:
+    """The ``reason`` of every recorded ``ticket.requeued`` event, oldest first."""
+    events = read_events(event_types=[OrchestratorEventType.TICKET_REQUEUED])
+    return [event.payload["reason"] for event in events]
 
 
 class TestApproveRefusals:
@@ -297,12 +304,33 @@ class TestIdempotentRequeue:
         assert _requeued_events() == []
         assert load_dev_queue().model_dump() == before
 
-    def test_pending_with_a_backward_stage_refuses(self) -> None:
+    def test_pending_with_a_backward_stage_regresses_in_place(self) -> None:
         seed_queue([make_task(status=QueueItemStatus.PENDING, stage=Stage.REVIEW)])
         result = invoke_dev_queue("requeue", ACME_TICKET, "-c", ACME, "--stage", "plan")
-        assert result.exit_code == 1
-        assert "Run: `cw dev-queue wait ACM-1 -c acme`" in result.stderr
-        assert "`cw dev-queue add ACM-1 -c acme --stage plan`." in result.stderr
+        assert result.exit_code == 0, result.output
+        lines = stdout_lines(result)
+        assert "Inferred --regress: 'plan' is behind 'review'." in lines
+        assert "Requeued ACM-1 (acme): review -> plan (PENDING)" in lines
+        row = load_dev_queue().tasks[0]
+        assert (row.stage, row.status) == (Stage.PLAN, QueueItemStatus.PENDING)
+        assert _requeue_reasons() == ["cli_regress"]
+
+    def test_pending_with_a_forward_stage_requeues_in_place(self) -> None:
+        seed_queue([make_task(status=QueueItemStatus.PENDING, stage=Stage.PLAN)])
+        result = invoke_dev_queue(
+            "requeue", ACME_TICKET, "-c", ACME, "--stage", "review"
+        )
+        assert result.exit_code == 0, result.output
+        assert "Requeued ACM-1 (acme): plan -> review (PENDING)" in stdout_lines(result)
+        assert load_dev_queue().tasks[0].stage == Stage.REVIEW
+        assert _requeue_reasons() == ["cli_requeue"]
+
+    def test_pending_restage_names_no_remove_command(self) -> None:
+        seed_queue([make_task(status=QueueItemStatus.PENDING, stage=Stage.REVIEW)])
+        result = invoke_dev_queue("requeue", ACME_TICKET, "-c", ACME, "--stage", "plan")
+        assert "remove" not in result.stderr
+        assert "remove" not in result.stdout
+        assert "re-add" not in result.stderr
 
 
 class TestInferredRegress:
@@ -492,6 +520,18 @@ class TestRequeueResetAttempts:
         result = invoke_dev_queue("requeue", "--help")
         assert result.exit_code == 0, result.output
         assert _RESET_HELP in " ".join(result.output.split())
+
+    def test_requeue_help_limits_review_feedback_file_to_the_payload(self) -> None:
+        result = invoke_dev_queue("requeue", "--help")
+        assert result.exit_code == 0, result.output
+        text = " ".join(result.output.split())
+        assert "--review-feedback-file" in text
+        assert "must be the JSON PR-review payload" in text
+        assert "not Markdown" in text
+        assert (
+            f"with no PR, record it with `{OPERATOR_CONSTRAIN_COMMAND}` and"
+            " requeue with plain `--stage impl --regress`"
+        ) in text
 
 
 class TestUnblockAndMoveRefusals:

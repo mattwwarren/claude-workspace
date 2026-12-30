@@ -34,6 +34,7 @@ import yaml
 
 import cw.config
 from cw.models import DEFAULT_LANE, ClientConfig, LaneConfig, ReapPolicy
+from tests._shared.default_paths import default_path
 
 # Typed ClientSpec fields, in the order they are written.
 _TYPED_FIELDS = (
@@ -45,7 +46,6 @@ _TYPED_FIELDS = (
     "worker_model",
     "quality_gate_commands",
 )
-_STAGED_WORKSPACE = "/tmp/ws-staged"
 _STAGED_STAGES = ("plan", "impl", "review", "finalize")
 
 
@@ -128,7 +128,7 @@ def write_clients_yaml(
 
 def staged_client(
     name: str,
-    workspace_path: Path | str = _STAGED_WORKSPACE,
+    workspace_path: Path | str | None = None,
     *,
     sentinel_mismatch_veto: bool = False,
 ) -> ClientSpec:
@@ -142,6 +142,8 @@ def staged_client(
     if sentinel_mismatch_veto:
         extra["sentinel_mismatch_veto_enabled"] = True
     extra["pipeline"] = {"stages": list(_STAGED_STAGES)}
+    if workspace_path is None:
+        workspace_path = default_path("ws-staged")
     return ClientSpec(name, workspace_path, default_branch="main", extra=extra)
 
 

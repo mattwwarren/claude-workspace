@@ -114,7 +114,7 @@ Create ONLY a phase 1 ticket. Note in the plan that remaining phases need re-pla
 | `linear` | Create issue for phase 1 only |
 | `local` | Update plan frontmatter: `status: in-progress`, `track: incremental`, `current_phase: 1` |
 
-For all tracks, store the ticket reference (issue number, page ID, etc.) in the plan frontmatter or a sibling `state.yaml` file so `/session-done` and `/prep-pr` can find it.
+For all tracks, store the ticket reference (issue number, page ID, etc.) in the plan frontmatter or a sibling `state.yaml` file so `/prep-pr` can find it.
 
 ### Step 6: Hand Off to Implementation
 
@@ -139,7 +139,7 @@ Present the user with options based on track:
 
 ### Step 7: Phase Completion Handling
 
-When implementation completes (detected by todos being done, or user running `/session-done`):
+When implementation completes:
 
 **single track:**
 - Run `/prep-pr` to review and create PR

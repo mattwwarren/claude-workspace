@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shlex
 import subprocess
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -14,18 +13,13 @@ from cw._text import redact
 from cw.atomic import atomic_write_text
 from cw.auto_dev_result import AUTO_DEV_RESULT_CURRENT_SCHEMA_VERSION
 from cw.bindings_block import bindings_block_for
-from cw.cli._lazy import GUARD_GIT_STASH_COMMAND, GUARD_HOOK_INSTALL_COMMAND
 from cw.config import (
     load_orchestrator_config,
     load_state,
     save_state,
     sessions_lock,
 )
-from cw.context_queue_metadata import (
-    BASE_BRANCH_KEY,
-    build_queue_metadata,
-    context_base_branch,
-)
+from cw.context_queue_metadata import BASE_BRANCH_KEY, context_base_branch
 from cw.context_schema import CW_CONTEXT_SCHEMA_VERSION
 from cw.events import record_event
 from cw.exceptions import (
@@ -39,13 +33,10 @@ from cw.models import (
     AGENT_SPAWN_LAST_STAMPED_AT_KEY,
     AGENT_SPAWN_STAMP_KEY,
     AGENT_SPAWN_UNRESOLVED_COUNT_KEY,
-    BASH_TOOL_NAME,
     HOOK_CONTEXT_RELATIVE_PATH,
-    MONITOR_TOOL_NAME,
     TERMINAL_SESSION_STATUSES,
     OrchestratorEventType,
     Session,
-    SessionOrigin,
     SessionPurpose,
     TicketTask,
     resolve_base_branch,
@@ -60,12 +51,15 @@ from cw.native_daemon import (
 )
 from cw.reconcile import _csid_from_transcript, ticket_id_for_session
 from cw.session_retention import find_session_by_id
-from cw.stage_verification.impl_operator_directions import with_operator_directions
-from cw.stage_verification.impl_regress_findings import with_regress_findings
+from cw.spawn_hooks import _build_hook_settings, check_worker_settings
+from cw.stage_verification.spawn_queue_metadata import queue_metadata_for_spawn
 from cw.worker_effort import resolve_worker_effort_args
+from cw.worker_profile_launch import worker_profile_args
+from cw.worker_skill_settings import worker_skill_settings
 from cw.worktree import is_genuinely_live_home_reason, live_home_reason
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from cw.models import ClientConfig
@@ -101,25 +95,13 @@ def build_disallowed_tools_arg(patterns: list[str]) -> list[str]:
     return [f"--disallowed-tools={','.join(patterns)}"]
 
 
-# Claude Code's worktree-entry tool. A cw worker is already isolated in its own
-# dispatch worktree, but a background session's system prompt tells it to call
-# this tool before editing; the call then blocks on a permission prompt nobody
-# answers. Denying it makes the call fail fast (#3957).
-_ENTER_WORKTREE_TOOL_NAME = "EnterWorktree"
+def worker_disallowed_tools_arg() -> list[str]:
+    """Return the operator's ``--disallowed-tools`` token for a spawn, or [].
 
-
-def worker_disallowed_tools_arg(*, orchestrator: bool) -> list[str]:
-    """Return the one ``--disallowed-tools`` token for a DAEMON worker spawn.
-
-    cw's own ``EnterWorktree`` deny rides the same ``=``-joined token as the
-    operator's ``OrchestratorConfig.disallowed_mcp_tools`` (#733 shape). Registered
-    orchestrators get only the operator's patterns. USER-origin sessions never
-    reach this helper.
+    Forwards ``OrchestratorConfig.disallowed_mcp_tools`` and nothing else: cw
+    adds no deny of its own (#4595).
     """
-    own = [] if orchestrator else [_ENTER_WORKTREE_TOOL_NAME]
-    return build_disallowed_tools_arg(
-        [*own, *load_orchestrator_config().disallowed_mcp_tools]
-    )
+    return build_disallowed_tools_arg(load_orchestrator_config().disallowed_mcp_tools)
 
 
 # Max chars kept for blocker.details in prior_attempts_summary entries — long
@@ -292,8 +274,9 @@ def _verify_roster_registration(
 
     After ``claude --bg`` returns a short id, the supervisor may still not have
     adopted the worker (GitHub issue #520). Polling here catches the flake
-    within the spawn call rather than leaving a phantom RUNNING session that
-    burns a 30-minute idle cycle before the watchdog reaps it.
+    within the spawn call rather than leaving a phantom RUNNING session for
+    reconcile to find: under the default ``reap_policy: signal_only`` that
+    only proposes a reap and parks the task for the operator.
 
     Emits a ``SESSION_SPAWN_UNREGISTERED`` event before raising so the failure
     is diagnosable in the event inbox.
@@ -411,173 +394,6 @@ def _validate_worktree(path: Path) -> None:
         raise WorktreeError(msg)
 
 
-# Hook matcher for the subagent-spawning tool (#1646).
-#
-# The name was settled EMPIRICALLY, not from the ticket's prose. A temporary
-# catch-all hook installed in a live dispatch worktree (2026-08-12) captured a
-# real subagent spawn's PreToolUse and PostToolUse payloads: both report
-# `"tool_name": "Agent"`. The ticket text (and Claude Code's older docs) call
-# it the `Task` tool, so `Task` is kept as an alternation branch for version
-# robustness -- a wrong single guess here means the mechanism silently never
-# fires, with no fixture able to catch it.
-#
-# Anchored deliberately. Claude Code treats the matcher as a regex, and an
-# unanchored `Task` would also match unrelated tool names (`TaskStop`), pairing
-# a spurious increment with a spurious decrement. The anchored form was
-# verified against the same live harness: it fires for a subagent spawn and
-# does not fire for `Bash`.
-#
-# 2026-08-19 re-verification (#1947): the PostToolUse:Agent decrement this
-# matcher used to drive was confirmed HOLLOW by replaying a live async
-# `Agent(isolation="worktree")` spawn (session ea2f3d42, ticket #1902) --
-# `PostToolUse:Agent` fired at 13:12:09.513Z, ~3.9s after the matching
-# PreToolUse and paired with the `Async agent launched successfully.`
-# tool_result at 13:12:09.763Z (launch-return), while the harness's own
-# turn_duration record at 13:12:13.028Z still reported
-# `pendingBackgroundAgentCount: 1`. The stamp balanced to 0 while the
-# subagent was, per the harness's own accounting, still running. The
-# PostToolUse wiring for this matcher is removed; `cw signal-stop`
-# (`cli/stop_hook/`) now snapshots/clears `agent_spawn_stamp.unresolved_count`
-# off the Stop hook payload's own `background_tasks` list instead -- a signal
-# that tracks the harness's live turn-accounting rather than a tool-call
-# return that races ahead of it. This matcher constant is now read only by
-# the PreToolUse entry below.
-_AGENT_TOOL_MATCHER = "^(Agent|Task)$"
-
-# One command backs both the Bash and the Monitor PreToolUse entries (#2303),
-# so the two refusals share a single classifier and cannot drift apart. The
-# matchers themselves are cw.models.BASH_TOOL_NAME / MONITOR_TOOL_NAME, the same
-# constants that classifier branches on.
-_BACKGROUND_TOOL_GUARD_COMMAND = "cw background-tool-guard-pre"
-
-
-def _stop_hook_command(context_path: Path) -> str:
-    """Return the Stop hook command for a worktree whose context file is *context_path*.
-
-    #2226. ``cw signal-stop`` is a no-op in any session cw did not spawn -- it
-    reads the hook payload's ``cwd``, finds no ``.claude/cw-context.json`` and
-    returns -- but it pays a full Python interpreter start plus ``from cw.cli
-    import main`` to reach that conclusion: measured at ~250ms per invocation
-    against ~1.5ms for the shell guard below. On a user-level install (the
-    shape #2226 was filed for) that is ~250ms on every turn of every Claude
-    session on the machine.
-
-    The guard is one POSIX-sh existence test on the **absolute** path of the
-    context file this same code writes, in front of the unchanged call:
-    ``[ -f '<abs>/.claude/cw-context.json' ] || exit 0; cw signal-stop``.
-    cw writes the hook and the file together, per worktree, so the path is
-    known at injection time and is stable for the life of the worktree. That
-    makes the guard identity-free and unable to skip a dispatch worker: it
-    depends on no environment variable (ADR-0003 rejected env vars as the
-    identity channel -- ``claude --bg`` does not propagate the caller's
-    environment, #133) and on no ambient cwd (a worker's cwd legitimately
-    moves during a turn, e.g. into a detached gate worktree). An earlier
-    revision keyed the test on ``$CLAUDE_PROJECT_DIR`` with a hook-cwd
-    fallback; both are ambient, and when neither pointed at the session
-    worktree it skipped ``cw signal-stop`` and lost the completion signal.
-
-    The path is ``shlex.quote``-d so a worktree path with spaces or shell
-    metacharacters stays one word; ``json.dumps`` escapes the result when the
-    settings file is rendered. A hand-written or user-level copy of the hook
-    has no such path to bake in -- ``cw doctor``'s ``stop-hook-scope`` check
-    is what surfaces that shape.
-    """
-    return f"[ -f {shlex.quote(str(context_path))} ] || exit 0; cw signal-stop"
-
-
-def _build_hook_settings(context_path: Path) -> dict[str, dict[str, list[object]]]:
-    """Return the ``settings.local.json`` content for a worktree.
-
-    *context_path* is the absolute path of the worktree's ``cw-context.json``;
-    it is baked into the Stop hook's guard (see :func:`_stop_hook_command`).
-    Everything else is a per-worktree constant.
-    """
-    return {
-        "hooks": {
-            "Stop": [
-                {
-                    "matcher": "",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": _stop_hook_command(context_path),
-                        }
-                    ],
-                }
-            ],
-            # PreToolUse guard (#940 R5): blocks a Bash tool call when the
-            # worker's cwd resolves to the operator main checkout
-            # (workspace_path in cw-context.json), preventing the #925/#766
-            # isolation breach. Fail-open (exit 0) on any missing/malformed
-            # context so it never blocks legit work.
-            # The second command on the Bash matcher is `cw guard-busy-wait`
-            # (#1946): it blocks a bare `true`/`:`/`sleep` no-op, a `while`/
-            # `until` loop on `pgrep`/`pidof` (#3029), and an identical command
-            # repeated past the configured threshold inside a rolling window.
-            # Appended to THIS entry's hooks list rather than a
-            # second "Bash"-matched entry (one matcher, many commands, as Stop).
-            # Fail-open; busy_wait_guard_enabled in orchestrator.yaml.
-            # The third is `cw background-tool-guard-pre` (#2303): in a
-            # headless worker it refuses `run_in_background: true`, which has
-            # no completion-notification path for a headless DAEMON session
-            # (#2250/#2280/#2275). The same command also backs the "Monitor"
-            # entry below — one classifier branching on tool_name, so the two
-            # refusals cannot drift. Disable-able per lane or globally via
-            # background_tool_guard_enabled in orchestrator.yaml. The
-            # harness's PreToolUse chain runs for a subagent's own tool calls
-            # in the same worktree cwd (#2275 transcript evidence), so this
-            # covers the impl-subagent path the wedges actually took.
-            "PreToolUse": [
-                {
-                    "matcher": BASH_TOOL_NAME,
-                    "hooks": [
-                        {"type": "command", "command": "cw guard-cwd"},
-                        {"type": "command", "command": "cw guard-busy-wait"},
-                        {
-                            "type": "command",
-                            "command": _BACKGROUND_TOOL_GUARD_COMMAND,
-                        },
-                        # #3076: refuses `pre-commit install`/`uninstall`, which
-                        # rewrite the .git/hooks every worktree shares.
-                        {"type": "command", "command": GUARD_HOOK_INSTALL_COMMAND},
-                        # #1418: refuses bare `git stash`/`stash pop`, which act
-                        # on the stash stack every worktree shares.
-                        {"type": "command", "command": GUARD_GIT_STASH_COMMAND},
-                    ],
-                },
-                # #1646: stamp an unresolved-subagent-spawn marker before the
-                # spawn starts. The matching PostToolUse decrement was removed
-                # by #1947 -- see the re-verification note above
-                # _AGENT_TOOL_MATCHER.
-                # The stamp half still never blocks. #2211 folded a spawn-shape
-                # policy into the same command (no new hook, no new interpreter
-                # start, and already-provisioned worktrees pick it up on a cw
-                # upgrade since they reference the command by name): in a
-                # headless worker it refuses both an explicitly-forked subagent
-                # and one naming no subagent_type at all, since neither enters
-                # cw's roster (#2017) and a fork also inherits the parent's
-                # implementation mandate. Default-on, disable-able per lane or
-                # globally via subagent_spawn_guard_enabled in
-                # orchestrator.yaml. Every other spawn shape still allows.
-                {
-                    "matcher": _AGENT_TOOL_MATCHER,
-                    "hooks": [{"type": "command", "command": "cw agent-spawn-pre"}],
-                },
-                # #2303: refuse the Monitor tool in a headless worker — it
-                # watches a background task for an interactive operator, and
-                # a headless turn that ends waiting on it never resumes. See
-                # the Bash entry above for the shared command and toggle.
-                {
-                    "matcher": MONITOR_TOOL_NAME,
-                    "hooks": [
-                        {"type": "command", "command": _BACKGROUND_TOOL_GUARD_COMMAND}
-                    ],
-                },
-            ],
-        }
-    }
-
-
 def _write_hook_context(
     worktree: Path,
     *,
@@ -586,7 +402,6 @@ def _write_hook_context(
     client: str,
     purpose: str,
     ticket_id: str | None,
-    origin: SessionOrigin,
     headless: bool = False,
     task: TicketTask | None = None,
     wall_clock_budget_seconds: int | None = None,
@@ -600,6 +415,7 @@ def _write_hook_context(
     write_stop_hook: bool = True,
     daemon: NativeDaemonClient | None = None,
     bindings_block: str | None = None,
+    extra_settings: Mapping[str, object] | None = None,
 ) -> None:
     """Write hook config + correlation context into the worktree pre-spawn.
 
@@ -609,7 +425,8 @@ def _write_hook_context(
 
     - ``settings.local.json`` — a Stop hook running ``cw signal-stop`` each
       turn behind an identity-free POSIX-sh guard on the **absolute** path of
-      the ``cw-context.json`` below (#2226, see :func:`_stop_hook_command`),
+      the ``cw-context.json`` below (#2226, see
+      :func:`cw.spawn_hooks._stop_hook_command`),
       plus an ``env`` block pinning TMPDIR/TMP/TEMP to the worker's own
       ``.cw/tmp`` (#2672; ``claude --bg`` forwards no caller env, see
       :func:`cw.native_daemon.daemon_worker_tmpdir_env`).
@@ -618,26 +435,11 @@ def _write_hook_context(
       task. Bypasses the env-var injection limitation on ``claude --bg``
       (see GitHub issue #133).
 
-    Origin-aware ``settings.local.json`` strategy (Option A from issue #165
-    Phase B):
-
-    - ``SessionOrigin.DAEMON``: the worktree was freshly created by cw;
-      any prior ``settings.local.json`` is from a defunct cw spawn, so we
-      blind-overwrite with the current hook template.
-    - ``SessionOrigin.USER``: the worktree may carry a user-owned
-      ``settings.local.json``. If one already exists, raise
-      :class:`HookContextConflictError` rather than clobbering. If none
-      exists, write the hook template (same content as the DAEMON path).
-
-    Phase C wires the typed error into a clean failure path so interactive
-    ``claude --bg`` sessions surface the conflict instead of trampling the
-    user's settings.
-
     Both files are written atomically (temp file + rename) so a concurrent
     reader (the Stop hook reads ``cw-context.json`` every turn) never
     observes an empty or partial file (issue #427 fix 1).
 
-    For ``SessionOrigin.DAEMON``: before overwriting, check whether an
+    Before overwriting, check whether an
     existing ``cw-context.json`` references a session that is still live in
     cw state. If so, raise :class:`HookContextConflictError` rather than
     clobbering — the prior session has not finished and we must not steal
@@ -656,7 +458,7 @@ def _write_hook_context(
     reuse refresh use. If it confirms a live session or daemon worker is homed
     on *worktree*, the raised error carries ``genuinely_live=True`` and a
     message telling the operator NOT to close that session (the conflict
-    resolves itself). ``None`` (USER-origin callers, and any caller without a
+    resolves itself). ``None`` (any caller without a
     resolved daemon) keeps the pre-#2077 message and ``genuinely_live=False``.
     """
     context_path = worktree / HOOK_CONTEXT_RELATIVE_PATH
@@ -664,15 +466,7 @@ def _write_hook_context(
     claude_dir.mkdir(parents=True, exist_ok=True)
     settings_path = claude_dir / "settings.local.json"
 
-    if write_stop_hook and origin is SessionOrigin.USER and settings_path.exists():
-        msg = (
-            "Cannot inject Stop hook: "
-            f"{settings_path} already exists in a USER-origin worktree. "
-            "Refusing to overwrite user-managed settings."
-        )
-        raise HookContextConflictError(msg)
-
-    if origin is SessionOrigin.DAEMON and context_path.exists():
+    if context_path.exists():
         try:
             prior = json.loads(context_path.read_text(encoding="utf-8"))
             prior_session_id: str | None = prior.get("session_id")
@@ -716,21 +510,21 @@ def _write_hook_context(
                 )
 
     if write_stop_hook:
-        settings = {
+        settings: dict[str, object] = {
             **_build_hook_settings(context_path.resolve()),
             "env": daemon_worker_tmpdir_env(worktree.resolve()),
+            **(extra_settings or {}),
         }
+        check_worker_settings(worktree, context_path, settings_path, settings)
         atomic_write_text(settings_path, json.dumps(settings, indent=2) + "\n")
     context: dict[str, object] = {
         "schema_version": CW_CONTEXT_SCHEMA_VERSION,
         "session_id": session_id,
         "session_name": session_name,
         CLIENT_CONTEXT_KEY: client,
-        # Why (#1946): the `cw guard-busy-wait` PreToolUse hook runs as a bare
-        # subprocess with only this file for context — it has no cw session or
-        # dev_queue row to read the lane from. Stamping it here is what makes
-        # the guard's per-lane config override (LaneConfig.busy_wait_guard_*)
-        # resolvable at all. Null for USER-origin sessions, which have no lane.
+        # Why (#1946): a hook runs as a bare subprocess with only this file for
+        # context, so it has no cw session or dev_queue row to read the lane
+        # from.
         "lane": lane,
         # RFC 0020 A1 (#3781): always present, never under world_state_snapshot.
         BASE_BRANCH_KEY: context_base_branch(base_branch, default_branch),
@@ -750,10 +544,9 @@ def _write_hook_context(
         # to canonicalize symlinks, matching check_not_main_checkout's compare.
         "worktree_path": str(worktree.resolve()),
         # Why (#766): the operator's main checkout — the FORBIDDEN path for any
-        # git mutation from a dispatch worker. A PreToolUse hook or guard script
-        # reads this to block git commit/push when the resolved repo root matches
-        # this path, preventing the isolation breach proven in the #766 transcript.
-        # Absent (null) for USER-origin sessions that lack a client workspace.
+        # git mutation from a dispatch worker. The stage docs run
+        # check_not_main_checkout.py, which reads this and fails when the current
+        # repo root matches it: the isolation breach in the #766 transcript.
         "workspace_path": str(workspace_path.resolve())
         if workspace_path is not None
         else None,
@@ -791,9 +584,10 @@ def _write_hook_context(
                     "model": "AutoDevResult",
                     "version": AUTO_DEV_RESULT_CURRENT_SCHEMA_VERSION,
                 },
-                "queue_metadata": with_operator_directions(
-                    with_regress_findings(build_queue_metadata(task), task, worktree),
+                "queue_metadata": queue_metadata_for_spawn(
                     task,
+                    worktree=worktree,
+                    base_branch=context_base_branch(base_branch, default_branch),
                 ),
                 "world_state_snapshot": {
                     "origin_main_sha_at_spawn": origin_sha,
@@ -844,6 +638,12 @@ def spawn_create_impl(
     chars) is stored on the Session as ``surface_ref`` so reconcile can
     check liveness against the daemon's roster.
 
+    *orchestrator* (#3967) marks a ``cw orchestrator-start`` session: it is
+    registered with ``is_orchestrator`` and gets no hook or context file (see
+    the comment at the :func:`_write_hook_context` call and ADR-0003's #3967
+    amendment). ``purpose=ORCHESTRATE`` bindings are not orchestrators in this
+    sense and still get both files.
+
     *session_id* (#3170) sets the new session's cw id instead of the
     ``Session.id`` default factory, for a caller that must name something by
     the id before the launch (``cw orchestrator-start`` keys its per-session
@@ -886,7 +686,6 @@ def spawn_create_impl(
         name=f"{client.name}/{session_label}",
         client=client.name,
         purpose=purpose,
-        origin=SessionOrigin.DAEMON,
         workspace_path=client.workspace_path,
         worktree_path=worktree,
         lane=lane,
@@ -903,31 +702,38 @@ def spawn_create_impl(
     # propagated. See GitHub issue #147. The daemon is resolved first so the
     # hook-context conflict check can corroborate liveness with it (#2077).
     daemon = native_daemon or get_native_daemon_client()
-    _write_hook_context(
-        worktree,
-        session_id=sess.id,
-        session_name=sess.name,
-        client=client.name,
-        purpose=purpose.value,
-        ticket_id=ticket_id,
-        origin=SessionOrigin.DAEMON,
-        headless=headless,
-        task=task,
-        wall_clock_budget_seconds=wall_clock_budget_seconds,
-        default_branch=client.default_branch,
-        base_branch=(
-            base_branch
-            if base_branch is not None
-            else resolve_base_branch(client, task)
-        ),
-        workspace_path=client.workspace_path,
-        lane=lane,
-        merge_gate_ignore_paths=client.merge_gate_ignore_paths,
-        merge_gate_enabled=client.merge_gate_enabled,
-        review_config=client.review,
-        daemon=daemon,
-        bindings_block=bindings_block_for(client, Harness.CLAUDE_NATIVE, ticket_id),
-    )
+    # Why (#3967): a registered orchestrator is not a worker. Its Stop hook would
+    # complete it at the end of its first turn, and would run for every other
+    # session in the main checkout it runs from. It writes no hook or context file;
+    # every other DAEMON session still does.
+    if not orchestrator:
+        _write_hook_context(
+            worktree,
+            session_id=sess.id,
+            session_name=sess.name,
+            client=client.name,
+            purpose=purpose.value,
+            ticket_id=ticket_id,
+            headless=headless,
+            task=task,
+            wall_clock_budget_seconds=wall_clock_budget_seconds,
+            default_branch=client.default_branch,
+            base_branch=(
+                base_branch
+                if base_branch is not None
+                else resolve_base_branch(client, task)
+            ),
+            workspace_path=client.workspace_path,
+            lane=lane,
+            merge_gate_ignore_paths=client.merge_gate_ignore_paths,
+            merge_gate_enabled=client.merge_gate_enabled,
+            review_config=client.review,
+            daemon=daemon,
+            bindings_block=bindings_block_for(client, Harness.CLAUDE_NATIVE, ticket_id),
+            extra_settings=worker_skill_settings(
+                client, lane, worktree, purpose=purpose, orchestrator=orchestrator
+            ),
+        )
 
     final_extra: list[str] = []
     if client.worker_model:
@@ -935,7 +741,12 @@ def spawn_create_impl(
     final_extra.extend(
         resolve_worker_effort_args(client.worker_model, client.worker_effort)
     )
-    final_extra.extend(worker_disallowed_tools_arg(orchestrator=orchestrator))
+    final_extra.extend(worker_disallowed_tools_arg())
+    final_extra.extend(
+        worker_profile_args(
+            client, lane=lane, cwd=worktree, purpose=purpose, orchestrator=orchestrator
+        )
+    )
     if extra_args:
         final_extra.extend(extra_args)
 

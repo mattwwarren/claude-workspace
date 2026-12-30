@@ -3,29 +3,19 @@
 Replaces the single ``codex exec review`` subprocess call with a per-reviewer-
 role loop of generic ``codex exec`` calls, each fed a materialized prompt over
 stdin and validated through the executor-neutral ``review_findings`` library
-(#1237). This package plays the same support role for ``CodexExecutor`` that
-``local_runner`` plays for ``LocalExecutor``: ``executor.py``'s Step 3 shrinks
-to a thin delegation into :func:`run_review`.
+(#1237). ``executor.py``'s Step 3 shrinks to a thin delegation into
+:func:`run_review`.
 
 Every reviewer input — the authoritative agent spec, the diff, the plan/ticket
 context, project rubrics, per-reviewer policy, and sensitive-file hits — is read
 by ``cw`` and inlined into the prompt, unconditionally: that is what makes a
 review pass reproducible rather than dependent on where ``.claude/*`` lives.
 
-Whether codex can read anything *beyond* the inlined material is a property of
-the runtime, not a constant. A snap-confined install cannot reach ``bwrap`` and
-fails closed; a non-snap install on the same machine reads the worktree fine
-(#1709). ``_capability`` probes which one is live and the reviewer prompt is
-selected to match, so a capable runtime is never told it has no filesystem
-access.
-
 This package was split out of a single module; the public import surface
 (``from cw.codex_review import X``) is preserved here via re-exports.
 Submodules:
 
 - ``_audit_events`` — ``codex exec --json`` JSONL event-stream parsing.
-- ``_capability`` — the filesystem-capability probe and its on-disk,
-  fingerprint-keyed, no-TTL cache.
 - ``_const`` — reason vocabulary, transient-failure set, and category mapping.
 - ``_diff`` — unified-diff capture and parsing.
 - ``_context`` — reviewer selection and prompt-context assembly (+ doc parsing),
@@ -43,14 +33,9 @@ from __future__ import annotations
 
 from cw.codex_review._audit_events import (
     _EXPECTED_REVIEWER_ITEM_TYPES,
+    _extract_failure_message,
     _extract_terminal_error_message,
     _parse_codex_audit_events,
-)
-from cw.codex_review._capability import (
-    _CodexFilesystemCapability,
-    _CodexFingerprint,
-    _probe_filesystem_capability,
-    _reset_filesystem_capability_cache,
 )
 from cw.codex_review._const import (
     _AUDIT_ARGV_FLAGS,
@@ -87,6 +72,7 @@ from cw.codex_review._const import (
     CODEX_REVIEWER_LABEL,
     CODEX_TIMEOUT,
     CODEX_UNPUSHED_AT_EXIT,
+    CODEX_USAGE_LIMIT,
     FIX_CYCLE_COMMIT_PREFIX,
     FIX_LOOP_DIVERGING,
     INPUT_SIZES_PATTERN,
@@ -96,14 +82,12 @@ from cw.codex_review._const import (
     STAGE4A_MERGE_GATE,
     STAGE4B_PR_CREATE,
     STAGE5_POST_CREATE,
-    _exec_policy_argv,
+    _inherits_exec_policy,
     format_input_sizes,
 )
 from cw.codex_review._context import (
     _GLOBAL_AGENTS_DIR,
     _OUTPUT_INSTRUCTIONS,
-    _OUTPUT_INSTRUCTIONS_CAPABLE,
-    _OUTPUT_INSTRUCTIONS_INLINED_ONLY,
     _REVIEWER_ROLE_AGENT_FILES,
     _SENSITIVE_HEADER,
     PLAN_REVIEWER_ROLE,
@@ -149,22 +133,29 @@ from cw.codex_review._diff import (
     _parse_hunk_new_start,
     _parse_unified_diff,
 )
+from cw.codex_review._role_persist import (
+    _persist_codex_role_diagnostics,
+    _persist_codex_role_document,
+)
 from cw.codex_review._roles import (
     _FLAG_REJECTION_MARKERS,
     _TERMINAL_EVENTS,
-    _build_generic_codex_argv,
     _classify_codex_failure,
     _classify_codex_output_failure,
     _codex_scratch_dir,
     _is_audit_flag_rejection,
-    _is_model_capacity_error,
-    _persist_codex_role_diagnostics,
-    _reasoning_effort_argv,
     _run_codex_role,
     _slug,
     run_codex_roles,
 )
 from cw.codex_review._shard import INPUT_TOO_LARGE_CAUSE, ReviewInputTooLargeError
+from cw.codex_review._turn_errors import (
+    TurnFailure,
+    _classify_turn_failure,
+    _is_codex_usage_limit_error,
+    _is_model_capacity_error,
+    _terminal_message_detail,
+)
 from cw.codex_review._verdict import (
     _CONFIDENCE_ANNOTATION,
     _format_failures_detail,
@@ -174,6 +165,7 @@ from cw.codex_review._verdict import (
     synthesize_codex_review_result,
 )
 from cw.codex_review.core import run_prepared_roles, run_review
+from cw.codex_runner import _reasoning_effort_argv
 
 __all__ = [
     "BACKEND_DOWN_REASONS",
@@ -201,6 +193,7 @@ __all__ = [
     "CODEX_REVIEW_WORKTREE_MUTATED",
     "CODEX_TIMEOUT",
     "CODEX_UNPUSHED_AT_EXIT",
+    "CODEX_USAGE_LIMIT",
     "FIX_CYCLE_COMMIT_PREFIX",
     "FIX_LOOP_DIVERGING",
     "INPUT_SIZES_PATTERN",
@@ -230,23 +223,19 @@ __all__ = [
     "_HUNK_RE",
     "_MIN_ROLE_TIMEOUT_SECONDS",
     "_OUTPUT_INSTRUCTIONS",
-    "_OUTPUT_INSTRUCTIONS_CAPABLE",
-    "_OUTPUT_INSTRUCTIONS_INLINED_ONLY",
     "_REVIEWER_ROLE_AGENT_FILES",
     "_SENSITIVE_HEADER",
     "_TERMINAL_EVENTS",
     "_TRANSIENT_FAILURE_REASONS",
     "ReviewConfigSource",
     "ReviewInputTooLargeError",
+    "TurnFailure",
     "_AgentSpecResolution",
-    "_CodexFilesystemCapability",
-    "_CodexFingerprint",
     "_FileCategories",
     "_ReviewPassInputs",
     "_RuffLintConfig",
     "_SensitiveHit",
     "_branch_diff_totals",
-    "_build_generic_codex_argv",
     "_build_reviewer_prompt",
     "_capture_delta_diff",
     "_capture_diff",
@@ -254,12 +243,15 @@ __all__ = [
     "_categorize_changed_files",
     "_classify_codex_failure",
     "_classify_codex_output_failure",
+    "_classify_turn_failure",
     "_codex_scratch_dir",
-    "_exec_policy_argv",
+    "_extract_failure_message",
     "_extract_terminal_error_message",
     "_format_failures_detail",
     "_hit_from_entry",
+    "_inherits_exec_policy",
     "_is_audit_flag_rejection",
+    "_is_codex_usage_limit_error",
     "_is_model_capacity_error",
     "_load_agent_spec_fallback_gate",
     "_load_claude_md_quality_gates",
@@ -276,18 +268,18 @@ __all__ = [
     "_parse_sensitive_manifest",
     "_parse_unified_diff",
     "_persist_codex_role_diagnostics",
+    "_persist_codex_role_document",
     "_prepare_review_pass",
-    "_probe_filesystem_capability",
     "_reasoning_effort_argv",
     "_render_findings",
     "_render_lint_grounding_block",
     "_render_sensitive_block",
-    "_reset_filesystem_capability_cache",
     "_resolve_agent_spec",
     "_run_codex_role",
     "_select_output_instructions",
     "_select_reviewer_roles",
     "_slug",
+    "_terminal_message_detail",
     "format_input_sizes",
     "is_test_path",
     "make_codex_blocked",

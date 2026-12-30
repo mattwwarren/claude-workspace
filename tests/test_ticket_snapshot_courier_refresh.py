@@ -97,8 +97,6 @@ class _Rig:
             self.repo,
             "main",
             config_branch="main",
-            runner=self.runner,
-            session_id="s-3760",
             snapshots=self.ctx,
         )
 
@@ -131,7 +129,7 @@ def test_a_mid_review_comment_reaches_the_next_pass(
     assert "SECOND-TITLE-3760" in after
     assert _STEER in after
     assert events_of(_DEGRADED) == []
-    assert len(rig.runner.review_calls) == 2
+    assert len(rig.runner.calls) == 2
 
 
 def test_a_failed_second_turn_keeps_the_first_snapshot_and_does_not_raise(

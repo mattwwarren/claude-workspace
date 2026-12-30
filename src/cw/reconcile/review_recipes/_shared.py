@@ -115,6 +115,12 @@ _PAYLOAD_KEY_SESSION_ID = "session_id"
 _PAYLOAD_KEY_EVIDENCE_SNAPSHOT = "evidence_snapshot"
 _PAYLOAD_KEY_ERROR = "error"
 _PAYLOAD_KEY_REVIEW_DECISION = "review_decision"
+# The conflict-repair recipes' disposition key and the two shas their
+# evidence snapshot carries (#2771); shared by the engine, both recipes and
+# the detached repair job (#4269).
+_PAYLOAD_KEY_DISPOSITION = "disposition"
+_EVIDENCE_EXPECTED_SHA = "expected_sha"
+_EVIDENCE_NEW_SHA = "new_sha"
 # RFC 0010 anomaly layer (#1201) — repeat-fire burst SESSION_NEEDS_ATTENTION
 # payload keys; the "paused_status" key itself reuses cw.reconcile._shared's
 # _PAUSED_STATUS_KEY (the producer/consumer-shared constant every other

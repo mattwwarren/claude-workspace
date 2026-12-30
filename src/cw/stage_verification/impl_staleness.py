@@ -2,12 +2,9 @@
 
 The Claude-native Pre-Stage Detector Guard decides whether an
 ``Auto-Dev-Stage: impl-complete`` HEAD is still authoritative by running
-``check_impl_guard_staleness.py`` against the live ticket comments and the
-per-arrival ``regressed_into_stage`` marker. cw runs the same script for the
-codex lane (:func:`check_staleness`), then applies the comment-provenance
-filter with the snapshot's cw-computed ``agent_authored`` and ``minimized``
-flags (:func:`operator_comments_after`): only an operator-authority comment
-newer than HEAD makes the branch stale.
+``check_impl_guard_staleness.py`` against the per-arrival
+``regressed_into_stage`` marker. cw runs the same script for the codex lane
+(:func:`check_staleness`). A ticket comment never makes the branch stale (#4654).
 
 The regress signal (:func:`regress_signal`) is the marker read from
 ``.claude/cw-context.json`` (the stored row's marker is cleared at spawn
@@ -24,7 +21,6 @@ import json
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from cw._git import git_clean_env, git_output
@@ -32,43 +28,32 @@ from cw.branch_ahead import current_head_sha
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
 from cw.stage_verification.impl_gates import resolve_guard_script
-from cw.stage_verification.posted_text import redact_and_cap
+from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
     from pathlib import Path
 
     from cw.models import TicketTask
-    from cw.ticket_snapshot import SnapshotComment
 
 SCRIPT_NAME: Final = "check_impl_guard_staleness.py"
 #: ``# cw-script-version: N`` minimum (the version table in ``auto-dev-impl.md``).
-MIN_SCRIPT_VERSION: Final = 2
+MIN_SCRIPT_VERSION: Final = 3
 SCRIPT_ABSENT_FRICTION: Final = "check_impl_guard_staleness: script absent, skipped"
 CHECK_FAILED_FRICTION: Final = "impl_guard_staleness_check_failed"
-COMMENTS_LOAD_FAILED_FRICTION: Final = "impl_guard_comments_load_failed"
-AGENT_ONLY_FRICTION: Final = (
-    "impl_guard_stale_comment_agent_authored_only: every comment newer than HEAD "
-    "is agent-authored or minimized, so the branch is not stale"
-)
 #: The regress signal for a row reached by a regress into IMPL.
 REGRESS_IMPL: Final = "impl"
 
 _REASON_REGRESSED: Final = "regressed_to_impl"
-_REASON_STALE_COMMENT: Final = "stale_comment_after_head"
-_COMMENTS_FILE: Final = "impl-comments.json"
 _EXIT_OK: Final = 0
 _EXIT_USAGE: Final = 2
-_STDERR_TAIL_CHARS: Final = 500
 
 
 @dataclass(frozen=True)
 class Staleness:
-    """The staleness verdict: stale or not, why, and what to deliver."""
+    """The staleness verdict: stale or not, and why."""
 
     stale: bool = False
     reasons: tuple[str, ...] = ()
-    operator_comments: tuple[SnapshotComment, ...] = ()
     friction: tuple[str, ...] = ()
     block: ImplBlock | None = None
 
@@ -112,37 +97,6 @@ def regress_signal(task: TicketTask, worktree: Path, *, merge_present: bool) -> 
     return ""
 
 
-def _parse_time(value: str) -> datetime | None:
-    """An ISO-8601 timestamp (``Z`` or an offset) as aware UTC, else ``None``."""
-    text = value.strip()
-    if text.endswith(("Z", "z")):
-        text = f"{text[:-1]}+00:00"
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
-
-
-def operator_comments_after(
-    comments: Sequence[SnapshotComment], head_commit_at: datetime
-) -> tuple[SnapshotComment, ...]:
-    """The operator-authority comments posted after *head_commit_at*.
-
-    Drops agent-authored and minimized comments (the snapshot's cw-computed
-    provenance flags), comments at or before HEAD, and comments whose
-    timestamp does not parse.
-    """
-    kept: list[SnapshotComment] = []
-    for comment in comments:
-        if comment.agent_authored or comment.minimized:
-            continue
-        posted = _parse_time(comment.created_at)
-        if posted is not None and posted > head_commit_at:
-            kept.append(comment)
-    return tuple(kept)
-
-
 def _stale_marker_block(path: Path) -> ImplBlock:
     return ImplBlock(
         IMPL_FAILED,
@@ -171,7 +125,7 @@ def _friction_only(friction: str, signal: str) -> Staleness:
 
 
 def _run_script(
-    worktree: Path, script: Path, head_at: str, comments_file: Path, signal: str
+    worktree: Path, script: Path, head_at: str, signal: str
 ) -> subprocess.CompletedProcess[str] | str:
     """The script's completed run, or why it did not run."""
     argv = [
@@ -179,8 +133,6 @@ def _run_script(
         str(script),
         "--head-commit-at",
         head_at,
-        "--comments-file",
-        str(comments_file),
         "--regressed-into-stage",
         signal,
     ]
@@ -205,45 +157,16 @@ def _verdict(stdout: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _judge(
-    verdict: dict[str, Any],
-    comments: Sequence[SnapshotComment],
-    head_at: datetime | None,
-) -> Staleness:
-    """The effective verdict from the script's reasons and the provenance filter."""
+def _judge(verdict: dict[str, Any]) -> Staleness:
+    """The effective verdict: a regress reason is the only one that counts."""
     raw = verdict.get("reasons")
-    reasons = tuple(str(r) for r in raw) if isinstance(raw, list) else ()
-    friction: list[str] = []
-    if verdict.get("comments_load_failed") is True:
-        friction.append(COMMENTS_LOAD_FAILED_FRICTION)
-    operator: tuple[SnapshotComment, ...] = ()
-    if _REASON_STALE_COMMENT in reasons and head_at is not None:
-        operator = operator_comments_after(comments, head_at)
-        if not operator:
-            friction.append(AGENT_ONLY_FRICTION)
-    regressed = _REASON_REGRESSED in reasons
-    kept = tuple(
-        r
-        for r in reasons
-        if r != _REASON_STALE_COMMENT or operator  # comment reason needs a survivor
-    )
-    return Staleness(
-        stale=regressed or bool(operator),
-        reasons=kept,
-        operator_comments=operator,
-        friction=tuple(friction),
-    )
+    if isinstance(raw, list) and _REASON_REGRESSED in raw:
+        return Staleness(stale=True, reasons=(_REASON_REGRESSED,))
+    return Staleness()
 
 
-def _execute(
-    worktree: Path,
-    script: Path,
-    *,
-    comments: Sequence[SnapshotComment],
-    signal: str,
-    scratch: Path,
-) -> Staleness:
-    """Write the comments file, run the script and judge its verdict."""
+def _execute(worktree: Path, script: Path, signal: str) -> Staleness:
+    """Run the script and judge its verdict."""
     try:
         head_at = git_output(
             ["log", "-1", "--format=%cI", "HEAD"], cwd=worktree
@@ -251,32 +174,20 @@ def _execute(
     except (subprocess.CalledProcessError, OSError) as exc:
         why = redact_and_cap(str(exc))
         return _failed(f"HEAD's commit date could not be read: {why}")
-    scratch.mkdir(parents=True, exist_ok=True)
-    comments_file = scratch / _COMMENTS_FILE
-    comments_file.write_text(
-        json.dumps([{"created_at": c.created_at, "body": c.body} for c in comments]),
-        encoding="utf-8",
-    )
-    done = _run_script(worktree, script, head_at, comments_file, signal)
+    done = _run_script(worktree, script, head_at, signal)
     if isinstance(done, str):
         return _failed(f"it did not run: {done}")
     if done.returncode == _EXIT_USAGE:
         return _friction_only(CHECK_FAILED_FRICTION, signal)
     verdict = _verdict(done.stdout) if done.returncode == _EXIT_OK else None
     if verdict is None:
-        tail = redact_and_cap(done.stderr.strip()[-_STDERR_TAIL_CHARS:])
+        tail = redacted_tail(done.stderr)
         return _failed(f"exit {done.returncode} without a valid verdict: {tail}")
-    return _judge(verdict, comments, _parse_time(head_at))
+    return _judge(verdict)
 
 
-def check_staleness(
-    worktree: Path,
-    *,
-    comments: Sequence[SnapshotComment],
-    signal: str,
-    scratch: Path,
-) -> Staleness:
-    """Run the staleness script and apply the comment-provenance filter.
+def check_staleness(worktree: Path, *, signal: str) -> Staleness:
+    """Run the staleness script; only a regress into IMPL makes the branch stale.
 
     An absent script is friction and not stale (fail open, as the Claude
     contract) unless *signal* is non-empty: cw computed the regress itself, so
@@ -284,15 +195,11 @@ def check_staleness(
     script whose marker is missing or below the minimum is a
     ``Pre-Stage Detector Guard: HEADLESS BLOCK`` block. Exit 2 is friction and
     not stale, with the same *signal* exception. Any other exit, unparseable
-    output, or a script that did not run is an ``impl_failed`` block. Effective
-    staleness is a regress signal, or a surviving operator-authority comment
-    newer than HEAD.
+    output, or a script that did not run is an ``impl_failed`` block.
     """
     script = resolve_guard_script(worktree, SCRIPT_NAME, MIN_SCRIPT_VERSION)
     if script.path is None:
         return _friction_only(SCRIPT_ABSENT_FRICTION, signal)
     if not script.marker_ok:
         return Staleness(block=_stale_marker_block(script.path))
-    return _execute(
-        worktree, script.path, comments=comments, signal=signal, scratch=scratch
-    )
+    return _execute(worktree, script.path, signal)

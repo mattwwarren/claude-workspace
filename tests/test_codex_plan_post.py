@@ -11,9 +11,10 @@ from unittest.mock import patch
 import pytest
 
 from cw.auto_dev_result.parse import extract_block
-from cw.codex_plan._approval import APPROVAL_LINE, has_approval_token
 from cw.codex_plan._post import (
+    ASSOCIATION_UNKNOWN_HINT,
     PARK_HEADER,
+    CommentNotes,
     PlanCommentKind,
     post_plan_comment,
     render_park_comment,
@@ -309,6 +310,68 @@ class TestParkComment:
         assert "### Draft plan (unreviewed — context only)\n\nDRAFT BODY" in text
         assert "auto-dev-preflight-resolutions" not in text
 
+    def test_a_park_comment_lists_open_findings_after_the_advisory_section(
+        self, tmp_path: Path
+    ) -> None:
+        result = _result(tmp_path, tier="large", status="plan_pending_approval")
+        open_line = "- PF-1-a [MUST_FIX gap] Missing test — it breaks (fix: add it)"
+        text = render_park_comment(
+            ticket_id=_TICKET,
+            client_name="acme",
+            result=result,
+            draft_body="DRAFT",
+            approved_fingerprint=None,
+            advisory_findings=["- Plan Reviewer [SHOULD_FIX] tighten it"],
+            open_findings=[open_line, "- PF-1-b [SHOULD_FIX gap] Second"],
+        )
+        header = "### Findings still open on the ledger\n\n"
+        assert f"{header}{open_line}\n- PF-1-b [SHOULD_FIX gap] Second" in text
+        assert (
+            text.index("### Advisory plan-review findings")
+            < text.index(header)
+            < text.index("### Approval requested")
+            < text.index("### Draft plan")
+        )
+
+    def test_a_park_comment_without_open_findings_has_no_ledger_section(
+        self, tmp_path: Path
+    ) -> None:
+        result = _result(tmp_path, tier="large", status="plan_pending_approval")
+        text = render_park_comment(
+            ticket_id=_TICKET,
+            client_name="acme",
+            result=result,
+            draft_body="DRAFT",
+            approved_fingerprint=None,
+            advisory_findings=[],
+        )
+        assert "Findings still open on the ledger" not in text
+        assert "Advisory run failures" not in text
+
+    def test_a_park_comment_lists_advisory_failures_before_the_approval(
+        self, tmp_path: Path
+    ) -> None:
+        """#4397 R2."""
+        result = _result(tmp_path, tier="large", status="plan_pending_approval")
+        failures = ["- plan_ledger_not_recorded: OSError", "- second"]
+        text = render_park_comment(
+            ticket_id=_TICKET,
+            client_name="acme",
+            result=result,
+            draft_body="DRAFT",
+            approved_fingerprint=None,
+            advisory_findings=["- Plan Reviewer [SHOULD_FIX] tighten it"],
+            open_findings=["- PF-1-b [SHOULD_FIX gap] Second"],
+            advisory_failures=failures,
+        )
+        section = "### Advisory run failures\n\n" + "\n".join(failures) + "\n\n"
+        assert section in text
+        assert (
+            text.index("### Findings still open on the ledger")
+            < text.index(section)
+            < text.index("### Approval requested")
+        )
+
     def test_approval_park_without_items(self, tmp_path: Path) -> None:
         result = _result(tmp_path, tier="large", status="plan_pending_approval")
         text = render_park_comment(
@@ -325,7 +388,7 @@ class TestParkComment:
         assert "fingerprint mismatch" in text
         assert "approved fingerprint: `none`" in text
 
-    def test_approval_section_names_the_token_and_the_operator_ids(
+    def test_approval_section_names_the_row_command_and_no_comment_route(
         self, tmp_path: Path
     ) -> None:
         result = _result(tmp_path, tier="large", status="plan_pending_approval")
@@ -338,26 +401,45 @@ class TestParkComment:
             advisory_findings=[],
         )
         section = text.split("### Approval requested", 1)[1]
-        assert APPROVAL_LINE in section
-        assert "bindings.tickets.operator_ids" in section
-        assert "operator-authority alternate" in section
-        assert "not available on the codex PLAN lane" not in section
+        assert f"Run `cw dev-queue approve {_TICKET} -c acme`" in section
+        assert "No ticket comment approves a plan." in section
+        assert "auto-dev-comment-approval" not in text
+        assert "operator_ids" not in text
+        assert "alternate" not in section
 
-    def test_the_park_text_never_carries_the_token_as_its_own_line(
-        self, tmp_path: Path
-    ) -> None:
-        """A park that quoted the bare token would approve itself on resume."""
-        result = _result(tmp_path, tier="large", status="plan_pending_approval")
-        text = render_park_comment(
+    def _park(self, tmp_path: Path, notes: CommentNotes, status: str) -> str:
+        items = status != "plan_pending_approval"
+        result = _result(
+            tmp_path,
+            tier="large",
+            status=status,
+            ambiguities=[{"question": "Which store?"}] if items else [],
+            next_actions=["user_resolve_ambiguities" if items else "user_approve_plan"],
+        )
+        return render_park_comment(
             ticket_id=_TICKET,
             client_name="acme",
             result=result,
             draft_body="DRAFT",
             approved_fingerprint=None,
             advisory_findings=[],
+            comments=notes,
         )
-        assert all(line.strip() != APPROVAL_LINE for line in text.splitlines())
-        assert has_approval_token(text) is False
+
+    def test_how_to_answer_names_only_the_resolve_command(self, tmp_path: Path) -> None:
+        text = self._park(tmp_path, CommentNotes(), "ambiguities_pending_resolution")
+        section = text.split("### How to answer", 1)[1].split("###", 1)[0]
+        assert section.strip() == (
+            f"Run `cw dev-queue resolve {_TICKET} -c acme` to answer each numbered "
+            "item above on the dev-queue row (no tracker comment needed)."
+        )
+        hinted = CommentNotes(body_association_unknown=True)
+        text = self._park(tmp_path, hinted, "ambiguities_pending_resolution")
+        assert (
+            "The ticket body's Pre-flight Resolutions section did not bind: "
+            f"{ASSOCIATION_UNKNOWN_HINT}." in text
+        )
+        assert "auto-dev-preflight-resolutions" not in text
 
     def test_park_post_names_the_draft(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -32,9 +32,11 @@ from cw.dev_queue import (
     BRANCH_STALENESS_GATE_DISPOSITION,
     DRAIN_DISPOSITIONS,
     FINALIZE_GATE_HELD_DISPOSITION,
+    GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
     REVIEW_APPROVAL_GATE_DISPOSITION,
     REVIEW_STALENESS_GATE_DISPOSITION,
+    STAGE_STOP_HELD_DISPOSITION,
     approve_scope_drift_ticket,
     approve_ticket,
     finalize_park,
@@ -82,7 +84,13 @@ from cw.native_daemon import FakeNativeDaemonClient
 from cw.reconcile._shared import resolve_session_for_task
 from cw.review_convergence._models import TipReason
 from tests._shared.merge_prerequisite_builders import prerequisite_entry
-from tests._shared.review_builders import plan_body, stub_fetch_plan
+from tests._shared.review_builders import plan_body, stub_local_plan
+from tests._shared.scope_park_builders import (
+    PARK_HEAD,
+    PARK_PARKED_AT,
+    PARK_ROW_CREATED,
+    make_receipt,
+)
 from tests._shared.session_seeding import _make_ticket_task
 from tests._shipped_red_helpers import make_episode, make_red_row
 from tests._ticket_view_helpers import (
@@ -255,6 +263,8 @@ def _requeue_is_legal(parsed: _Parsed) -> None:
         # The CLI's regress opt-in (cli/dev_queue/crud.py), so a backward
         # `--stage review` from a finalize park is judged as the CLI runs it.
         infer_regress=True,
+        # The operator runs what `show` prints (#4423).
+        operator_release=True,
     )
 
 
@@ -364,6 +374,13 @@ _SHIP_CAVEAT = (
     " scope_hint: large, this step is the human's."
 )
 _GUIDED = {
+    "worktree_setup_failed": ("A worktree_setup command failed, so no worker started."),
+    "plan_copy_write_failed": (
+        "cw could not write its copy of .cw/plan.md, so the ticket was not advanced"
+        " past plan. The blocked reason names the path and the error. Fix the cw"
+        " state directory (space, ownership, permissions), then `cw dev-queue"
+        " requeue`."
+    ),
     "review_capability_unmet": (
         "The REVIEW lane's runner does not declare every runtime capability the"
         " client's review.engine requires, so the row was refused before any"
@@ -377,13 +394,11 @@ _GUIDED = {
     "merge_gate_blocked": "A prior pipeline PR for this ticket is still open.",
     "stale_dispatch": "An earlier dispatch left an open, unmerged PR",
     "awaiting_operator": "The park was an operator-unavailability hold.",
-    "review_engine_modified": (
-        "The branch changed the repo review engine's skill or a guarded path"
-    ),
     "review_engine_unsupported_backend": (
         "The client sets review.engine, but this REVIEW lane cannot run it"
     ),
     GATE_TIMEOUT_DISPOSITION: ("The gate was cut off at the foreground ceiling"),
+    GATE_NOT_RUN_DISPOSITION: ("A gate job was not run, so nothing passed or failed"),
     AWAITING_CI_EVIDENCE_DISPOSITION: (
         "The finalize stage is waiting on CI, not failed."
     ),
@@ -704,6 +719,28 @@ class TestRefusalSuffix:
         suffix = refusal_suffix(task, session=None)
         assert f"(disposition '{disposition}'). {_GUIDED[disposition]}" in suffix
 
+    def test_impl_branch_park_guidance_names_the_review_release(self) -> None:
+        """#4145: an IMPL ``branch_behind_main`` park has its own release text."""
+        task = make_blocked(stage=Stage.IMPL, disposition="branch_behind_main")
+        suffix = refusal_suffix(task, session=None)
+        assert "re-run IMPL: it is given the conflicted files" in suffix
+        assert "`cw dev-queue requeue <ticket> --stage review`" in suffix
+        assert "`--stage finalize` on a lane with no review stage" in suffix
+        assert "then re-run the stage" not in suffix
+
+    def test_review_branch_park_keeps_the_merge_then_rerun_text(self) -> None:
+        """#4145: only the IMPL park takes the IMPL text."""
+        task = make_blocked(stage=Stage.REVIEW, disposition="branch_behind_main")
+        suffix = refusal_suffix(task, session=None)
+        assert "then re-run the stage" in suffix
+        assert "re-run IMPL" not in suffix
+
+    def test_another_impl_park_keeps_its_own_guidance(self) -> None:
+        task = make_blocked(stage=Stage.IMPL, disposition="awaiting_operator")
+        suffix = refusal_suffix(task, session=None)
+        assert _GUIDED["awaiting_operator"] in suffix
+        assert "re-run IMPL" not in suffix
+
     def test_gate_timeout_guidance_names_ci_gate_pass_and_requeue(self) -> None:
         """#3372: the finalize gate-timeout park names its release steps."""
         task = make_blocked(stage=Stage.FINALIZE, disposition=GATE_TIMEOUT_DISPOSITION)
@@ -718,6 +755,24 @@ class TestRefusalSuffix:
         assert "create path" in suffix
         assert "no PR" in suffix
         assert "If the row has a PR, confirm required CI" in suffix
+        # A requeue now runs the gate as a gate job, not under a ceiling.
+        assert "as a gate job with no time limit" in suffix
+        assert "same ceiling" not in suffix
+
+    def test_gate_not_run_guidance_names_logs_process_group_and_requeue(
+        self,
+    ) -> None:
+        """A not-run gate job names its logs, the manual stop and the requeue."""
+        task = make_blocked(stage=Stage.FINALIZE, disposition=GATE_NOT_RUN_DISPOSITION)
+        suffix = refusal_suffix(task, session=None)
+        assert "nothing was regressed to impl" in suffix
+        assert "`.cw/gate-jobs/*/output.log`" in suffix
+        assert "`scripts/install-skills.sh`" in suffix
+        assert "cw signals and kills nothing" in suffix
+        assert "`pgrep -a -g <pgid>`" in suffix
+        assert "`kill -TERM -- -<pgid>`" in suffix
+        assert suffix.index("pgrep -a -g") < suffix.index("kill -TERM")
+        assert "Then requeue the row with `cw dev-queue requeue`" in suffix
 
     @pytest.mark.parametrize(
         "disposition",
@@ -842,6 +897,27 @@ _IMPORT_FIRST = (
     "cw.dev_queue.scope_drift",
     "cw.dev_queue.dispositions",
 )
+
+
+@pytest.mark.parametrize(
+    ("stage", "gate"),
+    [(Stage.PLAN, "impl_gate"), (Stage.IMPL, "review_gate")],
+)
+def test_a_stage_stop_is_operator_only(stage: Stage, gate: str) -> None:
+    """#4420: only a person releases the stop, one ticket at a time."""
+    assert gate
+    task = make_blocked(stage=stage, disposition=STAGE_STOP_HELD_DISPOSITION)
+    session = bound_session_for(task, last_result=_STAGE_COMPLETE)
+
+    first = _first(task, session, PipelinePosition.INTERIOR)
+
+    assert is_human_kept_gate(task)
+    assert first.command == cmd("approve")
+    assert first.operator_only is True
+    assert first.purpose == (
+        "operator-only human gate; not for an agent to run: release the"
+        f" operator-set stop so the ticket advances past {stage.value}"
+    )
 
 
 def _import_in_fresh_interpreter(module: str) -> None:
@@ -1827,10 +1903,10 @@ class TestEveryStagePairWalk:
 
     @pytest.fixture(autouse=True)
     def _hermetic(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         monkeypatch.setattr(
             "cw.dev_queue.scope_drift.branch_head_sha_on_origin",
@@ -2432,8 +2508,13 @@ def test_awaiting_ci_evidence_park_guidance_is_pinned() -> None:
     assert PARK_GUIDANCE[AWAITING_CI_EVIDENCE_DISPOSITION] == (
         "The finalize stage is waiting on CI, not failed. The PR exists and cw"
         " did not arm auto-merge: the repo's `quality_gates.ci_evidence` maps one"
-        " or more gates to CI checks that have not all finished green at the PR"
-        " head, and those gates were not run locally. Waiting or deferred: once"
+        " or more gates to CI checks, those gates were not run locally, and cw"
+        " could not show that arming was safe. A check required on the base"
+        " branch with no bypass does not on its own park the row while it is"
+        " pending, missing or green. For any other mapped check, claude finalize"
+        " first waits up to 30 minutes for green at the PR head; codex finalize"
+        " does not wait, and parks its create path even if the check is already"
+        " green. Waiting or deferred: once"
         " the mapped checks have finished, release the row with"
         " `cw dev-queue requeue`. Red: the mapped check failed, which is a CI"
         " failure, not a gate failure; regress with"
@@ -2606,5 +2687,68 @@ class TestReviewHeldRule:
         )
         assert guidance_for(dispo) == PARK_GUIDANCE[DEPENDENCY_HOLD_DISPOSITION]
 
+    @pytest.mark.parametrize(
+        "disposition",
+        ["ambiguities_pending_resolution", "premises_pending_verification"],
+    )
+    def test_plan_park_answers_go_to_the_row_not_the_ticket(
+        self, disposition: str
+    ) -> None:
+        from cw.dev_queue.park_guidance import PARK_GUIDANCE, RESOLVE_COMMAND
+
+        text = PARK_GUIDANCE[disposition]
+        assert f"`{RESOLVE_COMMAND}`" in text
+        assert "on the ticket settles nothing" in text
+
 
 _REGRESS_CMD_HELD = "cw dev-queue requeue ACM-1 -c acme --stage impl --regress"
+
+
+def _recovery_rule_cases() -> list[Case]:
+    """The rows of the scope drift recovery rules (#4042)."""
+    pending = make_receipt(action="replan", proof=None, to_stage="plan")
+    rerun = cmd(
+        "recover-plan-scope-drift",
+        f"--action replan --expected-head {PARK_HEAD} --expected-park"
+        f" {pending.park_token}",
+    )
+    restored = make_blocked(
+        stage=Stage.IMPL,
+        blocked_reason="plan_scope_drift",
+        created_at=PARK_ROW_CREATED,
+        completed_at=PARK_PARKED_AT,
+        scope_recoveries=[
+            make_receipt(state="invalidated", restored_parked_at=PARK_PARKED_AT)
+        ],
+    )
+    archive = make_blocked(
+        stage=Stage.PLAN,
+        disposition="scope_archive_incomplete",
+        scope_recoveries=[pending],
+    )
+    return [
+        Case(restored, expected=[cmd("show", "--json")]),
+        Case(restored, with_session=False, expected=[cmd("show", "--json")]),
+        Case(archive, expected=[rerun, cmd("requeue")]),
+    ]
+
+
+@pytest.mark.parametrize(
+    "case",
+    _recovery_rule_cases(),
+    ids=["restored-park", "restored-park-no-session", "archive-incomplete"],
+)
+def test_recovery_rules_emit_legal_commands(case: Case) -> None:
+    commands = _commands(case)
+
+    assert commands == case.expected
+    for command in commands:
+        tokens = shlex.split(command)
+        leaf = _resolve_command(tokens[1:])
+        opts = {
+            opt
+            for param in leaf.params
+            if isinstance(param, click.Option)
+            for opt in (*param.opts, *param.secondary_opts)
+        }
+        assert {t for t in tokens if t.startswith("-")} <= opts, command

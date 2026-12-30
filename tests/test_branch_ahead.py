@@ -23,6 +23,7 @@ import pytest
 from tests._shared.git_repos import git_in
 
 if TYPE_CHECKING:
+    import os
     from collections.abc import Callable
     from pathlib import Path
 
@@ -50,6 +51,21 @@ def _seed_repo(make_git_repo: Callable[..., Path], name: str) -> Path:
     git_in(repo, "fetch", "origin", "main")
     git_in(repo, "checkout", "-b", _BRANCH)
     return repo
+
+
+def _seed_linked_worktree_with_side(
+    make_git_repo: Callable[..., Path], name: str, tmp_path: Path
+) -> tuple[Path, Path]:
+    """#4053: a real linked worktree plus a ``side`` branch whose commit a clean
+    ``git merge --no-commit`` can take, so ``MERGE_HEAD`` is left set in the
+    linked worktree's own admin directory."""
+    repo = _seed_repo(make_git_repo, name)
+    git_in(repo, "checkout", "-b", "side")
+    _write_commit(repo, "side.txt", "side\n", "side")
+    git_in(repo, "checkout", _BRANCH)
+    wt = tmp_path / f"{name}-wt"
+    git_in(repo, "worktree", "add", "--detach", str(wt), _BRANCH)
+    return repo, wt
 
 
 class TestCommitsAheadOfDefault:
@@ -158,7 +174,7 @@ class TestCurrentHeadSha:
         assert current_head_sha(tmp_path / "nope") is None
 
     def test_non_git_directory_is_unmeasurable(self, tmp_path: Path) -> None:
-        """A real directory that is not a git repo → non-zero exit → None."""
+        """A real directory that is not a git repo has no HEAD → None."""
         from cw.branch_ahead import current_head_sha
 
         plain = tmp_path / "not-a-repo"
@@ -166,46 +182,35 @@ class TestCurrentHeadSha:
 
         assert current_head_sha(plain) is None
 
-    def test_git_failure_is_unmeasurable(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    def test_unreadable_head_is_unmeasurable(
+        self, make_git_repo: Callable[..., Path]
     ) -> None:
-        """A missing git binary (OSError) is swallowed into None, never raised."""
-        from cw import branch_ahead as ba_mod
+        """An unreadable HEAD is swallowed into None, never raised."""
+        from cw.branch_ahead import current_head_sha
 
-        repo = _seed_repo(make_git_repo, "chs-oserror")
+        repo = _seed_repo(make_git_repo, "chs-unreadable")
+        (repo / ".git" / "HEAD").unlink()
+        (repo / ".git" / "HEAD").mkdir()
 
-        def boom(*args: str, cwd: object, check: bool = True) -> None:
-            msg = "git not found"
-            raise OSError(msg)
+        assert current_head_sha(repo) is None
 
-        monkeypatch.setattr(ba_mod, "_run_git", boom)
-
-        assert ba_mod.current_head_sha(repo) is None
-
-    def test_empty_stdout_is_unmeasurable(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("head", ["", "garbage\n"])
+    def test_garbage_head_is_unmeasurable(
+        self, head: str, make_git_repo: Callable[..., Path]
     ) -> None:
-        """A zero-exit git that printed nothing yields None, never ``""``.
+        """A HEAD that is no commit id yields None, never its raw text.
 
-        An empty string would compare unequal to every real sentinel sha and
-        read as a *mismatch* at the gate rather than as "unmeasurable" — the
-        two park for the same reason today, but conflating them would hide
-        which one actually happened.
+        The raw text would compare unequal to every real sentinel sha and read
+        as a *mismatch* at the gate rather than as "unmeasurable" — the two
+        park for the same reason today, but conflating them would hide which
+        one actually happened.
         """
-        import subprocess as sp
+        from cw.branch_ahead import current_head_sha
 
-        from cw import branch_ahead as ba_mod
+        repo = _seed_repo(make_git_repo, "chs-garbage")
+        (repo / ".git" / "HEAD").write_text(head, encoding="utf-8")
 
-        repo = _seed_repo(make_git_repo, "chs-empty")
-
-        def blank(
-            *args: str, cwd: object, check: bool = True
-        ) -> sp.CompletedProcess[str]:
-            return sp.CompletedProcess(args=list(args), returncode=0, stdout="\n")
-
-        monkeypatch.setattr(ba_mod, "_run_git", blank)
-
-        assert ba_mod.current_head_sha(repo) is None
+        assert current_head_sha(repo) is None
 
 
 def _seed_conflicting_merge(make_git_repo: Callable[..., Path], name: str) -> Path:
@@ -282,18 +287,166 @@ class TestMergeInProgress:
 
         assert merge_in_progress(tmp_path) is None
 
-    def test_git_failure_is_unmeasurable(
+    def test_linked_worktree_mid_merge_measures_true_then_false(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """#4053: a linked worktree keeps MERGE_HEAD in its own admin dir, found
+        through the ``.git`` pointer file. Committing the merge clears it."""
+        from cw.branch_ahead import merge_in_progress
+
+        _repo, wt = _seed_linked_worktree_with_side(
+            make_git_repo, "mip-linked", tmp_path
+        )
+        git_in(wt, "merge", "--no-commit", "--no-ff", "side")
+
+        assert merge_in_progress(wt) is True
+
+        git_in(wt, "commit", "--no-edit")
+
+        assert merge_in_progress(wt) is False
+
+    def test_measurement_runs_no_subprocess(
         self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A missing git binary (OSError) is swallowed into None, never raised."""
-        from cw import branch_ahead as ba_mod
+        """#4053: the measurement is a filesystem read, safe under sessions_lock."""
+        from cw.branch_ahead import merge_in_progress
+
+        repo = _seed_repo(make_git_repo, "mip-nosub")
+        assert merge_in_progress(repo) is False
+
+        def boom(*args: object, **kwargs: object) -> None:
+            msg = "subprocess launched"
+            raise AssertionError(msg)
+
+        monkeypatch.setattr(subprocess, "Popen", boom)
+
+        assert merge_in_progress(repo) is False
+
+    def test_stale_gitdir_pointer_is_unmeasurable(self, tmp_path: Path) -> None:
+        """A ``.git`` file naming a git directory that no longer exists is
+        unmeasurable (None), never a measured False."""
+        from cw.branch_ahead import merge_in_progress
+
+        wt = tmp_path / "stale"
+        wt.mkdir()
+        (wt / ".git").write_text(
+            "gitdir: /nonexistent/worktrees/stale\n", encoding="utf-8"
+        )
+
+        assert merge_in_progress(wt) is None
+
+    def test_garbage_dot_git_file_is_unmeasurable(self, tmp_path: Path) -> None:
+        from cw.branch_ahead import merge_in_progress
+
+        wt = tmp_path / "garbage"
+        wt.mkdir()
+        (wt / ".git").write_text("not a gitdir pointer\n", encoding="utf-8")
+
+        assert merge_in_progress(wt) is None
+
+    def test_relative_gitdir_pointer_resolves(self, tmp_path: Path) -> None:
+        """A relative ``gitdir:`` target joins to the ``.git`` file's directory."""
+        from cw.branch_ahead import merge_in_progress
+
+        wt = tmp_path / "rel"
+        admin = wt / "admin"
+        admin.mkdir(parents=True)
+        (wt / ".git").write_text("gitdir: admin\n", encoding="utf-8")
+
+        assert merge_in_progress(wt) is False
+
+        (admin / "MERGE_HEAD").write_text("c" * 40 + "\n", encoding="utf-8")
+
+        assert merge_in_progress(wt) is True
+
+    def test_filesystem_read_error_is_unmeasurable(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An OSError from the MERGE_HEAD probe is swallowed into None."""
+        from pathlib import Path as _Path
+
+        from cw.branch_ahead import merge_in_progress
 
         repo = _seed_repo(make_git_repo, "mip-oserror")
+        real_stat = _Path.stat
 
-        def boom(*args: str, cwd: object, check: bool = True) -> None:
-            msg = "git not found"
-            raise OSError(msg)
+        def boom(self: _Path, **kwargs: bool) -> os.stat_result:
+            if self.name == "MERGE_HEAD":
+                msg = "unreadable"
+                raise OSError(msg)
+            return real_stat(self, **kwargs)
 
-        monkeypatch.setattr(ba_mod, "_run_git", boom)
+        monkeypatch.setattr(_Path, "stat", boom)
 
-        assert ba_mod.merge_in_progress(repo) is None
+        assert merge_in_progress(repo) is None
+
+    def test_probe_error_swallowed_by_is_file_is_unmeasurable(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#4053: Python 3.14's ``Path.is_file`` turns every ``OSError`` into
+        False, so an unreadable MERGE_HEAD must not measure as no merge."""
+        from pathlib import Path as _Path
+
+        from cw.branch_ahead import merge_in_progress
+
+        repo = _seed_repo(make_git_repo, "mip-swallowed")
+        merge_head = repo / ".git" / "MERGE_HEAD"
+        real_is_file = _Path.is_file
+        real_stat = _Path.stat
+
+        def swallowing_is_file(self: _Path, **kwargs: bool) -> bool:
+            if self == merge_head:
+                return False
+            return real_is_file(self, **kwargs)
+
+        def denied_stat(self: _Path, **kwargs: bool) -> os.stat_result:
+            if self == merge_head:
+                msg = "permission denied"
+                raise PermissionError(msg)
+            return real_stat(self, **kwargs)
+
+        monkeypatch.setattr(_Path, "is_file", swallowing_is_file)
+        monkeypatch.setattr(_Path, "stat", denied_stat)
+
+        assert merge_in_progress(repo) is None
+
+    @pytest.mark.parametrize(
+        ("method", "denied"),
+        [("exists", "wt"), ("is_dir", "wt/.git"), ("is_dir", "admin")],
+        ids=["worktree", "dot-git", "pointed-git-dir"],
+    )
+    def test_permission_error_while_resolving_is_unmeasurable(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        method: str,
+        denied: str,
+    ) -> None:
+        """#4053: an unsearchable path at any resolution step is None, not a raise.
+
+        Python 3.13's ``Path.exists``/``is_dir`` propagate ``PermissionError``.
+        The error is forced by patching so the test does not depend on the uid.
+        """
+        from pathlib import Path as _Path
+
+        from cw.branch_ahead import merge_in_progress
+
+        wt = tmp_path / "wt"
+        admin = tmp_path / "admin"
+        wt.mkdir()
+        admin.mkdir()
+        (wt / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+        assert merge_in_progress(wt) is False
+
+        target = tmp_path / denied
+        real = getattr(_Path, method)
+
+        def boom(self: _Path) -> bool:
+            if self == target:
+                msg = "permission denied"
+                raise PermissionError(msg)
+            return bool(real(self))
+
+        monkeypatch.setattr(_Path, method, boom)
+
+        assert merge_in_progress(wt) is None

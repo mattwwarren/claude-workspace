@@ -54,7 +54,7 @@ from cw.models import (
     resolve_base_branch,
     resolve_feature_branch,
 )
-from cw.reconcile.review_recipes import _shared, repair_engine
+from cw.reconcile.review_recipes import _shared, repair_engine, repair_job
 from cw.reconcile.review_recipes import repair_git as git_mod
 from cw.reconcile.review_recipes import repair_proof as proof_git_mod
 from cw.reconcile.review_recipes.auto_fix_ci import _auto_fix_ci_guard_target
@@ -65,6 +65,7 @@ from cw.reconcile.review_recipes.repair_engine import (
     repair_payload_base,
 )
 from cw.reconcile.review_recipes.repair_fence import build_fence_snapshot
+from cw.reconcile.review_recipes.repair_job import RepairJobRequest
 from tests import _git_sandbox
 from tests._changelog_cut_helpers import (
     BRANCH,
@@ -486,6 +487,7 @@ def track_events(monkeypatch: pytest.MonkeyPatch, log: list[LogEntry]) -> None:
 
     monkeypatch.setattr(_shared, "record_event", _tracked)
     monkeypatch.setattr(repair_engine, "record_event", _tracked)
+    monkeypatch.setattr(repair_job, "record_event", _tracked)
 
 
 # --- builders ---------------------------------------------------------------
@@ -552,6 +554,49 @@ def make_repair_job(
         repeat_fire_counts=None if config is None else {},
         latch_key=(row.client, row.ticket_id, row.pr_url),
     )
+
+
+def make_repair_request(job: RepairJob, **overrides: Any) -> RepairJobRequest:
+    """The ``request.json`` the launcher writes for *job*."""
+    values = repair_job._request_for(job).model_dump()
+    values.update(overrides)
+    return RepairJobRequest.model_validate(values)
+
+
+def make_repair_slot(
+    request: RepairJobRequest,
+    *,
+    worker: int | None = None,
+    command: tuple[int, float, str] | None = None,
+    push: tuple[str, str] | None = None,
+    result: bool | None = None,
+    name: str = "repo-0000abcd",
+) -> Path:
+    """A slot directory for *request*, with whichever child files are given.
+
+    *command* is ``(pgid, start time, argv0)``; *push* is ``(expected, new)``;
+    *result* is ``saturate``. The lock file exists but nobody holds it.
+    """
+    slot = repair_job.jobs_root() / name
+    slot.mkdir(parents=True, exist_ok=True)
+    (slot / repair_job.LOCK_FILE).touch()
+    (slot / repair_job.REQUEST_FILE).write_text(
+        request.model_dump_json(), encoding="utf-8"
+    )
+    if worker is not None:
+        repair_job.write_worker(slot, worker)
+    if command is not None:
+        record = repair_job.CommandRecord(
+            pgid=command[0], started=command[1], argv0=command[2]
+        )
+        (slot / repair_job.COMMAND_FILE).write_text(
+            record.model_dump_json(), encoding="utf-8"
+        )
+    if push is not None:
+        repair_job.write_push(slot, *push)
+    if result is not None:
+        repair_job.write_result(slot, saturate=result)
+    return slot
 
 
 def make_prepared(

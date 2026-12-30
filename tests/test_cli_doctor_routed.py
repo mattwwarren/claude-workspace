@@ -68,17 +68,19 @@ class _Harness:
         self.named_result: list[str] | None = None
         self.named_echo: str | None = None
         self.config_error: Exception | None = None
-        monkeypatch.setattr("cw.cli.maintenance.run_doctor", self._run_doctor)
+        monkeypatch.setattr("cw.cli.maintenance._doctor.run_doctor", self._run_doctor)
         monkeypatch.setattr(
-            "cw.cli.maintenance.reap_routed_result_findings", self._reap
+            "cw.cli.maintenance._doctor.reap_routed_result_findings", self._reap
         )
         monkeypatch.setattr(
-            "cw.cli.maintenance._reap_session_by_selector", self._selector
+            "cw.cli.maintenance._doctor._reap_session_by_selector", self._selector
         )
         monkeypatch.setattr(
-            "cw.cli.maintenance.close_named_routed_result_sessions", self._named
+            "cw.cli.maintenance._doctor.close_named_routed_result_sessions", self._named
         )
-        monkeypatch.setattr("cw.cli.maintenance.load_orchestrator_config", self._config)
+        monkeypatch.setattr(
+            "cw.cli.maintenance._doctor.load_orchestrator_config", self._config
+        )
 
     def _named(
         self,

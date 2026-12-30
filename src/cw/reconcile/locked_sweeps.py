@@ -9,8 +9,9 @@ straight-line from ``_reconcile_locked`` in a fixed order:
   snapshot ``reconcile()`` captured, #2550).
 - ``_run_post_guard_sweeps`` — after the outage guard: session-id backfill
   and supervisor check, the RUNNING-row advisories, the emitted-sentinel
-  router, liveness, the permission-wait page, the shipped release and
-  routed-result page, and the mid-turn usage-limit sweep.
+  router, the finished fix-session completion (#4034), the idle-teammate
+  completion (#4597), liveness, the permission-wait page, the shipped release
+  and routed-result page, and the mid-turn usage-limit sweep.
 - ``_run_terminal_backstops_and_sweeps`` — both terminal tails (with and
   without phantoms): the TicketTask backstops and the RFC 0008 capstone
   sweeps.
@@ -29,7 +30,6 @@ from typing import TYPE_CHECKING
 
 from cw.config import save_state
 from cw.dev_queue import load_dev_queue
-from cw.models import SessionOrigin
 from cw.reconcile import _deps
 from cw.reconcile._shared import (
     _LIVE_STATUSES,
@@ -39,8 +39,10 @@ from cw.reconcile._shared import (
 from cw.reconcile.codex_reparks import run_codex_live_writer_reparks
 from cw.reconcile.concierge import run_concierge_recoveries
 from cw.reconcile.escalation import run_escalation_sweep
+from cw.reconcile.fix_session_finished import sweep_finished_fix_sessions
 from cw.reconcile.gate_recipes import run_gate_recipes
 from cw.reconcile.idle import _act_on_idle_candidates, _detect_idle_candidates
+from cw.reconcile.idle_teammate_completion import sweep_idle_teammate_sessions
 from cw.reconcile.leaked_workers import sweep_leaked_daemon_workers
 from cw.reconcile.liveness import record_session_liveness_changes
 from cw.reconcile.local import (
@@ -81,7 +83,6 @@ if TYPE_CHECKING:
     from cw.reconcile.deferred import DeferredReconcileJobs
     from cw.reconcile.dirty_checks import DirtyChecks
     from cw.reconcile.gate_plan_probes import PlanProbes
-    from cw.reconcile.harvest_synthesis import HarvestFacts
     from cw.reconcile.main_drift import MainDriftProbes
     from cw.reconcile.review_recipes._shared import RepoSlugs
     from cw.reconcile.shipped_release import ShippedPrProbes
@@ -99,7 +100,6 @@ def _run_pre_guard_sweeps(
     task_by_ticket: dict[str, TicketTask],
     deferred: DeferredReconcileJobs,
     codex_probes: CleanProbes | None,
-    harvest_facts: HarvestFacts | None,
     drift_probes: MainDriftProbes | None,
 ) -> list[str]:
     """Run the sweeps that do not depend on the daemon roster.
@@ -119,7 +119,7 @@ def _run_pre_guard_sweeps(
     )
     _act_on_stalled_candidates(state, stalled_candidates, now=now, deferred=deferred)
 
-    # Harvest fire-and-forget LOCAL aider sessions whose process has exited
+    # Harvest fire-and-forget local-liveness sessions whose process has exited
     # (#888). Runs BEFORE the daemon query + outage guard: it depends only on
     # /proc liveness, not `claude agents --json`, so it must fire even when the
     # daemon roster is unavailable (a LOCAL session has no surface on the roster).
@@ -131,7 +131,6 @@ def _run_pre_guard_sweeps(
         task_by_ticket=task_by_ticket,
         config=config,
         codex_probes=codex_probes,
-        harvest_facts=harvest_facts,
     )
 
     # Main-checkout drift sweep (#925/#940): flag live worktree workers whose
@@ -191,9 +190,10 @@ def _run_post_guard_sweeps(
     lockless snapshot, which can be seconds old. *roster_captured_at* is that
     snapshot's capture time (#2550); it goes to the mid-turn usage-limit sweep
     so an in-flight act does not read a session spawned or resumed after the
-    capture as stopped (its ref may postdate the roster). ``None`` (the
-    default) spares no session. *agents* is the unfiltered roster entries of
-    that same tick snapshot; the permission-wait page reads them for the
+    capture as stopped (its ref may postdate the roster), and to the finished
+    fix-session and idle-teammate completions for the same reason. ``None``
+    (the default) spares no session. *agents* is the unfiltered roster entries
+    of that same tick snapshot; the permission-wait page reads them for the
     fields *native_live* / *surface_to_full* drop. A failed roster read that
     does not stop the tick leaves all three empty. Returns the tickets the
     mid-turn usage-limit sweep reverted to PENDING.
@@ -218,6 +218,38 @@ def _run_post_guard_sweeps(
         warned_blocks=warned_blocks,
     )
     _act_on_idle_candidates(state, idle_candidates, now=now, deferred=deferred)
+
+    # Finished fix-session completion (#4034): a FIX-purpose DAEMON session
+    # emits no sentinel, so the router above never routes it; when its own
+    # Stop hook returned early it would stay ACTIVE and strand its row. The
+    # harness's roster ``state == "done"`` is the evidence (ADR-0014
+    # Clarification (#4034)); not reap_policy-gated (ADR-0006 amendment). The
+    # stop is queued on `deferred`, which drains before run_fix_dispatch, so
+    # _act_on_fix_dispatch_completions unparks the row on this same tick.
+    sweep_finished_fix_sessions(
+        state,
+        agents=agents,
+        surface_to_full=surface_to_full,
+        tasks=tasks,
+        now=now,
+        config=config,
+        deferred=deferred,
+        roster_captured_at=roster_captured_at,
+    )
+
+    # Idle-teammate completion (#4597): a session whose result is already routed
+    # and that only idle teammates hold open. Evidence from the roster status
+    # and a fresh job-state read (ADR-0014 Clarification (#4597)); not
+    # reap_policy-gated (ADR-0006 amendment). Runs before the shipped release
+    # and the routed-result page, so neither sees a session it closed.
+    sweep_idle_teammate_sessions(
+        state,
+        agents=agents,
+        surface_to_full=surface_to_full,
+        now=now,
+        deferred=deferred,
+        roster_captured_at=roster_captured_at,
+    )
 
     # Signal-only liveness-bucket sweep (RFC 0008 W2): latches
     # Session.liveness_bucket transitions, emits session.liveness_changed, and
@@ -332,16 +364,15 @@ def _run_terminal_backstops_and_sweeps(
     branch) to keep ``_reconcile_locked``'s statement count under the
     PLR0915 limit.
 
-    *deferred* is ``reconcile()``'s post-lock job sink (#1232), handed to both
-    recipe families, which append the jobs they prepare to it as they go (the
-    jobs are NOT returned, so a later step raising cannot lose them):
-    ``run_gate_recipes`` queues each audit comment and ``run_review_recipes``
-    the reviewer request's gh call on ``post_lock``, and the dispatching
+    *deferred* is ``reconcile()``'s post-lock job sink (#1232), handed to
+    ``run_review_recipes``, which appends the jobs it prepares as it goes (the
+    jobs are NOT returned, so a later step raising cannot lose them): the
+    reviewer request's gh call goes on ``post_lock``, and the dispatching
     review recipes put their jobs on its review member (#1229) -- those
     recipes are skipped entirely when that member is ``None``. The reviewer
-    request and the audit comments run for every caller, whatever the review
-    member: their decisions (one-shot latch, gate release) are stamped
-    in-lock either way, and ``reconcile()`` always builds and drains the sink.
+    request runs for every caller, whatever the review member: its one-shot
+    latch is stamped in-lock either way, and ``reconcile()`` always builds and
+    drains the sink. The gate recipes queue nothing on it (#4605).
 
     First, it adopts any RUNNING row whose launched session was never
     stamped on it (#2591), so the backstops below see that row bound, and
@@ -379,7 +410,7 @@ def _run_terminal_backstops_and_sweeps(
     run_codex_live_writer_reparks(
         now=now, config=config, clients=clients, probes=codex_probes
     )
-    run_gate_recipes(now=now, config=config, deferred=deferred, plan_probes=plan_probes)
+    run_gate_recipes(now=now, config=config, plan_probes=plan_probes)
     run_review_recipes(config=config, jobs=deferred, repo_slugs=repo_slugs)
     run_escalation_sweep(now=now)
     return timed_out_ticket_ids, completed_silent_ticket_ids
@@ -419,8 +450,6 @@ def _verify_supervisor_session_id(state: CwState) -> int:
     cleared = 0
     for session in state.sessions:
         if session.status not in _LIVE_STATUSES:
-            continue
-        if session.origin is not SessionOrigin.DAEMON:
             continue
         if session.surface_ref is None or session.claude_session_id is None:
             continue

@@ -1,7 +1,7 @@
 # A session's inbound channel is a durable mailbox plus a paused-only resume trigger
 
 **Status:** Accepted
-**Driven by:** #2212 (and #1889, whose spike finding forces the shape), #2287
+**Driven by:** #2212 (and #1889, whose spike finding forces the shape), #2287, #4606
 
 ## Decision
 
@@ -36,7 +36,9 @@ resolve** (#2287). The owning `TicketTask` row decides:
 
 A row links to its session through `session_id`, or `codex_orphan_session_id`
 for the codex boot-orphan park. Delivering to a genuinely live, mid-task
-session is **not implemented** and is deferred to **#2255**.
+session through this trigger is **not implemented**; a live session reads its
+own mailbox instead (see the
+[2026-12-27 amendment](#amendment-4606-2026-12-27)).
 
 ## Invariant
 
@@ -84,7 +86,8 @@ session is **not implemented** and is deferred to **#2255**.
   `AWAITING_OPERATOR` rather than scoring it on the age/idle ladder. A parked
   row is awaiting a human, not wedged, and it is never a "suggested stop."
 - Any future consumer that drains a session's mailbox must call
-  `advance_cursor` after acting, and must tolerate seeing a message twice.
+  `acknowledge` after acting (never `advance_cursor`, the unlocked write under
+  it that can rewind), and must tolerate seeing a message twice.
 
 ## What this means for producers
 
@@ -107,7 +110,7 @@ session is **not implemented** and is deferred to **#2255**.
   by definition not concurrently mid-task. A gate-eligible session that
   nevertheless still holds a live roster entry respawns without a preceding
   stop, which is pre-existing accepted behavior on that branch, not a new risk.
-- **Manual `cw resume` stays ungated (#2287).** `resume_session` does not read
+- **Manual resume was ungated (#2287).** `resume_session` does not read
   the owning row's disposition. It is an explicit operator action on a
   `BACKGROUNDED` or `IDLE` session, there is no message whose delivery could be
   wasted, and the operator may deliberately resume a mechanically parked
@@ -122,8 +125,9 @@ session is **not implemented** and is deferred to **#2255**.
   A session with no matching row keeps the pre-#2287 behavior (IDLE-only). A
   ticket-id fallback was rejected for now: it risks attributing a newer
   episode's park to an older, stale session.
-- **The live case stays broken until #2255.** Pre-#2255, a `RUNNING`/`ACTIVE`
-  session's message queues and is reported as not yet delivered. This is the
+- **The trigger does not serve the live case.** A `RUNNING`/`ACTIVE`
+  session's message queues and is reported as not yet delivered. The session
+  can read it itself (see the amendment below). This is the
   common outcome, which is exactly why it is a warning and exit 0 rather than
   an error.
 - **No busy/idle signal is invented.** `SessionStatus` (`ACTIVE`, `IDLE`,
@@ -178,6 +182,61 @@ session is **not implemented** and is deferred to **#2255**.
 - **Fail the command when the message cannot be delivered.** Rejected: see
   Invariant 3. Pre-#2255 that would make the common case look like an error.
 
+## Amendment (#4606), 2026-12-27
+
+An active session can now read its own mailbox. `cw session-channel proxy` is a
+stdio MCP server with two tools, `inbox_read` and `inbox_ack`. The session calls
+them between steps. Nothing is injected into a turn, and nothing is interrupted,
+stopped or respawned to deliver a message.
+
+- **Reading never consumes.** `inbox_read` returns the unread messages and leaves
+  the cursor alone. `inbox_ack` calls `session_inbox.acknowledge`, which marks
+  every message up to and including the given id as handled. Delivery stays
+  at-least-once: a message not acknowledged is returned again with the same id.
+- **The cursor never moves backwards.** The mailbox now has two consumers, the
+  session's own server and the resume trigger. Both use `acknowledge`, so a late
+  acknowledgement of an older message cannot replay a newer one.
+- **The tools take no session argument.** The server reads cw's session id from
+  `.claude/cw-context.json` (from `CLAUDE_PROJECT_DIR`, then the working
+  directory), pins it at start, and re-checks it on every use. A later stage
+  spawn rewrites that file, and the old server must not switch mailboxes: it
+  answers `identity_changed`.
+- **Identity fails closed.** The pinned id must name a session row, and the
+  harness's own `CLAUDE_CODE_SESSION_ID` must agree with that row:
+
+  | Harness id | Recorded `claude_session_id` | `surface_ref` | `inbox_read` | `inbox_ack` |
+  |---|---|---|---|---|
+  | absent or empty | any | any | `no_harness_id` | `no_harness_id` |
+  | set | equal | any | allowed | allowed |
+  | set | different | any, a matching prefix included | `session_mismatch` | `session_mismatch` |
+  | set | none yet | a prefix of the harness id | allowed | `identity_unconfirmed` |
+  | set | none yet | unset, or not a prefix | `session_mismatch` | `session_mismatch` |
+
+  Another `claude` process in the same worktree, such as a reviewer, has a
+  different harness id and is refused.
+- **The limit is the tool surface, not the files.** "A session reads only its own
+  messages" is a guarantee of these two tools. Any local process running as the
+  same user can read or change the files under `inboxes/`, and the environment
+  the check relies on is not an authentication.
+- **Presence is a lock, not a pid.** Each server holds an exclusive `flock` on its
+  own marker file under `inboxes/<session_id>/servers/`. `cw session send` probes
+  the markers to say whether a server is running. Presence does not mean the
+  session has read, or will read, a message.
+- **Push is never delivery.** The server also sends one `claude/channel` notice
+  per new message id, naming the id and no body. It never moves the cursor, a
+  harness without the channel enabled drops it, and a restarted server sends it
+  again for a message still unacknowledged.
+- **A message carries no authority.** It is coordination only. Approvals,
+  resolutions and settlements still arrive only through their row-side commands.
+- **cw configures nothing on a worker.** No launch or settings file gains the
+  server, a channel flag or a permission entry. The user loads the server and
+  allows its tools.
+- **The trigger's gate is unchanged.** Every invariant above still holds. Only the
+  wording of the live refusal changed.
+
+The live evidence is recorded in the
+[session inbox live run](../rfc-0028-o1-live-run-2026-12.md).
+
 ## Referenced by
 
-- #2212, #2255, #2287, #1889, ADR-0005, ADR-0011
+- #2212, #2255, #2287, #1889, #4606, ADR-0005, ADR-0011, ADR-0019

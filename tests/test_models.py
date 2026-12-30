@@ -14,7 +14,6 @@ import yaml
 from pydantic import ValidationError
 
 from cw.models import (
-    DEFAULT_AUTO_PURPOSES,
     DEFAULT_LANE,
     DEV_QUEUE_SCHEMA_VERSION,
     MUST_FIX_OVERRIDE_KEY,
@@ -36,9 +35,7 @@ from cw.models import (
     ReapPolicy,
     ReapReason,
     ReasoningEffort,
-    SandboxMode,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -64,6 +61,7 @@ from cw.models.orchestrator_config.stage import ModelPrice
 from cw.review_finding_dispositions import FindingDisposition
 from tests._shared.review_builders import _make_constraint
 from tests._shared.session_seeding import _make_daemon_session
+from tests._shared.workflow_text import yaml_fence_containing
 
 
 @pytest.fixture(autouse=True)
@@ -74,16 +72,27 @@ def _reset_retired_review_key_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
     a retired key would decide whether a later one sees the warning.
     """
     monkeypatch.setattr("cw.models.client._WARNED_RETIRED_REVIEW_KEYS", set())
+    monkeypatch.setattr(
+        "cw.models.orchestrator_config.stage._WARNED_RETIRED_STAGE_KEYS", set()
+    )
 
 
 class TestSessionPurpose:
     def test_enum_values(self) -> None:
         assert SessionPurpose.IMPL.value == "impl"
-        assert SessionPurpose.IDEA.value == "idea"
-        assert SessionPurpose.DEBT.value == "debt"
 
     def test_all_values(self) -> None:
-        assert len(SessionPurpose) == 8
+        assert len(SessionPurpose) == 6
+        assert [p.value for p in SessionPurpose] == [
+            "impl",
+            "orchestrate",
+            "fix",
+            "plan",
+            "review",
+            "finalize",
+        ]
+        assert "idea" not in {p.value for p in SessionPurpose}
+        assert "debt" not in {p.value for p in SessionPurpose}
         assert SessionPurpose.PLAN.value == "plan"
         assert SessionPurpose.REVIEW.value == "review"
         assert SessionPurpose.FINALIZE.value == "finalize"
@@ -154,8 +163,7 @@ class TestSession:
         assert s.branch is None
         assert s.surface_ref is None
         assert s.claude_session_id is None
-        assert s.backgrounded_at is None
-        assert s.resumed_at is None
+        assert s.surface_bound_at is None
         assert s.completed_reason is None
         assert s.completed_at is None
 
@@ -203,7 +211,7 @@ class TestSession:
             status=SessionStatus.BACKGROUNDED,
             workspace_path=Path("/dev/null"),
             started_at=datetime(2025, 1, 15, 10, 0, 0, tzinfo=UTC),
-            backgrounded_at=datetime(2025, 1, 15, 12, 0, 0, tzinfo=UTC),
+            surface_bound_at=datetime(2025, 1, 15, 12, 0, 0, tzinfo=UTC),
         )
         json_str = s.model_dump_json()
         restored = Session.model_validate_json(json_str)
@@ -211,7 +219,7 @@ class TestSession:
         assert restored.name == s.name
         assert restored.status == s.status
         assert restored.started_at == s.started_at
-        assert restored.backgrounded_at == s.backgrounded_at
+        assert restored.surface_bound_at == s.surface_bound_at
 
     def test_explicit_id_preserved(self) -> None:
         s = Session(
@@ -248,28 +256,40 @@ class TestClientConfig:
         )
         assert c.feature_branch_prefix == "feat"
 
-    def test_default_auto_purposes(self) -> None:
-        c = ClientConfig(name="test", workspace_path=Path("/dev/null"))
-        assert c.auto_purposes == [
-            SessionPurpose.IDEA,
-            SessionPurpose.IMPL,
-            SessionPurpose.DEBT,
+    def test_client_config_has_no_auto_purposes_field(self) -> None:
+        assert "auto_purposes" not in ClientConfig.model_fields
+
+    def test_retired_auto_purposes_key_is_stripped(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        data = {
+            "name": "retired-x",
+            "workspace_path": "/dev/null",
+            "auto_purposes": ["impl"],
+        }
+        other = {**data, "name": "retired-y"}
+        with caplog.at_level("WARNING", logger="cw.models.client"):
+            ClientConfig.model_validate(data)
+            ClientConfig.model_validate(data)
+            ClientConfig.model_validate(other)
+            ClientConfig.model_validate(other)
+        assert "auto_purposes" in data  # input never mutated
+        notices = [
+            r.getMessage() for r in caplog.records if r.name == "cw.models.client"
         ]
+        assert len(notices) == 2
+        assert "retired-x" in notices[0]
+        assert "retired-y" in notices[1]
+        assert all("auto_purposes" in notice for notice in notices)
 
-    def test_custom_auto_purposes(self) -> None:
-        c = ClientConfig(
-            name="test",
-            workspace_path=Path("/dev/null"),
-            auto_purposes=[SessionPurpose.IMPL, SessionPurpose.IDEA],
-        )
-        assert len(c.auto_purposes) == 2
-        assert SessionPurpose.DEBT not in c.auto_purposes
-
-    def test_auto_purposes_instances_are_independent(self) -> None:
-        c1 = ClientConfig(name="a", workspace_path=Path("/dev/null"))
-        c2 = ClientConfig(name="b", workspace_path=Path("/dev/null"))
-        c1.auto_purposes.append(SessionPurpose.IMPL)
-        assert len(c2.auto_purposes) == len(DEFAULT_AUTO_PURPOSES)
+    def test_retired_auto_purposes_accepts_bogus_value(self) -> None:
+        data = {
+            "name": "bogus-x",
+            "workspace_path": "/dev/null",
+            "auto_purposes": ["bogus"],
+        }
+        c = ClientConfig.model_validate(data)
+        assert c.name == "bogus-x"
 
     def test_default_purpose_prompts(self) -> None:
         c = ClientConfig(name="test", workspace_path=Path("/dev/null"))
@@ -469,8 +489,12 @@ class TestClientConfig:
         self, gate: TrackerMcpGateConfig | None, backend: str, expected: str | None
     ) -> None:
         """#3309: one lookup for every site that reads a backend's MCP server."""
-        c = ClientConfig(
-            name="test", workspace_path=Path("/dev/null"), tracker_mcp_gate=gate
+        c = ClientConfig.model_validate(
+            {
+                "name": "test",
+                "workspace_path": Path("/dev/null"),
+                "tracker_mcp_gate": gate,
+            }
         )
         assert c.tracker_mcp_server(backend) == expected
 
@@ -836,7 +860,13 @@ class TestClientConfig:
     def test_unknown_key_raises(self) -> None:
         """extra='forbid' rejects an unrecognized top-level key (#1200)."""
         with pytest.raises(ValidationError):
-            ClientConfig(name="test", workspace_path=Path("/dev/null"), bogus_field="x")
+            ClientConfig.model_validate(
+                {
+                    "name": "test",
+                    "workspace_path": Path("/dev/null"),
+                    "bogus_field": "x",
+                }
+            )
 
 
 _ENGINE_CONVERGENCE_MSG = (
@@ -944,7 +974,6 @@ class TestReviewEngineConfig:
         )
         assert review.engine is not None
         assert review.engine.skill == "repo-review"
-        assert review.engine.guarded_paths == []
         client = ClientConfig.model_validate(
             {
                 "name": "test",
@@ -1010,39 +1039,13 @@ class TestReviewEngineConfig:
 
         assert ENGINE_SKILL_NAME_RE == r"^[A-Za-z0-9][A-Za-z0-9_.-]*$"
 
-    def test_guarded_paths_accepts_globs(self) -> None:
+    def test_guarded_paths_is_rejected_as_an_unknown_key(self) -> None:
         from cw.models.client import ReviewEngineConfig
 
-        globs = ["scripts/**", "tools/validate.py", "a/*.sh"]
-        engine = ReviewEngineConfig(skill="x", guarded_paths=globs)
-        assert engine.guarded_paths == globs
-
-    @pytest.mark.parametrize("bad", ["/abs/x", "a/../b", "..", "", "a/", "./a"])
-    def test_bad_guarded_path_rejected(self, bad: str) -> None:
-        from cw.models.client import ReviewEngineConfig
-
-        with pytest.raises(ValidationError) as excinfo:
-            ReviewEngineConfig(skill="x", guarded_paths=["ok/**", bad])
-        text = str(excinfo.value)
-        assert f"guarded_paths entry {bad!r}" in text
-
-    def test_guarded_paths_cap(self) -> None:
-        from cw.models.client import MAX_ENGINE_GUARDED_PATHS, ReviewEngineConfig
-
-        assert MAX_ENGINE_GUARDED_PATHS == 32
-        at_cap = [f"g{i}" for i in range(MAX_ENGINE_GUARDED_PATHS)]
-        assert (
-            len(ReviewEngineConfig(skill="x", guarded_paths=at_cap).guarded_paths) == 32
-        )
-
-        over = [f"g{i}" for i in range(MAX_ENGINE_GUARDED_PATHS + 1)]
-        with pytest.raises(ValidationError) as excinfo:
-            ReviewEngineConfig(skill="x", guarded_paths=over)
-        text = str(excinfo.value)
-        assert "33" in text
-        assert "32" in text
-        assert "index 32" in text
-        assert "'g32'" in text
+        with pytest.raises(ValidationError, match="guarded_paths"):
+            ReviewEngineConfig.model_validate(
+                {"skill": "x", "guarded_paths": ["scripts/**"]}
+            )
 
     def test_repo_glob_keeps_paths_prefix(self) -> None:
         from cw.models.client import MechanicalConflictRepairConfig
@@ -1121,28 +1124,28 @@ class TestReviewEngineConfig:
         assert ReviewConfig().engine is None
 
     def test_round_trip(self) -> None:
-        original = ClientConfig(
-            name="test",
-            workspace_path=Path("/dev/null"),
-            review={
-                "convergence": "clean",
-                "engine": {"skill": "repo-review", "guarded_paths": ["scripts/**"]},
-            },
+        original = ClientConfig.model_validate(
+            {
+                "name": "test",
+                "workspace_path": Path("/dev/null"),
+                "review": {
+                    "convergence": "clean",
+                    "engine": {"skill": "repo-review"},
+                },
+            }
         )
         data = original.model_dump(mode="json")
         restored = ClientConfig.model_validate(data)
         assert restored == original
         assert restored.review.engine is not None
-        assert restored.review.engine.guarded_paths == ["scripts/**"]
+        assert restored.review.engine.skill == "repo-review"
 
     def test_to_context_carries_engine(self) -> None:
         from cw.models.client import ReviewConfig, ReviewEngineConfig
 
         review = ReviewConfig(
             convergence="clean",
-            engine=ReviewEngineConfig(
-                skill="repo-review", guarded_paths=["scripts/**"]
-            ),
+            engine=ReviewEngineConfig(skill="repo-review"),
         )
         context = review.to_context()
         assert set(context) == {
@@ -1152,10 +1155,7 @@ class TestReviewEngineConfig:
             "default_merge_tolerance",
             "engine",
         }
-        assert context["engine"] == {
-            "skill": "repo-review",
-            "guarded_paths": ["scripts/**"],
-        }
+        assert context["engine"] == {"skill": "repo-review"}
 
     def test_docstring_states_lane_scope(self) -> None:
         from cw.models.client import ReviewEngineConfig
@@ -1230,7 +1230,7 @@ class TestCwState:
     def test_find_by_id(self, sample_state: CwState) -> None:
         result = sample_state.find_by_name_or_id("sess0002")
         assert result is not None
-        assert result.name == "test-client/idea"
+        assert result.name == "test-client/fix"
 
     def test_find_by_name_or_id_returns_none(self, sample_state: CwState) -> None:
         result = sample_state.find_by_name_or_id("nonexistent")
@@ -1290,9 +1290,9 @@ class TestCwState:
                 ),
                 Session(
                     id="s2",
-                    name="c/debt",
+                    name="c/fix",
                     client="c",
-                    purpose=SessionPurpose.DEBT,
+                    purpose=SessionPurpose.FIX,
                     status=SessionStatus.ACTIVE,
                     workspace_path=Path("/dev/null"),
                 ),
@@ -1331,9 +1331,9 @@ class TestSessionLinkageFields:
             workspace_path=Path("/dev/null"),
         )
         s2 = Session(
-            name="c/idea",
+            name="c/review",
             client="c",
-            purpose=SessionPurpose.IDEA,
+            purpose=SessionPurpose.REVIEW,
             workspace_path=Path("/dev/null"),
         )
         s1.worker_session_ids.append("abc123")
@@ -1426,7 +1426,8 @@ class TestReapReasonUsageLimitMidTurn:
     def test_value_distinct_from_terminal_cutoff(self) -> None:
         """#2324: the roster-present mid-turn path owns its own reap reason."""
         assert ReapReason.USAGE_LIMIT_MID_TURN.value == "usage_limit_mid_turn"
-        assert ReapReason.USAGE_LIMIT_MID_TURN != ReapReason.USAGE_LIMIT_CUTOFF
+        mid_turn: str = ReapReason.USAGE_LIMIT_MID_TURN
+        assert mid_turn != ReapReason.USAGE_LIMIT_CUTOFF
 
 
 class TestReapReasonRoutedResultStranded:
@@ -1447,11 +1448,7 @@ class TestReapReasonUnownedRunningRow:
 
 def _legacy_ceiling_predicate(s: Session, name: str) -> bool:
     """The inline ceiling expression dispatch used before #2524, verbatim."""
-    return (
-        s.client == name
-        and s.origin == SessionOrigin.DAEMON
-        and s.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
-    )
+    return s.client == name and s.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
 
 
 class TestCountsTowardClientCeiling:
@@ -1459,28 +1456,26 @@ class TestCountsTowardClientCeiling:
     comprehension it replaced in dispatch/tick.py and dispatch/gating/usage_limit.py."""
 
     @pytest.mark.parametrize(
-        ("status", "origin", "client"),
-        list(itertools.product(SessionStatus, SessionOrigin, ("client-a", "client-b"))),
+        ("status", "client"),
+        list(itertools.product(SessionStatus, ("client-a", "client-b"))),
     )
-    def test_matches_legacy_oracle(
-        self, status: SessionStatus, origin: SessionOrigin, client: str
-    ) -> None:
-        session = _make_daemon_session(status=status, origin=origin, client=client)
+    def test_matches_legacy_oracle(self, status: SessionStatus, client: str) -> None:
+        session = _make_daemon_session(status=status, client=client)
 
         assert counts_toward_client_ceiling(
             session, "client-a"
         ) is _legacy_ceiling_predicate(session, "client-a")
 
     @pytest.mark.parametrize(
-        ("status", "origin", "client"),
-        list(itertools.product(SessionStatus, SessionOrigin, ("client-a", "client-b"))),
+        ("status", "client"),
+        list(itertools.product(SessionStatus, ("client-a", "client-b"))),
     )
     def test_registered_orchestrator_never_counts(
-        self, status: SessionStatus, origin: SessionOrigin, client: str
+        self, status: SessionStatus, client: str
     ) -> None:
         """#3789: a session registered by ``cw orchestrator-start`` uses no slot."""
         session = _make_daemon_session(
-            is_orchestrator=True, status=status, origin=origin, client=client
+            is_orchestrator=True, status=status, client=client
         )
 
         assert counts_toward_client_ceiling(session, "client-a") is False
@@ -1818,7 +1813,7 @@ class TestLaneConfig:
     def test_unknown_key_raises(self) -> None:
         """extra='forbid' rejects an unrecognized top-level key (#1200)."""
         with pytest.raises(ValidationError):
-            LaneConfig(name="x", bogus_field="x")
+            LaneConfig.model_validate({"name": "x", "bogus_field": "x"})
 
     def test_typo_review_recipies_raises(self) -> None:
         """The ticket's own motivating typo (review_recipies) is caught at the
@@ -1826,41 +1821,6 @@ class TestLaneConfig:
         recognized-key check on the correctly-spelled field (#1200)."""
         with pytest.raises(ValidationError):
             LaneConfig(name="x", review_recipies={"address_review": True})  # type: ignore[call-arg]
-
-
-class TestBusyWaitGuardConfigBounds:
-    """#1946 review gate: repeat_threshold <= 1 makes _repeat_threshold_tripped's
-    ``matching >= repeat_threshold - 1`` condition always true, blocking every
-    non-bare-noop Bash call on its first occurrence. Field(ge=...) must reject
-    that at both the global and lane-override level."""
-
-    def test_global_repeat_threshold_rejects_one(self) -> None:
-        with pytest.raises(ValidationError):
-            OrchestratorConfig(busy_wait_guard_repeat_threshold=1)
-
-    def test_global_repeat_threshold_accepts_two(self) -> None:
-        config = OrchestratorConfig(busy_wait_guard_repeat_threshold=2)
-        assert config.busy_wait_guard_repeat_threshold == 2
-
-    def test_global_window_seconds_rejects_zero(self) -> None:
-        with pytest.raises(ValidationError):
-            OrchestratorConfig(busy_wait_guard_window_seconds=0)
-
-    def test_global_window_seconds_accepts_one(self) -> None:
-        config = OrchestratorConfig(busy_wait_guard_window_seconds=1)
-        assert config.busy_wait_guard_window_seconds == 1
-
-    def test_lane_repeat_threshold_rejects_one(self) -> None:
-        with pytest.raises(ValidationError):
-            LaneConfig(name="x", busy_wait_guard_repeat_threshold=1)
-
-    def test_lane_repeat_threshold_accepts_none(self) -> None:
-        lane = LaneConfig(name="x")
-        assert lane.busy_wait_guard_repeat_threshold is None
-
-    def test_lane_window_seconds_rejects_zero(self) -> None:
-        with pytest.raises(ValidationError):
-            LaneConfig(name="x", busy_wait_guard_window_seconds=0)
 
 
 class TestModelPrices:
@@ -1876,8 +1836,12 @@ class TestModelPrices:
         assert StageExecutorConfig().model_prices == {}
 
     def test_valid_price_map_validates(self) -> None:
-        cfg = StageExecutorConfig(
-            backend="codex", model="gpt-x", model_prices={"gpt-x": self._PRICE}
+        cfg = StageExecutorConfig.model_validate(
+            {
+                "backend": "codex",
+                "model": "gpt-x",
+                "model_prices": {"gpt-x": self._PRICE},
+            }
         )
 
         assert cfg.model_prices["gpt-x"] == ModelPrice(**self._PRICE)
@@ -1892,16 +1856,18 @@ class TestModelPrices:
 
     def test_unknown_price_key_is_rejected(self) -> None:
         with pytest.raises(ValidationError):
-            ModelPrice(**self._PRICE, bogus=1)
+            ModelPrice.model_validate({**self._PRICE, "bogus": 1})
 
     @pytest.mark.parametrize("key", ["", "  "])
     def test_empty_model_key_is_rejected(self, key: str) -> None:
         with pytest.raises(ValidationError):
-            StageExecutorConfig(model_prices={key: self._PRICE})
+            StageExecutorConfig.model_validate({"model_prices": {key: self._PRICE}})
 
     def test_price_map_is_honoured_on_a_non_codex_backend(self) -> None:
         # opencode prices by model too, so the map is not codex-only.
-        cfg = StageExecutorConfig(backend="opencode", model_prices={"m": self._PRICE})
+        cfg = StageExecutorConfig.model_validate(
+            {"backend": "opencode", "model_prices": {"m": self._PRICE}}
+        )
 
         assert "m" in cfg.model_prices
 
@@ -1913,11 +1879,11 @@ class TestStageExecutorConfigExtraForbid:
         executor = StageExecutorConfig()
         assert executor.backend == "claude-native"
         assert executor.model is None
-        assert executor.endpoint is None
+        assert "endpoint" not in StageExecutorConfig.model_fields
 
     def test_unknown_key_raises(self) -> None:
         with pytest.raises(ValidationError):
-            StageExecutorConfig(bogus_field="x")
+            StageExecutorConfig.model_validate({"bogus_field": "x"})
 
     def test_reasoning_effort_defaults_to_high(self) -> None:
         # #1711 R1: the field default is the default tier of lane > client >
@@ -1940,80 +1906,186 @@ class TestStageExecutorConfigExtraForbid:
         assert cfg.reasoning_effort is None
 
     def test_reasoning_effort_accepts_codex_level(self) -> None:
-        cfg = StageExecutorConfig(backend="codex", reasoning_effort="max")
+        cfg = StageExecutorConfig.model_validate(
+            {"backend": "codex", "reasoning_effort": "max"}
+        )
         assert cfg.reasoning_effort is ReasoningEffort.MAX
 
     def test_reasoning_effort_rejects_unknown_level(self) -> None:
         with pytest.raises(ValidationError):
-            StageExecutorConfig(backend="codex", reasoning_effort="maximum")
+            StageExecutorConfig.model_validate(
+                {"backend": "codex", "reasoning_effort": "maximum"}
+            )
 
     def test_reasoning_effort_rejects_non_codex_backend(self) -> None:
         with pytest.raises(ValidationError, match="only honored by the codex"):
-            StageExecutorConfig(reasoning_effort="max")
+            StageExecutorConfig.model_validate({"reasoning_effort": "max"})
 
-    # -- #1767: per-role codex sandbox modes --------------------------------
 
-    def test_sandbox_modes_default_per_role(self) -> None:
-        cfg = StageExecutorConfig()
-        assert cfg.reviewer_sandbox_mode is SandboxMode.READ_ONLY
-        assert cfg.fix_sandbox_mode is SandboxMode.WORKSPACE_WRITE
+_REMOVED_LOCAL_MESSAGE_PARTS = (
+    "removed",
+    "#3995",
+    "opencode",
+    "codex",
+    "claude-native",
+)
+_STAGE_LOGGER = "cw.models.orchestrator_config.stage"
 
-    def test_codex_backend_rejects_writable_reviewer(self) -> None:
-        msg = (
-            "reviewer_sandbox_mode must remain read-only until reviewer "
-            "mutations are audited and reversible"
-        )
-        with pytest.raises(ValidationError, match=re.escape(msg)):
-            StageExecutorConfig(
-                backend="codex", reviewer_sandbox_mode="workspace-write"
-            )
 
-    @pytest.mark.parametrize("field", ["reviewer_sandbox_mode", "fix_sandbox_mode"])
-    @pytest.mark.parametrize("value", ["bogus", "danger-full-access"])
-    def test_unknown_sandbox_mode_rejected(self, field: str, value: str) -> None:
-        with pytest.raises(ValidationError):
-            StageExecutorConfig.model_validate({"backend": "codex", field: value})
+def _client_payload(**pipeline: object) -> dict[str, object]:
+    return {"name": "c", "workspace_path": "/dev/null", **pipeline}
 
+
+_REMOVED_SANDBOX_KEYS = ("reviewer_sandbox_mode", "fix_sandbox_mode")
+
+
+def _assert_removed_key_message(text: str, key: str) -> None:
+    assert key in text
+    assert "removed (#4253" in text
+    assert "delete" in text
+
+
+class TestRemovedSandboxKeys:
+    """#4253: both sandbox keys fail config load, naming the removal."""
+
+    @pytest.mark.parametrize("key", _REMOVED_SANDBOX_KEYS)
     @pytest.mark.parametrize(
-        ("field", "value"),
-        [
-            ("reviewer_sandbox_mode", "workspace-write"),
-            ("fix_sandbox_mode", "read-only"),
-        ],
+        "value", ["read-only", "workspace-write", "danger-full-access", None]
     )
-    def test_explicit_non_default_on_non_codex_backend_rejected(
-        self, field: str, value: str
+    def test_direct_construction_rejects_the_key(
+        self, key: str, value: str | None
     ) -> None:
-        with pytest.raises(
-            ValidationError, match=f"{field} is only honored by the codex"
-        ):
-            StageExecutorConfig.model_validate({field: value})
+        with pytest.raises(ValidationError) as raised:
+            StageExecutorConfig.model_validate({"backend": "codex", key: value})
+        _assert_removed_key_message(str(raised.value), key)
 
-    def test_explicit_defaults_on_non_codex_backend_are_allowed(self) -> None:
-        # model_fields_set semantics: an explicit default changes nothing,
-        # and the defaults riding on a claude-native stage never trip it.
-        cfg = StageExecutorConfig(
-            backend="claude-native",
-            reviewer_sandbox_mode="read-only",
-            fix_sandbox_mode="workspace-write",
+    @pytest.mark.parametrize("key", _REMOVED_SANDBOX_KEYS)
+    def test_non_codex_backend_rejects_the_key(self, key: str) -> None:
+        with pytest.raises(ValidationError) as raised:
+            StageExecutorConfig.model_validate(
+                {"backend": "claude-native", key: "read-only"}
+            )
+        _assert_removed_key_message(str(raised.value), key)
+
+    def test_both_keys_are_named_together(self) -> None:
+        with pytest.raises(ValidationError) as raised:
+            StageExecutorConfig.model_validate(
+                {
+                    "backend": "codex",
+                    "reviewer_sandbox_mode": "read-only",
+                    "fix_sandbox_mode": "workspace-write",
+                }
+            )
+        for key in _REMOVED_SANDBOX_KEYS:
+            _assert_removed_key_message(str(raised.value), key)
+
+    @pytest.mark.parametrize("key", _REMOVED_SANDBOX_KEYS)
+    def test_client_pipeline_rejects_the_key(self, key: str) -> None:
+        payload = _client_payload(
+            pipeline={"executors": {"review": {"backend": "codex", key: "read-only"}}}
         )
-        assert cfg.reviewer_sandbox_mode is SandboxMode.READ_ONLY
-        assert StageExecutorConfig(backend="claude-native", model="m")
+        with pytest.raises(ValidationError) as raised:
+            ClientConfig.model_validate(payload)
+        _assert_removed_key_message(str(raised.value), key)
 
-    def test_fix_sandbox_mode_read_only_rejected(self) -> None:
-        msg = (
-            "fix_sandbox_mode must not be read-only: the fix loop edits files, "
-            "so a read-only sandbox would silently no-op every fix"
+    @pytest.mark.parametrize("key", _REMOVED_SANDBOX_KEYS)
+    def test_lane_pipeline_rejects_the_key(self, key: str) -> None:
+        payload = _client_payload(
+            lanes=[
+                {
+                    "name": "fast",
+                    "pipeline": {
+                        "executors": {"review": {"backend": "codex", key: None}}
+                    },
+                }
+            ]
         )
-        with pytest.raises(ValidationError, match=re.escape(msg)):
-            StageExecutorConfig(backend="codex", fix_sandbox_mode="read-only")
+        with pytest.raises(ValidationError) as raised:
+            ClientConfig.model_validate(payload)
+        _assert_removed_key_message(str(raised.value), key)
 
-    def test_read_only_reviewer_logs_no_boundary_warning(
+    def test_the_fields_are_gone(self) -> None:
+        fields = StageExecutorConfig.model_fields
+        assert not set(_REMOVED_SANDBOX_KEYS) & set(fields)
+
+
+class TestRemovedLocalBackend:
+    """#3995: ``backend: local`` fails loudly; a stray ``endpoint`` is stripped."""
+
+    def test_local_backend_is_rejected_with_the_removal_message(self) -> None:
+        with pytest.raises(ValidationError) as raised:
+            StageExecutorConfig(backend="local")
+        text = str(raised.value)
+        for part in _REMOVED_LOCAL_MESSAGE_PARTS:
+            assert part in text
+
+    def test_unknown_backend_still_constructs(self) -> None:
+        assert StageExecutorConfig(backend="bogus").backend == "bogus"
+
+    def test_client_pipeline_rejects_local(self) -> None:
+        payload = _client_payload(
+            pipeline={"executors": {"impl": {"backend": "local"}}}
+        )
+        with pytest.raises(ValidationError, match="removed"):
+            ClientConfig.model_validate(payload)
+
+    def test_lane_pipeline_rejects_local(self) -> None:
+        payload = _client_payload(
+            lanes=[
+                {
+                    "name": "fast",
+                    "pipeline": {"executors": {"impl": {"backend": "local"}}},
+                }
+            ]
+        )
+        with pytest.raises(ValidationError, match="removed"):
+            ClientConfig.model_validate(payload)
+
+    def test_endpoint_is_stripped_and_not_a_field(self) -> None:
+        cfg = StageExecutorConfig.model_validate(
+            {"backend": "opencode", "endpoint": "http://localhost:1234/v1"}
+        )
+        assert cfg.backend == "opencode"
+        assert not hasattr(cfg, "endpoint")
+
+    def test_endpoint_warns_once_per_process(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.WARNING, logger="cw.models.orchestrator_config"):
-            StageExecutorConfig(backend="codex")
-        assert not any("report/fix boundary" in r.getMessage() for r in caplog.records)
+        payload = {"backend": "opencode", "endpoint": "http://x"}
+        with caplog.at_level(logging.WARNING, logger=_STAGE_LOGGER):
+            StageExecutorConfig.model_validate(payload)
+            StageExecutorConfig.model_validate(payload)
+        warnings = [r for r in caplog.records if "endpoint" in r.getMessage()]
+        assert len(warnings) == 1
+        assert "#3995" in warnings[0].getMessage()
+
+    def test_three_stage_executors_with_endpoint_warn_once(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        executors = {
+            stage: {"backend": "opencode", "endpoint": "http://x"}
+            for stage in ("plan", "impl", "review")
+        }
+        with caplog.at_level(logging.WARNING, logger=_STAGE_LOGGER):
+            ClientConfig.model_validate(
+                _client_payload(pipeline={"executors": executors})
+            )
+        assert len([r for r in caplog.records if "endpoint" in r.getMessage()]) == 1
+
+    def test_no_endpoint_logs_nothing(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.WARNING, logger=_STAGE_LOGGER):
+            StageExecutorConfig.model_validate({"backend": "opencode"})
+        assert caplog.records == []
+
+    def test_endpoint_with_local_still_raises_the_removal_message(self) -> None:
+        with pytest.raises(ValidationError, match="removed"):
+            StageExecutorConfig.model_validate(
+                {"backend": "local", "endpoint": "http://x"}
+            )
+
+    def test_non_dict_data_passes_through_the_before_validator(self) -> None:
+        with pytest.raises(ValidationError):
+            StageExecutorConfig.model_validate(5)
 
 
 class TestStagePipelineConfigExtraForbid:
@@ -2026,7 +2098,7 @@ class TestStagePipelineConfigExtraForbid:
 
     def test_unknown_key_raises(self) -> None:
         with pytest.raises(ValidationError):
-            StagePipelineConfig(bogus_field="x")
+            StagePipelineConfig.model_validate({"bogus_field": "x"})
 
 
 class TestClientConfigEffectiveLanes:
@@ -2082,39 +2154,21 @@ class TestOrchestratorConfigCeilingMigration:
         assert config.default_ceiling == 1
 
 
-# --- SessionPurpose.ORCHESTRATE and WORKER_PURPOSES ---
+# --- SessionPurpose.ORCHESTRATE and FIX ---
 
 
 def test_session_purpose_orchestrate_exists() -> None:
     """SessionPurpose.ORCHESTRATE has value 'orchestrate'."""
-    assert SessionPurpose.ORCHESTRATE == "orchestrate"
+    purpose: str = SessionPurpose.ORCHESTRATE
+    assert purpose == "orchestrate"
     assert SessionPurpose.ORCHESTRATE.value == "orchestrate"
-
-
-def test_worker_purposes_excludes_orchestrate() -> None:
-    """WORKER_PURPOSES tuple contains IMPL/IDEA/DEBT but not ORCHESTRATE."""
-    from cw.models import WORKER_PURPOSES
-
-    assert SessionPurpose.ORCHESTRATE not in WORKER_PURPOSES
-    assert SessionPurpose.IMPL in WORKER_PURPOSES
-    assert SessionPurpose.IDEA in WORKER_PURPOSES
-    assert SessionPurpose.DEBT in WORKER_PURPOSES
 
 
 def test_session_purpose_fix_exists() -> None:
     """SessionPurpose.FIX has value 'fix'."""
-    assert SessionPurpose.FIX == "fix"
+    purpose: str = SessionPurpose.FIX
+    assert purpose == "fix"
     assert SessionPurpose.FIX.value == "fix"
-
-
-def test_worker_purposes_excludes_fix() -> None:
-    """WORKER_PURPOSES tuple contains IMPL/IDEA/DEBT but not FIX (#2017)."""
-    from cw.models import WORKER_PURPOSES
-
-    assert SessionPurpose.FIX not in WORKER_PURPOSES
-    assert SessionPurpose.IMPL in WORKER_PURPOSES
-    assert SessionPurpose.IDEA in WORKER_PURPOSES
-    assert SessionPurpose.DEBT in WORKER_PURPOSES
 
 
 def test_session_lane_defaults_to_none() -> None:
@@ -2182,7 +2236,7 @@ class TestPrStateAndSchemaV8:
     """PR-state hydration model + schema/config surface (#929)."""
 
     def test_dev_queue_schema_version_is_current(self) -> None:
-        assert DEV_QUEUE_SCHEMA_VERSION == 66
+        assert DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_ticket_task_branch_defaults_none_on_a_pre_v49_blob(self) -> None:
         """#2948 (v49): a row persisted before the field existed loads unset,
@@ -2332,7 +2386,9 @@ class TestStageHighWaterField:
 
     def test_rejects_invalid_stage_string(self) -> None:
         with pytest.raises(ValidationError):
-            TicketTask(ticket_id="T-1", client="c", stage_high_water="not-a-stage")
+            TicketTask.model_validate(
+                {"ticket_id": "T-1", "client": "c", "stage_high_water": "not-a-stage"}
+            )
 
 
 class TestWatchedPrModel:
@@ -2424,7 +2480,8 @@ class TestOperatorSignoffGates:
     """RFC 0007 Phase 3 (W3) operator-signoff data model surface (#990)."""
 
     def test_queue_item_status_has_awaiting_operator_signoff(self) -> None:
-        assert QueueItemStatus.AWAITING_OPERATOR_SIGNOFF == "awaiting_operator_signoff"
+        status: str = QueueItemStatus.AWAITING_OPERATOR_SIGNOFF
+        assert status == "awaiting_operator_signoff"
 
     def test_occupied_lane_statuses_includes_signoff(self) -> None:
         from cw.models import OCCUPIED_LANE_STATUSES
@@ -3089,6 +3146,11 @@ class TestOperatorChannelForward:
                 OrchestratorEventType.OUTBOX_ENTRY_UNVERIFIED,
                 OrchestratorEventType.OUTBOX_ENTRY_SKIPPED,
                 OrchestratorEventType.OUTBOX_ENTRY_PENDING,
+                # #3976: every type the attention watch pages on.
+                OrchestratorEventType.SESSION_TIMED_OUT,
+                OrchestratorEventType.SESSION_REAP_PROPOSED,
+                OrchestratorEventType.SESSION_STAGE_TIMED_OUT_RETRIED,
+                OrchestratorEventType.SESSION_PHANTOM_REVERTED,
             }
         )
 
@@ -3142,7 +3204,7 @@ class TestOperatorChannelForward:
         from cw.models import OperatorChannelForward
 
         with pytest.raises(ValidationError):
-            OperatorChannelForward(bogus_field="x")
+            OperatorChannelForward.model_validate({"bogus_field": "x"})
 
     def test_override_narrows_event_types(self) -> None:
         from cw.models import OperatorChannelForward
@@ -3198,13 +3260,7 @@ class TestOperatorChannelForward:
         doc = (
             Path(__file__).resolve().parent.parent / "config" / "CONFIG_REFERENCE.md"
         ).read_text(encoding="utf-8")
-        fences = re.findall(r"```yaml\n(.*?)\n```", doc, re.DOTALL)
-        matching = [f for f in fences if "operator_channel_forward" in f]
-        assert len(matching) == 1, (
-            f"expected exactly one fenced yaml block containing "
-            f"'operator_channel_forward', found {len(matching)}"
-        )
-        parsed = yaml.safe_load(matching[0])
+        parsed = yaml_fence_containing(doc, "operator_channel_forward")
         documented = set(parsed["operator_channel_forward"]["event_types"])
         canonical = {e.value for e in _DEFAULT_OPERATOR_EVENT_TYPES}
         assert documented == canonical, (
@@ -3246,10 +3302,12 @@ class TestConciergeAndEscalationModelSurface:
         assert task.escalate_merge_block_fired_at == stamp
 
     def test_orchestrator_event_type_includes_concierge_recovered(self) -> None:
-        assert OrchestratorEventType.CONCIERGE_RECOVERED == "concierge.recovered"
+        event_type: str = OrchestratorEventType.CONCIERGE_RECOVERED
+        assert event_type == "concierge.recovered"
 
     def test_orchestrator_event_type_includes_operator_escalation(self) -> None:
-        assert OrchestratorEventType.OPERATOR_ESCALATION == "operator.escalation"
+        event_type: str = OrchestratorEventType.OPERATOR_ESCALATION
+        assert event_type == "operator.escalation"
 
     def test_operator_escalation_in_default_forward_set(self) -> None:
         from cw.models import _DEFAULT_OPERATOR_EVENT_TYPES
@@ -3269,7 +3327,8 @@ class TestConciergeAndEscalationModelSurface:
         )
 
     def test_orchestrator_event_type_includes_session_result_emitted(self) -> None:
-        assert OrchestratorEventType.SESSION_RESULT_EMITTED == "session.result_emitted"
+        event_type: str = OrchestratorEventType.SESSION_RESULT_EMITTED
+        assert event_type == "session.result_emitted"
 
     def test_session_result_emitted_not_in_default_forward_set(self) -> None:
         """SESSION_RESULT_EMITTED is audit-trail only — deliberately NOT
@@ -3306,7 +3365,8 @@ class TestConciergeAndEscalationModelSurface:
     # -- RFC 0009 gate-recipe automation surface (#1065) ---------------------
 
     def test_orchestrator_event_type_includes_gate_auto_approved(self) -> None:
-        assert OrchestratorEventType.GATE_AUTO_APPROVED == "gate.auto_approved"
+        event_type: str = OrchestratorEventType.GATE_AUTO_APPROVED
+        assert event_type == "gate.auto_approved"
 
     def test_gate_auto_approved_not_in_default_forward_set(self) -> None:
         """GATE_AUTO_APPROVED is audit-only by default (since v1.63.0), like
@@ -3321,9 +3381,8 @@ class TestConciergeAndEscalationModelSurface:
         )
 
     def test_orchestrator_event_type_includes_gate_auto_approve_failed(self) -> None:
-        assert (
-            OrchestratorEventType.GATE_AUTO_APPROVE_FAILED == "gate.auto_approve_failed"
-        )
+        event_type: str = OrchestratorEventType.GATE_AUTO_APPROVE_FAILED
+        assert event_type == "gate.auto_approve_failed"
 
     def test_gate_auto_approve_failed_in_default_forward_set(self) -> None:
         """GATE_AUTO_APPROVE_FAILED IS forwarded by default: the failed row
@@ -3339,7 +3398,8 @@ class TestConciergeAndEscalationModelSurface:
     # -- RFC 0011 A3 proactive finalize hold (#1160) -------------------------
 
     def test_orchestrator_event_type_includes_gate_auto_approve_held(self) -> None:
-        assert OrchestratorEventType.GATE_AUTO_APPROVE_HELD == "gate.auto_approve_held"
+        event_type: str = OrchestratorEventType.GATE_AUTO_APPROVE_HELD
+        assert event_type == "gate.auto_approve_held"
 
     def test_gate_auto_approve_held_in_default_forward_set(self) -> None:
         """GATE_AUTO_APPROVE_HELD IS forwarded by default: the A3 force hold
@@ -3354,10 +3414,12 @@ class TestConciergeAndEscalationModelSurface:
     # -- RFC 0010 P2 review-recipe act-phase surface (#1097) -----------------
 
     def test_orchestrator_event_type_includes_pr_action_taken(self) -> None:
-        assert OrchestratorEventType.PR_ACTION_TAKEN == "pr.action_taken"
+        event_type: str = OrchestratorEventType.PR_ACTION_TAKEN
+        assert event_type == "pr.action_taken"
 
     def test_orchestrator_event_type_includes_pr_action_failed(self) -> None:
-        assert OrchestratorEventType.PR_ACTION_FAILED == "pr.action_failed"
+        event_type: str = OrchestratorEventType.PR_ACTION_FAILED
+        assert event_type == "pr.action_failed"
 
     def test_pr_action_taken_in_default_forward_set(self) -> None:
         """PR_ACTION_TAKEN IS forwarded by default: a review recipe dispatching
@@ -3511,6 +3573,39 @@ class TestReviewRecipeKeyValidation:
             )
 
 
+class TestWorktreeSetup:
+    """#4445: the per-client worktree_setup commands."""
+
+    def _client(self, **extra: object) -> ClientConfig:
+        return ClientConfig.model_validate(
+            {"name": "acme", "workspace_path": Path("/dev/null"), **extra}
+        )
+
+    def test_defaults_to_empty(self) -> None:
+        assert self._client().worktree_setup == []
+
+    def test_argv_lists_load(self) -> None:
+        commands = [["npm", "ci"], ["uv", "sync", "--locked"]]
+
+        assert self._client(worktree_setup=commands).worktree_setup == commands
+
+    @pytest.mark.parametrize(
+        ("commands", "message"),
+        [
+            (["npm ci"], "valid list"),
+            ([[]], "non-empty argv list"),
+            ([["npm", "ci"], ["npm", ""]], "is empty or contains NUL"),
+            ([["npm", "c\0i"]], "is empty or contains NUL"),
+        ],
+        ids=["shell-string", "empty-argv", "empty-argument", "nul-argument"],
+    )
+    def test_malformed_commands_are_rejected(
+        self, commands: list[object], message: str
+    ) -> None:
+        with pytest.raises(ValidationError, match=message):
+            self._client(worktree_setup=commands)
+
+
 _MECHANICAL_ENTRY: dict[str, object] = {
     "paths": ["migrations/**", "max_migration.txt"],
     "repair_command": ["scripts/rechain.sh", "--fix"],
@@ -3522,10 +3617,12 @@ class TestMechanicalConflictRepairConfig:
     """#2917: the per-client mechanical_conflict_repair entry and its bounds."""
 
     def _client(self, **entry: object) -> ClientConfig:
-        return ClientConfig(
-            name="acme",
-            workspace_path=Path("/dev/null"),
-            mechanical_conflict_repair={**_MECHANICAL_ENTRY, **entry},
+        return ClientConfig.model_validate(
+            {
+                "name": "acme",
+                "workspace_path": Path("/dev/null"),
+                "mechanical_conflict_repair": {**_MECHANICAL_ENTRY, **entry},
+            }
         )
 
     def test_defaults_to_none(self) -> None:
@@ -3610,10 +3707,12 @@ class TestMechanicalConflictRepairConfig:
         entry = {k: v for k, v in _MECHANICAL_ENTRY.items() if k != "verify_command"}
 
         with pytest.raises(ValidationError):
-            ClientConfig(
-                name="acme",
-                workspace_path=Path("/dev/null"),
-                mechanical_conflict_repair=entry,
+            ClientConfig.model_validate(
+                {
+                    "name": "acme",
+                    "workspace_path": Path("/dev/null"),
+                    "mechanical_conflict_repair": entry,
+                }
             )
 
 
@@ -3751,7 +3850,6 @@ class TestPackageExportCompleteness:
             "AGENT_SPAWN_SESSION_ID_KEY",
             "AGENT_SPAWN_STAMP_KEY",
             "AGENT_SPAWN_UNRESOLVED_COUNT_KEY",
-            "BASH_TOOL_NAME",
             "CLAUDE_NATIVE_BACKEND",
             "CODEX_BACKEND",
             "CODEX_LEGACY_RECOVERY_SCHEMA_VERSION",
@@ -3765,7 +3863,6 @@ class TestPackageExportCompleteness:
             "CompletionReason",
             "ConcurrencyOverrides",
             "CwState",
-            "DEFAULT_AUTO_PURPOSES",
             "DEFAULT_DISK_PRESSURE_MIN_FREE_GB",
             "DEFAULT_DISK_PRESSURE_MIN_FREE_INODES",
             "DEFAULT_DISK_PRESSURE_MIN_FREE_INODE_FRACTION",
@@ -3781,8 +3878,6 @@ class TestPackageExportCompleteness:
             "FocusEntry",
             "HOOK_CONTEXT_RELATIVE_PATH",
             "HookRule",
-            "LOCAL_BACKEND",
-            "MONITOR_TOOL_NAME",
             "MUST_FIX_OVERRIDE_KEY",
             "MustFixOverride",
             "LaneConcurrencyOverride",
@@ -3811,7 +3906,6 @@ class TestPackageExportCompleteness:
             "SCOPE_DRIFT_APPROVED_HEAD_KEY",
             "STAGED_EMIT_RESULT_KEY",
             "PendingFixDispatch",
-            "ReviewEngineAllow",
             "PendingOutcome",
             "PrState",
             "ShippedRedEpisode",
@@ -3820,11 +3914,9 @@ class TestPackageExportCompleteness:
             "ReapReason",
             "ReasoningEffort",
             "WorkerEffort",
-            "SandboxMode",
             "ReviewFeedback",
             "Session",
             "SessionInboxMessage",
-            "SessionOrigin",
             "SessionPurpose",
             "SessionStatus",
             "Stage",
@@ -3835,7 +3927,6 @@ class TestPackageExportCompleteness:
             "TicketTask",
             "UnresolvedEntry",
             "UsageLimitAct",
-            "WORKER_PURPOSES",
             "WORKER_TMPDIR_RELATIVE_PATH",
             "WatchedPr",
             "_DEFAULT_OPERATOR_EVENT_TYPES",
@@ -3972,7 +4063,7 @@ class TestParkCommentMarker:
             "posted_at": self._POSTED_AT,
         }
         fields.update(overrides)
-        return ParkCommentMarker(**fields)
+        return ParkCommentMarker.model_validate(fields)
 
     def test_park_comment_marker_round_trips_through_the_reader(self) -> None:
         from cw.models import (
@@ -4574,7 +4665,7 @@ class TestLaunchMarker:
 
         assert marker.start_since_boot_ns is None
         assert marker.boot_id is None
-        assert DEV_QUEUE_SCHEMA_VERSION == 66
+        assert DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_new_shape_round_trips_through_json_on_a_row(self) -> None:
         from cw.models import LaunchMarker
@@ -4841,7 +4932,7 @@ class TestReviewDebtAutoEnqueueConfig:
     """review.debt_autoenqueue (#3045): presence is the toggle; lane validated."""
 
     def test_default_is_absent(self) -> None:
-        cfg = ClientConfig(name="acme", workspace_path="/tmp/ws")
+        cfg = ClientConfig.model_validate({"name": "acme", "workspace_path": "/tmp/ws"})
         assert cfg.review.debt_autoenqueue is None
 
     def test_lane_required_and_non_empty(self) -> None:
@@ -4861,11 +4952,13 @@ class TestReviewDebtAutoEnqueueConfig:
             )
 
     def test_declared_lane_passes(self) -> None:
-        cfg = ClientConfig(
-            name="acme",
-            workspace_path="/tmp/ws",
-            lanes=[LaneConfig(name="default"), LaneConfig(name="debt")],
-            review={"debt_autoenqueue": {"lane": "debt"}},
+        cfg = ClientConfig.model_validate(
+            {
+                "name": "acme",
+                "workspace_path": "/tmp/ws",
+                "lanes": [LaneConfig(name="default"), LaneConfig(name="debt")],
+                "review": {"debt_autoenqueue": {"lane": "debt"}},
+            }
         )
         assert cfg.review.debt_autoenqueue is not None
         assert cfg.review.debt_autoenqueue.lane == "debt"
@@ -4874,11 +4967,13 @@ class TestReviewDebtAutoEnqueueConfig:
         with pytest.raises(
             ValidationError, match=r"review\.debt_autoenqueue\.lane"
         ) as exc:
-            ClientConfig(
-                name="acme",
-                workspace_path="/tmp/ws",
-                lanes=[LaneConfig(name="default")],
-                review={"debt_autoenqueue": {"lane": "debt"}},
+            ClientConfig.model_validate(
+                {
+                    "name": "acme",
+                    "workspace_path": "/tmp/ws",
+                    "lanes": [LaneConfig(name="default")],
+                    "review": {"debt_autoenqueue": {"lane": "debt"}},
+                }
             )
         assert "acme" in str(exc.value)
         assert "default" in str(exc.value)
@@ -4886,28 +4981,34 @@ class TestReviewDebtAutoEnqueueConfig:
     def test_no_lanes_block_fails_even_for_default_lane(self) -> None:
         # Explicit lanes only: the synthesized default must not satisfy the check.
         with pytest.raises(ValidationError, match="none"):
-            ClientConfig(
-                name="acme",
-                workspace_path="/tmp/ws",
-                review={"debt_autoenqueue": {"lane": "default"}},
+            ClientConfig.model_validate(
+                {
+                    "name": "acme",
+                    "workspace_path": "/tmp/ws",
+                    "review": {"debt_autoenqueue": {"lane": "default"}},
+                }
             )
 
     def test_dump_then_revalidate_round_trips(self) -> None:
-        cfg = ClientConfig(
-            name="acme",
-            workspace_path="/tmp/ws",
-            lanes=[LaneConfig(name="debt")],
-            review={"debt_autoenqueue": {"lane": "debt"}},
+        cfg = ClientConfig.model_validate(
+            {
+                "name": "acme",
+                "workspace_path": "/tmp/ws",
+                "lanes": [LaneConfig(name="debt")],
+                "review": {"debt_autoenqueue": {"lane": "debt"}},
+            }
         )
         again = ClientConfig.model_validate(cfg.model_dump(mode="json"))
         assert again.review.debt_autoenqueue == cfg.review.debt_autoenqueue
 
     def test_toggle_is_not_stamped_into_the_context(self) -> None:
-        cfg = ClientConfig(
-            name="acme",
-            workspace_path="/tmp/ws",
-            lanes=[LaneConfig(name="debt")],
-            review={"debt_autoenqueue": {"lane": "debt"}},
+        cfg = ClientConfig.model_validate(
+            {
+                "name": "acme",
+                "workspace_path": "/tmp/ws",
+                "lanes": [LaneConfig(name="debt")],
+                "review": {"debt_autoenqueue": {"lane": "debt"}},
+            }
         )
         assert "debt_autoenqueue" not in str(cfg.review.to_context())
 
@@ -4950,7 +5051,7 @@ class TestWorkerTmpFallbackRetentionConfig:
         from cw.models import OrchestratorConfig
 
         with pytest.raises(ValidationError):
-            OrchestratorConfig(**{field: 0})
+            OrchestratorConfig.model_validate({field: 0})
 
     def test_accepts_one_and_round_trips(self) -> None:
         from cw.models import OrchestratorConfig
@@ -4971,10 +5072,12 @@ class TestToleratedWorktreePaths:
 
     @staticmethod
     def _client(paths: list[str]) -> ClientConfig:
-        return ClientConfig(
-            name="test",
-            workspace_path=Path("/dev/null"),
-            review={"tolerated_worktree_paths": paths},
+        return ClientConfig.model_validate(
+            {
+                "name": "test",
+                "workspace_path": Path("/dev/null"),
+                "review": {"tolerated_worktree_paths": paths},
+            }
         )
 
     def test_default_is_empty(self) -> None:
@@ -5028,10 +5131,12 @@ class TestToleratedWorktreePaths:
 
     def test_unknown_review_key_still_rejected(self) -> None:
         with pytest.raises(ValidationError):
-            ClientConfig(
-                name="test",
-                workspace_path=Path("/dev/null"),
-                review={"tolerated_worktree_paths": [], "bogus": 1},
+            ClientConfig.model_validate(
+                {
+                    "name": "test",
+                    "workspace_path": Path("/dev/null"),
+                    "review": {"tolerated_worktree_paths": [], "bogus": 1},
+                }
             )
 
     def test_not_stamped_into_context(self) -> None:

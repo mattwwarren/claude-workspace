@@ -73,7 +73,9 @@ def _stub_claude_version_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     # runners; neutralise it the same way so healthy-path report.ok holds.
     monkeypatch.setattr(
         "cw.doctor.core._check_codex_capability",
-        lambda: CheckResult("codex-capability", ok=True, detail="0.144.5 (stubbed)"),
+        lambda _clients: CheckResult(
+            "codex-capability", ok=True, detail="0.144.5 (stubbed)"
+        ),
     )
 
 
@@ -159,7 +161,7 @@ class TestDoctorCli:
     ) -> None:
         # Simulate a failing check by stubbing run_doctor to return a failing report.
         monkeypatch.setattr(
-            "cw.cli.maintenance.run_doctor",
+            "cw.cli.maintenance._doctor.run_doctor",
             lambda **_kwargs: DoctorReport(
                 version="0.0.0",
                 checks=[CheckResult("check-fail", ok=False, detail="broken")],
@@ -259,7 +261,9 @@ def test_cw_doctor_cli_reap_timeout_reports_failing_check(
 ) -> None:
     """A reported reap timeout renders in the full report and exits 1 (#2504)."""
     report = DoctorReport(version="0.0.0", checks=[_WEDGE_REAP_FAILURE])
-    monkeypatch.setattr("cw.cli.maintenance.run_doctor", lambda **_kwargs: report)
+    monkeypatch.setattr(
+        "cw.cli.maintenance._doctor.run_doctor", lambda **_kwargs: report
+    )
 
     args = ["doctor", "--reap", *(["--json"] if as_json else [])]
     result = CliRunner().invoke(main, args)
@@ -358,9 +362,9 @@ class TestCheckLinkageHealthy:
                     ),
                     Session(
                         id="sess-b",
-                        name="client/idea",
+                        name="client/impl",
                         client="client",
-                        purpose=SessionPurpose.IDEA,
+                        purpose=SessionPurpose.IMPL,
                         status=SessionStatus.ACTIVE,
                         workspace_path=sample_client.workspace_path,
                     ),
@@ -552,9 +556,9 @@ class TestCheckLinkageDanglingParent:
                     ),
                     Session(
                         id="worker-b",
-                        name="client/idea",
+                        name="client/impl",
                         client="client",
-                        purpose=SessionPurpose.IDEA,
+                        purpose=SessionPurpose.IMPL,
                         status=SessionStatus.ACTIVE,
                         workspace_path=sample_client.workspace_path,
                         parent_session_id="ghost-2",
@@ -638,9 +642,9 @@ class TestCheckLinkageAsymmetric:
                     ),
                     Session(
                         id="orch-b",
-                        name="client/idea",
+                        name="client/impl",
                         client="client",
-                        purpose=SessionPurpose.IDEA,
+                        purpose=SessionPurpose.IMPL,
                         status=SessionStatus.ACTIVE,
                         workspace_path=sample_client.workspace_path,
                     ),
@@ -771,13 +775,11 @@ def _mk_session(
     worker_session_ids: list[str] | None = None,
 ) -> Session:
     """Build a minimal Session for linkage testing."""
-    from cw.models import SessionOrigin
 
     return _make_daemon_session(
         id=sid,
         name=f"client/{sid}",
         client="client",
-        origin=SessionOrigin.USER,
         workspace_path=workspace_path,
         surface_ref=None,
         worktree_path=None,
@@ -905,7 +907,6 @@ def test_doctor_reap_reverts_completed_silent_dev_queue_task(
         DevQueueStore,
         QueueItemStatus,
         Session,
-        SessionOrigin,
         SessionPurpose,
         SessionStatus,
         TicketTask,
@@ -918,7 +919,6 @@ def test_doctor_reap_reverts_completed_silent_dev_queue_task(
         name="client-a/auto-dev/TKT-DR1",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.COMPLETED,
         workspace_path=ClientConfig(
             name="client-a", workspace_path=Path("/tmp/ws")
@@ -1042,10 +1042,10 @@ class TestRunDoctor10Checks:
         assert "daemon-reachable" in names
         assert "ssh-key-loaded" in names
 
-    def test_bypass_disclaimer_warns_when_not_accepted(
+    def test_bypass_disclaimer_optional_when_not_accepted(
         self, monkeypatch: pytest.MonkeyPatch, tmp_config_dir: Path
     ) -> None:
-        """settings.json with {} → bypass-disclaimer is ok=True warn=True."""
+        """settings.json with {} → bypass-disclaimer is ok=True warn=False."""
         self._monkeypatch_paths(
             monkeypatch,
             tmp_config_dir,
@@ -1055,7 +1055,8 @@ class TestRunDoctor10Checks:
         report = run_doctor()
         check = next(c for c in report.checks if c.name == "bypass-disclaimer")
         assert check.ok is True
-        assert check.warn is True
+        assert check.warn is False
+        assert "--dangerously" not in check.detail
 
     def test_bypass_disclaimer_ok_when_accepted(
         self, monkeypatch: pytest.MonkeyPatch, tmp_config_dir: Path
@@ -1413,102 +1414,6 @@ class TestCheckClaudeVersion:
 
 
 # ---------------------------------------------------------------------------
-# _check_codex_capability: thin mapping over codex_capability_diagnosis (#1238)
-# ---------------------------------------------------------------------------
-
-
-class TestCheckCodexCapability:
-    """_check_codex_capability maps the 3-state probe onto a CheckResult.
-
-    Monkeypatches ``cw.doctor.versions.codex_capability_diagnosis`` directly — the
-    subprocess/parse mechanics are covered in test_codex_executor.py.
-    """
-
-    def test_not_found_fails_with_install_hint(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from cw.doctor import _check_codex_capability
-        from cw.executor import CODEX_NOT_FOUND, CodexCapabilityDiagnosis
-
-        monkeypatch.setattr(
-            "cw.doctor.versions.codex_capability_diagnosis",
-            lambda: CodexCapabilityDiagnosis(CODEX_NOT_FOUND, "codex binary not found"),
-        )
-        result = _check_codex_capability()
-        assert result.name == "codex-capability"
-        assert result.ok is False
-        assert "npm install -g @openai/codex" in result.detail
-
-    def test_version_unknown_warns(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from cw.doctor import _check_codex_capability
-        from cw.executor import CODEX_VERSION_UNKNOWN, CodexCapabilityDiagnosis
-
-        monkeypatch.setattr(
-            "cw.doctor.versions.codex_capability_diagnosis",
-            lambda: CodexCapabilityDiagnosis(
-                CODEX_VERSION_UNKNOWN, "could not parse version: garbage"
-            ),
-        )
-        result = _check_codex_capability()
-        assert result.ok is True
-        assert result.warn is True
-        assert "garbage" in result.detail
-
-    def test_probe_timeout_warns_with_hint(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from cw.doctor import _check_codex_capability
-        from cw.executor import CODEX_VERSION_PROBE_TIMEOUT, CodexCapabilityDiagnosis
-
-        monkeypatch.setattr(
-            "cw.doctor.versions.codex_capability_diagnosis",
-            lambda: CodexCapabilityDiagnosis(
-                CODEX_VERSION_PROBE_TIMEOUT, "codex --version timed out (10s)"
-            ),
-        )
-        result = _check_codex_capability()
-        assert result.ok is True
-        assert result.warn is True
-        assert "timed out (10s)" in result.detail
-        assert "`cw dev-queue requeue`" in result.detail
-        assert CODEX_VERSION_PROBE_TIMEOUT in result.detail
-
-    def test_capable_ok_no_warn(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from cw.doctor import _check_codex_capability
-        from cw.executor import CodexCapabilityDiagnosis
-
-        monkeypatch.setattr(
-            "cw.doctor.versions.codex_capability_diagnosis",
-            lambda: CodexCapabilityDiagnosis(None, "0.144.5"),
-        )
-        result = _check_codex_capability()
-        assert result.ok is True
-        assert result.warn is False
-        assert result.detail == "0.144.5"
-
-    def test_run_doctor_includes_codex_capability_check(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_config_dir: Path
-    ) -> None:
-        from cw.executor import CodexCapabilityDiagnosis
-
-        # Stub only claude-version so the REAL _check_codex_capability is wired
-        # into run_doctor; drive its probe via codex_capability_diagnosis.
-        monkeypatch.setattr(
-            "cw.doctor.core._check_claude_version",
-            lambda: CheckResult("claude-version", ok=True, detail="stubbed"),
-        )
-        monkeypatch.setattr(
-            "cw.doctor.versions.codex_capability_diagnosis",
-            lambda: CodexCapabilityDiagnosis(None, "0.144.5"),
-        )
-        report = run_doctor()
-        codex_checks = [c for c in report.checks if c.name == "codex-capability"]
-        assert len(codex_checks) == 1
-        assert codex_checks[0].ok is True
-        assert codex_checks[0].detail == "0.144.5"
-
-
-# ---------------------------------------------------------------------------
 # _check_ssh_key_loaded: diagnostic surfacing of #927's SSH-key preflight
 # gate (#1400)
 # ---------------------------------------------------------------------------
@@ -1573,6 +1478,60 @@ class TestCheckConfigFileLoaderFailure:
         assert result.ok is False
         assert "parse failed" in result.detail
         assert yaml_msg in result.detail
+
+
+class TestCheckConfigFileRemovedLocalBackend:
+    """#3995: ``backend: local`` in clients.yaml is a doctor FAIL naming the removal."""
+
+    def test_removed_backend_is_reported_as_parse_failure(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.config import clients_file
+        from cw.doctor import _check_config_file
+
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        clients_file().write_text(
+            "clients:\n"
+            "  acme:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    pipeline:\n"
+            "      executors:\n"
+            "        impl:\n"
+            "          backend: local\n"
+        )
+        result = _check_config_file()
+        assert result.ok is False
+        assert "parse failed" in result.detail
+        assert "removed (#3995" in result.detail
+
+
+class TestCheckConfigFileRemovedSandboxKey:
+    """#4253: a removed sandbox key in clients.yaml is a doctor FAIL naming it."""
+
+    def test_removed_sandbox_key_is_reported_as_parse_failure(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.config import clients_file
+        from cw.doctor import _check_config_file
+
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        clients_file().write_text(
+            "clients:\n"
+            "  acme:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    pipeline:\n"
+            "      executors:\n"
+            "        review:\n"
+            "          backend: codex\n"
+            "          fix_sandbox_mode: workspace-write\n"
+        )
+        result = _check_config_file()
+        assert result.ok is False
+        assert "parse failed" in result.detail
+        assert "fix_sandbox_mode" in result.detail
+        assert "removed (#4253" in result.detail
 
 
 class TestCheckOrchestratorConfigLoaderFailure:
@@ -1978,13 +1937,12 @@ class TestWedgeTaskRunningCompletedSession:
     ) -> Session:
         from datetime import UTC, datetime
 
-        from cw.models import CompletionReason, SessionOrigin, SessionStatus
+        from cw.models import CompletionReason, SessionStatus
 
         return _make_daemon_session(
             id=sid,
             name="client-a/auto-dev/TST-C1",
             client="client-a",
-            origin=SessionOrigin.USER,
             status=SessionStatus.COMPLETED,
             workspace_path=tmp_path,
             surface_ref=None,
@@ -2564,13 +2522,10 @@ class TestWedgeReapRecipes:
     def _make_session(self, tmp_path: Path, sid: str = "reap-sess") -> Session:
         from datetime import UTC, datetime
 
-        from cw.models import SessionOrigin
-
         return _make_daemon_session(
             id=sid,
             name="client-a/auto-dev/TST-REAP",
             client="client-a",
-            origin=SessionOrigin.USER,
             workspace_path=tmp_path,
             surface_ref="s:0.1",
             worktree_path=None,
@@ -2807,9 +2762,13 @@ class TestWedgeReapRecipes:
             monkeypatch, tmp_config_dir, timeout_on={"phantom-1"}
         )
         routed_calls: list[object] = []
+
+        def _record_routed(findings: object) -> list[str]:
+            routed_calls.append(findings)
+            return []
+
         monkeypatch.setattr(
-            "cw.doctor.wedge.reap.reap_routed_result_findings",
-            lambda findings: routed_calls.append(findings) or [],
+            "cw.doctor.wedge.reap.reap_routed_result_findings", _record_routed
         )
 
         result = _reap_wedge_findings(self._timeout_findings(with_routed=True))
@@ -2861,9 +2820,13 @@ class TestWedgeReapRecipes:
             monkeypatch, tmp_config_dir, timeout_on=set()
         )
         routed_calls: list[object] = []
+
+        def _record_routed(findings: object) -> list[str]:
+            routed_calls.append(findings)
+            return []
+
         monkeypatch.setattr(
-            "cw.doctor.wedge.reap.reap_routed_result_findings",
-            lambda findings: routed_calls.append(findings) or [],
+            "cw.doctor.wedge.reap.reap_routed_result_findings", _record_routed
         )
 
         result = _reap_wedge_findings(self._timeout_findings(with_routed=True))
@@ -3081,7 +3044,7 @@ class TestDoctorJsonMode:
             state_file="/tmp/x.json",
         )
         monkeypatch.setattr(
-            "cw.cli.maintenance.run_doctor",
+            "cw.cli.maintenance._doctor.run_doctor",
             lambda **_kw: __import__(
                 "cw.doctor", fromlist=["DoctorReport"]
             ).DoctorReport(
@@ -3138,7 +3101,7 @@ class TestDoctorJsonMode:
         from cw.cli import main
 
         monkeypatch.setattr(
-            "cw.cli.maintenance.run_doctor",
+            "cw.cli.maintenance._doctor.run_doctor",
             lambda **_kw: __import__(
                 "cw.doctor", fromlist=["DoctorReport"]
             ).DoctorReport(
@@ -3299,9 +3262,9 @@ class TestCheckWorktreePathsSessions:
             ),
             Session(
                 id="eee5",
-                name="client/idea",
+                name="client/impl",
                 client="client",
-                purpose=SessionPurpose.IDEA,
+                purpose=SessionPurpose.IMPL,
                 status=SessionStatus.ACTIVE,
                 workspace_path=tmp_path,
                 worktree_path=None,
@@ -3478,9 +3441,9 @@ class TestCheckWorktreePathsSessions:
             ),
             Session(
                 id="nnn14",
-                name="client/idea",
+                name="client/impl",
                 client="client",
-                purpose=SessionPurpose.IDEA,
+                purpose=SessionPurpose.IMPL,
                 status=SessionStatus.COMPLETED,
                 workspace_path=tmp_path,
                 worktree_path=missing,
@@ -3510,9 +3473,9 @@ class TestCheckWorktreePathsSessions:
             ),
             Session(
                 id="ppp16",
-                name="client/idea",
+                name="client/impl",
                 client="client",
-                purpose=SessionPurpose.IDEA,
+                purpose=SessionPurpose.IMPL,
                 status=SessionStatus.COMPLETED,
                 workspace_path=tmp_path,
                 worktree_path=missing_completed,
@@ -3544,9 +3507,9 @@ class TestCheckWorktreePathsSessions:
             ),
             Session(
                 id="rrr18",
-                name="client/idea",
+                name="client/impl",
                 client="client",
-                purpose=SessionPurpose.IDEA,
+                purpose=SessionPurpose.IMPL,
                 status=SessionStatus.COMPLETED,
                 workspace_path=tmp_path,
                 worktree_path=missing_completed,
@@ -3833,20 +3796,19 @@ class TestCheckTimedOutMerged:
         results = _check_timed_out_merged(state, {})
         assert not any(r.warn for r in results)
 
-    def test_user_origin_skipped(
+    def test_timed_out_worker_without_client_skipped(
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
         tmp_config_dir: Path,
     ) -> None:
-        """USER-origin TIMED_OUT sessions are ignored."""
+        """Without a configured client no merge probe is possible."""
         from datetime import timedelta
 
         from cw.doctor import _check_timed_out_merged
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -3857,7 +3819,6 @@ class TestCheckTimedOutMerged:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.TIMED_OUT,
-            origin=SessionOrigin.USER,
             workspace_path=tmp_path,
             completed_at=datetime.now(UTC) - timedelta(days=1),
         )
@@ -3878,7 +3839,6 @@ class TestCheckTimedOutMerged:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -3889,7 +3849,6 @@ class TestCheckTimedOutMerged:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.TIMED_OUT,
-            origin=SessionOrigin.DAEMON,
             workspace_path=tmp_path,
             completed_at=datetime.now(UTC) - timedelta(days=30),
         )
@@ -3910,7 +3869,6 @@ class TestCheckTimedOutMerged:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -3922,7 +3880,6 @@ class TestCheckTimedOutMerged:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.TIMED_OUT,
-            origin=SessionOrigin.DAEMON,
             workspace_path=tmp_path,
             completed_at=datetime.now(UTC) - timedelta(days=1),
             branch=None,
@@ -4627,10 +4584,10 @@ class TestReapSessionBySelector:
         import contextlib
         from collections.abc import Iterator
 
+        from cw.config import sessions_lock as real_sessions_lock
         from cw.doctor import _reap_session_by_selector, loop_health
 
         seen: list[bool] = []
-        real_sessions_lock = loop_health.sessions_lock
 
         @contextlib.contextmanager
         def _spy(*, bounded: bool = False) -> Iterator[None]:
@@ -4676,7 +4633,6 @@ class TestReapSessionBySelector:
             CwState,
             DevQueueStore,
             QueueItemStatus,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
             TicketTask,
@@ -4695,7 +4651,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
         )
@@ -4732,7 +4687,6 @@ class TestReapSessionBySelector:
             CwState,
             DevQueueStore,
             QueueItemStatus,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
             TicketTask,
@@ -4751,7 +4705,6 @@ class TestReapSessionBySelector:
             client="client-b",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
         )
         save_state(CwState(sessions=[sess]))
@@ -4792,7 +4745,6 @@ class TestReapSessionBySelector:
             DevQueueStore,
             QueueItemStatus,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
             TicketTask,
@@ -4809,7 +4761,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
         )
@@ -4870,7 +4821,6 @@ class TestReapSessionBySelector:
             CwState,
             DevQueueStore,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -4881,7 +4831,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.COMPLETED,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
         )
         save_state(CwState(sessions=[sess]))
@@ -4909,7 +4858,6 @@ class TestReapSessionBySelector:
             CwState,
             DevQueueStore,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -4927,7 +4875,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
         )
@@ -4956,7 +4903,6 @@ class TestReapSessionBySelector:
             CwState,
             DevQueueStore,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -4972,7 +4918,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.BACKGROUNDED,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
         )
@@ -5004,7 +4949,6 @@ class TestReapSessionBySelector:
             OrchestratorEventType,
             QueueItemStatus,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
             TicketTask,
@@ -5021,7 +4965,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
         )
@@ -5085,7 +5028,6 @@ class TestReapSessionBySelector:
             DevQueueStore,
             OrchestratorEventType,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -5101,7 +5043,6 @@ class TestReapSessionBySelector:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.COMPLETED,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
         )
@@ -5237,6 +5178,25 @@ class TestCheckProjectConfigs:
         # #2701: the absent-file WARN is unchanged; it carries no settle note.
         assert "cw store" not in detail
 
+    @pytest.mark.parametrize(
+        ("content", "warns"),
+        [
+            pytest.param("pr:\n  auto_merge: false\n", True, id="what-init-writes"),
+            pytest.param("pr:\n  tool: gh\nbase: x\n", False, id="other-keys-too"),
+            pytest.param("{}\n", False, id="empty-mapping"),
+        ],
+    )
+    def test_only_a_pr_only_config_without_tracking_warns(
+        self, tmp_path: Path, content: str, warns: bool
+    ) -> None:
+        from cw.doctor import _check_project_configs
+
+        cfg_dir = tmp_path / ".claude"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "project-config.yaml").write_text(content, encoding="utf-8")
+        results = _check_project_configs({"client-a": self._client(tmp_path)})
+        assert (results[0].ok, results[0].warn) == (warns, warns)
+
     def test_malformed_yaml_fails(self, tmp_path: Path) -> None:
         from cw.doctor import _check_project_configs
 
@@ -5350,8 +5310,12 @@ class TestCheckProjectConfigs:
 
     @pytest.mark.parametrize(
         ("convergence", "backend"),
-        [("clean", "local"), ("clean", "opencode"), ("blocking", "opencode")],
-        ids=["clean-local", "clean-opencode", "blocking-opencode"],
+        [
+            ("clean", "some-future-backend"),
+            ("clean", "opencode"),
+            ("blocking", "opencode"),
+        ],
+        ids=["clean-unrecognized", "clean-opencode", "blocking-opencode"],
     )
     def test_run_doctor_includes_review_convergence_checks(
         self,
@@ -5361,11 +5325,10 @@ class TestCheckProjectConfigs:
         convergence: str,
         backend: str,
     ) -> None:
-        """A clean ``local`` lane FAILs doctor (#2797), a clean opencode lane is
-        OK (#2806), and a blocking lane adds nothing.
+        """A clean unrecognized-backend lane FAILs doctor (#2797), a clean
+        opencode lane is OK (#2806), and a blocking lane adds nothing.
         """
         from cw.models import (
-            LOCAL_BACKEND,
             OPENCODE_BACKEND,
             ClientConfig,
             Stage,
@@ -5396,7 +5359,7 @@ class TestCheckProjectConfigs:
             return
         (check,) = checks
         assert check.name == "review-convergence/client-a/default"
-        if backend == LOCAL_BACKEND:
+        if backend == "some-future-backend":
             assert check.ok is False
             assert report.ok is False
             return
@@ -5476,15 +5439,15 @@ class TestCheckProjectConfigs:
             ensure_workspaces=True,
         )
 
-    def test_cli_doctor_fails_on_a_clean_local_review_lane(
+    def test_cli_doctor_fails_on_a_clean_unrecognized_backend_review_lane(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         tmp_config_dir: Path,
     ) -> None:
-        """#2797: a clean ``local`` lane's FAIL reaches ``cw doctor`` and its exit."""
+        """#2797: a clean unrecognized-backend lane's FAIL reaches ``cw doctor``."""
         _stub_claude_version_ok(monkeypatch)
-        self._write_clean_review_lane(tmp_path, "local")
+        self._write_clean_review_lane(tmp_path, "some-future-backend")
 
         result = CliRunner().invoke(main, ["doctor"])
 
@@ -5673,13 +5636,11 @@ class TestWedgeDeadSessionBlockedOnUser:
         sid: str,
         surface_ref: str | None = "s:dead.1",
     ) -> Session:
-        from cw.models import SessionOrigin
 
         return _make_daemon_session(
             id=sid,
             name=f"client-a/auto-dev/{sid}",
             client="client-a",
-            origin=SessionOrigin.USER,
             workspace_path=Path("/tmp/ws"),
             surface_ref=surface_ref,
             worktree_path=None,
@@ -7370,7 +7331,6 @@ class TestWedgeActiveNoDaemonEntry:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -7394,7 +7354,6 @@ class TestWedgeActiveNoDaemonEntry:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
             started_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -7500,7 +7459,6 @@ class TestWedgeActiveNoDaemonEntry:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -7528,7 +7486,6 @@ class TestWedgeActiveNoDaemonEntry:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=Path("/tmp/ws"),
             surface_ref="s:noticket.1",
             started_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -7591,7 +7548,7 @@ class TestWedgeActiveNoDaemonEntry:
 
         from cw.config import save_state
         from cw.exceptions import HookContextConflictError
-        from cw.models import CwState, SessionOrigin
+        from cw.models import CwState
         from cw.native_daemon import FakeNativeDaemonClient
         from cw.spawn import _write_hook_context
 
@@ -7632,7 +7589,6 @@ class TestWedgeActiveNoDaemonEntry:
                 client="client-a",
                 purpose="impl",
                 ticket_id="new-sess",
-                origin=SessionOrigin.DAEMON,
             )
 
         # Reap the phantom
@@ -7646,7 +7602,6 @@ class TestWedgeActiveNoDaemonEntry:
             client="client-a",
             purpose="impl",
             ticket_id="new-sess-2",
-            origin=SessionOrigin.DAEMON,
         )
 
 
@@ -8480,7 +8435,7 @@ class TestWedgeActiveNullLivenessOrphan:
 
     @pytest.mark.parametrize(
         ("backend", "executor_name"),
-        [("local", "aider"), ("opencode", "opencode")],
+        [("opencode", "opencode")],
     )
     def test_fire_and_forget_backend_recipe_names_stop_then_close(
         self,
@@ -8489,7 +8444,7 @@ class TestWedgeActiveNullLivenessOrphan:
         backend: str,
         executor_name: str,
     ) -> None:
-        """aider/opencode: ``cw spawn close`` alone leaves the process running
+        """opencode: ``cw spawn close`` alone leaves the process running
         (#2663), so the recipe names stopping it BEFORE the close."""
         state, queue = self._seed(
             tmp_config_dir,
@@ -8677,15 +8632,12 @@ class TestWedgeActiveNullLivenessOrphan:
         assert f"cw spawn close {_CLASS9_SID}" in findings[0].recipe
         self._assert_untouched()
 
-    def test_non_daemon_origin_not_flagged(
-        self, tmp_config_dir: Path, tmp_path: Path
-    ) -> None:
-        from cw.models import SessionOrigin
+    def test_worker_flagged(self, tmp_config_dir: Path, tmp_path: Path) -> None:
 
-        sess = self._make_session(tmp_path, origin=SessionOrigin.USER)
+        sess = self._make_session(tmp_path)
         state, queue = self._seed(tmp_config_dir, tmp_path, [sess], [self._make_task()])
 
-        assert self._check(state, queue) == []
+        assert self._check(state, queue)
 
     def test_reap_wedge_findings_leaves_class9_untouched(
         self, tmp_config_dir: Path, tmp_path: Path

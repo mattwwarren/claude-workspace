@@ -2,26 +2,28 @@
 
 :func:`_resolve_stop_under_lock` is the only place the Stop hook takes
 ``sessions_lock``: the whole ``with sessions_lock():`` block -- session
-lookup, idempotency and stale-hook guards, the USER-origin IDLE mark
-(:func:`_handle_user_origin_stop`), and the headless resolution -- lives here
+lookup, idempotency and stale-hook guards, and the headless resolution live here
 as one unit, and this is the only submodule that imports ``sessions_lock`` or
 ``load_state``. It also hosts the lockless pre-lock step
 (:func:`_prepare_sentinel_before_lock`, #2566): a session snapshot read with
-no lock held, then the transcript parse and scope git, so the locked section
-never runs a subprocess (ADR-0019). A sibling step
+no lock held (:func:`_peek_session_for_stop`, also the #4034 session lookup),
+then the transcript parse and scope git, so the locked section never runs a
+subprocess (ADR-0019). A sibling step
 (:func:`_prepare_usage_before_lock`, #4101) reads the claude-native transcript
 usage the same way, so ``headless`` can record it in the COMPLETED
-``save_state``. Imports ``headless``, ``sentinel`` and ``usage_prepare``.
+``save_state``. Skips return a typed :class:`_StopSkipped` (#4034). Imports
+``_constants``, ``headless``, ``sentinel`` and ``usage_prepare``.
 Split out of the flat ``cli/stop_hook.py`` (#2496).
 """
 
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NamedTuple
 
-from cw.cli.stop_hook._constants import _LOGGER_NAME
+from cw.cli.stop_hook._constants import _LOGGER_NAME, StopEarlyReturn
 from cw.cli.stop_hook.headless import _resolve_and_complete_headless_session
 from cw.cli.stop_hook.sentinel import (
     _prepare_headless_sentinel,
@@ -30,49 +32,25 @@ from cw.cli.stop_hook.sentinel import (
 from cw.cli.stop_hook.usage_prepare import _prepare_claude_usage
 from cw.config import (
     load_state,
-    save_state,
     sessions_lock,
 )
 from cw.exceptions import CwError
-from cw.models import TERMINAL_SESSION_STATUSES, SessionOrigin, SessionStatus
-from cw.reconcile import _has_terminal_sentinel
+from cw.models import TERMINAL_SESSION_STATUSES, SessionStatus
+from cw.reconcile import _has_terminal_sentinel, impl_branch_verdicts_for_session
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
     from cw.cli.stop_hook.headless import _HeadlessResolution
     from cw.cli.stop_hook.sentinel import _PreparedSentinel
-    from cw.models import CwState, Session
+    from cw.models import Session
     from cw.models.usage import SessionUsage
 
 logger = logging.getLogger(_LOGGER_NAME)
 
-# A Stop on a session in any of these is an idempotent no-op. Add IDLE because
-# a USER-origin session reaches it on every Stop, but keep the canonical
-# terminal-status set as the source of truth for the other members.
+# Duplicate Stop hooks for idle and terminal workers are idempotent.
 _SETTLED_STATUSES = TERMINAL_SESSION_STATUSES | frozenset({SessionStatus.IDLE})
 _HEADLESS_CONTEXT_KEY = "headless"
-
-
-def _handle_user_origin_stop(
-    state: CwState,
-    session: Session,
-    claude_session_id: object,
-) -> bool:
-    """Handle a Stop hook for a USER-origin (interactive) session.
-
-    Issue #165 Phase B: mark an ACTIVE session IDLE (no SESSION_COMPLETED,
-    no daemon stop). A non-ACTIVE session is left untouched. Returns True
-    when the caller should stop processing (always, for USER origin).
-    """
-    if session.status != SessionStatus.ACTIVE:
-        # BACKGROUNDED (or any non-ACTIVE state) — silent no-op so a
-        # Stop hook firing on a session the user has explicitly
-        # parked doesn't flip its status.
-        return True
-    session.status = SessionStatus.IDLE
-    if isinstance(claude_session_id, str):
-        session.claude_session_id = claude_session_id
-    save_state(state)
-    return True
 
 
 class _LockedStop(NamedTuple):
@@ -81,6 +59,56 @@ class _LockedStop(NamedTuple):
     session: Session
     claude_session_id: object
     resolution: _HeadlessResolution
+
+
+def _headless_context(context: dict[str, object]) -> bool:
+    """True when the hook context marks a headless dispatch session."""
+    return bool(context.get(_HEADLESS_CONTEXT_KEY))
+
+
+class _StopSkipped(NamedTuple):
+    """A locked-section skip: why, and the session as it was decided (#4034).
+
+    ``session`` is ``None`` only for ``SESSION_NOT_FOUND``. A NamedTuple is
+    always truthy, so callers discriminate with ``isinstance``.
+    """
+
+    reason: StopEarlyReturn
+    session: Session | None
+
+
+def _peek_session_for_stop(cw_session_id: str) -> Session | None:
+    """Lockless snapshot of one session; ``None`` when absent or unreadable.
+
+    ``save_state`` writes atomically, so the read is never torn (#2566). A
+    failed read is logged at WARNING, never raised. Used by the pre-lock
+    sentinel step and by ``signal_stop``'s own snapshot, which serves the
+    #4595 foreign-hook check and the #4034 pre-lock early-return records.
+    """
+    try:
+        return next((s for s in load_state().sessions if s.id == cw_session_id), None)
+    except (OSError, ValueError, CwError):
+        logger.warning(
+            "session=%s pre-lock session snapshot failed; headless sentinel "
+            "will be parsed in-lock without scope verification",
+            cw_session_id,
+            exc_info=True,
+        )
+        return None
+
+
+def _is_foreign_hook(session: Session, claude_session_id: object) -> bool:
+    """True when this Claude Stop hook cannot belong to *session*.
+
+    Two cases: the hook's Claude UUID does not start with the session's
+    ``surface_ref`` (#285), or the session is a local executor's (it has a
+    liveness handle), which is not a Claude worker at all (#4595).
+    """
+    return session.local_liveness is not None or (
+        isinstance(claude_session_id, str)
+        and session.surface_ref is not None
+        and not claude_session_id.startswith(session.surface_ref)
+    )
 
 
 def _prepare_sentinel_before_lock(
@@ -107,25 +135,10 @@ def _prepare_sentinel_before_lock(
     cannot be read -- logged, never raised, so the locked section still
     harvests the sentinel, without scope verification.
     """
-    if not context.get(_HEADLESS_CONTEXT_KEY):
+    if not _headless_context(context):
         return None
-    try:
-        snapshot = next(
-            (s for s in load_state().sessions if s.id == cw_session_id), None
-        )
-    except (OSError, ValueError, CwError):
-        logger.warning(
-            "session=%s pre-lock session snapshot failed; headless sentinel "
-            "will be parsed in-lock without scope verification",
-            cw_session_id,
-            exc_info=True,
-        )
-        return None
-    if (
-        snapshot is None
-        or snapshot.origin is not SessionOrigin.DAEMON
-        or snapshot.status in _SETTLED_STATUSES
-    ):
+    snapshot = _peek_session_for_stop(cw_session_id)
+    if snapshot is None or snapshot.status in _SETTLED_STATUSES:
         return None
     if (
         _has_terminal_sentinel(snapshot)
@@ -145,6 +158,29 @@ def _defers_without_sentinel(prepared: _PreparedSentinel | None) -> bool:
     "not prepared" and never defers here.
     """
     return prepared is not None and prepared.sentinel is None
+
+
+def _impl_branch_verdicts_before_lock(
+    context: dict[str, object],
+    *,
+    cw_session_id: str,
+    prepared: _PreparedSentinel | None,
+) -> AbstractContextManager[None]:
+    """Probe the session's IMPL branch for a conflict with no lock held (#4145).
+
+    The locked section routes a claude-native completion through the
+    ``branch_behind_main`` gate, which reads a precomputed verdict and runs no
+    git there (ADR-0019). This step computes that verdict first, for a headless
+    Stop that will route a sentinel, and returns the context manager that
+    installs it around the locked section. A non-headless Stop, or one that
+    defers for want of a sentinel, gets a no-op and runs no git. The returned
+    manager is built here, so no git runs when the ``with`` enters it.
+    """
+    if not _headless_context(context) or _defers_without_sentinel(prepared):
+        return nullcontext()
+    return impl_branch_verdicts_for_session(
+        str(context.get("ticket_id")), cw_session_id
+    )
 
 
 def _prepare_usage_before_lock(
@@ -183,11 +219,7 @@ def _prepare_usage_before_lock(
             exc_info=True,
         )
         return None
-    if (
-        snapshot is None
-        or snapshot.origin is not SessionOrigin.DAEMON
-        or snapshot.status in _SETTLED_STATUSES
-    ):
+    if snapshot is None or snapshot.status in _SETTLED_STATUSES:
         return None
     try:
         return _prepare_claude_usage(
@@ -210,12 +242,14 @@ def _resolve_stop_under_lock(
     cwd_value: str,
     cw_session_id: str,
     complete_session: bool,
-) -> _LockedStop | None:
+) -> _LockedStop | _StopSkipped:
     """Look up the session and resolve this Stop under ``sessions_lock``.
 
-    Returns ``None`` when ``signal_stop`` has nothing further to do: no such
-    session, an already-settled one (idempotency guard), a stale hook, or a
-    USER-origin session (marked IDLE here). Extracted from ``signal_stop``
+    Returns a typed :class:`_StopSkipped` when ``signal_stop`` has nothing
+    further to do: no such session, an already-settled one (idempotency
+    guard), or a stale hook. The
+    caller records it after the lock releases (#4034); nothing is emitted
+    under the lock. Extracted from ``signal_stop``
     (#2458) to keep it under the branch/return caps.
 
     #2566: the headless transcript sentinel is parsed and scope-verified by
@@ -242,13 +276,20 @@ def _resolve_stop_under_lock(
         ticket_id_value=ticket_id_value,
         will_complete=complete_session and not _defers_without_sentinel(prepared),
     )
+    # #4145: bound before the `with`, so the conflict probe's git runs with no
+    # lock held; the statement only installs the verdict it computed.
+    verdicts = _impl_branch_verdicts_before_lock(
+        context, cw_session_id=cw_session_id, prepared=prepared
+    )
     # Why not mutate_state: dual-lock (dev_queue_lock nested at the TIMED_OUT path).
     # The daemon.stop() network call runs in signal_stop after this lock releases.
-    with sessions_lock():
+    with sessions_lock(), verdicts:
         state = load_state()
         session = next((s for s in state.sessions if s.id == cw_session_id), None)
-        if session is None or session.status in _SETTLED_STATUSES:
-            return None
+        if session is None:
+            return _StopSkipped(StopEarlyReturn.SESSION_NOT_FOUND, None)
+        if session.status in _SETTLED_STATUSES:
+            return _StopSkipped(StopEarlyReturn.SESSION_SETTLED, session)
 
         # Issue #285: stale-hook guard. When dispatch reuses a worktree for a
         # blocked→retry sequence, spawn_create_impl overwrites cw-context.json with
@@ -259,25 +300,14 @@ def _resolve_stop_under_lock(
         # apply that sentinel to the new session's task, reverting it to PENDING.
         # Fix: drop any DAEMON-origin hook whose Claude UUID doesn't match this
         # session's surface_ref (the 8-char prefix stored at spawn time).
-        # USER-origin sessions are interactive and never have cw-context.json
-        # overwritten by dispatch, so the guard does not apply to them.
-        if (
-            session.origin is SessionOrigin.DAEMON
-            and isinstance(claude_session_id, str)
-            and session.surface_ref is not None
-            and not claude_session_id.startswith(session.surface_ref)
-        ):
-            return None
-
-        # Issue #165 Phase B: USER-origin sessions are interactive — the Stop
-        # hook fires at every agent turn but the human is still driving. Mark
-        # IDLE so wait loops / daemon triggers can react, but do NOT emit
-        # SESSION_COMPLETED (no dev_queue task to retire) and do NOT call
-        # native_daemon.stop (no roster entry to clean up). DAEMON-origin
-        # falls through to the existing COMPLETED transition below.
-        if session.origin is SessionOrigin.USER:
-            _handle_user_origin_stop(state, session, claude_session_id)
-            return None
+        #
+        # #4595: a session with a local liveness handle (codex, opencode) is not
+        # a Claude worker, so a Claude Stop hook in its worktree (a `claude -p`
+        # reviewer loading a leftover settings.local.json) never belongs to it.
+        # signal_stop applies the same check before its pre-lock effects; this
+        # one is authoritative.
+        if _is_foreign_hook(session, claude_session_id):
+            return _StopSkipped(StopEarlyReturn.STALE_CLAUDE_SESSION, session)
 
         # Issue #176 Layer 1: headless backstop.
         #
@@ -299,9 +329,7 @@ def _resolve_stop_under_lock(
         # when dispatch launches a /auto-dev session. Absent (or False) for legacy
         # sessions and non-headless daemon sessions — those fall through to the
         # normal COMPLETED path unchanged.
-        is_headless = session.origin is SessionOrigin.DAEMON and bool(
-            context.get(_HEADLESS_CONTEXT_KEY)
-        )
+        is_headless = bool(context.get(_HEADLESS_CONTEXT_KEY))
         now = datetime.now(UTC)
 
         # Resolves the sentinel, routes it through the #251 staged-advance

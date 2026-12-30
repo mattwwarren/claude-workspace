@@ -30,9 +30,7 @@ class EngineContext:
     """What an engine round needs from the worker's context file."""
 
     skill: str
-    guarded_paths: tuple[str, ...]
     ticket_id: str | None
-    client: str | None
     default_branch: str
 
 
@@ -62,15 +60,6 @@ def load_context_object(context_path: Path) -> dict[str, object]:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
-
-
-def _guarded(engine: object) -> tuple[str, ...]:
-    if not isinstance(engine, Mapping):
-        return ()
-    raw = engine.get("guarded_paths", [])
-    if not isinstance(raw, list):
-        return ()
-    return tuple(str(item) for item in raw)
 
 
 def _default_branch(data: Mapping[str, object], explicit: str | None) -> str:
@@ -106,11 +95,8 @@ def read_engine_context(
         msg = error or f"no review.engine in {context_path}"
         raise CwError(msg)
     ticket = data.get("ticket_id")
-    client = data.get("client")
     return EngineContext(
         skill=skill,
-        guarded_paths=_guarded(review.get("engine")),
         ticket_id=ticket if isinstance(ticket, str) else None,
-        client=client if isinstance(client, str) else None,
         default_branch=_default_branch(data, default_branch),
     )

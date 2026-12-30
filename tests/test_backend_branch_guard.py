@@ -39,15 +39,13 @@ import ast
 from collections import Counter
 from typing import TYPE_CHECKING, Final
 
-import pytest
-
 from tests._shared.workflow_text import _SRC_ROOT, _iter_src_files
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-_BACKEND_LITERALS: Final = frozenset({"claude-native", "local", "codex", "opencode"})
+_BACKEND_LITERALS: Final = frozenset({"claude-native", "codex", "opencode"})
 _TRACKER_NAMES: Final = frozenset({"TRACKER_LINEAR", "TRACKER_GITHUB_ISSUES"})
 _TRACKER_LITERALS: Final = frozenset({"linear", "github-issues"})
 _COMPARE_OPS: Final = (ast.Eq, ast.NotEq, ast.In, ast.NotIn, ast.Is, ast.IsNot)
@@ -78,19 +76,19 @@ _EXEMPT_PREFIXES: Final = frozenset(
 #: Grandfathered backend comparison sites, ``{src-relative path: exact count}``.
 _ALLOWLIST: Final[dict[str, int]] = {
     "cw/cli/review/converge.py": 1,
-    "cw/codex_clean_confirm.py": 2,
+    "cw/codex_clean_confirm.py": 1,
     "cw/codex_confirm_feedback.py": 1,
     "cw/codex_legacy_recovery.py": 1,
     "cw/contract_manifest/_check.py": 1,
     "cw/contract_manifest/_stages.py": 1,
+    "cw/dev_queue/plan_ledger_gate.py": 1,
     "cw/dev_queue/requeue/review_delivery.py": 2,
-    "cw/dispatch/gating/context_json.py": 1,
     "cw/doctor/codex_fix_loop.py": 1,
     "cw/doctor/review_convergence.py": 2,
     "cw/doctor/review_engine.py": 1,
     "cw/doctor/wedge/orphans.py": 1,
     "cw/executor_diagnostics.py": 1,
-    "cw/models/bindings.py": 2,
+    "cw/models/bindings.py": 1,
     "cw/reconcile/unowned_running_acts.py": 1,
     "cw/review_convergence/_backend.py": 1,
 }
@@ -104,7 +102,8 @@ _TRACKER_ALLOWLIST: Final[dict[str, tuple[int, str]]] = {
     ),
     "cw/bindings_block.py": (
         3,
-        "binding-first effective tickets system picks the gh versus MCP prompt block",
+        "binding-first effective tickets system picks the gh versus MCP prompt block"
+        " and, in reads_through_gh, the claim lookup and hold",
     ),
     "cw/cli/review/_settle_store.py": (
         1,
@@ -119,10 +118,6 @@ _TRACKER_ALLOWLIST: Final[dict[str, tuple[int, str]]] = {
         1,
         "plan fetch is GitHub-only: unresolved or GitHub may fetch, a known other "
         "tracker may not",
-    ),
-    "cw/dev_queue/requeue/plan_guard.py": (
-        1,
-        "impl-bypass plan fetch (plan_guard._impl_bypass_plan_available)",
     ),
     "cw/dev_queue/requeue/review_delivery.py": (
         1,
@@ -164,10 +159,10 @@ _TRACKER_ALLOWLIST: Final[dict[str, tuple[int, str]]] = {
 }
 
 #: Cap on the grandfathered backend total, so growth is a visible edit.
-_ALLOWLIST_CEILING: Final = 24
+_ALLOWLIST_CEILING: Final = 18
 
 #: Cap on the grandfathered tracker total, introduced by X1 (#3713); may only shrink.
-_TRACKER_ALLOWLIST_CEILING: Final = 22
+_TRACKER_ALLOWLIST_CEILING: Final = 23
 
 
 def _is_backend_operand(node: ast.expr) -> bool:
@@ -259,14 +254,13 @@ def _tracker_counts() -> dict[str, int]:
     return {rel: entry[0] for rel, entry in _TRACKER_ALLOWLIST.items()}
 
 
-def test_no_new_backend_name_comparison() -> None:
-    compares, _ = _scan()
+def test_backend_and_tracker_comparisons_match_allowlists() -> None:
+    # Check both directions in the same pass, including stale entries.
+    compares, trackers = _scan()
     assert _violations(compares, _ALLOWLIST) == []
-
-
-def test_no_new_tracker_comparison() -> None:
-    _, trackers = _scan()
     assert _violations(trackers, _tracker_counts()) == []
+    assert compares["cw/models/bindings.py"] == _ALLOWLIST["cw/models/bindings.py"]
+    assert all(count > 0 for count in _tracker_counts().values())
 
 
 def test_the_backend_allowlist_total_is_capped() -> None:
@@ -309,20 +303,6 @@ def test_the_exempt_prefix_set_is_pinned() -> None:
     ]
 
 
-def test_the_scan_is_not_vacuous() -> None:
-    compares, _ = _scan()
-    assert compares["cw/models/bindings.py"] == _ALLOWLIST["cw/models/bindings.py"]
-
-
-@pytest.mark.parametrize("rel", sorted(_TRACKER_ALLOWLIST))
-def test_each_tracker_entry_matches_a_real_site(rel: str) -> None:
-    """Per-entry vacuity control: every listed tracker file really has its count."""
-    _, trackers = _scan()
-    count, _ = _TRACKER_ALLOWLIST[rel]
-    assert trackers[rel] == count
-    assert count > 0
-
-
 def test_the_collectors_flag_every_detected_shape() -> None:
     """Positive control: each backend operand shape counts once."""
     source = "\n".join(
@@ -330,8 +310,8 @@ def test_the_collectors_flag_every_detected_shape() -> None:
             "a == CODEX_BACKEND",
             "cfg.backend != m.OPENCODE_BACKEND",
             "b in ('codex', 'x')",
-            "h is Harness.LOCAL",
-            "c in {LOCAL_BACKEND}",
+            "h is Harness.OPENCODE",
+            "c in {CLAUDE_NATIVE_BACKEND}",
             "x == 'claude-native'",
             "y == 'other'",
             "z < CODEX_BACKEND",

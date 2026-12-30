@@ -120,13 +120,11 @@ def _resolve_disposition_drift_check_enabled(
 
     Two levels, not three: a non-``None``
     ``LaneConfig.disposition_drift_check_enabled`` for the task's lane wins,
-    otherwise ``OrchestratorConfig.disposition_drift_check_enabled``, which
-    defaults ``True``. Shaped on
-    ``cw.cli.guard_busy_wait._resolve_settings``' lane-then-global
-    fallthrough rather than on :func:`_resolve_claim_tier_enabled`'s
-    master-switch-then-lane-then-floor shape, because there is neither a
-    separate kill switch nor a hardcoded floor for a check that defaults on —
-    a floor would be the opposite of fail-safe here.
+    otherwise ``OrchestratorConfig.disposition_drift_check_enabled``, which defaults
+    ``True``. A lane-then-global fallthrough rather than
+    :func:`_resolve_claim_tier_enabled`'s master-switch-then-lane-then-floor shape,
+    because there is neither a separate kill switch nor a hardcoded floor for a
+    check that defaults on — a floor would be the opposite of fail-safe here.
 
     Resolved beside the claim tier, from the same three already-loaded
     objects, so the two are in hand together at the one point a refusal can

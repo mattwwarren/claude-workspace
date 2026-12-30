@@ -34,7 +34,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionStatus,
     Stage,
     StageExecutorConfig,
@@ -196,9 +195,8 @@ class TestAdopt:
             {"status": SessionStatus.COMPLETED},
             {"status": SessionStatus.TIMED_OUT},
             {"status": SessionStatus.ACTIVE, "surface_ref": "0000abcd"},
-            {"origin": SessionOrigin.USER},
         ],
-        ids=["completed", "timed_out", "active", "user_origin"],
+        ids=["completed", "timed_out", "active"],
     )
     def test_adopts_whatever_the_session_status_or_origin(
         self, client_cfg: ClientConfig, overrides: dict[str, object]

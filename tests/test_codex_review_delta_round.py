@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 import pytest
 
 from cw.claude_review import FakeClaudeRunner, run_claude_review
-from cw.claude_review.core import _CLAUDE_CAPABILITY
 from cw.codex_review import _prepare_review_pass, run_review
+from cw.codex_review._context import _DELTA_MODE_MARKER
 from cw.codex_review._context._prompt_render import (
     _build_reviewer_prompt,
     branch_context_cost,
@@ -36,7 +36,7 @@ from cw.codex_review._shard import (
 )
 from cw.codex_runner import FakeCodexRunner
 from cw.merge_probe import merge_tree
-from cw.review_convergence import ResolutionSpec
+from cw.review_convergence import AUTOFIX_KIND, ResolutionSpec
 from cw.review_findings import CapturedDiff
 from tests import _git_sandbox
 from tests._codex_review_helpers import (
@@ -147,8 +147,6 @@ def _prepared(resolved: _Resolved, session_id: str) -> _ReviewPassInputs:
         resolved.repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id=session_id,
         resolution=resolved.spec,
     )
 
@@ -233,8 +231,6 @@ class TestPrepareReviewPass:
                 resolved.repo,
                 "main",
                 config_branch="main",
-                runner=runner,
-                session_id="resolution-exclusive",
                 delta_from_sha=resolved.spec.branch_tip,
                 resolution=resolved.spec,
             )
@@ -251,8 +247,6 @@ class TestPrepareReviewPass:
             resolved.repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="resolution-no-spec",
         )
 
         assert dict(prepared.branch_context) == {}
@@ -289,15 +283,20 @@ def _prompt(
 #: intended prompt change.
 # Re-captured ON PURPOSE by #3996: the shared output-schema rules now carry the
 # severity bar and the trigger rule, so these values are no longer the
-# pre-#2980 capture above.
+# pre-#2980 capture above. Re-captured on purpose by #4253: the review
+# prompt no longer claims a read-only sandbox. #4393 replaced both probe
+# variants with a common conditional repository-read instruction. The claude
+# entry was re-captured by #4595: its prompt no longer claims a tool limit.
+# The codex entry was re-captured on purpose by #4594: its prompt now carries
+# ``CW_POSTS_RULE``, and nothing else in it changed.
 _GOLDEN = {
     "codex": (
-        4337,
-        "2e7bffc631f16f56c0fce3c8a0414f52eec9fecab0bae3878f792dd41bbda14d",
+        4807,
+        "d3850c963b9da2532f82edd7de8dfe3cd1a02751870fa4367f42efe6a39357ae",
     ),
     "claude": (
-        4860,
-        "b14adda4f2b2c64aec07eb2f760cfaaf830cbb55826a48a92b8863fc0517ec54",
+        4475,
+        "be2d442b31b012561c1c7e8cb2501860d66c9e58304403fa19383c3121e4a6b1",
     ),
 }
 
@@ -310,9 +309,7 @@ def _digest(text: str) -> tuple[int, str]:
 
 class TestPromptRegression:
     @pytest.mark.parametrize("backend", sorted(_GOLDEN))
-    def test_a_prompt_without_context_matches_the_pre_change_golden(
-        self, backend: str
-    ) -> None:
+    def test_a_prompt_without_context_matches_the_golden(self, backend: str) -> None:
         assert _digest(_prompt(["x.py"], backend=backend)) == _GOLDEN[backend]
 
     def test_a_prompt_without_context_is_byte_identical(self) -> None:
@@ -397,9 +394,6 @@ class TestClaudePromptLimit:
             resolved.repo,
             "main",
             config_branch="main",
-            runner=None,
-            session_id="resolution-claude-limit",
-            capability=_CLAUDE_CAPABILITY,
             backend="claude",
             resolution=resolved.spec,
         )
@@ -529,3 +523,70 @@ class TestForwarding:
         # #3038: the real name travels separately from the pinned diff base.
         assert seen["config_branch"] == "main"
         assert seen["backend"] == "claude"
+
+
+def _autofix_spec(make_git_repo: Callable[[str], Path], name: str) -> _Resolved:
+    """A clean commit, then a plain commit formatting it: an autofix spec (#3729)."""
+    repo = make_git_repo(name)
+    commit_tracked_file(repo, "mod.py", "x=1\ny=2\n")
+    clean = git_in(repo, "rev-parse", "HEAD")
+    commit_tracked_file(repo, "mod.py", "x = 1\ny = 2\n")
+    head = git_in(repo, "rev-parse", "HEAD")
+    spec = ResolutionSpec(
+        merge="",
+        conflicted_tree=git_in(repo, "rev-parse", f"{clean}^{{tree}}"),
+        resolved_tree=git_in(repo, "rev-parse", f"{head}^{{tree}}"),
+        reviewed_sha=head,
+        branch_base="",
+        branch_tip="",
+        paths=("mod.py",),
+        kind=AUTOFIX_KIND,
+    )
+    return _Resolved(repo, spec)
+
+
+class TestAutofixKind:
+    """An autofix spec is a delta pass over clean-tree to head-tree, no context."""
+
+    @pytest.mark.parametrize("backend", ["codex", "claude"])
+    def test_the_pass_is_a_delta_with_no_branch_context(
+        self, make_git_repo: Callable[[str], Path], backend: str
+    ) -> None:
+        resolved = _autofix_spec(make_git_repo, f"autofix-{backend}")
+        spec = resolved.spec
+
+        prepared = _prepare_review_pass(
+            _task(),
+            resolved.repo,
+            "main",
+            config_branch="main",
+            resolution=spec,
+            backend="claude" if backend == "claude" else "codex",
+        )
+
+        expected = git_in(
+            resolved.repo,
+            "diff",
+            "--no-color",
+            "--no-renames",
+            spec.conflicted_tree,
+            spec.resolved_tree,
+        )
+        assert prepared.diff.text.strip() == expected
+        assert prepared.reviewed_sha == spec.reviewed_sha
+        assert list(prepared.changed_files) == ["mod.py"]
+        assert dict(prepared.branch_context) == {}
+        assert prepared.prompts_by_role
+        for prompt in prepared.prompts_by_role.values():
+            assert _DELTA_MODE_MARKER in prompt
+            assert _BRANCH_CONTEXT_HEADER not in prompt
+            assert _MERGE_DELTA_INSTRUCTIONS not in prompt
+
+    def test_a_resolution_pass_is_not_a_delta_pass(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        prepared = _prepared(_resolved_repo(make_git_repo, "not-delta"), "not-delta")
+
+        for prompt in prepared.prompts_by_role.values():
+            assert _DELTA_MODE_MARKER not in prompt
+            assert _BRANCH_CONTEXT_HEADER in prompt

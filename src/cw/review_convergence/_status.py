@@ -27,7 +27,11 @@ NextAction = Literal["loop_round", "confirm", "fix", "done", "stopped"]
 
 
 def next_action(
-    ledger: ConvergenceLedger, *, head_sha: str, default_merge_tolerated: bool = False
+    ledger: ConvergenceLedger,
+    *,
+    head_sha: str,
+    default_merge_tolerated: bool = False,
+    fix_pending_across_merge: bool = False,
 ) -> NextAction:
     """What a session resumed at *head_sha* should do, by this precedence.
 
@@ -41,8 +45,10 @@ def next_action(
        (``releases[-1].round == len(rounds)``), so the released tip is
        re-reviewed in full instead of replaying a dead session's verdict.
     5. ``fix``: the last round was dirty and HEAD is still the sha it reviewed
-       (the fix cycle has not committed yet). Otherwise ``loop_round``: no
-       round yet, or HEAD moved.
+       (the fix cycle has not committed yet), or *fix_pending_across_merge*
+       (computed by the caller, see ``fix_pending_across_base_merges``) says
+       HEAD moved only by merges of the base branch. Otherwise ``loop_round``:
+       no round yet, or HEAD moved.
     """
     if ledger.status == LEDGER_STATUS_CONVERGED and (
         head_sha == ledger.last_clean_sha or default_merge_tolerated
@@ -59,13 +65,19 @@ def next_action(
         return "loop_round"
     if ledger.rounds:
         last = ledger.rounds[-1]
-        if not last.clean and last.reviewed_sha == head_sha:
+        if not last.clean and (
+            last.reviewed_sha == head_sha or fix_pending_across_merge
+        ):
             return "fix"
     return "loop_round"
 
 
 def status_summary(
-    ledger: ConvergenceLedger, *, head_sha: str, default_merge_tolerated: bool = False
+    ledger: ConvergenceLedger,
+    *,
+    head_sha: str,
+    default_merge_tolerated: bool = False,
+    fix_pending_across_merge: bool = False,
 ) -> dict[str, object]:
     """The ``converge status`` output.
 
@@ -79,7 +91,10 @@ def status_summary(
     otherwise unchanged.
     """
     action = next_action(
-        ledger, head_sha=head_sha, default_merge_tolerated=default_merge_tolerated
+        ledger,
+        head_sha=head_sha,
+        default_merge_tolerated=default_merge_tolerated,
+        fix_pending_across_merge=fix_pending_across_merge,
     )
     pending = action == "fix"
     summary: dict[str, object] = {

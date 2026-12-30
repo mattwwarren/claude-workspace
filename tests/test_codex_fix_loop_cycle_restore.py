@@ -15,7 +15,13 @@ import pytest
 
 from cw.codex_fix_loop import cycle_restore
 from cw.codex_fix_loop.cycle_restore import REF_ROOT, CycleRestore, preserve_and_reset
+from cw.codex_fix_loop.provenance import (
+    LegacyProvenance,
+    ProvenanceSeed,
+    read_provenance,
+)
 from cw.models.enums import OrchestratorEventType
+from cw.stage_verification.impl_block import RefusalKind
 from tests._codex_review_helpers import assert_clean_after_refusal, exclude_cw_dir
 from tests._shared.git_repos import git_in
 
@@ -33,6 +39,17 @@ def _repo(make_git_repo: Callable[..., Path], name: str) -> Path:
     return repo
 
 
+def _seed() -> ProvenanceSeed:
+    return ProvenanceSeed(
+        stage="fix",
+        base="b" * 40,
+        plan_digest=None,
+        fence=None,
+        kind=RefusalKind.OTHER,
+        diagnostics="",
+    )
+
+
 def _preserve(repo: Path, *, cycle: int = 1, reason: str = "codex_fix_scope") -> Any:
     return preserve_and_reset(
         repo,
@@ -41,6 +58,7 @@ def _preserve(repo: Path, *, cycle: int = 1, reason: str = "codex_fix_scope") ->
         client="C-1",
         cycle=cycle,
         reason=reason,
+        provenance=_seed,
     )
 
 
@@ -223,7 +241,7 @@ class TestPreserveAndReset:
     ) -> None:
         repo = _repo(make_git_repo, "lock-cpe")
         (repo / "tracked.py").write_text("a = 11\n", encoding="utf-8")
-        # _worktree_lock runs rev-parse --git-path first: fails before any step.
+        # worktree_restore_lock runs rev-parse --git-path first: fails before any step.
         _fail_git(monkeypatch, "rev-parse")
 
         result = _preserve(repo)
@@ -333,3 +351,49 @@ class TestPreserveAndReset:
         assert result.failed_step == cycle_restore._STEP_AUDIT
         assert "tracked.py" in git_in(repo, "status", "--porcelain")
         assert git_in(repo, "cat-file", "-t", result.ref) == "commit"
+
+    @pytest.mark.parametrize("case", ["stash_raises", "stash_empty", "seed_raises"])
+    def test_a_record_failure_pins_the_probe_and_still_resets(
+        self,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+        case: str,
+    ) -> None:
+        repo = _repo(make_git_repo, f"record-fail-{case}")
+        events = _capture_events(monkeypatch)
+        (repo / "tracked.py").write_text("a = 14\n", encoding="utf-8")
+        real = cycle_restore.git_output
+
+        def _fake(argv: list[str], **kwargs: Any) -> str:
+            with_message = argv[:2] == ["stash", "create"] and len(argv) > 2
+            if with_message and case == "stash_raises":
+                raise subprocess.CalledProcessError(1, argv, stderr="boom")
+            if with_message and case == "stash_empty":
+                return ""
+            return real(argv, **kwargs)
+
+        def _seed_raises() -> ProvenanceSeed:
+            raise OSError(_DISK_GONE)
+
+        monkeypatch.setattr(cycle_restore, "git_output", _fake)
+
+        result = preserve_and_reset(
+            repo,
+            review_artifacts=frozenset(),
+            ticket="T-1",
+            client="C-1",
+            cycle=1,
+            reason="codex_fix_scope",
+            provenance=_seed_raises if case == "seed_raises" else _seed,
+        )
+
+        assert isinstance(result, CycleRestore)
+        assert result.restored is True
+        assert result.ref is not None
+        assert read_provenance(repo, result.ref) == LegacyProvenance()
+        assert git_in(repo, "status", "--porcelain") == ""
+        assert len(events) == 1
+        payload = events[0][1]
+        for key in ("stage", "refusal_kind", "provenance_version", "provenance_sha256"):
+            assert payload[key] is None
+        assert payload["ref_object"] == git_in(repo, "rev-parse", result.ref)

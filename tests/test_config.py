@@ -31,6 +31,7 @@ import cw.config
 from cw import _flock
 from cw._config_migrate import migrate_cw_state
 from cw._flock import SESSIONS_LOCK_TIMEOUT_ENV
+from cw._lock_guard import held_locks
 from cw.config import (
     _REAL_CONFIG_DIR,
     _REAL_STATE_DIR,
@@ -39,6 +40,7 @@ from cw.config import (
     get_client,
     init_client,
     load_clients,
+    load_orchestrator_config,
     load_state,
     mutate_state,
     refuse_real_state_write,
@@ -49,6 +51,8 @@ from cw.config import (
 )
 from cw.dev_queue import dev_queue_lock
 from cw.exceptions import (
+    CLIENTS_LOCK_NAME,
+    ConfigValidationError,
     CwError,
     CwLockReentrancyError,
     SessionsLockTimeoutError,
@@ -56,10 +60,8 @@ from cw.exceptions import (
 )
 from cw.models import (
     CW_STATE_SCHEMA_VERSION,
-    DEFAULT_AUTO_PURPOSES,
     CwState,
     Session,
-    SessionOrigin,
     SessionPurpose,
 )
 from tests._clients_yaml import ClientSpec, write_clients_yaml
@@ -74,6 +76,7 @@ from tests._shared.lock_helpers import (
     _RecordingLockPath,
 )
 from tests._shared.session_seeding import _make_daemon_session
+from tests._shared.stop_hook_context import _write_global_toggle
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -229,10 +232,11 @@ class TestLoadClients:
         result = load_clients()
         assert result == {}
 
-    def test_auto_purposes_from_yaml(
+    def test_stale_auto_purposes_is_dropped_with_one_notice(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
@@ -243,11 +247,56 @@ class TestLoadClients:
             f"    workspace_path: {ws_dir}\n"
             "    auto_purposes: [impl, idea]\n"
         )
-        result = load_clients()
-        assert len(result["sigma"].auto_purposes) == 2
-        assert SessionPurpose.DEBT not in result["sigma"].auto_purposes
+        with caplog.at_level("WARNING", logger="cw.models.client"):
+            result = load_clients()
+        assert not hasattr(result["sigma"], "auto_purposes")
+        notices = [
+            r
+            for r in caplog.records
+            if "sigma" in r.getMessage() and "auto_purposes" in r.getMessage()
+        ]
+        assert len(notices) == 1
 
-    def test_default_auto_purposes_when_not_specified(
+    def test_stale_auto_purposes_notice_is_once_per_client_across_loads(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        clients_file = tmp_config_dir / ".config" / "cw" / "clients.yaml"
+        clients_file.write_text(
+            "clients:\n"
+            "  sigma:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    auto_purposes: [impl]\n"
+            "  tau:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    auto_purposes: [impl]\n"
+        )
+        with caplog.at_level("WARNING", logger="cw.models.client"):
+            load_clients()
+            load_clients()
+        messages = [r.getMessage() for r in caplog.records]
+        assert sum("sigma" in m for m in messages) == 1
+        assert sum("tau" in m for m in messages) == 1
+
+    def test_client_without_auto_purposes_logs_nothing(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        clients_file = tmp_config_dir / ".config" / "cw" / "clients.yaml"
+        clients_file.write_text(f"clients:\n  acme:\n    workspace_path: {ws_dir}\n")
+        with caplog.at_level("WARNING", logger="cw.models.client"):
+            load_clients()
+        assert not [r for r in caplog.records if "auto_purposes" in r.getMessage()]
+
+    def test_stale_auto_purposes_with_invalid_value_is_dropped(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
@@ -255,9 +304,14 @@ class TestLoadClients:
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
         clients_file = tmp_config_dir / ".config" / "cw" / "clients.yaml"
-        clients_file.write_text(f"clients:\n  acme:\n    workspace_path: {ws_dir}\n")
+        clients_file.write_text(
+            "clients:\n"
+            "  bravo:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    auto_purposes: [bogus]\n"
+        )
         result = load_clients()
-        assert result["acme"].auto_purposes == DEFAULT_AUTO_PURPOSES
+        assert "bravo" in result
 
     def test_load_clients_with_worker_model(
         self,
@@ -434,6 +488,33 @@ class TestLoadClients:
         with pytest.raises(ConfigValidationError, match="merge_gate_enabled"):
             load_clients()
 
+    def test_engine_guarded_paths_fails_loud_at_load(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+    ) -> None:
+        """The removed ``review.engine.guarded_paths`` key fails the load, named."""
+        from cw.exceptions import ConfigValidationError
+
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        clients_file = tmp_config_dir / ".config" / "cw" / "clients.yaml"
+        clients_file.write_text(
+            "clients:\n"
+            "  acme:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    review:\n"
+            "      convergence: clean\n"
+            "      engine:\n"
+            "        skill: repo-review\n"
+            "        guarded_paths: ['scripts/**']\n"
+        )
+        with pytest.raises(
+            ConfigValidationError,
+            match=r"review\.engine\.guarded_paths\s+Extra inputs are not permitted",
+        ):
+            load_clients()
+
     def test_typo_lane_key_raises_config_validation_error(
         self,
         tmp_config_dir: Path,
@@ -548,6 +629,91 @@ class TestLoadClients:
         for leaked in ("s3cr3t-marker", "0xff", "\\xff", "codec", "position"):
             assert leaked not in str(ei.value)
         assert isinstance(ei.value.__cause__, UnicodeDecodeError)
+
+
+class TestRemovedLocalBackendConfig:
+    """#3995: a clients.yaml naming the removed ``local`` backend fails loudly."""
+
+    @staticmethod
+    def _write(tmp_config_dir: Path, tmp_path: Path, body: str) -> Path:
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir(exist_ok=True)
+        path = tmp_config_dir / ".config" / "cw" / "clients.yaml"
+        path.write_text(
+            "clients:\n"
+            "  acme:\n"
+            f"    workspace_path: {ws_dir}\n" + body + "  other:\n"
+            f"    workspace_path: {ws_dir}\n"
+        )
+        return path
+
+    def test_client_pipeline_local_raises_with_the_removal_text(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.exceptions import ConfigValidationError
+
+        path = self._write(
+            tmp_config_dir,
+            tmp_path,
+            "    pipeline:\n"
+            "      executors:\n"
+            "        impl:\n"
+            "          backend: local\n",
+        )
+        with pytest.raises(ConfigValidationError) as ei:
+            load_clients()
+        text = str(ei.value)
+        assert str(path) in text
+        assert "invalid config for client 'acme'" in text
+        assert "pipeline.executors.impl.backend" in text
+        assert "the 'local' (aider) executor backend was removed (#3995" in text
+        assert "'opencode', 'codex' or 'claude-native'" in text
+
+    def test_lane_pipeline_local_raises_naming_the_lane(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.exceptions import ConfigValidationError
+
+        self._write(
+            tmp_config_dir,
+            tmp_path,
+            "    lanes:\n"
+            "      - name: fast\n"
+            "        pipeline:\n"
+            "          executors:\n"
+            "            impl:\n"
+            "              backend: local\n",
+        )
+        with pytest.raises(ConfigValidationError) as ei:
+            load_clients()
+        text = str(ei.value)
+        assert "lanes.0.pipeline.executors.impl.backend" in text
+        assert "was removed (#3995" in text
+
+    def test_stray_endpoint_loads_with_one_warning(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setattr(
+            "cw.models.orchestrator_config.stage._WARNED_RETIRED_STAGE_KEYS", set()
+        )
+        self._write(
+            tmp_config_dir,
+            tmp_path,
+            "    pipeline:\n"
+            "      executors:\n"
+            "        impl:\n"
+            "          backend: opencode\n"
+            "          endpoint: http://localhost:1234/v1\n",
+        )
+        with caplog.at_level(logging.WARNING, logger="cw.models.orchestrator_config"):
+            clients = load_clients()
+        assert set(clients) == {"acme", "other"}
+        warned = [r for r in caplog.records if "retired setting" in r.getMessage()]
+        assert len(warned) == 1
 
 
 class TestLoadWorktreeClients:
@@ -839,26 +1005,7 @@ class TestShowConfig:
         assert str(acme_dir) in output
         assert "develop" in output
 
-    def test_with_custom_purposes(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        ws_dir = tmp_path / "ws"
-        ws_dir.mkdir()
-        clients_file = tmp_config_dir / ".config" / "cw" / "clients.yaml"
-        clients_file.write_text(
-            "clients:\n"
-            "  sigma:\n"
-            f"    workspace_path: {ws_dir}\n"
-            "    auto_purposes: [impl, idea]\n"
-        )
-        show_config()
-        output = capsys.readouterr().out
-        assert "purposes: impl, idea" in output
-
-    def test_default_purposes_not_shown(
+    def test_purposes_line_is_never_shown(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
@@ -910,6 +1057,75 @@ class TestShowConfig:
         output = capsys.readouterr().out
         assert "worktrees:" in output
         assert str(worktree_dir) in output
+
+
+class TestInitClientCallbacks:
+    """``before_write`` and ``after_write`` bracket the registry write (#4419)."""
+
+    def test_order_lock_and_exact_bytes(
+        self, tmp_config_dir: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        path = tmp_config_dir / ".config" / "cw" / "clients.yaml"
+        seen: list[tuple[str, bool, tuple[str, ...]]] = []
+        sealed: list[bytes] = []
+
+        def _note(step: str) -> None:
+            registered = path.exists() and "proj" in path.read_text()
+            seen.append((step, registered, tuple(h.name for h in held_locks())))
+
+        def _before() -> Callable[[], None]:
+            _note("before")
+            return lambda: _note("undo")
+
+        def _after(data: bytes) -> None:
+            _note("after")
+            sealed.append(data)
+
+        init_client(
+            "proj", make_git_repo("proj"), before_write=_before, after_write=_after
+        )
+
+        lock = (CLIENTS_LOCK_NAME,)
+        assert seen == [("before", False, lock), ("after", True, lock)]
+        assert sealed == [path.read_bytes()]
+
+    def test_duplicate_name_never_reaches_before_write(
+        self, tmp_config_dir: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        repo = make_git_repo("proj")
+        init_client("proj", repo)
+
+        def _before() -> Callable[[], None]:
+            pytest.fail("must not run")
+
+        with pytest.raises(CwError, match="already exists"):
+            init_client("proj", repo, before_write=_before)
+
+    @pytest.mark.parametrize("with_undo", [True, False])
+    def test_failed_write_runs_the_undo_and_reraises(
+        self,
+        tmp_config_dir: Path,
+        make_git_repo: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        with_undo: bool,
+    ) -> None:
+        def _interrupt(*_args: object) -> None:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr("cw.config.atomic_write_text", _interrupt)
+        undone: list[str] = []
+
+        def _before() -> Callable[[], None]:
+            return lambda: undone.append("undo")
+
+        with pytest.raises(KeyboardInterrupt):
+            init_client(
+                "proj",
+                make_git_repo("proj"),
+                before_write=_before if with_undo else None,
+                after_write=lambda _data: undone.append("after"),
+            )
+        assert undone == (["undo"] if with_undo else [])
 
 
 class TestInitClient:
@@ -1023,18 +1239,10 @@ class TestInitClient:
         clients = load_clients()
         assert clients["test"].default_branch == "develop"
 
-    def test_init_with_purposes(
-        self,
-        tmp_config_dir: Path,
-        make_git_repo: Callable[[str], Path],
-    ) -> None:
-        repo = make_git_repo("repo")
+    def test_init_client_has_no_auto_purposes_parameter(self) -> None:
+        import inspect
 
-        init_client("test", repo, auto_purposes=["impl", "idea"])
-
-        clients = load_clients()
-        purposes = [p.value for p in clients["test"].auto_purposes]
-        assert purposes == ["impl", "idea"]
+        assert "auto_purposes" not in inspect.signature(init_client).parameters
 
     def test_xdg_config_home_respected(
         self,
@@ -1082,15 +1290,6 @@ class TestInitClient:
         clients = load_clients()
         assert "test" in clients
 
-    def test_init_rejects_invalid_purposes(
-        self,
-        tmp_config_dir: Path,
-        make_git_repo: Callable[[str], Path],
-    ) -> None:
-        repo = make_git_repo("repo")
-        with pytest.raises(CwError, match="Invalid purpose"):
-            init_client("test", repo, auto_purposes=["impl", "bogus"])
-
     def test_init_rejects_malformed_config(
         self,
         tmp_config_dir: Path,
@@ -1134,7 +1333,7 @@ class TestMigrateCwState:
         # migration that runs on files below schema_version 5. The rename step
         # still fires (zellij_pane is removed) but the subsequent non-hex
         # cleaner nulls out the legacy value.
-        raw = {"sessions": [{"id": "s1", "zellij_pane": "0:1.0"}]}
+        raw = {"sessions": [{"origin": "daemon", "id": "s1", "zellij_pane": "0:1.0"}]}
         migrated = migrate_cw_state(raw)
         session = migrated["sessions"][0]
         assert session["surface_ref"] is None
@@ -1144,7 +1343,12 @@ class TestMigrateCwState:
         # "fresh" is non-hex so it's also cleared by the v5 migration pass.
         raw = {
             "sessions": [
-                {"id": "s1", "zellij_pane": "stale", "surface_ref": "fresh"},
+                {
+                    "origin": "daemon",
+                    "id": "s1",
+                    "zellij_pane": "stale",
+                    "surface_ref": "fresh",
+                },
             ]
         }
         migrated = migrate_cw_state(raw)
@@ -1153,23 +1357,103 @@ class TestMigrateCwState:
         assert "zellij_pane" not in session
 
     def test_drop_zellij_tab_unconditionally(self) -> None:
-        raw = {"sessions": [{"id": "s1", "zellij_tab": "tab0"}]}
+        raw = {"sessions": [{"origin": "daemon", "id": "s1", "zellij_tab": "tab0"}]}
         migrated = migrate_cw_state(raw)
         assert "zellij_tab" not in migrated["sessions"][0]
 
-    def test_unknown_origin_coerced_to_user(
+    def test_unknown_origin_defaults_to_retired_user(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        raw = {"sessions": [{"id": "s1", "origin": "delegate"}]}
+        raw = {
+            "sessions": [
+                {
+                    "id": "s1",
+                    "origin": "delegate",
+                    "name": "c/impl",
+                    "purpose": "impl",
+                    "client": "c",
+                    "workspace_path": "/tmp",
+                }
+            ]
+        }
         with caplog.at_level("WARNING", logger="cw._config_migrate"):
             migrated = migrate_cw_state(raw)
-        assert migrated["sessions"][0]["origin"] == SessionOrigin.USER.value
-        assert any("unknown origin" in rec.message for rec in caplog.records)
+        assert migrated["sessions"] == []
+        assert caplog.messages == ["State v22 dropped 1 legacy USER sessions"]
 
-    def test_known_origin_preserved(self) -> None:
+    def test_daemon_origin_removed(self) -> None:
         raw = {"sessions": [{"id": "s1", "origin": "daemon"}]}
         migrated = migrate_cw_state(raw)
-        assert migrated["sessions"][0]["origin"] == "daemon"
+        assert "origin" not in migrated["sessions"][0]
+
+    def test_retired_purposes_coerced_to_impl(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        raw = {
+            "schema_version": 20,
+            "sessions": [
+                {"origin": "daemon", "id": "s1", "purpose": "idea"},
+                {"origin": "daemon", "id": "s2", "purpose": "debt"},
+                {"origin": "daemon", "id": "s3", "purpose": "impl"},
+            ],
+        }
+        with caplog.at_level("WARNING", logger="cw._config_migrate"):
+            migrated = migrate_cw_state(raw)
+        purposes = [s["purpose"] for s in migrated["sessions"]]
+        assert purposes == ["impl", "impl", "impl"]
+        assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION
+        warnings = [
+            rec.getMessage()
+            for rec in caplog.records
+            if rec.name == "cw._config_migrate" and rec.levelno == logging.WARNING
+        ]
+        for session_id, purpose in (("s1", "idea"), ("s2", "debt")):
+            named = [m for m in warnings if session_id in m and purpose in m]
+            assert len(named) == 1, warnings
+        assert not [m for m in warnings if "s3" in m], warnings
+
+    def test_current_payload_is_not_rewalked_for_purpose(self) -> None:
+        raw = {
+            "schema_version": CW_STATE_SCHEMA_VERSION,
+            "sessions": [{"id": "s1", "purpose": "idea"}],
+        }
+        migrated = migrate_cw_state(raw)
+        assert migrated["sessions"][0]["purpose"] == "idea"
+
+    def test_load_state_survives_retired_purposes(self, tmp_config_dir: Path) -> None:
+        state_dir = tmp_config_dir / ".local" / "share" / "cw"
+        state_file = state_dir / "sessions.json"
+        state_file.write_text(
+            '{"schema_version": 20, "sessions": [{"origin": "daemon",'
+            '"id": "stale01",'
+            '"name": "cw/impl",'
+            '"client": "cw",'
+            '"purpose": "debt",'
+            f'"workspace_path": "{state_dir}"'
+            "}]}"
+        )
+        state = load_state()
+        assert state.sessions[0].purpose == SessionPurpose.IMPL
+
+    def test_unknown_purpose_still_fails_loudly(self, tmp_config_dir: Path) -> None:
+        import pydantic
+
+        state_dir = tmp_config_dir / ".local" / "share" / "cw"
+        state_file = state_dir / "sessions.json"
+        state_file.write_text(
+            '{"schema_version": 20, "sessions": [{"origin": "daemon",'
+            '"id": "bogus01",'
+            '"name": "cw/bogus",'
+            '"client": "cw",'
+            '"purpose": "bogus",'
+            f'"workspace_path": "{state_dir}"'
+            "}]}"
+        )
+        with pytest.raises(pydantic.ValidationError):
+            load_state()
+
+    def test_current_schema_version_is_23(self) -> None:
+        assert CW_STATE_SCHEMA_VERSION == 23
 
     def test_load_state_survives_unknown_origin(self, tmp_config_dir: Path) -> None:
         # Simulate a sessions.json from a diverged branch that contains
@@ -1187,12 +1471,12 @@ class TestMigrateCwState:
             "}]}"
         )
         state = load_state()
-        assert state.sessions[0].origin == SessionOrigin.USER
+        assert state.sessions == []
 
     def test_v1_to_v2_fills_linkage_fields(self) -> None:
         raw = {
             "schema_version": 1,
-            "sessions": [{"id": "s1"}],
+            "sessions": [{"origin": "daemon", "id": "s1"}],
         }
         migrated = migrate_cw_state(raw)
         session = migrated["sessions"][0]
@@ -1205,6 +1489,7 @@ class TestMigrateCwState:
             "schema_version": 2,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": "root0001",
                     "worker_session_ids": ["abc123"],
@@ -1220,7 +1505,11 @@ class TestMigrateCwState:
     def test_multiple_sessions_all_get_linkage_fields(self) -> None:
         raw = {
             "schema_version": 1,
-            "sessions": [{"id": "s1"}, {"id": "s2"}, {"id": "s3"}],
+            "sessions": [
+                {"origin": "daemon", "id": "s1"},
+                {"origin": "daemon", "id": "s2"},
+                {"origin": "daemon", "id": "s3"},
+            ],
         }
         migrated = migrate_cw_state(raw)
         for session in migrated["sessions"]:
@@ -1230,7 +1519,7 @@ class TestMigrateCwState:
     def test_v1_zellij_and_linkage_both_migrate(self) -> None:
         raw = {
             "schema_version": 1,
-            "sessions": [{"id": "s1", "zellij_pane": "0:1.0"}],
+            "sessions": [{"origin": "daemon", "id": "s1", "zellij_pane": "0:1.0"}],
         }
         migrated = migrate_cw_state(raw)
         session = migrated["sessions"][0]
@@ -1253,7 +1542,7 @@ class TestMigrateCwState:
     def test_missing_schema_version_gets_stamped(self) -> None:
         # A file without schema_version (very old or hand-crafted) should be
         # stamped with the current version after migration runs.
-        raw = {"sessions": [{"id": "s1"}]}
+        raw = {"sessions": [{"origin": "daemon", "id": "s1"}]}
         migrated = migrate_cw_state(raw)
         assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION
 
@@ -1262,6 +1551,7 @@ class TestMigrateCwState:
             "schema_version": 2,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1279,6 +1569,7 @@ class TestMigrateCwState:
             "schema_version": 3,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1303,6 +1594,7 @@ class TestMigrateCwState:
             "schema_version": 3,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1322,6 +1614,7 @@ class TestMigrateCwState:
             "schema_version": 4,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1342,6 +1635,7 @@ class TestMigrateCwState:
             "schema_version": 8,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1362,6 +1656,7 @@ class TestMigrateCwState:
             "schema_version": 9,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1382,6 +1677,7 @@ class TestMigrateCwState:
             "schema_version": 9,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1403,6 +1699,7 @@ class TestMigrateCwState:
             "schema_version": 10,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1425,6 +1722,7 @@ class TestMigrateCwState:
             "schema_version": 11,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1447,6 +1745,7 @@ class TestMigrateCwState:
             "schema_version": 12,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1470,6 +1769,7 @@ class TestMigrateCwState:
             "schema_version": 12,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1494,6 +1794,7 @@ class TestMigrateCwState:
             "schema_version": 14,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1518,6 +1819,7 @@ class TestMigrateCwState:
             "schema_version": 15,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1543,6 +1845,7 @@ class TestMigrateCwState:
             "schema_version": 15,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1568,6 +1871,7 @@ class TestMigrateCwState:
             "schema_version": 16,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1596,6 +1900,7 @@ class TestMigrateCwState:
             "schema_version": 16,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1625,6 +1930,7 @@ class TestMigrateCwState:
             "schema_version": 17,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1651,6 +1957,7 @@ class TestMigrateCwState:
         sid: str, local_liveness: dict[str, object] | None
     ) -> dict[str, object]:
         return {
+            "origin": "daemon",
             "id": sid,
             "parent_session_id": None,
             "worker_session_ids": [],
@@ -1704,7 +2011,7 @@ class TestMigrateCwState:
         migrated = migrate_cw_state(raw)
 
         assert migrated["sessions"][0]["usage"] is None
-        assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION == 20
+        assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION
 
     def test_v19_session_usage_preserved_idempotently(self) -> None:
         """An existing usage value survives a migration pass (#3063)."""
@@ -1742,6 +2049,7 @@ class TestMigrateCwState:
             "schema_version": 17,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1768,6 +2076,7 @@ class TestMigrateCwState:
             "schema_version": 13,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1794,6 +2103,7 @@ class TestMigrateCwState:
             "schema_version": 13,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1821,6 +2131,7 @@ class TestMigrateCwState:
             "schema_version": 14,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "parent_session_id": None,
                     "worker_session_ids": [],
@@ -1857,6 +2168,7 @@ class TestMigrateCwState:
             "schema_version": 4,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "surface_ref": "ws:0.1",
                 }
@@ -1871,6 +2183,7 @@ class TestMigrateCwState:
             "schema_version": 4,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "surface_ref": "a1b2c3d4",
                 }
@@ -1885,6 +2198,7 @@ class TestMigrateCwState:
             "schema_version": 4,
             "sessions": [
                 {
+                    "origin": "daemon",
                     "id": "s1",
                     "surface_ref": None,
                 }
@@ -1919,6 +2233,7 @@ class TestMigrateCwState:
                     "schema_version": 4,
                     "sessions": [
                         {
+                            "origin": "daemon",
                             "id": "roundtrip",
                             "name": "c/impl",
                             "client": "c",
@@ -2009,7 +2324,7 @@ class TestMigrateCwState:
             raise disk_full
 
         with monkeypatch.context() as patched:
-            patched.setattr(cw._state_backup.shutil, "copy2", _partial_then_fail)
+            patched.setattr("cw._state_backup.shutil.copy2", _partial_then_fail)
             with pytest.raises(OSError, match="disk full"):
                 save_state(load_state())
         assert sf.read_bytes() == original
@@ -2091,6 +2406,7 @@ class TestMigrateCwState:
                     "schema_version": 4,
                     "sessions": [
                         {
+                            "origin": "daemon",
                             "id": "chk01",
                             "name": "c/impl",
                             "client": "c",
@@ -2116,24 +2432,24 @@ class TestMigrateCwState:
         """A file already at the current version is not walked per-session."""
         raw = {
             "schema_version": CW_STATE_SCHEMA_VERSION,
-            "sessions": [{"id": "s1", "origin": "delegate"}],
+            "sessions": [{"id": "s1", "auto_backgrounded": True}],
         }
         with caplog.at_level("WARNING", logger="cw._config_migrate"):
             migrated = migrate_cw_state(raw)
-        # Untouched: the origin coercion never ran.
-        assert migrated["sessions"][0]["origin"] == "delegate"
+        # Even an obsolete key survives the current-version fast path.
+        assert migrated["sessions"][0]["auto_backgrounded"] is True
         assert "parent_session_id" not in migrated["sessions"][0]
-        assert not any("unknown origin" in rec.message for rec in caplog.records)
+        assert not caplog.records
         assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION
 
     def test_below_current_schema_version_still_runs_full_walk(self) -> None:
         """Regression guard: an older file still gets the full normalisation."""
         raw = {
             "schema_version": CW_STATE_SCHEMA_VERSION - 1,
-            "sessions": [{"id": "s1", "origin": "delegate"}],
+            "sessions": [{"id": "s1", "auto_backgrounded": True}],
         }
         migrated = migrate_cw_state(raw)
-        assert migrated["sessions"][0]["origin"] == SessionOrigin.USER.value
+        assert "auto_backgrounded" not in migrated["sessions"][0]
         assert migrated["sessions"][0]["parent_session_id"] is None
         assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION
 
@@ -2146,7 +2462,7 @@ class TestMigrateCwState:
         def spy(session_raw: dict[str, object]) -> None:
             calls.append(session_raw)
 
-        monkeypatch.setattr(cw._config_migrate, "_coerce_session_origin", spy)
+        monkeypatch.setattr(cw._config_migrate, "coerce_session_purpose", spy)
         raw = {
             "schema_version": CW_STATE_SCHEMA_VERSION,
             "sessions": [{"id": f"s{i}"} for i in range(50)],
@@ -2172,7 +2488,7 @@ class TestMigrateCwState:
         on_disk = json.loads(state_path.read_text())
         assert on_disk["schema_version"] == CW_STATE_SCHEMA_VERSION
 
-        monkeypatch.setattr(cw._config_migrate, "_coerce_session_origin", spy)
+        monkeypatch.setattr(cw._config_migrate, "coerce_session_purpose", spy)
         loaded = load_state()
         assert calls == []
         assert [s.id for s in loaded.sessions] == ["lazy0001"]
@@ -2297,7 +2613,6 @@ class TestMutateState:
             id=sid,
             name=f"client-a/{sid}",
             client="client-a",
-            origin=SessionOrigin.USER,
             workspace_path=Path("/tmp/ws"),
             surface_ref=None,
             worktree_path=None,
@@ -2444,8 +2759,9 @@ _CHILD_READY_TIMEOUT_S = 10.0
 # (``_consume_pending_bounded``) is preceded only by a lock-free event read,
 # and its LockTimeoutError is caught so the verb proceeds.
 _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
-    ("cw/cli/maintenance.py", "doctor"): 1,  # `cw doctor --reap <SESSION>`
-    ("cw/cli/maintenance.py", "init"): 1,  # `cw init` -> init_client (#2501)
+    ("cw/cli/maintenance/_doctor.py", "doctor"): 1,  # `cw doctor --reap <SESSION>`
+    # `cw init` -> init_client (#2501); only git and gh reads precede it
+    ("cw/cli/maintenance/_client_setup.py", "_add_client"): 1,
     ("cw/cli/spawn.py", "_spawn_close_impl"): 1,  # `cw spawn close`
     # `cw spawn complete`: sessions_lock + nested dev_queue_lock (#2501)
     ("cw/cli/spawn.py", "_spawn_complete_impl"): 2,
@@ -2455,6 +2771,11 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     # gh fetch and the content-addressed store write precede the lock; an orphan
     # store file is harmless. Never reached from dispatch_tick (no cw/dispatch entry).
     ("cw/ticket_snapshot/_record.py", "record_snapshot"): 1,
+    # plan findings ledger (RFC 0024 P1, #4245; P8): reached from the codex
+    # PLAN subprocess and from `cw dev-queue plan-ledger`; only a
+    # content-addressed store write precedes the lock, and a LockTimeoutError
+    # there becomes a friction token (codex) or a CLI exit 1 (plan-ledger).
+    ("cw/plan_ledger/_record.py", "commit_ledger"): 1,
     # `cw dev-queue ...` operator commands, dev_queue lock (#2501)
     ("cw/cli/dev_queue/crud.py", "dev_queue_add"): 1,
     # `cw dev-queue add --adopt-pr` (#2943): only lock-free gh reads precede it
@@ -2478,6 +2799,11 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     ("cw/cli/dev_queue/approve.py", "_approve_scope_drift"): 1,
     ("cw/cli/dev_queue/approve.py", "_approve_must_fix_override"): 1,
     ("cw/cli/dev_queue/approve.py", "dev_queue_approve"): 1,
+    # Plan scope drift recovery and blocker binding (#4042): operator CLI verbs,
+    # never reached from dispatch_tick; the lock is taken before any write, and
+    # a timeout after the first save is finished by re-running the command.
+    ("cw/cli/dev_queue/recover.py", "_recover"): 1,
+    ("cw/cli/dev_queue/prerequisite.py", "_run_bind"): 1,
     # `cw dev-queue resolve` (#2702): only the worker guard and the row-lag
     # settle precede the lock, so a timeout records nothing; the composed
     # requeue then takes its own bounded lock in dev_queue_requeue.
@@ -2506,17 +2832,24 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     # `cw lane set` / `cw config lane set` (#2697): only the worker guard and
     # key/value parsing precede the lock; the audit event follows it.
     ("cw/cli/lane_set.py", "lane_set"): 1,
+    # `cw guided apply|undo` (#4424): a person runs them; only reads precede the
+    # three locks, and the audit events follow them. No loop reaches them.
+    ("cw/guided_automation.py", "_write_locks"): 3,
     # `cw review settle`'s row write (#2701). It runs after the settle's audit
     # events by design (events-before-effect, ADR-0016 invariant 10); a timeout
     # leaves those events with no effect, which is documented accepted noise,
     # not orphaned work, and the operator re-runs the same payload. No
     # unattended loop reaches it.
     ("cw/cli/review/_settle_store.py", "record_settle_on_row"): 1,
+    # `cw review converge operator-settle`'s row write (#4654). It runs after the
+    # ledger save and the audit events by design; a timeout prints the JSON,
+    # exits 1 and says to re-run the same payload, which is idempotent. No
+    # unattended loop reaches it.
+    ("cw/cli/review/operator_settle.py", "_record_row_dismissals"): 1,
     # `cw review constrain` (#2964): only the worker guard, the stale-loop
     # warning and the file read precede the lock; the audit event is recorded
     # inside it, before the save. No unattended loop reaches it.
     ("cw/cli/review/constrain.py", "review_constrain"): 1,
-    ("cw/cli/review/engine.py", "allow_command"): 1,  # `cw review engine allow` (#3039)
     # `cw dev-queue record-plan-decisions` (#2984): only the file read, the
     # parse and the stale-loop refusal precede the lock; the row-stage check
     # and each entry's audit event run inside it. Run by the plan-stage
@@ -2535,16 +2868,15 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     ("cw/review_convergence/_store.py", "ledger_transaction"): 1,
     # cw start / cw doctor --reap + dispatch tick pre-pass
     ("cw/reconcile/core.py", "reconcile"): 1,
-    ("cw/session.py", "background_session"): 1,  # `cw bg`
-    ("cw/session.py", "resume_session"): 1,  # live-surface `_update_live` only
-    ("cw/session.py", "done_session"): 1,  # `cw done`
     ("cw/session_retention.py", "prune_sessions"): 1,  # session prune
+    # `cw init NAME --remove` (#4419): sessions, dev-queue and clients locks in
+    # rank order. Only git reads precede them, and no unattended loop reaches it.
+    ("cw/setup_record.py", "remove_client_setup"): 3,
 }
 # Call sites that pass a non-literal ``bounded=<name>``: they only forward their
 # caller's choice. Anything else computing ``bounded`` at runtime defeats the
 # audit above, so the set is exact.
 _BOUNDED_FORWARDERS_ALLOWLIST: dict[tuple[str, str], int] = {
-    ("cw/dev_queue/review_engine_allow.py", "record_review_engine_allow"): 1,
     # mutate_state() forwards its own ``bounded`` parameter to sessions_lock().
     ("cw/config.py", "mutate_state"): 1,
     # The reap helper forwards its caller's choice: the operator callers above
@@ -2577,6 +2909,9 @@ _BOUNDED_FORWARDERS_ALLOWLIST: dict[tuple[str, str], int] = {
     ("cw/dev_queue/approval.py", "approve_ticket"): 1,
     ("cw/dev_queue/approval.py", "revoke_plan_approval"): 1,
     ("cw/dev_queue/scope_drift.py", "approve_scope_drift_ticket"): 1,
+    ("cw/dev_queue/scope_recovery.py", "recover_plan_scope_drift"): 3,
+    ("cw/dev_queue/scope_recovery.py", "_replay_if_applied"): 1,
+    ("cw/dev_queue/scope_recovery.py", "record_scope_blocker"): 1,
     ("cw/dev_queue/must_fix_override.py", "approve_must_fix_override_ticket"): 1,
     ("cw/dev_queue/operator_resolutions.py", "record_operator_resolution"): 1,
     ("cw/dev_queue/operator_constraints.py", "record_operator_constraint"): 1,
@@ -3198,29 +3533,6 @@ class TestBoundedSessionsLockAllowlist:
     ) -> None:
         assert src_scan.violations == []
 
-    def test_session_py_bounds_only_the_pre_side_effect_paths(
-        self, src_scan: _BoundedScan
-    ) -> None:
-        session_py = {
-            qualname: count
-            for (rel, qualname), count in src_scan.literal_true.items()
-            if rel == "cw/session.py"
-        }
-
-        assert session_py == {
-            "background_session": 1,
-            "resume_session": 1,
-            "done_session": 1,
-        }
-        # start_session spawns the daemon worker and records it afterwards:
-        # a timeout there would orphan the worker, so it must stay unbounded.
-        assert ("cw/session.py", "start_session") not in src_scan.literal_true
-        assert ("cw/session.py", "start_session") not in src_scan.non_literal
-        # In resume_session only the live-surface path may be bounded. The
-        # dead-surface `_update_dead` runs AFTER spawn_bg re-spawned the worker.
-        targets = src_scan.true_targets[("cw/session.py", "resume_session")]
-        assert targets == ["_update_live"]
-
     def test_the_unattended_reap_consumer_stays_unbounded(
         self, src_scan: _BoundedScan
     ) -> None:
@@ -3786,73 +4098,124 @@ class TestOrchestratorConfigOperatorGithubLoginByRepo:
             )
 
 
-class TestBusyWaitGuardConfigFields:
-    """The #1946 busy-wait guard's per-lane-with-global-default knobs."""
+_REMOVED_GUARD_KEYS = (
+    "busy_wait_guard_enabled",
+    "busy_wait_guard_repeat_threshold",
+    "busy_wait_guard_window_seconds",
+    "background_tool_guard_enabled",
+)
+_SPAWN_GUARD_KEY = "subagent_spawn_guard_enabled"
+_SPAWN_GUARD_REMOVED = (
+    "the 'subagent_spawn_guard_enabled' setting was removed (#4597, RFC 0028 G2):"
+    " cw no longer refuses a named subagent spawn; delete this key from"
+    " orchestrator.yaml, or from the lane in clients.yaml. cw wrote this line into"
+    " the orchestrator.yaml it generated, so deleting it is safe"
+)
 
-    def test_global_defaults_are_on(self) -> None:
-        """Default-on: the guard fires unless an operator opts out."""
-        from cw.models import OrchestratorConfig
 
-        config = OrchestratorConfig()
-        assert config.busy_wait_guard_enabled is True
-        assert config.busy_wait_guard_repeat_threshold == 3
-        assert config.busy_wait_guard_window_seconds == 300
+@pytest.mark.parametrize("key", _REMOVED_GUARD_KEYS)
+class TestRemovedGuardKeys:
+    """#4596 (RFC 0028 G1): a config still setting a removed guard key fails."""
 
-    def test_lane_overrides_default_to_none(self) -> None:
-        """None on a lane means "inherit", mirroring LaneConfig.reap_policy."""
-        from cw.models import LaneConfig
-
-        lane = LaneConfig(name="fast")
-        assert lane.busy_wait_guard_enabled is None
-        assert lane.busy_wait_guard_repeat_threshold is None
-        assert lane.busy_wait_guard_window_seconds is None
-
-    def test_global_overrides_round_trip(self) -> None:
-        from cw.models import OrchestratorConfig
-
-        config = OrchestratorConfig.model_validate(
-            {
-                "busy_wait_guard_enabled": False,
-                "busy_wait_guard_repeat_threshold": 7,
-                "busy_wait_guard_window_seconds": 60,
-            }
-        )
-        assert config.busy_wait_guard_enabled is False
-        assert config.busy_wait_guard_repeat_threshold == 7
-        assert config.busy_wait_guard_window_seconds == 60
-
-    def test_lane_overrides_round_trip_via_clients_yaml(
-        self, tmp_config_dir: Path
+    @pytest.mark.parametrize("value", ["true", "false", "null", "5"])
+    def test_orchestrator_yaml_setting_the_key_does_not_load(
+        self, tmp_config_dir: Path, key: str, value: str
     ) -> None:
-        """A lane block in clients.yaml loads the three overrides."""
-        ws_dir = tmp_config_dir / "ws"
-        ws_dir.mkdir()
-        clients_path = tmp_config_dir / ".config" / "cw" / "clients.yaml"
-        clients_path.write_text(
-            "clients:\n"
-            "  acme:\n"
-            f"    workspace_path: {ws_dir}\n"
-            "    lanes:\n"
-            "      - name: fast\n"
-            "        busy_wait_guard_enabled: false\n"
-            "        busy_wait_guard_repeat_threshold: 2\n"
-            "        busy_wait_guard_window_seconds: 120\n"
+        _write_global_toggle(tmp_config_dir, key, value)
+
+        with pytest.raises(ConfigValidationError) as excinfo:
+            load_orchestrator_config()
+
+        message = str(excinfo.value)
+        assert f"'{key}'" in message
+        assert "removed (#4596, RFC 0028 G1)" in message
+        assert "orchestrator.yaml" in message
+        # The removal message replaces the generic unknown-key error.
+        assert "Extra inputs are not permitted" not in message
+
+    @pytest.mark.parametrize("value", [True, False, None, 5])
+    def test_lane_setting_the_key_does_not_load(
+        self, tmp_config_dir: Path, key: str, value: object
+    ) -> None:
+        write_clients_yaml(
+            ClientSpec(
+                "acme", tmp_config_dir / "ws", lanes=[{"name": "fast", key: value}]
+            ),
+            ensure_workspaces=True,
         )
 
-        lane = load_clients()["acme"].lanes[0]
-        assert lane.busy_wait_guard_enabled is False
-        assert lane.busy_wait_guard_repeat_threshold == 2
-        assert lane.busy_wait_guard_window_seconds == 120
+        with pytest.raises(ConfigValidationError) as excinfo:
+            load_clients()
 
-    def test_wrong_type_raises_validation_error(self) -> None:
-        from pydantic import ValidationError
+        message = str(excinfo.value)
+        assert f"'{key}'" in message
+        assert "removed (#4596, RFC 0028 G1)" in message
+        assert "Extra inputs are not permitted" not in message
 
-        from cw.models import OrchestratorConfig
+    def test_default_orchestrator_yaml_omits_the_key(self, key: str) -> None:
+        from cw.config import _DEFAULT_ORCHESTRATOR_YAML
 
-        with pytest.raises(ValidationError):
-            OrchestratorConfig.model_validate(
-                {"busy_wait_guard_repeat_threshold": "many"}
-            )
+        assert key not in _DEFAULT_ORCHESTRATOR_YAML
+
+
+def test_every_removed_guard_key_is_named_in_one_error(tmp_config_dir: Path) -> None:
+    """The operator can delete all four in one edit."""
+    path = tmp_config_dir / ".claude-workspace" / "orchestrator.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{key}: 5\n" for key in _REMOVED_GUARD_KEYS))
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        load_orchestrator_config()
+
+    assert all(f"'{key}'" in str(excinfo.value) for key in _REMOVED_GUARD_KEYS)
+
+
+class TestRemovedSpawnGuardKey:
+    """#4597 (RFC 0028 G2): the named-spawn switch fails to load, by name."""
+
+    @pytest.mark.parametrize("value", ["true", "false", "null", "5"])
+    def test_orchestrator_yaml_setting_the_key_does_not_load(
+        self, tmp_config_dir: Path, value: str
+    ) -> None:
+        _write_global_toggle(tmp_config_dir, _SPAWN_GUARD_KEY, value)
+
+        with pytest.raises(ConfigValidationError) as excinfo:
+            load_orchestrator_config()
+
+        message = str(excinfo.value)
+        assert _SPAWN_GUARD_REMOVED in message
+        assert "Extra inputs are not permitted" not in message
+
+    @pytest.mark.parametrize("value", [True, False, None, 5])
+    def test_lane_setting_the_key_does_not_load(
+        self, tmp_config_dir: Path, value: object
+    ) -> None:
+        write_clients_yaml(
+            ClientSpec(
+                "acme",
+                tmp_config_dir / "ws",
+                lanes=[{"name": "fast", _SPAWN_GUARD_KEY: value}],
+            ),
+            ensure_workspaces=True,
+        )
+
+        with pytest.raises(ConfigValidationError) as excinfo:
+            load_clients()
+
+        message = str(excinfo.value)
+        assert _SPAWN_GUARD_REMOVED in message
+        assert "Extra inputs are not permitted" not in message
+
+
+def test_default_orchestrator_yaml_loads_without_the_spawn_guard_key(
+    tmp_config_dir: Path,
+) -> None:
+    from cw.config import _DEFAULT_ORCHESTRATOR_YAML
+
+    assert _SPAWN_GUARD_KEY not in _DEFAULT_ORCHESTRATOR_YAML
+    load_orchestrator_config()
+    generated = tmp_config_dir / ".claude-workspace" / "orchestrator.yaml"
+    assert generated.read_text() == _DEFAULT_ORCHESTRATOR_YAML
 
 
 # ---------------------------------------------------------------------------
@@ -3863,10 +4226,10 @@ class TestBusyWaitGuardConfigFields:
 class TestDispositionDriftCheckConfigFields:
     """#2232's drift-check gate: per-lane override over a default-ON global.
 
-    Shaped on ``busy_wait_guard_enabled``, not on
-    ``codex_claim_suppression_enabled``: this is a CHECK presumed wanted, not
-    a feature presumed unwanted, so there is no master kill switch and no
-    hardcoded-off floor — a lane override wins, otherwise the global.
+    Not shaped on ``codex_claim_suppression_enabled``: this is a CHECK
+    presumed wanted, not a feature presumed unwanted, so there is no master
+    kill switch and no hardcoded-off floor — a lane override wins, otherwise
+    the global.
     """
 
     def test_global_default_is_on(self) -> None:
@@ -3875,7 +4238,7 @@ class TestDispositionDriftCheckConfigFields:
         assert OrchestratorConfig().disposition_drift_check_enabled is True
 
     def test_lane_override_defaults_to_none(self) -> None:
-        """None on a lane means "inherit", mirroring busy_wait_guard_enabled."""
+        """None on a lane means "inherit"."""
         from cw.models import LaneConfig
 
         assert LaneConfig(name="fast").disposition_drift_check_enabled is None
@@ -3996,120 +4359,6 @@ class TestCodexFixLoopGrowthGuardConfig:
             LaneConfig.model_validate(
                 {"name": "fast", "codex_fix_loop_growth_guard_enabled": "maybe"}
             )
-
-
-# ---------------------------------------------------------------------------
-# TestSubagentSpawnGuardConfig
-# ---------------------------------------------------------------------------
-
-
-class TestSubagentSpawnGuardConfig:
-    """The #2211 spawn-shape guard's per-lane-with-global-default kill switch."""
-
-    def test_global_default_is_on(self) -> None:
-        """Default-on: an explicit fork is refused unless an operator opts out."""
-        from cw.models import OrchestratorConfig
-
-        assert OrchestratorConfig().subagent_spawn_guard_enabled is True
-
-    def test_lane_override_defaults_to_none(self) -> None:
-        """None on a lane means "inherit", mirroring busy_wait_guard_enabled."""
-        from cw.models import LaneConfig
-
-        assert LaneConfig(name="fast").subagent_spawn_guard_enabled is None
-
-    def test_global_override_round_trips(self) -> None:
-        from cw.models import OrchestratorConfig
-
-        config = OrchestratorConfig.model_validate(
-            {"subagent_spawn_guard_enabled": False}
-        )
-
-        assert config.subagent_spawn_guard_enabled is False
-
-    def test_lane_override_round_trips_via_clients_yaml(
-        self, tmp_config_dir: Path
-    ) -> None:
-        """A lane block in clients.yaml loads the override independently."""
-        ws_dir = tmp_config_dir / "ws"
-        ws_dir.mkdir()
-        clients_path = tmp_config_dir / ".config" / "cw" / "clients.yaml"
-        clients_path.write_text(
-            "clients:\n"
-            "  acme:\n"
-            f"    workspace_path: {ws_dir}\n"
-            "    lanes:\n"
-            "      - name: fast\n"
-            "        subagent_spawn_guard_enabled: false\n"
-        )
-
-        lane = load_clients()["acme"].lanes[0]
-
-        assert lane.subagent_spawn_guard_enabled is False
-
-    def test_default_template_documents_the_key(self) -> None:
-        """A fresh orchestrator.yaml names the kill switch inline."""
-        from cw.config import _DEFAULT_ORCHESTRATOR_YAML
-
-        assert "subagent_spawn_guard_enabled: true" in _DEFAULT_ORCHESTRATOR_YAML
-
-
-class TestBackgroundToolGuardConfig:
-    """The #2303 background-tool guard's per-lane-with-global-default switch."""
-
-    def test_global_default_is_on(self) -> None:
-        """Default-on: a headless backgrounded Bash/Monitor call is refused."""
-        from cw.models import OrchestratorConfig
-
-        assert OrchestratorConfig().background_tool_guard_enabled is True
-
-    def test_lane_override_defaults_to_none(self) -> None:
-        """None on a lane means "inherit", mirroring subagent_spawn_guard_enabled."""
-        from cw.models import LaneConfig
-
-        assert LaneConfig(name="fast").background_tool_guard_enabled is None
-
-    def test_global_override_round_trips(self) -> None:
-        from cw.models import OrchestratorConfig
-
-        config = OrchestratorConfig.model_validate(
-            {"background_tool_guard_enabled": False}
-        )
-
-        assert config.background_tool_guard_enabled is False
-
-    def test_lane_override_round_trips_via_clients_yaml(
-        self, tmp_config_dir: Path
-    ) -> None:
-        """A lane block in clients.yaml loads the override independently."""
-        write_clients_yaml(
-            ClientSpec(
-                "acme",
-                tmp_config_dir / "ws",
-                lanes=[{"name": "fast", "background_tool_guard_enabled": False}],
-            ),
-            ensure_workspaces=True,
-        )
-
-        lane = load_clients()["acme"].lanes[0]
-
-        assert lane.background_tool_guard_enabled is False
-
-    def test_wrong_type_raises_validation_error(self) -> None:
-        from pydantic import ValidationError
-
-        from cw.models import OrchestratorConfig
-
-        with pytest.raises(ValidationError):
-            OrchestratorConfig.model_validate(
-                {"background_tool_guard_enabled": "not-a-bool"}
-            )
-
-    def test_default_template_documents_the_key(self) -> None:
-        """A fresh orchestrator.yaml names the kill switch inline."""
-        from cw.config import _DEFAULT_ORCHESTRATOR_YAML
-
-        assert "background_tool_guard_enabled: true" in _DEFAULT_ORCHESTRATOR_YAML
 
 
 # ---------------------------------------------------------------------------

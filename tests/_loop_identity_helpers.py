@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from cw.config import dispatch_loop_lock_file
 from cw.dispatch_loop_identity import CodeIdentity
-from cw.local_runner import read_process_start_time_ns
+from cw.process_start_time import read_process_start_time_ns
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator

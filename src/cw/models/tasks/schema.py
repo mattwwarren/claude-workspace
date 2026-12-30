@@ -78,9 +78,8 @@ from cw.models.enums import Stage
 #      landed back at REVIEW with no new commit — the #1644/#1702/#1710 silent
 #      repeat-park incident.
 # v29: added TicketTask.pending_operator_comment (GitHub #1730) — per-arrival
-#      marker telling the REVIEW stage that this entry followed a regress and
-#      may carry an operator send-back to treat as a binding adjudication
-#      input. Sibling of v27's regressed_into_stage, stamped at the same
+#      marker telling the REVIEW stage that this entry is a re-entry after a
+#      regress. Sibling of v27's regressed_into_stage, stamped at the same
 #      _stage_regress seam as v28's finalize_regress_branch_head but under an
 #      independent precondition, and cleared only at a REVIEW-stage spawn.
 # v30: added TicketTask.stale_gate_detected_at/blocked_on_pr (GitHub #1713) —
@@ -95,12 +94,11 @@ from cw.models.enums import Stage
 #      dev-queue client is bound to exactly one repo).
 # v31: added TicketTask.finding_dispositions (GitHub #1838) — the durable
 #      cross-round adjudication ledger, keyed by a stringified
-#      cw.review_debt.fingerprint_v1. Stamped by
-#      cw.codex_background._sync_finding_dispositions_to_running_task once a
-#      review pass has merged the ticket thread's REVIEW-FINDING-DISPOSITIONS
-#      marker into it. Deliberately has NO clear site: it is durable memory,
-#      not a per-arrival marker like v27/v29 — forgetting a settled
-#      adjudication on requeue is the exact failure #1838 exists to remove.
+#      cw.review_debt.fingerprint_v1. Written by `cw review settle` and `cw review
+#      converge operator-settle`, which are its only writers since #4654. Deliberately
+#      has NO clear site: it is durable memory, not a per-arrival marker like v27/v29 —
+#      forgetting a settled adjudication on requeue is the exact failure #1838 exists to
+#      remove.
 # v32: added TicketTask.unproductive_attempts (GitHub #1750) — a second,
 #      narrower attempt counter beside the raw `attempts` claim counter. Only
 #      claims that exit RUNNING with no evidence of progress (no commits, no
@@ -308,7 +306,52 @@ from cw.models.enums import Stage
 #      queue drops the unknown field, which silently retargets an epic row to
 #      the default branch (the dangerous direction, unlike v65's fail-open
 #      hold). Take the next free number at merge if another PR takes v66 first.
-DEV_QUEUE_SCHEMA_VERSION = 66
+# v67: added TicketTask.plan_signature, plan_hold, scope_recoveries and
+#      park_blocker_digest, plus MergePrerequisite.scope_blockers (GitHub
+#      #4042) — the plan scope drift recovery records of an adopted row
+#      (cw.models.scope_recovery). All are left out of the dump while unset or
+#      empty and need no migration filler, so a pre-v67 row loads unchanged.
+#      DOWNGRADE HAZARD: an older cw drops holds and receipts on save, so a
+#      returned plan could advance unsigned (the dangerous direction). Before
+#      any older cw touches the queue: stop `serve`; drain affected workers;
+#      sign, or remove with `dev-queue remove`, every unsigned held row and open
+#      retry (found in `tasks --json`; cancel alone is insufficient). Otherwise
+#      keep the older install isolated from this state directory. Take the next
+#      free number at merge if another PR takes v67 first.
+# v68: added TicketTask.plan_ledger_digest (GitHub #4245, RFC 0024 P1) — the
+#      sha256 of the row's codex Plan Reviewer findings ledger
+#      (cw.plan_ledger). A `| None` field with a None default and no migration
+#      filler, so a pre-v68 row loads null (no ledger yet). DOWNGRADE HAZARD:
+#      an older cw that re-saves the queue drops the digest, and the next PLAN
+#      run starts a new lineage, silently losing the open decisions and
+#      carried obligations the old ledger held (the file stays on disk but
+#      nothing points at it). Take the next free number at merge if another
+#      PR takes v68 first.
+# v69: added TicketTask.plan_copy_fingerprint (GitHub #4600, RFC 0028 H3) — the
+#      fingerprint of the plan cw released past PLAN and copied into its state
+#      directory (cw.plan_copy). A `| None` field with a None default and no
+#      migration filler, so a pre-v69 row loads null and a missing plan is
+#      recovered as before. DOWNGRADE HAZARD: an older cw that re-saves the
+#      queue drops the field, and the row returns to that legacy recovery
+#      (outbox entry, then ticket comment). Take the next free number at merge
+#      if another PR takes v69 first.
+# v70: added TicketTask.posted_comments (GitHub #4598, RFC 0028 H2) — the
+#      tracker comments sessions reported posting (ClaimedComment). The filler
+#      gives a pre-v70 row an empty list. DOWNGRADE HAZARD: an older cw that
+#      re-saves the queue drops the claims, so an unmarked comment a session
+#      posted counts as operator text again (the dangerous direction). Take the
+#      next free number at merge if another PR takes v70 first.
+# v71: added TicketTask.gate_releases (GitHub #4605, RFC 0028 P5) — the gates a
+#      gate recipe released, with the predicate values (GateRelease). The filler
+#      gives a pre-v71 row an empty list. DOWNGRADE HAZARD: an older cw that
+#      re-saves the queue drops the list, and the next stage's comment no longer
+#      names the release (the gate.auto_approved event keeps it). Take the next
+#      free number at merge if another PR takes v71 first.
+# #4331 (no version bump): removed TicketTask.review_engine_allows; a row
+#      carrying it loads and the key is dropped at the next save.
+# #4506 (no version bump): OperatorResolution.parked_session_id; an older cw
+#      drops it on save and the decision re-parks as before.
+DEV_QUEUE_SCHEMA_VERSION = 71
 # Provenance of a v48 review approval: the human `approve` or the gate recipe.
 ReviewApproverKind = Literal["operator", "recipe"]
 DEFAULT_LANE: str = "default"

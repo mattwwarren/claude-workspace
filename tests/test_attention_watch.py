@@ -19,38 +19,50 @@ from cw.attention_watch import (
     CLEAR_TYPES,
     LATCH_MAX_KEYS,
     SURFACED_LIVENESS,
-    WATCHED_TYPES,
     Latch,
     RowIndex,
     ScopeSource,
     WatchScope,
+    can_be_cleared,
     exit_line,
     first_next_command,
     in_scope,
+    payload_in_scope,
     refused_reason,
     render_event,
     render_scope_line,
     render_stuck,
     resolve_scope,
+    row_in_scope,
 )
-from cw.dev_queue import load_dev_queue
+from cw.dev_queue import APPROVAL_GATE_REASON, load_dev_queue
 from cw.dispatch import BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
 from cw.dispatch.regress_repeat import _FINALIZE_REGRESS_REPEAT_REASON
 from cw.exceptions import CwError
 from cw.focus import set_focus
 from cw.models import (
     DEFAULT_LANE,
+    DispatchSkipReason,
     LivenessBucket,
     OrchestratorEvent,
     OrchestratorEventType,
     QueueItemStatus,
 )
+from cw.models.enums import WATCHED_TYPES
+from cw.models.scope_recovery import (
+    PLAN_SIGNATURE_HOLD_DISPOSITION,
+    SCOPE_ARCHIVE_INCOMPLETE_DISPOSITION,
+    SCOPE_RETRY_STALE_PREFIX,
+    STAGE_UNAVAILABLE_DISPOSITION,
+)
 from cw.reconcile._shared import (
+    _FIX_DISPATCH_MERGE_CONFLICT_REASON,
     SENTINEL_STAGE_MISMATCH_DEAD_SESSION_REASON,
     SENTINEL_STAGE_MISMATCH_LIVE_SESSION_REASON,
 )
 from cw.reconcile.dirty_checks import WORKTREE_PROBE_UNAVAILABLE_STATUS
 from cw.reconcile.permission_wait import PERMISSION_PROMPT_BLOCKED_REASON
+from cw.review_engine.constants import CAUSE_BACKEND_UNSUPPORTED
 from cw.stuck_pending import PendingBlock
 from tests._ticket_view_helpers import (
     ACME,
@@ -174,6 +186,66 @@ class TestConstants:
             SENTINEL_STAGE_MISMATCH_DEAD_SESSION_REASON,
             SENTINEL_STAGE_MISMATCH_LIVE_SESSION_REASON,
         } <= BREADCRUMB_PAUSED_STATUSES
+
+
+# --- which latch keys can ever clear (#3976) ----------------------------------
+
+# (page, whether some clear event can resolve its latch key)
+_CLEARABILITY: dict[str, tuple[OrchestratorEvent, bool]] = {
+    "ticket-keyed": (_page(), True),
+    "lane-keyed": (_page(ticket_id=None, lane=_FAST), True),
+    "client-less": (
+        _page(client="", ticket_id=None, paused_status="gh_availability_outage"),
+        False,
+    ),
+    "no-ticket-no-lane": (
+        _page(ticket_id=None, paused_status="host_tmp_exhausted"),
+        False,
+    ),
+    "whitespace-client": (
+        _page(client="  ", ticket_id=None, paused_status="host_tmp_exhausted"),
+        False,
+    ),
+    "dispatch-loop-stale": (
+        _page(ticket_id=None, paused_status="dispatch_loop_stale"),
+        True,
+    ),
+}
+
+
+def _clear_for(
+    clear_type: OrchestratorEventType, page: OrchestratorEvent
+) -> OrchestratorEvent:
+    """A *clear_type* event naming what *page* names (a tick is client-wide)."""
+    keys = ["client", "lane"]
+    if clear_type != OrchestratorEventType.DISPATCH_TICK:
+        keys.append("ticket_id")
+    return _event(clear_type, **{k: page.payload[k] for k in keys if k in page.payload})
+
+
+class TestCanBeCleared:
+    @pytest.mark.parametrize("case", list(_CLEARABILITY))
+    def test_expected_value(self, case: str) -> None:
+        page, expected = _CLEARABILITY[case]
+        assert can_be_cleared(page) is expected
+
+    @pytest.mark.parametrize("case", list(_CLEARABILITY))
+    def test_agrees_with_latch_clear(self, case: str) -> None:
+        page, _expected = _CLEARABILITY[case]
+        removed = []
+        for clear_type in sorted(CLEAR_TYPES):
+            latch = Latch()
+            assert latch.admit(page)
+            latch.clear(_clear_for(clear_type, page))
+            removed.append(latch.to_dict() == {})
+
+        assert can_be_cleared(page) is any(removed)
+
+    @pytest.mark.parametrize("client", ["", "  ", None])
+    def test_blank_client_is_never_clearable_even_with_a_ticket(
+        self, client: str | None
+    ) -> None:
+        assert can_be_cleared(_page(client=client)) is False
 
 
 # --- scope resolution ---------------------------------------------------------
@@ -303,6 +375,41 @@ class TestInScope:
         assert not in_scope(_page(ticket_id="T-8"), scope, _rows())
         assert not in_scope(_liveness(ticket_id="GONE"), scope, _rows())
         assert in_scope(_page(ticket_id="T-7"), scope, _rows())
+
+
+class TestPayloadInScope:
+    """The bare-payload rule the cw-operator registry shares (#3979, R3)."""
+
+    def test_arbitrary_event_name_judged_like_any_other(self) -> None:
+        seed_queue([make_task(ticket_id="T-9", lane=_FAST)])
+        payload: dict[str, object] = {
+            "event": "worker.question",
+            "client": ACME,
+            "ticket_id": "T-9",
+        }
+        assert payload_in_scope(payload, _scope(lanes=frozenset({_FAST})), _rows())
+        assert not payload_in_scope(
+            payload, _scope(lanes=frozenset({DEFAULT_LANE})), _rows()
+        )
+        assert not payload_in_scope({**payload, "client": "other"}, _scope(), _rows())
+
+    def test_agrees_with_in_scope(self) -> None:
+        event = _page(lane=_FAST)
+        scope = _scope(lanes=frozenset({_FAST}))
+        assert payload_in_scope(event.payload, scope, _rows()) is in_scope(
+            event, scope, _rows()
+        )
+
+
+class TestRowInScope:
+    def test_whole_client_keeps_every_row(self) -> None:
+        assert row_in_scope(make_task(ticket_id="T-1", lane=_FAST), _scope())
+
+    def test_lane_and_ticket_membership(self) -> None:
+        scope = _scope(lanes=frozenset({_FAST}), tickets=frozenset({"T-2"}))
+        assert row_in_scope(make_task(ticket_id="T-1", lane=_FAST), scope)
+        assert row_in_scope(make_task(ticket_id="T-2", lane=DEFAULT_LANE), scope)
+        assert not row_in_scope(make_task(ticket_id="T-3", lane=DEFAULT_LANE), scope)
 
 
 def _starved(lane: str) -> OrchestratorEvent:
@@ -599,6 +706,16 @@ class TestRenderEvent:
                 " next_eligible_at=2026-07-16T12:02:00+00:00",
                 id="blocked",
             ),
+            pytest.param(
+                "plan_copy_write_failed",
+                "cw could not write /state/plan_copies/x.json (OSError: full)",
+                id="plan_copy_write_failed",
+            ),
+            pytest.param(
+                "plan_missing",
+                "cw's plan copy failed check copy_corrupt",
+                id="plan_missing",
+            ),
         ],
     )
     def test_gate_block_occurrence_note_surfaced(
@@ -629,6 +746,24 @@ class TestRenderEvent:
     )
     def test_stage_mismatch_breadcrumbs_surfaced(self, status: str) -> None:
         crumbs = "worker reported blocked; cw spawn close --requeue sess-1"
+        line = render_event(_page(paused_status=status, breadcrumbs=crumbs), None)
+        assert f"reason={crumbs}" in line
+
+    @pytest.mark.parametrize(
+        "status",
+        [
+            DispatchSkipReason.SCOPE_RETRY_UNVERIFIED.value,
+            SCOPE_RETRY_STALE_PREFIX,
+            PLAN_SIGNATURE_HOLD_DISPOSITION,
+            SCOPE_ARCHIVE_INCOMPLETE_DISPOSITION,
+            STAGE_UNAVAILABLE_DISPOSITION,
+            CAUSE_BACKEND_UNSUPPORTED,
+            APPROVAL_GATE_REASON,
+        ],
+    )
+    def test_scope_recovery_page_breadcrumbs_surfaced(self, status: str) -> None:
+        """#4042: the recovery pages carry their actionable text in breadcrumbs."""
+        crumbs = "restore the plan for acme; end the retry with `cw dev-queue cancel`"
         line = render_event(_page(paused_status=status, breadcrumbs=crumbs), None)
         assert f"reason={crumbs}" in line
 
@@ -679,6 +814,26 @@ class TestPermissionPromptPage:
         assert latch.admit(first)
         assert not latch.admit(first)
         assert latch.admit(later)
+
+
+class TestFixDispatchMergeConflictBreadcrumb:
+    """#4182: the conflict park exposes its recovery instructions in watch."""
+
+    def test_status_is_breadcrumb_eligible(self) -> None:
+        assert _FIX_DISPATCH_MERGE_CONFLICT_REASON in BREADCRUMB_PAUSED_STATUSES
+
+    def test_rendered_line_carries_the_breadcrumb_as_reason(self) -> None:
+        line = render_event(
+            _page(
+                paused_status=_FIX_DISPATCH_MERGE_CONFLICT_REASON,
+                breadcrumbs=(
+                    "merge the base branch, commit and push; cw dev-queue requeue"
+                ),
+            ),
+            None,
+        )
+        assert "reason=" in line
+        assert "cw dev-queue requeue" in line
 
 
 class TestFirstNextCommand:

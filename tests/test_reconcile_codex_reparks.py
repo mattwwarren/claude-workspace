@@ -513,7 +513,7 @@ def test_orphan_session_record_gone_clears_linkage_without_side_effects(
 
 
 @pytest.mark.parametrize(
-    ("resumed_at", "parked_at", "expect_stale"),
+    ("surface_bound_at", "parked_at", "expect_stale"),
     [
         (_NOW, _PARKED_AT, True),
         (_PARKED_AT - timedelta(minutes=5), _PARKED_AT, False),
@@ -526,17 +526,17 @@ def test_session_resumed_after_the_park_is_never_closed(
     make_git_repo: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
     *,
-    resumed_at: datetime,
+    surface_bound_at: datetime,
     parked_at: datetime | None,
     expect_stale: bool,
 ) -> None:
-    """``cw resume`` keeps the session id, so a session resumed after the park
+    """The resume trigger keeps the session id, so a session resumed after the park
     is a live claude process, not the orphan: a codex-writer scan must never
     close it. Only the stale link is cleared. A resume that predates the park
     is part of the orphan's own history and does not stale the link."""
     _seed_parked(tmp_config_dir, tmp_path, make_git_repo)
     state = load_state()
-    state.sessions[0].resumed_at = resumed_at
+    state.sessions[0].surface_bound_at = surface_bound_at
     save_state(state)
     store = load_dev_queue()
     store.tasks[0].completed_at = parked_at
@@ -871,7 +871,7 @@ def test_session_resumed_between_detect_and_act_is_never_closed(
         ),
     )
     state = load_state()
-    state.sessions[0].resumed_at = _NOW
+    state.sessions[0].surface_bound_at = _NOW
     save_state(state)
 
     with sessions_lock():

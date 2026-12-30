@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from cw.codex_limit_window import CLEAR_CODEX_COMMAND
 from cw.dev_queue import dev_queue_lock, list_tickets, load_dev_queue, save_dev_queue
 from cw.dev_queue.gate_backoff import gate_wait_released
 from cw.dispatch_state import load_usage_limit_armed_at, load_usage_limited_until
@@ -112,19 +113,26 @@ def usage_limit_window_views(client: str | None = None) -> list[UsageLimitWindow
     ]
 
 
-def render_usage_limit_lines(views: Sequence[UsageLimitWindowView]) -> list[str]:
-    """The ``status`` text block: a header and one line per window, or nothing."""
-    if not views:
-        return []
-    return [
-        USAGE_LIMIT_HEADER,
-        *(
-            f"  {v.client}: until {iso_z(v.until)} (armed-at"
-            f" {display_instant(v.armed_at)}, fleet-level; source"
-            f" {v.source or _NONE})"
-            for v in views
-        ),
+def render_usage_limit_lines(
+    views: Sequence[UsageLimitWindowView], codex_until: datetime | None = None
+) -> list[str]:
+    """The ``status`` text block: a header and one line per window, or nothing.
+
+    *codex_until* is the live host-wide codex hold (#4171), shown last; it
+    alone still prints the header.
+    """
+    lines = [
+        f"  {v.client}: until {iso_z(v.until)} (armed-at"
+        f" {display_instant(v.armed_at)}, fleet-level; source"
+        f" {v.source or _NONE})"
+        for v in views
     ]
+    if codex_until is not None:
+        lines.append(
+            f"  codex (host-wide): until {iso_z(codex_until)}; lift it early with:"
+            f" {CLEAR_CODEX_COMMAND}"
+        )
+    return [USAGE_LIMIT_HEADER, *lines] if lines else []
 
 
 @dataclass(frozen=True)

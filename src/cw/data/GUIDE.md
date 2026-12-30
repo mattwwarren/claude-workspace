@@ -26,7 +26,8 @@ a sentinel carries one — and they never share values, so always say which.
 - **Task** (queue row, `TicketTask`, "entry") — the dev-queue record for one
   ticket on one client. `cw dev-queue tasks` prints one row per task; a ticket
   that is requeued keeps its row. `add`, `remove`, `cancel`, `clear`, and
-  `prune` all act on tasks, addressed by ticket id.
+  `prune` all act on tasks, addressed by ticket id. A PENDING task changes
+  stage with `requeue --stage`; `remove` discards its recorded state.
 - **Client** (project) — one configured repo in `clients.yaml`, selected with
   `-c <client>`. `cw init` calls it a project; the config calls it a client.
 - **Lane** — a scheduling boundary inside a client: its own `max_parallel`
@@ -39,7 +40,7 @@ a sentinel carries one — and they never share values, so always say which.
   `claude_session_id`, `last_result`, and a **session status** of its own:
   `active`, `idle`, `backgrounded`, `completed`, `timed_out`.
 - **Worker** — the process behind a session: a `claude --bg` daemon session, or
-  a codex, opencode, or aider run. Docs say "worker" for the thing doing the
+  a codex or opencode run. Docs say "worker" for the thing doing the
   work and "session" for cw's record of it; they are one object. (In
   `cw orchestrate workers` and `--parent`, "worker" narrows to a session an
   orchestrator session spawned.)
@@ -50,7 +51,7 @@ a sentinel carries one — and they never share values, so always say which.
 - **Worktree** — the git checkout a worker is homed in, one per client and
   ticket. **Occupied** means a live session or roster worker is homed there.
 - **Purpose** — a static label stamped on a session at spawn (`impl`,
-  `orchestrate`, `fix`; `idea`/`debt` are interactive-only). It never changes
+  `orchestrate`, `fix`, and the codex stage purposes). It never changes
   and is *not* the pipeline stage: read `stage` for where the work is.
 - **Stage** — where a task is in the pipeline: `harden` → `plan` → `impl` →
   `review` → `finalize`. Both the task and the session carry it. The
@@ -84,7 +85,11 @@ a sentinel carries one — and they never share values, so always say which.
   as is the legacy `adopt_pr_not_green` cw no longer stamps: a non-green PR
   now enters at impl with synthesized repair feedback), or
   `review_approval_gate` (a large-tier row with no valid review approval;
-  released only by `requeue --stage review`). Cleared on requeue.
+  released only by `requeue --stage review`), or `worktree_setup_failed` (a
+  client `worktree_setup` command failed before the worker started; read
+  `.cw/worktree-setup.log` in the worktree, fix it, `requeue`), or
+  `plan_copy_write_failed` (cw could not save its copy of the plan, so the row
+  stays at plan; fix the cw state directory, `requeue`). Cleared on requeue.
 - **Blocked reason** (`blocked_reason`, REASON column) — the sentinel's
   `blocker.reason` (`ci_check_failed`, `dirty_worktree`,
   `codex_must_fix_findings`, …), copied onto the row when a `blocked`-shaped
@@ -128,7 +133,7 @@ a sentinel carries one — and they never share values, so always say which.
 - **Approve** (`cw dev-queue approve`) — records approval on the row
   (`plan_approved_at` + `plan_approved_fingerprint`, bound to the draft as it
   stands) and moves the row past a plan, review, signoff, or finalize-hold
-  gate. `--post-marker` queues an audit-only comment on the outbox; nothing reads it back.
+  gate. A plan approval prints an audit-only comment for the caller to post; nothing reads it back.
   Opted-in human gates (`signoff: operator`, a finalize hold,
   `scope_hint: large`) are the operator's `approve`; an agent notifies the
   human. Every refusal names the legal next command (`Run: ...`).
@@ -148,17 +153,29 @@ a sentinel carries one — and they never share values, so always say which.
   display the marker; cancelling it pages immediately, and a continuous
   `blocked_on_user` park pages after 30 minutes (the 15-minute watchdog tick
   makes the alert arrive within 30–45 minutes of the park).
+- **Recover plan scope drift** (`cw dev-queue recover-plan-scope-drift <T> -c
+  <C> --action replan|retry-original-plan --expected-head <sha> --expected-park
+  <token>`) — for an adopted row parked `plan_scope_drift` at impl; grants no
+  file. `replan` returns it to plan under a signature hold: it passes plan again
+  only when the operator's `approve` signs a freshly reviewed plan.
+  `retry-original-plan` re-runs impl on the unchanged signed plan after its
+  external blocker, recorded while open with `prerequisite --expected-park`,
+  merged. Actions and token: `scope_decision.recovery` in `show --json`. A
+  dispatched worker is refused and recipes never sign; an authorized external
+  queue supervisor may run it unattended while the dispatch loop is healthy.
+  Only the returned plan's signature is the operator's own. Runbook: "Plan scope
+  drift recovery".
 - **Resolve** (`cw dev-queue resolve --file <decisions.md>`) — for a row parked
   at the plan stage (open ambiguities or unverified premises): records the
   operator's answers on the row's `operator_resolutions`, then requeues it at
   the same stage, lane and priority kept. The plan stage reads them from
   `cw-context.json` as binding resolutions; no tracker comment is needed (the
-  printed relay block, or `--post`, which queues it, is an optional mirror). Interactive only:
+  printed relay block is an optional mirror the caller posts). Interactive only:
   refused inside a dispatch worker. A re-enqueued row starts with an empty list.
   The list is append-only with a 256 KiB total cap (4 entries at the 64 KiB
   per-entry cap), enforced at record time; an over-cap `resolve` is refused with
-  nothing recorded and the row is not requeued. A comment-based resolution is
-  ignored as a mirror while the list is non-empty. To consolidate: merge the
+  nothing recorded and the row is not requeued. The row wins where a
+  tracker resolutions comment or body section conflicts; both still bind. To consolidate: merge the
   decisions into one file, then `cw dev-queue remove <T> -c <C>`,
   `cw dev-queue add <T> -c <C>` (re-pass lane, priority and scope; remove then
   add also resets the row's attempt count, cost totals and session binding, not
@@ -212,8 +229,8 @@ a sentinel carries one — and they never share values, so always say which.
 
 **Reconcile** (what the sweeps are called)
 
-- **Reconcile** — the pass every dispatch tick, `cw start` and
-  `cw doctor --reap` runs: compare `sessions.json`, the queue, and the daemon
+- **Reconcile** — the pass run on each dispatch tick and by
+  `cw doctor --reap`: compare `sessions.json`, the queue, and the daemon
   roster, then act on drift. `cw list` and `cw status` never run it. There is
   no background daemon of cw's own.
 - **Phantom** — a `running` session whose surface is gone from the roster.
@@ -278,16 +295,15 @@ For scripts use the `--json` forms (`cw session list --json`,
 Not pure reads, do not poll: `cw queue peek` (asks `gh` for PR state),
 `cw dev-queue status` without `--json` (its `Commit hooks:` block runs
 `git rev-parse` for each client that declares commit-stage hooks; run it by
-hand, as in Orient, but poll `--json`), `cw start` and `cw doctor --reap`
-(run `reconcile()`),
-`cw dev-queue refresh-all` (`git pull`), `cw watch` (its keys act on
-sessions) and every dispatch, spawn or mutating command. `cw doctor` without
+hand, as in Orient, but poll `--json`), `cw doctor --reap`
+(runs `reconcile()`),
+`cw dev-queue refresh-all` (`git pull`), and every dispatch, spawn or mutating command. `cw doctor` without
 `--reap`, `cw peek`, `cw dev-queue wait` and `cw orchestrate watch` have not
 been audited and are not listed.
 
 Staleness: `cw list` and `cw status` do not reconcile, so a session whose
-worker died keeps showing as recorded until the next dispatch tick,
-`cw start` or `cw doctor --reap`, and neither command detects phantoms. Bare
+worker died keeps showing as recorded until the next dispatch tick
+or `cw doctor --reap`. Neither read-only command detects phantoms. Bare
 `cw doctor` does report one without mutating anything (a
 `wedge/active-no-daemon-entry` finding for an ACTIVE/IDLE session with no
 daemon entry), but it queries the daemon, so it stays outside the pure-read
@@ -330,8 +346,9 @@ is the single biggest lever for first-try ships.
 > **What makes resolutions binding is a marker, not the heading.** The plan stage greps
 > the live-fetched ticket comments and body for the literal string
 > `<!-- auto-dev-preflight-resolutions -->`. Only a source carrying that marker is injected
-> into the plan agent's prompt as binding constraints; anything else is ordinary comment
-> text the agent may or may not follow. `harden-ticket` appends it for you.
+> into the plan agent's prompt as binding constraints. Who may write it is stated in
+> `docs/headless-contract.md` section 14. Every other comment is context. `harden-ticket`
+> appends the marker for you.
 >
 > **If you write a resolutions comment by hand, you must append the marker yourself.**
 > Omitting it fails silently — the comment still reads as authoritative to a human, the plan
@@ -341,15 +358,47 @@ is the single biggest lever for first-try ships.
 > reviewer's "missing conformance section" finding is a false positive in that case — check
 > for the marker before acting on it.
 >
-> Use **exactly one** marker-bearing source per ticket. Two trip a multi-marker gate. When
-> re-resolving on a later round, post one consolidated comment restating every prior
-> resolution plus the new ones, and leave the earlier unmarked comments as history.
+> Write the resolutions comment before a row is parked; the newest marked comment wins.
+> Answer a parked row with `cw dev-queue resolve <ticket> -c <client>`, not with a comment.
 
 **Readiness check.** `cw preflight <ticket> -c <client>` runs the mechanical dispatch
 checks (ticket open, no open PR, not already queued, `cw doctor` healthy, reviewer agents
 present) and prints one JSON object; it exits 1 when a hard check failed. `-c` is required.
 
+**One ticket by hand, with no dispatcher.** In a Claude Code session, `/guided-issue <ticket>`
+runs intake, plan, implementation, review and finalize in order. It stops only before
+something leaves the machine, changes host setup or needs your decision; other steps run and
+are reported. One answer releases one stop. It ends in an open PR with auto-merge off, or in
+a reviewed local branch. After an interruption, run it again: `cw guided status <ticket> -c
+<client>` names the phase it resumes at, and `cw guided push` and `cw guided comment` do
+nothing when the push or comment already happened. To let cw arm that branch later, run
+`prep_pr_finalize.py no-arm release` yourself. The path has been run live on v1.135.0 up to PR
+creation, in one session; the merge and a resumed run have not been shown
+(`docs/rfc-0026-a2-guided-rehearsal-2026-12.md`).
+
+The run happens in a linked worktree on the ticket's branch. A session already in a clean
+worktree with no commits of its own, such as one `claude -w` made, is switched to that branch
+with `git switch` and continues. `cw guided switch-check <ticket> [-c <client>]` decides
+this and lists every reason when it refuses. When the directory cannot be switched, the skill
+creates a second worktree and you open a new session there. Claude Code may remove a worktree
+it created when you exit, and ignored `.cw/` run files do not count as work, so keep the
+worktree if asked; otherwise a resumed run starts again at Intake.
+
+After a complete run, cw offers once to automate stages for that client. A run that ends in
+a pull request gets the offer only when cw can read the PR's required checks and none is
+failing, pending or cancelled. A refusal for pending checks does not use up the offer: once
+they finish green, record the finalize phase and run `cw guided offer` again. When no
+required checks were reported for the PR head, cw cannot tell whether the run was clean, so
+a repository without CI gets no offer after a PR run. A local result is not affected.
+
+`cw guided preview` shows the `clients.yaml` change, and you save it yourself with the
+`cw guided apply` command it prints. `cw guided undo <ticket> -c <client>` restores the keys
+it changed. Neither runs while the client has work in flight, and neither changes a merge
+setting.
+
 **Skills** (ship with the repo; each wraps a whole operator motion):
+- `guided-issue` — work one ticket through the five phases by hand, stopping before each
+  outward effect, host change and decision (above).
 - `harden-ticket` — pre-flight a ticket before dispatch (above).
 - `sprint-buildout` — turn a hardened RFC into filed GitHub tickets (drives `cw sprint plan|apply`).
 - `cw-fanout` — enqueue a batch, start the loop, and monitor the whole wave to terminal.
@@ -373,13 +422,14 @@ cw dev-queue add <ticket…> -c <client> -s large|small \
 cw dev-queue run --once                          # one dispatch tick (drop --once to loop)
 cw dev-queue serve                               # dispatch loop with auto-restart on crash
 cw dev-queue serve --supervised                  # ...and re-exec onto new code when the checkout moves
+cw up -c <client>                                # the supervised loop plus both channel servers, one command
 cw dev-queue approve <ticket> -c <client>        # clear a plan/review/signoff gate
 cw dev-queue requeue <ticket> -c <client>        # BLOCKED_ON_USER → PENDING (--stage/--regress;
                                                  #   --from-cancelled / --from-failed to recover;
                                                  #   --reset-attempts for attempt_cap_blocked)
 cw dev-queue resolve <ticket> -c <client> --file <decisions.md>
                                                  # answer a plan park on the row, then requeue
-                                                 #   (--approve at an approval gate; --post queues the mirror)
+                                                 #   (--approve at an approval gate; prints a relay block)
 cw dev-queue unblock <ticket> -c <client>        # clear salvage-park markers and requeue
 cw dev-queue move <ticket> -c <client> --to|--lane <lane>   # re-lane
 cw dev-queue cancel|remove -c <client>           # queue hygiene, one ticket at a time
@@ -394,6 +444,12 @@ cw dev-queue prerequisite <ticket> -c <client> --pr <N> [--remove]
                                                  #   gh call; the next claim parks the row as
                                                  #   a dependency_hold, released on merge.
                                                  #   Works on a row with a PR; operator only
+                                                 #   (--expected-park <token> also records N as
+                                                 #   a drift park's blocker, #4042)
+cw dev-queue recover-plan-scope-drift <ticket> -c <client> \
+    --action replan|retry-original-plan \
+    --expected-head <sha> --expected-park <token>
+                                                 # adopted plan_scope_drift park, no file grant
 cw dev-queue prune --older-than <days> -c <c>    # bulk-retire stale terminal rows (dry-run
                                                  #   by default; needs --confirm to delete)
 cw dev-queue clear -c <client> [-s <status>]     # DESTRUCTIVE: previews by default; needs
@@ -417,7 +473,6 @@ reconcile already self-heals, so the loop is an idempotent no-op there.
 
 **Watch & inspect:**
 ```bash
-cw watch                                 # live work board (j/k, p=peek, c=spawn-complete, o=open)
 cw board [--once]                        # lane x stage pipeline cockpit (--once for a snapshot)
 cw status                                # recorded sessions (pure read; no reconcile)
 cw dev-queue status|tasks [--json]       # queue summary / typed per-task rows
@@ -433,7 +488,6 @@ cw doctor --reap --ticket <T> -c <C>     # reap only that (client, ticket); no g
 cw orchestrate status|workers            # orchestrator view (live board: `cw board`)
 cw orchestrate watch -c <client>         # attention stream for one Monitor: silent while
                                          #   healthy; first line is the resolved scope
-cw done <session> [--cleanup]            # mark completed; --cleanup removes its worktree
 ```
 Prefer the **event bus and blocking waits** (`cw dev-queue wait`, `cw session wait`,
 `cw event tail -f`) over hand-rolled timed polling. `cw watchdog install` sets up a
@@ -457,10 +511,22 @@ running.
 
 **Push channels (MCP):** `cw queue-channel serve` (default `127.0.0.1:8789`; also hosts the
 `cw-operator` topic) and `cw pr-channel serve` (default `127.0.0.1:8788`) push events into
-subscribed Claude sessions; wire `cw queue-channel proxy`, `cw pr-channel proxy`, and
-`cw operator-channel proxy` into `.mcp.json` (examples in `config/*.mcp.json.example`).
+subscribed Claude sessions; `cw up` runs both next to the dispatch loop. Wire
+`cw queue-channel proxy`, `cw pr-channel proxy`, and `cw operator-channel proxy` into `.mcp.json` (examples in `config/*.mcp.json.example`).
+`cw session-channel proxy` is different: it needs no server and gives an active session the
+tools `inbox_read` and `inbox_ack` for the messages you queue with `cw session send`. cw adds
+it to no worker; load it in your own MCP configuration and allow the two tools there.
+`cw orchestrator-start` wires `cw-operator` per session and writes no hook or context
+files. That launch is `claude --bg`, and push delivery in it is unconfirmed (#4031): do not
+rely on its pushes alone; read `cw dev-queue tasks -c <client>`. To attach one session by
+hand, pass the proxy inline with
+`--dangerously-load-development-channels=server:cw-operator` (`docs/operator-channel.md`).
 The `cw-operator` channel is the low-volume "operator should look at this" stream — see
-`docs/operator-channel.md`.
+`docs/operator-channel.md`. The server filters it per session: the proxy subscribes to
+`--client-id` or the client inferred from the working directory, and serves the MCP tools
+`subscribe`, `status` (parked and stuck rows in scope, overlapping sessions), `mark` and
+`unmark` (advisory). A subscribed session gets no client-less pages; read those with
+`cw event tail`. After an upgrade restart `cw queue-channel serve` before the sessions.
 
 **Find a worker's transcript** — `cw peek <session>` covers most reads. For the raw file
 (canonical — do NOT grep the daemon roster by the cw session id; it keys on the daemon
@@ -479,7 +545,7 @@ cw `session_id` → `sessions.json` `surface_ref` / `claude_session_id` →
 4. **Dispatch**: `cw dev-queue add <id> -c <client> -s large` → `cw dev-queue run --once`
    (or `serve` for a self-healing loop). `--base <epic-branch>` merges the row into an epic base instead of the default branch (RFC 0020). The `cw-fanout` skill does steps 4–6 for a whole
    batch in one motion.
-5. **Watch**: `cw dev-queue wait <id>` / `cw watch` / `cw queue peek` (status + >25-min
+5. **Watch**: `cw dev-queue wait <id>` / `cw board` / `cw queue peek` (status + >15-min
    transcript silence). Gates park as BLOCKED_ON_USER — adjudicate them and clear with
    `cw dev-queue approve` (opted-in human gates — `signoff: operator`, a finalize hold, `scope_hint: large` — you notify the human about instead).
    After a MUST_FIX override, if the ticket or lane has a finalize hold, operator signoff or
@@ -490,7 +556,12 @@ cw `session_id` → `sessions.json` `surface_ref` / `claude_session_id` →
    reinstall cw before dispatching it.
 7. **Salvage** if a worker dies mid-run (rate limit, or a turn that never completes after the
    sentinel): the branch is usually pushed — verify the full gate in a clean worktree
-   (`git worktree add /tmp/v origin/dev/<n>`), then `gh pr create` + `gh pr merge --squash --auto`.
+   (`git worktree add /tmp/v origin/dev/<n>`), then `gh pr create`.
+   Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`. Before any
+   direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed
+   --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits
+   0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml`
+   in your current directory.
    Pure local compute; no model quota. The `cw-followup` skill automates this per sentinel;
    `cw dev-queue unblock` (salvage-parked) and `requeue --from-cancelled/--from-failed`
    put recovered tickets back in the queue.
@@ -500,15 +571,14 @@ cw `session_id` → `sessions.json` `surface_ref` / `claude_session_id` →
    > an orchestrator session, where you are on the *session* branch and not the feature
    > branch you mean to ship. Delegating from there pushes the session branch. `/ship-it`
    > also resolves to whichever project's `ship-it.md` the cwd belongs to, which in a
-   > cw-managed worktree is cw's own — not the client repo's — and it hardcodes
-   > `gh pr merge --auto --squash`, which will arm auto-merge even when you meant to leave
-   > the PR open.
+   > cw-managed worktree is cw's own — not the client repo's — and it arms auto-merge
+   > wherever that repo permits it, even when you meant to leave the PR open.
    >
    > The fix is one step, not an exception: **check out the feature branch before
    > delegating** (or cut it yourself, as when shipping orchestrator-authored work). All
    > three failure modes come from the same wrong assumption about where you are standing.
    > Otherwise create the PR directly with `gh pr create` from the correct branch.
-8. **Clean up**: `cw done <dead-session> [--cleanup]`; `cw worktree gc` for squash-merged or
+8. **Clean up**: `cw worktree gc` for squash-merged or
    closed branches; `cw dev-queue clear -c <client> -s completed` (one status per call);
    `cw doctor` to confirm green.
 
@@ -534,14 +604,12 @@ cw `session_id` → `sessions.json` `surface_ref` / `claude_session_id` →
   answer was never executed.
 - **`approve` is approval evidence, bound to one draft:** `cw dev-queue approve` stamps
   `plan_approved_at` + `plan_approved_fingerprint` on the row, and the plan stage's
-  Checkpoint 1 reads them as operator approval (the row path). It accepts the row while the
-  approved draft is unchanged, or while no operator-authority comment postdates the approval
-  and the persisted `body_sha` still matches the live ticket body. Edit the body or post a
-  new operator comment *after* approving and the re-dispatched plan stage re-parks
+  Checkpoint 1 reads them as operator approval. It accepts the row while the
+  approved draft's fingerprint is unchanged. When the draft changes *after* you approve,
+  the re-dispatched plan stage re-parks
   `plan_pending_approval` quoting both fingerprints — a stale-approval re-ask, not operator
-  inaction. `--post-marker` queues an audit-only comment on the outbox; nothing reads it back. The comment
-  path (`<!-- auto-dev-comment-approval -->` as its own reply) is the CLI-free alternative;
-  Linear-tracked tickets have only the row path. `cw dev-queue resolve --approve` stamps
+  inaction. `approve` prints an audit-only comment for the caller to post; nothing reads it back.
+  No ticket comment approves a plan, on any tracker. `cw dev-queue resolve --approve` stamps
   through the same gate; an approval survives the plan stage's row-delivered revision
   only if the revised draft's fingerprint is unchanged, otherwise it is revoked and asked
   again.

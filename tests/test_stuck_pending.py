@@ -329,6 +329,23 @@ class TestPendingTracker:
         assert tracker.observe("T", _BLOCK_A, at=20.0) is None
         assert tracker.observe("T", _BLOCK_A, at=20.0 + _THRESHOLD) == _THRESHOLD
 
+    def test_rearm_re_fires_on_next_observe_with_timer_intact(self) -> None:
+        tracker = PendingTracker(threshold_seconds=_THRESHOLD)
+        tracker.observe("T", _BLOCK_A, at=0.0)
+        assert tracker.observe("T", _BLOCK_A, at=_THRESHOLD) == _THRESHOLD
+
+        tracker.rearm("T")
+
+        assert tracker.observe("T", _BLOCK_A, at=_THRESHOLD + 1) == _THRESHOLD + 1
+        assert tracker.observe("T", _BLOCK_A, at=_THRESHOLD + 2) is None
+
+    def test_rearm_unknown_key_is_a_no_op(self) -> None:
+        tracker = PendingTracker(threshold_seconds=_THRESHOLD)
+
+        tracker.rearm("ghost")
+
+        assert tracker.observe("ghost", _BLOCK_A, at=0.0) is None
+
     def test_retain_forgets_rows_that_left_pending(self) -> None:
         tracker = PendingTracker(threshold_seconds=_THRESHOLD)
         tracker.observe("T", _BLOCK_A, at=0.0)

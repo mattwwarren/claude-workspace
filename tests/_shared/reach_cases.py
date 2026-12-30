@@ -13,7 +13,6 @@ A case key is one of:
   the settings *shape*;
 - ``unbound/<tracker>/<servers>/<stage>``: a codex row whose ``servers.codex``
   is unset or not a valid name;
-- ``local/<stage>``: a ``local`` row under a gate naming everything.
 
 ``_gated`` and :func:`expect_server_hit` are hand-written tables, deliberately
 not derived from ``STAGE_NEEDS``: they are the parity check's independent
@@ -182,7 +181,6 @@ def all_case_keys() -> list[str]:
         for servers in UNBOUND_SERVERS
         for st in STAGES
     ]
-    keys += [f"local/{st.value}" for st in STAGES]
     return sorted(keys)
 
 
@@ -235,7 +233,7 @@ def build_case(
     elif kind == "claude":
         repo = _claude_repo(make_git_repo, parts[0])
         client = reach_client(repo, enabled_gate(enabled=enabled), tracker="linear")
-    elif kind == "unbound":
+    else:
         servers = dict(UNBOUND_SERVERS[parts[1]])
         gate = enabled_gate(None, servers=servers, enabled=enabled)
         client = reach_client(
@@ -243,10 +241,5 @@ def build_case(
             gate,
             executors=on(CODEX_BACKEND),
             tracker=_tracker_of(parts[0]),
-        )
-    else:
-        gate = enabled_gate(servers=dict(ALL_SERVERS), enabled=enabled)
-        client = reach_client(
-            _workspace(tmp_path), gate, executors=on("local"), tracker="linear"
         )
     return client, snapshot(stage=stage)

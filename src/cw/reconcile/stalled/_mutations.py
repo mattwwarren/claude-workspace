@@ -27,6 +27,7 @@ from cw.models import (
     QueueItemStatus,
     SessionStatus,
 )
+from cw.posted_comments import store_result_claims
 from cw.reconcile._shared import (
     _apply_sentinel_to_task_audited,
     _foreign_result_target_queue_status,
@@ -209,9 +210,14 @@ def _apply_stalled_queue_mutations(
             if task.status != QueueItemStatus.RUNNING:
                 continue
             if task.ticket_id in foreign_result_by_ticket:
-                _apply_foreign_result_queue_mutation(
-                    task, foreign_result_by_ticket[task.ticket_id]
+                validated = foreign_result_by_ticket[task.ticket_id]
+                store_result_claims(
+                    store.tasks,
+                    task,
+                    validated.model_dump(mode="json"),
+                    session_id=task.session_id,
                 )
+                _apply_foreign_result_queue_mutation(task, validated)
                 changed = True
         if changed:
             save_dev_queue(store)

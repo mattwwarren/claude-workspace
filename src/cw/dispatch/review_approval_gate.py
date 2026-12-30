@@ -25,6 +25,11 @@ which the row-only resolver cannot see; Step 4.0 still fails closed on it) and
 logs one warning. HEAD is the branch ref in the client git dir, falling back to
 ``refs/remotes/origin/<branch>`` only when the local ref is absent.
 
+Under ``large_tier_release`` (#4209) a lane set to ``off`` is not gated, and a
+lane set to ``attestation`` releases a row whose own review attestation meets
+every condition in :mod:`cw.large_tier_release`; the default ``approval`` is
+unchanged.
+
 A git timeout or error is a *deferral*, not a park: the row stays PENDING and
 the next tick re-reads. After
 :data:`REVIEW_APPROVAL_MAX_DEFERRED_TICKS` consecutive transient ticks the hold
@@ -42,6 +47,11 @@ from typing import TYPE_CHECKING, Final
 
 from cw.auto_dev_result import SCOPE_TIER_LARGE
 from cw.executor import resolve_pipeline_stages
+from cw.large_tier_release import (
+    evaluate_large_tier_release,
+    resolve_large_tier_release,
+    row_attestation,
+)
 from cw.merge_probe import PROBE_TIMEOUT_SECONDS
 from cw.models import (
     QueueItemStatus,
@@ -49,11 +59,11 @@ from cw.models import (
     resolve_base_branch,
     resolve_feature_branch,
 )
+from cw.models.large_tier_release import LARGE_TIER_RELEASE_OFF
 from cw.review_approval import (
     APPROVAL_UNREADABLE,
     ApprovalInputs,
     ApprovalVerdict,
-    evaluate_review_approval,
     resolve_commit,
     resolve_row_scope_tier,
 )
@@ -148,6 +158,11 @@ def _candidates(
         key = (client.name, task.ticket_id)
         tier = resolve_row_scope_tier(task)
         if tier == SCOPE_TIER_LARGE:
+            if resolve_large_tier_release(client, task.lane).mode == (
+                LARGE_TIER_RELEASE_OFF
+            ):
+                # large_tier_release: off -- the tier never blocks this lane.
+                continue
             candidates.append(task)
             seen.add(key)
         elif tier is None:
@@ -199,8 +214,19 @@ def _evaluate(
         approved_sha=task.review_approved_sha,
         base_branch=resolve_base_branch(client, task),
     )
-    verdict = evaluate_review_approval(
-        inputs, repo=repo, head_sha=head_sha, timeout=PROBE_TIMEOUT_SECONDS
+    release = resolve_large_tier_release(client, task.lane)
+    verdict = evaluate_large_tier_release(
+        inputs,
+        release=release.mode,
+        attestation=row_attestation(
+            task,
+            client,
+            worktree=task.worktree_path,
+            base_branch=inputs.base_branch,
+        ).probe(repo=repo, head_sha=head_sha),
+        repo=repo,
+        head_sha=head_sha,
+        timeout=PROBE_TIMEOUT_SECONDS,
     )
     return verdict, head_sha
 

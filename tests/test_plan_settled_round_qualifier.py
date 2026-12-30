@@ -1,8 +1,8 @@
 """Guard tests: round-qualified settled-marker ids and the fingerprint settle (#2626).
 
 Pure-markdown assertions over ``auto-dev-plan.md`` and its appendix, in the
-per-feature style of ``test_plan_comment_approval_token.py``; helpers and
-anchors are imported from ``test_plan_stage_settlement`` rather than re-derived.
+per-feature style of ``test_plan_stage_settlement.py``; helpers and
+anchors are imported from there rather than re-derived.
 
 Background: ``<n>`` restarts at 1 in every park comment, so a bare ``A1`` settled
 by round 1 made round 2's unrelated item 1 read as already settled. The
@@ -29,9 +29,9 @@ from tests.test_plan_stage_settlement import (
 )
 
 GRAMMAR_ANCHOR = f"**Settlement marker grammar (`{SETTLED_MARKER}`, #1683).**"
-ROUND_QUALIFIED_ANCHOR = "**Round-qualified item ids (#2626).**"
+ROUND_QUALIFIED_ANCHOR = "**Round-qualified item ids.**"
 SETTLE_ANCHOR = "> **Fingerprint settle (#2626).**"
-ORDINAL_ANCHOR = "**Park ordinal and item ids (#2626).**"
+ORDINAL_ANCHOR = "**Park ordinal and item ids.**"
 
 _BODY = "# Plan\n\nreconciled draft body\n"
 _BODY_SHA = hashlib.sha256(_BODY.encode("utf-8")).hexdigest()
@@ -130,6 +130,33 @@ def test_settled_means_full_id_already_present_and_never_duplicated() -> None:
     assert "skip the write when that exact id is already present" in step5
 
 
+def test_a_decisions_park_reads_its_open_ids_from_context() -> None:
+    """#4395: a decisions park's ids come from `plan-ledger context`, never derived."""
+    paragraph = _paragraph(_appendix("plan"), ORDINAL_ANCHOR)
+    assert "`### Decision park <n>` line is a decisions park" in paragraph
+    assert "never derive its ids" in paragraph
+    assert "`cw dev-queue plan-ledger context " in paragraph
+    assert "under `## Decision Park`" in paragraph
+    assert "A decisions park is the exception: every id `context` lists is open" in (
+        paragraph
+    )
+    assert "a decisions park's ids are the ones `plan-ledger record` prints" not in (
+        paragraph
+    )
+
+
+def test_step5_re_adds_a_decisions_park_line_before_the_tail_lines() -> None:
+    """#4395: a decision answer is a new line, placed inside the grammar."""
+    step5 = _step_item(_step1c0_block(), "5. For each settled")
+    assert "except for a decisions-park item, whose line is always added again" in (
+        step5
+    )
+    assert (
+        "before any `resolutions-attempted` or `approval-revoked` line, else"
+        " immediately before the existing `plan-stage-resolutions-applied` line"
+    ) in step5
+
+
 def test_legacy_bare_ids_parse_as_round_one() -> None:
     assert "A bare id written by an earlier version reads as round 1" in (
         _paragraph(_appendix("plan"), ORDINAL_ANCHOR)
@@ -146,12 +173,6 @@ def test_step5_marker_and_settled_entry_carry_the_full_id_friction_line_unchange
     assert "item id per step 2's *Park ordinal and item ids*" in step5
     assert "led by the item's full id (`A1`, `R2.A1`)" in step5
     assert "`plan-stage item settled: <item id> → <marker value> — round <N>`" in step5
-
-
-def test_plain_comment_answers_still_accepted() -> None:
-    assert "No marker, no required format — plain natural language." in (
-        _step1c0_block()
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +250,7 @@ def test_round_counter_paragraph_still_says_autocontinue_never_increments() -> N
 
 
 def test_step1c0_step0_names_both_persistence_points() -> None:
-    step0 = _step_item(_step1c0_block(), "0. **Fingerprint read (#2154).**")
+    step0 = _step_item(_step1c0_block(), "0. **Fingerprint read.**")
     assert "persisted by the Pre-branch seam, not here" in step0
     assert "cap check's own tracker-state-delta reset step on the three EXIT" in step0
     assert "*Fingerprint settle* on AUTO-CONTINUE and the stub check's hard-EXIT" in (

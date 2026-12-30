@@ -50,7 +50,6 @@ from cw.models import (
     OrchestratorConfig,
     OrchestratorEventType,
     QueueItemStatus,
-    SessionOrigin,
     SessionStatus,
     resolve_feature_branch,
 )
@@ -220,8 +219,6 @@ def _check_timed_out_merged(
     for session in state.sessions:
         if session.status != SessionStatus.TIMED_OUT:
             continue
-        if session.origin != SessionOrigin.DAEMON:
-            continue
         if session.completed_at is None or session.completed_at < cutoff:
             continue
 
@@ -301,7 +298,7 @@ def _reap_session_by_selector(
     is client-precise (#2928): it matches the session's own ``(client, ticket)``.
     """
     # Why (#2491): *bounded* is the caller's choice. The operator entry points
-    # (`cw doctor --reap <SESSION>` in cli/maintenance.py and
+    # (`cw doctor --reap <SESSION>` in cli/maintenance/_doctor.py and
     # doctor/wedge/reap.py::_reap_daemon_sessions) pass bounded=True so a wedged
     # holder surfaces as an error instead of a hang. The `cw orchestrate run
     # --lane` poll loop (cli/orchestrate.py::_drain_reap_proposals) keeps the

@@ -416,7 +416,16 @@ class TestNoOp:
 class TestRefusals:
     @pytest.mark.parametrize(
         "assignment",
-        ["signoff=operator", "signoff=null", "finalize_gate=manual", "finalize_gate="],
+        [
+            "signoff=operator",
+            "signoff=null",
+            "finalize_gate=manual",
+            "finalize_gate=",
+            "impl_gate=manual",
+            "impl_gate=null",
+            "review_gate=manual",
+            "review_gate=",
+        ],
     )
     def test_gate_keys_are_refused_naming_the_gate(
         self, clients_yaml: Path, events: list[CapturedEvent], assignment: str
@@ -509,6 +518,8 @@ class TestRefusals:
         assert frozenset({"max_parallel", "attempt_ceiling"}) == _SETTABLE_KEYS
         assert "signoff" not in _SETTABLE_KEYS
         assert "finalize_gate" not in _SETTABLE_KEYS
+        assert "impl_gate" not in _SETTABLE_KEYS
+        assert "review_gate" not in _SETTABLE_KEYS
 
 
 class TestLookupFailures:

@@ -33,9 +33,8 @@ _LOGGER_NAME = "cw.reconcile._shared"
 AUTO_DEV_LABEL_PREFIX = "auto-dev/"
 
 # How recently a session's transcript must have been modified to be considered
-# actively making progress. If the newest .jsonl under the session's project
-# dir was written within this window, the watchdog skips the session (GitHub
-# #340). Conservative default: 2 min = well below the 15-min budget.
+# actively making progress: the newest .jsonl under the session's project
+# dir was written within this window (GitHub #340).
 # 5 min — widened from 2 min (#384): covers short inter-turn gaps; subagent
 # gaps are handled separately by the liveness sweep's agent_spawn_stamp check
 # (_read_unresolved_subagent_spawn below, #1969).
@@ -44,10 +43,9 @@ TRANSCRIPT_LIVENESS_WINDOW_SECONDS = 300
 # Recency bound for treating a detected usage-limit message as the *current*
 # reason a session stalled or was reaped (GitHub #1345). A limit message far
 # behind the transcript's own tail is stale backstory (an early rate-limit the
-# worker recovered from), not a live cutoff. The gate is anchored to the
-# transcript's last content-bearing record, NOT wall-clock now, so a long-
-# quiescent transcript isn't judged against real elapsed time. Reuses the same
-# 300s "how recent counts as now" horizon the liveness watchdog uses above.
+# worker recovered from), not a live cutoff. The shared gate compares to the
+# last content-bearing record. Phantom backoff also checks this horizon
+# against wall time because a dead session can stay live in state (#4431).
 USAGE_LIMIT_BACKOFF_WINDOW_SECONDS = TRANSCRIPT_LIVENESS_WINDOW_SECONDS
 # Tighter recency bound for the salvage low-path (#1345). Salvage stamps a
 # terminal USAGE_LIMIT_CUTOFF disposition and (per #1336) preserves the
@@ -56,8 +54,8 @@ USAGE_LIMIT_BACKOFF_WINDOW_SECONDS = TRANSCRIPT_LIVENESS_WINDOW_SECONDS
 # at the transcript tail; this site also fails CLOSED (fail_open=False).
 USAGE_LIMIT_SALVAGE_WINDOW_SECONDS = 60
 
-# Paused-status value written to SESSION_NEEDS_ATTENTION events for sessions
-# the watchdog flags (no sentinel ever emitted, daemon surface still live).
+# Historical paused-status of the removed idle watchdog (ADR-0014): no longer
+# written, still matched on persisted rows.
 _SILENTLY_IDLE_REASON = "silently_idle"
 # Paused-status written to SESSION_NEEDS_ATTENTION events by the liveness
 # sweep's operator distress signal: a live DAEMON session crossed the top
@@ -172,12 +170,17 @@ _UNRESOLVED_SUBAGENT_SPAWN_REASON = "unresolved_subagent_spawn"
 # deliberately NOT in _REAP_ELIGIBLE_DISPOSITIONS_BASE below. A branch cw
 # cannot locate is not a false park to auto-requeue -- the requeue would just
 # re-run the same failing resolution. It is not a hold or drain disposition
-# either. Uniquely among the park dispositions, the row keeps its
-# ``pending_fix_dispatch`` -- as evidence for the operator, not as a resume
-# point: a requeue sets the row PENDING, the retained handoff is dropped by the
-# #2142 stale-handoff sweep, and the ticket is claimed into a fresh REVIEW
-# session (#2265 decides whether requeue should resume it instead).
+# either. Like the merge-conflict park below, and unlike other park dispositions,
+# the row keeps its ``pending_fix_dispatch`` -- as evidence for the operator, not
+# as a resume point: a requeue sets the row PENDING, the retained handoff is
+# dropped by the #2142 stale-handoff sweep, and the ticket is claimed into a
+# fresh REVIEW session (#2265 decides whether requeue should resume it instead).
 _FIX_DISPATCH_REF_UNRESOLVED_REASON = "fix_dispatch_ref_unresolved"
+# Disposition for a fix dispatch whose merge of the base branch would conflict.
+# The row parks BLOCKED_ON_USER on the first failure and keeps its handoff, so
+# the operator can merge the base, commit, push and requeue. Like the
+# ref-unresolved park, it is not a hold, drain or reap disposition.
+_FIX_DISPATCH_MERGE_CONFLICT_REASON = "fix_dispatch_merge_conflict"
 # Disposition stamped (and paused_status written to the SESSION_NEEDS_ATTENTION
 # page) when cw.reconcile.lost_session_rows parks a RUNNING row whose bound
 # session_id resolves to no Session record -- the #2502 shape, where the
@@ -209,8 +212,8 @@ _PHANTOM_REAP_MERGED_REASON = PHANTOM_REAP_MERGED_REASON
 # task is routed to BLOCKED_ON_USER rather than being reverted to PENDING
 # (fail-closed on ambiguous world state; GitHub issue #637).
 _GH_CHECK_BLOCKED_REASON = "gh_check_blocked"
-# Paused-status written to SESSION_NEEDS_ATTENTION events when the stalled
-# watchdog parks a session after exhausting its wall-clock retry cap (GitHub #756).
+# Historical paused-status of the removed stalled sweep's retry-cap park
+# (ADR-0014, GitHub #756): no longer written, still matched on persisted rows.
 _STALLED_CAP_PARKED_REASON = "stalled_retry_cap_parked"
 # Disposition stamped (and paused_status written to the SESSION_NEEDS_ATTENTION
 # event) when the Stop hook observes an abandoned exit: the worker recorded a
@@ -327,9 +330,10 @@ _RESCUE_PR_BODY_TEMPLATE = (
 # on merge (GitHub #1293).
 _RESCUE_PR_CLOSES_TRAILER_TEMPLATE = "\n\nCloses #{ticket_id}"
 
-# Cause tags for SESSION_TIMED_OUT events emitted by the idle watchdog (#486).
-# idle_stall_recovered — watchdog fired but no usage-limit message found.
-# usage_limit_cutoff   — transcript contains a Claude session/usage-limit message.
+# Historical cause tags on SESSION_TIMED_OUT events from the removed idle
+# watchdog (#486, ADR-0014), as found in old event logs.
+# idle_stall_recovered — no usage-limit message was found.
+# usage_limit_cutoff   — transcript contained a Claude session/usage-limit message.
 # USAGE_LIMIT_RE is imported from cw.exceptions (centralized there for reuse).
 # The usage_limit_cutoff wire value is shared through
 # cw.session_event_vocabulary (#3124).

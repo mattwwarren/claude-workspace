@@ -20,6 +20,7 @@ import pytest
 
 import cw.codex_driver as driver
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import make_blocked
 from cw.codex_driver import (
     STAGE_FINALIZE,
     STAGE_IMPL,
@@ -36,7 +37,6 @@ from cw.codex_runner import FakeCodexRunner
 from cw.codex_usage import RecordingRunner
 from cw.config import load_state, save_state
 from cw.exceptions import CwError
-from cw.local_runner import make_blocked
 from cw.models import (
     CODEX_BACKEND,
     ClientConfig,
@@ -46,7 +46,6 @@ from cw.models import (
     LastResultSource,
     QueueItemStatus,
     ReasoningEffort,
-    SandboxMode,
     SessionStatus,
     Stage,
     StageExecutorConfig,
@@ -56,7 +55,7 @@ from cw.models import (
 from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.usage import UsageStage, UsageState
 from tests._clients_yaml import ClientSpec, write_clients_yaml
-from tests._codex_review_helpers import seed_codex_stage_run
+from tests._codex_review_helpers import _is_fix_argv, seed_codex_stage_run
 from tests._shared.git_repos import git_in
 from tests._shared.session_seeding import _make_daemon_session
 from tests._shared.stop_hook_context import _write_global_toggle
@@ -146,12 +145,12 @@ def _fix_loop_client(worktree: Path, *, lane_flag: bool | None = True) -> Client
     )
 
 
-def _workspace_write_calls(runner: FakeCodexRunner) -> list[list[str]]:
-    """Runner calls whose argv carries ``workspace-write`` (the fix pass sandbox)."""
+def _fix_calls(runner: FakeCodexRunner) -> list[list[str]]:
+    """Runner calls that are fix-cycle invocations (:func:`_is_fix_argv`)."""
     return [
         argv
         for call in runner.calls
-        if isinstance(argv := call["argv"], list) and "workspace-write" in argv
+        if isinstance(argv := call["argv"], list) and _is_fix_argv(argv)
     ]
 
 
@@ -192,8 +191,7 @@ def test_run_codex_review_stage_completes_session_via_door_with_fake_runner(
     assert result.review.fix_cycles_used == 0
     # Every selected role is fed its prompt over stdin.
     assert all(call["stdin"] for call in runner.calls)
-    # -1 for the filesystem-capability probe call (#1709) on a cold cache.
-    assert result.review.agents_run == len(runner.calls) - 1
+    assert result.review.agents_run == len(runner.calls)
     post_mock.assert_called_once()
     assert post_mock.call_args.args[0] == "T-1"
     body = post_mock.call_args.args[1]
@@ -201,11 +199,11 @@ def test_run_codex_review_stage_completes_session_via_door_with_fake_runner(
     assert "disabled" in body.lower()
 
 
-def test_review_stage_records_each_role_turn_and_skips_the_capability_probe(
+def test_review_stage_records_each_role_turn(
     tmp_config_dir: Path,
     make_worktree_with_change: Callable[..., Path],
 ) -> None:
-    """#3063: role turns record as REVIEW_ROLE; the ``--json``-less probe is skipped."""
+    """#3063: role turns record as REVIEW_ROLE."""
     worktree = _worktree_with_change(make_worktree_with_change, "wt-driver-usage")
     seed_codex_stage_run(worktree=worktree)
     runner = FakeCodexRunner(
@@ -223,7 +221,7 @@ def test_review_stage_records_each_role_turn_and_skips_the_capability_probe(
     assert list(session.usage.by_stage) == [UsageStage.REVIEW_ROLE]
     roles_run = _persisted_result().review.agents_run
     assert session.usage.by_stage[UsageStage.REVIEW_ROLE].turns == roles_run
-    assert len(runner.calls) == roles_run + 1
+    assert len(runner.calls) == roles_run
 
 
 def test_review_stage_without_usage_stdout_carries_the_friction_token(
@@ -288,10 +286,10 @@ def test_run_codex_review_stage_lane_false_over_global_true_never_builds_fix_arg
     tmp_config_dir: Path,
     make_worktree_with_change: Callable[..., Path],
 ) -> None:
-    """#2541: lane ``false`` beats global ``true`` -> zero workspace-write fix passes.
+    """#2541: lane ``false`` beats global ``true`` -> zero fix passes.
 
     A blocking cycle-0 verdict parks on CODEX_MUST_FIX_FINDINGS without ever
-    building a fix argv, invoking a workspace-write codex, or moving HEAD.
+    building a fix argv, invoking a fix codex turn, or moving HEAD.
     """
     worktree = _worktree_with_change(make_worktree_with_change, "wt-driver-optout")
     client = _fix_loop_client(worktree, lane_flag=False)
@@ -314,7 +312,7 @@ def test_run_codex_review_stage_lane_false_over_global_true_never_builds_fix_arg
         _run_stage(runner)
 
     argv_mock.assert_not_called()
-    assert _workspace_write_calls(runner) == []
+    assert _fix_calls(runner) == []
     result = _persisted_result()
     assert result.status == "blocked"
     assert result.blocker is not None
@@ -367,11 +365,11 @@ def test_run_codex_review_stage_fix_loop_resolution_matrix(
     result = _persisted_result()
     if expect_fix:
         assert argv_mock.call_count >= 1
-        assert len(_workspace_write_calls(runner)) >= 1
+        assert len(_fix_calls(runner)) >= 1
         assert result.review.fix_cycles_used == 5
     else:
         argv_mock.assert_not_called()
-        assert _workspace_write_calls(runner) == []
+        assert _fix_calls(runner) == []
         assert result.review.fix_cycles_used == 0
 
 
@@ -447,7 +445,7 @@ def test_run_codex_review_stage_should_fix_only_stays_complete(
     assert result.review.must_fix_initial == 0
     assert result.review.should_fix == 1
     assert result.review.deferred == 0
-    assert result.review.agents_run == len(runner.calls) - 1
+    assert result.review.agents_run == len(runner.calls)
 
 
 def test_run_codex_review_stage_threads_reasoning_effort_from_resolved_executor_config(
@@ -499,56 +497,6 @@ def test_run_codex_review_stage_threads_reasoning_effort_from_resolved_executor_
     assert captured["session_id"] == "sess-1"
     assert captured["reasoning_effort"] == "max"
     assert captured["model"] == "gpt-test"
-
-
-def test_run_codex_review_stage_threads_sandbox_modes_from_resolved_executor_config(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-) -> None:
-    """The REVIEW stage config's sandbox modes reach the review (#1767).
-
-    End-to-end wiring: driver -> ``_run_codex_review_and_complete`` ->
-    ``_review_and_confirm`` -> ``run_review_with_fix_loop``. Every hop is a
-    defaulted kwarg, so a dropped one would silently fall back to the default;
-    the reviewer value here is the non-default, so it cannot.
-    """
-    worktree = make_git_repo("wt-driver-sandbox")
-    client = ClientConfig(
-        name="test",
-        workspace_path=worktree,
-        default_branch="main",
-        pipeline=StagePipelineConfig(
-            executors={
-                Stage.REVIEW: StageExecutorConfig(
-                    backend=CODEX_BACKEND,
-                    reviewer_sandbox_mode=SandboxMode.READ_ONLY,
-                    fix_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-                )
-            }
-        ),
-    )
-    _seed_client(tmp_config_dir=tmp_config_dir, worktree=worktree, client=client)
-    captured: dict[str, object] = {}
-
-    def _spy_run_review(**kwargs: object) -> tuple[AutoDevResult, None]:
-        captured.update(kwargs)
-        blocked = make_blocked(
-            ticket_id="T-1",
-            worktree=worktree,
-            reason=CODEX_REVIEW_UNPARSEABLE,
-            stage_reached="stage3_review",
-        )
-        return blocked, None
-
-    with (
-        patch("cw.codex_driver.get_client", return_value=client),
-        patch("cw.codex_background.run_review_with_fix_loop", _spy_run_review),
-        patch("cw.codex_background._post_daemon_verdict_comment"),
-    ):
-        _run_stage(FakeCodexRunner(returncode=0))
-
-    assert captured["reviewer_sandbox_mode"] == "read-only"
-    assert captured["fix_sandbox_mode"] == "workspace-write"
 
 
 def test_run_codex_review_stage_no_running_task_raises(
@@ -738,7 +686,7 @@ def test_run_codex_plan_stage_loads_the_plan_row_and_ignores_the_budget(
     }
 
 
-def test_run_codex_impl_stage_loads_impl_row_with_fix_sandbox_no_budget(
+def test_run_codex_impl_stage_loads_impl_row_no_sandbox_no_budget(
     tmp_config_dir: Path, tmp_path: Path
 ) -> None:
     """#3061: the IMPL driver re-derives its run from the IMPL row and session."""
@@ -762,7 +710,7 @@ def test_run_codex_impl_stage_loads_impl_row_with_fix_sandbox_no_budget(
     assert kwargs["worktree"] == worktree
     assert kwargs["sid"] == "sess-1"
     assert kwargs["client"].name == "test"
-    assert kwargs["sandbox_mode"] is StageExecutorConfig().fix_sandbox_mode
+    assert "sandbox_mode" not in kwargs
     assert "wall_clock_budget_seconds" not in kwargs
     assert set(kwargs) == {
         "runner",
@@ -773,7 +721,6 @@ def test_run_codex_impl_stage_loads_impl_row_with_fix_sandbox_no_budget(
         "sess_name",
         "model",
         "reasoning_effort",
-        "sandbox_mode",
         "usage",
     }
 

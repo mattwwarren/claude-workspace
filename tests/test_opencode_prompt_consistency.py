@@ -2,8 +2,8 @@
 
 Three properties, each pinned here rather than in the older prompt test file:
 
-* the PLAN audit copy ends with the cw-owned ``cw-opencode-plan`` marker and the
-  IMPL prompt reads it alongside the claude-native ``plan-spec-reviewed`` marker;
+* the PLAN audit copy ends with the cw-owned ``cw-opencode-plan`` marker, and the
+  IMPL prompt reads no ticket comment as a plan;
 * the PLAN prompt forges no review sign-off marker (it runs no review stations);
 * the FINALIZE prompt emits and frames its result exactly as the doc does.
 
@@ -111,23 +111,14 @@ def test_plan_and_impl_always_name_the_blocker_for_no_tool(block: str | None) ->
 
 
 @pytest.mark.parametrize("block", _BLOCKS, ids=_BLOCK_IDS)
-def test_impl_prompt_reads_the_marker_the_plan_writes(block: str | None) -> None:
+def test_impl_prompt_reads_no_comment_as_a_plan(block: str | None) -> None:
     impl = _prompt("impl", block)
     assert (
-        "ticket comment containing either marker: the ticket-specific marker "
-        "`<!-- cw-opencode-plan: T-1 -->` (written by an opencode PLAN; it "
-        "must be the comment's final line) or the claude-native "
-        "`<!-- plan-spec-reviewed` marker (written by a claude-native PLAN; "
-        "it may appear anywhere in the comment)" in impl
+        "1. Read .cw/plan.md — the approved plan. If it is absent, emit blocked "
+        'with blocker.reason "plan_missing"; never read a ticket comment as a '
+        "plan." in impl
     )
-    assert "ME=$(gh api user --jq .login)" in impl
-    assert "comment.author.login == ME" in impl
-    assert "MCP viewer/identity operation" in impl
-    assert 'fail closed as "plan_missing"' in impl
-    assert "never trust marker text alone" in impl
-    assert PLAN_AUDIT_MARKER in impl
-    assert ".cw/plan.md" in impl
-    assert "plan_missing" in impl
+    assert "gh api user" not in impl
     assert (block or _UNSET_BLOCK) in impl
 
 
@@ -138,17 +129,17 @@ def test_plan_prompt_forges_no_review_signoff(block: str | None) -> None:
     assert "plan-spec-reviewed" not in plan
     assert "plan-soundness-reviewed" not in plan
     assert "write no review sign-off marker of any kind" in plan
-    assert set(_MARKER_RE.findall(plan)) == {PLAN_AUDIT_MARKER}
+    assert set(_MARKER_RE.findall(plan)) == {
+        PLAN_AUDIT_MARKER,
+        "<!-- cw-agent-authored",
+    }
 
 
 @pytest.mark.parametrize("block", _BLOCKS, ids=_BLOCK_IDS)
 def test_impl_prompt_markers_all_have_a_writer(block: str | None) -> None:
-    """Equality, not subset: also fails if a reader is dropped."""
+    """IMPL names only the marker of the comments it posts itself."""
     impl = _prompt("impl", block)
-    assert set(_MARKER_RE.findall(impl)) == {
-        PLAN_AUDIT_MARKER,
-        "<!-- plan-spec-reviewed",
-    }
+    assert set(_MARKER_RE.findall(impl)) == {"<!-- cw-agent-authored"}
 
 
 def test_claude_native_writer_of_plan_spec_marker_still_exists() -> None:
@@ -196,3 +187,9 @@ def test_no_stale_backend_neutral_claim() -> None:
     for text in normalised:
         for needle in needles:
             assert needle not in text
+
+
+def test_finalize_prompt_makes_arming_conditional() -> None:
+    prompt = _prompt("finalize")
+    assert "auto-merge enablement only where check-automerge-allowed permits" in prompt
+    assert "(otherwise leave the PR open)" in prompt

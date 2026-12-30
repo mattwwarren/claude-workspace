@@ -1,14 +1,11 @@
 """Finding identity for the converge-to-clean ledger (#2787).
 
 A finding's identity is ``(severity, file, whitespace-normalized summary)``.
-It is the voided matcher's 4-tuple (``cw.review_adjudication._voided
-._voided_fingerprint``) minus ``evidence``, on purpose: a fix rewrites the
+``evidence`` is left out on purpose: a fix rewrites the
 code, so the evidence quote a reviewer re-derives after a fix differs from the
 one it derived before. Oscillation ("fixed, then back") would be undetectable
 if evidence were part of the key, and so would an operator settle for a
-recurring false positive: the voided matcher's own docstring says its void
-"lapses" once the code is rewritten, which is exactly the case a recurrence is
-in.
+recurring false positive, whose code a fix has usually rewritten.
 
 Import these names from :mod:`cw.review_convergence`, not from this private
 submodule.

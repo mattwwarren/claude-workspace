@@ -465,7 +465,7 @@ def reap_routed_result_findings(findings: list[WedgeFinding]) -> list[str]:
     # the partial-state window classes 6/8 share (#2504) -- and a
     # SessionsLockTimeoutError there is caught and reported as a failing
     # `wedge-reap` check, so the window is reported rather than aborted. The
-    # direct caller cli/maintenance.py::_reap_routed_report does NOT catch it,
+    # direct caller cli/maintenance/_doctor.py::_reap_routed_report does NOT catch it,
     # so the error propagates there. Either way the next `cw doctor --reap`
     # re-detects the state idempotently.
     with sessions_lock(bounded=True):

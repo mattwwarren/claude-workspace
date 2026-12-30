@@ -7,6 +7,9 @@ name) and ``cw.models.enums``.
 
 from __future__ import annotations
 
+import logging
+from typing import ClassVar
+
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -16,15 +19,20 @@ from pydantic import (
     model_validator,
 )
 
-from cw.models.enums import (
-    DEFAULT_FIX_SANDBOX_MODE,
-    DEFAULT_REVIEWER_SANDBOX_MODE,
-    ReasoningEffort,
-    SandboxMode,
-    Stage,
+from cw.models.enums import ReasoningEffort, Stage
+from cw.models.orchestrator_config.constants import (
+    _LOGGER_NAME,
+    CLAUDE_NATIVE_BACKEND,
+    CODEX_BACKEND,
+    REMOVED_BACKENDS,
+    REMOVED_STAGE_EXECUTOR_KEYS,
+    reject_removed_keys,
 )
-from cw.models.orchestrator_config.constants import CLAUDE_NATIVE_BACKEND, CODEX_BACKEND
 from cw.models.runtime_capabilities import normalize_runtime_capabilities
+
+# Retired stage-executor keys already warned about in this process (#3995): the
+# warning fires once per process, not once per validated stage.
+_WARNED_RETIRED_STAGE_KEYS: set[str] = set()
 
 
 class ModelPrice(BaseModel):
@@ -56,27 +64,15 @@ class StageExecutorConfig(BaseModel):
     # fill Session.cost_breakdown, never Session.cost_usd. Resolved like
     # `model`: a lane's stage config replaces the client's wholesale.
     model_prices: dict[str, ModelPrice] = Field(default_factory=dict)
-    endpoint: str | None = None  # OpenAI-compatible base URL for local backend
     # Codex-only: pinned as `-c model_reasoning_effort=<value>` on every codex
     # reviewer and fix invocation, which beats ~/.codex/config.toml. Defaults
     # to "high" (#1711 R1: a reviewer's failure mode is a missed MUST_FIX, so
     # depth beats token savings) -- a starting position, not a benchmarked
-    # optimum. Explicit null unpins it: codex's built-in default effort applies,
-    # since the lean profile ignores the operator's config.toml (#1711).
+    # optimum. Explicit null unpins it: the effort the developer's codex
+    # config.toml sets (or codex's built-in default) applies (#4253).
     # Resolved like `model`: a lane's stage config replaces the client's
     # wholesale (resolve_executor_config), so a lane omitting it gets high.
     reasoning_effort: ReasoningEffort | None = ReasoningEffort.HIGH
-    # Codex-only (#1767): the `--sandbox` mode of each codex role, read from
-    # the REVIEW stage config (the reviewer and the fix loop share it but have
-    # opposite defaults, hence two fields). Reviewer defaults to read-only (a
-    # reviewer reports, it does not repair) and the capability probe follows
-    # it; the fix loop defaults to workspace-write and may not be read-only
-    # (it would silently no-op every fix). Non-nullable: an unpinned sandbox
-    # would leave it to ~/.codex/config.toml. Resolved like `model`: a lane's
-    # stage config replaces the client's wholesale, so a lane omitting them
-    # gets these defaults, not the client's values.
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE
-    fix_sandbox_mode: SandboxMode = DEFAULT_FIX_SANDBOX_MODE
     # Runtime-capability slugs this runner declares (#3790). REVIEW-only, and
     # operator-owned: read from clients.yaml, never from the PR branch. A row
     # whose REVIEW runner lacks a capability its engine requires is parked
@@ -89,6 +85,43 @@ class StageExecutorConfig(BaseModel):
     # leaves the marker off. Resolved like `model`: a lane's finalize block
     # replaces the client's wholesale, opt-in included.
     review_monitor_opt_in: StrictBool = False
+
+    # Keys that only the removed local executor read (#3995). Stripped with one
+    # warning per process so an existing opencode config keeps loading.
+    _RETIRED_KEYS: ClassVar[frozenset[str]] = frozenset({"endpoint"})
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_removed_keys(cls, data: object) -> object:
+        reject_removed_keys(data, REMOVED_STAGE_EXECUTOR_KEYS)
+        return data
+
+    @model_validator(mode="before")
+    @classmethod
+    def _strip_retired_endpoint(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        present = sorted(cls._RETIRED_KEYS & set(data))
+        if not present:
+            return data
+        kept = {key: value for key, value in data.items() if key not in present}
+        fresh = [key for key in present if key not in _WARNED_RETIRED_STAGE_KEYS]
+        if fresh:
+            _WARNED_RETIRED_STAGE_KEYS.update(fresh)
+            logging.getLogger(_LOGGER_NAME).warning(
+                "stage executor: ignoring retired setting(s) %s -- the local"
+                " executor was removed (#3995); delete them from clients.yaml",
+                ", ".join(fresh),
+            )
+        return kept
+
+    @field_validator("backend")
+    @classmethod
+    def _reject_removed_backend(cls, value: str) -> str:
+        removed = REMOVED_BACKENDS.get(value)
+        if removed is not None:
+            raise ValueError(removed)
+        return value
 
     @field_validator("runtime_capabilities")
     @classmethod
@@ -137,44 +170,6 @@ class StageExecutorConfig(BaseModel):
             )
             raise ValueError(msg)
         return self
-
-    @model_validator(mode="after")
-    def _sandbox_modes_codex_only(self) -> StageExecutorConfig:
-        # As for reasoning_effort, but the defaults are non-null, so an
-        # explicit value equal to its default changes nothing and is allowed.
-        if self.backend == CODEX_BACKEND:
-            return self
-        for field, default in _SANDBOX_MODE_DEFAULTS.items():
-            if field in self.model_fields_set and getattr(self, field) != default:
-                msg = (
-                    f"{field} is only honored by the codex backend "
-                    f"(got backend={self.backend!r})"
-                )
-                raise ValueError(msg)
-        return self
-
-    @model_validator(mode="after")
-    def _sandbox_modes_keep_the_report_fix_boundary(self) -> StageExecutorConfig:
-        if self.reviewer_sandbox_mode is SandboxMode.WORKSPACE_WRITE:
-            msg = (
-                "reviewer_sandbox_mode must remain read-only until reviewer "
-                "mutations are audited and reversible"
-            )
-            raise ValueError(msg)
-        if self.fix_sandbox_mode is SandboxMode.READ_ONLY:
-            msg = (
-                "fix_sandbox_mode must not be read-only: the fix loop edits "
-                "files, so a read-only sandbox would silently no-op every fix"
-            )
-            raise ValueError(msg)
-        return self
-
-
-# Field name -> default, for the codex-only check above.
-_SANDBOX_MODE_DEFAULTS: dict[str, SandboxMode] = {
-    "reviewer_sandbox_mode": DEFAULT_REVIEWER_SANDBOX_MODE,
-    "fix_sandbox_mode": DEFAULT_FIX_SANDBOX_MODE,
-}
 
 
 class StagePipelineConfig(BaseModel):

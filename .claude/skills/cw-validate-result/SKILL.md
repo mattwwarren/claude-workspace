@@ -31,7 +31,11 @@ Runs the bundled validator script:
 uv run python .claude/skills/cw-validate-result/scripts/validate_sentinel.py --ticket-id <N>
 ```
 
-Run it from a cw worktree (uv finds the project from the current directory).
+Use the command above in a cw worktree. For a release installed by uv, run `uv tool dir` and substitute its output for `<tool-dir>` below.
+
+```bash
+"<tool-dir>/claude-workspace/bin/python" "$HOME/.claude/skills/cw-validate-result/scripts/validate_sentinel.py" --ticket-id <NUMBER>
+```
 
 The script delegates transcript resolution + sentinel parsing to the `/cw-followup` skill's `parse_sentinel.py` (single source of truth — never re-implement). On top of that, it walks the headless-contract checklist and emits PASS/FAIL per row.
 

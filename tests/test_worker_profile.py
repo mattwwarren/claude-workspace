@@ -16,13 +16,9 @@ import pytest
 from pydantic import ValidationError
 
 from cw import opencode_runner
-from cw.codex_finalize._argv import build_finalize_argv
-from cw.codex_impl._argv import build_impl_argv
-from cw.codex_plan._argv import build_plan_argv
-from cw.codex_runner import build_codex_run_argv
+from cw.codex_runner import build_codex_exec_argv, build_codex_run_argv
 from cw.models import LaneConfig
 from cw.models.bindings import Bindings, Role
-from cw.models.enums import SandboxMode
 from cw.models.worker_profile import WorkerProfile
 from cw.tracker_io._argv import build_tracker_io_argv
 from cw.worker_profile import (
@@ -164,15 +160,6 @@ class TestResolution:
         assert resolved.mcp_servers == ()
         assert resolved.plugins == ()
         assert resolved.skill_sources == (SkillSource.REPO_CLAUDE,)
-
-    def test_local_takes_extras_but_no_role_derived_entries(self) -> None:
-        client = make_client(
-            bindings=bindings_linear_mcp(plugin_id=_PLUGIN), profile=_EXTRAS
-        )
-        resolved = resolve_worker_profile(client, None, "local")
-        assert resolved is not None
-        assert resolved.mcp_servers == tuple(_EXTRAS.extra_mcp_servers)
-        assert resolved.plugins == tuple(_EXTRAS.extra_plugins)
 
     def test_result_is_frozen_and_tuple_typed(self) -> None:
         client = make_client(bindings=bindings_linear_mcp(), profile=_EXTRAS)
@@ -371,9 +358,7 @@ class TestCeilingNeverGrant:
         "builder",
         [
             build_tracker_io_argv,
-            build_impl_argv,
-            build_plan_argv,
-            build_finalize_argv,
+            build_codex_exec_argv,
             build_codex_run_argv,
             opencode_runner.build_argv,
         ],
@@ -396,15 +381,13 @@ class TestCeilingNeverGrant:
                 output_path=tmp_path / "o.json",
                 other_servers=("notion",),
             )
-            impl = build_impl_argv(
+            stage = build_codex_exec_argv(
                 schema_path=tmp_path / "s.json",
                 output_path=tmp_path / "o.json",
                 model=None,
                 reasoning_effort=None,
-                sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-                other_servers=("notion",),
             )
-            return tracker, impl
+            return tracker, stage
 
         before = _argvs()
         client = make_client(bindings=bindings_linear_mcp(), profile=_EXTRAS)

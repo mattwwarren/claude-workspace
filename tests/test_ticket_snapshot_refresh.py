@@ -32,6 +32,8 @@ from cw.ticket_snapshot._record import current_row
 from cw.ticket_snapshot._refresh import emit_degraded, is_github
 from tests._shared.outbox_builders import client_config
 from tests._shared.ticket_context import (
+    issue_api_args,
+    issue_object_json,
     make_comment,
     make_snapshot,
     make_snapshot_from,
@@ -76,6 +78,7 @@ def gh(monkeypatch: pytest.MonkeyPatch) -> FakeGhCli:
     """A ``gh`` that serves the observed issue envelope for ``issue view``."""
     fake = FakeGhCli()
     fake.reply("issue", "view", stdout=json.dumps(_envelope()))
+    fake.reply("api", stdout=issue_object_json("MEMBER"))
     return fake.install(monkeypatch)
 
 
@@ -131,8 +134,11 @@ def test_refresh_github_returns_snapshot_stamps_row_and_rewrites_context(
     (event,) = events_of(RECORDED)
     assert event.payload["refresh"] is True
     assert event.payload["previous_digest"] == previous
-    assert [r.cwd for r in gh.records] == [worktree]
+    assert snapshot.author_association == "MEMBER"
+    # One envelope read and one association lookup, both in the client's repo.
+    assert [r.cwd for r in gh.records] == [worktree, worktree]
     assert gh.records[0].argv[:4] == ["gh", "issue", "view", ACME_TICKET]
+    assert gh.records[1].argv == ["gh", *issue_api_args(ACME_TICKET)]
 
 
 def test_refresh_without_a_session_leaves_materialized_by_session_null(

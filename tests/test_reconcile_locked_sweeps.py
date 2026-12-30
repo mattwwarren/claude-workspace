@@ -31,7 +31,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     TicketTask,
@@ -48,7 +47,6 @@ from cw.reconcile._shared import new_scope_probes
 from cw.reconcile.codex_boot import CleanProbes
 from cw.reconcile.deferred import DeferredReconcileJobs
 from cw.reconcile.dirty_checks import DirtyChecks
-from cw.reconcile.harvest_synthesis import HarvestFacts
 from cw.reconcile.roster_snapshot import RosterSnapshot
 from tests._clients_yaml import write_clients_yaml
 from tests._dirty_check_helpers import fresh_roster_snapshot
@@ -58,6 +56,7 @@ from tests._reconcile_helpers import (
 )
 from tests._shared.claude_home_files import write_job_state
 from tests._shared.daemon_fakes import CapturedEvent
+from tests._shared.roster_entries import waiting_agent
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 
 
@@ -225,10 +224,10 @@ class TestVerifySupervisorSessionId:
         assert cleared == 0
         assert called == []
 
-    def test_user_origin_session_is_skipped(
+    def test_worker_session_is_checked(
         self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Non-DAEMON (USER) sessions are not checked."""
+        """Every worker with a surface gets checked."""
         short_id = "b8c9d0e1"
         stored_csid = "b8c9d0e1-0000-0000-0000-000000000001"
         session = Session(
@@ -236,7 +235,6 @@ class TestVerifySupervisorSessionId:
             name="client-a/auto-dev/s8",
             client="client-a",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.USER,
             status=SessionStatus.ACTIVE,
             workspace_path=ClientConfig(
                 name="client-a", workspace_path=Path("/tmp/ws")
@@ -255,7 +253,7 @@ class TestVerifySupervisorSessionId:
         )
         cleared = _verify_supervisor_session_id(load_state())
         assert cleared == 0
-        assert called == []
+        assert called == [short_id]
 
 
 class TestConciergeAndEscalationWiring:
@@ -409,7 +407,6 @@ class TestUnownedRunningSweepWiring:
             task=_make_ticket_task(ticket_id="TKT-1", client="client-a", attempts=1),
         )
         sess = _mk_session("sess-daemon", "dead-ref")
-        sess.origin = SessionOrigin.DAEMON
         sess.name = "client-a/auto-dev/TKT-1"
         save_state(CwState(sessions=[sess]))
         save_dev_queue(
@@ -612,8 +609,7 @@ class TestReconcileLockedPermissionWait:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         self._seed(tmp_path, monkeypatch)
-        fixture = self._FIXTURES / "claude_agents_waiting_permission.json"
-        agents = json.loads(fixture.read_text(encoding="utf-8"))
+        agents = [waiting_agent()]
 
         [page] = self._tick(fresh_roster_snapshot(agents))
 
@@ -694,7 +690,6 @@ class TestRunPreGuardSweeps:
         )
         deferred = DeferredReconcileJobs()
         codex_probes = CleanProbes()
-        harvest_facts = HarvestFacts()
 
         now_value = datetime(2026, 1, 1, tzinfo=UTC)
         clients_value = {
@@ -709,7 +704,6 @@ class TestRunPreGuardSweeps:
             task_by_ticket={},
             deferred=deferred,
             codex_probes=codex_probes,
-            harvest_facts=harvest_facts,
             drift_probes=None,
         )
 
@@ -726,7 +720,6 @@ class TestRunPreGuardSweeps:
         kwargs = dict(calls)
         harvest_kwargs = kwargs["_act_on_local_harvest_candidates"]
         assert harvest_kwargs["codex_probes"] is codex_probes
-        assert harvest_kwargs["harvest_facts"] is harvest_facts
         assert kwargs["sweep_leaked_daemon_workers"]["daemon"] is daemon
         assert kwargs["sweep_leaked_daemon_workers"]["deferred"] is deferred
         # #2670: the absent-arm evidence (now, clients) reaches the sweep as given.
@@ -750,6 +743,7 @@ class TestRunPostGuardSweeps:
                 "_stamp_session_id_mismatch_advisories": None,
                 "_detect_idle_candidates": [],
                 "_act_on_idle_candidates": None,
+                "sweep_finished_fix_sessions": [],
                 "record_session_liveness_changes": None,
                 "sweep_permission_waiting_sessions": [],
                 "run_shipped_release": [],
@@ -789,6 +783,7 @@ class TestRunPostGuardSweeps:
             "_stamp_session_id_mismatch_advisories",
             "_detect_idle_candidates",
             "_act_on_idle_candidates",
+            "sweep_finished_fix_sessions",
             "record_session_liveness_changes",
             "sweep_permission_waiting_sessions",
             "run_shipped_release",
@@ -796,6 +791,12 @@ class TestRunPostGuardSweeps:
             "detect_and_park_mid_turn_usage_limits",
         ]
         kwargs = dict(calls)
+        finished = kwargs["sweep_finished_fix_sessions"]
+        assert finished["agents"] is agents
+        assert finished["surface_to_full"] == {"live-ref": "live-ref-full"}
+        assert finished["tasks"] == []
+        assert finished["deferred"] is deferred
+        assert finished["roster_captured_at"] == captured_at
         assert kwargs["sweep_permission_waiting_sessions"]["agents"] is agents
         assert kwargs["sweep_permission_waiting_sessions"]["surface_to_full"] == {
             "live-ref": "live-ref-full"

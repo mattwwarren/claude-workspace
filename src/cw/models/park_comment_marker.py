@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 # The cw-context.json key the marker travels under. A sibling of
-# ``agent_spawn_stamp`` and ``busy_wait_guard``, written through the same
+# ``agent_spawn_stamp``, written through the same
 # ``_write_cw_context_locked`` primitive, and deliberately NOT part of
 # CW_CONTEXT_SCHEMA_VERSION: spawn never writes it, and an absent key is
 # defined as "no marker".

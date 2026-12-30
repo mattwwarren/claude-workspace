@@ -7,10 +7,12 @@ json`` prints one JSON envelope on stdout. Tests drive every disposition
 through :class:`FakeClaudeRunner`; nothing here is reached by a test that does
 not patch :func:`_which_claude` or construct the fake.
 
-The reviewer's posture is fixed by :func:`build_claude_review_argv` and pinned
-by a test: read-only file tools, ``dontAsk``, empty settings sources (no
-operator or project hooks), no MCP servers, no slash commands, no session file,
-and no ``--add-dir``. The prompt always travels over stdin.
+The reviewer runs under the user's and the checked-out branch's settings, with
+their hooks, MCP servers, tools and permissions, like every other cw worker
+(#4595). cw checks the result instead of narrowing the launch: the read-only
+guard (#4249) restores attributable worktree writes. The argv is built by
+:func:`build_claude_review_argv` and pinned by a test. The prompt always
+travels over stdin.
 """
 
 from __future__ import annotations
@@ -31,10 +33,6 @@ if TYPE_CHECKING:
 
 CLAUDE_BINARY = "claude"
 
-#: The reviewer's whole tool set: read-only file tools, nothing that writes,
-#: runs a shell, or reaches the network.
-CLAUDE_REVIEW_TOOLS = "Read,Grep,Glob"
-
 # In-memory cap on captured stderr; the diagnostics bundle applies its own,
 # tighter cap before persisting (same figure as RealCodexRunner).
 _STDERR_CAP = 4000
@@ -43,7 +41,7 @@ _STDERR_CAP = 4000
 def _which_claude() -> str | None:
     """Resolve the ``claude`` binary's path.
 
-    A module-level seam (like ``cw.codex_review._capability._which_codex``):
+    A module-level seam:
     ``claude`` is not in the test suite's optional-binary denylist, so every
     test that reaches a binary check patches this name instead.
     """
@@ -55,17 +53,10 @@ def build_claude_review_argv(*, model: str | None, schema: str) -> list[str]:
 
     *schema* is the ``ReviewerFindingsDocument`` JSON schema text, passed
     inline to ``--json-schema`` (the envelope then carries the document as
-    ``structured_output``). The posture flags, each verified against
-    ``claude --help`` 2.1.312 and the deferred-premise runs:
-
-    - ``--tools Read,Grep,Glob`` and ``--permission-mode dontAsk``: the file
-      tools work inside the cwd (the worktree) and an out-of-cwd read is
-      denied (DP1, DP2).
-    - ``--setting-sources ""`` (one empty argv element): neither the
-      operator's user settings nor the reviewed repo's project settings load,
-      so no hook runs in the reviewer subprocess. Login still resolves (DP3).
-    - ``--strict-mcp-config`` (with no ``--mcp-config``): no MCP servers.
-    - ``--disable-slash-commands`` and ``--no-session-persistence``.
+    ``structured_output``). ``--no-session-persistence`` keeps the round from
+    leaving a session file. No flag limits tools, permissions, settings
+    sources, MCP servers or slash commands: the user's and the checked-out
+    branch's configuration decides those (#4595).
 
     ``--model`` is appended only when set; otherwise Claude's own default
     model runs.
@@ -77,14 +68,6 @@ def build_claude_review_argv(*, model: str | None, schema: str) -> list[str]:
         "json",
         "--json-schema",
         schema,
-        "--tools",
-        CLAUDE_REVIEW_TOOLS,
-        "--permission-mode",
-        "dontAsk",
-        "--setting-sources",
-        "",
-        "--strict-mcp-config",
-        "--disable-slash-commands",
         "--no-session-persistence",
     ]
     if model:
@@ -121,7 +104,7 @@ class ClaudeRunner(Protocol):
 class RealClaudeRunner:
     """Production implementation: spawns ``claude`` as a real subprocess.
 
-    ``cwd`` is the task worktree, which is what confines the file tools.
+    ``cwd`` is the task worktree, so its project settings load.
     No ``env=`` is passed: the child inherits the driver's environment
     (TMPDIR already rewritten into the worktree, ``build_codex_run_env``).
     """

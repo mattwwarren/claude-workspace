@@ -38,7 +38,7 @@ BINDING = (
 RECONCILIATION = "**Stale-premise reconciliation (#2343).**"
 RESOLUTION_GATE = (
     "**Resolution gate (checked second, after the Impact gate and ahead of the "
-    "three-way split, #1411).**"
+    "three-way split).**"
 )
 MALFORMED_VERIFIED_TALLY = (
     "**Malformed-verified tally (additive, no new bucket, #2432).**"
@@ -483,6 +483,11 @@ def test_closed_list_of_plan_stage_markers_is_unchanged() -> None:
 
 def test_no_new_el_anchors_were_added() -> None:
     root = ROOT / ".claude" / "commands"
+    # 45th: the returned-plan rules (#4042).
+    # 46th-47th: the spawn paragraph and planner brief tags (#4356).
+    # 48th: naming a gate release in the plan comment (#4605).
+    # 49th: the resolutions grant filter (#4599).
+    # Five comment-authority elements removed, leaving 44 (#4646).
     assert (root / "auto-dev-plan.md").read_text().count("<!-- el:") == 44
     assert (root / "auto-dev-plan-appendix.md").read_text().count("<!-- el:") == 8
 

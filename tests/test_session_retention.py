@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Self
 
+import pydantic
 import pytest
 from click.testing import CliRunner
 from freezegun import freeze_time
@@ -16,7 +17,14 @@ from cw.cli import main
 from cw.config import load_state, sessions_lock, state_dir, state_file
 from cw.dev_queue import save_dev_queue
 from cw.exceptions import CwLockReentrancyError
-from cw.models import CwState, DevQueueStore, QueueItemStatus, Session, SessionStatus
+from cw.models import (
+    CwState,
+    DevQueueStore,
+    QueueItemStatus,
+    Session,
+    SessionPurpose,
+    SessionStatus,
+)
 from cw.session_retention import (
     _SESSION_RETENTION_DAYS,
     _append_to_archive,
@@ -29,10 +37,17 @@ from tests._shared.session_seeding import (
     _make_ticket_task,
     _seed_sessions,
 )
+from tests.test_cli_lazy import _probe_import
 
 _NOW = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
 _OLD = _NOW - timedelta(days=_SESSION_RETENTION_DAYS + 10)
 _RECENT = _NOW - timedelta(days=1)
+
+
+@pytest.mark.parametrize("module", ["cw.session_retention", "cw.session_auto_prune"])
+def test_imports_first_in_a_fresh_interpreter(module: str) -> None:
+    """Importing either module first must not hit the reconcile import cycle (#4103)."""
+    _probe_import(module)
 
 
 def _archive_files() -> list[Path]:
@@ -710,6 +725,27 @@ class TestFindSessionById:
         assert found is not None
         assert found.id == "arch0001"
 
+    def test_find_session_by_id_reads_archived_retired_purpose(
+        self, tmp_config_dir: Path
+    ) -> None:
+        """An archive line carrying a retired purpose is coerced, not raised (#2130).
+
+        The archive read parses lines without the state migrator, so a
+        ``cw start``-era ``idea`` purpose must map to ``impl`` at the read site.
+        """
+        self._seed_two_archives()
+        archive = _archive_files()[0]
+        text = archive.read_text()
+        archive.write_text(
+            text.replace('"purpose":"impl"', '"purpose":"idea"').replace(
+                '"purpose": "impl"', '"purpose": "idea"'
+            )
+        )
+
+        found = find_session_by_id("arch0001")
+        assert found is not None
+        assert found.purpose is SessionPurpose.IMPL
+
     @staticmethod
     def _seed_two_archives() -> None:
         """Produce two dated archive files, oldest holding arch0001."""
@@ -749,6 +785,21 @@ class TestFindSessionById:
         found = find_session_by_id("blank001")
         assert found is not None
         assert found.id == "blank001"
+
+    @pytest.mark.parametrize("record", ["null", "[]"])
+    def test_find_session_by_id_rejects_non_object_archive_record(
+        self, tmp_config_dir: Path, record: str
+    ) -> None:
+        """A non-object archive line raises ValidationError, a ValueError (#2130).
+
+        Callers of the archive read catch ``ValueError``, not ``AttributeError``.
+        """
+        archive = state_dir() / "sessions.2026-05-01.json"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        archive.write_text(record + "\n")
+
+        with pytest.raises(pydantic.ValidationError):
+            find_session_by_id("arch0001")
 
     def test_find_session_by_id_returns_none_when_absent_everywhere(
         self, tmp_config_dir: Path

@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
 from cw.auto_dev_result.parse import extract_block
 from cw.codex_plan._post import PARK_HEADER
-from cw.codex_plan._result import PlanSettlement
 from cw.codex_plan._settle import (
     DEFERRED_STUB,
     ParkState,
@@ -20,30 +19,49 @@ from cw.codex_plan._settle import (
     validate_settlements,
 )
 from cw.codex_plan._tracker import observe_tracker
-from cw.gh import AGENT_COMMENT_MARKER, agent_marked_body
-from cw.ticket_snapshot import Purpose, SnapshotContext, bound_comments
+from cw.gh import agent_marked_body
+from cw.gh.issues import RESOLUTIONS_MARKER
+from cw.models import Stage
+from cw.models.posted_comment import ClaimedComment
+from cw.plan_fingerprint import LeadingBlock
+from cw.plan_review import PlanSettlement
+from cw.ticket_snapshot import (
+    Purpose,
+    SnapshotComment,
+    SnapshotContext,
+    bound_comments,
+)
 from cw.tracker_post import split_text, wrap_part
+from tests._shared.plan_park_builders import PARK_BODY as _PARK_BODY
+from tests._shared.plan_park_builders import park_comment_raw
+from tests._shared.plan_park_builders import settlement_claim as _claim
 from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._tool_fakes import plan_sentinel
+from tests.test_codex_plan_resume import _seed, _settling_turn, _snap
+from tests.test_codex_plan_run import add_stations, harness
 
-_PARK_BODY = (
-    f"{PARK_HEADER}\n\n1. Which store?\n   - alternatives: (a) redis (b) disk\n"
-    f"2. X holds\n\n### How to answer\n\n...\n\n{AGENT_COMMENT_MARKER}"
-)
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from cw.ticket_snapshot import TicketSnapshot
+    from tests.test_codex_plan_run import Harness
+
+__all__ = ["harness"]
 
 
-def _park(comment_id: str, created_at: str, body: str = _PARK_BODY) -> object:
-    return make_comment(
-        comment_id,
-        body=body,
-        author_id="bot",
-        created_at=created_at,
-        agent_authored=True,
+def _park(comment_id: str, created_at: str, body: str = _PARK_BODY) -> SnapshotComment:
+    """The shared park comment, narrowed: its builder is typed ``object``."""
+    comment = park_comment_raw(comment_id, created_at, body)
+    assert isinstance(comment, SnapshotComment)
+    return comment
+
+
+def _unclaimed(
+    snapshot: TicketSnapshot, ctx: SnapshotContext, purpose: Purpose
+) -> list[dict[str, object]]:
+    return bound_comments(
+        snapshot, ctx, purpose, claimed_ids=frozenset(), claim_hold=False
     )
-
-
-def _claim(item_id: str, token: str, source: str = "c9") -> PlanSettlement:
-    return PlanSettlement(item_id=item_id, token=token, source=source)
 
 
 def _state(ordinal: int = 1) -> ParkState:
@@ -134,8 +152,7 @@ class TestParkState:
     def test_park_comments_survive_a_non_github_context(self) -> None:
         snapshot = make_snapshot_from([_park("p1", "2026-11-20T00:00:00Z")])
         mcp = SnapshotContext(github=False, operator_ids=("operator",))
-        assert bound_comments(snapshot, mcp, Purpose.OPERATOR_TEXT) == []
-        assert bound_comments(snapshot, mcp, Purpose.VOIDED_AND_SETTLE) == []
+        assert _unclaimed(snapshot, mcp, Purpose.OPERATOR_TEXT) == []
         assert park_state(snapshot).ordinal == 1
 
     def test_k_counts_every_park_comment_and_newest_is_last(self) -> None:
@@ -278,12 +295,78 @@ class TestStubs:
         assert unresolved_stubs("# P\n") == []
 
 
-def test_tracker_observation_and_park_state_read_the_same_snapshot() -> None:
-    """A park comment is never an operator-authority source."""
-    snapshot = make_snapshot_from(
-        [_park("p1", "2026-11-20T00:00:00Z"), make_comment("c9")],
-        fetched_at=datetime(2026, 11, 21, tzinfo=UTC),
+# --- reported comments (#4598) ---
+
+_ANSWER = "IC_kwDORXDxKc8AAAAB5JTa6A"
+
+
+def _posted(comment_id: str) -> ClaimedComment:
+    return ClaimedComment(comment_id=comment_id, session_id="s-0", stage=Stage.PLAN)
+
+
+def _settlement_round(
+    harness: Callable[..., Harness], *claims: str, resolutions: bool = True
+) -> AutoDevResult:
+    """A resumed round whose turn settles A1 from the comment :data:`_ANSWER`.
+
+    The comment is the Pre-flight Resolutions comment the draft was already
+    revised from, or a plain one with *resolutions* off.
+    """
+    marker = f"\n{RESOLUTIONS_MARKER}" if resolutions else ""
+    applied = f"comment:{_ANSWER}" if resolutions else "none"
+    h = harness(task_updates={"posted_comments": [_posted(c) for c in claims]})
+    _seed(h, LeadingBlock(applied=applied))
+    _snap(
+        h,
+        (
+            ("p1", agent_marked_body(_PARK_BODY), "2026-11-01T00:00:00Z"),
+            (_ANSWER, f"1: use redis{marker}", "2026-11-02T00:00:00Z"),
+        ),
     )
-    observation = observe_tracker(snapshot, SnapshotContext(github=True))
-    assert [c["id"] for c in observation.comments] == ["c9"]
-    assert park_state(snapshot).ordinal == 1
+    _settling_turn(h, [{"item_id": "A1", "token": "ADOPTED", "source": _ANSWER}])
+    add_stations(h.runner)
+    return h.run()
+
+
+@pytest.mark.usefixtures("isolated_backend_layers")
+class TestReportedAnswers:
+    def test_the_unclaimed_resolutions_comment_settles(
+        self, harness: Callable[..., Harness]
+    ) -> None:
+        assert _settlement_round(harness).resolution_consumed is True
+
+    def test_an_operators_plain_comment_settles_nothing(
+        self, harness: Callable[..., Harness]
+    ) -> None:
+        """#4654: only the binding resolutions answer an item."""
+        result = _settlement_round(harness, resolutions=False)
+        assert result.resolution_consumed is False
+        assert any("unmappable: 1" in f for f in result.friction_highlights)
+
+    def test_claimed_comment_is_not_a_settlement_source(
+        self, harness: Callable[..., Harness]
+    ) -> None:
+        result = _settlement_round(harness, _ANSWER)
+        assert result.resolution_consumed is False
+        assert any("unmappable: 1" in f for f in result.friction_highlights)
+
+    def test_hold_rejects_comment_settlement(
+        self, harness: Callable[..., Harness]
+    ) -> None:
+        url = "https://github.com/OWNER/REPO/issues/42#issuecomment-900"
+        result = _settlement_round(harness, url)
+        assert result.resolution_consumed is False
+        assert any("unmappable: 1" in f for f in result.friction_highlights)
+
+
+def test_park_state_ignores_claims() -> None:
+    """The park ordinal counts cw's own park comments, claimed or not."""
+    snapshot = make_snapshot_from([_park(_ANSWER, "2026-11-20T00:00:00Z")])
+    ctx = SnapshotContext(github=True)
+    for held in (False, True):
+        observation = observe_tracker(
+            snapshot, ctx, claimed_ids=frozenset({_ANSWER}), claim_hold=held
+        )
+        assert observation.snapshot_read
+        assert park_state(snapshot).ordinal == 1
+        assert park_state(snapshot).newest_body is not None

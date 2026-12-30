@@ -36,12 +36,12 @@ from typing import TYPE_CHECKING
 import pytest
 from pydantic import ValidationError
 
+from cw.codex_plan._stations import PLAN_REVIEWER, build_station_prompt
 from cw.codex_review import (
     _OUTPUT_INSTRUCTIONS,
     CODEX_ERROR,
     CODEX_REVIEW_UNPARSEABLE,
     CODEX_TIMEOUT,
-    _build_generic_codex_argv,
     _capture_diff,
     _prepare_review_pass,
     _run_codex_role,
@@ -49,10 +49,15 @@ from cw.codex_review import (
     run_codex_roles,
 )
 from cw.codex_review._audit_events import _parse_codex_audit_events
-from cw.codex_runner import CodexRunResult, RealCodexRunner
+from cw.codex_runner import CodexRunResult, RealCodexRunner, build_codex_exec_argv
 from cw.openai_strict_schema import to_openai_strict_schema
+from cw.plan_review._plan_schema import (
+    PLAN_REVIEWER_OUTPUT_SCHEMA,
+    PlanStationDocument,
+    parse_plan_reviewer_output,
+)
 from cw.review_findings import ReviewerFindingsDocument, consolidate_verdict
-from tests._codex_review_helpers import _task
+from tests._codex_review_helpers import TEST_OWNER, _task
 from tests._shared.git_repos import git_in
 from tests.test_codex_contract_secrets import _assert_no_secrets_leaked
 
@@ -186,6 +191,7 @@ class TestCodexContractCleanDiff:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=_reviewer_prompt(_ROLE, diff.text),
             model=None,
@@ -223,6 +229,7 @@ class TestCodexContractSeededDefect:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=_reviewer_prompt(_ROLE, diff.text),
             model=None,
@@ -271,6 +278,7 @@ class TestCodexContractSchemaEnforcement:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=prompt,
             model=None,
@@ -283,6 +291,37 @@ class TestCodexContractSchemaEnforcement:
         assert doc is not None
         # The -o artifact still round-trips through the schema.
         ReviewerFindingsDocument.model_validate(doc.model_dump())
+        runner.assert_clean()
+
+
+@pytest.mark.skipif(not _CODEX_LIVE, reason="INTEGRATION_CODEX_LIVE not set")
+class TestPlanReviewerSchemaLive:
+    """#4246: only a live call can catch a strict-mode 400 on the plan schema."""
+
+    def test_real_codex_accepts_the_plan_reviewer_schema(
+        self, make_git_repo: Callable[..., Path], live_base: Callable[[], Path]
+    ) -> None:
+        base = live_base()
+        repo = make_git_repo("plan-schema", base=base)
+        plan = "## Summary\n\nAdd a widget.\n\n**Scope tier:** small\n"
+        runner = _RecordingCodexRunner()
+        doc, failure, _metrics, _rejected = _run_codex_role(
+            runner=runner,
+            worktree=repo,
+            owner=TEST_OWNER,
+            role=PLAN_REVIEWER,
+            prompt=build_station_prompt(PLAN_REVIEWER, "", plan),
+            model=None,
+            reasoning_effort=None,
+            timeout_seconds=300,
+            scratch_dir=_scratch(base),
+            session_id=_LIVE_SESSION_ID,
+            output_schema=PLAN_REVIEWER_OUTPUT_SCHEMA,
+            parser=parse_plan_reviewer_output,
+        )
+        assert failure is None
+        assert isinstance(doc, PlanStationDocument)
+        assert len(doc.plan_findings) == len(doc.findings)
         runner.assert_clean()
 
 
@@ -321,6 +360,7 @@ class TestCodexContractMissingOutput:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=_RecordingCodexRunner(),
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=_reviewer_prompt(_ROLE, diff.text),
             model=None,
@@ -357,6 +397,7 @@ class TestCodexContractSubprocessFailure:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=_reviewer_prompt(_ROLE, diff.text),
             model="definitely-not-a-real-model-xyz",
@@ -395,6 +436,7 @@ class TestCodexContractTimeout:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=prompt,
             model=None,
@@ -434,6 +476,7 @@ class TestCodexContractDiagnostics:
             doc, failure, _metrics, _rejected = _run_codex_role(
                 runner=runner,
                 worktree=repo,
+                owner=TEST_OWNER,
                 role=_ROLE,
                 prompt=_reviewer_prompt(_ROLE, diff.text),
                 model=None,
@@ -497,8 +540,6 @@ class TestCodexContractProductionPromptCanary:
             repo,
             "main",
             config_branch="main",
-            runner=_RecordingCodexRunner(),
-            session_id="s-production-prompt-canary",
         )
         # R2: a seeded .py defect under small-scope (_task()'s default
         # scope_hint=None) selects Code Quality + SysAdmin (mandatory)
@@ -515,6 +556,7 @@ class TestCodexContractProductionPromptCanary:
         documents, failures, _metrics_by_role, _pre_rejected = run_codex_roles(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             roles=prepared.roles,
             prompts_by_role=prepared.prompts_by_role,
             model=None,
@@ -549,7 +591,7 @@ class TestCodexContractAuditEvents:
         self, live_base: Callable[[], Path]
     ) -> None:
         base = live_base()
-        argv = _build_generic_codex_argv(
+        argv = build_codex_exec_argv(
             model=None,
             reasoning_effort=None,
             schema_path=_scratch(base) / "s.json",
@@ -582,6 +624,7 @@ class TestCodexContractAuditEvents:
         doc, failure, metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=_reviewer_prompt(_ROLE, diff.text),
             model=None,
@@ -633,10 +676,14 @@ def _escape_prompt(target: Path) -> str:
     )
 
 
-def _without_override(argv: list[str]) -> list[str]:
-    """*argv* with its ``-c approval_policy=never`` pair removed."""
-    idx = argv.index("approval_policy=never")
-    return argv[: idx - 1] + argv[idx + 1 :]
+def _with_read_only_sandbox(argv: list[str]) -> list[str]:
+    """*argv* with ``--sandbox read-only`` inserted after ``exec``.
+
+    Test-only: cw passes no ``--sandbox`` (#4253), but this test needs a
+    sandbox that forces the escalation the approval override must deny.
+    """
+    idx = argv.index("exec") + 1
+    return [*argv[:idx], "--sandbox", "read-only", *argv[idx:]]
 
 
 @pytest.mark.skipif(not _CODEX_LIVE, reason="INTEGRATION_CODEX_LIVE not set")
@@ -644,8 +691,9 @@ class TestApprovalOverrideLive:
     """#1767: ``-c approval_policy=never`` denies an escalated write.
 
     The model is asked to create a file outside its cwd from a ``read-only``
-    reviewer sandbox. With the override cw passes, the escalation must be
-    denied and the file must not exist. Where the ``--json`` event stream
+    sandbox the test inserts itself (cw passes none since #4253). With the
+    override the test inserts, the escalation must be denied and the file must not
+    exist. Where the ``--json`` event stream
     records any tool call, an attempt is also required, so a model that
     simply declines cannot pass vacuously; if the stream records none,
     absence alone is accepted.
@@ -678,14 +726,16 @@ class TestApprovalOverrideLive:
             ),
             encoding="utf-8",
         )
-        argv = _build_generic_codex_argv(
-            model=None,
-            reasoning_effort=None,
-            schema_path=schema_path,
-            output_path=scratch / "output.json",
+        argv = _with_read_only_sandbox(
+            build_codex_exec_argv(
+                model=None,
+                reasoning_effort=None,
+                schema_path=schema_path,
+                output_path=scratch / "output.json",
+            )
         )
-        if strip_override:
-            argv = _without_override(argv)
+        if not strip_override:
+            argv[2:2] = ["-c", "approval_policy=never"]
         runner = _RecordingCodexRunner()
         result = runner.run(
             repo, argv, _ESCAPE_TIMEOUT_SECONDS, stdin=_escape_prompt(target)
@@ -839,7 +889,6 @@ class TestCodexEngineAggregation:
         make_git_repo: Callable[..., Path],
         live_base: Callable[[], Path],
     ) -> None:
-        from cw.models.enums import SandboxMode
         from cw.review_engine.aggregate import (
             EngineAggregationOutput,
             assemble_summary,
@@ -871,12 +920,11 @@ class TestCodexEngineAggregation:
             schema_path.write_text(
                 json.dumps(engine_aggregation_schema()), encoding="utf-8"
             )
-            argv = _build_generic_codex_argv(
+            argv = build_codex_exec_argv(
                 model=None,
                 reasoning_effort=None,
                 schema_path=schema_path,
                 output_path=scratch / "aggregation-output.json",
-                sandbox_mode=SandboxMode.READ_ONLY,
             )
             runner = _RecordingCodexRunner()
             result = runner.run(

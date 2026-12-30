@@ -38,7 +38,6 @@ from cw.models import (
     ReapPolicy,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionStatus,
     Stage,
     TicketTask,
@@ -879,7 +878,7 @@ def _replace_with_newer_session(state: CwState) -> None:
 def _resume_in_place(state: CwState) -> None:
     """The same record is resumed onto a new daemon surface (``cw resume``)."""
     state.sessions[0].surface_ref = "resumed-short-id"
-    state.sessions[0].resumed_at = datetime.now(UTC)
+    state.sessions[0].surface_bound_at = datetime.now(UTC)
 
 
 def _completed_since_snapshot(state: CwState) -> None:
@@ -1292,6 +1291,9 @@ class TestCodexProcessesIn:
         finally:
             proc.kill()
             proc.wait()
+            # Close the stdout pipe once the child is reaped (#4350).
+            if proc.stdout is not None:
+                proc.stdout.close()
 
     def test_a_process_that_vanishes_mid_scan_is_inconclusive(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1445,7 +1447,6 @@ def test_non_codex_backend_session_is_left_alone(
     ("field", "value"),
     [
         ("status", SessionStatus.COMPLETED),
-        ("origin", SessionOrigin.USER),
     ],
 )
 def test_ineligible_session_shape_is_skipped(
@@ -1618,7 +1619,6 @@ def test_closing_orphaned_session_clears_hook_context_conflict_guard(
         client="client-a",
         purpose="impl",
         ticket_id="T-orphan",
-        origin=SessionOrigin.DAEMON,
     )
 
     context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
@@ -1639,7 +1639,6 @@ def test_hook_context_guard_still_fires_for_a_live_session(
             client="client-a",
             purpose="impl",
             ticket_id="T-orphan",
-            origin=SessionOrigin.DAEMON,
         )
 
 

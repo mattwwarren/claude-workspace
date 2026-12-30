@@ -1,8 +1,10 @@
 """RFC 0005 F1 — codex subprocess runner for CodexExecutor.
 
-Parallel to local_runner.py's AiderRunner seam. The codex review delegates each
+Parallel to the opencode runner seam. The codex review delegates each
 per-role ``codex exec`` invocation to a CodexRunner so tests can drive every
 disposition (exit code, timeout, stderr) without spawning a real subprocess.
+
+:func:`build_codex_exec_argv` is the one builder of a stage turn's argv (#4594).
 
 A second, distinct seam lives here too (RFC 0014 A2, #2388): the job launcher
 ``RealCodexJobRunner`` plus ``build_codex_run_argv``/``build_codex_run_env``,
@@ -19,13 +21,17 @@ import dataclasses
 import os
 import subprocess
 import sys
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from cw._text import redact, withhold_secret_lines
 from cw.executor_launch import _launch_logged_subprocess
 from cw.worktree import apply_worker_tmpdir
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cw.models.usage import UsageStage
 
 # Per-run output of the detached ``cw codex run`` job. Private: harvest never
@@ -36,6 +42,70 @@ _CODEX_DRIVER_LOG_RELATIVE_PATH: Path = Path(".cw", "codex_driver.log")
 # Mirrors ``cw.codex_driver.STAGE_REVIEW``; not imported, to keep this module
 # (imported by ``cw.executor.codex``) from ever reaching ``cw.codex_driver``.
 _CODEX_RUN_STAGE_REVIEW = "review"
+
+# The JSONL event stream and the no-rollout flags, emitted together by every
+# argv that wants its usage read (#3063). One definition for the stage builder
+# below and the tracker-IO builder; the flag-rejection retries strip exactly
+# this pair. A fix turn takes ``_JSON_FLAG`` alone: it keeps its rollouts.
+_JSON_FLAG = "--json"
+_EPHEMERAL_FLAG = "--ephemeral"
+_AUDIT_ARGV_FLAGS = (_JSON_FLAG, _EPHEMERAL_FLAG)
+
+
+def _reasoning_effort_argv(reasoning_effort: str | None) -> list[str]:
+    """Return the ``-c model_reasoning_effort=<value>`` pin, or nothing.
+
+    A ``-c`` override beats ``~/.codex/config.toml``; ``None`` emits nothing, so
+    the effort the developer's codex configuration sets (or codex's built-in
+    default) applies.
+    """
+    if reasoning_effort is None:
+        return []
+    return ["-c", f"model_reasoning_effort={reasoning_effort}"]
+
+
+def build_codex_exec_argv(
+    *,
+    model: str | None,
+    reasoning_effort: str | None,
+    schema_path: Path | None = None,
+    output_path: Path | None = None,
+    add_dir: str | None = None,
+    ephemeral: bool = True,
+) -> list[str]:
+    """Return the ``codex exec`` argv of one stage turn (the prompt goes on stdin).
+
+    The one builder for every codex stage launch (#4594, RFC 0028 S1): PLAN,
+    IMPL, FINALIZE, reviewer roles, plan stations, the engine turns and the fix
+    loop. Only the tracker courier (:mod:`cw.tracker_io`) builds its own.
+
+    The turn runs under the developer's own codex configuration: cw passes no
+    ``--sandbox`` or approval override (#4253) and no MCP server, app or tool
+    override, so the project instructions, MCP servers and feature settings that
+    configuration loads are the ones the turn gets. *model* and
+    *reasoning_effort* are passed only when set.
+
+    ``--json`` prints the JSONL event stream the usage and failure readers
+    parse. *ephemeral* adds ``--ephemeral``, which keeps a one-shot turn from
+    persisting a resumable session file; a fix cycle passes ``False`` to keep
+    its rollout. *schema_path* and *output_path* add ``--output-schema`` and
+    ``-o``; a turn whose result is a file or a worktree edit leaves both unset.
+    *add_dir* grants one more writable directory. No ``--skip-git-repo-check``:
+    every stage turn runs in the ticket worktree.
+    """
+    argv = ["codex", "exec", _JSON_FLAG]
+    if ephemeral:
+        argv.append(_EPHEMERAL_FLAG)
+    argv += _reasoning_effort_argv(reasoning_effort)
+    if schema_path is not None:
+        argv += ["--output-schema", str(schema_path)]
+    if output_path is not None:
+        argv += ["-o", str(output_path)]
+    if model:
+        argv += ["-m", model]
+    if add_dir is not None:
+        argv += ["--add-dir", add_dir]
+    return argv
 
 
 def build_codex_run_argv(
@@ -76,9 +146,8 @@ def build_codex_run_argv(
 def build_codex_run_env(worktree: Path) -> dict[str, str]:
     """Return the full parent environment for the ``cw codex run`` job.
 
-    Deliberately NOT aider/opencode's narrow allowlist. The subprocess is
-    another ``cw`` process: it must resolve the same ``CONFIG_DIR``/
-    ``STATE_DIR`` (``cw.config`` derives them from ``XDG_CONFIG_HOME``/
+    The subprocess is another ``cw`` process: it must resolve the same
+    ``CONFIG_DIR``/``STATE_DIR`` (``cw.config`` derives them from ``XDG_CONFIG_HOME``/
     ``XDG_DATA_HOME`` at import time) as the parent ``cw dev-queue serve``.
     The in-process review's ``codex exec`` calls already inherited the full
     serve environment unfiltered; narrowing it here would silently change what
@@ -86,8 +155,7 @@ def build_codex_run_env(worktree: Path) -> dict[str, str]:
 
     The one exception: TMPDIR/TMP/TEMP are force-set to *worktree*'s own
     scratch dir via :func:`cw.worktree.apply_worker_tmpdir` (#2470).
-    ``RealCodexRunner.run``'s ``Popen`` passes no ``env=``, so every per-role
-    ``codex exec`` the driver starts inherits this value transitively.
+    Individual roles inherit this value. One-turn engines override it (#4437).
     """
     env = dict(os.environ)
     apply_worker_tmpdir(env, worktree)
@@ -202,6 +270,11 @@ def relabeled(
     return runner
 
 
+# Scoped to one engine turn, including a possible audit retry through the
+# usage-recording wrapper. Never mutate the driver's process environment.
+engine_tmpdir: ContextVar[Path | None] = ContextVar("engine_tmpdir", default=None)
+
+
 class RealCodexRunner:
     """Production implementation: spawns codex as a real subprocess."""
 
@@ -213,9 +286,15 @@ class RealCodexRunner:
         *,
         stdin: str | None = None,
     ) -> CodexRunResult:
+        env = None
+        if (scratch := engine_tmpdir.get()) is not None:
+            env = dict(
+                os.environ, TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch)
+            )
         try:
             proc = subprocess.Popen(
                 argv,
+                env=env,
                 cwd=worktree,
                 stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -233,13 +312,19 @@ class RealCodexRunner:
             stdout, stderr = proc.communicate(input=stdin, timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait()
-            return CodexRunResult(returncode=-1, stdout="", stderr="", timed_out=True)
+            # __exit__ closes the pipes without reading them (a grandchild may
+            # still hold the write ends), then reaps the child.
+            with proc:
+                return CodexRunResult(
+                    returncode=-1, stdout="", stderr="", timed_out=True
+                )
         return CodexRunResult(
             returncode=proc.returncode,
             stdout=stdout,
-            # Cap in-memory allocation; caller applies a tighter cap before persisting.
-            stderr=stderr[-4000:],
+            # Withhold next-line values, then redact, both before the cut: a cut
+            # inside a secret leaves a value fragment. Cap in-memory allocation;
+            # caller applies a tighter cap before persisting.
+            stderr=redact(withhold_secret_lines(stderr))[-4000:],
             timed_out=False,
             output_file_content=_read_output_file(argv),
         )
@@ -248,7 +333,11 @@ class RealCodexRunner:
 class FakeCodexRunner:
     """Test double: records invocation details; returns configurable results.
 
-    Mirrors FakeFireAndForgetRunner in cw.executor.core.
+    Mirrors FakeFireAndForgetRunner in cw.executor.core. *side_effect*, when
+    set, is called with the run's working directory during each call, before
+    the result is returned: it stands in for whatever the real subprocess
+    might write there (the read-only guard cases, #4249), as
+    ``FakeClaudeRunner`` does.
     """
 
     def __init__(
@@ -260,6 +349,7 @@ class FakeCodexRunner:
         timed_out: bool = False,
         simulate_timeout: bool = False,
         output_file_content: str | None = None,
+        side_effect: Callable[[Path], None] | None = None,
     ) -> None:
         self.returncode = returncode
         self.stdout = stdout
@@ -267,6 +357,7 @@ class FakeCodexRunner:
         self.timed_out = timed_out
         self.simulate_timeout = simulate_timeout
         self.output_file_content = output_file_content
+        self.side_effect = side_effect
         self.calls: list[dict[str, object]] = []
 
     def run(
@@ -285,6 +376,8 @@ class FakeCodexRunner:
                 "stdin": stdin,
             }
         )
+        if self.side_effect is not None:
+            self.side_effect(worktree)
         if self.simulate_timeout:
             return CodexRunResult(returncode=-1, stdout="", stderr="", timed_out=True)
         return CodexRunResult(

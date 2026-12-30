@@ -1,9 +1,8 @@
 """The ``.cw/deferred-findings.md`` artifact: render, parse, merge (#1805/#1840).
 
 Round-trips an adjudication list through the ``DEFERRED-REVIEW-FINDINGS``
-markdown sentinel Stage 4 copies verbatim into the PR body. Unlike its sibling
-:func:`~cw.review_adjudication._voided.parse_voided_findings_block`, the parser
-here fails CLOSED — it reads this command's own durable output, so silently
+markdown sentinel Stage 4 copies verbatim into the PR body. The parser here
+fails CLOSED — it reads this command's own durable output, so silently
 dropping content it cannot read is the very "prior records lost" failure #1840
 exists to remove.
 
@@ -116,9 +115,7 @@ TicketKey = tuple[str, str, str]
 #: Splits a sentinel body into per-entry chunks on each entry's opening line.
 _DEFERRED_ENTRY_SPLIT_RE = re.compile(r"\n(?=- severity: )")
 
-#: The deferred sentinel block's body, mirroring :data:`_VOIDED_BLOCK_RE`'s
-#: shape (the sibling extraction this parser is modelled on — its shape only,
-#: never its fail-open degrade contract).
+#: The deferred sentinel block's body.
 _DEFERRED_BLOCK_RE = re.compile(
     rf"<!--\s*{_DEFERRED_SENTINEL}\s*(?P<body>.*?)\s*{_DEFERRED_SENTINEL}\s*-->",
     re.DOTALL,
@@ -285,15 +282,11 @@ def parse_deferred_findings_md(text: str) -> list[Adjudication]:
     ``cw review adjudicate --deferred-findings-out`` call in one Stage 3 pass
     can merge into the prior call's record instead of replacing it.
 
-    **Fails closed, deliberately unlike its sibling
-    :func:`parse_voided_findings_block`.** That parser degrades a malformed
-    block to ``[]`` because it reads third-party ticket-comment prose, where a
-    missed suppression merely re-surfaces a finding an operator can act on.
-    This one reads *this command's own durable output*: silently dropping prior
-    records on a self-parse failure is precisely the "prior content lost"
-    failure #1840 exists to remove, shape-shifted. Content matching neither the
-    stamped shape nor the documented pre-#1840 shape raises ``ValueError``,
-    naming the offending line or entry.
+    **Fails closed.** It reads *this command's own durable output*: silently dropping
+    prior records on a self-parse failure is precisely the "prior content lost" failure
+    #1840 exists to remove, shape-shifted. Content matching neither the stamped shape
+    nor the documented pre-#1840 shape raises ``ValueError``, naming the offending line
+    or entry.
 
     Empty or whitespace-only *text* is NOT an error — it means "first call,
     nothing to merge" and returns ``[]``. (An absent file is the caller's
@@ -341,10 +334,9 @@ def _deferred_merge_fingerprint(
 ) -> tuple[str, str, int, int, str, str, str, str, str]:
     """The content identity :func:`merge_deferred_adjudications` dedupes on.
 
-    A genuinely third, wider field set — NOT a reuse of :func:`_entry_key`
-    (4 fields, location-only, used to match an entry against a finding) or
-    :func:`_entry_fingerprint` (4 fields, ``VoidedFinding``'s content anchor).
-    Both of those deliberately exclude ``outcome``; this key REQUIRES it,
+    A wider field set than :func:`_entry_key` (4 fields, location-only, used to
+    match an entry against a finding), which deliberately excludes
+    ``outcome``; this key REQUIRES it,
     because #1840's binding decision is that a genuine outcome flip at one
     location (REJECT on an earlier round, DEFER on a later one) accumulates as
     two records rather than collapsing to one. ``rationale`` rides alongside

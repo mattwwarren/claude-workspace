@@ -28,13 +28,15 @@ from cw.review_engine.constants import (
     ENGINE_ROLE,
     ENGINE_ROLE_PREAMBLE,
 )
+from cw.stage_preamble import CW_POSTS_RULE
 from tests._claude_review_helpers import RoleAwareClaudeRunner, review_envelope
 from tests._codex_review_helpers import _doc_json
 from tests._review_engine_helpers import (
     EngineRepo,
+    copy_engine_fixture,
     make_engine_repo,
 )
-from tests._shared.engine_round_helpers import SKILL, engine_runner
+from tests._shared.engine_round_helpers import ENGINE_ROUND_STUB, SKILL, engine_runner
 from tests._shared.git_repos import git_in
 from tests._shared.session_seeding import _make_daemon_session
 from tests._tool_fakes import ScriptedCodexRunner
@@ -70,6 +72,14 @@ def _client(repo: EngineRepo, *, confirm_backend: str | None = None) -> ClientCo
         default_branch="main",
         review=ReviewConfig.model_validate(review),
     )
+
+
+def _invalid_manifest_repo(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> EngineRepo:
+    """A repo whose manifest is present but invalid (#4332): the lane refuses it."""
+    engine = copy_engine_fixture(tmp_path, ENGINE_ROUND_STUB, manifest_version=2)
+    return make_engine_repo(make_git_repo, engine_files=engine, name="invalid-repo")
 
 
 def _task(repo: EngineRepo) -> TicketTask:
@@ -119,10 +129,14 @@ class TestEngineRoundMakesNoClaudeCall:
         )
 
         assert fake.calls == []
-        stdins = [str(call["stdin"]) for call in runner.review_calls]
+        stdins = [str(call["stdin"]) for call in runner.calls]
         assert len(stdins) == 3
         assert stdins[2].startswith(ENGINE_AGGREGATOR_PREAMBLE)
         assert ENGINE_ROLE_PREAMBLE in stdins[0]
+        # The engine preambles already forbid posting, so the rule is not added.
+        for stdin in stdins:
+            assert "push or post anything" in stdin
+            assert CW_POSTS_RULE not in stdin
         assert outcome.result.status == "stage_complete"
         assert outcome.result.blocker is None
         assert outcome.verdict is not None
@@ -148,7 +162,7 @@ class TestEngineRoundMakesNoClaudeCall:
             assert ENGINE_ROLE_PREAMBLE not in prompt
             assert ENGINE_AGGREGATOR_PREAMBLE not in prompt
             assert "cw-engine.json" not in prompt
-        assert len(runner.review_calls) == 3
+        assert len(runner.calls) == 3
         assert outcome.result.blocker is None
 
 
@@ -168,7 +182,7 @@ class TestWallClockBudget:
                 budget=_BUDGET,
             )
 
-        timeouts = [call["timeout"] for call in runner.review_calls]
+        timeouts = [call["timeout"] for call in runner.calls]
         *role_timeouts, aggregator_timeout = timeouts
         assert aggregator_timeout == _BUDGET
         assert len(role_timeouts) == 2
@@ -176,10 +190,10 @@ class TestWallClockBudget:
 
 
 class TestStartupRefusal:
-    def test_an_absent_manifest_parks_before_the_resume_check_and_any_codex_call(
-        self, make_git_repo: Callable[..., Path], no_real_claude: None
+    def test_an_invalid_manifest_parks_before_the_resume_check_and_any_codex_call(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path, no_real_claude: None
     ) -> None:
-        repo = make_engine_repo(make_git_repo)
+        repo = _invalid_manifest_repo(make_git_repo, tmp_path)
         runner = engine_runner()
 
         with (
@@ -196,7 +210,7 @@ class TestStartupRefusal:
         assert outcome.result.blocker is not None
         assert outcome.result.blocker.reason == "review_engine_unsupported_backend"
         assert outcome.result.blocker.retry_eligible is False
-        assert "cause=no_codex_manifest" in outcome.result.blocker.details
+        assert "cause=manifest_invalid" in outcome.result.blocker.details
 
 
 class TestStagedSentinel:
@@ -236,9 +250,9 @@ class TestStagedSentinel:
         assert persisted.commits == []
 
     def test_a_startup_refusal_is_persisted_as_the_sessions_result(
-        self, make_git_repo: Callable[..., Path], no_real_claude: None
+        self, make_git_repo: Callable[..., Path], tmp_path: Path, no_real_claude: None
     ) -> None:
-        repo = make_engine_repo(make_git_repo)
+        repo = _invalid_manifest_repo(make_git_repo, tmp_path)
         save_state(CwState(sessions=[_make_daemon_session(id="bg-refuse")]))
         client = _client(repo)
         runner = engine_runner()

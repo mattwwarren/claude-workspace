@@ -18,14 +18,12 @@ command to verify. The command is kept for two live consumers: as a standalone
 transcript-resolution leaf ``cw queue peek`` builds on (#2028).
 
 **One Bash call, not a poll loop.** The waiting happens inside this process,
-deliberately: a caller issuing repeated verification calls is exactly the
-busy-wait pattern ``cw guard-busy-wait`` exists to refuse.
+deliberately: a caller issuing repeated verification calls is a busy-wait.
 
-**No fail-open contract.** Unlike the hook handlers (``cw guard-cwd``, ``cw
-agent-spawn-pre``), which must never block a tool call and so exit 0 on every
-ambiguity, this is an orchestrator-facing verifier: an unreadable or absent
-project dir is a *verification failure*, not a pass. Exiting 0 on ambiguous
-evidence would silently restore the very wedge this exists to prevent.
+**No fail-open contract.** Unlike the ``cw agent-spawn-pre`` hook handler, which
+exits 0 on every ambiguity, this is an orchestrator-facing verifier: an unreadable
+or absent project dir is a *verification failure*, not a pass. Exiting 0 on
+ambiguous evidence would silently restore the very wedge this exists to prevent.
 """
 
 from __future__ import annotations
@@ -81,11 +79,10 @@ def _resolve_windows(
 ) -> tuple[int, int]:
     """Resolve the poll window/interval: CLI override over orchestrator config.
 
-    Same layering as ``cw guard-busy-wait``'s ``_resolve_settings``: read the
-    global config fresh on every invocation (each call is its own subprocess,
-    so an operator's edit takes effect immediately), then let an explicit flag
-    win for this invocation only. The window is config-driven rather than a
-    code constant because it sits on the fix-loop dispatch path every client
+    Read the global config fresh on every invocation (each call is its own
+    subprocess, so an operator's edit takes effect immediately), then let an
+    explicit flag win for this invocation only. The window is config-driven rather
+    than a code constant because it sits on the fix-loop dispatch path every client
     runs through, where host/load variance (cold model start, contended host,
     network-mounted worktree) can otherwise false-positive a healthy dispatch.
     """

@@ -21,6 +21,7 @@ from unittest.mock import patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR, make_blocked
 from cw.codex_review import (
     _CODEX_FINALIZE_BLOCKED_NEXT_ACTIONS,
     _CODEX_IMPL_BLOCKED_NEXT_ACTIONS,
@@ -47,7 +48,6 @@ from cw.executor_diagnostics import (
     diagnostics_bundle_dir,
     render_bundle_path,
 )
-from cw.local_runner import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR, make_blocked
 from cw.models import (
     CODEX_BACKEND,
     ClientConfig,

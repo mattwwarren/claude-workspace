@@ -45,7 +45,7 @@ from cw.review_adjudication import (
     render_deferred_findings_md,
 )
 from cw.review_adjudication._models import DEFERRED_OUTCOME
-from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
+from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock, RefusalKind
 from cw.stage_verification.impl_gates import _capped
 from cw.stage_verification.posted_text import (
     describe_added_line,
@@ -719,9 +719,9 @@ def listed_files(files: Sequence[str]) -> str:
 # -- block texts ----------------------------------------------------------------------
 
 
-def gate4_block(body: str) -> ImplBlock:
+def gate4_block(body: str, *, kind: RefusalKind = RefusalKind.OTHER) -> ImplBlock:
     """An ``impl_failed`` park whose details start ``Step 2.5 gate 4 failed:``."""
-    return ImplBlock(IMPL_FAILED, f"{GATE4_PREFIX}{body}")
+    return ImplBlock(IMPL_FAILED, f"{GATE4_PREFIX}{body}", kind=kind)
 
 
 def postable_command(command: str) -> str:
@@ -782,7 +782,8 @@ def ruff_block(
     """``ruff check`` exited non-zero on the touched files."""
     return gate4_block(
         f"`{postable_command(command)}` exited {exit_code}.\n\n"
-        f"{postable_output(output)}\n\n{_scope_lines(files)}"
+        f"{postable_output(output)}\n\n{_scope_lines(files)}",
+        kind=RefusalKind.RUFF,
     )
 
 
@@ -804,7 +805,8 @@ def mypy_touched_block(
     return gate4_block(
         f"`{postable_command(command)}` exited {exit_code}.\n\n"
         + "\n".join(lines)
-        + f'\n\nThe rule: "{NO_BASELINE_RULE}"\n\n{_scope_lines(files)}'
+        + f'\n\nThe rule: "{NO_BASELINE_RULE}"\n\n{_scope_lines(files)}',
+        kind=RefusalKind.MYPY_TOUCHED,
     )
 
 
@@ -835,7 +837,8 @@ def baseline_command_block(
     return gate4_block(
         f"`{postable_command(command)}` exited {exit_code}.\n\n"
         f"{postable_output(output)}\n\nThe rule: {baseline_rule(command, fork)}"
-        f"\n\n{_scope_lines(files)}"
+        f"\n\n{_scope_lines(files)}",
+        kind=RefusalKind.MYPY_BASELINE,
     )
 
 

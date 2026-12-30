@@ -8,9 +8,9 @@ below is what registers those commands. Submodules:
 
 - ``_group`` — the ``dev_queue`` group object plus the ``_WAIT_EXIT_*`` /
   status-rendering constants shared across submodules.
-- ``_plan_marker`` — pure builders for the plan-approved audit comment that
-  ``approve --post-marker`` queues on the outbox (bare and draft-fingerprint-bound
-  forms, #2194), used by ``approve``.
+- ``_plan_marker`` — pure builder for the plan-approved audit comment that a
+  PLAN-stage ``approve`` prints for the caller to post (bare and
+  draft-fingerprint-bound forms, #2194).
 - ``_settle`` — the CLI-layer row-lag settle (#2692) approve and requeue run
   first; also the read-only live-session note for the requeue no-op.
 - ``_requeue_echo`` — the requeue no-op echo, the inferred ``--regress``
@@ -19,8 +19,7 @@ below is what registers those commands. Submodules:
   lines for live adopted rows, backing finalize Step 4a (#2949).
 - ``hold`` — the ``hold`` command (#2321): park a row until a same-repo PR merges.
 - ``approve`` — the ``approve`` command (plan/review/operator-signoff gate
-  clearing, ``--post-marker``, ``--scope-drift``), split out of ``crud``
-  (#2337).
+  clearing, ``--scope-drift``), split out of ``crud`` (#2337).
 - ``crud`` — queue mutation commands (add, move, requeue, unblock, remove,
   cancel).
 - ``prune`` — the retention commands (clear, prune), split out of ``crud`` to
@@ -29,10 +28,15 @@ below is what registers those commands. Submodules:
   to record the fix-agent handoff on the row from ``cw-context.json`` (#2651).
 - ``plan_decisions`` — ``record-plan-decisions``, run by the plan stage to
   record the approved plan's decided sections on the row (#2984).
+- ``plan_ledger`` — the ``plan-ledger`` group (RFC 0024 P8): ``context``,
+  ``record``, ``revise`` and ``close``, the claude-native plan lane's findings
+  ledger commands.
 - ``prerequisite`` — the ``prerequisite`` command (#3791): declare or remove a
   verified same-repo PR that must merge before the row dispatches again.
-- ``recover`` — the ``recover-red-pr`` command: disarm a shipped red PR and
-  regress its COMPLETED row to impl with head-pinned CI-failure feedback (#2945).
+- ``recover`` — the recovery commands: ``recover-red-pr`` disarms a shipped red
+  PR and regresses its COMPLETED row to impl with head-pinned CI-failure
+  feedback (#2945); ``recover-plan-scope-drift`` recovers an adopted
+  ``plan_scope_drift`` park with zero file grants (#4042).
 - ``resolve`` — record the operator's answers to a plan park on the row, then
   requeue it through ``crud``'s ``requeue`` (#2702).
 - ``status`` — aggregate status table + lane breakdown rendering.
@@ -58,6 +62,7 @@ from cw.cli.dev_queue import (  # noqa: F401  (command registration side effects
     fix_handoff,
     hold,
     plan_decisions,
+    plan_ledger,
     prerequisite,
     prune,
     recover,

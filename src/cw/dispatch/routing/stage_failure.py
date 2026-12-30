@@ -23,15 +23,17 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from cw.auto_dev_result import (
     AWAITING_CI_EVIDENCE_BLOCKER_REASON,
     DEPENDENCY_UNMERGED_BLOCKER_REASON,
     FINALIZE_REGRESS_BLOCKER_REASONS,
     FINALIZE_REGRESS_CAP,
+    GATE_NOT_RUN_BLOCKER_REASON,
     GATE_TIMEOUT_BLOCKER_REASON,
     OPERATOR_UNAVAILABLE_BLOCKER_REASONS,
+    PLAN_SCOPE_DRIFT_BLOCKER_REASON,
     STAGE_FAILURE_STATUSES,
     STALE_DISPATCH_BLOCKER_REASON,
     is_known_blocker_reason,
@@ -39,9 +41,11 @@ from cw.auto_dev_result import (
     parse_depends_on_pr_ref,
 )
 from cw.branch_ahead import merge_in_progress
+from cw.codex_limit_window import load_codex_usage_limited_until
 from cw.codex_review import (
     CODEX_MUST_FIX_MECHANICALLY_REJECTED,
     CODEX_REVIEW_UNPARSEABLE,
+    CODEX_USAGE_LIMIT,
 )
 from cw.dev_queue import (
     DEPENDENCY_HOLD_DISPOSITION,
@@ -57,6 +61,7 @@ from cw.dev_queue.gate_backoff import (
 )
 from cw.dispatch.routing.pr_refs import _extract_blocked_on_pr
 from cw.dispatch.routing.stage_walk import _is_earlier_stage_report
+from cw.dispatch.scope_retry import route_retry_boundary_block
 from cw.events import record_event
 from cw.models import (
     OrchestratorEventType,
@@ -64,6 +69,7 @@ from cw.models import (
     Stage,
 )
 from cw.models.pr_ref import PrRef
+from cw.models.scope_recovery import blocker_digest, supersede_receipts
 from cw.queue_rows import (
     _AUTOMERGE_NOT_ARMED_REASON,
     _PRIOR_PIPELINE_PR_OPEN_REASON,
@@ -73,6 +79,8 @@ from cw.unavailability import FAMILY_PROVIDER_OVERLOAD
 from cw.worktree import resolve_task_worktree
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cw.models import (
         ClientConfig,
         TicketTask,
@@ -332,6 +340,122 @@ def _stamp_blocked_on_pr(
         task.blocked_on_pr = PrRef.from_number(_extract_blocked_on_pr(details))
 
 
+def _stamp_scope_drift_park(
+    task: TicketTask, blocker_reason: str | None, blocker: object
+) -> None:
+    """Record a new adopted IMPL ``plan_scope_drift`` park (#4042).
+
+    Stamps the blocker digest recovery proves ownership by, and supersedes every
+    earlier recovery receipt. Runs AFTER ``transition_task_status``, which
+    clears the digest.
+    """
+    if (
+        task.adopted_pr_url is None
+        or task.stage != Stage.IMPL
+        or blocker_reason != PLAN_SCOPE_DRIFT_BLOCKER_REASON
+    ):
+        return
+    details = blocker.get("details") if isinstance(blocker, dict) else None
+    task.park_blocker_digest = blocker_digest(
+        blocker_reason, details if isinstance(details, str) else None
+    )
+    supersede_receipts(task, "superseded", datetime.now(UTC))
+
+
+class _SameStageRetry(NamedTuple):
+    """A blocker reason routed back to PENDING at the same stage."""
+
+    #: The ``ticket.requeued`` ``reason``.
+    requeue_reason: str
+    #: Whether this requeue charges an unproductive attempt.
+    charge: Callable[[TicketTask], bool]
+
+
+def _always_charge(_task: TicketTask) -> bool:
+    return True
+
+
+def _charge_without_codex_hold(task: TicketTask) -> bool:
+    """Charge a codex usage-limit requeue only when no codex hold is live (#4171).
+
+    While the hold is live the claim screen keeps the row PENDING until it
+    lapses, so the requeue is free. With no live hold (the arm write failed,
+    the operator cleared it, or the reset already passed) the row would be
+    claimable at once, so the attempt is charged and the attempt ceiling still
+    bounds a relaunch loop. The read is the unlocked sidecar read: it takes no
+    lock and runs no subprocess, so it is safe under ``dev_queue_lock`` and
+    ``sessions_lock`` (ADR-0019).
+    """
+    if load_codex_usage_limited_until() is not None:
+        return False
+    _log.warning(
+        "dispatch: codex usage limit on %s but no codex hold is live (arm write "
+        "failed, hold cleared, or reset already passed); requeuing at %s with an "
+        "attempt charged",
+        task.ticket_id,
+        task.stage,
+    )
+    return True
+
+
+# Reason-keyed same-stage retries: ``blocker.retry_eligible`` is never read
+# here (see the #1948 notes on :func:`_requeue_same_stage`).
+_SAME_STAGE_RETRIES: dict[str, _SameStageRetry] = {
+    FAMILY_PROVIDER_OVERLOAD: _SameStageRetry(
+        "provider_overload_retry", _always_charge
+    ),
+    CODEX_USAGE_LIMIT: _SameStageRetry(
+        "codex_usage_limit_retry", _charge_without_codex_hold
+    ),
+}
+
+
+def _requeue_same_stage(
+    task: TicketTask, blocker_reason: str, retry: _SameStageRetry
+) -> None:
+    """Return *task* to PENDING at its own stage, recording ``ticket.requeued``.
+
+    #1948: worker-declared provider overload (API 529) is transient and
+    provider-side; same-stage retry, NOT a _stage_regress -- task.stage is
+    untouched (no pipeline boundary crossed), so none of _stage_regress's
+    re-entry machinery (regress_attempts, regressed_into_stage,
+    pending_operator_comment, finalize_regress_branch_head) applies. Narrow
+    reason-keyed -- blocker.retry_eligible is never read (operator's
+    #1923-round-3 resolution, carried forward: a generic read would silently
+    start auto-reverting local_main_diverged_from_origin/operator_unavailable,
+    which OPERATOR_UNAVAILABLE_BLOCKER_REASONS deliberately excludes). Bound:
+    the global attempt ceiling (unproductive_attempts / claim.py's
+    resolve_attempt_ceiling), deliberately NOT
+    regress_attempts/FINALIZE_REGRESS_CAP -- this performs no stage regress,
+    so nothing else bounds it. Provider overload always charges (not
+    claim_unproductive): a provider outage killing the RUNNING exit is
+    unproductive by definition regardless of whatever partial evidence landed
+    before the API died.
+
+    #4171: a codex usage limit is the same shape, charged only without a live
+    codex hold (:func:`_charge_without_codex_hold`).
+    """
+    prior_session_id = task.session_id
+    transition_task_status(
+        task, QueueItemStatus.PENDING, unproductive=retry.charge(task)
+    )
+    task.session_id = None
+    task.stage_base_ref = None
+    record_event(
+        OrchestratorEventType.TICKET_REQUEUED,
+        {
+            "ticket_id": task.ticket_id,
+            "client": task.client,
+            "from_stage": task.stage,
+            "to_stage": task.stage,
+            "reason": retry.requeue_reason,
+            "blocker_reason": blocker_reason,
+            "session_id": prior_session_id,
+            "unproductive_attempts": task.unproductive_attempts,
+        },
+    )
+
+
 def _route_stage_failure(
     task: TicketTask,
     clients: dict[str, ClientConfig],
@@ -371,11 +495,15 @@ def _route_stage_failure(
     failure behind a fresh, doomed-to-repeat IMPL dispatch. 5a measures
     ``merge_in_progress`` in the ticket's worktree before regressing and hands
     the result to ``_stage_regress`` (#2421), since ``blocker_reason`` cannot
-    tell a merge-conflict cause from any other ``agent_block``.
+    tell a merge-conflict cause from any other ``agent_block``. The measurement
+    is a filesystem read with no subprocess, so 5a is safe under
+    ``sessions_lock`` (#4053, ADR-0019).
 
     A FINALIZE ``gate_timeout`` (#3372) is outside the regress set, so it falls
     through to the generic park below: BLOCKED_ON_USER at FINALIZE, ``pr_url``
-    stamped from ``pr_info``, no unproductive charge.
+    stamped from ``pr_info``, no unproductive charge. A ``gate_not_run`` park
+    (a gate job that was not run) is routed the same way, and parks at
+    whichever stage emitted it (IMPL, REVIEW or FINALIZE).
     """
     if status == "blocked" and blocker_reason == CODEX_MUST_FIX_MECHANICALLY_REJECTED:
         # #1714: dedicated override -- see
@@ -387,6 +515,9 @@ def _route_stage_failure(
         # first and returns immediately so that fact does not have to hold
         # forever.
         _park_must_fix_mechanically_rejected(task)
+        return
+    # #4042: a retry worker's boundary block closes or defers the retry.
+    if route_retry_boundary_block(task, status, blocker):
         return
     if (
         status == "blocked"
@@ -405,7 +536,14 @@ def _route_stage_failure(
         )
         # #2421: measured here, not derived from blocker_reason --
         # "agent_block" covers merge and non-merge causes alike.
-        worktree_path = resolve_task_worktree(task, clients.get(task.client))
+        # #4053: this regress can run under sessions_lock (ADR-0019), so the
+        # worktree is resolved without the verifying `git` probe and the
+        # measurement is a filesystem read. The dropped checkout guard is
+        # covered by the IMPL-gate re-check (impl_gates), which re-resolves
+        # with verification and parks on a foreign or unresolvable worktree.
+        worktree_path = resolve_task_worktree(
+            task, clients.get(task.client), verify_checkout=False
+        )
         _stage_regress(
             task,
             Stage.IMPL,
@@ -436,43 +574,9 @@ def _route_stage_failure(
         # PENDING-only reclaim ignores, which is what stops a second REVIEW
         # session being dispatched before the fix agent has even spawned.
         return
-    if status == "blocked" and blocker_reason == FAMILY_PROVIDER_OVERLOAD:
-        # #1948: worker-declared provider overload (API 529) is transient and
-        # provider-side; same-stage retry, NOT a _stage_regress -- task.stage
-        # is untouched (no pipeline boundary crossed), so none of
-        # _stage_regress's re-entry machinery (regress_attempts,
-        # regressed_into_stage, pending_operator_comment,
-        # finalize_regress_branch_head) applies. Narrow reason-keyed --
-        # blocker.retry_eligible is never read (operator's #1923-round-3
-        # resolution, carried forward: a generic read would silently start
-        # auto-reverting local_main_diverged_from_origin/operator_unavailable,
-        # which OPERATOR_UNAVAILABLE_BLOCKER_REASONS deliberately excludes).
-        # Bound: the global attempt ceiling (unproductive_attempts /
-        # claim.py's resolve_attempt_ceiling), deliberately NOT
-        # regress_attempts/FINALIZE_REGRESS_CAP -- that cap exists because
-        # _stage_regress already double-bounds against it (lifecycle.py:757);
-        # this branch performs no stage regress, so nothing else bounds it.
-        # unproductive=True hardcoded (not claim_unproductive): mirrors Rule
-        # 4/5's no_op/stale_dispatch hardcodes -- a provider outage killing
-        # the RUNNING exit is unproductive by definition regardless of
-        # whatever partial evidence landed before the API died.
-        prior_session_id = task.session_id
-        transition_task_status(task, QueueItemStatus.PENDING, unproductive=True)
-        task.session_id = None
-        task.stage_base_ref = None
-        record_event(
-            OrchestratorEventType.TICKET_REQUEUED,
-            {
-                "ticket_id": task.ticket_id,
-                "client": task.client,
-                "from_stage": task.stage,
-                "to_stage": task.stage,
-                "reason": "provider_overload_retry",
-                "blocker_reason": blocker_reason,
-                "session_id": prior_session_id,
-                "unproductive_attempts": task.unproductive_attempts,
-            },
-        )
+    retry = _SAME_STAGE_RETRIES.get(blocker_reason or "")
+    if status == "blocked" and retry is not None:
+        _requeue_same_stage(task, blocker_reason or "", retry)
         return
     # #2717: a gate-block park appends `occurrence=N next_eligible_at=<iso>`
     # (and stamps the backoff); a bare note when there is no blocker reason.
@@ -530,12 +634,15 @@ def _route_stage_failure(
     # `pr_info`, so this returns None and the row keeps no pr_url.
     #
     # #3618: an awaiting_ci_evidence park carries its unarmed PR the same way.
+    # A gate_not_run park (a gate job that was not run) carries its PR, when
+    # one exists, the same way as gate_timeout.
     gate_pr_url = (
         _extract_pr_url_or_info(last_result)
         if blocker_reason
         in (
             _AUTOMERGE_NOT_ARMED_REASON,
             GATE_TIMEOUT_BLOCKER_REASON,
+            GATE_NOT_RUN_BLOCKER_REASON,
             AWAITING_CI_EVIDENCE_BLOCKER_REASON,
         )
         else None
@@ -561,7 +668,9 @@ def _route_stage_failure(
     # #3372: a gate_timeout park is the executor's per-call foreground timeout
     # cutting the gate call off -- harness-side, like #2280 above, not
     # evidence the ticket produced no progress. The same holds for the #3380
-    # create-path park (no PR, no `pr_info`, so pr_url stays None).
+    # create-path park (no PR, no `pr_info`, so pr_url stays None). A
+    # gate_not_run park is a gate job that was not run: nothing passed or
+    # failed, so it is no evidence about the ticket's progress either.
     #
     # #3618: an awaiting_ci_evidence park waits on CI by design (the gates
     # were deferred or the mapped checks are not yet green), not a crashloop.
@@ -576,6 +685,7 @@ def _route_stage_failure(
         in (
             CODEX_REVIEW_UNPARSEABLE,
             GATE_TIMEOUT_BLOCKER_REASON,
+            GATE_NOT_RUN_BLOCKER_REASON,
             AWAITING_CI_EVIDENCE_BLOCKER_REASON,
             DEPENDENCY_UNMERGED_BLOCKER_REASON,
         )
@@ -622,3 +732,4 @@ def _route_stage_failure(
     # rescan is retroactive, so a row stamped here needs no cooperation
     # from this call site beyond the stamp itself.
     _stamp_blocked_on_pr(task, blocker_reason, blocker, dependency_pr)
+    _stamp_scope_drift_park(task, blocker_reason, blocker)

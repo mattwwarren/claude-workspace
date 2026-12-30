@@ -9,6 +9,7 @@ and the plan scope script are stubs under the per-test HOME.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import subprocess
@@ -23,20 +24,18 @@ import pytest
 from freezegun import freeze_time
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_impl_stage
 from cw.codex_fix_loop.cycle_restore import REF_ROOT
-from cw.codex_impl import _run as impl_run
+from cw.codex_impl import _pre_turn as impl_pre_turn
 from cw.codex_impl._argv import ImplArgvPolicyError
-from cw.codex_plan._argv import PLAN_READ_ONLY_ARGV, build_plan_argv
-from cw.codex_review import _CODEX_IMPL_BLOCKED_NEXT_ACTIONS, _exec_policy_argv
-from cw.codex_review._roles import _build_generic_codex_argv
-from cw.codex_runner import CodexRunResult
+from cw.codex_review import _CODEX_IMPL_BLOCKED_NEXT_ACTIONS
+from cw.codex_runner import CodexRunResult, build_codex_exec_argv
 from cw.config import get_client, load_state, state_dir
 from cw.contract_manifest import RenderError
 from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.dispatch import apply_staged_decision
 from cw.exceptions import CwError
-from cw.local_runner import UNEXPECTED_ERROR
 from cw.merge_probe import MergeProbe
 from cw.models import (
     ClientConfig,
@@ -44,7 +43,6 @@ from cw.models import (
     LaneConfig,
     OrchestratorEventType,
     QueueItemStatus,
-    SandboxMode,
     Stage,
     StageExecutorConfig,
 )
@@ -54,9 +52,16 @@ from cw.models.review_feedback import ReviewFeedback
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.outbox import OutboxRole
 from cw.scope_grants import review_policy_fingerprint
-from cw.stage_verification.impl_block import ImplBlock
+from cw.stage_verification.impl_block import ImplBlock, RefusalKind
+from cw.stage_verification.impl_feedback import ProbeOutcome, probe_default_branch
+from cw.stage_verification.impl_gates import approved_extra
 from cw.stage_verification.push import SYNTHETIC_MISMATCH_PREFIX
-from cw.ticket_snapshot import TicketSnapshot, normalize_ticket_id, write_snapshot
+from cw.ticket_snapshot import (
+    TicketSnapshot,
+    normalize_ticket_id,
+    snapshot_for_stage,
+    write_snapshot,
+)
 from cw.tracker import TRACKER_LINEAR
 from cw.tracker_io._argv import build_tracker_io_argv, comment_tools_for
 from cw.tracker_io._prompt import REFRESH_TURN_MARKER
@@ -68,12 +73,15 @@ from tests._codex_review_helpers import (
     fresh_impl_repo,
     install_home_prep_pr_state,
     install_home_scope_script,
+    refused_provenance,
     rewrite_hook_body,
     seed_codex_impl_run,
 )
+from tests._review_convergence_helpers import codex_audit_fixture
 from tests._shared.base_branch_builders import ROW_BASE, push_epic_base
 from tests._shared.bindings_builders import bindings_linear_mcp
 from tests._shared.cli_preflight import _write_tracker_config
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.git_repos import (
     commit_tracked_file,
     diverge_origin_default,
@@ -86,8 +94,14 @@ from tests._shared.operator_direction_builders import (
     make_resolution,
 )
 from tests._shared.outbox_builders import enqueue
+from tests._shared.plan_ledger_builders import (
+    make_ledger_finding,
+    seed_ledger,
+    untrusted_digest,
+)
 from tests._shared.review_builders import _make_finding, write_review_verdict_envelope
 from tests._shared.scope_grant_builders import GRANT_SLUG, make_grant
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._shared.ticket_context import make_comment, make_snapshot, make_snapshot_from
 from tests._ticket_view_helpers import events_of
 from tests._tool_fakes import (
@@ -118,6 +132,8 @@ pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 NOW = "2026-11-10 12:00:00"
 STARTED_AT = "2026-11-10T12:00:00Z"
 IMPL_TURN = "Codex IMPL addendum"
+REPAIR_TURN = "# Codex IMPL gate repair"
+_NOOP_REPAIR = CodexRunResult(returncode=0, stdout="", stderr="")
 BRANCH = f"dev/{TICKET}"
 WIDGET = "src/cw/widget.py"
 PLAN = (
@@ -152,6 +168,9 @@ class Harness:
     state: Path = field(default_factory=Path)
 
     def run(self) -> AutoDevResult:
+        # The last, lowest-priority rule: a red-gate test that scripts no
+        # repair still gets a no-op repair turn rather than "no rule answers".
+        self.runner.add(stdin_contains(REPAIR_TURN), _NOOP_REPAIR)
         if self.client is None:
             run_codex_impl_stage(
                 ticket_id=TICKET,
@@ -172,6 +191,30 @@ class Harness:
     @property
     def impl_calls(self) -> list[dict[str, object]]:
         return [c for c in self.runner.calls if IMPL_TURN in str(c["stdin"])]
+
+    @property
+    def repair_calls(self) -> list[dict[str, object]]:
+        return [c for c in self.runner.calls if REPAIR_TURN in str(c["stdin"])]
+
+    def repair_turn(
+        self,
+        files: Mapping[str, str] | None = None,
+        *,
+        result: CodexRunResult | None = None,
+        action: Callable[[Path], None] | None = None,
+    ) -> Harness:
+        """Script the gate repair turn: write *files*, run *action*, answer *result*."""
+        reply = result or CodexRunResult(returncode=0, stdout="", stderr="")
+        written = dict(files or {})
+
+        def _answer(argv: list[str], stdin: str | None) -> CodexRunResult:
+            editing_reply(self.worktree, written, reply)(argv, stdin)
+            if action is not None:
+                action(self.worktree)
+            return reply
+
+        self.runner.add(stdin_contains(REPAIR_TURN), _answer)
+        return self
 
     def turn(
         self,
@@ -285,6 +328,14 @@ def harness(
     return _build
 
 
+@pytest.fixture
+def no_gate_repair(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn the RFC 0024 gate repair turn off for a test of the first pass only."""
+    monkeypatch.setattr(
+        "cw.codex_impl._post_turn.run_gate_repair", lambda *_a, **_k: None
+    )
+
+
 def _assert_block(result: AutoDevResult, reason: str) -> None:
     assert result.status == "blocked"
     assert result.stage_reached == "stage2_impl"
@@ -377,10 +428,10 @@ def test_the_turn_never_commits_if_the_model_commits_it_parks_staged_set_mismatc
     assert h.origin_tip() == tip
 
 
-# --- sandbox and timeout --------------------------------------------------------
+# --- exec policy and timeout --------------------------------------------------------
 
 
-def test_sandbox_impl_turn_is_workspace_write_everything_else_read_only(
+def test_every_stage_turn_inherits_policy(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
     h = harness()
@@ -389,25 +440,15 @@ def test_sandbox_impl_turn_is_workspace_write_everything_else_read_only(
     (call,) = h.impl_calls
     argv = call["argv"]
     assert isinstance(argv, list)
-    assert argv[2:6] == ["--sandbox", "workspace-write", "-c", "approval_policy=never"]
-    assert argv.count("--sandbox") == 1
-    plan_argv = build_plan_argv(
-        schema_path=tmp_path / "s",
-        output_path=tmp_path / "o",
-        model=None,
-        reasoning_effort=None,
-        mcp_server=None,
-        read_tools=None,
-        other_servers=(),
-    )
-    assert tuple(plan_argv[2:6]) == PLAN_READ_ONLY_ARGV
-    reviewer = _build_generic_codex_argv(
+    assert not any(a.startswith("approval_policy=") for a in argv)
+    assert "--sandbox" not in argv
+    shared = build_codex_exec_argv(
         model=None,
         reasoning_effort=None,
         schema_path=tmp_path / "s",
         output_path=tmp_path / "o",
     )
-    assert reviewer[2:6] == ["--sandbox", "read-only", "-c", "approval_policy=never"]
+    assert not any(a.startswith("approval_policy=") for a in shared)
     tracker_io = build_tracker_io_argv(
         server="linear",
         tools=comment_tools_for(TRACKER_LINEAR),
@@ -415,9 +456,10 @@ def test_sandbox_impl_turn_is_workspace_write_everything_else_read_only(
         output_path=tmp_path / "o",
         other_servers=(),
     )
-    assert tracker_io[2:6] == ["--sandbox", "read-only", "-c", "approval_policy=never"]
-    assert tracker_io[2:6] != argv[2:6]
-    assert reviewer[2:6] == _exec_policy_argv(SandboxMode.READ_ONLY)
+    assert not any(a.startswith("approval_policy=") for a in tracker_io)
+    for turn in (argv, shared, tracker_io):
+        assert "--sandbox" not in turn
+        assert turn.count("approval_policy=never") == 0
 
 
 def test_operator_directions_reach_the_impl_turn_prompt(
@@ -461,13 +503,13 @@ def test_impl_turn_has_no_timeout_and_runs_in_the_worktree(
     assert not scratch.exists()
 
 
-def test_a_sandbox_policy_violation_is_a_stage_fault(
+def test_an_approval_policy_violation_is_a_stage_fault(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
     h.turn()
     with patch(
-        "cw.codex_impl._run.require_impl_sandbox_argv",
+        "cw.codex_impl._run.require_impl_approval_argv",
         side_effect=ImplArgvPolicyError("wrong policy"),
     ):
         result = h.run()
@@ -573,7 +615,7 @@ def test_the_refresh_does_not_depend_on_the_impl_harness_having_the_tracker_mcp(
     assert (
         'mcp_servers.linear.enabled_tools=["get_issue","list_comments"]' in refresh_argv
     )
-    assert "mcp_servers.linear.enabled=false" in impl_argv
+    assert not any("mcp_servers" in arg for arg in impl_argv)
 
 
 @pytest.mark.usefixtures("project_walk_stops_at_state_dir")
@@ -608,7 +650,7 @@ def test_the_snapshot_refresh_runs_before_the_guards(
     h = harness()
     h.turn()
     order: list[str] = []
-    real_snapshot, real_guards = impl_run.snapshot_for_stage, impl_run._guards
+    real_snapshot, real_guards = snapshot_for_stage, impl_pre_turn._guards
 
     def _snapshot(*args: Any, **kwargs: Any) -> object:
         order.append("snapshot")
@@ -619,8 +661,8 @@ def test_the_snapshot_refresh_runs_before_the_guards(
         return real_guards(run)
 
     with (
-        patch("cw.codex_impl._run.snapshot_for_stage", _snapshot),
-        patch("cw.codex_impl._run._guards", _guards),
+        patch("cw.codex_impl._pre_turn.snapshot_for_stage", _snapshot),
+        patch("cw.codex_impl._pre_turn._guards", _guards),
     ):
         h.run()
     assert order[:2] == ["snapshot", "guards"]
@@ -669,7 +711,7 @@ def test_a_snapshot_that_fails_the_trust_read_blocks_plan_missing_context(
 
 
 @pytest.mark.usefixtures("project_walk_stops_at_state_dir")
-def test_an_absent_plan_is_recovered_from_the_snapshot_with_a_friction_token(
+def test_an_approved_plan_comment_with_no_copy_and_no_outbox_blocks_plan_missing(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
     approved = "<!-- plan-spec-reviewed: 2026-11-19 -->\n" + PLAN
@@ -692,9 +734,10 @@ def test_an_absent_plan_is_recovered_from_the_snapshot_with_a_friction_token(
         update={"bindings": bindings_linear_mcp(operator_ids=["operator-1"])}
     )
     result = h.run()
-    assert result.status == "stage_complete"
-    assert "plan_recovered: snapshot" in result.friction_highlights
-    assert (h.worktree / ".cw" / "plan.md").read_text(encoding="utf-8") == approved
+    _assert_block(result, "plan_missing")
+    assert h.impl_calls == []
+    assert not (h.worktree / ".cw" / "plan.md").exists()
+    assert not [f for f in result.friction_highlights if "plan_recovered" in f]
 
 
 def test_no_recovery_source_leaves_no_friction_token(
@@ -746,15 +789,19 @@ def test_a_render_error_is_plan_missing_context(
     assert h.runner.calls == []
 
 
-def test_an_undisableable_mcp_server_name_blocks_before_the_turn(
+def test_an_mcp_server_name_cw_could_not_override_does_not_block_the_turn(
     harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """#4594: cw overrides no server, so its name need not fit a ``-c`` key."""
+    stage_mcp_config(monkeypatch, tmp_path, "codex", "enabled", server='"bad.name"')
     h = harness()
     h.turn()
-    with patch("cw.codex_impl._run.declared_server_names", return_value=("bad.name",)):
-        result = h.run()
-    _assert_block(result, "tracker_mcp_unavailable_pre_dispatch")
-    assert h.runner.calls == []
+    result = h.run()
+    assert result.status == "stage_complete"
+    (call,) = h.impl_calls
+    assert not any("mcp_servers" in arg for arg in _argv_of(call))
 
 
 def test_dirty_start_blocks_with_impl_text_and_no_turn(
@@ -812,21 +859,6 @@ def test_a_tolerated_path_does_not_excuse_an_unlisted_dirty_path_at_start(
     assert h.runner.calls == []
 
 
-def test_merge_conflict_with_default_branch_on_fresh_row_blocks(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    conflict = MergeProbe("conflict", "a" * 40, ("clash.py",), "")
-    with patch(
-        "cw.stage_verification.impl_feedback.probe_default_merge", return_value=conflict
-    ):
-        result = h.run()
-    _assert_block(result, "impl_failed")
-    assert result.blocker is not None
-    assert result.blocker.details.startswith("merge_conflict_with_default_branch")
-    assert h.runner.calls == []
-
-
 def test_stale_head_fails_closed_before_any_turn(
     harness: Callable[..., Harness],
 ) -> None:
@@ -867,6 +899,55 @@ def test_codex_error_on_nonzero_exit(harness: Callable[..., Harness]) -> None:
     _assert_block(result, "codex_error")
     assert result.blocker is not None
     assert result.blocker.retry_eligible is False
+
+
+def test_usage_limit_is_retry_eligible_and_preserves_the_edits(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: the turn's own reason and message, edits pinned, tree reset."""
+    h = harness()
+    h.turn(result=usage_limit_result())
+    start = h.head()
+    result = h.run()
+    _assert_block(result, "codex_usage_limit")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is True
+    assert result.blocker.details.startswith(
+        f"the IMPL turn hit a codex usage limit: {USAGE_LIMIT_MESSAGE}"
+    )
+    assert_clean_after_refusal(h.worktree, start)
+
+
+def test_a_generic_failure_carries_the_codex_message(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: codex's terminal message precedes the redacted stderr tail."""
+    h = harness()
+    stdout = codex_audit_fixture("failed_turn.jsonl")
+    h.runner.add(stdin_contains(IMPL_TURN), CodexRunResult(1, stdout, "tail"))
+    result = h.run()
+    _assert_block(result, "codex_error")
+    assert result.blocker is not None
+    assert result.blocker.details.startswith(
+        "the IMPL turn exited 1: <redacted upstream error>; stderr: tail"
+    )
+
+
+@pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+def test_codex_error_redacts_a_secret_straddling_the_stderr_cut(
+    harness: Callable[..., Harness], secret: str, marker: str
+) -> None:
+    # The fake runner leaves stderr raw, exercising the shared turn classifier.
+    h = harness()
+    h.runner.add(
+        stdin_contains(IMPL_TURN),
+        CodexRunResult(returncode=2, stdout="", stderr=secret),
+    )
+    result = h.run()
+    _assert_block(result, "codex_error")
+    assert result.blocker is not None
+    assert CUT_LEAK_MARKER not in result.blocker.details
+    assert marker in result.blocker.details
 
 
 @pytest.mark.parametrize(
@@ -1021,6 +1102,135 @@ def test_scope_conformance_drift_parks_plan_scope_drift(
     assert_clean_after_refusal(h.worktree, start)
 
 
+def test_a_refused_turn_records_impl_provenance(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(scope=(1, SCOPE_DRIFT, ""))
+    start = h.head()
+    h.turn()
+    h.run()
+    record = refused_provenance(h.worktree)
+    assert record.stage == "impl"
+    assert record.ticket == TICKET
+    assert record.source_head == start
+    assert record.base == start
+    assert record.refusal.reason == "plan_scope_drift"
+    assert record.refusal.kind is RefusalKind.OTHER
+    assert "z/extra.py" in record.refusal.diagnostics
+    assert record.fence == (WIDGET,)
+    assert record.plan_digest == hashlib.sha256(PLAN.encode("utf-8")).hexdigest()
+    assert record.manifest == (WIDGET,)
+    assert record.first_refusal is None
+    assert record.repair.attempted is False
+
+
+def test_a_model_reported_block_records_impl_provenance(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.turn(
+        status="blocked",
+        blocker={
+            "stage": "stage2_impl",
+            "reason": "impl_failed",
+            "details": "cannot do it",
+            "retry_eligible": False,
+            "retry_delay_seconds": None,
+        },
+    )
+    h.run()
+    record = refused_provenance(h.worktree)
+    assert record.stage == "impl"
+    assert record.refusal.reason == "impl_failed"
+    assert record.refusal.diagnostics == "cannot do it"
+    assert record.refusal.kind is RefusalKind.OTHER
+
+
+PLAN_PATH = ".cw/plan.md"
+PLAN_EDIT_PREFIX = "impl_plan_edit_reverted: "
+
+
+def _plan_on_disk(h: Harness) -> str:
+    return (h.worktree / PLAN_PATH).read_text(encoding="utf-8")
+
+
+def test_a_turn_that_adds_a_file_to_the_plan_and_touches_it_is_refused(
+    harness: Callable[..., Harness],
+) -> None:
+    """#3920: the scripted turn of the ticket; the plan is put back too."""
+    h = harness()
+    start = h.head()
+    widened = PLAN.replace(f"- {WIDGET}\n", f"- {WIDGET}\n- z/extra.py\n", 1)
+    h.turn(files={WIDGET: "WIDGET = 1\n", "z/extra.py": "X = 1\n", PLAN_PATH: widened})
+    result = h.run()
+    _assert_block(result, "codex_fix_scope_drift")
+    assert _plan_on_disk(h) == PLAN
+    assert_clean_after_refusal(h.worktree, start)
+
+
+def test_a_plan_edit_beside_in_scope_work_is_reverted_with_friction(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.turn(files={WIDGET: "WIDGET = 1\n", PLAN_PATH: PLAN + "\n## Extra\n\nmore\n"})
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert any(line.startswith(PLAN_EDIT_PREFIX) for line in result.friction_highlights)
+    assert _plan_on_disk(h) == PLAN
+
+
+def test_a_plan_written_by_a_no_plan_repair_turn_is_removed(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(repair=True, plan=None)
+    h.turn(files={"feature.py": "x = 2\n", PLAN_PATH: PLAN})
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert not (h.worktree / PLAN_PATH).exists()
+    assert result.plan_source == "none"
+
+
+def test_a_turn_that_raises_after_editing_the_plan_still_restores_it(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+
+    def _raises(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+        (h.worktree / PLAN_PATH).write_text("edited\n", encoding="utf-8")
+        fault = "turn fault"
+        raise RuntimeError(fault)
+
+    h.runner.add(stdin_contains(IMPL_TURN), _raises)
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == UNEXPECTED_ERROR
+    assert _plan_on_disk(h) == PLAN
+
+
+def test_a_plan_that_cannot_be_restored_parks_impl_failed(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    start = h.head()
+
+    def _replaces_with_a_directory(
+        _argv: list[str], _stdin: str | None
+    ) -> CodexRunResult:
+        (h.worktree / WIDGET).parent.mkdir(parents=True, exist_ok=True)
+        (h.worktree / WIDGET).write_text("WIDGET = 1\n", encoding="utf-8")
+        (h.worktree / PLAN_PATH).unlink()
+        (h.worktree / PLAN_PATH).mkdir()
+        return impl_turn_result(impl_sentinel(ticket_id=TICKET))
+
+    h.runner.add(stdin_contains(IMPL_TURN), _replaces_with_a_directory)
+    result = h.run()
+    _assert_block(result, "impl_failed")
+    assert result.blocker is not None
+    assert "could not restore" in result.blocker.details
+    assert h.head() == start
+    assert h.commit_count() == 0
+
+
 def test_a_stored_scope_ledger_is_carried_before_gate_2_reads_the_transport(
     harness: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1043,17 +1253,16 @@ def test_a_stored_scope_ledger_is_carried_before_gate_2_reads_the_transport(
         )
     ]
     save_dev_queue(store)
-    monkeypatch.setattr(impl_run, "_resolve_repo_slug", lambda _path: GRANT_SLUG)
+    monkeypatch.setattr(impl_pre_turn, "_resolve_repo_slug", lambda _path: GRANT_SLUG)
     seen: list[tuple[list[str] | None, str | None]] = []
-    real_approved_extra = impl_run.approved_extra
 
     def _spy(worktree: Path, task: TicketTask) -> tuple[list[str], list[str]]:
         seen.append(
             (task.scope_drift_approved_extra_files, task.scope_drift_approved_head)
         )
-        return real_approved_extra(worktree, task)
+        return approved_extra(worktree, task)
 
-    monkeypatch.setattr(impl_run, "approved_extra", _spy)
+    monkeypatch.setattr(impl_pre_turn, "approved_extra", _spy)
     h.turn()
 
     result = h.run()
@@ -1125,6 +1334,22 @@ def test_push_failure_parks_impl_not_pushed_with_git_stderr(
     assert h.commit_count() == 1
 
 
+@pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+def test_push_failure_redacts_a_secret_straddling_the_stderr_cut(
+    harness: Callable[..., Harness], secret: str, marker: str
+) -> None:
+    h = harness()
+    hook = h.origin / "hooks" / "pre-receive"
+    hook.write_text(f"#!/bin/sh\necho '{secret}' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    h.turn()
+    result = h.run()
+    _assert_block(result, "impl_not_pushed")
+    assert result.blocker is not None
+    assert CUT_LEAK_MARKER not in result.blocker.details
+    assert marker in result.blocker.details
+
+
 def test_tip_mismatch_after_push_parks_impl_not_pushed(
     harness: Callable[..., Harness],
 ) -> None:
@@ -1133,7 +1358,7 @@ def test_tip_mismatch_after_push_parks_impl_not_pushed(
     mismatch = subprocess.CalledProcessError(
         1, "push", output="", stderr=f"{SYNTHETIC_MISMATCH_PREFIX} origin/x=y"
     )
-    with patch("cw.codex_impl._run.push_and_verify_head", side_effect=mismatch):
+    with patch("cw.codex_impl._post_turn.push_and_verify_head", side_effect=mismatch):
         result = h.run()
     _assert_block(result, "impl_not_pushed")
     assert result.blocker is not None
@@ -1179,7 +1404,7 @@ def test_a_no_plan_repair_with_no_validated_files_blocks_before_the_turn(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness(repair=True, plan=None)
-    with patch("cw.codex_impl._run.repair_allowed_files", return_value=None):
+    with patch("cw.codex_impl._pre_turn.repair_allowed_files", return_value=None):
         result = h.run()
     _assert_block(result, "impl_failed")
     assert result.blocker is not None
@@ -1311,7 +1536,7 @@ def test_repair_conflict_merges_default_then_commit_concludes_the_merge(
     _conflicting_repair(h, tmp_path)
     script = Path.home() / ".claude" / "scripts" / "check_plan_scope_conformance.py"
     script.parent.mkdir(parents=True, exist_ok=True)
-    script.write_text("# cw-script-version: 3\n" + drift_unless_empty, encoding="utf-8")
+    script.write_text("# cw-script-version: 4\n" + drift_unless_empty, encoding="utf-8")
     h.turn(files={"clash.py": "resolved\n"})
     result = h.run()
     assert result.status == "stage_complete"
@@ -1323,16 +1548,105 @@ def test_repair_conflict_merges_default_then_commit_concludes_the_merge(
     assert not [f for f in result.friction_highlights if "dirty_start" in f]
 
 
+def test_the_merge_takes_the_commit_the_probe_saw(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    """#4145: the base moves to a commit that merges cleanly between the probe and
+    the merge; the turn still gets the merge its prompt describes."""
+    h = harness(repair=True)
+    _conflicting_repair(h, tmp_path)
+    probed: list[str] = []
+
+    def _probe_then_base_moves(worktree: Path, *, base_branch: str) -> ProbeOutcome:
+        outcome = probe_default_branch(worktree, base_branch=base_branch)
+        probed.append(git_in(worktree, "rev-parse", "origin/main"))
+        push_commit_to_origin(h.origin, "main", tmp_path / "side", "clash.py", "mine\n")
+        # A sibling worktree's fetch updates the shared tracking ref.
+        git_in(worktree, "fetch", "origin", "main")
+        return outcome
+
+    # The base's side, so the moved base still merges and the run can complete.
+    h.turn(files={"clash.py": "theirs\n"})
+    with patch(
+        "cw.codex_impl._pre_turn.probe_default_branch",
+        side_effect=_probe_then_base_moves,
+    ):
+        result = h.run()
+
+    assert result.status == "stage_complete"
+    parents = git_in(h.worktree, "rev-list", "--parents", "-n", "1", "HEAD").split()
+    assert parents[2:] == probed
+    (call,) = h.impl_calls
+    assert "- clash.py" in str(call["stdin"]).split("Default-branch merge")[1]
+
+
 def test_a_merge_that_cannot_start_blocks_before_the_turn(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
     h = harness(repair=True)
     _conflicting_repair(h, tmp_path)
     refused = ImplBlock("impl_failed", "git merge origin/main failed: refused")
-    with patch("cw.codex_impl._run.merge_default_on_conflict", return_value=refused):
+    with patch(
+        "cw.codex_impl._pre_turn.merge_default_on_conflict", return_value=refused
+    ):
         result = h.run()
     _assert_block(result, "impl_failed")
     assert h.runner.calls == []
+
+
+def test_a_base_that_conflicts_during_the_turn_blocks_instead_of_completing(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    """#4145: the pre-turn probe was clean, so only the completion boundary can
+    see a base that moved into conflict while the turn ran."""
+    h = harness()
+    commit_tracked_file(h.worktree, "prior.py")
+    reply = editing_reply(
+        h.worktree,
+        {WIDGET: "WIDGET = 1\n"},
+        impl_turn_result(impl_sentinel(ticket_id=TICKET)),
+    )
+
+    def _base_moves(argv: list[str], stdin: str | None) -> CodexRunResult:
+        push_commit_to_origin(
+            h.origin, "main", tmp_path / "side", "prior.py", "theirs\n"
+        )
+        # A sibling worktree's fetch updates the shared tracking ref.
+        git_in(h.worktree, "fetch", "origin", "main")
+        return reply(argv, stdin)
+
+    h.runner.add(stdin_contains(IMPL_TURN), _base_moves)
+    result = h.run()
+    _assert_block(result, "impl_failed")
+    assert result.blocker is not None
+    assert "conflicts in 1 file(s): prior.py" in result.blocker.details
+    assert (
+        "The re-run merges and resolves them. A plain `cw dev-queue requeue <T> -c"
+        " <C>` re-runs IMPL, except on a row with review feedback, or with an open"
+        " PR on a row that already reached REVIEW or FINALIZE. Release those rows"
+        " by hand: merge the base branch, push, then `cw dev-queue requeue <T> -c"
+        " <C> --stage review` (`--stage finalize` on a lane with no review stage)."
+    ) in result.blocker.details
+    assert h.origin_tip() == h.head()
+    assert not [e for e in stage_events() if e[1].get("stage") == "s2_impl_complete"]
+
+
+def test_an_unavailable_completion_probe_warns_and_completes(
+    harness: Callable[..., Harness], caplog: pytest.LogCaptureFixture
+) -> None:
+    h = harness()
+    h.turn()
+    unavailable = MergeProbe("unavailable", None, (), "origin/main does not resolve")
+    with patch(
+        "cw.stage_verification.impl_merge_conflict.probe_default_merge",
+        return_value=unavailable,
+    ):
+        result = h.run()
+    assert result.status == "stage_complete", result.blocker and result.blocker.details
+    assert (
+        f"impl_completion_merge_check_skipped: ticket={TICKET} "
+        "reason=origin/main does not resolve" in caplog.text
+    )
 
 
 def test_repair_conflict_with_a_planned_file_edit_still_trips_gate2(
@@ -1350,7 +1664,7 @@ def test_repair_conflict_with_a_planned_file_edit_still_trips_gate2(
     _conflicting_repair(h, tmp_path)
     script = Path.home() / ".claude" / "scripts" / "check_plan_scope_conformance.py"
     script.parent.mkdir(parents=True, exist_ok=True)
-    script.write_text("# cw-script-version: 3\n" + drift_if_any, encoding="utf-8")
+    script.write_text("# cw-script-version: 4\n" + drift_if_any, encoding="utf-8")
     h.turn(files={"clash.py": "resolved\n", WIDGET: "WIDGET = 1\n"})
     result = h.run()
     _assert_block(result, "plan_scope_drift")
@@ -1416,6 +1730,7 @@ def test_a_hook_rewrite_of_touched_files_is_accepted_and_committed(
     assert h.commit_count() == 1
 
 
+@pytest.mark.usefixtures("no_gate_repair")
 def test_a_rewrite_outside_the_touched_set_parks_with_the_original_failure(
     harness: Callable[..., Harness], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1443,6 +1758,7 @@ def test_a_rewrite_that_deletes_a_touched_path_parks(
     _assert_rewrite_rejected(h, result, caplog, start, "rewrite_rejected_scope")
 
 
+@pytest.mark.usefixtures("no_gate_repair")
 def test_a_rewrite_that_renames_a_touched_path_parks(
     harness: Callable[..., Harness], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1454,6 +1770,7 @@ def test_a_rewrite_that_renames_a_touched_path_parks(
     _assert_rewrite_rejected(h, result, caplog, start, "rewrite_rejected_scope")
 
 
+@pytest.mark.usefixtures("no_gate_repair")
 def test_a_rewrite_whose_recheck_is_still_red_parks_with_the_first_failure(
     harness: Callable[..., Harness],
     caplog: pytest.LogCaptureFixture,
@@ -1470,6 +1787,7 @@ def test_a_rewrite_whose_recheck_is_still_red_parks_with_the_first_failure(
     assert "exit code 3" not in result.blocker.details
 
 
+@pytest.mark.usefixtures("no_gate_repair")
 def test_a_rewrite_whose_green_recheck_dirties_the_tree_parks(
     harness: Callable[..., Harness],
     caplog: pytest.LogCaptureFixture,
@@ -1534,7 +1852,7 @@ def test_a_path_the_gates_add_beyond_the_pre_gate_set_trips_the_staged_breach(
     def _gates_add_a_path(*_args: object, **_kwargs: object) -> None:
         (h.worktree / "src/cw/extra.py").write_text("y = 1\n", encoding="utf-8")
 
-    with patch("cw.codex_impl._run.run_quality_gates", _gates_add_a_path):
+    with patch("cw.codex_impl._post_turn.run_quality_gates", _gates_add_a_path):
         result = h.run()
     _assert_block(result, "codex_fix_scope_drift")
     assert_clean_after_refusal(h.worktree, start)
@@ -1609,8 +1927,9 @@ def test_a_refused_turn_still_restores_when_measuring_fails(
     start = h.head()
     h.turn()
     boom = subprocess.CalledProcessError(1, "git")
-    with patch("cw.codex_impl._run.staged_totals", side_effect=boom):
+    with patch("cw.codex_impl._run.staged_totals", side_effect=boom) as spy:
         result = h.run()
+    spy.assert_called()
     _assert_block(result, "impl_failed")
     assert_clean_after_refusal(h.worktree, start)
 
@@ -1638,7 +1957,8 @@ def test_impl_stage_complete_through_the_door_advances_the_row_to_review_not_ter
     h.turn()
     result = h.run()
     row = load_dev_queue().tasks[0]
-    assert row.stage == Stage.IMPL
+    stage_before = row.stage
+    assert stage_before == Stage.IMPL
     client = ClientConfig(name="test", workspace_path=h.worktree)
     apply_staged_decision(
         row, result.status, result.model_dump(mode="json"), {"test": client}
@@ -1653,7 +1973,7 @@ def test_unexpected_error_completes_as_unexpected_error_at_stage2_impl(
     h = harness()
     h.turn()
     with patch(
-        "cw.codex_impl._run._commit",
+        "cw.codex_impl._post_turn._commit",
         side_effect=subprocess.CalledProcessError(1, "git"),
     ):
         result = h.run()
@@ -1803,12 +2123,12 @@ def test_merge_target_reads_take_the_base_and_trust_roots_keep_the_default(
         task_updates={"base_branch": ROW_BASE},
     )
     push_epic_base(h.worktree)
-    on_branch = _spy(monkeypatch, "cw.codex_impl._run", "check_on_branch")
-    facts = _spy(monkeypatch, "cw.codex_impl._run", "git_facts")
+    on_branch = _spy(monkeypatch, "cw.codex_impl._pre_turn", "check_on_branch")
+    facts = _spy(monkeypatch, "cw.codex_impl._pre_turn", "git_facts")
     post_facts = _spy(monkeypatch, "cw.codex_impl._post", "git_facts")
-    probe = _spy(monkeypatch, "cw.codex_impl._run", "probe_default_branch")
-    fence = _spy(monkeypatch, "cw.codex_impl._run", "check_fix_fence")
-    sensitive = _spy(monkeypatch, "cw.codex_impl._run", "no_plan_sensitive_block")
+    probe = _spy(monkeypatch, "cw.codex_impl._pre_turn", "probe_default_branch")
+    fence = _spy(monkeypatch, "cw.codex_impl._post_turn", "check_fix_fence")
+    sensitive = _spy(monkeypatch, "cw.codex_impl._post_turn", "no_plan_sensitive_block")
     violations = _spy(
         monkeypatch, "cw.stage_verification.impl_gates", "scope_violations"
     )
@@ -1918,47 +2238,132 @@ def test_a_pending_plan_post_is_recovered_from_the_outbox_on_linear(
     assert plan_file.read_text(encoding="utf-8") == _APPROVED_LINEAR_PLAN
 
 
-@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
-def test_an_unbound_plan_comment_is_not_recovered_on_linear(
-    harness: Callable[..., Harness],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stage_mcp_config(monkeypatch, tmp_path, "codex", "enabled")
-    h = harness(plan=None)
-    h.runner.add(
-        stdin_contains(REFRESH_TURN_MARKER),
-        _refresh_reply(
-            comments=[
-                {
-                    "id": "p1",
-                    "author_id": "stranger",
-                    "body": _APPROVED_LINEAR_PLAN,
-                }
-            ]
-        ),
+# --- plan obligations (#4255) -----------------------------------------------
+
+OBLIGATION_ID = "PF-aaaaaaaa-1"
+RESOLVED_ID = "PF-aaaaaaaa-2"
+OBLIGATION_LINES = [
+    f"plan_obligation: {OBLIGATION_ID} handled code={WIDGET} test=tests/t.py::test_w",
+    "plan_obligation: PF-aaaaaaaa-3 not_needed: the plan supersedes it",
+    "plan_obligation: PF-aaaaaaaa-4 out_of_scope: src/cw/other.py needs the file",
+]
+SCOPE_OWNER_ENTRY = f"scope_owner_plan_obligation: {OBLIGATION_ID} src/cw/other.py"
+
+
+def _obligation_updates() -> dict[str, object]:
+    """Row updates carrying a ledger with one open and one resolved obligation.
+
+    Claude does not write the ledger until P8, so the ledger is seeded here.
+    """
+    digest = seed_ledger(
+        make_ledger_finding(OBLIGATION_ID),
+        make_ledger_finding(RESOLVED_ID, status="resolved"),
+        ticket_id=TICKET,
+        client="test",
     )
-    h.client = _courier_client(tmp_path)
+    return {"plan_ledger_digest": digest}
 
+
+def _impl_prompt(h: Harness) -> str:
+    (call,) = h.impl_calls
+    return str(call["stdin"])
+
+
+def test_a_claude_plan_ledger_reaches_the_codex_impl_prompt(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates=_obligation_updates())
+    h.turn()
     result = h.run()
-
-    _assert_block(result, "plan_missing")
-    assert h.impl_calls == []
-    assert not (h.worktree / ".cw" / "plan.md").exists()
-    assert result.blocker is not None
-    assert "identity_unresolved" not in result.blocker.details
+    assert result.status == "stage_complete"
+    prompt = _impl_prompt(h)
+    assert f"- id: {OBLIGATION_ID}" in prompt
+    assert RESOLVED_ID not in prompt
 
 
 @pytest.mark.usefixtures("project_walk_stops_at_state_dir")
-def test_plan_missing_names_identity_unresolved_with_no_operator_ids(
+def test_a_recovered_plan_still_carries_the_obligations(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
-    h = harness(plan=None)
+    h = harness(plan=None, task_updates=_obligation_updates())
+    h.turn()
+    enqueue(
+        client="test",
+        ticket=normalize_ticket_id(TICKET),
+        marker="plan-s1",
+        producer="codex-plan",
+        role=OutboxRole.TICKETS,
+        parts=[_APPROVED_LINEAR_PLAN],
+    )
     h.client = _tracked_client(tmp_path, TRACKER_LINEAR)
-
     result = h.run()
+    assert result.status == "stage_complete"
+    assert "plan_recovered: outbox" in result.friction_highlights
+    assert f"- id: {OBLIGATION_ID}" in _impl_prompt(h)
 
-    _assert_block(result, "plan_missing")
+
+def test_a_fresh_checkout_still_carries_the_obligations(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates=_obligation_updates())
+    assert not list((h.worktree / ".cw").glob("*ledger*"))
+    h.turn()
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert f"- id: {OBLIGATION_ID}" in _impl_prompt(h)
+
+
+@pytest.mark.parametrize("reason", ["missing", "mismatch"])
+def test_an_untrusted_ledger_blocks_before_the_turn(
+    harness: Callable[..., Harness], reason: str
+) -> None:
+    h = harness(
+        task_updates={
+            "plan_ledger_digest": untrusted_digest(
+                reason, ticket_id=TICKET, client="test"
+            )
+        }
+    )
+    h.turn()
+    result = h.run()
+    _assert_block(result, "impl_failed")
     assert result.blocker is not None
-    assert result.blocker.details.startswith(".cw/plan.md is absent")
-    assert "identity_unresolved:" in result.blocker.details
+    assert result.blocker.details == f"plan_obligations_unreadable: {reason}"
+    assert result.blocker.retry_eligible is False
+    assert h.impl_calls == []
+
+
+def test_the_obligation_records_survive_into_the_result(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates=_obligation_updates())
+    h.turn(friction_highlights=OBLIGATION_LINES, next_actions=[SCOPE_OWNER_ENTRY])
+    result = h.run()
+    assert result.status == "stage_complete"
+    for line in OBLIGATION_LINES:
+        assert line in result.friction_highlights
+    assert result.next_actions == [SCOPE_OWNER_ENTRY]
+
+
+def test_an_out_of_scope_reply_that_edits_only_planned_files_completes(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates=_obligation_updates())
+    h.turn(friction_highlights=[OBLIGATION_LINES[2]], next_actions=[SCOPE_OWNER_ENTRY])
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert not (h.worktree / "src" / "cw" / "other.py").exists()
+
+
+def test_an_obligation_never_widens_the_file_fence(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates=_obligation_updates())
+    h.turn(
+        files={WIDGET: "WIDGET = 1\n", "src/cw/other.py": "OTHER = 1\n"},
+        friction_highlights=[OBLIGATION_LINES[0]],
+    )
+    result = h.run()
+    _assert_block(result, "codex_fix_scope_drift")
+    assert result.blocker is not None
+    assert "src/cw/other.py" in result.blocker.details

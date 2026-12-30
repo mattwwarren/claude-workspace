@@ -180,10 +180,24 @@ PLAN_MISSING_CONTEXT_BLOCKER_REASON: Literal["plan_missing_context"] = (
 TRACKER_TOOL_UNAVAILABLE_BLOCKER_REASON: Literal["tracker_tool_unavailable"] = (
     "tracker_tool_unavailable"
 )
+# A claude-native stage's `cw ticket snapshot --json` run failed, so no ticket
+# comment may grant anything (#4599).
+TICKET_HELPER_FAILED_BLOCKER_REASON: Literal["ticket_helper_failed"] = (
+    "ticket_helper_failed"
+)
 # The two plan review stations' block reasons: auto-dev-plan emits them, and
 # the codex PLAN executor's binding stations park with them (#3499).
 PLAN_UNREVIEWABLE_BLOCKER_REASON: Literal["plan_unreviewable"] = "plan_unreviewable"
 PLAN_UNSOUND_BLOCKER_REASON: Literal["plan_unsound"] = "plan_unsound"
+# The codex PLAN review rounds' two hard exits (RFC 0024 P3, #4254): the
+# revision cap reached with blocking findings still open, and a deadlock (a
+# section unchanged across two post-revision reviews, or a dispute held twice).
+PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON: Literal["plan_review_unconverged"] = (
+    "plan_review_unconverged"
+)
+PLAN_REVIEW_DEADLOCK_BLOCKER_REASON: Literal["plan_review_deadlock"] = (
+    "plan_review_deadlock"
+)
 # The generic agent-side block: producer skills emit it, and the codex lanes
 # emit it for engine-round, unresolvable-engine and finalize failures. Named so
 # those producers share one spelling (#3438).
@@ -230,15 +244,6 @@ OPERATOR_UNAVAILABLE_BLOCKER_REASONS: frozenset[str] = frozenset(
         CONFIRM_BACKEND_UNAVAILABLE_BLOCKER_REASON,
     }
 )
-# blocker.reason emitted when a stage finds a destructive directive (delete a
-# remote branch, force-push/rewrite shared history, discard work, close or
-# reopen a ticket) sourced from a tracker comment rather than from the
-# operator directly. Named here because both the producer skills and this
-# registry reference it; see .claude/commands/auto-dev.md's "Comment
-# provenance rule" for the gate itself (#2097).
-DESTRUCTIVE_DIRECTIVE_BLOCKER_REASON: Literal[
-    "destructive_directive_requires_operator"
-] = "destructive_directive_requires_operator"
 # blocker.reason emitted at FINALIZE when the diagnosed root cause of a gate
 # failure is state on origin/main (or another external dependency) that
 # predates this branch's own changes -- a corrupted released CHANGELOG
@@ -256,19 +261,15 @@ EXTERNAL_STATE_BLOCKER_REASON: Literal["external_state_block"] = "external_state
 # `cw dev-queue approve --scope-drift` can gate on it: that path applies only
 # to a row parked with exactly this blocked_reason (#2337).
 PLAN_SCOPE_DRIFT_BLOCKER_REASON: Literal["plan_scope_drift"] = "plan_scope_drift"
-# blocker.reason the Claude-native review stage emits when preflight finds a
-# repo review engine skill path touched by the branch (#3039, RFC 0017 I1). The
-# row parks until `cw review engine allow` names the HEAD.
-REVIEW_ENGINE_MODIFIED_BLOCKER_REASON: Literal["review_engine_modified"] = (
-    "review_engine_modified"
-)
 # blocker.reason a review lane emits when the client configures a repo review
 # engine its backend cannot run (#3216, RFC 0018 A4): opencode and local refuse
 # in the dispatch pre-flight (cause=backend_unsupported); the codex lane
 # refuses at the start of the background run when the default-branch skill has
-# no usable cw-engine.json (cause=no_codex_manifest, codex_not_declared or
-# manifest_invalid). Never retryable: the operator fixes the config or the
-# manifest, then requeues.
+# an invalid cw-engine.json or one that does not declare codex
+# (cause=manifest_invalid or codex_not_declared; no_codex_manifest is no longer
+# emitted since #4332, a skill with no manifest runs one codex turn, though
+# older parked rows carry it). Never retryable: the operator fixes the config or
+# the manifest, then requeues.
 # Compatibility export: the canonical value lives in the neutral stage
 # pre-flight vocabulary so producers and readers share one definition.
 REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON: Literal[
@@ -286,8 +287,17 @@ REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON: Literal[
 # before a PR existed, no gate failed and the worktree is clean, however the
 # stop was reported (#4049). Otherwise the run keeps its `agent_block`. Finalize
 # Step 4c.1b (#4064) emits the same create-path form when its own pre-spawn gate
-# run is cut off.
+# run is cut off. No longer produced; kept for stored rows: gate calls now run
+# as gate jobs, which have no time limit, and park GATE_NOT_RUN_BLOCKER_REASON.
 GATE_TIMEOUT_BLOCKER_REASON: Literal["gate_timeout"] = "gate_timeout"
+# blocker.reason an impl, review, PR or finalize site emits when a gate job was
+# not run: the job was lost three times, or its calls errored three times in a
+# row, or (on a host without the job runner) a gate call was cut off before it
+# returned. Nothing passed or failed. Routed like GATE_TIMEOUT_BLOCKER_REASON:
+# the row parks BLOCKED_ON_USER at the stage it was in with no regress and no
+# retry charge, and a reuse-path park carries its PR. Absent from
+# FINALIZE_REGRESS_BLOCKER_REASONS and from OPERATOR_UNAVAILABLE_BLOCKER_REASONS.
+GATE_NOT_RUN_BLOCKER_REASON: Literal["gate_not_run"] = "gate_not_run"
 # blocker.reason headless finalize emits when the base branch's
 # `quality_gates.ci_evidence` maps a gate to CI checks that have not all
 # finished green at the PR head (#3618): the create path deferred the gate to
@@ -345,19 +355,20 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             "plan_deviation",
             REVIEW_OPERATOR_ACTIONABLE_BLOCKER_REASON,
             PLAN_SCOPE_DRIFT_BLOCKER_REASON,
-            REVIEW_ENGINE_MODIFIED_BLOCKER_REASON,
             REVIEW_CONFIRM_MUST_FIX_BLOCKER_REASON,
             GATE_TIMEOUT_BLOCKER_REASON,
+            GATE_NOT_RUN_BLOCKER_REASON,
             AWAITING_CI_EVIDENCE_BLOCKER_REASON,
             PLAN_UNREVIEWABLE_BLOCKER_REASON,
             PLAN_UNSOUND_BLOCKER_REASON,
+            PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON,
+            PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
             "ambiguity_scan_unconverged",
             "deferred_stub_unresolved",
             "scope_tier_stale",
             "fix_loop_pending_dispatch",
             AGENT_BLOCK_BLOCKER_REASON,
             "tool_denied",
-            DESTRUCTIVE_DIRECTIVE_BLOCKER_REASON,
             EXTERNAL_STATE_BLOCKER_REASON,
             # #3041: deferrals still unticketed after finalize's one re-file,
             # or an MCP ID report that failed verification.
@@ -398,6 +409,7 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             # had no tool or failed (retry_eligible: false); a failed read
             # stays plan_missing_context.
             TRACKER_TOOL_UNAVAILABLE_BLOCKER_REASON,
+            TICKET_HELPER_FAILED_BLOCKER_REASON,
         }
     )
     # cw-side synthetic reasons. The literals are owned by
@@ -407,6 +419,13 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
     # tests/test_auto_dev_result.py pins the parse-side copies in lockstep.
     | frozenset(
         {
+            "budget_exhausted",
+            "codex_error",
+            "codex_timeout",
+            "codex_model_capacity",
+            "codex_input_too_large",
+            "codex_unpushed_at_exit",
+            "codex_reviewer_failure_discarded_findings",
             "codex_convergence_ledger_error",
             "codex_fix_constraint_violation",
             "codex_fix_dirty_start",
@@ -425,10 +444,18 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             "codex_review_partial",
             "codex_review_unparseable",
             "codex_review_worktree_mutated",
+            # #4171: a codex turn hit the account usage limit; owned by
+            # cw.codex_review._const (lockstep-pinned in
+            # tests/test_auto_dev_result.py).
+            "codex_usage_limit",
             "fix_loop_diverging",
             "multiple_result_blocks",
             "no_result_emitted",
             "pr_already_open_pre_dispatch",
+            # #4249 (RFC 0024 S1): a read-only role wrote during its turn;
+            # owned by cw.read_only_guard (lockstep-pinned in
+            # tests/test_auto_dev_result.py).
+            "read_only_role_wrote",
             # #3062 (RFC 0018 C3): the codex FINALIZE executor's own reasons;
             # owned by cw.stage_verification.finalize_result (lockstep-pinned in
             # tests/test_auto_dev_result.py).

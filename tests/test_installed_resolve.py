@@ -193,8 +193,8 @@ def test_find_git_dir_oserror_returns_none(
     def boom(_p: Path) -> Path:
         raise OSError(5, "unreadable")
 
-    monkeypatch.setattr(mod, "_gitdir_of", boom)
-    assert mod._find_git_dir(tmp_path) is None
+    monkeypatch.setattr(mod, "gitdir_of", boom)
+    assert mod.find_git_dir(tmp_path) is None
 
 
 # --- resolve_first_present --------------------------------------------------

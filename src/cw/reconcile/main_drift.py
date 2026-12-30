@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING
 from cw.dispatch_state import load_main_drift_latches, save_main_drift_latches
 from cw.events import record_event
 from cw.exceptions import WorktreeError
-from cw.models import OrchestratorEventType, SessionOrigin
+from cw.models import OrchestratorEventType
 from cw.reconcile._shared import _LIVE_STATUSES, _MAIN_CHECKOUT_DRIFT_REASON
 from cw.reconcile.probe_store import BoundedProbeStore, ProbeStoreUnavailableError
 from cw.worktree import check_main_ff_safety, is_main_checkout_dirty
@@ -122,8 +122,6 @@ def _drift_targets(
     seen_clients: set[str] = set()
     for session in state.sessions:
         if session.status not in _LIVE_STATUSES:
-            continue
-        if session.origin is not SessionOrigin.DAEMON:
             continue
         if session.worktree_path is None:
             continue

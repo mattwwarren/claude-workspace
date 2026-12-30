@@ -12,54 +12,39 @@ accumulator section the prior draft carried still carried, and the
 ``## Self-Verified Premises`` entries byte-for-byte. On any failure the
 prior draft is kept.
 
-The review cycle (:func:`revision_cycle`): a binding Plan Reviewer MUST_FIX
-gets exactly one revision, then gate set B, the approval check and the
-stations again. A Plan Soundness MUST_FIX blocks ``plan_unsound`` at once
-(no revision on a headless round). A MUST_FIX that persists posts the
-``## Blocking Review Findings`` comment (``blocking-`` marker); any other
-station block takes no revision and posts nothing.
+A findings revision (#4254) answers with the disputing schema: the reviser
+fixes each listed finding or disputes it with evidence. The review rounds
+that drive it live in :mod:`cw.codex_plan._rounds`; this module keeps the
+turn, the Working-plan rule and the ``## Blocking Review Findings`` comment
+(``blocking-`` marker).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+import dataclasses
+import functools
+from typing import TYPE_CHECKING, Final
 
-from pydantic import ValidationError
-
-from cw.codex_plan._approval import NO_APPROVAL, ApprovalFacts
 from cw.codex_plan._exits import (
     _Exit,
-    _gate,
-    _park,
     _with_friction,
     _write_draft_best_effort,
-    binding_stations,
 )
+from cw.codex_plan._reemit import repair_revision_headings
 from cw.codex_plan._result import (
-    PARK_STATUSES,
     STAGE_PLAN_REVIEWED,
-    ReviseTurnDocument,
     clean_plan_text,
 )
-from cw.codex_plan._stations import PLAN_REVIEWER
-from cw.codex_review import CODEX_MODEL_CAPACITY, _is_model_capacity_error
-from cw.gh import BLOCKING_FINDINGS_HEADER
-from cw.openai_strict_schema import to_openai_strict_schema
-from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
-from cw.stage_verification.plan_gates import check_large_tier_approval
+from cw.codex_plan._text_turn import RevisionOutcome, plan_text_turn
+from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH
+from cw.plan_review import BlockingSection, render_blocking_comment
+from cw.stage_preamble import CW_POSTS_RULE
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from cw.auto_dev_result import AutoDevResult
     from cw.codex_plan._run import _McpTarget, _Run
-    from cw.codex_plan._stations import StationBlock, StationsOutcome
-
-#: The strict ``-o`` schema the revision turn answers with.
-REVISE_TURN_SCHEMA: Final[dict[str, Any]] = to_openai_strict_schema(
-    ReviseTurnDocument.model_json_schema()
-)
+    from cw.codex_plan._stations import StationBlock
 
 #: The revision prompt's first line. It never contains the PLAN addendum
 #: header, so a revision turn is never mistaken for a scan turn.
@@ -85,6 +70,20 @@ _BOOKKEEPING_PREFIX: Final = "<!-- plan-stage-"
 #: The ``stage.errored`` kind of an exhausted cycle whose revision ran.
 PLAN_REVISION_FAILED: Final = "plan_revision_failed"
 BLOCKING_FRICTION_PREFIX: Final = "blocking findings posted: "
+_PLAIN_ANSWER: Final = (
+    "Return one JSON object with one string field, plan_markdown: the whole "
+    "revised plan body, with no leading plan-stage- bookkeeping line and no "
+    "sign-off marker."
+)
+_DISPUTING_ANSWER: Final = (
+    "Return one JSON object with two fields. plan_markdown: the whole revised "
+    "plan body, with no leading plan-stage- bookkeeping line and no sign-off "
+    "marker. disputes: a list of {id, evidence}, [] when you dispute nothing. "
+    "Dispute a finding only when it is wrong: give its PF- id from the "
+    "findings below and evidence that shows why, quoting the plan or a source "
+    "file and line. A disputed finding stays open until the reviewer resolves "
+    "it. Fix every finding you do not dispute."
+)
 
 
 def _headings(text: str) -> list[str]:
@@ -145,13 +144,16 @@ def render_revision_prompt(
     findings: Sequence[str] = (),
     resolutions: str | None = None,
 ) -> str:
-    """The revision turn's stdin: the draft, what to address, and the rules."""
+    """The revision turn's stdin: the draft, what to address, and the rules.
+
+    With *findings* the turn may dispute a finding (#4254), so the answer
+    sentence names both fields; without, it is unchanged.
+    """
+    answer = _DISPUTING_ANSWER if findings else _PLAIN_ANSWER
     parts = [
         f"{REVISION_HEADER}.\n\n"
         "You revise one plan. You write no files and run no state-changing "
-        "command; cw validates and writes your answer. Return one JSON object "
-        "with one string field, plan_markdown: the whole revised plan body, "
-        "with no leading plan-stage- bookkeeping line and no sign-off marker.\n",
+        f"command; cw validates and writes your answer. {CW_POSTS_RULE} {answer}\n",
         "Keep every one of these headings: "
         + ", ".join((*REQUIRED_HEADINGS, *ACCUMULATOR_HEADINGS))
         + " (the last four only when the draft has them). Carry every "
@@ -172,29 +174,6 @@ def render_revision_prompt(
     return "\n".join(parts)
 
 
-@dataclass(frozen=True)
-class RevisionOutcome:
-    """A revision turn's result: the validated body, or why there is none.
-
-    ``capacity`` marks a provider capacity failure (retryable); ``exit`` is a
-    cw-built exit the turn itself returned (a tracker-MCP argv refusal).
-    """
-
-    text: str | None
-    reason: str = ""
-    capacity: bool = False
-    exit: _Exit | None = None
-
-
-def _parse(content: str | None) -> str | None:
-    if content is None or not content.strip():
-        return None
-    try:
-        return ReviseTurnDocument.model_validate_json(content).plan_markdown
-    except ValidationError:
-        return None
-
-
 def revise_plan(
     run: _Run,
     target: _McpTarget,
@@ -202,35 +181,50 @@ def revise_plan(
     body: str,
     findings: Sequence[str] = (),
     resolutions: str | None = None,
+    sentinel_tier: str | None = None,
 ) -> RevisionOutcome:
-    """Run one revision turn on *body* and validate it (never raises on output)."""
+    """Run one revision turn on *body* and validate it (never raises on output).
+
+    A Working-plan rejection gets the dispatch's format re-emit when the defect is
+    only a misformatted heading (and, with *sentinel_tier*, a repairable tier-line
+    count). Every other rejection stands as is.
+    """
     prompt = render_revision_prompt(
         body=body, findings=findings, resolutions=resolutions
     )
-    turn = run.turn(prompt, target, schema=REVISE_TURN_SCHEMA)
-    if isinstance(turn, _Exit):
-        return RevisionOutcome(None, "the revision turn could not launch", exit=turn)
-    if turn.returncode != 0 or turn.timed_out:
-        if _is_model_capacity_error(turn):
-            return RevisionOutcome(None, "model capacity", capacity=True)
-        return RevisionOutcome(None, f"the revision turn exited {turn.returncode}")
-    revised = _parse(turn.output_file_content)
-    if revised is None:
-        return RevisionOutcome(None, "the revision turn wrote no valid document")
-    rejection = check_working_plan(body, revised, resolutions=resolutions is not None)
+    outcome = plan_text_turn(
+        run, target, prompt, label="revision", disputing=bool(findings)
+    )
+    if outcome.text is None:
+        return outcome
+    revised = outcome.text
+    resolved = resolutions is not None
+    rejection = check_working_plan(body, revised, resolutions=resolved)
     if rejection is not None:
-        return RevisionOutcome(None, rejection)
-    return RevisionOutcome(clean_plan_text(revised))
+        repaired = repair_revision_headings(
+            run,
+            target,
+            text=revised,
+            headings=(*REQUIRED_HEADINGS, *ACCUMULATOR_HEADINGS, CONFORMANCE_HEADING),
+            rejection=rejection,
+            rerun=functools.partial(check_working_plan, body, resolutions=resolved),
+            sentinel_tier=sentinel_tier,
+        )
+        return dataclasses.replace(repaired, disputes=outcome.disputes)
+    return RevisionOutcome(clean_plan_text(revised), disputes=outcome.disputes)
 
 
 def render_blocking_findings(blocks: Sequence[StationBlock]) -> str:
-    """The #1815 comment: one ``### <Station> — MUST_FIX`` section per station."""
-    sections = [BLOCKING_FINDINGS_HEADER]
-    sections.extend(
-        f"### {block.role} — MUST_FIX\n\n" + "\n".join(block.must_fix)
-        for block in blocks
+    """The #1815 comment: one ``### <Station> — MUST_FIX`` section per station.
+
+    A block's open decisions (#4254) follow its section as their own paragraph.
+    """
+    return render_blocking_comment(
+        [
+            BlockingSection(str(block.role), block.must_fix, block.decision_section)
+            for block in blocks
+        ]
     )
-    return "\n\n".join(sections) + "\n"
 
 
 def blocking_findings_exit(
@@ -254,85 +248,13 @@ def blocking_findings_exit(
     )
 
 
-def _row_resolutions(run: _Run) -> str | None:
-    ordered = sorted(run.task.operator_resolutions, key=lambda r: r.round)
-    return "\n".join(f"- Round {r.round}: {r.text}" for r in ordered) or None
-
-
-def _after_revision(
-    run: _Run, result: AutoDevResult, revised: str, approval: ApprovalFacts
-) -> tuple[str, StationsOutcome] | _Exit:
-    """Checkpoint, gate set B, the approval check, then the stations again.
-
-    The approval facts were established on the pre-revision plan; a revised
-    plan that no longer matches the parked fingerprint consumes a comment
-    approval here (#3465 R4).
-    """
-    _write_draft_best_effort(run, revised)
-    failure = _gate(result, revised)
-    if failure is not None:
-        return run.gate_blocked(failure, STAGE_PLAN_REVIEWED)
-    check = check_large_tier_approval(
-        result,
-        run.task,
-        compute_plan_draft_fingerprint(revised),
-        alternate=approval.alternate,
-        comment=approval.comment_approval(revised),
-    )
-    if check.result.status in PARK_STATUSES:
-        return _park(run, revised, check)
-    stations = binding_stations(run, revised)
-    block = stations.block
-    if block is not None and block.must_fix:
-        return blocking_findings_exit(run, revised, block, revision_ran=True)
-    return revised, stations
-
-
-def revision_cycle(
-    run: _Run,
-    result: AutoDevResult,
-    plan_text: str,
-    stations: StationsOutcome,
-    *,
-    target: _McpTarget,
-    approval: ApprovalFacts = NO_APPROVAL,
-) -> tuple[str, StationsOutcome] | _Exit:
-    """Step 1f.4 on a binding station block (see the module docstring)."""
-    block = stations.block
-    if block is None or not block.must_fix:
-        return plan_text, stations
-    if block.role != PLAN_REVIEWER:
-        return blocking_findings_exit(run, plan_text, block, revision_ran=False)
-    outcome = revise_plan(
-        run,
-        target,
-        body=plan_text,
-        findings=block.must_fix,
-        resolutions=_row_resolutions(run),
-    )
-    if outcome.exit is not None:
-        return outcome.exit
-    if outcome.capacity:
-        return run.blocked(
-            STAGE_PLAN_REVIEWED,
-            CODEX_MODEL_CAPACITY,
-            "the plan revision turn hit a model capacity limit",
-            retry_eligible=True,
-            plan_draft_fingerprint=_write_draft_best_effort(run, plan_text),
-        )
-    if outcome.text is None:
-        return blocking_findings_exit(run, plan_text, block, revision_ran=True)
-    return _after_revision(run, result, outcome.text, approval)
-
-
 __all__ = [
+    "BLOCKING_FRICTION_PREFIX",
     "REQUIRED_HEADINGS",
-    "REVISE_TURN_SCHEMA",
     "REVISION_HEADER",
     "RevisionOutcome",
     "blocking_findings_exit",
     "check_working_plan",
     "render_revision_prompt",
     "revise_plan",
-    "revision_cycle",
 ]

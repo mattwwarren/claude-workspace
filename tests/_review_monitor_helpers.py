@@ -44,6 +44,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from tests._shared.default_paths import default_path
+
 if TYPE_CHECKING:
     import types
 
@@ -187,7 +189,7 @@ def make_pr(**overrides: object) -> Any:
     fields: dict[str, object] = {
         "role": "author",
         "repo": REPO,
-        "repo_path": "/tmp/widgets",
+        "repo_path": str(default_path("widgets")),
         "pr_number": PR_NUMBER,
         "last_seen_sha": "deadbeef",
     }

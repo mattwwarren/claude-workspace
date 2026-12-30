@@ -8,12 +8,14 @@ Subcommands:
   check-scope   — Compare latest vs initial snapshot, report growth
   status        — Show current cycle state
   clean         — Remove state file
-  gate-timeout  — Foreground/poll timeout ceilings for a named gate
-  gate-elapsed  — Elapsed time since a timestamp vs a ceiling
+  gate-timeout  — Slow-gate signal threshold for a named gate
   gate-pass     — Record a gate pass at HEAD, or check whether one still applies
   gate-ci-evidence — Whether green CI at a PR's live head proves a gate (opt-in)
   ci-deferral   — Which detected gates the base branch maps to CI checks (create path)
-  ci-reuse-plan — Per detected gate: skip (CI green), park (CI pending/red) or run
+  ci-reuse-plan — Per detected gate: skip (CI green, or required on the base
+                  branch and unfinished), park (CI pending/red) or run
+  gate-run      — Run a detected gate by name; a host_slot gate first takes the
+                  host-wide slot (exit 75 with CW_GATE_SLOT_BUSY: not run, re-issue)
 """
 
 from __future__ import annotations
@@ -32,10 +34,16 @@ from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from types import ModuleType
+
+# resolve(): an installed per-file symlink must still find its sibling script.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import gate_slot
 
 try:
     yaml: ModuleType | None = import_module("yaml")
@@ -78,6 +86,8 @@ class Gate:
         result: dict[str, Any] = {"name": self.name, "command": self.command}
         if self.autofix:
             result["autofix"] = self.autofix
+        if gate_slot.uses_all_cores(self.command):
+            result["host_slot"] = True
         return result
 
     @classmethod
@@ -378,31 +388,20 @@ ECOSYSTEM_GATES: dict[str, list[Gate] | Callable[[Path], list[Gate]]] = {
 
 # --- Gate Timeout / Liveness (#1432) ---
 
-# Foreground ceiling (seconds) before a gate switches from synchronous
-# execution to backgrounded run_in_background + polled-Read liveness
-# checking. Deliberately generous-but-bounded "switch to background"
-# triggers, NOT sized to guarantee inline completion -- mypy/pytest/
-# pre-commit routinely exceed these on repos this size (see #1432,
-# GEN-5458/GEN-5463). Tunable per-gate; unlisted gates fall back to
+# Per-gate threshold (seconds) at which a gate counts as slow. A signal
+# threshold only, never a budget: no gate is ended because it ran past it
+# (#4268, ADR-0014). The codex fix loop reads ``foreground_ceiling_s`` to
+# raise ``gate_slow``; every quality gate itself runs as a gate job with no
+# time limit. Tunable per-gate; unlisted gates fall back to
 # GATE_TIMEOUT_FALLBACK_SECONDS. Keys match by longest hyphen-delimited
 # prefix of the gate name (see gate_timeout_seconds), so derived names such
-# as ``pytest-integration`` inherit the ``pytest`` ceiling.
+# as ``pytest-integration`` inherit the ``pytest`` threshold.
 GATE_TIMEOUT_DEFAULTS: dict[str, int] = {
     "mypy": 600,
     "pytest": 600,
     "pre-commit": 480,
 }
 GATE_TIMEOUT_FALLBACK_SECONDS: int = 480
-
-# Hard poll ceiling (seconds) once a gate has been backgrounded: total
-# wall-clock time /prep-pr Step 7 may spend re-Read-ing the backgrounded
-# command's output file waiting for a completion notification before
-# concluding the result is lost (dead backgrounding path) rather than
-# merely slow, and emitting an early gate_timeout PREP_PR_BLOCK. Chosen
-# well inside headless_timeout_by_stage[Stage.FINALIZE] (5400s,
-# src/cw/models/orchestrator_config.py) so the block fires with stage
-# budget to spare.
-GATE_POLL_CEILING_SECONDS: int = 1800
 
 # The Bash tool's own foreground timeout cap (600000 ms). A configured ceiling
 # above it cannot be honoured, so every resolved ceiling is clamped to it (#2758).
@@ -594,33 +593,10 @@ def resolve_gate_timeout(
     return {
         "gate": name,
         "foreground_ceiling_s": min(value, BASH_FOREGROUND_CAP_SECONDS),
-        "poll_ceiling_s": GATE_POLL_CEILING_SECONDS,
         "source": "project-config" if configured is not None else "default",
         "configured_s": configured,
         "clamped": clamped,
         "note": note,
-    }
-
-
-def elapsed_exceeds_ceiling(
-    started: str, ceiling_s: int, *, now: datetime | None = None
-) -> dict[str, Any]:
-    """Compute elapsed seconds since an ISO-8601 timestamp vs a ceiling.
-
-    Raises ValueError on a malformed or timezone-naive *started* timestamp
-    rather than silently misreporting (a naive timestamp would otherwise
-    raise an uncaught TypeError when subtracted from the tz-aware "now").
-    """
-    started_dt = datetime.fromisoformat(started)
-    if started_dt.tzinfo is None:
-        msg = f"'started' timestamp must be timezone-aware, got {started!r}"
-        raise ValueError(msg)
-    now_dt = now if now is not None else datetime.now(UTC)
-    elapsed_s = (now_dt - started_dt).total_seconds()
-    return {
-        "elapsed_s": elapsed_s,
-        "ceiling_s": ceiling_s,
-        "exceeded": elapsed_s > ceiling_s,
     }
 
 
@@ -1142,6 +1118,9 @@ def gate_pass_record(name: str, base: str) -> dict[str, Any]:
 GATE_CI_EVIDENCE_CONFIG_KEY = "ci_evidence"
 GH_CALL_TIMEOUT_SECONDS = 60
 GH_API_PAGE_SIZE = 100
+GH_REQUIRED_CHECKS = "required_status_checks"
+GH_BYPASS_NEVER = "never"
+GH_ENFORCED_FOR_EVERYONE = "everyone"
 CI_CHECK_SUCCESS = "success"
 CI_CHECK_COMPLETED = "completed"
 CI_PR_OPEN = "open"
@@ -1164,6 +1143,8 @@ _CI_OUTCOME_RANK = {
     CI_OUTCOME_PENDING: 2,
     CI_OUTCOME_RED: 3,
 }
+# The outcomes a check required on the base branch can cover (#4539).
+_CI_COVERABLE_OUTCOMES = frozenset({CI_OUTCOME_GREEN, CI_OUTCOME_PENDING})
 
 
 def _ci_evidence_entry(key: object, value: object) -> list[str] | None:
@@ -1312,6 +1293,7 @@ def _gh_json(args: list[str]) -> Any | None:
             capture_output=True,
             text=True,
             check=True,
+            env=_git_env(),
             timeout=GH_CALL_TIMEOUT_SECONDS,
         )
         return json.loads(result.stdout)
@@ -1381,6 +1363,84 @@ def _check_entries(
     return entries
 
 
+def _dict_value(value: object, key: str) -> Any | None:
+    """``value[key]`` when *value* is a dict holding it, else None."""
+    return value.get(key) if isinstance(value, dict) else None
+
+
+def _context_names(value: object) -> set[str]:
+    """Check names in a list of ``{"context": name}`` objects."""
+    entries = value if isinstance(value, list) else []
+    names = [_dict_value(entry, "context") for entry in entries]
+    return {name for name in names if isinstance(name, str)}
+
+
+def _ruleset_required(slug: str, branch: str) -> set[str]:
+    """Checks required on *branch* by rulesets this user can never bypass.
+
+    The branch rules name the checks; only the ruleset detail says who can
+    bypass them, so one that cannot be read proves nothing.
+    """
+    rules = _gh_json(
+        [
+            "api",
+            "-X",
+            "GET",
+            f"repos/{slug}/rules/branches/{branch}",
+            "-f",
+            f"per_page={GH_API_PAGE_SIZE}",
+        ]
+    )
+    by_ruleset: dict[int, set[str]] = {}
+    for rule in rules if isinstance(rules, list) else []:
+        ruleset_id = _dict_value(rule, "ruleset_id")
+        if _dict_value(rule, "type") == GH_REQUIRED_CHECKS and isinstance(
+            ruleset_id, int
+        ):
+            by_ruleset.setdefault(ruleset_id, set()).update(
+                _context_names(
+                    _dict_value(_dict_value(rule, "parameters"), GH_REQUIRED_CHECKS)
+                )
+            )
+    required: set[str] = set()
+    for ruleset_id, names in by_ruleset.items():
+        detail = _gh_json(["api", "-X", "GET", f"repos/{slug}/rulesets/{ruleset_id}"])
+        if _dict_value(detail, "current_user_can_bypass") == GH_BYPASS_NEVER:
+            required |= names
+    return required
+
+
+def _protection_required(slug: str, branch: str) -> set[str]:
+    """Checks classic protection of *branch* enforces for everyone, admins included.
+
+    Read from the branch's protection summary: the full protection endpoint
+    needs admin rights.
+    """
+    summary = _gh_json(["api", "-X", "GET", f"repos/{slug}/branches/{branch}"])
+    checks = _dict_value(_dict_value(summary, "protection"), GH_REQUIRED_CHECKS)
+    if _dict_value(checks, "enforcement_level") != GH_ENFORCED_FOR_EVERYONE:
+        return set()
+    contexts = _dict_value(checks, "contexts")
+    bare = contexts if isinstance(contexts, list) else []
+    return {name for name in bare if isinstance(name, str)} | _context_names(
+        _dict_value(checks, "checks")
+    )
+
+
+def _required_on_base(repo: str | None, base: str) -> frozenset[str]:
+    """Check names proven required on *base* with no bypass for this user (#4539).
+
+    GitHub enforces rulesets and classic protection together, so either one is
+    proof. Anything unreadable or oddly shaped contributes nothing: the caller
+    then treats the check as not required.
+    """
+    slug = repo or "{owner}/{repo}"
+    branch = quote(base, safe="")
+    return frozenset(
+        _ruleset_required(slug, branch) | _protection_required(slug, branch)
+    )
+
+
 def _lower(value: object) -> str:
     """*value* lower-cased if a string else ``""`` (GraphQL is upper, REST lower)."""
     return value.lower() if isinstance(value, str) else ""
@@ -1448,14 +1508,19 @@ def _decide_checks(repo: str | None, head: str, checks: list[str]) -> dict[str, 
     Every check is queried; the worst one decides (red > pending, including a
     check with no entry yet > local > green). GitHub being unable to say about
     any check fails closed at once with ``ci-signal-unavailable``.
+    ``inconclusive`` is set when any entry classified ``local`` (skipped,
+    neutral, cancelled), even if a pending or red one decided.
     """
+    inconclusive = False
     decided: _CheckVerdict | None = None
     decided_check = ""
     for check in checks:
         entries = _check_entries(repo, head, check)
         if entries is None:
             return {"reason": "ci-signal-unavailable", "failed_check": check}
-        verdict = _worst([_classify_entry(e) for e in entries])
+        classified = [_classify_entry(e) for e in entries]
+        inconclusive |= any(v.outcome == CI_OUTCOME_LOCAL for v in classified)
+        verdict = _worst(classified)
         if decided is None or (
             _CI_OUTCOME_RANK[verdict.outcome] > _CI_OUTCOME_RANK[decided.outcome]
         ):
@@ -1474,6 +1539,8 @@ def _decide_checks(repo: str | None, head: str, checks: list[str]) -> dict[str, 
     # A ``local`` verdict carries no state or url, so these are None for it.
     fields["check_state"] = decided.state
     fields["failed_url"] = decided.url
+    if inconclusive:
+        fields["inconclusive"] = True
     return fields
 
 
@@ -1606,30 +1673,63 @@ def _reuse_park(verdicts: list[dict[str, Any]]) -> dict[str, Any] | None:
     return None
 
 
-def ci_reuse_plan(pr: int, repo: str | None, base: str) -> dict[str, Any]:
-    """Per detected gate: skip (mapped checks green at the live head), park or run.
+def _is_covered(verdict: Mapping[str, Any], required: frozenset[str]) -> bool:
+    """Whether GitHub itself holds the merge for this gate's checks (#4539).
 
-    A mapped check that is pending, missing or red parks the whole run, and so
-    does a base branch that declares ``ci_evidence`` when PyYAML is unavailable
-    (``hold_error``, cause ``pyyaml-unavailable``); ``skip`` and ``run`` are
-    then empty. Otherwise every gate whose checks are all green is in ``skip``
-    and every other gate is in ``run``: a consumer runs any gate not named in
-    ``skip`` locally.
+    Every check must be *required*, and the gate green or pending. A check
+    already known skipped or neutral satisfies GitHub without having run, so an
+    ``inconclusive`` gate is never covered.
+    """
+    return (
+        verdict["outcome"] in _CI_COVERABLE_OUTCOMES
+        and not verdict.get("inconclusive")
+        and required.issuperset(verdict["checks"])
+    )
+
+
+def _skip_entry(verdict: Mapping[str, Any], *, covered: bool) -> dict[str, Any]:
+    """One ``skip`` entry; ``required`` and ``pending`` appear only when true."""
+    entry = {"gate": verdict["gate"], "checks": verdict["checks"]}
+    if covered:
+        entry["required"] = True
+    if verdict["outcome"] == CI_OUTCOME_PENDING:
+        entry["pending"] = True
+    return entry
+
+
+def ci_reuse_plan(pr: int, repo: str | None, base: str) -> dict[str, Any]:
+    """Per detected gate: skip (green, or required on *base*), park or run.
+
+    A red mapped check parks the whole run, and so does a pending or missing
+    one unless every check of its gate is proven required on *base*
+    (``_required_on_base``): GitHub then holds the merge until it reports. A
+    base branch that declares ``ci_evidence`` when PyYAML is unavailable parks
+    too (``hold_error``, cause ``pyyaml-unavailable``). ``skip`` and ``run``
+    are empty on a park. Otherwise ``skip`` holds every gate that is green or
+    covered that way (``required: true`` when proven required, ``pending:
+    true`` when not green yet) and ``run`` every other gate: a consumer runs
+    any gate not named in ``skip`` locally.
     """
     if _ci_evidence_unreadable(base):
         return {"park": _pyyaml_park(), "skip": [], "run": []}
     verdicts = [gate_ci_evidence(n, pr, repo, base) for n in _gate_names()]
-    park = _reuse_park(verdicts)
+    required: frozenset[str] = frozenset()
+    if any(v["outcome"] in _CI_COVERABLE_OUTCOMES for v in verdicts):
+        required = _required_on_base(repo, base)
+    covered = {v["gate"] for v in verdicts if _is_covered(v, required)}
+    park = _reuse_park([v for v in verdicts if v["gate"] not in covered])
     if park is not None:
         return {"park": park, "skip": [], "run": []}
     return {
         "park": None,
         "skip": [
-            {"gate": v["gate"], "checks": v["checks"]}
+            _skip_entry(v, covered=v["gate"] in covered)
             for v in verdicts
-            if v["outcome"] == CI_OUTCOME_GREEN
+            if v["outcome"] in _CI_COVERABLE_OUTCOMES
         ],
-        "run": [v["gate"] for v in verdicts if v["outcome"] != CI_OUTCOME_GREEN],
+        "run": [
+            v["gate"] for v in verdicts if v["outcome"] not in _CI_COVERABLE_OUTCOMES
+        ],
     }
 
 
@@ -1844,6 +1944,15 @@ def cmd_gate_timeout(args: argparse.Namespace) -> None:
     print(json.dumps(resolve_gate_timeout(args.name), indent=2))
 
 
+def cmd_gate_run(args: argparse.Namespace) -> None:
+    """Handle gate-run subcommand: run a detected gate, slotted when it is all-core."""
+    command = _gate_command(args.name)
+    if command is None:
+        logger.error("gate-run: unknown gate %r (see detect-gates)", args.name)
+        sys.exit(2)
+    sys.exit(gate_slot.run(command, gate=args.name))
+
+
 def cmd_gate_pass(args: argparse.Namespace) -> None:
     """Handle gate-pass subcommand (``record`` or ``check``)."""
     if args.action == "record":
@@ -1872,16 +1981,6 @@ def cmd_ci_deferral(args: argparse.Namespace) -> None:
 def cmd_ci_reuse_plan(args: argparse.Namespace) -> None:
     """Handle ci-reuse-plan subcommand."""
     print(json.dumps(ci_reuse_plan(args.pr, args.repo, args.base), indent=2))
-
-
-def cmd_gate_elapsed(args: argparse.Namespace) -> None:
-    """Handle gate-elapsed subcommand."""
-    try:
-        result = elapsed_exceeds_ceiling(args.started, args.ceiling_seconds)
-    except ValueError:
-        logger.exception("Malformed --started timestamp")
-        sys.exit(1)
-    print(json.dumps(result, indent=2))
 
 
 # --- CLI Entry Point ---
@@ -1942,9 +2041,11 @@ def _add_ci_evidence_parsers(
         "ci-reuse-plan",
         help=(
             "For every detected gate decide skip (mapped checks green at the"
-            " PR's live head), park (a mapped check is pending, missing or"
-            " red, or the base config declares ci_evidence without PyYAML) or"
-            " run locally; one JSON object, exit 0"
+            " PR's live head, or all required on the base branch with no bypass"
+            " and still pending or missing), park (a mapped check is red, or"
+            " pending or missing and not proven required, or the base config"
+            " declares ci_evidence without PyYAML) or run locally; one JSON"
+            " object, exit 0"
         ),
     )
     reuse_parser.add_argument(
@@ -2004,23 +2105,24 @@ def main() -> None:
 
     # gate-timeout
     gate_timeout_parser = subparsers.add_parser(
-        "gate-timeout", help="Foreground/poll timeout ceilings for a named gate"
+        "gate-timeout", help="Slow-gate signal threshold for a named gate"
     )
     gate_timeout_parser.add_argument("name", help="Gate name (e.g. mypy, pytest)")
 
-    # gate-elapsed
-    gate_elapsed_parser = subparsers.add_parser(
-        "gate-elapsed", help="Elapsed time since a timestamp vs a ceiling"
+    # gate-run
+    gate_run_parser = subparsers.add_parser(
+        "gate-run",
+        help=(
+            "Run a detected gate by name; a host_slot gate first takes the"
+            " host-wide slot. Exit 75 with CW_GATE_SLOT_BUSY: not run, re-issue."
+        ),
     )
-    gate_elapsed_parser.add_argument(
-        "--started", required=True, help="ISO-8601 start timestamp"
-    )
-    gate_elapsed_parser.add_argument(
-        "--ceiling-seconds",
-        type=int,
-        required=True,
-        dest="ceiling_seconds",
-        help="Ceiling in seconds",
+    gate_run_parser.add_argument(
+        "name",
+        help=(
+            "Gate name exactly as detect-gates printed it (its command is looked"
+            " up from CLAUDE.md, not passed)"
+        ),
     )
 
     # gate-pass
@@ -2069,8 +2171,8 @@ def main() -> None:
         "status": cmd_status,
         "clean": cmd_clean,
         "gate-timeout": cmd_gate_timeout,
-        "gate-elapsed": cmd_gate_elapsed,
         "gate-pass": cmd_gate_pass,
+        "gate-run": cmd_gate_run,
     }
 
     handler = dispatch.get(args.command)

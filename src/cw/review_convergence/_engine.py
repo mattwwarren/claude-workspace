@@ -400,8 +400,9 @@ def record_round(
     ``stop_confirm_must_fix`` (above every other stop, no fix cycle charged),
     anything else defers its SHOULD_FIX findings and decides ``clean``.
 
-    *basis* (#4112) is the built-in review basis a worker echoed; it is stored
-    only on a ``loop`` round the engine did not run (see :func:`_apply_round`).
+    *basis* (#4112) is the built-in review basis a worker echoed, or one the
+    codex lane derived and stored in-process (#4114); it is stored only on a
+    ``loop`` round the engine did not run (see :func:`_apply_round`).
     """
     _require_recordable_kind(kind)
     _require_open_ledger(ledger)

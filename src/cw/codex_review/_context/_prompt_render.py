@@ -29,12 +29,14 @@ from cw.codex_review._context._prompt_text import (
     _select_output_instructions,
 )
 from cw.codex_review._context._sensitive_files import _render_sensitive_block
+from cw.review_engine.constants import ENGINE_ROLE_PREAMBLE
 from cw.review_finding_dispositions import (
     REVERSED,
     partition_enforceable_dispositions,
     split_disposition_key,
 )
 from cw.review_findings import ReviewerFindingsDocument, parse_reviewer_document
+from cw.stage_preamble import CW_POSTS_RULE
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -206,7 +208,6 @@ def _build_reviewer_prompt(
     project_rubrics: str | None,
     repo_policy_section: str | None,
     sensitive_hits: list[_SensitiveHit],
-    capable: bool = False,
     lint_grounding: str | None = None,
     operator_comments_text: str | None = None,
     pending_operator_comment: bool = False,
@@ -217,28 +218,20 @@ def _build_reviewer_prompt(
     branch_context: Mapping[str, str] | None = None,
     operator_constraints_text: str | None = None,
     decided_scope_text: str | None = None,
+    plan_obligations_text: str | None = None,
 ) -> str:
     """Materialize one reviewer's full prompt, inlining every needed section.
-
-    *capable* selects which ``_OUTPUT_INSTRUCTIONS`` variant closes the prompt
-    (#1709). It defaults to ``False`` — the pre-#1709 text — purely so this
-    function's variant-agnostic unit tests stay byte-identical; the sole
-    production caller (:func:`~cw.codex_review._context.core._prepare_review_pass`)
-    always passes the probed value explicitly, so the default never fires in
-    production.
 
     *lint_grounding* (#1744) is the rendered repo-lint-configuration block —
     the repo's ruff opt-outs and complexity thresholds — so reviewers stop
     raising MUST_FIX findings against rules the repo has explicitly ignored.
-    Same safe-default convention as *capable*: defaults to ``None`` for the
-    variant-agnostic unit tests; ``_prepare_review_pass`` always passes it
-    explicitly.
 
     *operator_comments_text* (#1730) is the live-fetched ticket comment thread,
     and *pending_operator_comment* the per-arrival marker saying this REVIEW
     re-entry followed a regress. When the marker is set, the comments section
-    is prefixed with a banner making them a binding adjudication input rather
-    than background context. Same safe-default convention again.
+    is prefixed with a banner saying to read them first and that a comment
+    settles no finding: only the row's settled findings bind (#4654). Same
+    safe-default convention again.
 
     *prior_open_findings* and *delta_mode* (#1837) are the fix-loop re-review
     pair: the MUST_FIX findings still open from earlier cycles, and the flag
@@ -252,9 +245,7 @@ def _build_reviewer_prompt(
 
     *backend* (#2808) names the reviewer backend the prompt is for:
     ``"claude"`` closes the prompt with the Claude output instructions (its
-    ``--json-schema`` channel and Read/Grep/Glob tools, regardless of
-    *capable*). Same safe-default convention: it defaults to ``"codex"``, so
-    every codex caller's prompt stays byte-identical.
+    ``--json-schema`` channel and Read/Grep/Glob tools). Defaults to ``"codex"``.
 
     *branch_context* (#2980) is the conflict-resolution round's per-file
     branch hunks: after the diff come the resolution instructions and the hunks of
@@ -270,6 +261,11 @@ def _build_reviewer_prompt(
     placed right after the operator constraints as ``## Decided Scope``:
     choices made on purpose, with the ``contests_decision`` rule. Same
     safe-default convention.
+
+    *plan_obligations_text* (#4255) is the rendered plan findings still open on
+    the ticket (or the line saying the list could not be read), placed right
+    after the approved plan as ``## Open Plan Obligations``. Same safe-default
+    convention: ``None`` or empty leaves the prompt byte-identical.
     """
     changed = list(changed_files)
     parts = [
@@ -289,8 +285,8 @@ def _build_reviewer_prompt(
         banner = (
             "## Pending Operator Send-Back (#1730)\nThis REVIEW re-entry"
             " follows a regress or requeue. Read the comments below before"
-            " finalizing findings -- a comment reflecting a prior operator"
-            " adjudication on a specific finding is binding, not advisory.\n\n"
+            " finalizing findings. A comment settles no finding: only the"
+            " findings listed as previously adjudicated are settled.\n\n"
             if pending_operator_comment
             else ""
         )
@@ -299,8 +295,7 @@ def _build_reviewer_prompt(
             + banner
             + operator_comments_text
         )
-    if plan_text:
-        parts.append(f"## Approved Plan\n{plan_text}")
+    parts.extend(_plan_parts(plan_text, plan_obligations_text))
     if project_rubrics:
         parts.append(f"## Project Rubrics\n{project_rubrics}")
     if repo_policy_section:
@@ -316,10 +311,28 @@ def _build_reviewer_prompt(
     parts.append("## Changed Files\n" + "\n".join(changed))
     parts.append(f"## Diff\n{diff.text}")
     parts.extend(_branch_context_section(changed, branch_context or {}))
-    parts.append(_select_output_instructions(capable, backend))
+    # Only a codex turn has cw post for it (#4594). An engine role's preamble
+    # already forbids posting.
+    if backend == "codex" and not agent_spec_text.startswith(ENGINE_ROLE_PREAMBLE):
+        parts.append(CW_POSTS_RULE)
+    parts.append(_select_output_instructions(backend))
     if delta_mode:
         parts.append(_DELTA_MODE_INSTRUCTIONS)
     return "\n\n".join(parts)
+
+
+def _plan_parts(plan_text: str | None, plan_obligations_text: str | None) -> list[str]:
+    """The approved plan then the open plan obligations (#4255).
+
+    Each section appears only when its text is non-empty; the obligations are
+    not nested under the plan, so a review with no plan file still carries them.
+    """
+    parts: list[str] = []
+    if plan_text:
+        parts.append(f"## Approved Plan\n{plan_text}")
+    if plan_obligations_text:
+        parts.append(f"## Open Plan Obligations\n{plan_obligations_text}")
+    return parts
 
 
 def _row_constraint_parts(
@@ -354,7 +367,6 @@ def _render_role_prompts(
     ticket_text: str | None,
     project_rubrics: str | None,
     sensitive_hits: list[_SensitiveHit],
-    capable: bool,
     lint_grounding: str | None,
     operator_comments_text: str | None,
     pending_operator_comment: bool,
@@ -365,6 +377,7 @@ def _render_role_prompts(
     operator_constraints_text: str | None,
     branch_context: Mapping[str, str] | None = None,
     decided_scope_text: str | None = None,
+    plan_obligations_text: str | None = None,
 ) -> dict[str, str]:
     """Every role's prompt over *diff* and *changed_files* (#2864).
 
@@ -384,7 +397,6 @@ def _render_role_prompts(
             project_rubrics=project_rubrics,
             repo_policy_section=repo_policy.get(role),
             sensitive_hits=sensitive_hits,
-            capable=capable,
             lint_grounding=lint_grounding,
             operator_comments_text=operator_comments_text,
             pending_operator_comment=pending_operator_comment,
@@ -395,6 +407,7 @@ def _render_role_prompts(
             branch_context=branch_context,
             operator_constraints_text=operator_constraints_text,
             decided_scope_text=decided_scope_text,
+            plan_obligations_text=plan_obligations_text,
         )
         for role in roles
     }

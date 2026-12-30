@@ -120,7 +120,6 @@ def _print_session_human(session: Session) -> None:
     click.echo(f"client: {session.client}")
     click.echo(f"purpose: {session.purpose.value}")
     click.echo(f"status: {session.status.value}")
-    click.echo(f"origin: {session.origin.value}")
     click.echo(f"started_at: {_relative_time(session.started_at)}")
     click.echo(f"completed_at: {_relative_time(session.completed_at)}")
     reason = session.completed_reason.value if session.completed_reason else None
@@ -226,7 +225,7 @@ def session_list(
 
     Excludes completed and timed_out sessions by default.
     Use --status completed or --status timed_out to include terminal sessions.
-    --ticket filters by ticket id parsed from auto-dev session names; USER-origin
+    --ticket filters by ticket id parsed from auto-dev session names; unnamed
     sessions (client/impl, etc.) have no ticket id and are always excluded.
     """
     state = load_state()

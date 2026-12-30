@@ -21,6 +21,7 @@ from cw.dispatch_serve import (
     run_dispatch_serve,
 )
 from cw.exceptions import (
+    ConfigValidationError,
     DispatchLoopLockedError,
     DispatchServeError,
     VersionDriftError,
@@ -242,6 +243,41 @@ class TestRunDispatchServeCrashRestart:
             run_dispatch_serve()
 
         assert any("crashed" in r.message for r in caplog.records)
+
+    @pytest.mark.parametrize(
+        ("error", "suffix"),
+        [
+            pytest.param(
+                ConfigValidationError("orchestrator.yaml: 'old_key' was removed"),
+                ": orchestrator.yaml: 'old_key' was removed",
+                id="config-error-named",
+            ),
+            pytest.param(RuntimeError("free text"), "", id="other-error-not-named"),
+        ],
+    )
+    def test_crash_line_names_only_a_config_error(
+        self, caplog: pytest.LogCaptureFixture, error: Exception, suffix: str
+    ) -> None:
+        """#4597: a rejected config key is named; the retry is unchanged."""
+        outcomes: list[Exception | None] = [error, None]
+
+        def _fake_loop(**_kwargs: object) -> None:
+            outcome = outcomes.pop(0)
+            if outcome is not None:
+                raise outcome
+
+        with (
+            patch("cw.dispatch_serve.run_dispatch_loop", _fake_loop),
+            patch("cw.dispatch_serve.time.sleep"),
+            patch("cw.dispatch_serve.time.monotonic", return_value=0.0),
+            caplog.at_level(logging.ERROR, logger="cw.dispatch_serve"),
+        ):
+            run_dispatch_serve()
+
+        assert outcomes == []
+        assert caplog.messages == [
+            f"dispatch_serve: loop crashed (restart #1, run_duration=0.0s){suffix}"
+        ]
 
 
 # ---------------------------------------------------------------------------

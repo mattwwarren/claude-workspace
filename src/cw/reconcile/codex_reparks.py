@@ -142,9 +142,8 @@ def _rescan_due(task: TicketTask, now: datetime) -> bool:
 def _stale_link_reason(session: Session | None, task: TicketTask) -> str | None:
     """Why the linked session is no longer the orphan the park left, or None.
 
-    Resumption keeps a session's id (``cw resume`` respawns a dead DAEMON
-    session in place), so a session resumed after the park is a new live
-    process under the old id. ``completed_at`` is the park time:
+    The trigger replaces a surface in place. After a resume the same id
+    names a new process. ``completed_at`` is the park time.
     ``transition_task_status`` stamps it on the BLOCKED_ON_USER transition.
     The client check (#2307 review round 4) catches a wrong or stale link
     pointing at another client's session — an identity mismatch, never a
@@ -156,8 +155,8 @@ def _stale_link_reason(session: Session | None, task: TicketTask) -> str | None:
         return _STALE_SESSION_GONE
     if session.client != task.client:
         return _STALE_SESSION_WRONG_CLIENT
-    if session.resumed_at is not None and (
-        task.completed_at is None or session.resumed_at > task.completed_at
+    if session.surface_bound_at is not None and (
+        task.completed_at is None or session.surface_bound_at > task.completed_at
     ):
         return _STALE_SESSION_RESUMED
     return None

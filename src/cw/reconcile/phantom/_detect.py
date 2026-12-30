@@ -14,13 +14,15 @@ from typing import TYPE_CHECKING
 
 from cw.auto_dev_result import INTERMEDIATE_ADVANCE_STATUSES, AutoDevResult
 from cw.config import get_client
+from cw.dispatch_state_marks import load_usage_limit_clear_marks
 from cw.exceptions import CwError
-from cw.models import DEFAULT_LANE, OrchestratorConfig, QueueItemStatus, SessionOrigin
+from cw.models import DEFAULT_LANE, OrchestratorConfig, QueueItemStatus
 from cw.reconcile import _shared
 from cw.reconcile._shared import (
     ProposedAction,
     ReapCandidate,
     _has_terminal_sentinel,
+    _locate_session_transcript,
     _parse_any_sentinel_from_transcript,
     _transcript_age_seconds,
     stage_refusal_latched,
@@ -261,12 +263,8 @@ def _classify_before_dirty_check(
                 lane,
             )
     # Try sentinel salvage before declaring crashed (DAEMON only).
-    salvage = (
-        _shared.salvage_terminal_result(
-            session, scope_probes=scope_probes, warned_blocks=warned_blocks
-        )
-        if session.origin is SessionOrigin.DAEMON
-        else None
+    salvage = _shared.salvage_terminal_result(
+        session, scope_probes=scope_probes, warned_blocks=warned_blocks
     )
     if salvage is not None:
         result, claude_session_id = salvage
@@ -286,8 +284,8 @@ def _classify_before_dirty_check(
         )
     # Non-terminal advance sentinel (stage_complete): the worker finished a
     # stage and exited. Route it to advance the stage instead of reverting it
-    # as a crash (DAEMON only; USER sessions have no staged task). See #716.
-    if session.origin is SessionOrigin.DAEMON and not already_refused:
+    # as a crash. See #716.
+    if not already_refused:
         advance = _phantom_advance_sentinel_candidate(
             session,
             ticket_id,
@@ -296,7 +294,7 @@ def _classify_before_dirty_check(
             warned_blocks=warned_blocks,
         )
         return _PreDirtyOutcome(advance, ticket_id, lane)
-    if session.origin is SessionOrigin.DAEMON and already_refused:
+    if already_refused:
         # GitHub #1281: this session was already refused on a prior tick
         # (#1149's already_refused latch above) -- without this check it
         # falls straight into the CRASH_COMPLETE construction on the very
@@ -334,12 +332,41 @@ def _classify_before_dirty_check(
     return _PreDirtyOutcome(None, ticket_id, lane)
 
 
-def _needs_dirty_check(session: Session, outcome: _PreDirtyOutcome) -> bool:
-    """True when *session* reaches the CRASH_COMPLETE tail's dirty check.
+def _needs_dirty_check(_session: Session, outcome: _PreDirtyOutcome) -> bool:
+    """True when *session* reaches the CRASH_COMPLETE tail's dirty check."""
+    return outcome.candidate is None
 
-    DAEMON only; USER sessions have no cw-managed worktree.
+
+def _phantom_usage_limit_is_current(
+    session: Session, *, now: datetime, config: OrchestratorConfig
+) -> bool:
+    """Bound phantom backoff even when signal_only leaves the session live (#4431).
+
+    A dead transcript can end with the same limit indefinitely. Require both
+    proximity to its tail (#1345) and freshness at this tick. For legacy
+    records with no timestamp use only the session transcript's mtime, never
+    the activity of a sibling or subagent. An operator clear acknowledges
+    earlier evidence from this client, even inside the freshness window.
     """
-    return outcome.candidate is None and session.origin is SessionOrigin.DAEMON
+    detection = _shared.detect_usage_limit(session)
+    window = _shared.USAGE_LIMIT_BACKOFF_WINDOW_SECONDS
+    if not _shared.usage_limit_is_recent(detection, window_seconds=window):
+        return False
+    if detection.matched_at is not None:
+        observed = detection.matched_at.timestamp()
+    else:
+        path = _locate_session_transcript(session)
+        if path is None:
+            return False
+        try:
+            observed = path.stat().st_mtime
+        except OSError:
+            return False
+    age = now.timestamp() - observed
+    if not 0 <= age <= window or age >= config.usage_limit_backoff_seconds:
+        return False
+    cleared = load_usage_limit_clear_marks().get(session.client)
+    return cleared is None or observed > cleared.timestamp()
 
 
 def _crash_candidate(
@@ -347,10 +374,10 @@ def _crash_candidate(
     outcome: _PreDirtyOutcome,
     worktree_dirty_reason: str | None,
     *,
+    now: datetime,
     config: OrchestratorConfig,
 ) -> ReapCandidate:
     """The CRASH_COMPLETE candidate for a phantom past its dirty check."""
-    daemon = session.origin is SessionOrigin.DAEMON
     return ReapCandidate(
         session_id=session.id,
         proposed_action=ProposedAction.CRASH_COMPLETE,
@@ -358,34 +385,21 @@ def _crash_candidate(
         worktree_dirty=worktree_dirty_reason is not None,
         worktree_dirty_reason=worktree_dirty_reason,
         # #1646: did this worker die with a sub-agent spawn still in flight?
-        # DAEMON-only for the same reason as worktree_dirty -- a USER session
-        # has no cw-managed worktree to have left a stamp in. Reads the same
-        # worktree_path, fail-open to False on any missing evidence.
         unresolved_subagent_spawn=(
             _shared.read_unresolved_subagent_spawn(session.worktree_path)
-            if daemon
-            else False
         ),
         # Scan for usage-limit text in the transcript so the dispatch loop can
         # engage its backoff when a phantom was killed by a rate limit, not a
-        # code bug (#804). Only meaningful for DAEMON sessions (USER sessions
-        # have no auto-dev transcript path).
-        usage_limit_detected=(
-            _shared.usage_limit_is_recent(
-                _shared.detect_usage_limit(session),
-                window_seconds=_shared.USAGE_LIMIT_BACKOFF_WINDOW_SECONDS,
-            )
-            if daemon
-            else False
+        # code bug (#804).
+        usage_limit_detected=_phantom_usage_limit_is_current(
+            session, now=now, config=config
         ),
         # #1923: scan for the provider-overload (API 529) signature so the
         # operator can see the phantom was likely caused by an upstream
         # outage rather than a code bug. DAEMON-only for the same reason as
         # worktree_dirty/usage_limit_detected above. Diagnostics-only per
         # A1/R1 -- see ReapCandidate.provider_overload_detected's doc comment.
-        provider_overload_detected=(
-            _shared.detect_provider_overload(session) if daemon else False
-        ),
+        provider_overload_detected=(_shared.detect_provider_overload(session)),
         lane=outcome.lane,
         client=session.client,
         worktree_path=session.worktree_path,
@@ -433,7 +447,8 @@ def _detect_phantom_candidates(
     task_by_ticket is used to stamp candidate.lane from the owning task's lane
     (GitHub #560). When None or the ticket has no task, lane defaults to DEFAULT_LANE.
 
-    now is used for the already_refused veto's diagnostic transcript staleness
+    now bounds phantom usage-limit evidence (#4431) and is used for the
+    already_refused veto's diagnostic transcript staleness
     (#1281, #2405) — see _sentinel_mismatch_veto_candidate.
 
     config bounds that veto (#1449): its ``sentinel_mismatch_veto_cap`` caps how
@@ -473,7 +488,11 @@ def _detect_phantom_candidates(
                 continue
         candidates.append(
             _crash_candidate(
-                session, outcome, worktree_dirty_reason, config=effective_config
+                session,
+                outcome,
+                worktree_dirty_reason,
+                now=now,
+                config=effective_config,
             )
         )
     return candidates

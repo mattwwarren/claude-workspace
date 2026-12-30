@@ -8,9 +8,9 @@ citing it at every plan-stage sentinel emission, and Checkpoint 1's
 equality-gated consumption of the row-side evidence.
 
 Marker language stays out of every evidence site: the
-`<!-- auto-dev-plan-approved: <sha> -->` comment that `cw dev-queue approve
---post-marker` posts (#2194) is a write-only, audit-only record that no Stage 1
-decision logic reads. It embeds the draft fingerprint for display, and the
+`<!-- auto-dev-plan-approved: <sha> -->` comment that `cw dev-queue approve`
+prints for the caller to post (#2194, #4605) is an audit-only record that no
+Stage 1 decision logic reads. It embeds the draft fingerprint for display, and the
 guards below pin that it is never an evidence source.
 """
 
@@ -32,10 +32,10 @@ _PLAN_APPROVED_MARKER_NAME = "auto-dev-plan-approved"
 # it. `.claude/commands/` prose is read through conftest's `_cmd`; the rest
 # are repo-root paths.
 _MARKER_DOCS = (
-    "README.md",
+    "docs/command-reference.md",
     "docs/dispatch-runbook.md",
     "docs/session-disposition.md",
-    ".claude/commands/auto-dev.md",
+    "docs/headless-contract.md",
 )
 
 _COMMANDS_PREFIX = ".claude/commands/"
@@ -174,7 +174,9 @@ def test_provenance_rule_excludes_marker_from_evidence() -> None:
     """The comment-provenance rule is where the exclusion has to live: the
     marker is an unmarked operator-authored comment posted right after a park
     comment, so Checkpoint 1's comment path could plausibly read it."""
-    window = _after(_cmd("auto-dev.md"), _PLAN_APPROVED_MARKER_NAME, span=900)
+    window = _after(
+        _doc_text("docs/headless-contract.md"), _PLAN_APPROVED_MARKER_NAME, span=900
+    )
     assert "never plan-approval evidence" in window
 
 
@@ -188,9 +190,9 @@ def test_fingerprint_rule_names_audit_marker_display_only() -> None:
 
 def test_fingerprint_rule_claims_no_comment_transport() -> None:
     """The only evidence transport is sentinel -> session -> dev-queue row ->
-    `cw-context.json`. `--post-marker` (#2194) embeds the fingerprint in an
-    audit marker for display only; a rule advertising a comment channel as
-    evidence points a producer at a path nothing reads."""
+    `cw-context.json`. `cw dev-queue approve` prints the fingerprint in an
+    audit marker (#2194) for display only; a rule advertising a comment channel
+    as evidence points a producer at a path nothing reads."""
     section = _fingerprint_rule_section()
     assert "tracker comment" not in section
     assert "marker comment" not in section

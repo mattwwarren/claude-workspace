@@ -80,7 +80,7 @@ and #402 sit in.
 - **The lane's ORCHESTRATE session** (RFC 0004) consumes
   `SESSION_REAP_PROPOSED` from the event bus and authorizes or salvages
   per lane. Authorizing a reap in lane X never reaps a session in lane Y.
-- **`cw start` and bare `cw doctor --reap`** (the forms that run
+- **The former `start` command and bare `cw doctor --reap`** (the forms that run
   `reconcile()`): the `reconcile()` pass triggers detection only and never
   reaps under the default policy. It surfaces `REAP_PROPOSED` distinctly.
   `cw doctor --reap` (bare, via its wedge reap) and
@@ -137,7 +137,7 @@ supersedes their worktree clause.
 
 - **No reconcile act removes a worktree.** A worktree is removed only at
   dispatch claim time (an unoccupied, clean stale tree, after liveness and
-  dirt re-checks) or by an explicit operator command (`cw done --cleanup`,
+  dirt re-checks) or by an explicit operator command (the former `done --cleanup` command,
   `cw worktree gc --apply`).
   `tests/test_reconcile_worktree_removal_guard.py` pins the reconcile side
   as a tripwire, not a proof.
@@ -324,6 +324,42 @@ these acts run on every lane.
 - **Tracked, not fixed here.** The leaked-worker sweep runs before the outage
   guard and has the same blind spot on a wiped `sessions.json`; the park cap
   is per tick, not cumulative.
+
+## Amendment (#4034)
+
+The finished fix-session completion (`cw.reconcile.fix_session_finished`) is a
+second ungated evidence act that stops a roster-live worker. It completes a
+live FIX-purpose DAEMON session (COMPLETED/NORMAL, one `session.completed`
+with `reason: "fix_turn_ended"`) and queues its daemon stop past
+`sessions_lock`, when the harness roster reports the worker's `state` as
+`done` and a RUNNING row still names it in `fix_dispatch_session_id`. It is
+not gated by `reap_policy`, and has no lane switch. The authority and the
+evidence, settle delays, fail-closed cases and residual risks are recorded in
+ADR-0014 `Clarification (#4034)`, which rests on the ticket's Expected bullet
+1 and the operator's R1 resolution on #4034; this amendment only records that
+the #2630 "terminal or absent" wording does not hold for this sweep either.
+The sweep writes no queue row; the existing fix-dispatch completions phase
+unparks the row on the same tick.
+
+## Amendment (#4597)
+
+The idle-teammate completion (`cw.reconcile.idle_teammate_completion`) is a
+further ungated evidence act that stops a roster-live worker. It completes a
+session (COMPLETED/NORMAL, one `session.completed` with
+`reason: "idle_teammates"`) and queues its daemon stop past `sessions_lock`,
+when the session's result is already routed and the harness shows that only idle
+teammates hold it open. It is limited to sessions a teammate strands; every
+other routed session stays page-only or goes to the shipped release. It is not
+gated by `reap_policy` and has no lane switch. It writes no queue row. The
+evidence, the fail-closed cases and the authority are in ADR-0014
+`Clarification (#4597)`.
+
+**Overlap with the shipped release (#2715).** This sweep runs first. A
+teammate-stranded `shipped` session that meets its conditions is therefore
+closed without the own-PR lookup, the drain-stamp age check or the transcript
+grace. Its event carries no `pr_url`, and no `reap_reason` is set, so the
+queue-events poller broadcasts no `queue.session_reaped` for it. The shipped
+release still handles every session this sweep spares.
 
 ## Alternatives considered
 

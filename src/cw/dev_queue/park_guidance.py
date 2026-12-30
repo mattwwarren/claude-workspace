@@ -15,20 +15,23 @@ from cw.dev_queue.dispositions import (
     AWAITING_CI_EVIDENCE_DISPOSITION,
     AWAITING_OPERATOR_DISPOSITION,
     BRANCH_STALENESS_GATE_DISPOSITION,
+    GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
+    PLAN_COPY_WRITE_FAILED_DISPOSITION,
     REVIEW_CAPABILITY_RELANE_GENERIC,
     REVIEW_CAPABILITY_UNMET_DISPOSITION,
-    REVIEW_ENGINE_MODIFIED_DISPOSITION,
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
     REVIEW_HEALTH_GATE_DISPOSITION,
     REVIEW_STALENESS_GATE_DISPOSITION,
     STALE_DISPATCH_DISPOSITION,
+    WORKTREE_SETUP_FAILED_DISPOSITION,
 )
 from cw.dev_queue.gates import (
     AMBIGUITIES_PENDING_RESOLUTION_STATUS,
     MERGE_GATE_BLOCKED_STATUS,
     PREMISES_PENDING_VERIFICATION_STATUS,
 )
+from cw.models import Stage
 from cw.models.enums import DEPENDENCY_HOLD_DISPOSITION
 
 if TYPE_CHECKING:
@@ -52,28 +55,20 @@ PARK_GUIDANCE: dict[str, str] = {
         " `cw dev-queue prerequisite <ticket> -c <client> --pr <N> --remove`."
     ),
     AMBIGUITIES_PENDING_RESOLUTION_STATUS: (
-        "The worker parked on open ambiguities. Answer them on the ticket, then"
-        f" re-run the stage. At the plan stage, `{RESOLVE_COMMAND}` records"
-        " the answers on the row and requeues it, with"
-        " no tracker comment needed."
+        "The worker parked on open ambiguities. Record the answers with"
+        f" `{RESOLVE_COMMAND}`, which stores them on the row and requeues it."
+        " An answer written on the ticket settles nothing."
     ),
     PREMISES_PENDING_VERIFICATION_STATUS: (
-        "The worker parked on unverified premises. Verify them and record the"
-        " results on the ticket, then re-run the stage. At the plan stage,"
-        f" `{RESOLVE_COMMAND}` records the verification"
-        " results on the row and requeues it."
-    ),
-    REVIEW_ENGINE_MODIFIED_DISPOSITION: (
-        "The branch changed the repo review engine's skill or a guarded path, so"
-        " the engine round is parked. Inspect the touched files, then run"
-        " `cw review engine allow` for this HEAD with a reason, and requeue the"
-        " row with `cw dev-queue requeue`. A new commit needs a new allow."
+        "The worker parked on unverified premises. Verify them, then record the"
+        f" results with `{RESOLVE_COMMAND}`, which stores them on the row and"
+        " requeues it. A result written on the ticket settles nothing."
     ),
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION: (
         "The client sets review.engine, but this REVIEW lane cannot run it: an"
-        " opencode or local lane never can, and a codex lane needs a valid"
-        " cw-engine.json beside SKILL.md on the default branch. Fix the lane"
-        " config (claude-native or codex), or add or repair cw-engine.json"
+        " opencode or local lane never can, and a codex lane refuses a"
+        " cw-engine.json that is invalid or does not declare codex. Fix the lane"
+        " config (claude-native or codex), or repair cw-engine.json"
         " (`cw review engine validate --kind manifest`), then"
         " `cw dev-queue requeue`."
     ),
@@ -83,6 +78,17 @@ PARK_GUIDANCE: dict[str, str] = {
         " worker started. Declare the missing capabilities on this lane's"
         " pipeline.executors.review.runtime_capabilities in clients.yaml, then"
         " `cw dev-queue requeue` releases it. " + REVIEW_CAPABILITY_RELANE_GENERIC
+    ),
+    WORKTREE_SETUP_FAILED_DISPOSITION: (
+        "A worktree_setup command failed, so no worker started. See"
+        " `.cw/worktree-setup.log` in the ticket's worktree, fix the command or"
+        " environment, then `cw dev-queue requeue`."
+    ),
+    PLAN_COPY_WRITE_FAILED_DISPOSITION: (
+        "cw could not write its copy of .cw/plan.md, so the ticket was not"
+        " advanced past plan. The blocked reason names the path and the error."
+        " Fix the cw state directory (space, ownership, permissions), then"
+        " `cw dev-queue requeue`."
     ),
     GATE_TIMEOUT_DISPOSITION: (
         "The gate was cut off at the foreground ceiling, not failed;"
@@ -94,14 +100,33 @@ PARK_GUIDANCE: dict[str, str] = {
         " the timed-out gate by hand with no time limit. If it passes on a clean"
         " tree, run `prep_pr_state.py gate-pass record <gate>` there only for a"
         " gate `detect-gates` names (for a `Step 8 ship-it` gate record"
-        " nothing: the requeue runs it again under the same ceiling), then"
-        " requeue the row with `cw dev-queue requeue`."
+        " nothing: the requeue runs it again as a gate job with no time"
+        " limit), then requeue the row with `cw dev-queue requeue`."
+    ),
+    GATE_NOT_RUN_DISPOSITION: (
+        "A gate job was not run, so nothing passed or failed and nothing was"
+        " regressed to impl. Either the job was lost or its calls errored three"
+        " times, or, on a host without the job runner, a gate call was cut off"
+        " before it returned. Read the sentinel's `details` and, in the row's"
+        " worktree (the sentinel's `worktree_path`),"
+        " `.cw/gate-jobs/*/output.log`, and fix what stopped the run (on a host"
+        " without the runner, run `scripts/install-skills.sh`). cw signals and"
+        " kills nothing: if a job there is still running and hung, check its"
+        " process group with `pgrep -a -g <pgid>` (the pgid is on the"
+        " CW_GATE_JOB_PENDING line and in the job's `process.json`), then stop"
+        " it with `kill -TERM -- -<pgid>`. Then requeue the row with"
+        " `cw dev-queue requeue`."
     ),
     AWAITING_CI_EVIDENCE_DISPOSITION: (
         "The finalize stage is waiting on CI, not failed. The PR exists and cw"
         " did not arm auto-merge: the repo's `quality_gates.ci_evidence` maps one"
-        " or more gates to CI checks that have not all finished green at the PR"
-        " head, and those gates were not run locally. Waiting or deferred: once"
+        " or more gates to CI checks, those gates were not run locally, and cw"
+        " could not show that arming was safe. A check required on the base"
+        " branch with no bypass does not on its own park the row while it is"
+        " pending, missing or green. For any other mapped check, claude finalize"
+        " first waits up to 30 minutes for green at the PR head; codex finalize"
+        " does not wait, and parks its create path even if the check is already"
+        " green. Waiting or deferred: once"
         " the mapped checks have finished, release the row with"
         " `cw dev-queue requeue`. Red: the mapped check failed, which is a CI"
         " failure, not a gate failure; regress with"
@@ -166,8 +191,31 @@ BLOCKER_GUIDANCE: dict[str, str] = {
 }
 
 
+# An IMPL ``branch_behind_main`` park (#4145) is released differently from a
+# REVIEW one: a plain re-run hands IMPL the conflicted files to resolve, while a
+# hand merge is released forward, because a codex IMPL re-run over a hand-made
+# merge commit (no impl-complete trailer) makes no change and blocks.
+IMPL_BRANCH_STALENESS_GUIDANCE = (
+    "The branch conflicts with the default branch. For a row with no review"
+    " feedback, re-run IMPL: it is given the conflicted files, then merges and"
+    " resolves them. If you merge by hand instead (a merge, never a rebase or"
+    " force-push), or the row carries review feedback (its re-run blocks"
+    " `review_feedback_stale`), push the merged branch and release it with"
+    " `cw dev-queue requeue <ticket> --stage review` (`--stage finalize` on a"
+    " lane with no review stage); do not re-run IMPL."
+)
+
+
 def guidance_for(task: TicketTask) -> str | None:
-    """The guidance a refusal prepends: the disposition's entry, else the blocker's."""
+    """The guidance a refusal prepends: the disposition's entry, else the blocker's.
+
+    An IMPL ``branch_behind_main`` park gets :data:`IMPL_BRANCH_STALENESS_GUIDANCE`.
+    """
+    if (
+        task.disposition == BRANCH_STALENESS_GATE_DISPOSITION
+        and task.stage == Stage.IMPL
+    ):
+        return IMPL_BRANCH_STALENESS_GUIDANCE
     return PARK_GUIDANCE.get(task.disposition or "") or BLOCKER_GUIDANCE.get(
         task.blocked_reason or ""
     )

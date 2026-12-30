@@ -129,7 +129,7 @@ def test_record_event_appends(tmp_config_dir: Path) -> None:
     event = HistoryEvent(
         event_type=EventType.SESSION_STARTED,
         client="test-client",
-        purpose="debt",
+        purpose="fix",
     )
     record_event("test-client", event)
 
@@ -220,6 +220,9 @@ def test_load_history_concurrent_append_never_raises(tmp_config_dir: Path) -> No
     reader.start()
     appender.join(timeout=10)
     reader.join(timeout=10)
+    # A hung thread would otherwise pass the assert below (#4350).
+    assert not appender.is_alive()
+    assert not reader.is_alive()
 
     assert not errors, f"load_history raised during concurrent appends: {errors}"
 
@@ -262,5 +265,8 @@ def test_load_history_under_lock(tmp_config_dir: Path) -> None:
     t2.start()
     t1.join(timeout=10)
     t2.join(timeout=10)
+    # A hung thread would otherwise pass the assert below (#4350).
+    assert not t1.is_alive()
+    assert not t2.is_alive()
 
     assert not errors, f"Errors under concurrent read+write: {errors}"

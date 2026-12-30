@@ -8,7 +8,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 import click
 import pytest
@@ -40,12 +40,21 @@ from cw.result import (
     validate_payload,
 )
 from tests._clients_yaml import staged_client, write_clients_yaml
+from tests._reconcile_helpers import _stage_complete_payload
+from tests._shared.default_paths import default_path
+from tests._shared.git_repos import (
+    DEFAULT_REPO_SHARED_FILE,
+    conflicting_default_repo,
+    git_in,
+    leave_conflicting_merge,
+)
 from tests._shared.session_seeding import (
     _audit_failure_logged,
     _fail_audit_append,
     _plan_pending_payload,
     _seed_daemon_session,
 )
+from tests._shared.stop_hook_context import _write_hook_context_file
 from tests._shared.workflow_text import _REPO_ROOT
 
 _PAYLOAD_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -62,7 +71,7 @@ def _in_memory_session(**overrides: Any) -> Session:
         "name": "acme/impl",
         "client": "acme",
         "purpose": SessionPurpose.IMPL,
-        "workspace_path": Path("/tmp/acme"),
+        "workspace_path": default_path("acme"),
     }
     kwargs.update(overrides)
     return Session(**kwargs)
@@ -243,8 +252,8 @@ class TestEmitResultLocked:
         _seed_daemon_session(tmp_path, tmp_config_dir, session_id="test1234")
         load_calls = 0
         save_calls = 0
-        real_load = result_mod.load_state
-        real_save = result_mod.save_state
+        real_load = load_state
+        real_save = save_state
 
         def _spy_load() -> Any:
             nonlocal load_calls
@@ -283,7 +292,7 @@ class TestEmitResultLocked:
             last_result={"status": "shipped"},
         )
         save_calls = 0
-        real_save = result_mod.save_state
+        real_save = save_state
 
         def _spy_save(state: Any) -> None:
             nonlocal save_calls
@@ -1301,7 +1310,7 @@ class TestResultEmit:
         )
         fake_home = tmp_path / "fake-home-2458-emit-stop"
         fake_home.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -1367,8 +1376,18 @@ def _recorded_fingerprint(session_id: str = "test1234") -> object:
     return sess.last_result["plan_draft_fingerprint"]
 
 
+class _WorkerSessionOverrides(TypedDict, total=False):
+    """The ``Session`` fields :func:`_seed_worker_session` can set."""
+
+    last_result: dict[str, object]
+    last_result_source: LastResultSource
+
+
 def _seed_worker_session(
-    tmp_path: Path, tmp_config_dir: Path, worktree: Path, **overrides: object
+    tmp_path: Path,
+    tmp_config_dir: Path,
+    worktree: Path,
+    **overrides: Unpack[_WorkerSessionOverrides],
 ) -> None:
     """A DAEMON session whose recorded worktree is *worktree* -- the shape
     dispatch spawns, and the directory emit binds the draft against."""
@@ -1669,7 +1688,7 @@ class TestHasTerminalResult:
         assert has_terminal_result(None) is False
 
     def test_has_terminal_sentinel_delegates_to_door_predicate(self) -> None:
-        from cw.models import Session, SessionOrigin, SessionPurpose, SessionStatus
+        from cw.models import Session, SessionPurpose, SessionStatus
         from cw.reconcile._shared import _has_terminal_sentinel
 
         def make_session(last_result: dict[str, Any] | None) -> Session:
@@ -1677,7 +1696,6 @@ class TestHasTerminalResult:
                 name="acme/impl",
                 client="acme",
                 purpose=SessionPurpose.IMPL,
-                origin=SessionOrigin.DAEMON,
                 status=SessionStatus.ACTIVE,
                 workspace_path=Path("/tmp/acme"),
                 last_result=last_result,
@@ -1859,3 +1877,112 @@ class TestOpencodeDoorCollision:
             )
         assert outcome.refused is True
         assert outcome.existing_source == LastResultSource.GIT_SYNTHESIS
+
+
+_IMPL_REFUSAL = (
+    "cw result emit refused stage_complete at stage2_impl: merging origin/main "
+    "into this branch conflicts in 1 file(s): shared.txt. Run `git fetch origin "
+    "main`, merge origin/main (or finish the merge already in progress), resolve "
+    "every conflict, commit, push and emit again. If it cannot be resolved, emit "
+    "status blocked with blocker.reason impl_failed naming the files."
+)
+
+
+def _impl_complete(**overrides: object) -> str:
+    return json.dumps({**_stage_complete_payload(), **overrides})
+
+
+class TestResultEmitImplMergeConflict:
+    """#4145: an IMPL ``stage_complete`` is refused while HEAD conflicts."""
+
+    @pytest.fixture
+    def conflicting(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        make_git_repo: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> Path:
+        worktree = conflicting_default_repo(make_git_repo, "emit-4145")
+        _write_hook_context_file(worktree, session_id="test1234")
+        _seed_worker_session(tmp_path, tmp_config_dir, worktree)
+        monkeypatch.chdir(worktree)
+        return worktree
+
+    @staticmethod
+    def _emit(payload: str) -> Any:
+        return CliRunner().invoke(main, ["result", "emit", "-"], input=payload)
+
+    @staticmethod
+    def _recorded() -> object:
+        session = next(s for s in load_state().sessions if s.id == "test1234")
+        return session.last_result
+
+    def test_a_conflicting_stage_complete_is_refused(self, conflicting: Path) -> None:
+        result = self._emit(_impl_complete())
+
+        assert result.exit_code == 1
+        assert f"{_IMPL_REFUSAL}\nNo session state was modified.\n" in result.output
+        assert self._recorded() is None
+        context = json.loads(
+            (conflicting / ".claude" / "cw-context.json").read_text(encoding="utf-8")
+        )
+        assert STAGED_EMIT_RESULT_KEY not in context
+
+    def test_a_merged_and_resolved_branch_is_accepted(self, conflicting: Path) -> None:
+        leave_conflicting_merge(conflicting)
+        (conflicting / DEFAULT_REPO_SHARED_FILE).write_text(
+            "RESOLVED\ntwo\nthree\nfour\nfive\n", encoding="utf-8"
+        )
+        git_in(conflicting, "add", DEFAULT_REPO_SHARED_FILE)
+        git_in(conflicting, "commit", "--no-edit")
+
+        result = self._emit(_impl_complete())
+
+        assert result.exit_code == 0, result.output
+        assert self._recorded() is not None
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            pytest.param(
+                {
+                    "status": "blocked",
+                    "blocker": {
+                        "stage": "s2",
+                        "reason": "impl_failed",
+                        "details": "conflicts in shared.txt",
+                    },
+                },
+                id="blocked",
+            ),
+            pytest.param({"stage_reached": "stage3_review"}, id="non-impl"),
+        ],
+    )
+    def test_other_payloads_are_accepted_while_conflicting(
+        self, conflicting: Path, overrides: dict[str, object]
+    ) -> None:
+        result = self._emit(_impl_complete(**overrides))
+
+        assert result.exit_code == 0, result.output
+        assert self._recorded() is not None
+
+    @pytest.mark.parametrize("worktree_recorded", [True, False])
+    def test_a_session_without_a_worktree_or_base_is_accepted(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        worktree_recorded: bool,
+    ) -> None:
+        worktree = _worktree_with_context(tmp_path)
+        if worktree_recorded:
+            _seed_worker_session(tmp_path, tmp_config_dir, worktree)
+        else:
+            _seed_daemon_session(tmp_path, tmp_config_dir, session_id="test1234")
+        monkeypatch.chdir(worktree)
+
+        result = self._emit(_impl_complete())
+
+        assert result.exit_code == 0, result.output
+        assert self._recorded() is not None

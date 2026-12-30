@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 from cw.config import load_state
 from cw.dev_queue import load_dev_queue
 from cw.gh import resolve_merged_via_pr_state
-from cw.models import SessionOrigin, resolve_feature_branch
+from cw.models import resolve_feature_branch
 from cw.reconcile import _deps
 from cw.reconcile._shared import (
     _LIVE_STATUSES,
@@ -55,11 +55,7 @@ from cw.reconcile.gate_plan_probes import (
     PlanProbes,
 )
 from cw.reconcile.gate_recipes import capture_plan_probes
-from cw.reconcile.harvest_synthesis import HARVEST_CAPTURE_BUDGET_SECONDS, HarvestFacts
-from cw.reconcile.local import (
-    capture_codex_harvest_probes,
-    capture_local_harvest_facts,
-)
+from cw.reconcile.local import capture_codex_harvest_probes
 from cw.reconcile.lockless_prepass import (
     capture_drift_and_cancelled_probes,
     capture_salvage_scope_probes,
@@ -114,8 +110,6 @@ def _capture_merge_state(
     _gh_available = True
     for _session in pre_state.sessions:
         if _session.status not in _LIVE_STATUSES:
-            continue
-        if _session.origin is not SessionOrigin.DAEMON:
             continue
         _ticket_id = ticket_id_for_session(_session.name)
         if _ticket_id is None:
@@ -299,48 +293,17 @@ def _capture_dirty_checks(
     return checks
 
 
-def _capture_harvest_facts() -> HarvestFacts:
-    """Lockless pre-pass: capture the local harvest's git facts (#2565).
-
-    Runs in ``reconcile()`` before ``sessions_lock`` is taken, so the in-lock
-    local harvest runs no git: ``capture_local_harvest_facts`` re-runs the
-    harvest detect here over a fresh snapshot and records each git-backed
-    candidate's facts, which the in-lock act only looks up. Bounded by
-    ``HARVEST_CAPTURE_BUDGET_SECONDS`` plus one candidate's bounded git calls.
-
-    Like ``_capture_codex_clean_probes`` it must never fail ``reconcile()``
-    over a state or dev-queue read error: that is logged and yields an empty
-    ``HarvestFacts``, a miss for every git-backed candidate, which then defers
-    in-lock. Nothing broader is caught.
-    """
-    try:
-        state = load_state()
-        tasks = load_dev_queue().tasks
-    except (OSError, ValueError):
-        _log.warning(
-            "reconcile: harvest-facts pre-pass could not read state;"
-            " deferring all git-backed harvest candidates this tick",
-            exc_info=True,
-        )
-        return HarvestFacts()
-    facts = HarvestFacts(budget_seconds=HARVEST_CAPTURE_BUDGET_SECONDS)
-    capture_local_harvest_facts(state, tasks, facts=facts)
-    return facts
-
-
 def _capture_closing_prepasses(
     *,
     config: OrchestratorConfig,
     clients: dict[str, ClientConfig],
     warned_blocks: set[str] | None = None,
-) -> tuple[
-    ShippedPrProbes, MainDriftProbes, CancelledRowProbes, ScopeProbes, HarvestFacts
-]:
+) -> tuple[ShippedPrProbes, MainDriftProbes, CancelledRowProbes, ScopeProbes]:
     """Shipped PRs (#2715), main drift + recipe 3 (#2546), salvaged scope
-    (#2641), harvest facts last."""
+    (#2641)."""
     shipped = capture_shipped_pr_probes(config=config, clients=clients)
     drift, cancelled = capture_drift_and_cancelled_probes(
         config=config, clients=clients
     )
     scope = capture_salvage_scope_probes(warned_blocks=warned_blocks)
-    return shipped, drift, cancelled, scope, _capture_harvest_facts()
+    return shipped, drift, cancelled, scope

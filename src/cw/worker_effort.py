@@ -1,7 +1,8 @@
 """Effort flag for DAEMON-origin ``claude --bg`` workers (#2350).
 
 One pure helper, called from both spawn chokepoints
-(:func:`cw.spawn.spawn_create_impl` and :func:`cw.session._resume_spawn_args`),
+(:func:`cw.spawn.spawn_create_impl` and
+:func:`cw.session_resume_trigger._resume_spawn_args`),
 so the flag cannot drift between the initial spawn and a resume re-spawn.
 
 Rules, in order:

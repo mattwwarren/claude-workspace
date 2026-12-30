@@ -10,7 +10,7 @@ import logging
 import re
 import textwrap
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 
@@ -43,14 +43,7 @@ from cw.codex_review import (
     render_verdict_comment,
     synthesize_codex_review_result,
 )
-from cw.codex_review._capability import (
-    _CodexFilesystemCapability,
-    _CodexFingerprint,
-)
-from cw.codex_review._verdict._health import (
-    _READ_ONLY_SANDBOX_EXEMPT_ROLES,
-    _format_degraded_document_highlights,
-)
+from cw.codex_review._verdict._health import _format_degraded_document_highlights
 from cw.codex_review._verdict._render import (
     _REFUSED_DISPOSITION_HEADING,
     _REFUSED_DISPOSITION_NOTE,
@@ -65,14 +58,15 @@ from cw.codex_review._verdict._render import (
     _render_rejected_finding_text,
     _settle,
 )
+from cw.codex_review._verdict._render._settle import _SETTLE_INTRO
 from cw.codex_review._verdict._synthesis import _empty_diff_recovery_hint
 from cw.events import read_events
 from cw.executor_diagnostics import render_bundle_path
 from cw.models.enums import OrchestratorEventType
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE, SNAPSHOT_FAILED
 from cw.review_finding_dispositions import (
     FindingDisposition,
     _disposition_key,
-    parse_finding_disposition_block,
     render_finding_disposition_block,
 )
 from cw.review_findings import (
@@ -101,6 +95,7 @@ from tests._cli_review_helpers import (
     CLAIM_ROW1_CANDIDATE,
     CLAIM_ROW1_RECORDED,
     _extract_settle_payloads,
+    _marker_records,
 )
 from tests._codex_review_helpers import _task
 from tests._reconcile_helpers import (
@@ -121,7 +116,6 @@ from tests._shared.review_builders import (
     _make_gap_finding,
     _make_reviewer_doc,
 )
-from tests.test_review_adjudication import _make_voided_finding
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -239,6 +233,119 @@ class TestSynthesizeCodexReviewResult:
         assert result.blocker.retry_eligible == expect_retry
         assert "Code Quality Reviewer" in result.blocker.details
         assert reason in result.blocker.details
+
+    def test_a_guard_refusal_outranks_every_document(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        """#4249: blocked, non-retryable, details are the refusal's detail only."""
+        worktree = make_git_repo("wt-synth-refused")
+        detail = "role=Security Reviewer head unchanged paths: x.py"
+        result, verdict = synthesize_codex_review_result(
+            task=_task(),
+            worktree=worktree,
+            documents=[_make_reviewer_doc(_make_finding(severity="MUST_FIX"))],
+            failures=[
+                ReviewerRunFailure(role="R", reason="codex_timeout"),
+                ReviewerRunFailure(
+                    role="Security Reviewer",
+                    reason=READ_ONLY_ROLE_WROTE,
+                    detail=detail,
+                ),
+            ],
+            diff=_make_diff(),
+            reviewed_sha="sha",
+            session_id="s-synth",
+            default_branch="main",
+            fix_loop_enabled=False,
+        )
+        assert verdict is None
+        assert result.blocker is not None
+        assert result.blocker.reason == READ_ONLY_ROLE_WROTE
+        assert result.blocker.retry_eligible is False
+        assert result.blocker.details == detail
+
+    @pytest.mark.parametrize(
+        "documents",
+        [[], [_make_reviewer_doc(_make_finding(severity="SHOULD_FIX"))]],
+        ids=["unparseable", "partial"],
+    )
+    def test_a_usage_limit_blocks_the_round_before_any_verdict(
+        self,
+        make_git_repo: Callable[[str], Path],
+        documents: list[ReviewerFindingsDocument],
+    ) -> None:
+        """#4171: neither unparseable nor partial; retryable, message kept."""
+        result, verdict = synthesize_codex_review_result(
+            task=_task(),
+            worktree=make_git_repo("wt-synth-usage-limit"),
+            documents=documents,
+            failures=[
+                ReviewerRunFailure(
+                    role="Security Reviewer", reason="codex_usage_limit", detail="m"
+                )
+            ],
+            diff=_make_diff(),
+            reviewed_sha="sha",
+            session_id="s-synth",
+            default_branch="main",
+            fix_loop_enabled=False,
+        )
+        assert verdict is None
+        assert result.blocker is not None
+        assert result.blocker.reason == "codex_usage_limit"
+        assert result.blocker.retry_eligible is True
+        assert result.blocker.details.startswith(
+            "Security Reviewer (codex_usage_limit) m"
+        )
+
+    def test_a_guard_refusal_outranks_a_usage_limit(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        result, _verdict = synthesize_codex_review_result(
+            task=_task(),
+            worktree=make_git_repo("wt-synth-refused-limit"),
+            documents=[],
+            failures=[
+                ReviewerRunFailure(role="R", reason="codex_usage_limit"),
+                ReviewerRunFailure(
+                    role="Security Reviewer", reason=READ_ONLY_ROLE_WROTE, detail="d"
+                ),
+            ],
+            diff=_make_diff(),
+            reviewed_sha="sha",
+            session_id="s-synth",
+            default_branch="main",
+            fix_loop_enabled=False,
+        )
+        assert result.blocker is not None
+        assert result.blocker.reason == READ_ONLY_ROLE_WROTE
+
+    @pytest.mark.parametrize("prefix", ["", "shard 1/2: "])
+    def test_a_guard_snapshot_failure_blocks_as_codex_error(
+        self, make_git_repo: Callable[[str], Path], prefix: str
+    ) -> None:
+        """#4249: an unreadable worktree is not an unparseable review."""
+        result, verdict = synthesize_codex_review_result(
+            task=_task(),
+            worktree=make_git_repo("wt-synth-snapshot"),
+            documents=[_make_reviewer_doc(_make_finding(severity="MUST_FIX"))],
+            failures=[
+                ReviewerRunFailure(
+                    role="Security Reviewer",
+                    reason=CODEX_ERROR,
+                    detail=prefix + SNAPSHOT_FAILED,
+                )
+            ],
+            diff=_make_diff(),
+            reviewed_sha="sha",
+            session_id="s-synth",
+            default_branch="main",
+            fix_loop_enabled=False,
+        )
+        assert verdict is None
+        assert result.blocker is not None
+        assert result.blocker.reason == CODEX_ERROR
+        assert result.blocker.details == SNAPSHOT_FAILED
 
     def test_blocking_must_fix(self, make_git_repo: Callable[[str], Path]) -> None:
         worktree = make_git_repo("wt-synth-block")
@@ -700,22 +807,6 @@ class TestSynthesizeCodexReviewResultHealth:
         status: str,
         reviewer_role: str,
     ) -> None:
-        # #1551: a reviewer document that is not status="ok" means that
-        # role's coverage was reduced (degraded) or it self-reported failure
-        # (failed) even though it still parsed into a document — neither case
-        # produced a MUST_FIX finding or a ReviewerRunFailure, so the old
-        # hardcoded HIGH/PROCEED silently reported full confidence over a
-        # review that wasn't actually clean. status="failed" requires empty
-        # findings (_check_failed_has_no_findings), so both branches share
-        # the same no-findings, no-failures shape here.
-        #
-        # #1856/#2174: "degraded" is pinned to a non-exempt role because
-        # the read-only-sandbox-exempt roles are now specifically carved out
-        # of this downgrade (see TestReadOnlySandboxDegradedCarveOut below)
-        # -- this test still proves the *general* claim that a
-        # degraded/failed reviewer of some role downgrades health. "failed"
-        # stays on the fixture-default Test Reviewer role to prove a
-        # self-reported failure still downgrades health regardless of role.
         worktree = make_git_repo(f"wt-synth-health-{status}")
         doc = _make_reviewer_doc(status=status, reviewer_role=reviewer_role)
         result, verdict = synthesize_codex_review_result(
@@ -730,9 +821,13 @@ class TestSynthesizeCodexReviewResultHealth:
             fix_loop_enabled=False,
         )
         assert result.status == "stage_complete"
-        assert result.health.lowest_agent_confidence == "MEDIUM"
+        assert result.health.lowest_agent_confidence == (
+            "LOW" if status == "failed" else "MEDIUM"
+        )
         assert result.health.any_incomplete_risk is True
-        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
+        assert result.health.recommendation == (
+            "EXIT_FOR_HUMAN_REVIEW" if status == "failed" else "PROCEED"
+        )
         assert verdict is not None
 
     def test_multiple_ok_documents_stay_high_confidence(
@@ -812,12 +907,6 @@ class TestSynthesizeCodexReviewResultHealth:
     def test_degraded_document_detail_survives_full_synthesis_pipeline(
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
-        # #1775: proves the detail-copy fix reaches the real call path (not
-        # just consolidate_verdict in isolation), and that existing health
-        # behavior for a degraded document is unchanged by the addition.
-        # #1856: reviewer_role pinned off "Test Reviewer" so this keeps
-        # testing the general degraded-detail-copy path rather than
-        # colliding with the new Test-Reviewer-degraded carve-out.
         worktree = make_git_repo("wt-synth-health-detail")
         doc = _make_reviewer_doc(
             status="degraded",
@@ -838,7 +927,7 @@ class TestSynthesizeCodexReviewResultHealth:
         assert result.status == "stage_complete"
         assert result.health.lowest_agent_confidence == "MEDIUM"
         assert result.health.any_incomplete_risk is True
-        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
+        assert result.health.recommendation == "PROCEED"
         assert verdict is not None
         assert verdict.agents_run[0].detail == "sandbox lacked filesystem access"
 
@@ -874,7 +963,7 @@ class TestSynthesizeCodexReviewResultHealth:
         self,
         make_git_repo: Callable[[str], Path],
         status: str,
-        confidence: str,
+        confidence: Literal["MEDIUM", "LOW"],
     ) -> None:
         # #2094 gap 2: friction_highlights/agent_health_summary must carry the
         # per-reviewer rationale that was previously silently dropped.
@@ -908,7 +997,7 @@ class TestSynthesizeCodexReviewResultHealth:
     def test_non_exempt_role_ok_with_sandbox_note_proceeds(
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
-        # #2292: locks the downstream effect of the prompt fix -- a non-exempt
+        # #2292: locks the downstream effect of the prompt fix -- a reviewer
         # role that follows the new sandbox-baseline guidance and reports
         # "ok" (instead of "degraded") for a gate its own rubric does not
         # mandate no longer parks the review. No code change is required for
@@ -944,56 +1033,21 @@ class TestSynthesizeCodexReviewResultHealth:
         assert verdict is not None
 
 
-class TestReadOnlySandboxDegradedCarveOut:
-    """#1856 (Test Reviewer), widened by #2174 to Code Quality Reviewer and
-    SysAdmin Reviewer: each of these three roles' rubric structurally cannot
-    be satisfied under the codex review sandbox's unconditional read-only
-    posture (``src/cw/codex_review/_roles.py``'s
-    ``_build_generic_codex_argv``) — Test Reviewer must run pytest, Code
-    Quality Reviewer and SysAdmin Reviewer must verify against the repo's
-    configured lint/quality gates (``## Quality Gates`` injected into every
-    role's prompt via ``_context/core.py``) — so a self-reported
-    ``status="degraded"`` from any of them is environment-caused noise, not a
-    substantive coverage gap, and is excluded from ``_derive_health``'s
-    confidence computation. The carve-out is narrow: (role, status) ==
-    (<exempt role>, "degraded") only.
-    """
+#: The three roles #1856/#2174 once exempted from the health gate (#4253).
+_FORMERLY_EXEMPT_ROLES = ("Code Quality Reviewer", "SysAdmin Reviewer", "Test Reviewer")
 
-    @pytest.mark.parametrize("reviewer_role", sorted(_READ_ONLY_SANDBOX_EXEMPT_ROLES))
-    def test_read_only_sandbox_degraded_status_excluded_from_health(
+
+class TestFormerlyExemptRolesDegradeHealth:
+    """A degraded role lowers confidence and keeps its advisory highlight."""
+
+    @pytest.mark.parametrize("reviewer_role", _FORMERLY_EXEMPT_ROLES)
+    def test_degraded_status_downgrades_health_and_keeps_its_highlight(
         self, make_git_repo: Callable[[str], Path], reviewer_role: str
     ) -> None:
-        worktree = make_git_repo(f"wt-2174-degraded-{reviewer_role}")
-        doc = _make_reviewer_doc(status="degraded", reviewer_role=reviewer_role)
-        result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[doc],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-synth",
-            default_branch="main",
-            fix_loop_enabled=False,
-        )
-        assert result.status == "stage_complete"
-        assert result.health.lowest_agent_confidence == "HIGH"
-        assert result.health.any_incomplete_risk is False
-        assert result.health.recommendation == "PROCEED"
-        assert verdict is not None
-
-    @pytest.mark.parametrize("reviewer_role", sorted(_READ_ONLY_SANDBOX_EXEMPT_ROLES))
-    def test_exempt_role_degraded_status_not_masked_in_agent_health_or_friction(
-        self, make_git_repo: Callable[[str], Path], reviewer_role: str
-    ) -> None:
-        # #2094 deliberate non-masking decision: excluded from the gate
-        # computation (PROCEED, per the sibling test above) but NOT masked
-        # to HIGH/omitted in agent_health_summary/friction_highlights -- it
-        # still reports its real status/confidence.
-        worktree = make_git_repo(f"wt-2094-exempt-nonmask-{reviewer_role}")
+        worktree = make_git_repo(f"wt-4253-degraded-{reviewer_role}")
         doc = _make_reviewer_doc(
             status="degraded",
-            detail="read-only sandbox tax",
+            detail="could not run the gates",
             reviewer_role=reviewer_role,
         )
         result, verdict = synthesize_codex_review_result(
@@ -1003,76 +1057,22 @@ class TestReadOnlySandboxDegradedCarveOut:
             failures=[],
             diff=_make_diff(),
             reviewed_sha="sha",
-            session_id="s-synth-2094-exempt",
+            session_id="s-synth-4253",
             default_branch="main",
             fix_loop_enabled=False,
         )
+        assert result.status == "stage_complete"
+        assert result.health.lowest_agent_confidence == "MEDIUM"
+        assert result.health.any_incomplete_risk is True
         assert result.health.recommendation == "PROCEED"
         assert result.health.agent_health_summary == [
             AgentHealthEntry(agent_id=reviewer_role, confidence="MEDIUM")
         ]
-        bundle = render_bundle_path("s-synth-2094-exempt")
+        bundle = render_bundle_path("s-synth-4253")
         assert result.friction_highlights == [
-            f"{reviewer_role}: degraded — read-only sandbox tax",
+            f"{reviewer_role}: degraded — could not run the gates",
             f"[diagnostics: {bundle}]",
         ]
-        assert verdict is not None
-
-    @pytest.mark.parametrize("reviewer_role", sorted(_READ_ONLY_SANDBOX_EXEMPT_ROLES))
-    def test_read_only_sandbox_role_failed_status_still_downgrades_health(
-        self, make_git_repo: Callable[[str], Path], reviewer_role: str
-    ) -> None:
-        # The carve-out is status-scoped, not role-blanket: an exempt role's
-        # document that self-reports "failed" (not "degraded") still
-        # downgrades health.
-        worktree = make_git_repo(f"wt-2174-failed-{reviewer_role}")
-        doc = _make_reviewer_doc(status="failed", reviewer_role=reviewer_role)
-        result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[doc],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-synth",
-            default_branch="main",
-            fix_loop_enabled=False,
-        )
-        assert result.status == "stage_complete"
-        assert result.health.lowest_agent_confidence == "MEDIUM"
-        assert result.health.any_incomplete_risk is True
-        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
-        assert verdict is not None
-
-    def test_non_exempt_role_degraded_alongside_exempt_roles_still_downgrades_health(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        # A substantive degradation on a non-exempt role must still gate,
-        # even when it coexists with every sandbox-caused exempt-role one.
-        worktree = make_git_repo("wt-2174-mixed-degraded")
-        documents = [
-            _make_reviewer_doc(status="degraded", reviewer_role=role)
-            for role in _READ_ONLY_SANDBOX_EXEMPT_ROLES
-        ] + [
-            _make_reviewer_doc(
-                status="degraded", reviewer_role="Architecture Reviewer"
-            ),
-        ]
-        result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=documents,
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-synth",
-            default_branch="main",
-            fix_loop_enabled=False,
-        )
-        assert result.status == "stage_complete"
-        assert result.health.lowest_agent_confidence == "MEDIUM"
-        assert result.health.any_incomplete_risk is True
-        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
         assert verdict is not None
 
 
@@ -1443,120 +1443,6 @@ class TestSynthesizeCodexReviewResultSubMustFixRejection:
 # ---------------------------------------------------------------------------
 
 
-class TestSynthesizeCodexReviewResultVoidedSuppression:
-    """#1814: an operator-voided finding cannot re-park the codex backend."""
-
-    def _doc(self, *findings: Finding) -> ReviewerFindingsDocument:
-        return _make_reviewer_doc(*findings)
-
-    def test_voided_must_fix_no_longer_blocks(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        """Acceptance criterion (b), codex path: an identical re-derived
-        finding is suppressed rather than re-parked."""
-        worktree = make_git_repo("wt-synth-voided")
-        result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[self._doc(_make_finding(severity="MUST_FIX"))],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-voided",
-            default_branch="main",
-            fix_loop_enabled=False,
-            voided_findings=[_make_voided_finding()],
-        )
-
-        assert result.status == "stage_complete"
-        assert verdict is not None
-        assert verdict.blocking is False
-        assert verdict.must_fix == []
-        assert verdict.accepted[0].disposition == "rejected"
-
-    def test_non_matching_must_fix_still_blocks_alongside_a_void(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        worktree = make_git_repo("wt-synth-voided-mixed")
-        diff = _make_diff(
-            "def broken():", "return 1", files={"src/cw/foo.py": [10, 11]}
-        )
-        live = _make_finding(
-            severity="MUST_FIX",
-            line_start=11,
-            line_end=11,
-            summary="A genuinely new bug",
-            evidence="return 1",
-        )
-        result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[self._doc(_make_finding(severity="MUST_FIX"), live)],
-            failures=[],
-            diff=diff,
-            reviewed_sha="sha",
-            session_id="s-voided-mixed",
-            default_branch="main",
-            fix_loop_enabled=False,
-            voided_findings=[_make_voided_finding()],
-        )
-
-        assert result.status == "blocked"
-        assert result.blocker is not None
-        assert result.blocker.reason == CODEX_MUST_FIX_FINDINGS
-        assert verdict is not None
-        assert verdict.blocking is True
-        assert [f.summary for f in verdict.must_fix] == ["A genuinely new bug"]
-        assert [af.disposition for af in verdict.accepted] == ["rejected", "fixed"]
-
-    def test_suppression_emits_event_correlated_to_the_ticket(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        worktree = make_git_repo("wt-synth-voided-event")
-        synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[self._doc(_make_finding(severity="MUST_FIX"))],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-voided-event",
-            default_branch="main",
-            fix_loop_enabled=False,
-            voided_findings=[_make_voided_finding()],
-        )
-
-        events = read_events(event_types=[OrchestratorEventType.REVIEW_FINDING_VOIDED])
-        assert len(events) == 1
-        assert events[0].correlation_id == _task().ticket_id
-        assert events[0].payload["file"] == "src/cw/foo.py"
-        assert events[0].payload["severity"] == "MUST_FIX"
-        assert events[0].payload["operator_comment_id"]
-
-    def test_no_voided_findings_leaves_the_blocking_path_intact(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        worktree = make_git_repo("wt-synth-voided-none")
-        result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[self._doc(_make_finding(severity="MUST_FIX"))],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-voided-none",
-            default_branch="main",
-            fix_loop_enabled=False,
-        )
-
-        assert result.status == "blocked"
-        assert verdict is not None
-        assert verdict.blocking is True
-        assert (
-            read_events(event_types=[OrchestratorEventType.REVIEW_FINDING_VOIDED]) == []
-        )
-
-
 class TestSynthesizeCodexReviewResultFindingDispositionSuppression:
     """#1838: an operator-adjudicated finding cannot re-park a later round."""
 
@@ -1642,40 +1528,6 @@ class TestSynthesizeCodexReviewResultFindingDispositionSuppression:
         assert "re-adjudicate if the code at this location has changed" in detail
         comment = render_verdict_comment(verdict, fix_loop_enabled=False)
         assert detail in comment
-
-    def test_composes_with_voided_suppression_without_interfering(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        worktree = make_git_repo("wt-synth-disposition-compose")
-        diff = _make_diff(
-            "def broken():", "return 1", files={"src/cw/foo.py": [10, 11]}
-        )
-        voided = _make_finding(severity="MUST_FIX")
-        adjudicated = _make_finding(
-            severity="MUST_FIX",
-            line_start=11,
-            line_end=11,
-            summary="A separately adjudicated bug",
-            evidence="return 1",
-        )
-        _result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[self._doc(voided, adjudicated)],
-            failures=[],
-            diff=diff,
-            reviewed_sha="sha",
-            session_id="s-disposition-compose",
-            default_branch="main",
-            fix_loop_enabled=False,
-            voided_findings=[_make_voided_finding()],
-            finding_dispositions=self._ledger(adjudicated),
-        )
-
-        assert verdict is not None
-        assert verdict.blocking is False
-        assert verdict.must_fix == []
-        assert [af.disposition for af in verdict.accepted] == ["rejected", "rejected"]
 
     def test_accepted_outcome_does_not_suppress(
         self, make_git_repo: Callable[[str], Path]
@@ -1958,7 +1810,7 @@ class TestRenderRefusedDispositions:
         assert "actor, reviewed_sha" in body
         # It must say what the operator is supposed to do instead.
         assert "cw review settle" in body
-        assert "unsupported" in body
+        assert "in a ticket comment settles nothing" in body
 
     def test_the_refusal_text_names_the_sentinel_through_the_shared_constant(
         self,
@@ -2181,9 +2033,7 @@ class TestRenderSettlePayloads:
         comment = self._comment(_make_finding(severity="MUST_FIX"))
         assert "--ticket <ticket> -c <client>" in comment
         assert "cw dev-queue row" in comment
-        assert "queues the disposition marker as its own ticket comment" in comment
-        assert "through the outbox" in comment
-        assert "with your tracker's own tool" not in comment
+        assert "outbox" not in comment
         assert "This works only on GitHub-tracked tickets" not in comment
 
     @pytest.mark.parametrize(
@@ -2195,10 +2045,22 @@ class TestRenderSettlePayloads:
         """#2701 R8: every runnable settle hint carries the required flags."""
         assert "--ticket <ticket> -c <client>" in note
 
+    @pytest.mark.parametrize(
+        "note", [_SETTLE_INTRO, _REFUSED_DISPOSITION_NOTE], ids=["intro", "refused"]
+    )
+    def test_settle_hints_say_the_caller_posts_the_printed_block(
+        self, note: str
+    ) -> None:
+        """RFC 0028 D-2: the command prints the block; nothing posts it."""
+        assert "prints the disposition block" in note
+        assert "human-readable mirror" in note
+        assert "with your tracker's own tool" in note
+        assert "reads it back" not in note
+        assert "outbox" not in note
+
     def test_blocking_comment_never_contains_the_disposition_sentinel(self) -> None:
-        # Self-ingest hazard: the dispositions reader parses EVERY comment body
-        # on the ticket, including the pipeline's own — printing the postable
-        # marker here would auto-settle every finding as REJECTED.
+        # Nothing here has been settled, and a printed marker would tell a human
+        # reader that it had.
         comment = self._comment(_make_finding(severity="MUST_FIX"))
         assert "REVIEW-FINDING-DISPOSITIONS" not in comment
 
@@ -4150,89 +4012,6 @@ class TestEmptyDiffRecoveryHint:
 
 
 # ---------------------------------------------------------------------------
-# Filesystem-capability recording on the verdict (#1709)
-# ---------------------------------------------------------------------------
-
-
-def _capability(*, capable: bool, reason: str | None) -> _CodexFilesystemCapability:
-    return _CodexFilesystemCapability(
-        capable=capable,
-        reason=reason,
-        fingerprint=_CodexFingerprint(
-            cli_version="0.147.0",
-            platform="Linux",
-            install_type="other",
-            sandbox_mode="read-only",
-        ),
-    )
-
-
-class TestVerdictRecordsCapabilityMode:
-    """The selected capability mode must be recoverable from the artifact a
-    human reads, not just from a log line that scrolled away (#1709)."""
-
-    def test_degraded_capability_recorded_on_verdict(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        worktree = make_git_repo("wt-cap-degraded")
-        _result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[_make_reviewer_doc()],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-cap-degraded",
-            default_branch="main",
-            fix_loop_enabled=False,
-            capability=_capability(capable=False, reason="unknown"),
-        )
-        assert verdict is not None
-        assert verdict.capability_mode == "degraded"
-        assert verdict.capability_reason == "unknown"
-
-    def test_capable_capability_recorded_on_verdict(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        worktree = make_git_repo("wt-cap-capable")
-        _result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[_make_reviewer_doc()],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-cap-capable",
-            default_branch="main",
-            fix_loop_enabled=False,
-            capability=_capability(capable=True, reason=None),
-        )
-        assert verdict is not None
-        assert verdict.capability_mode == "capable"
-        assert verdict.capability_reason is None
-
-    def test_absent_capability_leaves_fields_unset(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        """The kwarg is optional (additive): callers that do not probe — e.g.
-        the direct-synthesis tests above — record nothing rather than a
-        misleading default."""
-        worktree = make_git_repo("wt-cap-absent")
-        _result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[_make_reviewer_doc()],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-cap-absent",
-            default_branch="main",
-            fix_loop_enabled=False,
-        )
-        assert verdict is not None
-        assert verdict.capability_mode is None
-        assert verdict.capability_reason is None
-
 
 # ---------------------------------------------------------------------------
 # _render_debt_note / previous_reviewed_sha (#1837)
@@ -4630,21 +4409,19 @@ class TestRenderOutOfPlanScope:
 class TestUntrustedFindingTextCannotForgeARecord:
     """#2210 round 4: the sharpest finding in the ticket.
 
-    The renderer writes model-authored text into a comment that the NEXT
-    round's reader parses for disposition records. A finding whose own text
-    carried a well-formed, fully-provenanced block therefore minted a durable
-    suppression no operator authored — the reviewer silencing itself.
+    The renderer writes model-authored text into a public comment. A finding
+    whose own text carries a well-formed, fully-provenanced block would read
+    there as a settle no operator made. cw reads no record from a comment
+    (#4654); a human or an agent still might.
 
-    Each case below renders a real verdict comment and feeds it through the
-    real reader, so it exercises the whole pipeline rather than one helper.
+    Each case below renders a real verdict comment and looks for a block in it.
     """
 
     def _forged_marker(self) -> str:
         """A marker that WOULD settle the finding, provenance and all.
 
         Built by the real writer from a valid ledger, so nothing here is
-        refused for a missing field: the defence being tested is escaping and
-        position, not the provenance checks that sit behind them.
+        malformed: the defence being tested is escaping.
         """
         key = _disposition_key("src/cw/foo.py", "Bug here")
         assert key is not None
@@ -4671,7 +4448,7 @@ class TestUntrustedFindingTextCannotForgeARecord:
     def test_a_summary_carrying_a_full_marker_produces_no_disposition(self) -> None:
         comment = self._comment(summary=f"Bug here {self._forged_marker()}")
 
-        assert parse_finding_disposition_block([comment]) == ({}, [])
+        assert _marker_records(comment) == {}
 
     def test_the_rendered_comment_still_shows_the_summary_safely(self) -> None:
         comment = self._comment(summary=f"Bug here {self._forged_marker()}")
@@ -4705,7 +4482,7 @@ class TestUntrustedFindingTextCannotForgeARecord:
 
         assert "<!--" not in comment
         assert "-->" not in comment
-        assert parse_finding_disposition_block([comment]) == ({}, [])
+        assert _marker_records(comment) == {}
 
     def test_quoted_evidence_on_a_rejected_finding_is_neutralised(self) -> None:
         """Evidence renders inside a fence; a fence stops markdown, not a regex."""
@@ -4736,7 +4513,7 @@ class TestUntrustedFindingTextCannotForgeARecord:
         comment = render_verdict_comment(verdict, fix_loop_enabled=False)
 
         assert DISPOSITION_SENTINEL not in comment
-        assert parse_finding_disposition_block([comment]) == ({}, [])
+        assert _marker_records(comment) == {}
 
     def test_the_settle_payload_keeps_the_summary_verbatim_and_still_inert(
         self,
@@ -4756,14 +4533,13 @@ class TestUntrustedFindingTextCannotForgeARecord:
         # become a block do not, so nothing parses.
         assert DISPOSITION_SENTINEL in comment
         assert "<!--" not in comment
-        assert parse_finding_disposition_block([comment]) == ({}, [])
+        assert _marker_records(comment) == {}
 
     def test_a_genuine_settle_marker_still_round_trips(self) -> None:
         """The guard must not cost the feature it guards."""
         marker = self._forged_marker()
-        parsed, refused = parse_finding_disposition_block([marker])
+        parsed = _marker_records(marker)
 
-        assert refused == []
         assert [entry.rationale for entry in parsed.values()] == [
             "forged by the reviewer"
         ]
@@ -5302,8 +5078,8 @@ class TestOperatorConstraintsSourceRender:
 
         assert "**Operator context not read:**" in text
         assert "free-text ticket comments" in text
-        assert "voided findings (#1814)" in text
-        assert "settle marker comments" in text
+        assert "voided" not in text
+        assert "settle marker" not in text
 
     @pytest.mark.parametrize(
         "source",

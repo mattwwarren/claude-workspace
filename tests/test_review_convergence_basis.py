@@ -99,6 +99,8 @@ def test_basis_full_reason_values_are_the_r6_list() -> None:
         "backend_changed",
         "engine_changed",
         "not_a_loop_round",
+        "loop_reentry",
+        "loop_baseline_mismatch",
     }
 
 
@@ -294,6 +296,59 @@ def test_rule11_real_commits_give_delta(repo: Path) -> None:
     assert basis == EngineRoundBasis(
         mode="delta", prior_head=first, prior_round=1, diff_base=SHA_A
     )
+
+
+def _stored_delta_ledger(first: str) -> ConvergenceLedger:
+    """A ledger whose one round echoed a basis carrying the ledger's base."""
+    ledger, _ = record(
+        fresh_ledger(diff_base=SHA_A),
+        real_fix(),
+        sha=first,
+        basis=_full(BasisFullReason.FIRST_ROUND, diff_base=SHA_A),
+    )
+    return ledger
+
+
+def _delta_at(first: str) -> EngineRoundBasis:
+    return EngineRoundBasis(
+        mode="delta", prior_head=first, prior_round=1, diff_base=SHA_A
+    )
+
+
+def test_after_read_skips_the_due_and_same_head_rules(repo: Path) -> None:
+    first = _commit(repo, "one")
+    ledger = _stored_delta_ledger(first)
+
+    # A dirty round at the head: next_action is "fix", so the due rule fires.
+    read = LedgerRead(ledger, None)
+    default = derive_round_basis(read, worktree=repo, head=first).basis
+    after = derive_round_basis(read, worktree=repo, head=first, after_read=True).basis
+    assert default == _full(BasisFullReason.NOT_A_LOOP_ROUND, SHA_A)
+    assert after == _delta_at(first)
+
+    # A same-tip release is "loop_round" again, so same_head fires.
+    released = ledger.model_copy(
+        update={
+            "status": "in_progress",
+            "releases": [_stop_release(round_number=len(ledger.rounds), sha=first)],
+        }
+    )
+    read = LedgerRead(released, None)
+    default = derive_round_basis(read, worktree=repo, head=first).basis
+    after = derive_round_basis(read, worktree=repo, head=first, after_read=True).basis
+    assert default == _full(BasisFullReason.SAME_HEAD, SHA_A)
+    assert after == _delta_at(first)
+
+
+def test_after_read_keeps_the_trust_rules(repo: Path) -> None:
+    first = _commit(repo, "one")
+    ledger, _ = record(fresh_ledger(), real_fix(), sha=first)
+
+    basis = derive_round_basis(
+        LedgerRead(ledger, None), worktree=repo, head=first, after_read=True
+    ).basis
+
+    assert basis == _full(BasisFullReason.BASE_CHANGED)
 
 
 def test_full_basis_carries_the_ledger_diff_base(repo: Path) -> None:

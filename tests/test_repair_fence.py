@@ -12,18 +12,32 @@ the clean sha.
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from cw.models import QueueItemStatus, resolve_feature_branch
+from cw.large_tier_release import row_attestation
+from cw.models import (
+    ClientConfig,
+    QueueItemStatus,
+    TicketTask,
+    resolve_feature_branch,
+)
 from cw.models.client import ReviewConfig
+from cw.models.orchestrator_config.lane import LaneConfig
 from cw.reconcile.review_recipes.repair_fence import (
     FenceSnapshot,
     build_fence_snapshot,
     evaluate_repair_fence,
 )
-from cw.review_approval import APPROVAL_NOT_REQUIRED, APPROVAL_RECORDED, APPROVAL_STALE
+from cw.review_approval import (
+    APPROVAL_ATTESTED,
+    APPROVAL_MISSING,
+    APPROVAL_NOT_REQUIRED,
+    APPROVAL_RECORDED,
+    APPROVAL_STALE,
+)
 from cw.review_convergence import load_ledger
 from cw.worktree import worktree_path_for
 from tests._review_approval_helpers import (
@@ -32,6 +46,7 @@ from tests._review_approval_helpers import (
     head,
     make_approval_repo,
 )
+from tests._review_attestation_helpers import attestation_for
 from tests._review_convergence_helpers import (
     REMAP_NEW_SHA,
     REMAP_OLD_SHA,
@@ -161,6 +176,148 @@ def test_history_rewrite_fails_large_tier_ancestry(
 
     assert verdict.passed is False
     assert verdict.approval_token == APPROVAL_STALE
+
+
+# --- large_tier_release (#4209) ----------------------------------------------
+
+_ENGINE = "code-review"
+
+
+def _release_client(tmp_path: Path, lane_release: str | None) -> ClientConfig:
+    return ClientConfig.model_validate(
+        {
+            "name": "acme",
+            "workspace_path": tmp_path,
+            "default_branch": "main",
+            "review": ReviewConfig.model_validate(
+                {"convergence": "clean", "engine": {"skill": _ENGINE}}
+            ),
+            "lanes": [LaneConfig(name="default", large_tier_release=lane_release)],
+        }
+    )
+
+
+def _attested_task(repo: ApprovalRepo, **att_fields: object) -> TicketTask:
+    fields: dict[str, object] = {
+        "engine": _ENGINE,
+        "written_at": datetime.now(UTC),
+        "ticket_id": TICKET_ID,
+        "client": "acme",
+    }
+    fields.update(att_fields)
+    return _make_task(
+        ticket_id=TICKET_ID,
+        scope_hint="large",
+        lane="default",
+        worktree_path=repo.worktree,
+        review_attestation=attestation_for(repo.approved, **fields),
+    )
+
+
+def _release_verdict(
+    repo: ApprovalRepo, tmp_path: Path, lane_release: str | None, **att_fields: object
+) -> tuple[FenceSnapshot, str]:
+    client = _release_client(tmp_path, lane_release)
+    snapshot = build_fence_snapshot(_attested_task(repo, **att_fields), client)
+    verdict = evaluate_repair_fence(
+        snapshot._replace(clean_mode=False),
+        repo=repo.worktree,
+        new_sha=head(repo.worktree),
+        origin_tip=None,
+    )
+    return snapshot, verdict.approval_token
+
+
+def test_snapshot_carries_the_lanes_release_mode(
+    repo: ApprovalRepo, tmp_path: Path
+) -> None:
+    default, _ = _release_verdict(repo, tmp_path, None)
+    attest, _ = _release_verdict(repo, tmp_path, "attestation")
+    off, _ = _release_verdict(repo, tmp_path, "off")
+
+    assert default.large_tier_release == "approval"
+    assert attest.large_tier_release == "attestation"
+    assert off.large_tier_release == "off"
+    assert attest.attestation is not None
+    assert attest.attestation.attestation is not None
+
+
+def test_snapshot_without_an_explicit_release_defaults_to_approval(
+    repo: ApprovalRepo,
+) -> None:
+    assert _snapshot().large_tier_release == "approval"
+    assert _snapshot().attestation is None
+
+
+def test_attestation_lane_passes_an_unapproved_large_head(
+    repo: ApprovalRepo, tmp_path: Path
+) -> None:
+    _, token = _release_verdict(repo, tmp_path, "attestation")
+    assert token == APPROVAL_ATTESTED
+
+
+def test_default_lane_still_parks_the_same_attested_head(
+    repo: ApprovalRepo, tmp_path: Path
+) -> None:
+    _, token = _release_verdict(repo, tmp_path, None)
+    assert token == APPROVAL_MISSING
+
+
+def test_attestation_lane_parks_when_a_condition_fails(
+    repo: ApprovalRepo, tmp_path: Path
+) -> None:
+    _, null_engine = _release_verdict(repo, tmp_path, "attestation", engine=None)
+    _, failed = _release_verdict(repo, tmp_path, "attestation", verdict="FAIL")
+
+    assert null_engine == APPROVAL_MISSING
+    assert failed == APPROVAL_MISSING
+
+
+def test_attestation_lane_parks_a_head_past_the_attested_one(
+    repo: ApprovalRepo, tmp_path: Path
+) -> None:
+    client = _release_client(tmp_path, "attestation")
+    snapshot = build_fence_snapshot(_attested_task(repo), client)
+    git_in(repo.worktree, "commit", "--allow-empty", "-m", "rewritten history")
+
+    verdict = evaluate_repair_fence(
+        snapshot._replace(clean_mode=False),
+        repo=repo.worktree,
+        new_sha=head(repo.worktree),
+        origin_tip=None,
+    )
+
+    assert verdict.passed is False
+    assert verdict.approval_token == APPROVAL_MISSING
+    assert "untolerated_commit" in verdict.detail
+
+
+def test_off_lane_passes_a_large_head_with_no_approval(
+    repo: ApprovalRepo, tmp_path: Path
+) -> None:
+    _, token = _release_verdict(repo, tmp_path, "off")
+    assert token == APPROVAL_NOT_REQUIRED
+
+
+def test_the_attestation_inputs_are_copied_off_the_row_with_no_subprocess(
+    repo: ApprovalRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    def _forbidden(*_a: object, **_kw: object) -> object:
+        msg = "the snapshot must run no subprocess"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(subprocess, "run", _forbidden)
+    monkeypatch.setattr(subprocess, "Popen", _forbidden)
+    client = _release_client(tmp_path, "attestation")
+    task = _attested_task(repo)
+
+    snapshot = build_fence_snapshot(task, client)
+
+    assert snapshot.attestation == row_attestation(
+        task, client, worktree=repo.worktree, base_branch="main"
+    )
 
 
 # --- Step 4.0b (clean mode) -------------------------------------------------

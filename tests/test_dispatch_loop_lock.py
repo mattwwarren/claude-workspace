@@ -11,20 +11,20 @@ from __future__ import annotations
 
 import fcntl
 import json
-import multiprocessing
 import os
+import select
 import signal
+import subprocess
 import sys
-import time
-from typing import TYPE_CHECKING
+import textwrap
 
 import pytest
 
+from cw import config as cw_config
 from cw.config import CMD_KEY, PID_KEY, dispatch_loop_lock, dispatch_loop_lock_file
 from cw.exceptions import DispatchLoopLockedError
-
-if TYPE_CHECKING:
-    from multiprocessing.synchronize import Event as EventType
+from tests._loop_identity_helpers import sighup_disposition
+from tests._shared.workflow_text import _SRC_ROOT
 
 pytestmark = pytest.mark.platform_sensitive
 
@@ -102,49 +102,86 @@ def test_malformed_or_empty_holder_content_falls_back_to_unknown(
         fd.close()
 
 
-def _hold_lock_forever(ready: EventType) -> None:
-    """Child entrypoint: acquire the lock, signal readiness, then block."""
-    with dispatch_loop_lock():
-        ready.set()
-        time.sleep(30)
-
-
-def test_sigkill_leaves_no_stale_lock() -> None:
-    """A SIGKILLed holder leaves no stale lock — the kernel releases flock on death.
-
-    This is the one acceptance-criterion test that genuinely needs a second OS
-    process: flock is released when a process's fd table is torn down, which a
-    thread-based simulation cannot exercise.
-
-    Why ``get_context("fork")`` specifically: ``spawn`` would re-import
-    ``cw.config`` fresh in the child, losing the ``tmp_config_dir`` fixture's
-    monkeypatch of ``DISPATCH_LOOP_LOCK`` and pointing the child at the real
-    ``~/.local/share/cw`` lock path instead of the test's tmp dir. CI's
-    ``test-macos`` job runs this file (it is ``platform_sensitive``), and on
-    macOS ``fork``-based multiprocessing carries known caveats in
-    multi-threaded processes; this repo has no other
-    ``multiprocessing`` usage yet to confirm against. pytest itself does not
-    run multi-threaded by default, so no threads should be alive across this
-    fork -- if this test ever flakes specifically on the macOS CI job, that
-    assumption is the first thing to revisit.
+# The holder runs in a fresh interpreter, not a fork: a forked child inherits the
+# parent's threads and state, and the macOS CI job runs this file (#4350). The
+# child points cw.config at the test's paths from argv, takes the lock, reports
+# it on stdout and then sleeps until it is killed.
+_HOLD_SCRIPT = textwrap.dedent(
     """
-    ctx = multiprocessing.get_context("fork")
-    ready = ctx.Event()
-    proc = ctx.Process(target=_hold_lock_forever, args=(ready,))
-    proc.start()
+    import sys, time
+    from pathlib import Path
+    import cw.config as config
+    config.STATE_DIR = Path(sys.argv[1])
+    config.DISPATCH_LOOP_LOCK = Path(sys.argv[2])
+    with config.dispatch_loop_lock():
+        print("locked", flush=True)
+        time.sleep(30)
+    """
+)
+_READY_TIMEOUT_S = 10
+
+
+def _kill_holder_and_reacquire(signum: signal.Signals) -> None:
+    """Start a lock holder, end it with *signum*, then take the lock freely.
+
+    These tests genuinely need a second OS process: flock is released when a
+    process's fd table is torn down, which a thread-based simulation cannot
+    exercise. The holder is a ``subprocess`` child with ``PYTHONPATH`` set to
+    this checkout's ``src/``, so it imports the same ``cw`` as the test.
+    """
+    lock_path = dispatch_loop_lock_file()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "PYTHONPATH": str(_SRC_ROOT)}
+    # Pinned because a runner under nohup passes an ignored SIGHUP to the child.
+    with sighup_disposition(signal.SIG_DFL):
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _HOLD_SCRIPT,
+                str(cw_config.STATE_DIR),
+                str(lock_path),
+            ],
+            env=env,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+    assert proc.stdout is not None
     try:
-        assert ready.wait(timeout=10), "child never acquired the lock"
+        readable, _, _ = select.select([proc.stdout], [], [], _READY_TIMEOUT_S)
+        assert readable, "child never acquired the lock"
+        assert proc.stdout.readline().strip() == "locked"
         # The child holds the lock; a same-process acquisition must be denied.
         with pytest.raises(DispatchLoopLockedError), dispatch_loop_lock():
             pass
-        assert proc.pid is not None
-        os.kill(proc.pid, signal.SIGKILL)
+        proc.send_signal(signum)
+        returncode = proc.wait(timeout=10)
     finally:
-        proc.join(timeout=10)
-    assert not proc.is_alive()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+        proc.stdout.close()
+    assert returncode == -signum
     # The kernel released the flock on the child's death — re-acquire freely.
     with dispatch_loop_lock():
         pass
+
+
+def test_sigkill_leaves_no_stale_lock() -> None:
+    """A SIGKILLed holder leaves no stale lock: the kernel releases flock on death."""
+    _kill_holder_and_reacquire(signal.SIGKILL)
+
+
+@pytest.mark.parametrize(
+    "signum",
+    [
+        pytest.param(signal.SIGTERM, id="normal-exit-sigterm"),
+        pytest.param(signal.SIGHUP, id="unexpected-exit-sighup"),
+    ],
+)
+def test_operator_exit_signal_leaves_no_stale_lock(signum: signal.Signals) -> None:
+    """#4421: the next operator can tick after the loop's session ends."""
+    _kill_holder_and_reacquire(signum)
 
 
 _IDENTITY: dict[str, object] = {

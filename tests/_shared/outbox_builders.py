@@ -208,7 +208,7 @@ class GhThread:
 
     def __call__(
         self, argv: Sequence[str], *args: object, **kwargs: object
-    ) -> subprocess.CompletedProcess[object]:
+    ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
         if list(argv[:3]) == ["gh", "issue", "view"]:
             self._script_view(str(argv[3]))
         elif list(argv[:3]) == ["gh", "issue", "comment"]:

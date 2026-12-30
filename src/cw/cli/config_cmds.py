@@ -67,8 +67,9 @@ def _emit_lane_config_changed(
 ) -> None:
     """Record one ``lane.config_changed`` audit event for an applied change.
 
-    Shared by ``cw lane set`` (``lane`` = the lane name) and the client-ceiling
-    branch of ``cw config concurrency set|clear`` (``lane`` = None), #2697.
+    Shared by ``cw lane set`` (``lane`` = the lane name), the client-ceiling
+    branch of ``cw config concurrency set|clear`` (``lane`` = None), #2697, and
+    ``cw guided apply|undo`` (either), #4424.
     *changes* maps each changed key to ``[old, new]``, None meaning unset.
 
     Called after the config file was replaced and its lock released, as
@@ -91,11 +92,11 @@ def _emit_lane_config_changed(
             changes,
             exc_info=True,
         )
-        target = (
-            f"the dispatch ceiling of client '{client}'"
-            if lane is None
-            else f"lane '{lane}' of client '{client}'"
-        )
+        target = f"client '{client}'"
+        if lane is not None:
+            target = f"lane '{lane}' of {target}"
+        elif _CEILING_KEY in changes:
+            target = f"the dispatch ceiling of {target}"
         summary = ", ".join(
             f"{key}: {_render_config_value(old)} -> {_render_config_value(new)}"
             for key, (old, new) in changes.items()

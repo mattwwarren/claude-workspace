@@ -24,7 +24,8 @@ grown to 951 lines, into focused submodules:
   contract (0 verdict, 3 backend down, 4 round failed on a healthy backend).
 - ``constrain`` — the ``cw review constrain`` command (#2964): records a
   binding operator constraint on the dev-queue row, which the codex review
-  prompt and fix loop read on every tracker, and prints a mirror comment.
+  prompt, the codex fix loop and IMPL (operator directions) read on every
+  tracker, and prints a mirror comment.
   Append-only (retraction is tracked in #2968).
 - ``converge`` — the ``cw review converge`` group (#2787) and its ledger
   subcommands (``config``, ``init``, ``suppress``, ``record-round``,
@@ -38,15 +39,19 @@ grown to 951 lines, into focused submodules:
   cw-recorded ``delta`` round over only the conflict resolution of a
   default-branch merge. ``converge_basis`` (#4112) holds ``basis``, the
   read-only built-in round basis that ``record-round`` re-derives.
+  ``converge_roster`` (#4113) holds ``roster``, the read-only delta round
+  roster, open findings and instructions.
   ``converge_confirm`` (#3042) holds the engine-confirm
   seam ``record-round`` calls: the ``-c``/``--ticket`` options, the
   findings-form refusal, the confirm verdict's decisions, the debt filing of
   deferred confirm SHOULD_FIX findings and the ``review.confirm_escalated``
   event. It registers no command (``converge`` imports it).
-- ``_settle_store`` — ``settle``'s tracker-aware row write (#2701): record
-  the ledger on the dev-queue row, degrade to mirror-only on a GitHub-tracked
-  client when the row cannot be recorded, fail on every other tracker. No
-  command of its own, so it needs no registration import below.
+- ``_row_suppression`` — applies the dev-queue row's finding dispositions to a
+  verdict (#4654), for ``check-voided`` and ``adjudicate``'s row-backed engine
+  rejects. No command of its own.
+- ``_settle_store`` — ``settle``'s row write (#2701): record the ledger on the
+  dev-queue row, or fail on every tracker. No command of its own, so it needs no
+  registration import below.
 - ``debt`` — the ``cw review debt`` group (#3041, RFC 0017 D-7): ``file``,
   ``emit``, ``record`` and ``link-pr``, plus :func:`run_debt_filing`, the
   review-debt filing hook ``adjudicate`` calls after it writes the artifact.
@@ -65,9 +70,8 @@ grown to 951 lines, into focused submodules:
 - ``signoff`` — the ``cw review signoff render`` command (#3043, RFC 0017 II2):
   composes the ``## Review sign-off`` PR-body section (``cw.review_signoff``).
   Never calls ``gh``; prints the new body for the caller's single edit.
-- ``voided`` — the ``cw review check-voided`` command (#1814) and its
-  unmatched-new-entry check (#2319). Split out of ``commands`` once that check
-  would have pushed it past the module-size ceiling.
+- ``voided`` — the ``cw review check-voided`` command (#1814): suppresses the
+  findings the dev-queue row settles (#4654).
 
 The per-command behavioral prose the flat module's docstring carried now lives
 on the submodule that owns that command. Importing the command submodules below
@@ -90,6 +94,7 @@ from cw.cli.review import (  # noqa: F401  (command registration side effects)
     converge_basis,
     converge_confirm,
     converge_delta,
+    converge_roster,
     converge_tip,
     debt,
     decided,

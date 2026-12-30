@@ -13,7 +13,6 @@ from __future__ import annotations
 import ast
 import json
 import os
-import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -26,17 +25,12 @@ from cw.review_convergence._merge_tolerance import TIP_CHECK_BUDGET_SECONDS
 from tests import _review_monitor_helpers as rm_helpers
 from tests._shared.git_repos import _clean_git_env
 from tests._shared.guard_fences import substitute_fence_placeholders
+from tests._shared.skip_markers import requires_jq
 from tests._shared.workflow_text import _appendix, _cmd
 from tests.test_auto_dev_preflight_resolutions import _after
 
 _ROOT = Path(__file__).resolve().parent.parent
 _PROBE = "cw worktree merge-probe"
-
-# Skip only off CI: a CI runner without jq must fail, not silently pass unrun.
-requires_jq = pytest.mark.skipif(
-    shutil.which("jq") is None and not os.environ.get("CI"),
-    reason="jq not installed",
-)
 
 #: Every source file that really spawns ``git merge-tree``: path ->
 #: (the name ADR-0022 must carry, why it is allowlisted).
@@ -1202,8 +1196,8 @@ _RESIDUAL = (
     "Layer C re-checks only while `test (ubuntu-latest, 3.13)` is still running,"
     " and Layer B only when the PR is armed after the cut.",
     "A PR armed before the cut whose `test` job had already finished green is not"
-    " re-checked by anything: when `test (macos-latest, 3.13)` or `gate-changelog`"
-    " finishes after the cut, GitHub merges it with the pre-cut result",
+    " re-checked by anything: when `gate-changelog` finishes after the cut,"
+    " GitHub merges it with the pre-cut result",
     "The window runs from the end of `test`'s last step to the merge, which is"
     " minutes, not seconds, and it widens by however long the last required check"
     " finishes after `test`.",
@@ -1325,8 +1319,8 @@ class TestReleaseCutException:
         for sentence in _RESIDUAL:
             assert (sentence in runbook, sentence in playbook) == (True, True)
 
-    def test_readme_and_workflow_readme_rows(self) -> None:
-        readme = _read("README.md")
+    def test_command_reference_and_workflow_readme_rows(self) -> None:
+        reference = _read("docs/command-reference.md")
         assert (
             "| `cw worktree changelog-sync --base <b>` | After a release cut, merge"
             " `origin/<b>` into HEAD and re-home the branch's CHANGELOG bullets under"
@@ -1334,8 +1328,8 @@ class TestReleaseCutException:
             " refused for a rebuild refusal, a branch that already contains"
             " `origin/<b>`, an in-progress merge or a dirty tree: read `state`) / 3"
             " (unavailable); never fetches |"
-        ) in readme
-        assert readme.index("`cw worktree merge-probe") < readme.index(
+        ) in reference
+        assert reference.index("`cw worktree merge-probe") < reference.index(
             "`cw worktree changelog-sync --base <b>`"
         )
         workflows = _flat(_read(".github/workflows/README.md"))
@@ -1381,17 +1375,17 @@ class TestUnionConflictDocs3861:
         ) in runbook
         assert "has already been tried once" not in runbook
 
-    def test_readme_sibling_row_follows_the_pinned_row(self) -> None:
-        readme = _read("README.md")
+    def test_command_reference_sibling_row_follows_the_pinned_row(self) -> None:
+        reference = _read("docs/command-reference.md")
         pinned = "| `cw worktree changelog-sync --base <b>` | After a release cut"
         sibling = (
             "| `cw worktree changelog-sync --base <b> --union-conflict` | Opt-in,"
             " non-default base only"
         )
-        assert pinned in readme
-        assert sibling in readme
-        assert readme.index(pinned) < readme.index(sibling)
-        assert "`disposition` is `default_branch_base`" in readme
+        assert pinned in reference
+        assert sibling in reference
+        assert reference.index(pinned) < reference.index(sibling)
+        assert "`disposition` is `default_branch_base`" in reference
 
     def test_adr_header_and_amendment_section(self) -> None:
         adr = _read(_ADR_0022)

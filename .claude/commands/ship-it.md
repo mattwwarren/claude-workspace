@@ -2,6 +2,7 @@
 description: "Ship the current branch as a PR with auto-merge enabled (claude-workspace project ship-it)"
 argument-hint: "[--base <branch>] [--title <value>]"
 allowed-tools: ["Bash", "Read", "Write"]
+project-scope: true
 ---
 
 # Ship It (claude-workspace)
@@ -40,6 +41,12 @@ fi
 ## Step 2: Confirm branch is pushed
 
 ```bash
+GATE_JOB=""
+for candidate in .claude/scripts/gate_job.py scripts/gate_job.py "$HOME/.claude/scripts/gate_job.py"; do
+  if [ -r "$candidate" ]; then GATE_JOB="$candidate"; break; fi
+done
+if [ -n "$GATE_JOB" ] && ! python3 "$GATE_JOB" --help >/dev/null 2>&1; then GATE_JOB=""; fi
+echo "GATE_JOB=$GATE_JOB"
 BRANCH=$(git branch --show-current)
 # #3222: an opt-in pre-push hook (diff-cover, ~13 min) runs after git has opened
 # its ssh connection; an idle connection is dropped. Add a keepalive only when
@@ -56,8 +63,22 @@ if [ -n "$SSH_HOST" ] && [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "${GIT_SSH:-}" ] 
    && [ "$(ssh -G "$SSH_HOST" 2>/dev/null | awk '$1=="serveraliveinterval"{print $2}')" = "0" ]; then
   export GIT_SSH_COMMAND="ssh -o ServerAliveInterval=20 -o ServerAliveCountMax=6"
 fi
-git push -u origin "$BRANCH" 2>&1
+if [ -n "$GATE_JOB" ]; then
+  python3 "$GATE_JOB" run --name push --command "git push -u origin $(printf '%q' "$BRANCH") 2>&1"
+else
+  git push -u origin "$BRANCH" 2>&1
+fi
 ```
+
+The push runs as a gate job, which has no time limit (Worker Execution Discipline rule 8 in `.claude/commands/auto-dev.md`): the job inherits the keepalive export above. Give the call, and every poll it asks for, a Bash tool `timeout` of at least 200000. Exit 75 from this fence is not a push failure: it comes with a `CW_GATE_JOB_` marker line that says what to run next (for `CW_GATE_JOB_PENDING`, run the printed command again). The `CW_GATE_JOB_DONE` line is the only verdict; at this push site its `exit=`, or a `CW_GATE_JOB_STALE` line's, is the push's exit status. On exit 0, confirm the push landed:
+
+```bash
+BRANCH=$(git branch --show-current)
+git fetch origin "$BRANCH"
+test "$(git rev-parse origin/"$BRANCH")" = "$(git rev-parse HEAD)"
+```
+
+Before any new push start (after a LOST, COLLECTED or STALE line or an errored call), and on `CW_GATE_JOB_NOT_RUN`, run that fetch-and-compare first: equal means the push landed, so go on to Step 3 with no second push. `CW_GATE_JOB_NOT_RUN` with `origin/<branch>` still behind: BLOCK with `reason: gate_not_run`, `gate: "Step 8 ship-it: push"` and the marker line in `details`, and create no PR. Only an empty `GATE_JOB=` line, or a start call that printed `CW_GATE_JOB_ERROR ... job=none` with no earlier line naming a job, allows a plain push: the empty line takes the `else` branch by itself, and after `job=none` run `git push -u origin "$(git branch --show-current)" 2>&1` on its own, with the Bash tool `timeout` 600000.
 
 The keepalive export is skipped when any ssh setting already exists (`GIT_SSH_COMMAND`, `GIT_SSH`, `core.sshCommand`, or a user `ssh -G` `serveraliveinterval` other than 0). It is a no-op for non-ssh remotes and for workers with no pre-push hook. It never changes the force-push rule. A user-less scp-style remote (`example.test:o/r.git`) is not recognized and gets no automatic keepalive; the `~/.ssh/config` stanza in CLAUDE.md covers that case.
 
@@ -132,8 +153,21 @@ if [ -f .claude/cw-context.json ]; then
   TICKET_ID=$(jq -r '.ticket_id // empty' .claude/cw-context.json 2>/dev/null)
   if printf '%s' "$TICKET_ID" | grep -qE '^[0-9]+$'; then
     CLOSES_TRAILER="Closes #${TICKET_ID}"
+    if grep -qxF '**PR link:** refs' .cw/plan.md 2>/dev/null; then
+      CLOSES_TRAILER="Refs #${TICKET_ID}"
+    fi
   fi
 fi
+```
+
+The plan line `**PR link:** refs` is for a ticket that must stay open after this PR
+merges. It must be the whole line.
+
+When `.cw/plan.md` has a `## PR Description Notes` section, print it so it can go into
+the PR body:
+
+```bash
+sed -n '/^## PR Description Notes$/,/^## /{/^## /!p;}' .cw/plan.md 2>/dev/null
 ```
 
 Echo each variable's final state so it lands in the agent's context before it's used to compose the PR body:
@@ -208,7 +242,7 @@ EXTRA_LABEL_ARGS=""
      EXTRA_LABEL_ARGS="--label no-changelog"
      ```
 
-Author the fully-rendered PR body via the **Write tool** — see CLAUDE.md's **Agent File Operations** rule — to `.cw/pr-body.md`, substituting the `$RANGE_BODY` / `$CLOSES_TRAILER` / `$LAST_RESORT_TITLE` values echoed above into this template:
+Author the fully-rendered PR body via the **Write tool** — see CLAUDE.md's **Agent File Operations** rule — to `.cw/pr-body.md`, substituting the `$RANGE_BODY` / `$CLOSES_TRAILER` / `$LAST_RESORT_TITLE` values echoed above into this template. `$PLAN_PR_NOTES` is the plan's `## PR Description Notes` section printed above, under a `## Notes` heading; leave it out when the plan has none:
 
 ```markdown
 ## Summary
@@ -221,6 +255,8 @@ $RANGE_BODY
 - [ ] mypy — zero type errors
 - [ ] pytest — 100% pass rate
 - [ ] No regressions in dispatch, reconcile, or other affected modules
+
+$PLAN_PR_NOTES
 
 ${CLOSES_TRAILER}
 ${LAST_RESORT_TITLE:+
@@ -286,7 +322,7 @@ If the Bash call running the block above is itself denied by the auto-mode permi
 
 `--head-sha` is the local `HEAD` just pushed; `arm-automerge` passes it to `gh pr merge --match-head-commit`, tying the arm to that verified SHA at arm time (closing the verify-to-arm window). If the PR head differs, gh refuses, `arm-automerge` exits 1 and its `gh_stderr` carries gh's message: BLOCK with it verbatim, never treat it as a skip.
 
-Exit 2 from `check-automerge-allowed` or `arm-automerge` can also mean `.claude/project-config.yaml` exists but `pr.auto_merge` cannot be determined (fail closed, #2581): no `gh` call was made and the stderr names the reason, so quote it in the BLOCK.
+Exit 2 from `check-automerge-allowed` or `arm-automerge` can also mean `.claude/project-config.yaml` exists but `pr.auto_merge` cannot be determined (fail closed): no `gh pr merge` call was made and the stderr names the reason, so quote it in the BLOCK.
 
 If `check-automerge-allowed` permits arming and `arm-automerge` exits 1 after its bounded retries, BLOCK with the wording above — the PR exists but auto-merge isn't on; don't silently leave it unset. Quote the JSON `gh_stderr` verbatim; when it is empty, say gh exited 0 but `autoMergeRequest` read back null. Exit 2 is an invocation error, not a gh failure: BLOCK with the invocation-error wording and do not retry. Exit 3 means the script itself saw `pr.auto_merge: false`: leave PR #$PR_NUMBER open and do not BLOCK. If `check-automerge-allowed` reports disallowed, this is expected, deliberate repo state, not a failure — do not BLOCK.
 

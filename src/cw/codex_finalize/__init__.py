@@ -1,10 +1,10 @@
 """The codex FINALIZE stage executor (#3062, RFC 0018 C3).
 
 ``cw codex run --stage finalize`` runs :func:`run_finalize_stage_and_complete`.
-The hybrid design: one READ_ONLY ``codex exec`` turn returns a strict ``-o``
-document with the judgement text only (PR title, PR body and operator-override
-section text); cw does every mechanical or ordering-critical
-step in Python, outside the sandbox: the MUST_FIX override check, the
+The hybrid design: one ``codex exec`` turn, told to write nothing, returns a
+strict ``-o`` document with the judgement text only (PR title, PR body and
+operator-override section text); cw does every mechanical or ordering-critical
+step in Python, outside the turn: the MUST_FIX override check, the
 Detector Guard, Step 4.0/4.0b (re-run immediately before the arm), the Step
 4a merge gate, the quality gates, the push, PR create or reuse, the
 mergeability check, Step 4d (the review-debt re-file, the adjudication, override
@@ -16,7 +16,7 @@ the PR-link comment, the cw-stamped sentinel and the stage events.
 
 Submodules:
 
-- ``_argv`` — the fixed read-only argv and its policy check.
+- ``_argv`` — the turn's launch policy check.
 - ``_prompt`` — the rendered contract plus cw's injected sections.
 - ``cw.stage_verification.finalize_result`` — the turn document, the block value and
   the result builders.
@@ -32,14 +32,14 @@ Submodules:
 - ``cw.stage_verification.finalize_review_artifacts`` and
   ``cw.stage_verification.finalize_ui_evidence`` — Step 4d (#3543).
 - ``_post`` — the PR-link comment.
+- ``_ship`` — the ship tail: mergeability, Step 4d, the arm, the verification
+  and the shipped payload (#4174).
 - ``_run`` — the ordered flow.
 """
 
 from cw.codex_finalize._argv import (
-    FINALIZE_READ_ONLY_ARGV,
     FinalizeArgvPolicyError,
-    build_finalize_argv,
-    require_read_only_finalize_argv,
+    require_finalize_approval_argv,
 )
 from cw.codex_finalize._run import run_finalize_stage_and_complete
 from cw.stage_verification.finalize_result import (
@@ -51,14 +51,12 @@ from cw.stage_verification.finalize_result import (
 )
 
 __all__ = [
-    "FINALIZE_READ_ONLY_ARGV",
     "MERGE_CONFLICT_POST_PUSH",
     "PR_ALREADY_TERMINAL",
     "SCOPE_TIER_UNRESOLVABLE",
     "FinalizeArgvPolicyError",
     "FinalizeBlock",
     "FinalizeTurnDocument",
-    "build_finalize_argv",
-    "require_read_only_finalize_argv",
+    "require_finalize_approval_argv",
     "run_finalize_stage_and_complete",
 ]

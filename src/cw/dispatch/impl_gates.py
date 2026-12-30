@@ -82,7 +82,9 @@ def _should_gate_for_unconcluded_finalize_regress_merge(
     docstring for the two branches and the fail-closed polarity. The worktree
     resolves through :func:`cw.worktree.resolve_task_worktree`, as
     ``review_gates`` does, because dispatch never stamps
-    ``task.worktree_path`` on a dispatch-driven row.
+    ``task.worktree_path`` on a dispatch-driven row. Every measurement is a file
+    read, so this may run under ``sessions_lock`` (ADR-0019, #4230); only a
+    reftable repository still runs git, a ticketed exception.
     """
     if task.finalize_regress_branch_head is None:
         return False

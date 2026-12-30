@@ -175,7 +175,8 @@ def _is_regressed_own_branch(task: TicketTask) -> bool:
     REVIEW or FINALIZE.
 
     ``regressed_into_stage`` is the per-arrival marker: spawn success consumes it,
-    so only the first claim after a regress is exempt. The predicate is task-only
+    so only the first claim after a regress is exempt. A plain requeue of an IMPL
+    ``branch_behind_main`` park stamps it again (#4145). The predicate is task-only
     and ignores the found URL; a no-URL result is therefore released for this row
     even though the adopted and review-feedback exemptions still park it (A11).
     """

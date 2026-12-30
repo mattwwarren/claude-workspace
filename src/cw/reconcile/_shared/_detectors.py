@@ -44,7 +44,7 @@ _TOOL_USE_COMMAND_SNIPPET_MAX_CHARS = 80
 # domain belongs exclusively to _unresolved_subagent_spawn_age_seconds /
 # agent_spawn_stamp, because PostToolUse:Agent fires at launch-return, not
 # subagent completion -- a transcript-pairing check would false-fire distress
-# against a still-outstanding subagent spawn. Mirrors spawn.py's
+# against a still-outstanding subagent spawn. Mirrors spawn_hooks.py's
 # _AGENT_TOOL_MATCHER (`^(Agent|Task)$`); duplicated rather than imported
 # because cw.spawn already imports from cw.reconcile (circular), and this is
 # a 2-name set well under PYTHON-PATTERNS.md's <5-line DRY threshold.
@@ -178,7 +178,10 @@ def _redact_and_truncate(text: str) -> str:
 
 
 def _apply_tool_use_block(
-    pending: dict[str, tuple[str, dict[str, object]]], block: dict[str, object]
+    pending: dict[str, tuple[str, dict[str, object]]],
+    block: dict[str, object],
+    *,
+    include_subagent_spawns: bool = False,
 ) -> None:
     """Track or resolve one ``tool_use``/``tool_result`` content block.
 
@@ -187,6 +190,10 @@ def _apply_tool_use_block(
     ``tool_result`` pops its matching ``tool_use_id``. Any other block shape
     is ignored. Extracted from :func:`_detect_dangling_tool_use` to keep that
     function's branch count under the PLR0912 ceiling.
+
+    *include_subagent_spawns* also tracks ``Agent``/``Task`` calls. Only
+    ``cw queue peek`` sets it: it reports what a session waits on, while the
+    reconcile detector must leave subagents to the spawn stamp (#1969).
     """
     block_type = block.get("type")
     if block_type == "tool_use":
@@ -195,7 +202,7 @@ def _apply_tool_use_block(
         if (
             isinstance(tool_id, str)
             and isinstance(name, str)
-            and name not in _SUBAGENT_SPAWNING_TOOL_NAMES
+            and (include_subagent_spawns or name not in _SUBAGENT_SPAWNING_TOOL_NAMES)
         ):
             pending[tool_id] = (name, block)
     elif block_type == "tool_result":

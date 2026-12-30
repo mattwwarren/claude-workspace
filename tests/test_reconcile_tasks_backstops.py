@@ -30,7 +30,6 @@ from cw.models import (
     QueueItemStatus,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -244,12 +243,11 @@ def test_backstops_skip_row_carrying_fix_dispatch_session_id(
     assert load_state().sessions[0].reap_reason is None
 
 
-def test_revert_completed_silent_tasks_skips_user_origin(
+def test_revert_completed_silent_tasks_reverts_worker_without_surface(
     tmp_config_dir: Path,
 ) -> None:
-    """USER origin COMPLETED session + RUNNING task → no revert."""
+    """A completed worker with no surface reverts its running task."""
     sess = _mk_session("user-comp", surface_ref=None, status=SessionStatus.COMPLETED)
-    sess.origin = SessionOrigin.USER
     save_state(CwState(sessions=[sess]))
 
     task = TicketTask(
@@ -261,11 +259,11 @@ def test_revert_completed_silent_tasks_skips_user_origin(
     save_dev_queue(DevQueueStore(tasks=[task]))
 
     reverted = revert_completed_silent_tasks()
-    assert reverted == []
+    assert reverted == ["TKT-UO"]
 
     store = load_dev_queue()
     t = next(t for t in store.tasks if t.ticket_id == "TKT-UO")
-    assert t.status == QueueItemStatus.RUNNING
+    assert t.status == QueueItemStatus.PENDING
 
 
 def test_revert_completed_silent_tasks_skips_non_completed(
@@ -274,7 +272,6 @@ def test_revert_completed_silent_tasks_skips_non_completed(
     """DAEMON ACTIVE/RUNNING/TIMED_OUT session → no revert."""
     for status in (SessionStatus.ACTIVE, SessionStatus.IDLE, SessionStatus.TIMED_OUT):
         sess = _mk_session(f"non-comp-{status}", surface_ref=None, status=status)
-        sess.origin = SessionOrigin.DAEMON
         task = TicketTask(
             ticket_id=f"TKT-{status}",
             client="client-a",
@@ -332,7 +329,6 @@ def test_reconcile_merges_completed_silent_reverts_into_report(
         name="client-a/auto-dev/TKT-TO",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.TIMED_OUT,
         workspace_path=ClientConfig(
             name="client-a", workspace_path=Path("/tmp/ws")
@@ -345,7 +341,6 @@ def test_reconcile_merges_completed_silent_reverts_into_report(
         name="client-a/auto-dev/TKT-CS",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.COMPLETED,
         workspace_path=ClientConfig(
             name="client-a", workspace_path=Path("/tmp/ws")
@@ -392,7 +387,6 @@ def test_reconcile_calls_timed_out_then_completed_silent(
         name="client-a/auto-dev/TKT-IND-TO",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.TIMED_OUT,
         workspace_path=ClientConfig(
             name="client-a", workspace_path=Path("/tmp/ws")
@@ -405,7 +399,6 @@ def test_reconcile_calls_timed_out_then_completed_silent(
         name="client-a/auto-dev/TKT-IND-CS",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.COMPLETED,
         workspace_path=ClientConfig(
             name="client-a", workspace_path=Path("/tmp/ws")
@@ -1038,7 +1031,6 @@ def test_reap_reason_completed_backstop_timed_out(
         name="client-a/auto-dev/BACKSTOP-TO-1",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.TIMED_OUT,
         workspace_path=Path("/tmp/ws"),
         started_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -1076,7 +1068,6 @@ def test_reap_reason_completed_backstop_completed(
         name="client-a/auto-dev/BACKSTOP-C-1",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.COMPLETED,
         workspace_path=Path("/tmp/ws"),
         started_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -1114,7 +1105,6 @@ def test_reap_reason_not_overwritten_by_backstop(
         name="client-a/auto-dev/BACKSTOP-SKIP-1",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.TIMED_OUT,
         workspace_path=Path("/tmp/ws"),
         started_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -1155,7 +1145,6 @@ def test_reap_reason_not_stamped_when_task_already_completed_timed_out(
         name="client-a/auto-dev/BACKSTOP-TO-NOOP-1",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.TIMED_OUT,
         workspace_path=Path("/tmp/ws"),
         started_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -1197,7 +1186,6 @@ def test_reap_reason_not_stamped_when_task_already_completed_completed_silent(
         name="client-a/auto-dev/BACKSTOP-C-NOOP-1",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.COMPLETED,
         workspace_path=Path("/tmp/ws"),
         started_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -1241,7 +1229,6 @@ def test_revert_timed_out_tasks_completes_while_holding_sessions_lock(
         name="client-a/auto-dev/LOCKHELD-1",
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.TIMED_OUT,
         workspace_path=Path("/tmp/ws"),
         started_at=datetime(2026, 1, 1, tzinfo=UTC),

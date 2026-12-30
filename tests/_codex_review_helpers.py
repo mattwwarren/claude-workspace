@@ -12,25 +12,37 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import pytest
 
 from cw.auto_dev_result import Review
-from cw.codex_fix_loop.cycle_restore import REF_ROOT
+from cw.blocked_result import make_blocked
+from cw.changelog_sync import ChangelogSync, SyncState
+from cw.codex_fix_loop.cycle_restore import REF_ROOT, preserve_and_reset
 from cw.codex_fix_loop.duplicate_reader import check_duplicate_reader
+from cw.codex_fix_loop.provenance import (
+    ProvenanceSeed,
+    RepairRecord,
+    ValidProvenance,
+    digest_plan_text,
+    read_provenance,
+)
 from cw.codex_review import _prepare_review_pass, run_review
 from cw.codex_review._shard import plan_prompt_shards, split_diff_by_file
-from cw.codex_runner import CodexRunResult, FakeCodexRunner
+from cw.codex_runner import CodexRunResult
 from cw.config import save_state
 from cw.dev_queue import save_dev_queue
 from cw.gh import is_agent_authored
-from cw.local_runner import make_blocked
 from cw.models import CwState, DevQueueStore, QueueItemStatus, Stage, TicketTask
+from cw.read_only_guard import TurnOwner
 from cw.review_findings import AcceptedFinding, CapturedDiff, ReviewVerdict
 from cw.stage_verification.baseline import CycleBaseline, cycle_touched_paths
+from cw.stage_verification.impl_block import RefusalKind
 from cw.ticket_snapshot import SnapshotContext
+from tests import _git_sandbox
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._shared.git_repos import add_bare_origin, commit_tracked_file, git_in
 from tests._shared.review_builders import _make_diff
@@ -41,12 +53,44 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_fix_loop.provenance import RefusalRecord, RefusedProvenance
     from cw.codex_review import _ReviewPassInputs
     from cw.codex_review._shard import _ShardPlan
     from cw.review_findings import Finding
     from cw.stage_verification.fence import FenceBreach
     from cw.stage_verification.growth import LoopGrowthBudget
     from cw.ticket_snapshot import SnapshotComment, TicketSnapshot
+
+#: The read-only guard owner for direct role-runner calls (#4249).
+TEST_OWNER = TurnOwner(ticket_id="TEST-1", client="test-client")
+
+
+def guard_repo(tmp_path: Path, name: str = "wt") -> Path:
+    """A clean one-commit git repo under *tmp_path*, idempotent per *name*.
+
+    A guarded role turn needs a worktree the read-only guard can snapshot
+    (#4249); a bare ``tmp_path`` is not a repo, and the scratch and state
+    directories under it would read as the turn's own writes.
+    """
+    repo = tmp_path / name
+    if (repo / ".git").exists():
+        return repo
+    repo.mkdir(parents=True, exist_ok=True)
+    git_in(repo, "init", "-b", "main")
+    git_in(repo, "config", "user.email", "test@example.com")
+    git_in(repo, "config", "user.name", "Test")
+    git_in(repo, "commit", "--allow-empty", "-m", "initial")
+    return repo
+
+
+def switch_branch_write(repo: Path) -> None:
+    """A role write the read-only guard cannot restore: a branch change (#4397).
+
+    A write to a plain file is attributable and restored, so a test of the
+    not-restored path uses this one.
+    """
+    git_in(repo, "checkout", "-q", "-B", "stray-branch")
+
 
 # The redacted observed `gh issue view 2633 --json comments` payload (#2633).
 _OBSERVED_COMMENTS_FIXTURE = (
@@ -77,28 +121,22 @@ def rewrite_hook_body(relpath: str, line: str) -> str:
 def _is_fix_argv(argv: list[str]) -> bool:
     """True when *argv* is a fix-cycle ``codex exec`` invocation (#1767).
 
-    Keyed on flags, never on a sandbox value: a reviewer argv always carries
-    ``--output-schema`` and a capability-probe argv always carries
-    ``--skip-git-repo-check``, while the fix argv carries neither. A sandbox
-    literal stops telling them apart once ``reviewer_sandbox_mode`` or
-    ``fix_sandbox_mode`` leaves its default. A negative predicate: a future
-    fourth builder would classify as a fix, which the discriminator pin in
-    ``tests/test_codex_sandbox_argv_defaults.py`` exists to catch.
+    Reviewer argv carries ``--output-schema``. A fix cycle omits it.
     """
     return "--output-schema" not in argv and "--skip-git-repo-check" not in argv
+
+
+def _is_call_fix(call: dict[str, object]) -> bool:
+    """:func:`_is_fix_argv` over a recorded call's ``argv``."""
+    argv = call["argv"]
+    assert isinstance(argv, list)
+    return _is_fix_argv([str(token) for token in argv])
 
 
 def _mk_codex_proc(
     stdout: str = "", returncode: int = 0
 ) -> subprocess.CompletedProcess[str]:
-    """A ``codex --version`` :class:`subprocess.CompletedProcess` double.
-
-    Shared by ``test_codex_executor.py``'s ``TestCodexCapabilityDiagnosis``
-    (binary presence/version probe) and ``test_codex_capability.py``'s
-    fingerprint tests (#1709) — the two probes are different subsystems but
-    build the identical ``CompletedProcess`` shape, so the builder lives here
-    rather than being copied a third time.
-    """
+    """A ``codex --version`` :class:`subprocess.CompletedProcess` double."""
     return subprocess.CompletedProcess(
         args=[], returncode=returncode, stdout=stdout, stderr=""
     )
@@ -310,15 +348,13 @@ class _Sharded(NamedTuple):
     plans: list[_ShardPlan]
 
 
-def _sharded_setup(repo: Path, session_id: str) -> _Sharded:
-    """Warm the capability cache and derive a limit that shards *repo*'s diff."""
+def _sharded_setup(repo: Path) -> _Sharded:
+    """Derive a limit that shards *repo*'s diff."""
     prepared = _prepare_review_pass(
         _task(),
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id=session_id,
     )
     overhead, costs = _shard_limit_inputs(prepared)
     limit = overhead + 2 * max(costs.values())
@@ -383,7 +419,7 @@ _FAILED_RUN = CodexRunResult(returncode=1, stdout="", stderr="boom")
 class _EditingRunner:
     """CodexRunner double whose fix calls edit the worktree (#2877).
 
-    A fix call (argv carries ``workspace-write``) runs the next of *fixes*
+    A fix call (:func:`_is_fix_argv`) runs the next of *fixes*
     against the worktree and succeeds; it never consumes *reviews*. Every other
     call pops the next scripted review result. ``calls`` records each call.
     """
@@ -407,7 +443,7 @@ class _EditingRunner:
         self.calls.append(
             {"argv": list(argv), "timeout": timeout_seconds, "stdin": stdin}
         )
-        if "workspace-write" in argv:
+        if _is_fix_argv(argv):
             self._fixes[self.fix_calls](worktree)
             self.fix_calls += 1
             return _FIX_NOOP
@@ -416,7 +452,7 @@ class _EditingRunner:
     @property
     def review_calls(self) -> list[dict[str, object]]:
         """Every non-fix call, in order."""
-        return [call for call in self.calls if "workspace-write" not in call["argv"]]
+        return [call for call in self.calls if not _is_call_fix(call)]
 
 
 def _install_pre_commit_hook(repo: Path, script: str) -> None:
@@ -461,6 +497,116 @@ def assert_clean_after_refusal(worktree: Path, start_sha: str) -> str:
     ref = refs[-1]
     assert git_in(worktree, "cat-file", "-t", ref) == "commit"
     return ref
+
+
+def refused_provenance(worktree: Path) -> RefusedProvenance:
+    """The provenance record of the ref a refused cycle pinned (RFC 0024 I1).
+
+    Picks the same ref as :func:`assert_clean_after_refusal` and asserts it
+    reads as a valid record.
+    """
+    refs = git_in(
+        worktree, "for-each-ref", "--format=%(refname)", f"{REF_ROOT}/"
+    ).split()
+    assert refs, f"no edit ref pinned under {REF_ROOT}/"
+    read = read_provenance(worktree, refs[-1])
+    assert isinstance(read, ValidProvenance), read
+    return read.record
+
+
+#: The base a hand-built provenance seed names unless a test says otherwise.
+PROVENANCE_BASE = "b" * 40
+_REF_STAMP_FORMAT = "%Y%m%dT%H%M%S%f"
+
+
+def provenance_seed(
+    *,
+    stage: Literal["impl", "fix"] = "impl",
+    base: str = PROVENANCE_BASE,
+    plan_digest: str | None = None,
+    fence: frozenset[str] | None = frozenset({"tracked.py", "new.py"}),
+    kind: RefusalKind = RefusalKind.QUALITY_GATE_RED,
+    diagnostics: str = "lint failed",
+    first_refusal: RefusalRecord | None = None,
+    repair: RepairRecord | None = None,
+    final_kind: RefusalKind | None = None,
+    merge_head: str | None = None,
+) -> ProvenanceSeed:
+    """A hand-built :class:`ProvenanceSeed` (RFC 0024 I1/I2 tests).
+
+    ``plan_digest=None`` digests the text ``"the plan"``; a test that wants a
+    ``None`` digest builds the seed itself.
+    """
+    return ProvenanceSeed(
+        stage=stage,
+        base=base,
+        plan_digest=digest_plan_text("the plan")
+        if plan_digest is None
+        else plan_digest,
+        fence=fence,
+        kind=kind,
+        diagnostics=diagnostics,
+        first_refusal=first_refusal,
+        repair=RepairRecord() if repair is None else repair,
+        final_kind=final_kind,
+        merge_head=merge_head,
+    )
+
+
+def preserve_ref(
+    repo: Path,
+    seed: ProvenanceSeed | None = None,
+    *,
+    reason: str = "impl_failed",
+    ticket: str = "T-1",
+    client: str = "C-1",
+) -> str:
+    """Pin *repo*'s dirty tree through ``preserve_and_reset``; return the ref."""
+    result = preserve_and_reset(
+        repo,
+        review_artifacts=frozenset(),
+        ticket=ticket,
+        client=client,
+        cycle=0,
+        reason=reason,
+        provenance=lambda: provenance_seed() if seed is None else seed,
+    )
+    assert result is not None
+    assert result.restored is True
+    assert result.ref is not None
+    return result.ref
+
+
+def forge_ref(
+    repo: Path,
+    ref: str,
+    message: str,
+    name: str,
+    *,
+    ticket: str = "T-1",
+    stamp: str | None = None,
+) -> str:
+    """Pin a copy of *ref*'s commit carrying *message*; return the new ref.
+
+    The ref ends in a ``cycle_restore``-style stamp (now, unless *stamp* is
+    given), so the newest-ref lookup sees it.
+    """
+    sha = _git_sandbox.run(
+        "commit-tree",
+        f"{ref}^{{tree}}",
+        "-p",
+        f"{ref}^1",
+        "-p",
+        f"{ref}^2",
+        "-F",
+        "-",
+        cwd=repo,
+        stdin=message,
+    ).stdout.strip()
+    when = stamp or datetime.now(UTC).strftime(_REF_STAMP_FORMAT)
+    new_ref = f"{REF_ROOT}/{ticket}/{name}-{when}"
+    git_in(repo, "update-ref", new_ref, sha)
+    return new_ref
 
 
 def _stage_merge_from_other_branch(
@@ -559,12 +705,14 @@ def _snapshot_comment(index: int, comment: dict[str, object]) -> SnapshotComment
     author = comment.get("author")
     login = author.get("login") if isinstance(author, dict) else None
     body = str(comment.get("body") or "")
+    association = comment.get("authorAssociation", "OWNER")
     return make_comment(
         str(comment.get("id") or f"c{index}"),
         body=body,
         author_id=login if isinstance(login, str) else None,
         created_at=str(comment.get("createdAt") or ""),
         agent_authored=is_agent_authored(body),
+        author_association=association if isinstance(association, str) else None,
     ).model_copy(update={"author": login if isinstance(login, str) else None})
 
 
@@ -576,11 +724,19 @@ def snapshot_of(comments: list[dict[str, object]]) -> TicketSnapshot:
 
 
 def thread_of(
-    comments: list[dict[str, object]] | None, *, github: bool = True
+    comments: list[dict[str, object]] | None,
+    *,
+    github: bool = True,
+    holds_claims: bool | None = None,
 ) -> tuple[TicketSnapshot | None, SnapshotContext]:
-    """``(snapshot, ctx)`` for a loader call; ``None`` comments is no snapshot."""
+    """``(snapshot, ctx)`` for a loader call; ``None`` comments is no snapshot.
+
+    *holds_claims* follows *github*: off GitHub is a declared other tracker, and
+    ``github=False, holds_claims=True`` is a client with no declared tracker.
+    """
     snapshot = None if comments is None else snapshot_of(comments)
-    return snapshot, SnapshotContext(github=github)
+    reads_gh = github if holds_claims is None else holds_claims
+    return snapshot, SnapshotContext(github=github, holds_claims=reads_gh)
 
 
 def login_context(
@@ -597,14 +753,23 @@ def _serve_comments(
     login: str | None = SERVED_LOGIN,
     github: bool = True,
     operator_ids: tuple[str, ...] = (),
+    holds_claims: bool | None = None,
+    body: str = "",
+    body_association: str | None = "OWNER",
 ) -> ServedSnapshot:
     """Serve *comments* as the ticket snapshot of every review pass and the loop.
 
     *comments* are legacy GitHub comment dicts, authored by their own login;
     ``None`` means no readable snapshot. The returned context resolves to the
     built snapshot; the fix loop takes its constraints from cycle 0's value.
+    *holds_claims* is as for :func:`thread_of`; *body* and *body_association*
+    are the ticket body and its author's association.
     """
     snapshot = None if comments is None else snapshot_of(comments)
+    if snapshot is not None:
+        snapshot = snapshot.model_copy(
+            update={"body": body, "author_association": body_association}
+        )
     resolved: list[str] = []
 
     def _resolve(task: TicketTask, _stage: str) -> TicketSnapshot | None:
@@ -615,6 +780,7 @@ def _serve_comments(
         operator_ids=operator_ids,
         operator_login=login,
         github=github,
+        holds_claims=github if holds_claims is None else holds_claims,
         resolve=_resolve,
     )
     return ServedSnapshot(ctx, snapshot, resolved)
@@ -691,7 +857,7 @@ class _FakeRunner:
         *,
         stdin: str | None = None,
     ) -> CodexRunResult:
-        if "workspace-write" in argv:
+        if _is_fix_argv(argv):
             self.fix_calls += 1
             if self._edit:
                 path = worktree / f"fix_cycle_{self.fix_calls}.py"
@@ -999,13 +1165,28 @@ class PrepPrStateStub:
         *,
         park: dict[str, object] | None = None,
         skip: tuple[tuple[str, tuple[str, ...]], ...] = (),
+        required: tuple[tuple[str, tuple[str, ...]], ...] = (),
+        pending: tuple[str, ...] = (),
     ) -> None:
-        """Make ``ci-reuse-plan`` answer *park* / *skip*; every other gate runs."""
+        """Make ``ci-reuse-plan`` answer *park* / *skip*; every other gate runs.
+
+        *required* entries are skips whose checks are all required on the base
+        branch; the gates named in *pending* are not green yet (#4539).
+        """
+        entries: list[dict[str, object]] = [
+            {"gate": g, "checks": list(c)} for g, c in skip
+        ]
+        entries += [
+            {"gate": g, "checks": list(c), "required": True} for g, c in required
+        ]
+        for entry in entries:
+            if entry["gate"] in pending:
+                entry["pending"] = True
         names = [str(g["name"]) for g in self.gates_config()]
-        skipped = {gate for gate, _ in skip}
+        skipped = {entry["gate"] for entry in entries}
         body: dict[str, object] = {
             "park": park,
-            "skip": [] if park else [{"gate": g, "checks": list(c)} for g, c in skip],
+            "skip": [] if park else entries,
             "run": [] if park else [n for n in names if n not in skipped],
         }
         self.set(reuse_plan_raw=json.dumps(body))
@@ -1019,6 +1200,26 @@ class PrepPrStateStub:
         if not self.calls_path.exists():
             return []
         return self.calls_path.read_text(encoding="utf-8").splitlines()
+
+
+def moving_changelog_sync(
+    calls: list[tuple[str, dict[str, Any]]],
+    after: Callable[[], None] | None = None,
+) -> Callable[..., ChangelogSync]:
+    """A changelog sync that really moves HEAD with one commit per call.
+
+    *after* runs once the commit exists, to re-script what the new head shows.
+    """
+
+    def _sync(worktree: Path, base: str, **kwargs: Any) -> ChangelogSync:
+        calls.append((base, kwargs))
+        commit_tracked_file(worktree, f"moved-{len(calls)}.txt")
+        head = git_in(worktree, "rev-parse", "HEAD")
+        if after is not None:
+            after()
+        return ChangelogSync(SyncState.MOVED, None, head, None, (), (), "")
+
+    return _sync
 
 
 def install_home_prep_pr_state(
@@ -1036,7 +1237,7 @@ def install_home_prep_pr_state(
 
 
 def install_home_scope_script(
-    exit_code: int, stdout: str, stderr: str, version: int = 3
+    exit_code: int, stdout: str, stderr: str, version: int = 4
 ) -> Path:
     """Write a stub ``check_plan_scope_conformance.py`` under the per-test HOME.
 

@@ -1,0 +1,40 @@
+name: macOS Weekly
+
+# The macOS portability smoke suite. It is not a pull request check (#4553).
+# This workflow runs repository code, so its token is read-only.
+# macos-weekly-report.yml retries a runner stall and files the tracking issue.
+
+on:
+  schedule:
+    # Sunday 07:23 UTC: of the 1886 commits at 0b1ac53b, none was committed
+    # Sunday 07:00-07:59 UTC. Off the top of the hour, where GitHub delays or
+    # drops scheduled runs.
+    - cron: "23 7 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Pass individual node IDs so pytest never collects the full tree on
+  # macOS. One process is enough for the portability smoke tests. Linux
+  # runs the complete unit and integration suites.
+  # macos-weekly-report.yml matches this job by name: rename it there too.
+  test-macos:
+    name: test (macos-latest, 3.13)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --locked --dev --extra mcp
+
+      - name: Test (macOS portability smoke)
+        run: uv run pytest @tests/macos-smoke.txt --tb=short -m platform_sensitive

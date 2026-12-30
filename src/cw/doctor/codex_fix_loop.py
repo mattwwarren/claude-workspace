@@ -1,9 +1,9 @@
 """Per-lane effective codex fix-loop state check for cw doctor (#2542).
 
-Setup-time visibility into whether the ``codex exec --sandbox workspace-write``
-fix loop is on for each lane whose review executor is codex, and which source
-decided it: the lane's ``codex_fix_loop_enabled`` or the global
-``default_codex_fix_loop_enabled`` in ``orchestrator.yaml``. One ``CheckResult``
+Setup-time visibility into whether the codex fix loop is on for each lane
+whose review executor is codex, and which source decided it: the lane's
+``codex_fix_loop_enabled`` or the global ``default_codex_fix_loop_enabled`` in
+``orchestrator.yaml``. One ``CheckResult``
 per codex review lane, always ``ok=True`` (advisory, mirroring
 ``agent-spec-drift``); ``warn=True`` means the loop is on. Read-only: an absent
 ``orchestrator.yaml`` is never created. No precedence logic lives here -- the
@@ -39,8 +39,8 @@ _CHECK_NAME = "codex-fix-loop"
 
 _GLOBAL_ON = (
     "codex fix loop is ON via global default: default_codex_fix_loop_enabled is"
-    " true in orchestrator.yaml, so codex exec --sandbox workspace-write may"
-    " commit fixes autonomously on this lane. To change it, set"
+    " true in orchestrator.yaml, so the codex fix loop may commit fixes"
+    " autonomously on this lane. To change it, set"
     " default_codex_fix_loop_enabled in orchestrator.yaml, or set"
     " codex_fix_loop_enabled on lane '{lane}' of client '{client}' in"
     " clients.yaml."
@@ -54,8 +54,8 @@ _GLOBAL_OFF = (
 )
 _LANE_ON = (
     "codex fix loop is ON via lane: codex_fix_loop_enabled is true on lane"
-    " '{lane}' of client '{client}' in clients.yaml, so codex exec --sandbox"
-    " workspace-write may commit fixes autonomously on this lane. To change it,"
+    " '{lane}' of client '{client}' in clients.yaml, so the codex fix loop may"
+    " commit fixes autonomously on this lane. To change it,"
     " set codex_fix_loop_enabled to false or remove the key (removing it defers"
     " to default_codex_fix_loop_enabled in orchestrator.yaml)."
 )

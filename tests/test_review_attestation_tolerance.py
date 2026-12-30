@@ -15,12 +15,14 @@ from typing import TYPE_CHECKING
 import pytest
 
 from cw import review_attestation_tolerance as tol
+from cw.models import ClientConfig
 from cw.models.client import RenumberPattern
 from cw.review_attestation_tolerance import (
     DEFAULT_RENUMBER_PATTERNS,
     Offender,
     SpanTooLarge,
     first_untolerated_commit,
+    renumber_patterns_for,
 )
 from cw.review_convergence import MergeTolerance, _merge_tolerance
 from tests._review_approval_helpers import advance_main, head, sync_merge
@@ -293,3 +295,38 @@ def test_import_order_has_no_cycle(order: str) -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+class TestRenumberPatternsFor:
+    """The default rules plus the live client's own (#4209 moved this here)."""
+
+    def test_no_client_is_the_defaults(self) -> None:
+        assert renumber_patterns_for(None) == DEFAULT_RENUMBER_PATTERNS
+
+    def test_a_client_without_rules_is_the_defaults(self, tmp_path: Path) -> None:
+        client = ClientConfig(name="c", workspace_path=tmp_path)
+        assert renumber_patterns_for(client) == DEFAULT_RENUMBER_PATTERNS
+
+    def test_a_clients_rules_extend_never_replace_the_defaults(
+        self, tmp_path: Path
+    ) -> None:
+        client = ClientConfig.model_validate(
+            {
+                "name": "c",
+                "workspace_path": tmp_path,
+                "review": {
+                    "attestation": {
+                        "renumber_patterns": [
+                            {"path_glob": "db/*.sql", "line_regex": "^-- rev"}
+                        ]
+                    }
+                },
+            }
+        )
+
+        patterns = renumber_patterns_for(client)
+
+        assert patterns[: len(DEFAULT_RENUMBER_PATTERNS)] == DEFAULT_RENUMBER_PATTERNS
+        assert patterns[-1] == RenumberPattern(
+            path_glob="db/*.sql", line_regex="^-- rev"
+        )

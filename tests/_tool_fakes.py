@@ -11,7 +11,8 @@ not one class:
     :class:`FakePostCommentGh` (``cw.tracker_post`` posting),
     :class:`ReadyGh` (``prep_pr_finalize.run`` for ``gh pr ready``),
     :class:`FakeGhComment` (``cw.gh._sp.run`` for ``gh issue comment``),
-    :class:`FakeGhCli` (a generic scripted ``subprocess.run``), the
+    :class:`FakeGhCli` (a generic scripted ``subprocess.run``),
+    :class:`StatefulGhCli` (the same with a comment thread and a PR list), the
     ``stub_gh*`` shell shims for workflow and script tests, and
     ``FakeGhHead`` (defined in ``tests/_changelog_repair_helpers.py``,
     re-exported lazily below).
@@ -20,8 +21,7 @@ not one class:
     ``cw.native_daemon``) and :func:`fake_claude_cli` for one-shot calls.
 ``codex``
     ``FakeFireAndForgetRunner`` (re-exported from ``cw.executor.core``), the
-    :func:`fake_codex_job_runner` fixture and the autouse
-    :func:`_mock_codex_capability_probe`. The tracker-IO turn (#3057) runs
+    :func:`fake_codex_job_runner` fixture. The tracker-IO turn (#3057) runs
     through ``cw.codex_runner.FakeCodexRunner``; :func:`marked_parts` and
     :func:`tracker_io_turn_result` build its emitted parts and result JSON.
 ``opencode``, ``uv``, ``pre-commit``
@@ -51,6 +51,7 @@ import importlib
 import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Collection, Mapping
@@ -101,6 +102,7 @@ __all__ = [
     "RecordingShim",
     "ScriptStub",
     "ScriptedCodexRunner",
+    "StatefulGhCli",
     "any_call",
     "argv_has",
     "assert_gh_calls",
@@ -129,6 +131,7 @@ __all__ = [
     "stdin_contains",
     "stub_cw_cli",
     "stub_gh",
+    "stub_gh_api_routes",
     "stub_gh_arm",
     "stub_gh_issue_create",
     "stub_gh_issue_list",
@@ -173,8 +176,10 @@ GH_ARG_SEPARATOR = "\x1f"
 # ``None`` leaves the read-back unchanged).
 ArmStep = tuple[int, str, str | None]
 
-ARM_VIEW_OPEN = '{"state":"OPEN","autoMergeRequest":null}'
-ARM_VIEW_ARMED = '{"state":"OPEN","autoMergeRequest":{"mergeMethod":"SQUASH"}}'
+ARM_VIEW_OPEN = '{"state":"OPEN","autoMergeRequest":null,"baseRefName":"main"}'
+ARM_VIEW_ARMED = (
+    '{"state":"OPEN","autoMergeRequest":{"mergeMethod":"SQUASH"},"baseRefName":"main"}'
+)
 
 # The ``.author.login`` the workflow-issue stubs keep (the Actions bot).
 GITHUB_ACTIONS_AUTHOR = "app/github-actions"
@@ -192,6 +197,21 @@ def _recording_prelude() -> str:
         *(line.format(calls=GH_CALLS_FILE) for line in _RECORD_ARGV_LINES),
     ]
     return "\n".join(lines) + "\n"
+
+
+def _capture_option(option: str, variable: str) -> str:
+    """Script lines that set *variable* to the argument following *option*."""
+    return (
+        f"{variable}=\n"
+        "previous=\n"
+        'for arg in "$@"; do\n'
+        f'  if [ "$previous" = "{option}" ]; then\n'
+        f'    {variable}="$arg"\n'
+        "    break\n"
+        "  fi\n"
+        '  previous="$arg"\n'
+        "done\n"
+    )
 
 
 # Characters a ``RecordingShim`` response key may not carry: it is spliced
@@ -358,6 +378,9 @@ def stub_gh_ci(
     pr: Mapping[str, Any] | None,
     check_runs: Sequence[Mapping[str, Any]] | None,
     statuses: Sequence[Mapping[str, Any]] | None,
+    branch_rules: Sequence[Mapping[str, Any]] | None = None,
+    ruleset: Mapping[str, Any] | None = None,
+    branch: Mapping[str, Any] | None = None,
 ) -> Path:
     """Write a read-only ``gh`` stub answering the CI-evidence reads (#3618).
 
@@ -366,7 +389,10 @@ def stub_gh_ci(
     ``api repos/.../commits/<sha>/check-runs`` prints a ``check_runs`` page of
     *check_runs* and ``api repos/.../commits/<sha>/status`` a ``statuses``
     page of *statuses*. The stub does no ``check_name`` filtering (the script
-    refilters by name itself). A ``None`` argument makes that read exit 1, the
+    refilters by name itself). The required-check reads (#4539) are
+    ``api .../rules/branches/<base>`` (*branch_rules*), ``api .../rulesets/<id>``
+    (*ruleset*) and ``api .../branches/<base>`` (*branch*, the protection
+    summary). A ``None`` argument makes that read exit 1, the
     way an unreachable GitHub does. Every call is logged (:func:`gh_calls`);
     any other subcommand exits 2.
     """
@@ -384,6 +410,9 @@ def stub_gh_ci(
             if statuses is None
             else {"total_count": len(statuses), "statuses": list(statuses)}
         ),
+        "rules.json": None if branch_rules is None else list(branch_rules),
+        "ruleset.json": ruleset,
+        "branch.json": branch,
     }
     for name, payload in pages.items():
         if payload is not None:
@@ -402,6 +431,10 @@ def stub_gh_ci(
         '    case "$4" in',
         "      */check-runs) serve runs.json;;",
         "      */status) serve status.json;;",
+        # Before */branches/*, which matches a rules/branches path too.
+        "      */rules/branches/*) serve rules.json;;",
+        "      */rulesets/*) serve ruleset.json;;",
+        "      */branches/*) serve branch.json;;",
         "    esac;;",
         "esac",
         'echo "unexpected gh invocation: $@" >&2',
@@ -469,19 +502,8 @@ def stub_gh_issue_list(
         'if [ "$1 $2" != "issue list" ]; then\n'
         f"{other}"
         "fi\n"
-        "jq_filter=\n"
-        "app_filter=\n"
-        "previous=\n"
-        'for arg in "$@"; do\n'
-        '  if [ "$previous" = "--app" ]; then\n'
-        '    app_filter="$arg"\n'
-        "  fi\n"
-        '  if [ "$previous" = "--jq" ]; then\n'
-        '    jq_filter="$arg"\n'
-        "    break\n"
-        "  fi\n"
-        '  previous="$arg"\n'
-        "done\n"
+        f"{_capture_option('--app', 'app_filter')}"
+        f"{_capture_option('--jq', 'jq_filter')}"
         'if [ "$app_filter" != "github-actions" ]; then\n'
         '  echo "missing --app github-actions filter" >&2\n'
         "  exit 2\n"
@@ -906,7 +928,8 @@ class FakeGh:
 class FakePostCommentGh:
     """``cw.tracker_post`` posting fake: posts land in a thread the read-back fetches.
 
-    URLs are ``f"{url_base}{n}"`` for the n-th post. ``results`` queues raw
+    The n-th post's URL is ``f"{url_base}{n}"`` and its id ``IC_<n>``.
+    ``results`` queues raw
     ``post`` outcomes that replace the default success; ``tamper`` makes the
     stored body differ from what was posted.
     """
@@ -930,7 +953,7 @@ class FakePostCommentGh:
             return self.results.pop(0)
         url = f"{self.url_base}{len(self.posts)}"
         stored = agent_marked_body(body + (" edited" if self.tamper else ""))
-        self.thread.append({"url": url, "body": stored})
+        self.thread.append({"id": f"IC_{len(self.posts)}", "url": url, "body": stored})
         return subprocess.CompletedProcess(["gh"], 0, url.encode() + b"\n", b"")
 
     def fetch(
@@ -1186,6 +1209,73 @@ class FakeGhCli:
         return self
 
 
+class StatefulGhCli(FakeGhCli):
+    """A :class:`FakeGhCli` that remembers one issue thread and a PR list.
+
+    ``issue view --json comments`` returns :attr:`thread`, ``issue comment``
+    appends to it, ``pr list --head`` filters :attr:`prs` by ``headRefName`` and
+    ``pr view <url>`` returns that PR. ``pr checks`` returns :attr:`checks`, by
+    default a captured list of green required checks. A scripted :meth:`reply`
+    wins over the state, so a test can make one call fail.
+    """
+
+    REPO_URL = "https://github.com/acme/repo"
+    GREEN_CHECKS = Path(__file__).with_name("fixtures") / (
+        "gh_pr_checks_required_2986_green.json"
+    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.thread: list[dict[str, object]] = []
+        self.prs: list[dict[str, object]] = []
+        self.checks = GhReply(0, self.GREEN_CHECKS.read_text(encoding="utf-8"), "")
+
+    def add_pr(self, number: int, branch: str, head: str, state: str = "OPEN") -> str:
+        """Add an unarmed PR into ``main``, newest first; return its URL."""
+        url = f"{self.REPO_URL}/pull/{number}"
+        self.prs.insert(
+            0,
+            {
+                "number": number,
+                "url": url,
+                "state": state,
+                "mergedAt": None,
+                "headRefName": branch,
+                "headRefOid": head,
+                "baseRefName": "main",
+                "autoMergeRequest": None,
+            },
+        )
+        return url
+
+    def _post(self) -> str:
+        body = (self.records[-1].stdin or b"").decode()
+        url = f"{self.REPO_URL}/issues/1#issuecomment-{len(self.thread) + 1}"
+        self.thread.append({"url": url, "body": body})
+        return url
+
+    def _match(self, args: Sequence[str]) -> _ScriptedReply | None:
+        scripted = super()._match(args)
+        if scripted is not None:
+            return scripted
+        verb = tuple(args[:2])
+        stdout: str | None = None
+        if verb == ("pr", "checks"):
+            return _ScriptedReply(verb, self.checks, None)
+        if verb == ("issue", "view"):
+            stdout = json.dumps({"comments": self.thread})
+        elif verb == ("issue", "comment"):
+            stdout = self._post()
+        elif verb == ("pr", "list"):
+            head = args[list(args).index("--head") + 1]
+            stdout = json.dumps([p for p in self.prs if p["headRefName"] == head])
+        elif verb == ("pr", "view"):
+            stdout = json.dumps(next(p for p in self.prs if p["url"] == args[2]))
+        if stdout is None:
+            return None
+        return _ScriptedReply(verb, GhReply(0, stdout, ""), None)
+
+
 class AbsentToolCli:
     """A ``subprocess.run`` on which the named tools are not installed.
 
@@ -1286,39 +1376,6 @@ def fake_codex_job_runner(
             proc.wait()
 
 
-@pytest.fixture(autouse=True)
-def _mock_codex_capability_probe(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Default the codex filesystem-capability fingerprint probe (#1709).
-
-    Without this, every test that reaches ``_prepare_review_pass`` for the
-    first time in a process would shell out to the *host machine's* real
-    ``codex --version``, making the runtime fingerprint (and therefore
-    cache-hit/miss behavior) depend on whatever happens to be installed.
-    Patching both seams autouse makes the fingerprint deterministic; the probe
-    itself still runs for real against the mocked boundary.
-
-    The patch targets are ``_capability``'s own module-level seam functions,
-    NOT ``cw.codex_review._capability.subprocess.run`` / ``.shutil.which``:
-    those attribute paths resolve to the *global* ``subprocess``/``shutil``
-    module objects, so patching them autouse would replace ``subprocess.run``
-    process-wide and break every git helper in this suite.
-
-    ``tests/test_codex_capability.py`` re-patches the same two names directly
-    for its binary-absent/timeout/non-zero-exit/unparseable cases; pytest's
-    patch stack lets the test-level patch win. Registered suite-wide by its
-    binding in ``tests/_shared/autouse_isolation.py``.
-    """
-    monkeypatch.setattr(
-        "cw.codex_review._capability._which_codex", lambda: "/usr/bin/codex"
-    )
-    monkeypatch.setattr(
-        "cw.codex_review._capability._run_codex_version",
-        lambda _timeout_seconds: subprocess.CompletedProcess(
-            args=[], returncode=0, stdout="codex-cli 0.144.5\n", stderr=""
-        ),
-    )
-
-
 # --- scripted codex runner -----------------------------------------------------
 
 #: What a :class:`ScriptedCodexRunner` rule matches on: ``(argv, stdin)``.
@@ -1356,15 +1413,10 @@ class ScriptedCodexRunner:
     spent after N answers (``None``: unlimited). A call no rule answers raises
     ``AssertionError`` naming it, so a test never passes on an unplanned call.
 
-    Records every call in ``calls`` (the ``FakeCodexRunner`` shape, plus
-    ``probe``) and writes nothing itself: a result's ``output_file_content`` is
+    Records every call in ``calls``. A result's ``output_file_content`` is
     handed back as-is, which is what the real runner reads from the ``-o`` file.
     A reply may be a callable, which is how a test makes a call touch the
     worktree.
-
-    The filesystem-capability probe call ``_prepare_review_pass`` makes with no
-    cached verdict is answered here (capable) without a rule, and flagged
-    ``probe=True``; ``review_calls`` lists every other call.
     """
 
     def __init__(self) -> None:
@@ -1378,11 +1430,6 @@ class ScriptedCodexRunner:
         self._rules.append(_CodexRule(matcher, reply, times))
         return self
 
-    @property
-    def review_calls(self) -> list[dict[str, object]]:
-        """Every recorded call except the capability probe."""
-        return [call for call in self.calls if not call["probe"]]
-
     def run(
         self,
         worktree: Path,
@@ -1391,22 +1438,14 @@ class ScriptedCodexRunner:
         *,
         stdin: str | None = None,
     ) -> CodexRunResult:
-        from cw.codex_review._capability import _PROBE_SENTINEL
-
-        probe = "--skip-git-repo-check" in argv and "--output-schema" not in argv
         self.calls.append(
             {
                 "argv": list(argv),
                 "cwd": worktree,
                 "timeout": timeout_seconds,
                 "stdin": stdin,
-                "probe": probe,
             }
         )
-        if probe:
-            return CodexRunResult(
-                returncode=0, stdout=f"{_PROBE_SENTINEL}\n", stderr=""
-            )
         for rule in self._rules:
             if rule.remaining == 0 or not rule.matcher(argv, stdin):
                 continue
@@ -1665,13 +1704,16 @@ def station_findings_doc(
     severities: Sequence[str] = (),
     status: str = "ok",
     detail: str = "checked the plan against the ticket",
+    plan_fields: Mapping[str, object] | None = None,
+    document_fields: Mapping[str, object] | None = None,
 ) -> CodexRunResult:
     """A plan review station's reply: a ``ReviewerFindingsDocument`` ``-o`` file.
 
     No *severity*: a clean document with a justified ``detail``. A *severity*
     adds one finding of it, and each of *severities* one more (a mixed-severity
     document, #3527); *status* ``degraded``/``failed`` keeps *detail* as the
-    reason.
+    reason. *plan_fields* (#4246) are merged into every finding, for the Plan
+    Reviewer's own schema (``check``, ``rule_id`` and the rest).
     """
     findings = [
         {
@@ -1684,21 +1726,22 @@ def station_findings_doc(
             "suggested_fix": "revise the plan section",
             "evidence": "the plan text",
             "confidence": "HIGH",
+            **(plan_fields or {}),
         }
         for each in ([] if severity is None else [severity]) + list(severities)
     ]
+    document: dict[str, object] = {
+        "reviewer_role": role,
+        "status": status,
+        "detail": detail,
+        "findings": findings,
+        **(document_fields or {}),
+    }
     return CodexRunResult(
         returncode=0,
         stdout="",
         stderr="",
-        output_file_content=json.dumps(
-            {
-                "reviewer_role": role,
-                "status": status,
-                "detail": detail,
-                "findings": findings,
-            }
-        ),
+        output_file_content=json.dumps(document),
     )
 
 
@@ -1990,3 +2033,75 @@ def codex_usage_stdout(
     else:
         lines.append({"type": "turn.failed", "error": {"message": "turn failed"}})
     return "".join(json.dumps(line) + "\n" for line in lines)
+
+
+def stub_gh_api(tmp_path: Path, *, response: str, exit_code: int = 0) -> Path:
+    """``gh`` stub for ``gh api`` that applies the caller's real ``--jq`` filter.
+
+    *response* is the captured API body. The stub writes it to
+    ``tmp_path/gh-api-response.json``, runs the ``--jq`` filter the step passes
+    over it with ``/usr/bin/jq -r``, and exits with *exit_code* so a failed API
+    call can be simulated. Any other subcommand is rejected with exit 2. The
+    argv is recorded to ``gh.calls`` like every other stub here.
+    """
+    (tmp_path / "gh-api-response.json").write_text(response, encoding="utf-8")
+    return write_bin_stub(
+        tmp_path,
+        "gh",
+        "#!/bin/sh\n"
+        f"{_recording_prelude()}"
+        'if [ "$1" != "api" ]; then\n'
+        '  echo "unexpected gh invocation: $@" >&2\n'
+        "  exit 2\n"
+        "fi\n"
+        f"{_capture_option('--jq', 'jq_filter')}"
+        f"if [ {exit_code} -ne 0 ]; then\n"
+        f"  exit {exit_code}\n"
+        "fi\n"
+        'if [ -n "$jq_filter" ]; then\n'
+        '  /usr/bin/jq -r "$jq_filter" < "$(dirname "$0")/../gh-api-response.json"\n'
+        "else\n"
+        '  cat "$(dirname "$0")/../gh-api-response.json"\n'
+        "fi\n",
+    )
+
+
+def stub_gh_api_routes(tmp_path: Path, routes: Mapping[str, tuple[int, str]]) -> Path:
+    """:func:`stub_gh_api` for a script that calls several endpoints (#4496).
+
+    *routes* maps a URL fragment to ``(exit_code, response)``; the first
+    fragment found in the argv answers. A zero exit prints the response through
+    the caller's ``--jq`` filter (``/usr/bin/jq -r``), a non-zero exit prints
+    nothing. A call matching no fragment, or any subcommand but ``api``, exits
+    2. The argv is recorded to ``gh.calls``.
+    """
+    arms: list[str] = []
+    for index, (fragment, (exit_code, response)) in enumerate(routes.items()):
+        name = f"gh-route-{index}.json"
+        (tmp_path / name).write_text(response, encoding="utf-8")
+        arms.append(
+            f"  *{shlex.quote(fragment)}*) code={exit_code} body={name} ;;\n",
+        )
+    return write_bin_stub(
+        tmp_path,
+        "gh",
+        "#!/bin/sh\n"
+        f"{_recording_prelude()}"
+        'if [ "$1" != "api" ]; then\n'
+        '  echo "unexpected gh invocation: $*" >&2\n'
+        "  exit 2\n"
+        "fi\n"
+        f"{_capture_option('--jq', 'jq_filter')}"
+        'case "$*" in\n'
+        f"{''.join(arms)}"
+        '  *) echo "unrouted gh api call: $*" >&2; exit 2 ;;\n'
+        "esac\n"
+        'if [ "$code" -ne 0 ]; then\n'
+        '  exit "$code"\n'
+        "fi\n"
+        'if [ -n "$jq_filter" ]; then\n'
+        '  /usr/bin/jq -r "$jq_filter" < "$DIR/../$body"\n'
+        "else\n"
+        '  cat "$DIR/../$body"\n'
+        "fi\n",
+    )

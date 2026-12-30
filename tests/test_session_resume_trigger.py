@@ -5,23 +5,25 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 
+from cw import session_inbox
 from cw.auto_dev_result import KNOWN_BLOCKER_REASONS, PAUSED_FOR_USER_INPUT_STATUSES
-from cw.config import load_state, save_state
+from cw.config import load_state, orchestrator_config_file, save_state
 from cw.dev_queue import _derive_disposition
+from cw.exceptions import CwError
 from cw.models import (
     CwState,
     QueueItemStatus,
     SessionInboxMessage,
-    SessionOrigin,
     SessionStatus,
 )
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.reconcile._shared import _STOPPED_WITHOUT_SENTINEL_REASON
 from cw.session_resume_trigger import (
+    _DELIVERED_REASON,
     _MESSAGE_RESOLVABLE_DISPOSITIONS,
     DEFERRED_LIVE_DELIVERY_REASON,
     FakeResumeTriggerAdapter,
@@ -56,7 +58,6 @@ def _eligible_session(sample_client: ClientConfig, **overrides: object) -> Sessi
         "id": "sess2212",
         "name": "test-client/auto-dev/2212",
         "client": "test-client",
-        "origin": SessionOrigin.DAEMON,
         "status": SessionStatus.IDLE,
         "workspace_path": sample_client.workspace_path,
         "worktree_path": sample_client.workspace_path,
@@ -133,7 +134,9 @@ class TestGate:
 
         assert result.delivered is False
         assert result.reason == DEFERRED_LIVE_DELIVERY_REASON
-        assert "#2255" in result.reason
+        assert result.reason == (
+            "session is live and mid-task; cw does not interrupt or respawn it"
+        )
         # Regression guard: the deferred case must never reach the daemon.
         assert mock_native_daemon.spawn_calls == []
         assert mock_native_daemon.stop_calls == []
@@ -345,7 +348,6 @@ class TestParkDispositionGate:
         assert "stays queued" in result.reason
         assert "cw dev-queue show 2287 -c test-client" in result.reason
         assert DEFERRED_LIVE_DELIVERY_REASON not in result.reason
-        assert "#2255" not in result.reason
 
     @pytest.mark.parametrize(
         ("blocked_reason", "wording"),
@@ -584,11 +586,7 @@ class TestNativeDaemonResumeTriggerAdapter:
         assert result.delivered is True
         extra_args = mock_native_daemon.spawn_extra_args[0]
         assert extra_args is not None
-        assert extra_args[-3:] == [
-            WORKER_EFFORT_FLAG,
-            "medium",
-            "--disallowed-tools=EnterWorktree",
-        ]
+        assert extra_args[-2:] == [WORKER_EFFORT_FLAG, "medium"]
         assert extra_args[extra_args.index("--model") + 1] == "claude-opus-5-5"
 
     def test_spawn_cwd_is_the_resolved_resume_cwd(
@@ -635,7 +633,7 @@ class TestNativeDaemonResumeTriggerAdapter:
         assert result.delivered is True
         assert mock_verify.call_args.args[1] == result.surface_ref
 
-    def test_updates_session_surface_ref_status_and_resumed_at(
+    def test_updates_session_surface_ref_status_and_surface_bound_at(
         self,
         tmp_config_dir: Path,
         sample_client: ClientConfig,
@@ -649,7 +647,7 @@ class TestNativeDaemonResumeTriggerAdapter:
         updated = load_state().sessions[0]
         assert updated.surface_ref == result.surface_ref
         assert updated.status == SessionStatus.ACTIVE
-        assert updated.resumed_at is not None
+        assert updated.surface_bound_at is not None
 
     def test_emits_the_session_resumed_history_event(
         self,
@@ -755,8 +753,8 @@ class TestNativeDaemonResumeTriggerAdapter:
 
 # ---------------------------------------------------------------------------
 # The mailbox reader wiring (#2212 review finding 1): _respawn is the
-# production consumer of read_unconsumed/advance_cursor, and delivery is
-# proven without ever hand-calling advance_cursor -- that would just be
+# production consumer of read_unconsumed/acknowledge, and delivery is
+# proven without ever hand-calling acknowledge -- that would just be
 # re-simulating the consumer this section exists to exercise for real.
 # ---------------------------------------------------------------------------
 
@@ -773,8 +771,6 @@ class TestMailboxReaderWiring:
         No hand-advance of the cursor anywhere in this test -- delivery is
         proven by ``_respawn`` alone.
         """
-        from cw import session_inbox
-
         write_clients_yaml(sample_client)
         session = _eligible_session(sample_client)
         _persist(session)
@@ -798,8 +794,6 @@ class TestMailboxReaderWiring:
         mock_native_daemon: FakeNativeDaemonClient,
     ) -> None:
         """A message queued before the session became eligible is not lost."""
-        from cw import session_inbox
-
         write_clients_yaml(sample_client)
         session = _eligible_session(sample_client)
         _persist(session)
@@ -829,6 +823,57 @@ class TestMailboxReaderWiring:
         self._trigger(tmp_config_dir, sample_client, mock_native_daemon, session)
         _cwd, prompt = mock_native_daemon.spawn_calls[0]
         assert _MESSAGE.body in prompt
+
+    def test_fallback_message_not_in_inbox_leaves_cursor_and_reports_plain_delivery(
+        self,
+        tmp_config_dir: Path,
+        sample_client: ClientConfig,
+        mock_native_daemon: FakeNativeDaemonClient,
+    ) -> None:
+        """The fallback message was never queued, so there is nothing to ack."""
+        session = _eligible_session(sample_client)
+        consumed = session_inbox.append_message(session.id, author="m", body="old")
+        session_inbox.acknowledge(session.id, consumed.id)
+
+        result = self._trigger(
+            tmp_config_dir, sample_client, mock_native_daemon, session
+        )
+
+        assert result.delivered is True
+        assert result.reason == _DELIVERED_REASON
+        assert session_inbox.load_cursor(session.id) == consumed.id
+
+    def test_respawn_does_not_rewind_a_newer_ack(
+        self,
+        tmp_config_dir: Path,
+        sample_client: ClientConfig,
+        mock_native_daemon: FakeNativeDaemonClient,
+    ) -> None:
+        """A message queued and acknowledged during the spawn stays consumed."""
+        write_clients_yaml(sample_client)
+        session = _eligible_session(sample_client)
+        _persist(session)
+        queued = session_inbox.append_message(session.id, author="m", body="first")
+        newer: list[str] = []
+
+        def _ack_newer(*_args: object, **_kwargs: object) -> None:
+            message = session_inbox.append_message(session.id, author="m", body="next")
+            session_inbox.acknowledge(session.id, message.id)
+            newer.append(message.id)
+
+        adapter = NativeDaemonResumeTriggerAdapter(native_daemon=mock_native_daemon)
+        with (
+            patch("cw.session_resume_trigger.list_tickets", return_value=[]),
+            patch(
+                "cw.session_resume_trigger._verify_roster_registration",
+                side_effect=_ack_newer,
+            ),
+        ):
+            result = adapter.trigger(session, queued)
+
+        assert result.delivered is True
+        assert [session_inbox.load_cursor(session.id)] == newer
+        assert session_inbox.read_unconsumed(session.id) == []
 
     def _trigger(
         self,
@@ -1080,33 +1125,45 @@ class TestPostSpawnCompensation:
         assert updated.status == SessionStatus.ACTIVE
         assert updated.surface_ref == result.surface_ref
 
-    def test_post_commit_cursor_write_failure_does_not_stop_the_surface(
+    @pytest.mark.parametrize(
+        "failure",
+        [OSError("quoted body"), CwError("quoted body"), ValueError("quoted body")],
+        ids=lambda exc: type(exc).__name__,
+    )
+    def test_post_commit_ack_failure_still_reports_delivered(
         self,
         tmp_config_dir: Path,
         sample_client: ClientConfig,
         mock_native_daemon: FakeNativeDaemonClient,
+        caplog: pytest.LogCaptureFixture,
+        failure: Exception,
     ) -> None:
-        """Same as the history-event case, but the failure is in the
-        mailbox cursor write instead -- both live in the same try block and
-        must both be tolerated post-commit."""
+        """Same as the history-event case, but the failure is the mailbox
+        acknowledgement. Its text may quote a message body (a pydantic error
+        does), so neither the log nor the reason may carry it."""
         write_clients_yaml(sample_client)
         session = _eligible_session(sample_client)
         _persist(session)
+        queued = session_inbox.append_message(session.id, author="matt", body="go")
         adapter = NativeDaemonResumeTriggerAdapter(native_daemon=mock_native_daemon)
 
         with (
             patch("cw.session_resume_trigger.list_tickets", return_value=[]),
-            patch(
-                "cw.session_resume_trigger.advance_cursor",
-                side_effect=OSError("cursor disk full"),
-            ),
+            patch("cw.session_resume_trigger.acknowledge", side_effect=failure),
         ):
-            result = adapter.trigger(session, _MESSAGE)
+            result = adapter.trigger(session, queued)
 
         assert result.delivered is True
         assert "post-commit" in result.reason
+        assert type(failure).__name__ in result.reason
         assert mock_native_daemon.stop_calls == []
         assert load_state().sessions[0].status == SessionStatus.ACTIVE
+        (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert record.exc_info is None
+        for text in (session.id, queued.id, type(failure).__name__):
+            assert text in record.getMessage()
+        assert "quoted body" not in record.getMessage()
+        assert "quoted body" not in result.reason
 
 
 # ---------------------------------------------------------------------------
@@ -1198,13 +1255,15 @@ class TestCommitPrecondition:
         session = _eligible_session(sample_client)
         _persist(session)
         mock_native_daemon.raise_unregistered = True
-        mock_native_daemon.stop = Mock(side_effect=RuntimeError("stop failed"))
         adapter = NativeDaemonResumeTriggerAdapter(
             native_daemon=mock_native_daemon, roster_poll_timeout=0.0
         )
 
         with (
             patch("cw.session_resume_trigger.list_tickets", return_value=[]),
+            patch.object(
+                mock_native_daemon, "stop", side_effect=RuntimeError("stop failed")
+            ),
             caplog.at_level(logging.ERROR, logger="cw.session_resume_trigger"),
         ):
             result = adapter.trigger(session, _MESSAGE)
@@ -1222,3 +1281,93 @@ class TestResumeTriggerResult:
 
     def test_surface_ref_defaults_to_none(self) -> None:
         assert ResumeTriggerResult(delivered=False, reason="r").surface_ref is None
+
+
+class TestMovedResumeHelpers:
+    """Resume helpers for managed workers."""
+
+    def test_worker_uses_stamped_worktree(
+        self,
+        sample_client: ClientConfig,
+        tmp_path: Path,
+    ) -> None:
+        from cw import session_resume_trigger as trigger
+        from cw.models import Session, SessionPurpose, SessionStatus
+
+        worktree = tmp_path / "wt"
+        session = Session(
+            id="user-impl",
+            name="test-client/impl",
+            client="test-client",
+            purpose=SessionPurpose.IMPL,
+            status=SessionStatus.IDLE,
+            workspace_path=sample_client.workspace_path,
+            worktree_path=worktree,
+        )
+
+        assert trigger._resolve_resume_cwd(session, sample_client) == worktree
+
+    @pytest.mark.parametrize("purpose", ["fix", "review", "plan", "finalize"])
+    def test_worker_uses_explicit_cwd(
+        self, sample_client: ClientConfig, purpose: str
+    ) -> None:
+        """Purposes outside WORKTREE_PURPOSES may respawn on the main checkout.
+
+        The guard is deliberately real: it would raise for this path (#3253).
+        """
+        from cw import session_resume_trigger as trigger
+        from cw.models import Session, SessionPurpose, SessionStatus
+
+        session = Session(
+            id=f"user-{purpose}",
+            name=f"test-client/{purpose}",
+            client="test-client",
+            purpose=SessionPurpose(purpose),
+            status=SessionStatus.IDLE,
+            workspace_path=sample_client.workspace_path,
+            worktree_path=sample_client.workspace_path,
+        )
+
+        cwd = trigger._resolve_resume_cwd(session, sample_client)
+
+        assert cwd == sample_client.workspace_path
+
+    def test_worker_resume_adds_no_deny_of_cws_own(
+        self, sample_client: ClientConfig
+    ) -> None:
+        from cw import session_resume_trigger as trigger
+        from cw.models import Session, SessionPurpose, SessionStatus
+
+        session = Session(
+            id="user-impl",
+            name="test-client/impl",
+            client="test-client",
+            purpose=SessionPurpose.IMPL,
+            status=SessionStatus.IDLE,
+            workspace_path=sample_client.workspace_path,
+            claude_session_id="transcript-1",
+        )
+
+        args, _ = trigger._resume_spawn_args(session, sample_client)
+        assert args == ["--resume", "transcript-1"]
+
+    @pytest.mark.parametrize("orchestrator", [False, True])
+    def test_respawn_forwards_the_operator_patterns_exactly(
+        self, tmp_config_dir: Path, sample_client: ClientConfig, orchestrator: bool
+    ) -> None:
+        from cw import session_resume_trigger as trigger
+
+        config = orchestrator_config_file()
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("disallowed_mcp_tools: [a, b]\n", encoding="utf-8")
+        session = _eligible_session(sample_client, is_orchestrator=orchestrator)
+
+        extra_args, _permission_mode = trigger._resume_spawn_args(
+            session, sample_client
+        )
+
+        assert extra_args == [
+            "--resume",
+            session.claude_session_id,
+            "--disallowed-tools=a,b",
+        ]

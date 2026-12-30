@@ -14,8 +14,8 @@ cycles):
 - ``stage`` — ``StageExecutorConfig``, ``StagePipelineConfig``. Depends on
   ``constants`` and ``cw.models.enums``.
 - ``lane`` — ``LaneConfig`` and ``CODEX_TIER_CLAIM_SUPPRESSION``. Depends on
-  ``stage``, ``cw.models.tasks`` (for the shared recipe-key validators),
-  ``cw.models.enums`` and the ``cw.models.worker_profile`` leaf (for
+  ``constants``, ``stage``, ``cw.models.tasks`` (for the shared recipe-key
+  validators), ``cw.models.enums`` and the ``cw.models.worker_profile`` leaf (for
   ``WorkerProfile``).
 - ``operator_forward`` — ``OperatorChannelForward`` and its default
   forward-sets. Depends on ``cw.models.enums`` only.
@@ -44,7 +44,6 @@ from cw.models.orchestrator_config.constants import (
     AGENT_SPAWN_SESSION_ID_KEY,
     AGENT_SPAWN_STAMP_KEY,
     AGENT_SPAWN_UNRESOLVED_COUNT_KEY,
-    BASH_TOOL_NAME,
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
     CONTEXT_JSON_RELATIVE_PATH,
@@ -53,8 +52,6 @@ from cw.models.orchestrator_config.constants import (
     DEFAULT_DISK_PRESSURE_MIN_FREE_INODES,
     DEFAULT_GLOBAL_ATTEMPT_CEILING,
     HOOK_CONTEXT_RELATIVE_PATH,
-    LOCAL_BACKEND,
-    MONITOR_TOOL_NAME,
     OPENCODE_BACKEND,
     STAGED_EMIT_RESULT_KEY,
     WORKER_TMPDIR_RELATIVE_PATH,
@@ -81,7 +78,6 @@ __all__ = [
     "AGENT_SPAWN_SESSION_ID_KEY",
     "AGENT_SPAWN_STAMP_KEY",
     "AGENT_SPAWN_UNRESOLVED_COUNT_KEY",
-    "BASH_TOOL_NAME",
     "CLAUDE_NATIVE_BACKEND",
     "CODEX_BACKEND",
     "CODEX_TIER_CLAIM_SUPPRESSION",
@@ -91,8 +87,6 @@ __all__ = [
     "DEFAULT_DISK_PRESSURE_MIN_FREE_INODE_FRACTION",
     "DEFAULT_GLOBAL_ATTEMPT_CEILING",
     "HOOK_CONTEXT_RELATIVE_PATH",
-    "LOCAL_BACKEND",
-    "MONITOR_TOOL_NAME",
     "OPENCODE_BACKEND",
     "STAGED_EMIT_RESULT_KEY",
     "WORKER_TMPDIR_RELATIVE_PATH",

@@ -160,15 +160,7 @@ def _render_degraded_roles_note(verdict: ReviewVerdict) -> list[str]:
 
 
 def _render_capability_note(verdict: ReviewVerdict) -> list[str]:
-    """Render the probed filesystem-capability mode the review ran under.
-
-    Deferred from #1709 pending #1705's rewrite of this function (#1725).
-    ``capability_mode`` is ``None`` for any run that never probed (e.g. the
-    LocalExecutor path, or a test verdict built without capability wiring) --
-    that must render nothing, not "unknown", per #1709/#1725: an unprobed run
-    and a probed-but-unclassifiable run are different facts, and only the
-    probe (``_classify_capability_failure``) is allowed to say "unknown".
-    """
+    """Render historical probe results. Reviews since #4393 omit these fields."""
     if verdict.capability_mode is None:
         return []
     if verdict.capability_mode == "capable":
@@ -204,7 +196,7 @@ def _render_agent_spec_note(verdict: ReviewVerdict) -> list[str]:
     """Render the per-role agent-spec resolution summary (#1773).
 
     An empty ``agent_spec_status`` renders nothing: a verdict from a path that
-    never resolved specs (the LocalExecutor path, a directly-synthesized test
+    never resolved specs (a directly-synthesized test
     verdict) has no claim to make either way — same convention as
     ``_render_capability_note``'s unprobed case.
 
@@ -265,11 +257,10 @@ def _render_delta_note(verdict: ReviewVerdict) -> list[str]:
 def _render_operator_constraints_note(review: Review) -> list[str]:
     """Say what a non-GitHub tracker kept from the fix loop (#3055, RFC 0018 S3).
 
-    Renders only for ``tracker_unreadable``: the operator's free-text
-    comments, voided findings (#1814) and settle markers live on the tracker,
-    which cw cannot read here, and the row carried no constraints either.
-    Every other value stays in the JSON envelope only, so GitHub comment text
-    is byte-identical.
+    Renders only for ``tracker_unreadable``: the operator's free-text comments live on
+    the tracker, which cw cannot read here, and the row carried no constraints either.
+    Every other value stays in the JSON envelope only, so GitHub comment text is
+    byte-identical.
     """
     if (
         review.operator_constraints_source
@@ -278,10 +269,9 @@ def _render_operator_constraints_note(review: Review) -> list[str]:
         return []
     return [
         "**Operator context not read:** this tracker is not GitHub, so the fix "
-        "loop ran without the operator's free-text ticket comments, voided "
-        "findings (#1814) and settle marker comments. No operator constraints "
-        "were on the queue row either; record them with `cw review constrain` "
-        "to reach the loop.",
+        "loop ran without the operator's free-text ticket comments. No operator "
+        "constraints were on the queue row either; record them with `cw review "
+        "constrain` to reach the loop.",
         "",
     ]
 

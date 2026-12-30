@@ -19,7 +19,7 @@ import pytest
 from freezegun import freeze_time
 
 from cw.config import save_state, sessions_lock
-from cw.dev_queue import load_dev_queue, save_dev_queue
+from cw.dev_queue import _local_plan_body, load_dev_queue, save_dev_queue
 from cw.gh import FETCH_COMMENTS_TIMEOUT
 from cw.models import (
     ClientConfig,
@@ -31,7 +31,6 @@ from cw.models import (
     TicketTask,
 )
 from cw.reconcile import probe_store
-from cw.reconcile.deferred import DeferredReconcileJobs
 from cw.reconcile.gate_plan_probes import (
     PLAN_PREFETCH_BUDGET_SECONDS,
     PLAN_PREFETCH_MAX_PER_TICK,
@@ -48,12 +47,11 @@ from cw.reconcile.gate_recipes import (
     capture_plan_probes,
     run_gate_recipes,
 )
-from cw.worktree import _git_dir
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._lock_invariants import install
-from tests._reconcile_helpers import forbidden_plan_fetch, recording_plan_fetch
-from tests._shared.review_builders import plan_body, stub_fetch_plan
-from tests._tool_fakes import restore_real_run
+from tests._reconcile_helpers import forbidden_plan_read, recording_plan_read
+from tests._shared.outbox_builders import entries_for
+from tests._shared.review_builders import plan_body, stub_local_plan
 from tests._worktree_helpers import patch_worktree
 from tests.test_reconcile_gate_recipes import (
     _GATE_LANES,
@@ -70,9 +68,9 @@ from tests.test_reconcile_gate_recipes import (
     _plan_result,
 )
 
-# The binding ``stub_fetch_plan`` patches: gate_recipes' own import of the
-# tracker read.
-_FETCH_TARGET = "cw.reconcile.gate_recipes.fetch_approved_plan_comment"
+# The binding ``stub_local_plan`` patches: gate_recipes' own import of the
+# local plan read.
+_READ_TARGET = "cw.reconcile.gate_recipes._local_plan_body"
 _OTHER_FP = "b" * 64
 _LOGGER = "cw.reconcile.gate_recipes"
 # Seconds a stub reader "spends", just under the probe TTL.
@@ -306,9 +304,7 @@ class TestCaptureMirrorsDetect:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls: list[str] = []
-        monkeypatch.setattr(
-            _FETCH_TARGET, recording_plan_fetch(calls, body=plan_body())
-        )
+        monkeypatch.setattr(_READ_TARGET, recording_plan_read(calls, body=plan_body()))
         task = _plan_task()
         state = _plan_state({})
         probes = PlanProbes()
@@ -360,9 +356,7 @@ class TestCaptureMirrorsDetect:
         config_kwargs: dict[str, Any],
     ) -> None:
         calls: list[str] = []
-        monkeypatch.setattr(
-            _FETCH_TARGET, recording_plan_fetch(calls, body=plan_body())
-        )
+        monkeypatch.setattr(_READ_TARGET, recording_plan_read(calls, body=plan_body()))
         task = _plan_task(**row_kwargs)
         state = CwState(
             sessions=[_make_session(last_result=_plan_result(**result_kwargs))]
@@ -385,9 +379,7 @@ class TestCaptureMirrorsDetect:
     ) -> None:
         """The lane gate is checked before the body read (#2545 reorder)."""
         calls: list[str] = []
-        monkeypatch.setattr(
-            _FETCH_TARGET, recording_plan_fetch(calls, body=plan_body())
-        )
+        monkeypatch.setattr(_READ_TARGET, recording_plan_read(calls, body=plan_body()))
         clients = {
             "acme": ClientConfig(
                 name="acme",
@@ -416,10 +408,10 @@ class TestCaptureMirrorsDetect:
     ) -> None:
         bodies = {"GEN-1": plan_body(), "GEN-2": None, "GEN-3": plan_body()}
 
-        def _fetch(ticket_id: str, **_k: object) -> str | None:
-            return bodies[ticket_id]
+        def _read(task: TicketTask, _cfg: object) -> str | None:
+            return bodies[task.ticket_id]
 
-        monkeypatch.setattr(_FETCH_TARGET, _fetch)
+        monkeypatch.setattr(_READ_TARGET, _read)
         tasks, state = _rows(3)
         tasks[2] = _plan_task(
             ticket_id="GEN-3", session_id="sess-3", scope_hint="large"
@@ -448,11 +440,11 @@ class TestCaptureMirrorsDetect:
     def test_local_fallback_reads_happen_in_capture_only(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """The `.cw/plan.md` fallback and its `git branch --show-current`
+        """The `.cw/plan.md` fallback and its checked-out-branch read
         run in the capture pass, never in the lookup detect."""
         from cw.reconcile import gate_recipes
 
-        monkeypatch.setattr(_FETCH_TARGET, forbidden_plan_fetch())
+        monkeypatch.setattr(_READ_TARGET, forbidden_plan_read())
         wt = tmp_path / "wt"
         (wt / ".cw").mkdir(parents=True)
         (wt / ".cw" / "plan.md").write_text(plan_body(), encoding="utf-8")
@@ -463,9 +455,9 @@ class TestCaptureMirrorsDetect:
             branch_reads.append(path)
             return "dev/GEN-1"
 
-        patch_worktree(monkeypatch, "_checked_out_branch", _branch)
+        patch_worktree(monkeypatch, "read_branch", _branch)
         local_reads: list[str] = []
-        real_local = gate_recipes._local_plan_body
+        real_local = _local_plan_body
 
         def _spy_local(task: TicketTask, client_cfg: ClientConfig | None) -> str | None:
             local_reads.append(task.ticket_id)
@@ -493,66 +485,13 @@ class TestCaptureMirrorsDetect:
         assert [c.evidence for c in candidates] == [_PLAN_SNAPSHOT]
 
 
-class TestPlanFetchScopedToClientRepo:
-    """The tracker read runs in the ticket's client repo, not ambient CWD (#2884)."""
-
-    @staticmethod
-    def _record_cwds(
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> list[tuple[str, Path | None]]:
-        seen: list[tuple[str, Path | None]] = []
-
-        def _fetch(ticket_id: str, *, cwd: Path | None = None) -> str:
-            seen.append((ticket_id, cwd))
-            return plan_body()
-
-        monkeypatch.setattr(_FETCH_TARGET, _fetch)
-        return seen
-
-    def test_body_read_passes_git_dir_as_cwd(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        seen = self._record_cwds(monkeypatch)
-        client_cfg = _SEAM1_CLIENTS["acme"].model_copy(update={"repo_path": tmp_path})
-
-        assert _plan_of_record_body(_plan_task(), client_cfg) == plan_body()
-        assert seen == [("GEN-1", _git_dir(client_cfg))]
-        assert seen[0][1] == tmp_path
-
-    def test_body_read_without_client_keeps_ambient_cwd(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        seen = self._record_cwds(monkeypatch)
-
-        assert _plan_of_record_body(_plan_task(), None) == plan_body()
-        assert seen == [("GEN-1", None)]
-
-    def test_capture_threads_client_repo_through_the_prepass(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """End to end through capture_plan_probes' lambda: the client looked up
-        by ``task.client`` supplies the cwd."""
-        seen = self._record_cwds(monkeypatch)
-        client_cfg = _SEAM1_CLIENTS["acme"].model_copy(update={"repo_path": tmp_path})
-
-        capture_plan_probes(
-            _plan_state({}),
-            [_plan_task()],
-            clients={"acme": client_cfg},
-            config=_config(),
-            probes=PlanProbes(),
-        )
-
-        assert seen == [("GEN-1", tmp_path)]
-
-
 class TestFailClosed:
     """Ticket requirement 3: no in-lock fetch fallback."""
 
     def test_in_lock_detect_with_no_probe_skips_and_never_fetches(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        monkeypatch.setattr(_FETCH_TARGET, forbidden_plan_fetch())
+        monkeypatch.setattr(_READ_TARGET, forbidden_plan_read())
 
         with caplog.at_level(logging.WARNING, logger=_LOGGER):
             candidates = _lookup_detect(_plan_state({}), [_plan_task()], PlanProbes())
@@ -563,7 +502,7 @@ class TestFailClosed:
     def test_changed_fingerprint_between_capture_and_lock_misses(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _plan_task()
         probes = PlanProbes()
         capture_plan_probes(
@@ -573,7 +512,7 @@ class TestFailClosed:
             config=_config(),
             probes=probes,
         )
-        monkeypatch.setattr(_FETCH_TARGET, forbidden_plan_fetch())
+        monkeypatch.setattr(_READ_TARGET, forbidden_plan_read())
         amended = CwState(
             sessions=[_make_session(last_result=_plan_result(fingerprint=_OTHER_FP))]
         )
@@ -583,7 +522,7 @@ class TestFailClosed:
     def test_replaced_session_between_capture_and_lock_misses(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         probes = PlanProbes()
         capture_plan_probes(
             _plan_state({}),
@@ -592,7 +531,7 @@ class TestFailClosed:
             config=_config(),
             probes=probes,
         )
-        monkeypatch.setattr(_FETCH_TARGET, forbidden_plan_fetch())
+        monkeypatch.setattr(_READ_TARGET, forbidden_plan_read())
         reclaimed = _plan_task(session_id="sess-2")
 
         assert (
@@ -603,7 +542,7 @@ class TestFailClosed:
     def test_stale_probe_skips_the_candidate(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        stub_fetch_plan(monkeypatch, plan_body())
+        stub_local_plan(monkeypatch, plan_body())
         task = _plan_task()
         state = _plan_state({})
         probes = PlanProbes()
@@ -655,9 +594,7 @@ class TestPerTickCap:
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         calls: list[str] = []
-        monkeypatch.setattr(
-            _FETCH_TARGET, recording_plan_fetch(calls, body=plan_body())
-        )
+        monkeypatch.setattr(_READ_TARGET, recording_plan_read(calls, body=plan_body()))
         tasks, state = _rows(_OVER_CAP_ROWS)
         probes = PlanProbes(max_captures=PLAN_PREFETCH_MAX_PER_TICK)
 
@@ -688,12 +625,12 @@ class TestPerTickCap:
         monkeypatch.setattr(probe_store, "monotonic", lambda: clock["now"])
         calls: list[str] = []
 
-        def _slow_fetch(ticket_id: str, **_k: object) -> str | None:
-            calls.append(ticket_id)
+        def _slow_read(task: TicketTask, _cfg: object) -> str | None:
+            calls.append(task.ticket_id)
             clock["now"] += PLAN_PREFETCH_BUDGET_SECONDS
             return plan_body()
 
-        monkeypatch.setattr(_FETCH_TARGET, _slow_fetch)
+        monkeypatch.setattr(_READ_TARGET, _slow_read)
         tasks, state = _rows(3)
         probes = PlanProbes(budget_seconds=PLAN_PREFETCH_BUDGET_SECONDS)
 
@@ -737,7 +674,6 @@ class TestNoSubprocessUnderSessionsLock:
             approved = run_gate_recipes(
                 now=_NOW,
                 config=_config(),
-                deferred=DeferredReconcileJobs(),
                 plan_probes=PlanProbes(),
             )
 
@@ -756,39 +692,40 @@ class TestNoSubprocessUnderSessionsLock:
         probes.capture(_plan_task(), _PLAN_FP, read=_read_body(plan_body()))
         _empty_path(monkeypatch, tmp_path)
         trace = install(monkeypatch, allowlist={})
-        deferred = DeferredReconcileJobs()
 
         with sessions_lock():
-            approved = run_gate_recipes(
-                now=_NOW, config=_config(), deferred=deferred, plan_probes=probes
-            )
+            approved = run_gate_recipes(now=_NOW, config=_config(), plan_probes=probes)
 
         assert trace.subprocess_calls() == ()
         assert approved == ["GEN-1"]
         row = load_dev_queue().tasks[0]
         assert row.stage == Stage.IMPL
         assert row.status != QueueItemStatus.BLOCKED_ON_USER
-        assert [job.label for job in deferred.post_lock] == [
-            f"gate_comment:{RECIPE_AUTO_ADOPT_PLAN}:acme:GEN-1"
-        ]
+        assert [r.recipe for r in row.gate_releases] == [RECIPE_AUTO_ADOPT_PLAN]
+        assert entries_for("acme") == []
 
     @pytest.mark.lock_violations_expected("subprocess")
-    @pytest.mark.tool_launch_expected("gh")
     def test_harness_sees_a_live_plan_read_under_the_lock(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Control: the harness records the old in-lock read, so the two tests
-        above are not vacuous. ``gh`` is absent, so the read is deterministic.
-        The real ``subprocess.run`` is restored so the read reaches ``Popen``,
-        where the harness records it (and the launch guard refuses it)."""
-        restore_real_run(monkeypatch)
+        above are not vacuous. The branch of a reftable worktree is read with
+        ``git``, which is absent here, so the read is deterministic."""
+        worktree = tmp_path / "wt"
+        (worktree / ".git").mkdir(parents=True)
+        (worktree / ".git" / "HEAD").write_text(
+            "ref: refs/heads/.invalid\n", encoding="utf-8"
+        )
+        patch_worktree(monkeypatch, "worktree_path_for", lambda _c, _b: worktree)
         _empty_path(monkeypatch, tmp_path)
         trace = install(monkeypatch, allowlist={})
 
         with sessions_lock():
-            body = _plan_of_record_body(_plan_task(), None)
+            body = _plan_of_record_body(
+                _plan_task(worktree_path=None), _SEAM1_CLIENTS["acme"]
+            )
 
         assert body is None
         calls = trace.subprocess_calls()
         assert calls
-        assert any(m == "cw.gh" or m.startswith("cw.gh.") for m in calls[0].cw_modules)
+        assert "cw.git_head" in calls[0].cw_modules

@@ -1,10 +1,10 @@
 """OpenCode subprocess runner for OpencodeExecutor (#1669).
 
-Parallel to local_runner.py's AiderRunner seam. OpencodeExecutor delegates
-the ``opencode run --format json`` invocation to an OpencodeRunner so tests
-can drive every disposition without spawning a real subprocess.
+OpencodeExecutor delegates the ``opencode run --format json`` invocation to
+an OpencodeRunner so tests can drive every disposition without spawning a
+real subprocess.
 
-Fire-and-forget: like AiderRunner, launch() returns a live Popen and the
+Fire-and-forget: launch() returns a live Popen and the
 caller captures PID + start-time as a LocalLivenessHandle. The opencode run
 completes asynchronously; reconcile/local harvest detects the dead process
 and parses the JSONL log for the ``<<<AUTO_DEV_RESULT`` ... ``AUTO_DEV_RESULT>>>``
@@ -24,7 +24,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 from cw.auto_dev_result import (
     BLOCKER_REASON_NO_RESULT_EMITTED,
@@ -46,12 +46,14 @@ from cw.executor_diagnostics import (
 )
 from cw.executor_launch import _launch_logged_subprocess
 from cw.models.bindings import Bindings, Harness
+from cw.models.gate_job_rule import GATE_JOB_RULE
 from cw.models.review_severity_bar import REVIEW_SEVERITY_BAR
 from cw.opencode_clean_review import (
     CLEAN_REVIEW_SENTINEL_TEMPLATE,
     REVIEW_CONFIG_INSTRUCTION,
     clean_review_body,
 )
+from cw.stage_preamble import COMMENT_PROVENANCE_RULE, _stage_preamble
 from cw.worktree import apply_worker_tmpdir
 
 if TYPE_CHECKING:
@@ -63,7 +65,7 @@ if TYPE_CHECKING:
 _SCHEMA_VERSION: Literal[4] = 4
 
 OPENCODE_LOG_RELATIVE_PATH: Path = Path(".cw", "opencode.log")
-_OPENCODE_LOG_TAIL_CHARS = 4000  # matches local_runner's _AIDER_LOG_TAIL_CHARS
+_OPENCODE_LOG_TAIL_CHARS = 4000  # bound on the log tail kept in diagnostics
 
 OPENCODE_NOT_FOUND = "opencode_not_found"
 OPENCODE_NO_OUTPUT = "opencode_no_output"
@@ -89,32 +91,6 @@ _FIXED_HEALTH = Health(
 _FIXED_REVIEW = Review(must_fix_initial=0, should_fix=0, fix_cycles_used=0)
 _FIXED_NEXT_ACTIONS: list[str] = ["user_resolve_opencode_executor_failure"]
 
-_ENV_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "HOME",
-        "PATH",
-        "TERM",
-        "LANG",
-        "LC_ALL",
-        "LC_CTYPE",
-        "USER",
-        "LOGNAME",
-        "SHELL",
-        "TMPDIR",
-        "GIT_AUTHOR_NAME",
-        "GIT_AUTHOR_EMAIL",
-        "GIT_COMMITTER_NAME",
-        "GIT_COMMITTER_EMAIL",
-        "GIT_SSH",
-        "GIT_SSH_COMMAND",
-        "GIT_ASKPASS",
-        "SSH_AUTH_SOCK",
-        "SSH_AGENT_PID",
-        "SLACK_MCP_CLIENT_ID",
-        "SLACK_MCP_CLIENT_SECRET",
-    }
-)
-
 
 def opencode_available() -> bool:
     """Return True if the opencode binary is on PATH."""
@@ -125,7 +101,7 @@ def opencode_available() -> bool:
 class OpencodeRunner(Protocol):
     """Testability seam for the opencode subprocess launch (#1669).
 
-    Mirrors AiderRunner in local_runner.py — fire-and-forget: the caller does
+    Fire-and-forget: the caller does
     NOT wait, it captures the PID + start-time as a liveness handle and returns
     immediately. reconcile/local harvest later detects the dead process and
     parses the JSONL log for the sentinel.
@@ -144,7 +120,7 @@ class OpencodeRunner(Protocol):
 class RealOpencodeRunner:
     """Production implementation: launches opencode as a detached subprocess.
 
-    Mirrors RealAiderRunner — redirects stdout to a per-worktree log file
+    Redirects stdout to a per-worktree log file
     (``.cw/opencode.log``) for the harvest path to parse. Truncated ("w") on
     every call so a retry into the same worktree does not bleed a prior
     attempt's output into the next harvest read.
@@ -168,10 +144,11 @@ _HELP_PROBE_TIMEOUT_S = 10
 def _supports_v1_flags() -> bool:
     """Return True if ``opencode run`` still advertises ``--pure`` and ``--dir``.
 
-    opencode 2.x removed both flags (#2654); 1.x has them. Probed once per
-    process from ``opencode run --help``. Any probe failure means "assume 2.x"
-    (omit the flags), the form that is safe on both versions' argv parsers
-    since the worker already runs with ``cwd=worktree``.
+    The 1.x fingerprint: opencode 2.x removed both flags (#2654). cw passes only
+    ``--dir`` (#4595). Probed once per process from ``opencode run --help``. Any
+    probe failure means "assume 2.x" (omit ``--dir``), the form that is safe on
+    both versions' argv parsers since the worker already runs with
+    ``cwd=worktree``.
     """
     try:
         result = subprocess.run(
@@ -196,22 +173,15 @@ def build_argv(
 ) -> list[str]:
     """Return the opencode argv for the given model, worktree, and prompt.
 
-    Pins ``--format json`` (event stream for harvest) and ``--auto`` (auto-
-    approve permissions not explicitly denied — essential for headless fire-
-    and-forget operation where no TTY is available to answer prompts). The
-    worktree is the process cwd (see ``_launch_logged_subprocess``). On
-    opencode 1.x, ``--pure`` (no external plugins, #1669 R4) and ``--dir`` are
-    also passed; opencode 2.x rejects both (#2654), so they are only emitted
-    when ``v1_flags`` is true (default: probed via ``opencode run --help``).
+    Request the event stream for harvest and leave permissions to OpenCode.
+    On 1.x, name the worktree explicitly (--dir). Plugins are the user's own
+    configuration, so cw never passes --pure (#4595).
     The prompt is the trailing positional, redacted in diagnostics by
     ``redact_argv``.
     """
     if v1_flags is None:
         v1_flags = _supports_v1_flags()
     argv: list[str] = ["opencode", "run", "--format", "json"]
-    if v1_flags:
-        argv.append("--pure")
-    argv.append("--auto")
     if v1_flags:
         argv.extend(["--dir", str(worktree)])
     if model is not None:
@@ -223,20 +193,13 @@ def build_argv(
 def build_env(worktree: Path) -> dict[str, str]:
     """Return the subprocess env dict for opencode.
 
-    Passes only an explicit allowlist of env vars. All operator shell secrets
-    (AWS_*, tokens, etc.) are excluded by default. opencode reads its model
-    config from its own config file (``~/.config/opencode/opencode.json``),
-    not from env vars — no OPENAI_* overrides are needed (unlike aider's
-    ``build_env``). MCP server auth env vars (SLACK_MCP_CLIENT_ID,
-    SLACK_MCP_CLIENT_SECRET) are passed through because opencode's config
-    references them via ``{env:...}`` substitution — without them, Slack MCP
-    authentication silently fails in the subprocess. TMPDIR is required for
-    tempfile access; it is no longer merely passed through from the parent
-    but force-set (with TMP/TEMP) to *worktree*'s own scratch dir via
-    :func:`cw.worktree.apply_worker_tmpdir` (#2470), so the worker never
-    writes to the host's shared ``/tmp``.
+    The whole parent environment (#4595), as ``codex_runner.build_codex_run_env``
+    does for codex: the user's opencode config decides what it needs, including
+    any ``{env:...}`` substitution. TMPDIR, TMP and TEMP are then force-set to
+    *worktree*'s own scratch dir via :func:`cw.worktree.apply_worker_tmpdir`
+    (#2470), so the worker never writes to the host's shared ``/tmp``.
     """
-    env = {k: v for k, v in os.environ.items() if k in _ENV_ALLOWLIST}
+    env = dict(os.environ)
     apply_worker_tmpdir(env, worktree)
     return env
 
@@ -296,42 +259,6 @@ def resolve_finalize_command_file(worktree: Path) -> Path:
 # fabricated sentinel. Each prompt instead carries the stage's essential
 # headless contract: the work, the durable artifacts, the honest failure
 # exits, and the exact sentinel shape.
-
-
-# #1418: the one shared-stash rule sentence. It rides the preamble, which the
-# opencode prompts and the codex contract renders (contract_manifest._render)
-# both reuse, so every runner without a PreToolUse hook still gets it. The
-# stash stack is one reflog shared by every worktree, hence "pop" is unsafe.
-GIT_STASH_RULE: Final = (
-    "Never run `git stash`, `git stash pop` or `git stash clear`: the stash "
-    "stack is shared by every worktree of the repository, so a pop can apply "
-    "another session's work and an unrecovered stash silently loses yours. "
-    "Set work aside with a temporary WIP commit instead."
-)
-
-# #3029: a `pgrep`/`pidof` wait loop matches every process on the host, so it
-# can outlive the worker's own run. Rides the preamble like GIT_STASH_RULE.
-PROCESS_WAIT_RULE: Final = (
-    "Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they match "
-    "every process on the host, including other worktrees' identical test "
-    "runs, and `pgrep -f` can also match your own shell, so the loop may never "
-    "exit. Run the command in the foreground instead."
-)
-
-
-def _stage_preamble(stage_value: str, ticket_id: str) -> str:
-    return (
-        f"You are the auto-dev {stage_value.upper()} stage worker for ticket "
-        f"{ticket_id}, running with --headless semantics: fire-and-forget, no "
-        "TTY, no human available mid-run. Work only inside the current "
-        "working directory (the session worktree); never run git mutations "
-        "against any other checkout. "
-        f"{GIT_STASH_RULE} "
-        f"{PROCESS_WAIT_RULE} "
-        "If a required input or tool is missing, "
-        "stop and emit an honest blocked sentinel instead of improvising "
-        "around it.\n\n"
-    )
 
 
 # cw-owned bookkeeping marker the opencode PLAN writes as the last line of its
@@ -411,7 +338,9 @@ pr null, and scope.lines_actual MUST be null at this stage):
   "ambiguities": [],
   "blocker": null,
   "prior_pr_warnings": [],
-  "next_actions": []
+  "next_actions": [],
+  "posted_comment_ids": [],
+  "post_failure_reason": null
 }
 AUTO_DEV_RESULT>>>
 """
@@ -444,7 +373,9 @@ health.lowest_agent_confidence are REQUIRED non-null at this stage):
   "ambiguities": [],
   "blocker": null,
   "prior_pr_warnings": [],
-  "next_actions": []
+  "next_actions": [],
+  "posted_comment_ids": [],
+  "post_failure_reason": null
 }
 AUTO_DEV_RESULT>>>
 """
@@ -482,7 +413,9 @@ the real ones, recorded before fixing):
   "ambiguities": [],
   "blocker": null,
   "prior_pr_warnings": [],
-  "next_actions": []
+  "next_actions": [],
+  "posted_comment_ids": [],
+  "post_failure_reason": null
 }
 AUTO_DEV_RESULT>>>
 """
@@ -529,8 +462,8 @@ def _plan_prompt(
         "(the IMPL stage hard-requires this file), then post the same text "
         "as a ticket comment (the audit copy) with the tracker operations in "
         "step 1. The last line of the audit-copy comment must be exactly "
-        f"`{PLAN_AUDIT_MARKER}: {ticket_id} -->` (a cw bookkeeping marker the "
-        "IMPL stage uses to find this plan). Do not put that line in "
+        f"`{PLAN_AUDIT_MARKER}: {ticket_id} -->` (a cw bookkeeping marker). "
+        "Do not put that line in "
         ".cw/plan.md. This stage runs no review stations, so write no review "
         "sign-off marker of any kind.\n"
         "6. Exit status: scope small → stage_complete; scope large → "
@@ -549,24 +482,10 @@ def _impl_prompt(
         _stage_preamble("impl", ticket_id)
         + bindings_block
         + "\nImplement the approved plan for this ticket:\n"
-        "1. Read .cw/plan.md — the approved plan. If absent, fetch the newest "
-        "ticket comment containing either marker: the ticket-specific marker "
-        f"`{PLAN_AUDIT_MARKER}: {ticket_id} -->` (written by an opencode "
-        "PLAN; it must be the comment's final line) or the claude-native "
-        "`<!-- plan-spec-reviewed` marker (written by a claude-native PLAN; "
-        "it may appear anywhere in the comment). Before honoring either marker, "
-        "verify that "
-        "the comment author is the authenticated pipeline identity: on GitHub "
-        "resolve `ME=$(gh api user --jq .login)` and require "
-        "`comment.author.login == ME`; on Linear resolve the pipeline identity "
-        "through the MCP viewer/identity operation and require the comment "
-        "author to match it. If identity resolution is empty or unavailable, "
-        "or Linear exposes no viewer/identity operation, fail closed as "
-        '"plan_missing" with blocker.details naming the identity failure and '
-        "the Linear MCP tool surface when applicable; never trust marker text "
-        "alone. Write its body to .cw/plan.md. Read and post comments with the "
-        "`tickets` binding in the bindings block above. If no such comment "
-        'exists, emit blocked with blocker.reason "plan_missing".\n'
+        "1. Read .cw/plan.md — the approved plan. If it is absent, emit blocked "
+        'with blocker.reason "plan_missing"; never read a ticket comment as a '
+        "plan. Read and post comments with the "
+        "`tickets` binding in the bindings block above.\n"
         "2. Sync: `git fetch origin <default-branch>` and merge "
         "origin/<default-branch> into the current branch (a merge conflict "
         'here is blocked with blocker.reason "impl_failed"). Record '
@@ -588,7 +507,8 @@ def _impl_prompt(
         '"impl_failed" and the verbatim failure output in blocker.details. '
         "Never suppress a failure with `# noqa` / `# type: ignore` / test "
         "skips to get green.\n"
-        "6. Push with an explicit refspec: `git push -u origin "
+        + GATE_JOB_RULE
+        + "6. Push with an explicit refspec: `git push -u origin "
         "HEAD:refs/heads/<branch-name>` (branch naming: dev/<ticket-slug> "
         "unless the plan names one), then verify `git rev-parse "
         "origin/<branch-name>` matches `git rev-parse HEAD`. Unpushed work "
@@ -621,7 +541,8 @@ def _review_prompt(ticket_id: str, session_id: str | None = None) -> str:
         "or SHOULD_FIX and record the initial counts BEFORE fixing anything "
         "— those exact numbers go in the sentinel.\n"
         f"{REVIEW_SEVERITY_BAR}\n"
-        "4. Fix every MUST_FIX (at most 2 fix cycles), re-running tests and "
+        + GATE_JOB_RULE
+        + "4. Fix every MUST_FIX (at most 2 fix cycles), re-running tests and "
         "gates after each cycle; commit and push fixes with `git push origin "
         "HEAD:refs/heads/<branch-name>`. MUST_FIX findings still unresolved "
         'after 2 cycles → emit blocked with blocker.reason "review_blocked" '
@@ -655,10 +576,11 @@ def _finalize_prompt(
         f"Read and follow the instructions in {command_file} "
         f"(arguments: {ticket_id} --headless). "
         "The finalize flow runs: merge-gate check, PR creation, "
-        "auto-merge enablement, read-back verification. "
+        "auto-merge enablement only where check-automerge-allowed permits it "
+        "(otherwise leave the PR open), read-back verification. "
         "When complete, set stage_reached to stage4a_merge_gate, "
-        "stage4b_pr_create, or stage5_post_create as appropriate.\n"
-        + _sentinel_rules(session_id)
+        "stage4b_pr_create, or stage5_post_create as appropriate. "
+        f"{COMMENT_PROVENANCE_RULE}\n" + _sentinel_rules(session_id)
     )
 
 
@@ -744,12 +666,13 @@ def make_blocked(
 ) -> AutoDevResult:
     """Return a typed blocked AutoDevResult for any OpencodeExecutor failure.
 
-    Mirrors local_runner.make_blocked — opencode-specific ``next_actions`` only.
+    Mirrors ``cw.blocked_result.make_blocked`` — opencode-specific
+    ``next_actions`` only.
 
     Every production call site MUST pass ``stage_reached=stage_entry_marker(
     <stage value>)`` explicitly: the ``stage2_impl`` default exists only to
-    mirror local_runner's signature (aider is IMPL-only, where it is always
-    correct), and relying on it from a multi-stage caller mis-stages the
+    mirror ``cw.blocked_result.make_blocked``'s signature (correct only for an
+    IMPL-stage caller), and relying on it from a multi-stage caller mis-stages the
     failure — dispatch walks ``task.stage`` forward on a later-stage sentinel
     (see ``_STAGE_ENTRY_MARKERS``).
     """
@@ -863,8 +786,7 @@ def _persist_opencode_failure_diagnostics(
 ) -> None:
     """Write a diagnostics bundle of *category* for an opencode harvest failure.
 
-    Mirrors local_runner._persist_aider_no_output_diagnostics. Never raises
-    (persist swallows OSError).
+    Never raises (persist swallows OSError).
     """
     failure = build_executor_failure(
         category=category,

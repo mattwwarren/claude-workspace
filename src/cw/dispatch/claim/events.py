@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from cw._text import redact
 from cw.dev_queue import (
     REVIEW_APPROVAL_GATE_DISPOSITION,
+    STAGE_STOP_UNENFORCEABLE_DISPOSITION,
     STALE_DISPATCH_GATE_DISPOSITION,
 )
 from cw.dev_queue.dispositions import (
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
     from cw.dispatch.claim.preflight_reach import BindingHit
     from cw.dispatch.claim.review_capability import CapabilityGap
     from cw.models import TicketTask
+    from cw.stage_stops import UnenforceableStop
 
 # Hard cap on the spawn-failure text carried on a dispatch.tick (#1679). Same
 # 500-char convention as spawn.py's _PRIOR_ATTEMPT_DETAILS_MAX_LEN.
@@ -102,15 +104,17 @@ def _record_pre_dispatch_attention_event(
     lane: str,
     *,
     paused_status: str,
+    breadcrumbs: str = "",
     extra: Mapping[str, object] | None = None,
 ) -> None:
     """Record a pre-dispatch ``SESSION_NEEDS_ATTENTION`` park (single owner).
 
     Owns the nine-field shape every claim-time park shares. No session ran for
-    these parks, so ``claude_session_id`` is ``None`` and ``breadcrumbs`` is
-    empty. ``session_id`` is the task's pinned session or ``""``.
-    ``paused_status`` passes through unconverted: callers hand in the
-    gate-suffixed disposition, never the ``Status``-derived value (#1729).
+    these parks, so ``claude_session_id`` is ``None``; ``breadcrumbs`` is empty
+    unless a caller passes what the operator does next. ``session_id`` is the
+    task's pinned session or ``""``. ``paused_status`` passes through
+    unconverted: callers hand in the gate-suffixed disposition, never the
+    ``Status``-derived value (#1729).
 
     *extra* is additive and appended after the common fields in its own
     insertion order. It may not shadow a common key: a clash raises
@@ -123,7 +127,7 @@ def _record_pre_dispatch_attention_event(
         "ticket_id": task.ticket_id,
         "claude_session_id": None,
         "paused_status": paused_status,
-        "breadcrumbs": "",
+        "breadcrumbs": breadcrumbs,
         "crashed": False,
         "lane": lane,
     }
@@ -183,6 +187,22 @@ def _emit_stale_dispatch_blocked_event(client_name: str, ticket_id: str) -> None
     )
 
 
+def _emit_scope_retry_unverified_skip_event(client_name: str, ticket_id: str) -> None:
+    """Emit a dispatch.tick event when an unverified scope drift retry is deferred.
+
+    Per-task and outside the precedence chain (#4042).
+    """
+    record_event(
+        OrchestratorEventType.DISPATCH_TICK,
+        {
+            "client": client_name,
+            "claimed": 0,
+            "skip_reason": DispatchSkipReason.SCOPE_RETRY_UNVERIFIED,
+            "ticket_id": ticket_id,
+        },
+    )
+
+
 def _emit_worktree_occupied_skip_event(client_name: str, ticket_id: str) -> None:
     """Emit a dispatch.tick event when a ticket's worktree/hook-context is
     held by a live session or daemon worker (#2077).
@@ -202,6 +222,24 @@ def _emit_worktree_occupied_skip_event(client_name: str, ticket_id: str) -> None
             "client": client_name,
             "claimed": 0,
             "skip_reason": DispatchSkipReason.WORKTREE_OCCUPIED,
+            "ticket_id": ticket_id,
+        },
+    )
+
+
+def _emit_codex_usage_limited_skip_event(client_name: str, ticket_id: str) -> None:
+    """Emit a dispatch.tick event when the codex hold leaves a row PENDING (#4171).
+
+    Same per-task shape as :func:`_emit_worktree_occupied_skip_event`, outside
+    the precedence chain, no SESSION_NEEDS_ATTENTION sibling: the hold lapses
+    on its own, or ``cw dev-queue usage-limit clear-codex`` lifts it.
+    """
+    record_event(
+        OrchestratorEventType.DISPATCH_TICK,
+        {
+            "client": client_name,
+            "claimed": 0,
+            "skip_reason": DispatchSkipReason.CODEX_USAGE_LIMITED,
             "ticket_id": ticket_id,
         },
     )
@@ -353,6 +391,32 @@ def _emit_review_approval_gate_attention_event(
                 f" `{release}` to obtain a fresh review approval. A plain finalize"
                 " requeue re-parks."
             ),
+        },
+    )
+
+
+def _emit_stage_stop_unenforceable_event(
+    task: TicketTask,
+    client_name: str,
+    lane: str,
+    gap: UnenforceableStop,
+    reason: str,
+) -> None:
+    """Emit SESSION_NEEDS_ATTENTION for a stop the claim cannot apply (#4420).
+
+    *reason* is the row's ``blocked_reason``: it names the key, the problem and
+    the release, so the event and ``show`` say the same thing.
+    """
+    _record_pre_dispatch_attention_event(
+        task,
+        client_name,
+        lane,
+        paused_status=STAGE_STOP_UNENFORCEABLE_DISPOSITION,
+        breadcrumbs=reason,
+        extra={
+            "stop_key": gap.key,
+            "stop_stage": gap.stage.value,
+            "problem": gap.problem,
         },
     )
 

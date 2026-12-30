@@ -43,8 +43,18 @@ def refuse_inside_dispatch_worker(message: str) -> None:
     ``TMPDIR`` at its own worktree (``apply_worker_tmpdir``, #2470), and that
     survives a ``cd`` that would get a worker past the cwd check.
     """
-    tmpdir = os.environ.get("TMPDIR")
-    if (tmpdir and _path_is_in_headless_worker(Path(tmpdir))) or (
-        _path_is_in_headless_worker(Path.cwd())
-    ):
+    if in_dispatch_worker():
         raise CwError(message)
+
+
+def in_dispatch_worker() -> bool:
+    """True only on positive evidence of a headless dispatch worker.
+
+    The evidence :func:`refuse_inside_dispatch_worker` refuses on: ``$TMPDIR``
+    or the cwd lies under a cw context that reports ``headless: true``. The
+    cw-operator proxy uses it to leave a worker subscribed to nothing (#3979).
+    """
+    tmpdir = os.environ.get("TMPDIR")
+    return bool(tmpdir and _path_is_in_headless_worker(Path(tmpdir))) or (
+        _path_is_in_headless_worker(Path.cwd())
+    )

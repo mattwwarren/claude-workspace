@@ -30,7 +30,6 @@ from cw.models import (
     OrchestratorConfig,
     PendingFixDispatch,
     QueueItemStatus,
-    SessionOrigin,
     SessionStatus,
     Stage,
     TicketTask,
@@ -96,7 +95,7 @@ def test_resolve_task_worktree_trusts_the_row_branch_worktree(
     worktree.mkdir(parents=True)
     checked_out = {"branch": expected}
     monkeypatch.setattr(
-        "cw.worktree._paths._checked_out_branch", lambda _p: checked_out["branch"]
+        "cw.worktree._paths.read_branch", lambda _p: checked_out["branch"]
     )
 
     assert resolve_task_worktree(_row(branch), sample_client_config) == worktree
@@ -117,7 +116,7 @@ def test_resolve_task_worktree_without_checkout_probe(
         msg = "verify_checkout=False must not probe the branch"
         raise AssertionError(msg)
 
-    monkeypatch.setattr("cw.worktree._paths._checked_out_branch", _no_probe)
+    monkeypatch.setattr("cw.worktree._paths.read_branch", _no_probe)
     worktree = worktree_path_for(sample_client_config, expected)
     row = _row(branch)
 
@@ -157,15 +156,9 @@ def test_impl_bypass_reads_the_row_branch_worktree(
     task = _row(branch)
 
     assert _impl_bypass_worktree_path(task, sample_client_config) == worktree
-    verdict = _impl_bypass_plan_available(
-        task, sample_client_config, allow_tracker_fallback=False
-    )
-    assert verdict.available is True
+    assert _impl_bypass_plan_available(task, sample_client_config) is True
     checked_out["branch"] = "dev/someone-else"
-    verdict = _impl_bypass_plan_available(
-        task, sample_client_config, allow_tracker_fallback=False
-    )
-    assert verdict.available is False
+    assert _impl_bypass_plan_available(task, sample_client_config) is False
 
 
 @_ROWS
@@ -204,6 +197,10 @@ def test_scope_drift_approval_binds_to_the_row_branch_head(
     )
     monkeypatch.setattr(
         "cw.dev_queue.scope_drift.branch_head_sha_on_origin", _fake_head
+    )
+    monkeypatch.setattr(
+        "cw.dev_queue.scope_drift.branch_exists_on_origin",
+        lambda _branch, **_kwargs: (None, True),
     )
 
     with pytest.raises(ApproveGateError, match=f"origin/{expected}"):
@@ -722,11 +719,7 @@ def test_merge_state_prepass_probes_the_row_branch(
     recorder = _merged_recorder(
         monkeypatch, "cw.reconcile._deps.pr_is_merged_for_ticket"
     )
-    pre_state = CwState(
-        sessions=[
-            _claim_session(status=SessionStatus.ACTIVE, origin=SessionOrigin.DAEMON)
-        ]
-    )
+    pre_state = CwState(sessions=[_claim_session(status=SessionStatus.ACTIVE)])
 
     merged, blocked = _capture_merge_state(
         pre_state,

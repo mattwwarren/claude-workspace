@@ -22,9 +22,10 @@ from cw.auto_dev_result.schema._vocab import (
     EMPTY_DIFF_STATUS,
     PLAN_SCOPE_DRIFT_BLOCKER_REASON,
 )
+from cw.branch_git_facts import git_facts
 from cw.codex_fix_loop.commit import _git_commit
 from cw.codex_fix_loop.gate_autofix import HookRewritePolicy
-from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates
+from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates, run_cycle_gates
 from cw.codex_fix_loop.hook_failure import as_hook_failure
 from cw.codex_review import (
     CODEX_ERROR,
@@ -35,7 +36,6 @@ from cw.codex_review import (
     CODEX_FIX_SCOPE_DRIFT,
     CODEX_FIX_SCOPE_VIOLATION,
 )
-from cw.local_runner import git_facts
 from cw.models import TicketTask
 from cw.models.review_feedback import ReviewFeedback
 from cw.stage_verification import impl_gates as _gates_module
@@ -45,7 +45,13 @@ from cw.stage_verification.baseline import (
     capture_cycle_baseline,
 )
 from cw.stage_verification.fence import FenceBreach, staged_set_breach
-from cw.stage_verification.impl_block import IMPL_FAILED, PLAN_MISSING, ImplBlock
+from cw.stage_verification.impl_block import (
+    IMPL_FAILED,
+    PLAN_MISSING,
+    REPAIRABLE_KINDS,
+    ImplBlock,
+    RefusalKind,
+)
 from cw.stage_verification.impl_gates import (
     MIN_SCOPE_SCRIPT_VERSION,
     check_empty_diff,
@@ -54,6 +60,7 @@ from cw.stage_verification.impl_gates import (
     commit_failure_block,
     dirty_start_block,
     fence_block,
+    measure_installed_scope,
     no_plan_sensitive_block,
     resolve_guard_script,
     run_quality_gates,
@@ -68,6 +75,9 @@ from tests._codex_review_helpers import (
     install_home_scope_script,
 )
 from tests._shared.git_repos import commit_tracked_file, git_in
+from tests._shared.scope_grant_builders import install_real_guard_script
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
+from tests._shared.workflow_text import _REPO_ROOT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -125,10 +135,59 @@ def _scope(
         repo,
         task=task or _task(),
         plan_text=plan_text,
-        plan_path=repo / ".cw" / "plan.md",
         touched=touched,
         scratch=tmp_path / "scratch",
     )
+
+
+_EXTRAS = tuple(f"z/extra_{n}.py" for n in range(6))
+_WIDENED = _PLAN + "".join(f"- {path}\n" for path in _EXTRAS)
+
+
+def _write_cw(repo: Path, name: str, text: str) -> None:
+    target = repo / ".cw" / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+
+class TestGate2MeasuresAScratchCopy:
+    """#3920: the real script, fed the plan text and never a live file."""
+
+    def test_gate_2_measures_the_given_text_not_the_file_on_disk(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        install_real_guard_script()
+        _write_cw(repo, "plan.md", _WIDENED)
+        block, _ = _scope(repo, tmp_path, touched=("src/a.py", *_EXTRAS))
+        assert block is not None
+        assert block.reason == PLAN_SCOPE_DRIFT_BLOCKER_REASON
+        for path in _EXTRAS:
+            assert f"- {path}" in block.details
+
+    def test_a_pyproject_under_cw_cannot_raise_the_allowance(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        install_real_guard_script()
+        _write_cw(repo, "plan.md", _PLAN)
+        _write_cw(
+            repo, "pyproject.toml", "[tool.cw.scope_conformance]\nabs_floor = 999\n"
+        )
+        block, _ = _scope(repo, tmp_path, touched=("src/a.py", *_EXTRAS))
+        assert block is not None
+        assert block.reason == PLAN_SCOPE_DRIFT_BLOCKER_REASON
+
+    def test_the_worktree_thresholds_still_apply(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        install_real_guard_script()
+        touched = ("src/a.py", "z/one.py")
+        assert _scope(repo, tmp_path / "default", touched=touched)[0] is None
+        (repo / "pyproject.toml").write_text(
+            "[tool.cw.scope_conformance]\nabs_floor = 0\n", encoding="utf-8"
+        )
+        block, _ = _scope(repo, tmp_path / "tuned", touched=touched)
+        assert block is not None
+        assert block.reason == PLAN_SCOPE_DRIFT_BLOCKER_REASON
 
 
 class TestNoPlanSensitiveBlock:
@@ -294,6 +353,27 @@ class TestGate2:
         assert block.reason == IMPL_FAILED
         assert "traceback" in block.details
 
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_exit1_tooling_failure_redacts_a_secret_straddling_the_cut(
+        self, repo: Path, tmp_path: Path, secret: str, marker: str
+    ) -> None:
+        # Stub supplies stderr only: just the ``redacted_tail`` swap turns it green.
+        install_home_scope_script(1, "not json", secret)
+        block, _ = _scope(repo, tmp_path)
+        assert block is not None
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_unlisted_exit_redacts_a_secret_straddling_the_cut(
+        self, repo: Path, tmp_path: Path, secret: str, marker: str
+    ) -> None:
+        install_home_scope_script(7, "", secret)
+        block, _ = _scope(repo, tmp_path)
+        assert block is not None
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
+
     def test_exit1_json_without_triggered_key_is_a_tooling_failure(
         self, repo: Path, tmp_path: Path
     ) -> None:
@@ -342,7 +422,8 @@ class TestGate2:
             "# cw-script-version: abc",
             "# cw-script-version: 1234567",
             "# cw-script-version: 2",
-            "# cw-script-version: 3 trailing",
+            "# cw-script-version: 3",
+            "# cw-script-version: 4 trailing",
         ],
     )
     def test_stale_or_missing_marker_blocks_impl_failed_headless_block(
@@ -382,7 +463,7 @@ class TestGate2:
 
     def test_marker_on_line_six_is_missing(self, repo: Path, tmp_path: Path) -> None:
         script = install_home_scope_script(0, "{}", "")
-        text = "#!/usr/bin/env python3\n" + "#\n" * 5 + "# cw-script-version: 3\n"
+        text = "#!/usr/bin/env python3\n" + "#\n" * 5 + "# cw-script-version: 4\n"
         script.write_text(text + "import sys\n", encoding="utf-8")
         block, _ = _scope(repo, tmp_path)
         assert block is not None
@@ -418,7 +499,7 @@ class TestGate2:
         local = repo / ".claude" / "scripts" / "check_plan_scope_conformance.py"
         local.parent.mkdir(parents=True)
         local.write_text(
-            "# cw-script-version: 3\nimport sys\nsys.exit(0)\n", encoding="utf-8"
+            "# cw-script-version: 4\nimport sys\nsys.exit(0)\n", encoding="utf-8"
         )
         assert _scope(repo, tmp_path) == (None, [])
 
@@ -430,10 +511,12 @@ class TestGate2:
         script = Path.home() / ".claude" / "scripts" / "check_plan_scope_conformance.py"
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text(
-            "# cw-script-version: 3\n"
+            "# cw-script-version: 4\n"
             "import json, os, sys\n"
+            "plan = sys.argv[sys.argv.index('--plan') + 1]\n"
             "seen = {'argv': sys.argv, 'exe': sys.executable, 'cwd': os.getcwd(),\n"
-            "        'git_dir': 'GIT_DIR' in os.environ}\n"
+            "        'git_dir': 'GIT_DIR' in os.environ,\n"
+            "        'plan_text': open(plan).read()}\n"
             f"json.dump(seen, open({str(log)!r}, 'w'))\n"
             "print(json.dumps({'triggered': False, 'extra_files': []}))\n",
             encoding="utf-8",
@@ -447,8 +530,21 @@ class TestGate2:
         touched_file = Path(argv[argv.index("--touched-files") + 1])
         assert touched_file.read_text(encoding="utf-8").splitlines() == ["a.py", "b.py"]
         assert repo not in touched_file.parents
-        assert argv[argv.index("--plan") + 1] == str(repo / ".cw" / "plan.md")
+        plan_copy = Path(argv[argv.index("--plan") + 1])
+        assert plan_copy == tmp_path / "scratch" / "plan.md"
+        assert seen["plan_text"] == _PLAN
+        assert repo not in plan_copy.parents
         assert "--approved-extra-files" not in argv
+
+    def test_an_unusable_scratch_directory_is_impl_failed(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        install_home_scope_script(0, "{}", "")
+        (tmp_path / "scratch").write_text("not a directory", encoding="utf-8")
+        block, _ = _scope(repo, tmp_path)
+        assert block is not None
+        assert block.reason == IMPL_FAILED
+        assert "the scope-conformance script did not run" in block.details
 
     def test_approved_extra_files_bound_by_ancestry(
         self, repo: Path, tmp_path: Path
@@ -457,7 +553,7 @@ class TestGate2:
         script = Path.home() / ".claude" / "scripts" / "check_plan_scope_conformance.py"
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text(
-            "# cw-script-version: 3\n"
+            "# cw-script-version: 4\n"
             "import json, sys\n"
             f"json.dump(sys.argv, open({str(log)!r}, 'w'))\n"
             "print(json.dumps({'triggered': False, 'extra_files': []}))\n",
@@ -555,6 +651,43 @@ class TestQualityGates:
     def test_green_gate_passes(self, repo: Path, tmp_path: Path) -> None:
         install_home_prep_pr_state(tmp_path / "state", ("lint", "true", 5.0))
         assert self._run(repo, []) is None
+
+    def test_a_red_gate_block_is_repairable(self, repo: Path, tmp_path: Path) -> None:
+        install_home_prep_pr_state(tmp_path / "state", ("lint", "exit 1", 5.0))
+        block = self._run(repo, [])
+        assert block is not None
+        assert block.kind is RefusalKind.QUALITY_GATE_RED
+        assert block.kind in REPAIRABLE_KINDS
+
+    def test_repairable_kinds_are_exactly_the_gate_kinds(self) -> None:
+        assert {
+            RefusalKind.QUALITY_GATE_RED,
+            RefusalKind.RUFF,
+            RefusalKind.MYPY_TOUCHED,
+            RefusalKind.MYPY_BASELINE,
+        } == REPAIRABLE_KINDS
+
+    @pytest.mark.parametrize(
+        ("gate", "command"),
+        [
+            ("fmt", "echo changed > src/a.py"),
+            ("detect-secrets", "echo found; exit 1"),
+            ("scan", "echo 'leak: gitleaks found one'; exit 1"),
+        ],
+    )
+    def test_dirtied_and_secret_scanner_blocks_are_not_repairable(
+        self, repo: Path, tmp_path: Path, gate: str, command: str
+    ) -> None:
+        install_home_prep_pr_state(tmp_path / "state", (gate, command, 5.0))
+        block = self._run(repo, [])
+        assert block is not None
+        assert block.kind is RefusalKind.OTHER
+        assert block.kind not in REPAIRABLE_KINDS
+
+    def test_an_unavailable_block_is_not_repairable(self, repo: Path) -> None:
+        block = self._run(repo, [])
+        assert block is not None
+        assert block.kind is RefusalKind.OTHER
 
     @pytest.mark.parametrize("command", ["exit 1", "echo x > src/a.py"])
     def test_never_parks_codex_fix_gate_failed(
@@ -682,6 +815,16 @@ class TestCommitFailure:
         assert block.reason == CODEX_ERROR
         assert "fatal: boom" in block.details
 
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_plain_git_failure_redacts_a_secret_straddling_the_cut(
+        self, secret: str, marker: str
+    ) -> None:
+        exc = subprocess.CalledProcessError(128, "commit", output="", stderr=secret)
+        block = commit_failure_block(exc)
+        assert block.reason == CODEX_ERROR
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
+
 
 # --- hook rewrite (#3684, #3686): IMPL opts in to the RECHECK policy -----------
 
@@ -703,7 +846,7 @@ class TestHookRewritePinned:
         _stage(repo)
         tokens: list[str] = []
         with patch.object(
-            _gates_module, "run_cycle_gates", wraps=_gates_module.run_cycle_gates
+            _gates_module, "run_cycle_gates", wraps=run_cycle_gates
         ) as spy:
             block = run_quality_gates(
                 plan,
@@ -765,7 +908,7 @@ class TestHookRewritePinned:
         _stage(repo)
         tokens: list[str] = []
         with patch.object(
-            _gates_module, "run_cycle_gates", wraps=_gates_module.run_cycle_gates
+            _gates_module, "run_cycle_gates", wraps=run_cycle_gates
         ) as spy:
             block = run_quality_gates(
                 plan,
@@ -809,32 +952,98 @@ class TestResolveGuardScript:
         assert resolved.marker_ok is True
 
 
-class TestPlanIdentityNote:
-    """The ``identity_unresolved:`` marker rides on a ``plan_missing`` block only."""
+class TestMeasureInstalledScope:
+    """The recovery proof's measurement (#4042): the real published script."""
 
-    def test_unresolved_identity_is_named_on_a_plan_missing_block(self) -> None:
-        from cw.stage_verification.impl_gates import (
-            PLAN_IDENTITY_NOTE,
-            note_plan_identity,
-        )
+    _TOUCHED = ("src/a.py", "src/b.py")
+    _STRICT = "[tool.cw.scope_conformance]\nabs_floor = 0\nratio = 1.0\n"
 
-        original = check_plan_present(None, _task())
-        assert original is not None
-        noted = note_plan_identity(original, unresolved=True)
-        assert noted.reason == PLAN_MISSING
-        assert noted.details.startswith(original.details)
-        assert PLAN_IDENTITY_NOTE in noted.details
-        assert "identity_unresolved:" in noted.details
+    @pytest.fixture
+    def installed(self) -> Path:
+        script = Path.home() / ".claude" / "scripts" / _gates_module.SCOPE_SCRIPT_NAME
+        script.parent.mkdir(parents=True, exist_ok=True)
+        real = _REPO_ROOT / ".claude" / "scripts" / script.name
+        script.write_bytes(real.read_bytes())
+        return script
 
-    def test_resolved_identity_leaves_the_block_unchanged(self) -> None:
-        from cw.stage_verification.impl_gates import note_plan_identity
+    @pytest.fixture
+    def tree(self, tmp_path: Path) -> Path:
+        path = tmp_path / "tree"
+        path.mkdir()
+        return path
 
-        original = check_plan_present(None, _task())
-        assert original is not None
-        assert note_plan_identity(original, unresolved=False) is original
+    def test_passes_within_the_shipped_allowance(
+        self, installed: Path, tree: Path
+    ) -> None:
+        verdict = measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree)
 
-    def test_the_identity_note_skips_other_blocks(self) -> None:
-        from cw.stage_verification.impl_gates import note_plan_identity
+        assert installed.is_file()
+        assert verdict == (False, ("src/b.py",))
+        assert list(tree.iterdir()) == []
 
-        other = ImplBlock(IMPL_FAILED, "boom")
-        assert note_plan_identity(other, unresolved=True) is other
+    def test_applies_the_worktree_thresholds(self, installed: Path, tree: Path) -> None:
+        (tree / "pyproject.toml").write_text(self._STRICT, encoding="utf-8")
+
+        verdict = measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree)
+
+        assert installed.is_file()
+        assert verdict == (True, ("src/b.py",))
+
+    def test_ignores_thresholds_above_the_scratch_directory(
+        self,
+        installed: Path,
+        tree: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        (tmp_path / "pyproject.toml").write_text(self._STRICT, encoding="utf-8")
+        monkeypatch.setattr("tempfile.tempdir", str(scratch))
+
+        verdict = measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree)
+
+        assert installed.is_file()
+        assert verdict is not None
+        assert verdict.triggered is False
+
+    def test_no_installed_script(self, tree: Path) -> None:
+        assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None
+
+    def test_a_differing_repo_local_copy(self, installed: Path, tree: Path) -> None:
+        local = tree / ".claude" / "scripts" / installed.name
+        local.parent.mkdir(parents=True)
+        local.write_text("# cw-script-version: 4\nraise SystemExit(0)\n")
+
+        assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None
+
+    def test_a_plan_with_no_file_list(self, installed: Path, tree: Path) -> None:
+        assert installed.is_file()
+        assert measure_installed_scope("# Plan\n", self._TOUCHED, worktree=tree) is None
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "print('not json')",
+            'print(\'{"triggered": true, "extra_files": []}\')',
+            "print('{\"triggered\": false}')",
+            "raise SystemExit(3)",
+        ],
+        ids=["not-json", "exit-disagrees", "no-extras", "other-exit"],
+    )
+    def test_an_unusable_verdict(self, installed: Path, tree: Path, body: str) -> None:
+        installed.write_text(f"# cw-script-version: 4\n{body}\n", encoding="utf-8")
+
+        assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None
+
+    def test_a_script_that_times_out(
+        self, installed: Path, tree: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert installed.is_file()
+
+        def _timeout(argv: list[str], **_kw: object) -> None:
+            raise subprocess.TimeoutExpired(argv, 30)
+
+        monkeypatch.setattr("cw.stage_verification.impl_gates.subprocess.run", _timeout)
+
+        assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from cw.config import save_state
 from cw.dev_queue import dev_queue_lock, load_dev_queue, save_dev_queue
-from cw.models import QueueItemStatus, SessionOrigin, SessionPurpose, TicketTask
+from cw.models import QueueItemStatus, SessionPurpose, TicketTask
 from cw.native_daemon import _is_native_surface_ref
 from cw.queue_rows import _is_backstop_exempt, _is_fix_dispatch_held
 from cw.reconcile._shared._constants import (
@@ -56,9 +56,9 @@ _log = logging.getLogger(_LOGGER_NAME)
 CLAUDE_AGENTS_TIMEOUT_SECONDS: float = 10.0
 
 # How long before a roster capture a session's ref may be born and still be
-# absent from it (#2550). The resume paths stamp ``resumed_at`` and fresh
-# spawns stamp ``surface_bound_at`` (#3339) at the committing append, so the
-# slack no longer has to cover the spawn path's pre-append work. It keeps
+# absent from it (#2550). Resumes and fresh spawns stamp ``surface_bound_at``
+# (#3339) at commit time. The slack covers the registration poll rather than
+# the entire spawn path. This leaves
 # headroom for the roster-registration poll
 # (``cw.spawn._ROSTER_POLL_TIMEOUT_SECS``, 10 s) that precedes a row's commit,
 # plus 5 s for daemon registration lag and clock skew. Not imported from
@@ -93,10 +93,9 @@ def session_may_postdate_roster(
     """True when *session*'s ref may be newer than the roster capture.
 
     ``None`` (no capture time known) spares nothing. Otherwise the ref's
-    birth is the latest of ``started_at``, ``resumed_at`` (a resume rewrites
-    ``surface_ref`` without moving ``started_at``) and ``surface_bound_at``
-    (a fresh spawn appends its row only after ``spawn_bg`` returns, #3339);
-    a birth at or after ``roster_captured_at -
+    birth is the later of ``started_at`` and ``surface_bound_at``. Both a
+    fresh spawn and a resume bind a surface under the sessions lock (#3339).
+    A birth at or after ``roster_captured_at -
     ROSTER_REGISTRATION_SLACK_SECONDS`` may postdate the capture. The one
     predicate :func:`compute_drift`, the concierge recipes' death test, the
     mid-turn usage-limit act and :func:`find_live_sessions_for_ticket` share,
@@ -107,7 +106,6 @@ def session_may_postdate_roster(
     cutoff = roster_captured_at - timedelta(seconds=ROSTER_REGISTRATION_SLACK_SECONDS)
     born = max(
         session.started_at,
-        session.resumed_at or session.started_at,
         session.surface_bound_at or session.started_at,
     )
     return born >= cutoff
@@ -220,8 +218,8 @@ def _counts_as_roster_bound(
 ) -> bool:
     """True when *row* is RUNNING, in scope, and bound to a session whose
     worker belongs on the daemon roster: a live DAEMON-origin claude-native
-    session. Aider, opencode and codex sessions carry ``local_liveness`` and
-    are never on the roster, so they never count (#2615, R12)."""
+    session. Opencode and codex sessions (and legacy aider ones) carry
+    ``local_liveness`` and are never on the roster, so they never count (#2615, R12)."""
     if row.status is not QueueItemStatus.RUNNING or row.session_id is None:
         return False
     if row.client not in clients or _is_backstop_exempt(row):
@@ -229,7 +227,6 @@ def _counts_as_roster_bound(
     session = resolve_session_for_task(row, state)
     return (
         session is not None
-        and session.origin is SessionOrigin.DAEMON
         and session.local_liveness is None
         and session.surface_ref is not None
         and _is_native_surface_ref(session.surface_ref)
@@ -296,7 +293,6 @@ def _backfill_claude_session_ids(
             session.claude_session_id is None
             and session.surface_ref is not None
             and session.status in _LIVE_STATUSES
-            and session.origin is SessionOrigin.DAEMON
         ):
             from_agents = surface_to_full.get(session.surface_ref)
             resolved = from_agents or _csid_from_transcript(session)

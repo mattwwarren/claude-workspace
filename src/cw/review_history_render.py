@@ -207,6 +207,8 @@ def _round_block(view: RoundView) -> list[str]:
     lines.append(_kv("wall_time", _duration(view.wall_seconds), pad))
     lines.append(_kv("stage_time", _stage_time(view.stage_seconds), pad))
     lines.append(_kv("recorded_at", _or_absent(view.recorded_at), pad))
+    if view.read_cause:
+        lines.append(_kv("read", f"{view.read_mode} ({view.read_cause})", pad))
     return lines
 
 
@@ -279,5 +281,17 @@ def render_review_history(history: ReviewHistory) -> str:
     lines.extend(
         _block("releases", [_release_line(r) for r in history.summary.releases])
     )
+    for cause, counts in (history.summary.reads_by_cause or {}).items():
+        lines.append(
+            f"{cause}: {counts.full_reads} full reads, "
+            f"{counts.repeated_roles} repeated roles"
+        )
+    if history.summary.reviewer_protocol_retries is not None:
+        lines.append(
+            _kv(
+                "reviewer_protocol_retries",
+                str(history.summary.reviewer_protocol_retries),
+            )
+        )
     lines.extend(_notes(history))
     return "\n".join(lines)

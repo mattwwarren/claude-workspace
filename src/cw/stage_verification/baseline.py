@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 
 # Unfinished-operation pseudo-refs whose presence refuses a cycle start.
 _MERGE_MARKER = "MERGE_HEAD"
-_OPERATION_MARKERS = (_MERGE_MARKER, "CHERRY_PICK_HEAD", "REVERT_HEAD")
+OPERATION_MARKERS = (_MERGE_MARKER, "CHERRY_PICK_HEAD", "REVERT_HEAD")
 # `git rev-parse -q --verify` exit codes: 0 resolves, 1 does not; anything
 # else is a git failure (fail closed: raise, the caller parks codex_error).
 _REF_SET = 0
@@ -59,7 +59,7 @@ _CW_REVIEW_ARTIFACT_PATHS = (
     str(REVIEW_VERDICT_JSON_RELATIVE_PATH),
     str(REVIEW_UNPARSEABLE_ARTIFACT_RELATIVE_PATH),
 )
-_CW_REVIEW_ARTIFACTS = frozenset(_CW_REVIEW_ARTIFACT_PATHS)
+CW_REVIEW_ARTIFACTS = frozenset(_CW_REVIEW_ARTIFACT_PATHS)
 _UNTRACKED_PREFIX = "?? "
 # Porcelain v1: a two-character status code and one space precede the path.
 _PORCELAIN_PATH_OFFSET = 3
@@ -111,7 +111,7 @@ class DirtyStart(NamedTuple):
     dirty: tuple[str, ...]
 
 
-def _marker_is_set(worktree: Path, marker: str) -> bool:
+def marker_is_set(worktree: Path, marker: str) -> bool:
     """Return whether *marker* resolves; raise on any git failure."""
     argv = ["rev-parse", "-q", "--verify", marker]
     result = run_git(argv, cwd=worktree, capture_output=True)
@@ -132,7 +132,7 @@ def unmerged_paths(worktree: Path) -> tuple[str, ...]:
 
 def _is_review_artifact(line: str) -> bool:
     """Whether a porcelain line is an untracked or modified cw review artifact."""
-    return line[_PORCELAIN_PATH_OFFSET:] in _CW_REVIEW_ARTIFACTS and (
+    return line[_PORCELAIN_PATH_OFFSET:] in CW_REVIEW_ARTIFACTS and (
         line.startswith(_UNTRACKED_PREFIX)
         or line[:_STATUS_CODE_WIDTH] in _MODIFIED_TRACKED_CODES
     )
@@ -152,7 +152,7 @@ def unstage_review_artifacts(worktree: Path, artifacts: frozenset[str]) -> None:
         git_output(["restore", "--staged", "--", *staged_artifacts], cwd=worktree)
 
 
-def _status_z_entries(out: str) -> list[tuple[str, tuple[str, ...]]]:
+def status_z_entries(out: str) -> list[tuple[str, tuple[str, ...]]]:
     """Parse ``git status --porcelain=v1 -z`` output into ``(code, paths)`` entries.
 
     Paths are unquoted. A rename or copy entry carries both its new and old
@@ -174,7 +174,7 @@ def _status_z_entries(out: str) -> list[tuple[str, tuple[str, ...]]]:
     return entries
 
 
-def _c_quote(path: str) -> str:
+def c_quote(path: str) -> str:
     """Spell *path* the way git's non-``-z`` output does (C-quoted when odd).
 
     ``merge_files`` and ``cycle_touched_paths`` both carry this spelling (they
@@ -197,7 +197,7 @@ def _c_quote(path: str) -> str:
 
 def _in_merge(path: str, merge_files: frozenset[str]) -> bool:
     """Whether the real *path* is a merge file, in either name spelling."""
-    return path in merge_files or _c_quote(path) in merge_files
+    return path in merge_files or c_quote(path) in merge_files
 
 
 def _lines_within_merge(
@@ -208,7 +208,7 @@ def _lines_within_merge(
     The line-based ``--porcelain`` view quotes odd paths and joins a rename as
     ``old -> new``, so each line is matched to its ``-z`` entry (same order, same
     count) and judged by the entry's unquoted paths, both sides of a rename.
-    ``merge_files`` is in the C-quoted spelling (see :func:`_c_quote`), so a
+    ``merge_files`` is in the C-quoted spelling (see :func:`c_quote`), so a
     non-ASCII merge path still matches.
     """
     z_out = git_output(
@@ -217,7 +217,7 @@ def _lines_within_merge(
         errors="surrogateescape",
     )
     lines = [line for line in status.splitlines() if line]
-    entries = _status_z_entries(z_out)
+    entries = status_z_entries(z_out)
     return frozenset(
         line
         for line, (_, paths) in zip(lines, entries, strict=True)
@@ -239,7 +239,7 @@ def best_effort_dirty_paths(worktree: Path) -> tuple[str, ...]:
         )
     except (subprocess.CalledProcessError, OSError):
         return ()
-    paths = [path for _, entry_paths in _status_z_entries(out) for path in entry_paths]
+    paths = [path for _, entry_paths in status_z_entries(out) for path in entry_paths]
     return tuple(sorted(set(paths)))
 
 
@@ -267,7 +267,7 @@ def capture_cycle_baseline(
     other two markers, and every path outside *merge_files*, still refuse. The
     baseline tree is still ``HEAD``'s tree.
     """
-    markers = tuple(m for m in _OPERATION_MARKERS if _marker_is_set(worktree, m))
+    markers = tuple(m for m in OPERATION_MARKERS if marker_is_set(worktree, m))
     unmerged = unmerged_paths(worktree)
     status = git_output(
         ["status", "--porcelain", "--untracked-files=all"], cwd=worktree

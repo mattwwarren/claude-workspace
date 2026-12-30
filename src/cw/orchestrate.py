@@ -930,7 +930,7 @@ def orchestrator_status(
 
 def _last_activity(sess: Session) -> datetime:
     """Return the most recent non-None timestamp from a session's lifecycle fields."""
-    optional = (sess.idle_at, sess.backgrounded_at, sess.resumed_at, sess.completed_at)
+    optional = (sess.idle_at, sess.completed_at)
     extra = [ts for ts in optional if ts is not None]
     return max([sess.started_at, *extra])
 

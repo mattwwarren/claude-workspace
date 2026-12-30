@@ -46,7 +46,7 @@ _log = logging.getLogger(__name__)
 # the ephemeral per-session ``.cw/`` directory and the dispatch-written
 # ``.claude/cw-context.json`` plus its ``.lock`` sibling (#2447), and the three
 # cw-written review artifacts (#2689; pinned to
-# ``stage_verification.baseline._CW_REVIEW_ARTIFACTS`` by a lockstep test). The
+# ``stage_verification.baseline.CW_REVIEW_ARTIFACTS`` by a lockstep test). The
 # embedded slash anchors a pattern to the worktree root, and the trailing ``*``
 # covers the lock file. An exclude hides only untracked files; a tracked review
 # artifact is handled by the fix-loop baseline.
@@ -293,7 +293,7 @@ def create_worktree(
       :class:`~cw.native_daemon.NativeDaemonClient`, threaded through to the
       occupancy check's daemon-roster read (:func:`live_home_reason`).
       ``None`` uses :func:`~cw.native_daemon.get_native_daemon_client` -- the
-      same shape as :func:`cw.session.start_session` -- so a caller that
+      same shape as the other spawn call sites -- so a caller that
       injects :class:`~cw.native_daemon.FakeNativeDaemonClient` (dispatch
       claim, tests) is actually consulted, and the host's real roster is never
       read out from under an injected fake.

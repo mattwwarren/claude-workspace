@@ -2,8 +2,8 @@
 
 Claude Code invokes this before every subagent-spawning tool call in a
 dispatched worker (wired via ``settings.local.json`` in
-:func:`cw.spawn._build_hook_settings`, matched on
-:data:`cw.spawn._AGENT_TOOL_MATCHER`). It increments
+:func:`cw.spawn_hooks._build_hook_settings`, matched on
+:data:`cw.spawn_hooks._AGENT_TOOL_MATCHER`). It increments
 ``agent_spawn_stamp.unresolved_count`` in ``<cwd>/.claude/cw-context.json``
 before the spawn starts.
 
@@ -28,29 +28,14 @@ distinguish "this surface vanished" (generic ``phantom_surface``) from "this
 surface died mid-spawn, so committed work may sit behind a verification tail
 that never ran".
 
-Fail-open throughout, mirroring ``cw guard-cwd``: unreadable stdin, a missing
+Fail-open throughout: unreadable stdin, a missing
 or malformed context, a contended lock, or any unexpected error all yield a
 silent exit 0. The stamp itself never blocks a tool call — a missed stamp
 costs only disposition precision on a crash that may not happen.
 
-#2211 added the one exception to "this hook never blocks". The same hook now
-also applies :mod:`cw.cli._subagent_policy`'s spawn-shape policy, which in a
-headless worker refuses both an explicitly-forked subagent and one that names
-no ``subagent_type`` at all — neither enters cw's session roster, so cw can
-neither see it nor stop it (#2017), and a fork additionally inherits the
-parent's implementation mandate. #2688 added a third refusal: a spawn that
-sets a non-blank ``name`` is an addressable in-process teammate that goes
-idle instead of returning, stays in the Stop hook's ``background_tasks``, and
-strands the worker's session. Those refusals are default-on but gated by
-``subagent_spawn_guard_enabled``; every other shape allows. The policy runs
-*before* the stamp so a refused spawn leaves no unresolved count behind — the
-spawn never happens, and a count left at 1 would make the worker look like it
-died mid-spawn.
-
-The hook payload is read from stdin exactly once, in
-:func:`agent_spawn_pre`, and passed by value to both the policy and the
-stamp: stdin is consumable once per process, so a second read would return
-empty and silently break whichever caller ran second.
+It refuses no spawn (#4596, #4597). A spawn that sets ``name`` becomes an
+in-process teammate that goes idle instead of returning; the Stop hook and
+reconcile finish a session that only such teammates hold open.
 """
 
 from __future__ import annotations
@@ -59,8 +44,7 @@ from datetime import UTC, datetime
 
 from cw._hook_context import _write_cw_context_locked
 from cw.cli._base import main
-from cw.cli._hook_io import _read_hook_stdin_json, enforce
-from cw.cli._subagent_policy import classify_spawn
+from cw.cli._hook_io import _read_hook_stdin_json
 from cw.models import (
     AGENT_SPAWN_LAST_STAMPED_AT_KEY,
     AGENT_SPAWN_STAMP_KEY,
@@ -96,8 +80,7 @@ def _hook_cwd(payload: dict[str, object] | None) -> str | None:
     """Return *payload*'s ``cwd`` string, or None when it is absent/unusable.
 
     Takes the already-parsed payload rather than reading stdin itself
-    (#2211): the spawn-shape policy needs the same payload, and stdin can
-    only be consumed once per process.
+    (#2211): stdin can only be consumed once per process.
     """
     cwd_value = payload.get("cwd") if payload is not None else None
     return cwd_value if isinstance(cwd_value, str) and cwd_value else None
@@ -147,23 +130,11 @@ def _adjust_unresolved_count(delta: int, payload: dict[str, object] | None) -> N
 
 @main.command(name="agent-spawn-pre")
 def agent_spawn_pre() -> None:
-    """Apply the spawn-shape policy, then mark the spawn unresolved.
+    """Mark a sub-agent spawn unresolved.
 
-    Reads the PreToolUse hook JSON from stdin **once** and hands it to both
-    :func:`cw.cli._subagent_policy.classify_spawn` and the stamp. Exits 0 in
-    every case except a refused spawn shape — an explicit fork, no
-    ``subagent_type`` named at all, or a non-blank ``name`` (#2688) — which
-    exits 2; see module docstring. A refusal writes only the stderr reason:
-    no stamp, no event.
-
-    :func:`~cw.cli._hook_io.enforce` signals that refusal with
-    ``sys.exit(2)``, i.e. ``SystemExit``, which is not an ``Exception`` and
-    so passes through the fail-open guard below rather than being swallowed
-    by it.
+    Reads the PreToolUse hook JSON from stdin and always exits 0.
     """
     try:
-        payload = _read_hook_stdin_json()
-        enforce(classify_spawn(payload))
-        _adjust_unresolved_count(1, payload)
+        _adjust_unresolved_count(1, _read_hook_stdin_json())
     except Exception:  # noqa: BLE001 — a hook must never crash; fail open.
         return

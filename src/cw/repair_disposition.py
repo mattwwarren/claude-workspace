@@ -48,3 +48,8 @@ class RepairDisposition(StrEnum):
     REPAIR_INCOMPLETE = "repair_incomplete"
     REPAIR_OUT_OF_SCOPE = "repair_out_of_scope"
     CHECK_FAILED = "check_failed"
+    # The detached repair job (#4269).
+    ROW_CHANGED = "row_changed"
+    RECIPE_DISABLED = "recipe_disabled"
+    JOB_LOST = "repair_job_lost"
+    JOB_CANCELLED = "repair_job_cancelled"

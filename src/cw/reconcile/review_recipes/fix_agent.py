@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 from cw.events import record_event
 from cw.exceptions import (
-    CwError,
+    BaseMergeConflictError,
     GitTimeoutError,
     HookContextConflictError,
     RemoteRefUnresolvedError,
@@ -36,8 +36,9 @@ from cw.models import (
     SessionPurpose,
     resolve_base_branch,
 )
+from cw.models.worktree_isolation_rule import WORKTREE_ISOLATION_RULE
 from cw.native_daemon import get_native_daemon_client
-from cw.session_retention import find_session_by_id
+from cw.stage_preamble import HOST_KILL_RULE
 from cw.worktree import (
     ReuseRefreshOptions,
     ReuseRefreshReport,
@@ -87,6 +88,8 @@ def _refuse_if_worktree_references_live_session(
         return
     if prior_session_id is None:
         return
+    from cw.session_retention import find_session_by_id
+
     prior_sess = find_session_by_id(prior_session_id)
     if prior_sess is None or prior_sess.status in TERMINAL_SESSION_STATUSES:
         return
@@ -136,24 +139,17 @@ def _resolve_fix_remote_ref(
     return None
 
 
-_FIX_WORKTREE_PREAMBLE = (
-    "You are already isolated: cw started this session inside its own git "
-    "worktree, `{worktree}`. The background-session instruction to call "
-    "`EnterWorktree` before editing does not apply here, even though this path "
-    "is not under `.claude/worktrees/`. Edit, commit and push in this directory. "
-    "`EnterWorktree` is denied for cw workers; do not call it or create another "
-    "worktree."
-)
-
-
 def _fix_worktree_preamble(worktree: Path) -> str:
     """Tell a fix session it already sits in its own worktree (#3957).
 
     Answers the background-session system instruction directly, because the
     instruction's own exemption (``.claude/worktrees/``) does not cover cw's
-    ``~/.cw/wt/`` worktrees.
+    ``~/.cw/wt/`` worktrees. It also carries the host-kill rule (#4062),
+    which this session gets from nowhere else.
     """
-    return _FIX_WORKTREE_PREAMBLE.format(worktree=worktree)
+    return (
+        f"{WORKTREE_ISOLATION_RULE} The worktree is `{worktree}`.\n\n{HOST_KILL_RULE}"
+    )
 
 
 def dispatch_fix_agent(
@@ -238,8 +234,9 @@ def dispatch_fix_agent(
     ``origin/<default_branch>`` would conflict (#2979). A branch that is merely
     behind, or whose merge would be clean, is NOT merged: a clean merge needs
     no fix agent and never causes a review, and GitHub merges a clean branch
-    itself. A conflict raises :exc:`CwError` naming the conflicting files with
-    nothing merged and the worktree untouched -- never force, never
+    itself. A conflict raises :exc:`BaseMergeConflictError` naming the
+    conflicting files, with nothing merged and the worktree untouched --
+    never force, never
     auto-resolve. A probe that cannot tell (``unavailable``) adds a friction
     note and spawns with the branch left as is.
 
@@ -270,7 +267,7 @@ def dispatch_fix_agent(
     :func:`~cw.native_daemon.get_native_daemon_client` several calls down.
     This function is the entry point (``cw.reconcile.fix_dispatch`` has none in
     scope today), so it defaults to the real client when omitted -- the same
-    shape as :func:`cw.session.start_session` -- and tests inject
+    shape as :func:`cw.native_daemon.get_native_daemon_client` -- and tests inject
     :class:`~cw.native_daemon.FakeNativeDaemonClient` here directly.
 
     ``parent`` is resolved via :func:`cw.session_retention.find_session_by_id`
@@ -283,6 +280,8 @@ def dispatch_fix_agent(
     CwError`` would otherwise clear the latch and page the operator for a
     problem the fix agent itself doesn't need the parent link to solve.
     """
+    from cw.session_retention import find_session_by_id
+
     resolved_parent = find_session_by_id(parent)
     effective_parent: str | None = None
     effective_prompt = prompt
@@ -436,8 +435,9 @@ def _probe_default_merge(
     The base is the row's merge target (``resolve_base_branch``, #3780).
 
     Nothing is merged either way: ``up_to_date`` and ``clean`` return
-    ``None``; ``conflict`` raises :exc:`CwError` naming the conflicted files;
-    ``unavailable`` returns the note the caller prepends to the prompt.
+    ``None``; ``conflict`` raises :exc:`BaseMergeConflictError` naming the
+    conflicted files; ``unavailable`` returns the note the caller prepends to
+    the prompt.
     """
     base = resolve_base_branch(client, task)
     probe = probe_default_merge(worktree, base)
@@ -448,7 +448,7 @@ def _probe_default_merge(
             f"{branch} would conflict; nothing was merged and the worktree is "
             f"untouched. Conflicting files:\n{files}"
         )
-        raise CwError(msg)
+        raise BaseMergeConflictError(msg)
     if probe.state == "unavailable":
         return (
             f"could not check whether origin/{base} conflicts "

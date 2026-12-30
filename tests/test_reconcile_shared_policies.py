@@ -41,7 +41,6 @@ from cw.models import (
     ReapPolicy,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionStatus,
     Stage,
     TicketTask,
@@ -149,7 +148,6 @@ class TestEmitReapProposed:
         now = datetime(2026, 1, 1, 0, 5, 0, tzinfo=UTC)
 
         sess = _mk_session("prop-crash-1", "gone-ref")
-        sess.origin = SessionOrigin.DAEMON
         sess.name = "client-a/auto-dev/prop-crash-1"
         sess.started_at = started_at
         state = CwState(sessions=[sess])
@@ -184,7 +182,6 @@ class TestEmitReapProposed:
         now = datetime(2026, 1, 1, 0, 20, 0, tzinfo=UTC)
 
         sess = _mk_session("prop-park-1", "live-ref")
-        sess.origin = SessionOrigin.DAEMON
         sess.started_at = started_at
         state = CwState(sessions=[sess])
         save_state(state)
@@ -218,7 +215,6 @@ class TestEmitReapProposed:
         now = datetime(2026, 1, 1, 0, 20, 0, tzinfo=UTC)
 
         sess = _mk_session("prop-cap-1", "live-ref")
-        sess.origin = SessionOrigin.DAEMON
         sess.started_at = started_at
         state = CwState(sessions=[sess])
         save_state(state)
@@ -259,7 +255,6 @@ class TestEmitReapProposed:
         now = datetime(2026, 1, 1, 0, 20, 0, tzinfo=UTC)
 
         sess = _mk_session("prop-noncap-1", "live-ref")
-        sess.origin = SessionOrigin.DAEMON
         sess.started_at = started_at
         state = CwState(sessions=[sess])
         save_state(state)

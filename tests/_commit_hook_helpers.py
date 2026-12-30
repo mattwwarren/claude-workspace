@@ -6,9 +6,9 @@
 a hook script shaped like the one ``pre-commit install`` writes. Hooks are
 written by hand here; no test invokes ``pre-commit`` itself.
 
-``tests/_doctor_helpers.py::make_client`` is not a fit (it hard-codes
-``workspace_path=Path("/tmp/x")``; these checks run real git in the client
-path), nor is ``tests/_changelog_repair_helpers.py::make_client`` (fixed name
+``tests/_doctor_helpers.py::make_client`` is not a fit (it defaults
+``workspace_path`` to a never-created path; these checks run real git in the
+client path), nor is ``tests/_changelog_repair_helpers.py::make_client`` (fixed name
 and a forced ``worktree_base``).
 
 Executable hooks in the default hooks dir are installed with

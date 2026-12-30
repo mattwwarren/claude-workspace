@@ -37,7 +37,7 @@ Subcommands:
                             back instead of trusting gh's exit code (#2576,
                             #2581). Prints one JSON result object; consults
                             the pr.auto_merge seam itself and makes no gh
-                            call when it is false or undeterminable.
+                            pr merge call when it is false or undeterminable.
                             With --require-ui-evidence it also refuses a PR
                             that changes UI files and has no screenshot or
                             video in its description (#3940).
@@ -51,6 +51,11 @@ Subcommands:
                             review-monitor.md and cw-session-watch/SKILL.md
                             call arm-automerge directly, which consults
                             the same seam.
+  check-merge-allowed      Print "true"/"false" for whether a direct
+                            `gh pr merge` is allowed: the main checkout's copy
+                            and the one on the PR's base ref, never the file in
+                            the given checkout. Same exit codes; 2 also means
+                            leave the PR for a human.
   ci-hold                  set | status | release the per-worktree CI-evidence
                             hold (#3618): a marker in the worktree's git dir
                             that makes check-automerge-allowed and
@@ -62,22 +67,33 @@ Subcommands:
                             case stays enforced (fail closed). Only
                             `ci-hold release` (or an empty-array `ci-hold
                             set`) loosens it.
+  no-arm                   set | status | release a per-branch marker in the
+                            repository's shared git dir that withholds
+                            auto-merge for a run a person is guiding.
+                            check-automerge-allowed enforces it for the
+                            checked-out branch, arm-automerge and verify for
+                            the PR's head branch. No pipeline step releases
+                            it, `ci-hold release` included, and
+                            check-merge-allowed does not read it.
 
 Exit codes:
   0  all checks passed (arm-automerge: armed, or the PR is already MERGED)
   1  a required check failed (arm-automerge: arming failed after all retries, or
-     refused with `changelog_merge_freeze`, `ui_evidence_missing` or
-     `ui_evidence_unreadable` before any gh pr merge call);
-     check-automerge-allowed: also a CI-evidence hold is enforced (prints
-     "false", stderr names the hold; no new exit code); ci-hold release: the
-     marker exists but cannot be removed
+     refused with `changelog_merge_freeze`, `ui_evidence_missing`,
+     `ui_evidence_unreadable`, `pr_base_unreadable` or, while a no-arm marker
+     exists, `pr_head_unreadable` before any gh pr merge call);
+     check-automerge-allowed: also a CI-evidence hold or a no-arm marker is
+     enforced (prints "false", stderr names it; no new exit code); ci-hold
+     release, no-arm set and no-arm release: the marker cannot be changed
   2  invocation error (not in a git repo, gh missing, etc.); also, for
      check-automerge-allowed and arm-automerge, an existing
      .claude/project-config.yaml whose pr.auto_merge cannot be determined
      (fail closed, #2581)
-  3  arm-automerge only: refused because pr.auto_merge is false, or because a
-     CI-evidence hold is enforced for --head-sha (no gh call; `status:
-     skipped`, the `detail` tells the two apart)
+  3  arm-automerge only: refused because pr.auto_merge is false in the
+     worktree, the main checkout or the PR's base ref, or because a CI-evidence
+     hold is enforced for --head-sha, or because the PR's head branch has a
+     no-arm marker (no gh pr merge call; `status: skipped`, the `detail` tells
+     them apart)
 """
 
 from __future__ import annotations
@@ -92,11 +108,12 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple, cast
+from urllib.parse import quote
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -105,7 +122,7 @@ if TYPE_CHECKING:
 # resolve(): an installed per-file symlink must still find the real utils/ dir.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from utils import ui_evidence
+from utils import merge_policy, ui_evidence
 from utils.runtime_paths import review_monitor_script_path
 from utils.ui_evidence import first_line
 
@@ -157,13 +174,110 @@ AUTOMERGE_KEY = "auto_merge"
 # script runs under the shebang interpreter, where `cw` is not importable; a
 # test pins it to cw.gh._GH_PR_STATE_MERGED so the two cannot drift.
 PR_STATE_MERGED = "MERGED"
+PR_STATE_OPEN = "OPEN"
 # `completed[key].reason` review-monitor writes on `drop` (#3940). Local copy
 # for the same reason as PR_STATE_MERGED; a test pins it to DROPPED_REASON.
 MONITOR_DROPPED_REASON = "dropped"
 # arm-automerge (#2576): 4 attempts with linear 3s/6s/9s backoff (18s worst case).
 ARM_MAX_ATTEMPTS = 4
 ARM_BACKOFF_SECONDS = 3.0
+# Why: every cap of gh stderr and of cw-built refusal text redacts before the
+# cut (_cap_gh_stderr), so a head cut cannot leave a partial secret prefix. The
+# one recorded exception is gh_stderr[:room] in _conflict_refusal_text: its input
+# already went through _cap_gh_stderr, so a further head cut exposes nothing.
 GH_STDERR_LIMIT = 1000
+# Local copy of cw._text._SECRET_PATTERNS: this script is installed standalone
+# and cannot import cw. tests/test_prep_pr_finalize.py pins it against cw._text.
+_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"sk-[A-Za-z0-9]{20,}"),
+    re.compile(r"ghp_[A-Za-z0-9]{36}"),
+    re.compile(r"Bearer\s+[A-Za-z0-9._-]+"),
+    re.compile(r"(?<=[=:])[A-Za-z0-9_-]{32,}"),
+    re.compile(r"(?i)\b(?:Authorization|token)\s*[:=]\s*\S+"),
+)
+_REDACTION_PLACEHOLDER = "<redacted>"
+
+# Local copy of cw._text's secret-line withholding (#4043). A line that assigns a
+# secret-named identifier, or the next non-blank line after a bare marker
+# (`token:` then the value), is replaced before redaction and the cap. The
+# assignment scan is linear. tests/test_prep_pr_finalize.py pins it against
+# cw._text.withhold_secret_lines on the same inputs.
+WITHHELD_LINE = "<source text withheld: looks like a secret assignment>"
+_ASSIGNMENT_RE = re.compile(
+    r"(?i)(?<![\w.\-])[\"']?([\w.\-]*[\w.])[\"']?\s*(?::\s*\w+\s*)?[:=]"
+)
+_SECRET_WORD_RE = re.compile(
+    r"(?i)secret|passw(?:or)?d|token|api[_-]?key|private[_-]?key|credential"
+)
+_AWS_KEY_ID_RE = re.compile(r"\bA(?:KIA|SIA)[0-9A-Z]{16}\b")
+_BEARER_RE = re.compile(r"(?i)bearer")
+
+
+def _secret_assignments(line: str) -> list[re.Match[str]]:
+    """Assignment matches on *line* whose identifier names a secret (cw._text copy)."""
+    found: list[re.Match[str]] = []
+    pos = 0
+    while (match := _ASSIGNMENT_RE.search(line, pos)) is not None:
+        if _SECRET_WORD_RE.search(match.group(1)):
+            found.append(match)
+            pos = match.end()
+        else:
+            pos = match.end(1)
+    return found
+
+
+def _looks_like_secret(line: str) -> bool:
+    return bool(_secret_assignments(line) or _AWS_KEY_ID_RE.search(line))
+
+
+def _awaits_value(line: str) -> bool:
+    matches = _secret_assignments(line)
+    if not matches:
+        return False
+    rest = line[matches[-1].end() :].strip()
+    return rest == "" or _BEARER_RE.fullmatch(rest) is not None
+
+
+def _withhold_secret_lines(text: str) -> str:
+    """Withhold secret lines of *text*, and the value after a bare marker."""
+    out: list[str] = []
+    owed = False
+    for line in text.splitlines():
+        if not line.strip():
+            out.append(line)
+            continue
+        probe = line.replace('\\"', '"')
+        secret = _looks_like_secret(probe)
+        if owed or secret:
+            out.append(WITHHELD_LINE)
+            owed = secret and _awaits_value(probe)
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _redact_secrets(text: str) -> str:
+    """Replace known secret shapes in *text* (local copy of ``cw._text.redact``)."""
+    for pattern in _SECRET_PATTERNS:
+        text = pattern.sub(_REDACTION_PLACEHOLDER, text)
+    return text
+
+
+def _cap_gh_stderr(text: str) -> str:
+    """Withhold, redact, then cut to ``GH_STDERR_LIMIT``: every step before the cut."""
+    return _redact_secrets(_withhold_secret_lines(text))[:GH_STDERR_LIMIT]
+
+
+def _cap_refusal(prefix: str, text: str) -> str:
+    """:func:`_cap_gh_stderr` for a refusal line that starts ``<prefix>: ``.
+
+    Callers route on the prefix, and the scanner withholds whole lines, so only
+    the text after the prefix, which carries the external cause, goes through it.
+    """
+    head = f"{prefix}: "
+    return (head + _cap_gh_stderr(text.removeprefix(head)))[:GH_STDERR_LIMIT]
+
+
 EXIT_ARM_DISALLOWED = 3
 ARM_STATUS_ARMED = "armed"
 ARM_STATUS_MERGED = "merged"
@@ -189,6 +303,8 @@ _CONFLICT_STATES: frozenset[str] = frozenset({"CONFLICTING", "DIRTY"})
 # mismatch and an unreadable base each refuse with their own prefix.
 BASE_MISMATCH_PREFIX = "pr_base_mismatch"
 BASE_UNREADABLE_PREFIX = "pr_base_unreadable"
+# The arm could not read the PR's head branch while a no-arm marker exists.
+HEAD_UNREADABLE_PREFIX = "pr_head_unreadable"
 MERGE_FREEZE_SCRIPT = Path(".claude") / "scripts" / "check_changelog_frozen.py"
 MERGE_FREEZE_CHANGELOG = "CHANGELOG.md"
 _FREEZE_VIOLATION_RC = 1
@@ -447,6 +563,22 @@ UNDETERMINABLE_TEMPLATE = (
     "cannot determine pr.auto_merge ({reason}); "
     "refusing to arm auto-merge (fail closed, #2046/#2581)"
 )
+MERGE_UNDETERMINABLE_TEMPLATE = (
+    "cannot determine pr.auto_merge ({reason}); leave the PR for a human (fail closed)"
+)
+WORKTREE_SOURCE = "worktree config"
+DECLARED_FALSE_TEMPLATE = "pr.auto_merge: false declared in {source}"
+WORKTREE_FALSE_DETAIL = (
+    "pr.auto_merge: false in .claude/project-config.yaml (#2046) -- no gh call made"
+)
+NO_PR_CONTEXT_INFO = (
+    "info: default branch not determined (no PR for this checkout); "
+    "to set it: git remote set-head origin -a"
+)
+VETO_VERIFY_WARNING_TEMPLATE = (
+    DECLARED_FALSE_TEMPLATE + " — automerge-enabled and monitor-registered "
+    "treated as optional, not required"
+)
 MONITOR_DOWNGRADE_WARNING = (
     "pr.auto_merge: false in .claude/project-config.yaml — "
     "monitor-registered check treated as optional, not required (#3548)"
@@ -459,6 +591,8 @@ class AutomergeGate:
 
     allowed: bool
     reason: str | None
+    # Which copy declared the explicit `false`; "" when allowed or undeterminable.
+    source: str = ""
 
 
 _GATE_ALLOWED = AutomergeGate(allowed=True, reason=None)
@@ -469,7 +603,7 @@ def _gate_refused(reason: str) -> AutomergeGate:
 
 
 def _gate_from_pr_block(
-    pr_block: dict[object, object], config_path: Path
+    pr_block: dict[object, object], config_path: Path | str
 ) -> AutomergeGate:
     """Absent key allows; a bool decides; anything else refuses."""
     if AUTOMERGE_KEY not in pr_block:
@@ -480,7 +614,7 @@ def _gate_from_pr_block(
     return _gate_refused(f"pr.auto_merge in {config_path} is not a boolean: {value!r}")
 
 
-def _gate_from_parsed(raw: object, config_path: Path) -> AutomergeGate:
+def _gate_from_parsed(raw: object, config_path: Path | str) -> AutomergeGate:
     """Gate verdict for a parsed YAML document (None is an empty file)."""
     if raw is None:
         return _GATE_ALLOWED
@@ -523,6 +657,17 @@ def _scan_automerge_gate(text: str) -> AutomergeGate:
     return AutomergeGate(allowed=match["value"].lower() == "true", reason=None)
 
 
+def _gate_from_text(text: str, config_path: Path | str) -> AutomergeGate:
+    """Gate verdict for one config copy's text; `config_path` names it in reasons."""
+    if yaml is None:
+        return _scan_automerge_gate(text)
+    try:
+        raw = yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError):
+        return _gate_refused(f"invalid YAML in {config_path}")
+    return _gate_from_parsed(raw, config_path)
+
+
 def read_automerge_gate(config_path: Path = PROJECT_CONFIG_PATH) -> AutomergeGate:
     """Fail-closed pr.auto_merge verdict for `config_path` (#2581).
 
@@ -536,13 +681,7 @@ def read_automerge_gate(config_path: Path = PROJECT_CONFIG_PATH) -> AutomergeGat
         return _GATE_ALLOWED
     except (OSError, ValueError) as err:
         return _gate_refused(f"cannot read {config_path}: {err}")
-    if yaml is None:
-        return _scan_automerge_gate(text)
-    try:
-        raw = yaml.safe_load(text)
-    except (yaml.YAMLError, ValueError):
-        return _gate_refused(f"invalid YAML in {config_path}")
-    return _gate_from_parsed(raw, config_path)
+    return _gate_from_text(text, config_path)
 
 
 def automerge_allowed(config_path: Path = PROJECT_CONFIG_PATH) -> bool:
@@ -557,7 +696,9 @@ def automerge_allowed(config_path: Path = PROJECT_CONFIG_PATH) -> bool:
     return read_automerge_gate(config_path).allowed
 
 
-def resolve_effective_automerge_required(base_required: bool) -> bool:
+def resolve_effective_automerge_required(
+    base_required: bool, veto_source: str | None = None, pr_branch: str | None = None
+) -> bool:
     """Downgrade a caller's --require-automerge when pr.auto_merge is false.
 
     pr.auto_merge: false in .claude/project-config.yaml means this repo has
@@ -572,10 +713,12 @@ def resolve_effective_automerge_required(base_required: bool) -> bool:
     must never downgrade --require-automerge on a config it cannot read
     (#2581).
     """
-    return _required_unless_automerge_disabled(base_required)
+    return _required_unless_automerge_disabled(base_required, veto_source, pr_branch)
 
 
-def resolve_effective_monitor_required(base_required: bool) -> bool:
+def resolve_effective_monitor_required(
+    base_required: bool, veto_source: str | None = None, pr_branch: str | None = None
+) -> bool:
     """Downgrade a caller's --require-monitor when pr.auto_merge is false.
 
     A repo with pr.auto_merge: false never hands PRs to /review-monitor, so no
@@ -586,11 +729,19 @@ def resolve_effective_monitor_required(base_required: bool) -> bool:
     read_automerge_gate is deliberately not used, as for
     resolve_effective_automerge_required.
     """
-    return _required_unless_automerge_disabled(base_required)
+    return _required_unless_automerge_disabled(base_required, veto_source, pr_branch)
 
 
-def _required_unless_automerge_disabled(base_required: bool) -> bool:
-    """False when not required, pr.auto_merge is explicitly false, or a CI hold holds.
+def _required_unless_automerge_disabled(
+    base_required: bool, veto_source: str | None = None, pr_branch: str | None = None
+) -> bool:
+    """False when not required, or when something deliberately withholds arming.
+
+    That is an explicit pr.auto_merge: false, an enforced CI hold, or a no-arm
+    marker on ``pr_branch``, the PR's head branch.
+
+    ``veto_source`` names the main-checkout or base-ref copy that declares
+    ``false`` (:func:`_veto_source`), when the caller looked.
 
     A CI-evidence hold enforced for the cwd's HEAD (#3618) means the PR was
     deliberately left unarmed, so requiring auto-merge or a monitor would
@@ -598,9 +749,11 @@ def _required_unless_automerge_disabled(base_required: bool) -> bool:
     """
     if not base_required:
         return False
-    if resolve_project_config_auto_merge() is False:
+    if resolve_project_config_auto_merge() is False or veto_source is not None:
         return False
-    return _cwd_enforced_hold() is None
+    if _cwd_enforced_hold() is not None:
+        return False
+    return _verify_no_arm_text(pr_branch) is None
 
 
 def check_automerge(summary: ShipSummary, required: bool) -> CheckResult:
@@ -779,7 +932,7 @@ def _finish_failed(result: ArmResult, read_error: str) -> ArmResult:
     result.status = ARM_STATUS_FAILED
     if result.gh_exit_code == 0:
         if read_error:
-            result.gh_stderr = read_error[:GH_STDERR_LIMIT]
+            result.gh_stderr = _cap_gh_stderr(read_error)
             result.detail = (
                 "gh pr merge exited 0 but the autoMergeRequest read-back failed"
             )
@@ -852,7 +1005,7 @@ def arm_automerge(
         merge = run(merge_cmd, cwd=cwd)
         result.attempts += 1
         result.gh_exit_code = merge.returncode
-        result.gh_stderr = merge.stderr.strip()[:GH_STDERR_LIMIT]
+        result.gh_stderr = _cap_gh_stderr(merge.stderr.strip())
         done, read_error = _poll_armed(result, cwd=cwd)
         if done:
             return result
@@ -960,17 +1113,37 @@ def cmd_verify(args: argparse.Namespace) -> int:
     summary = ShipSummary()
     summary.branch = args.branch or detect_branch()
 
-    effective_require_automerge = resolve_effective_automerge_required(
-        args.require_automerge
+    summary.checks.append(check_not_protected(summary.branch, summary))
+    summary.checks.append(check_branch_pushed(summary.branch, summary))
+
+    pr_check = check_pr_exists(summary.branch, summary)
+    summary.checks.append(pr_check)
+
+    # After check_pr_exists: the PR number names the base ref to read.
+    veto_source = (
+        _veto_source(summary.pr_number)
+        if args.require_automerge or args.require_monitor
+        else None
     )
-    effective_require_monitor = resolve_effective_monitor_required(args.require_monitor)
-    hold_warning = _hold_downgrade_warning(
-        downgraded=effective_require_automerge != args.require_automerge
-        or effective_require_monitor != args.require_monitor
+    effective_require_automerge = resolve_effective_automerge_required(
+        args.require_automerge, veto_source, summary.branch
+    )
+    effective_require_monitor = resolve_effective_monitor_required(
+        args.require_monitor, veto_source, summary.branch
+    )
+    # A veto outside the cwd's config, the hold and no-arm word their own warning.
+    other_warning = (
+        VETO_VERIFY_WARNING_TEMPLATE.format(source=veto_source)
+        if veto_source is not None
+        else _hold_downgrade_warning(
+            downgraded=effective_require_automerge != args.require_automerge
+            or effective_require_monitor != args.require_monitor,
+            pr_branch=summary.branch,
+        )
     )
     if effective_require_automerge != args.require_automerge:
         summary.warnings.append(
-            hold_warning
+            other_warning
             or "pr.auto_merge: false in .claude/project-config.yaml — "
             "automerge-enabled check treated as optional, not required (#2046)"
         )
@@ -981,15 +1154,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
         )
 
     if effective_require_monitor != args.require_monitor:
-        warning = hold_warning or MONITOR_DOWNGRADE_WARNING
+        warning = other_warning or MONITOR_DOWNGRADE_WARNING
         if warning not in summary.warnings:
             summary.warnings.append(warning)
 
-    summary.checks.append(check_not_protected(summary.branch, summary))
-    summary.checks.append(check_branch_pushed(summary.branch, summary))
-
-    pr_check = check_pr_exists(summary.branch, summary)
-    summary.checks.append(pr_check)
     if pr_check.passed:
         summary.checks.append(check_pr_sha_matches(summary))
         summary.checks.append(
@@ -1024,8 +1192,29 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 1 if failed_required else 0
 
 
-def _hold_downgrade_warning(*, downgraded: bool) -> str | None:
-    """The hold's own verify warning when it, not pr.auto_merge, caused a downgrade.
+def _veto_source(pr_number: int | None) -> str | None:
+    """The main-checkout or base-ref copy that declares ``false``, for ``verify``.
+
+    None when the cwd's own config already says ``false`` (that keeps its own
+    warning), when no copy says so, and when a copy cannot be read: ``verify``
+    never downgrades on evidence it does not have.
+    """
+    if resolve_project_config_auto_merge() is False:
+        return None
+    repo = _cwd_toplevel()
+    if repo is None:
+        return None
+    gate = _main_checkout_gate(repo)
+    if gate.allowed and pr_number is not None and _origin_error(repo) is None:
+        base, _reason = _base_for_pr(pr_number, repo)
+        gate = _base_ref_gate(repo, base) if base else gate
+    return gate.source or None
+
+
+def _hold_downgrade_warning(
+    *, downgraded: bool, pr_branch: str | None = None
+) -> str | None:
+    """The verify warning when a hold or a no-arm marker caused a downgrade.
 
     ``None`` when nothing was downgraded or ``pr.auto_merge: false`` explains
     it (that config warning keeps precedence and never mentions the hold).
@@ -1037,7 +1226,7 @@ def _hold_downgrade_warning(*, downgraded: bool) -> str | None:
         return None
     head = _local_head(repo)
     if _enforced_hold(repo, head) is None:
-        return None
+        return _verify_no_arm_text(pr_branch)
     return HOLD_VERIFY_WARNING_TEMPLATE.format(sha8=_sha8(head))
 
 
@@ -1278,6 +1467,191 @@ def _hold_refusal(repo_path: Path | None) -> str | None:
     return HOLD_WITHHELD_TEMPLATE.format(sha8=_sha8(head)) + _hold_undo(repo)
 
 
+# --- no-arm marker: a person's run withholds auto-merge for one branch ---
+
+NO_ARM_DIRNAME = "cw-no-arm"
+NO_ARM_TEMPLATE = (
+    "no-arm marker for branch {branch}: a person's guided run withheld auto-merge "
+    "for this branch, so cw does not arm it. This is not a pr.auto_merge opt-out. "
+    'To allow arming: "$FINALIZE" no-arm release --branch {branch}'
+)
+
+
+def _no_arm_dir(repo: Path) -> Path | None:
+    """The marker directory, in the git dir every worktree of *repo* shares.
+
+    ``None`` when git cannot resolve it.
+    """
+    out = _hold_git(repo, "rev-parse", "--git-common-dir")
+    return repo / out / NO_ARM_DIRNAME if out else None
+
+
+def _no_arm_file(directory: Path, branch: str) -> Path:
+    """One flat file per branch: ``quote`` leaves no ``/`` and stays reversible."""
+    return directory / quote(branch, safe="")
+
+
+def _no_arm_marked(repo: Path, branch: str) -> bool:
+    """Whether *branch* has a marker. A marker that cannot be ruled out counts."""
+    directory = _no_arm_dir(repo)
+    if directory is None:
+        return _unresolvable_marker_state(repo).enforced
+    try:
+        _no_arm_file(directory, branch).lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _any_no_arm_marker(repo: Path) -> bool:
+    """Whether any branch may have a marker, so a PR's head has to be read."""
+    directory = _no_arm_dir(repo)
+    if directory is None:
+        return _unresolvable_marker_state(repo).enforced
+    try:
+        return any(directory.iterdir())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _no_arm_refusal(repo: Path) -> str | None:
+    """The text refusing to arm *repo*'s checked-out branch, else None.
+
+    A detached HEAD names no branch, so nothing is refused here; arm-automerge
+    still decides by the PR's head branch.
+    """
+    branch = _hold_git(repo, "branch", "--show-current")
+    if not branch or not _no_arm_marked(repo, branch):
+        return None
+    return NO_ARM_TEMPLATE.format(branch=branch)
+
+
+def _verify_no_arm_text(pr_branch: str | None) -> str | None:
+    """``verify``'s text when the PR's branch is marked in the cwd's repo."""
+    repo = _cwd_toplevel()
+    if repo is None or not pr_branch or not _no_arm_marked(repo, pr_branch):
+        return None
+    return NO_ARM_TEMPLATE.format(branch=pr_branch)
+
+
+def _source_gate(source: merge_policy.ConfigSource) -> AutomergeGate:
+    """The verdict of one config copy the branch cannot edit.
+
+    Text that never mentions the key outside a comment contributes nothing, even
+    when the YAML is broken, so a setup without the key is unaffected.
+    """
+    if source.state == merge_policy.ERROR:
+        return _gate_refused(source.detail)
+    if source.state != merge_policy.TEXT or not any(
+        AUTOMERGE_KEY in line and not line.lstrip().startswith("#")
+        for line in source.detail.splitlines()
+    ):
+        return _GATE_ALLOWED
+    gate = _gate_from_text(source.detail, source.label)
+    if gate.allowed or gate.reason is not None:
+        return gate
+    return replace(gate, source=source.label)
+
+
+def _main_checkout_gate(repo: Path) -> AutomergeGate:
+    return _source_gate(merge_policy.main_checkout_config(repo, _bounded))
+
+
+def _base_ref_gate(repo: Path, base: str) -> AutomergeGate:
+    return _source_gate(merge_policy.base_ref_config(repo, base, _bounded))
+
+
+def _local_gate(repo: Path) -> AutomergeGate:
+    """The worktree's own config, then the main checkout's; no ``gh`` call."""
+    gate = read_automerge_gate(repo / PROJECT_CONFIG_PATH)
+    if gate.allowed:
+        return _main_checkout_gate(repo)
+    return gate if gate.reason is not None else replace(gate, source=WORKTREE_SOURCE)
+
+
+def _origin_error(repo: Path) -> str | None:
+    """None when *repo* has an ``origin``; else ``""`` (no remote) or the git error."""
+    present, error = merge_policy.has_origin(repo, _bounded)
+    return None if present else error
+
+
+def _open_pr_base(repo: Path) -> str:
+    """The base of the OPEN PR for *repo*'s checked-out branch, or "" for no context."""
+    try:
+        view = _bounded(["gh", "pr", "view", "--json", "baseRefName,state"], cwd=repo)
+        data = json.loads(view.stdout) if view.returncode == 0 else None
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return ""
+    if not isinstance(data, dict) or data.get("state") != PR_STATE_OPEN:
+        return ""
+    base = data.get("baseRefName")
+    return base if isinstance(base, str) else ""
+
+
+def _base_for_pr(pr_number: int, repo: Path) -> tuple[str, str]:
+    """:func:`_read_base_ref`, with a call that did not run folded into the reason."""
+    try:
+        return _read_base_ref(pr_number, repo)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return "", f"gh pr view --json baseRefName did not run: {exc}"
+
+
+def _print_gate(gate: AutomergeGate, undeterminable: str) -> int:
+    """Print true/false plus the refusal's source or reason; the check exit code."""
+    print("true" if gate.allowed else "false")
+    if gate.reason is not None:
+        return _invocation_error(undeterminable.format(reason=gate.reason))
+    if gate.allowed:
+        return 0
+    sys.stderr.write(DECLARED_FALSE_TEMPLATE.format(source=gate.source) + "\n")
+    return 1
+
+
+def _committed_gate(repo: Path, base: str | None) -> AutomergeGate:
+    """The base-ref copy's verdict, for a repo whose ``origin`` was found.
+
+    An empty or None *base* is no PR context: informational, never a refusal.
+    """
+    if not base:
+        sys.stderr.write(NO_PR_CONTEXT_INFO + "\n")
+        return _GATE_ALLOWED
+    return _base_ref_gate(repo, base)
+
+
+def cmd_check_merge_allowed(args: argparse.Namespace) -> int:
+    """Print "true"/"false" for whether a direct ``gh pr merge`` is allowed.
+
+    Reads only the copies a branch cannot edit: the main checkout's file and the
+    one committed on the PR's base ref. ``--repo-path`` may be any checkout of the
+    PR's repo; that checkout's own file is not read. Exit 0 + "true" allows; 1 +
+    "false" is an explicit ``pr.auto_merge: false`` (source on stderr); 2 +
+    "false" is a copy or a base that cannot be read. ``--no-pr`` reads the main
+    checkout only.
+    """
+    repo, error = _normalize_repo_path(args.repo_path)
+    if repo is None:
+        return _invocation_error(error)
+    gate = _main_checkout_gate(repo)
+    if gate.allowed:
+        gate = _merge_base_gate(repo, args.pr)
+    return _print_gate(gate, MERGE_UNDETERMINABLE_TEMPLATE)
+
+
+def _merge_base_gate(repo: Path, pr_number: int | None) -> AutomergeGate:
+    """The base-ref verdict for ``check-merge-allowed`` (``None``: ``--no-pr``)."""
+    origin_error = _origin_error(repo)
+    if origin_error is not None:
+        return _gate_refused(origin_error) if origin_error else _GATE_ALLOWED
+    if pr_number is None:
+        return _committed_gate(repo, None)
+    base, reason = _base_for_pr(pr_number, repo)
+    return _committed_gate(repo, base) if base else _gate_refused(reason)
+
+
 def cmd_check_automerge_allowed(args: argparse.Namespace) -> int:
     """Print "true"/"false" for whether pr.auto_merge permits `gh pr merge --auto`.
 
@@ -1293,23 +1667,37 @@ def cmd_check_automerge_allowed(args: argparse.Namespace) -> int:
     --repo-path is not a directory or not inside a git work tree (prints
     nothing). A missing config file is still "true". A CI-evidence hold
     enforced for the repo's HEAD (#3618) also prints "false" and exits 1, with
-    its own stderr text; the pr.auto_merge refusals keep precedence.
+    its own stderr text, and so does a no-arm marker on the checked-out branch;
+    the pr.auto_merge refusals keep precedence.
+
+    The main checkout's copy and the one committed on the open PR's base ref
+    count too, so a branch can tighten the setting but not loosen it. The local
+    copies and the hold are read before any ``gh`` call. With no open PR for the
+    branch the base ref contributes nothing and stderr says so.
     """
-    config_path = PROJECT_CONFIG_PATH
+    repo = _cwd_toplevel()
     if args.repo_path is not None:
-        root, error = _normalize_repo_path(args.repo_path)
-        if root is None:
+        repo, error = _normalize_repo_path(args.repo_path)
+        if repo is None:
             return _invocation_error(error)
-        config_path = root / PROJECT_CONFIG_PATH
-    gate = read_automerge_gate(config_path)
-    if gate.allowed and (refusal := _hold_refusal(args.repo_path)) is not None:
+    if repo is None:
+        # Outside a repository: only the cwd-relative file can apply.
+        gate = read_automerge_gate()
+        if not gate.allowed and gate.reason is None:
+            gate = replace(gate, source=WORKTREE_SOURCE)
+        return _print_gate(gate, UNDETERMINABLE_TEMPLATE)
+    gate = _local_gate(repo)
+    if gate.allowed and (refusal := _hold_refusal(repo) or _no_arm_refusal(repo)):
         print("false")
         sys.stderr.write(refusal + "\n")
         return 1
-    print("true" if gate.allowed else "false")
-    if gate.reason is not None:
-        return _refuse_undeterminable(gate.reason)
-    return 0 if gate.allowed else 1
+    if gate.allowed:
+        origin_error = _origin_error(repo)
+        if origin_error is None:
+            gate = _committed_gate(repo, _open_pr_base(repo))
+        elif origin_error:
+            gate = _gate_refused(origin_error)
+    return _print_gate(gate, UNDETERMINABLE_TEMPLATE)
 
 
 def _resolve_arm_repo_path(repo_path: Path | None) -> tuple[Path | None, str]:
@@ -1361,23 +1749,28 @@ def _bounded(cmd: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _read_base_ref(pr_number: int, repo_path: Path) -> tuple[str, str]:
-    """``(baseRefName, "")`` or ``("", reason)`` from ``gh pr view``."""
+def _read_pr_ref(pr_number: int, repo_path: Path, name: str) -> tuple[str, str]:
+    """``(<name>, "")`` or ``("", reason)`` from ``gh pr view --json <name>``."""
     view = _bounded(
-        ["gh", "pr", "view", str(pr_number), "--json", "baseRefName"],
+        ["gh", "pr", "view", str(pr_number), "--json", name],
         cwd=repo_path,
     )
     if view.returncode != 0:
         reason = first_line(view.stderr, f"exited {view.returncode}")
-        return "", f"gh pr view --json baseRefName failed: {reason}"
+        return "", f"gh pr view --json {name} failed: {reason}"
     try:
         data = json.loads(view.stdout)
     except json.JSONDecodeError as e:
-        return "", f"could not parse gh pr view --json baseRefName output: {e}"
-    base = data.get("baseRefName") if isinstance(data, dict) else None
-    if not isinstance(base, str) or not base:
-        return "", "gh pr view carried no baseRefName"
-    return base, ""
+        return "", f"could not parse gh pr view --json {name} output: {e}"
+    value = data.get(name) if isinstance(data, dict) else None
+    if not isinstance(value, str) or not value:
+        return "", f"gh pr view carried no {name}"
+    return value, ""
+
+
+def _read_base_ref(pr_number: int, repo_path: Path) -> tuple[str, str]:
+    """``(baseRefName, "")`` or ``("", reason)`` from ``gh pr view``."""
+    return _read_pr_ref(pr_number, repo_path, "baseRefName")
 
 
 def _refusal_text(stdout: str, base: str) -> str | None:
@@ -1389,8 +1782,10 @@ def _refusal_text(stdout: str, base: str) -> str | None:
     if not isinstance(data, dict) or data.get("ok") is not False:
         return None
     violations = data.get("violations")
+    # Each row is withheld and redacted before the head cap below: a heading label
+    # is raw CHANGELOG text, so a straddling secret must not reach the slice (#4043).
     rows = [
-        f"{v.get('tag')} ({v.get('detail')})"
+        _redact_secrets(_withhold_secret_lines(f"{v.get('tag')} ({v.get('detail')})"))
         for v in (violations if isinstance(violations, list) else [])
         if isinstance(v, dict)
     ]
@@ -1643,7 +2038,7 @@ def _ui_evidence_refusal(args: argparse.Namespace, repo_path: Path) -> ArmResult
         max_attempts=args.attempts,
         status=ARM_STATUS_FAILED,
         attempts=0,
-        gh_stderr=reason[:GH_STDERR_LIMIT],
+        gh_stderr=_cap_refusal(prefix, reason),
         detail=f"{prefix}: arm refused before any gh pr merge call",
     )
 
@@ -1655,8 +2050,17 @@ def _base_refusal_result(args: argparse.Namespace, prefix: str, text: str) -> Ar
         max_attempts=args.attempts,
         status=ARM_STATUS_FAILED,
         attempts=0,
-        gh_stderr=text[:GH_STDERR_LIMIT],
+        gh_stderr=_cap_refusal(prefix, text),
         detail=f"{prefix}: arm refused before any gh pr merge call",
+    )
+
+
+def _base_unreadable_result(args: argparse.Namespace, reason: str) -> ArmResult:
+    return _base_refusal_result(
+        args,
+        BASE_UNREADABLE_PREFIX,
+        f"{BASE_UNREADABLE_PREFIX}: PR #{args.pr_number} base could not be read "
+        f"({reason}); not arming auto-merge",
     )
 
 
@@ -1670,17 +2074,9 @@ def _base_refusal(args: argparse.Namespace, repo_path: Path) -> ArmResult | None
     if expected is None:
         return None
     number = args.pr_number
-    try:
-        base, reason = _read_base_ref(number, repo_path)
-    except (subprocess.TimeoutExpired, OSError) as e:
-        base, reason = "", f"gh pr view --json baseRefName did not run: {e}"
+    base, reason = _base_for_pr(number, repo_path)
     if reason:
-        return _base_refusal_result(
-            args,
-            BASE_UNREADABLE_PREFIX,
-            f"{BASE_UNREADABLE_PREFIX}: PR #{number} base could not be read "
-            f"({reason}); not arming auto-merge",
-        )
+        return _base_unreadable_result(args, reason)
     if base != expected:
         return _base_refusal_result(
             args,
@@ -1847,6 +2243,54 @@ def cmd_ci_hold_release(args: argparse.Namespace) -> int:
     return 0
 
 
+def _no_arm_target(args: argparse.Namespace) -> tuple[Path, str] | int:
+    """The ``(repo, branch)`` a ``no-arm`` command acts on, or its exit code."""
+    repo, error = _resolve_arm_repo_path(args.repo_path)
+    if repo is None:
+        return _invocation_error(error)
+    branch = args.branch or _hold_git(repo, "branch", "--show-current")
+    if not branch:
+        return _invocation_error("detached HEAD names no branch; pass --branch")
+    return repo, branch
+
+
+def _change_no_arm(repo: Path, branch: str, *, mark: bool) -> str:
+    """Create or remove the marker; ``""`` on success, else the failure cause."""
+    directory = _no_arm_dir(repo)
+    if directory is None:
+        return f"cannot resolve the {NO_ARM_DIRNAME} git path"
+    marker = _no_arm_file(directory, branch)
+    if not mark:
+        return _remove_hold_marker(marker)
+    try:
+        directory.mkdir(exist_ok=True)
+        marker.touch()
+    except OSError as exc:
+        return f"could not write {marker}: {exc.strerror or type(exc).__name__}"
+    return ""
+
+
+def cmd_no_arm(args: argparse.Namespace) -> int:
+    """``no-arm set | status | release``: print ``{"branch", "marked"}``.
+
+    ``set`` and ``release`` are idempotent. Exit 0; 1 when the marker cannot be
+    changed; 2 on an invocation error, including a detached HEAD without
+    ``--branch``.
+    """
+    target = _no_arm_target(args)
+    if isinstance(target, int):
+        return target
+    repo, branch = target
+    if args.no_arm_cmd != "status":
+        error = _change_no_arm(repo, branch, mark=args.no_arm_cmd == "set")
+        if error:
+            sys.stderr.write(f"ERROR: {error}\n")
+            return 1
+    marked = _no_arm_marked(repo, branch)
+    print(json.dumps({"branch": branch, "marked": marked}, indent=2))
+    return 0
+
+
 def _report_arm_failure(result: ArmResult) -> None:
     """Write the stderr line for a failed arm: a freeze refusal or gh's failure."""
     if result.gh_stderr.startswith(
@@ -1855,6 +2299,7 @@ def _report_arm_failure(result: ArmResult) -> None:
             f"{PR_CONFLICTING_PREFIX}:",
             f"{BASE_MISMATCH_PREFIX}:",
             f"{BASE_UNREADABLE_PREFIX}:",
+            f"{HEAD_UNREADABLE_PREFIX}:",
             f"{ui_evidence.MISSING}:",
             f"{ui_evidence.UNREADABLE}:",
         )
@@ -1881,13 +2326,120 @@ def _hold_skipped_result(args: argparse.Namespace, repo_path: Path) -> ArmResult
     )
 
 
+def _head_for_pr(pr_number: int, repo_path: Path) -> tuple[str, str]:
+    """The PR's head branch, or ``("", reason)`` on a timeout or OS error too."""
+    try:
+        return _read_pr_ref(pr_number, repo_path, "headRefName")
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return "", f"gh pr view --json headRefName could not run: {type(e).__name__}"
+
+
+def _no_arm_code(args: argparse.Namespace, repo_path: Path) -> int | None:
+    """The arm's exit code when the PR's head branch is marked, else None.
+
+    The PR decides, not *repo_path*'s checkout: review-monitor arms from the
+    canonical checkout and a repair tree is detached. The head is read, with
+    the arm's bounded retry, only while some marker exists; an unreadable head
+    then refuses, because the PR may be the marked one.
+    """
+    if not _any_no_arm_marker(repo_path):
+        return None
+    head, reason = _with_arm_retry(
+        args, lambda: _head_for_pr(args.pr_number, repo_path)
+    )
+    if not head:
+        unreadable = _base_refusal_result(
+            args,
+            HEAD_UNREADABLE_PREFIX,
+            f"{HEAD_UNREADABLE_PREFIX}: a no-arm marker exists and PR "
+            f"#{args.pr_number}'s head branch could not be read ({reason}); not "
+            "arming auto-merge",
+        )
+        print(json.dumps(unreadable.to_dict(), indent=2))
+        _report_arm_failure(unreadable)
+        return 1
+    if not _no_arm_marked(repo_path, head):
+        return None
+    detail = NO_ARM_TEMPLATE.format(branch=head)
+    sys.stderr.write(detail + "\n")
+    return _skipped_for_config(args, detail)
+
+
+def _skipped_for_config(args: argparse.Namespace, detail: str) -> int:
+    """Report a deliberate refusal, named by *detail*, as a skipped arm (exit 3)."""
+    skipped = ArmResult(
+        pr_number=args.pr_number,
+        max_attempts=args.attempts,
+        status=ARM_STATUS_SKIPPED,
+        detail=detail,
+    )
+    print(json.dumps(skipped.to_dict(), indent=2))
+    return EXIT_ARM_DISALLOWED
+
+
+def _config_refusal(args: argparse.Namespace, gate: AutomergeGate) -> int | None:
+    """The arm's exit code when *gate* refuses, after reporting it; else None."""
+    if gate.allowed:
+        return None
+    if gate.reason is not None:
+        return _refuse_undeterminable(gate.reason)
+    if gate.source == WORKTREE_SOURCE:
+        return _skipped_for_config(args, WORKTREE_FALSE_DETAIL)
+    detail = (
+        DECLARED_FALSE_TEMPLATE.format(source=gate.source)
+        + " -- no gh pr merge call was made"
+    )
+    sys.stderr.write(detail + "\n")
+    return _skipped_for_config(args, detail)
+
+
+def _with_arm_retry(
+    args: argparse.Namespace, read: Callable[[], tuple[str, str]]
+) -> tuple[str, str]:
+    """*read*'s ``(value, "")`` or last ``("", reason)``, with the arm's own retry."""
+    value, reason = "", ""
+    for attempt in range(1, args.attempts + 1):
+        value, reason = read()
+        if value:
+            break
+        if attempt < args.attempts:
+            time.sleep(args.backoff_seconds * attempt)
+    return value, reason
+
+
+def _arm_base(args: argparse.Namespace, repo_path: Path) -> tuple[str, str]:
+    """The PR's base with the arm's own bounded retry: ``(base, "")`` or a reason."""
+    return _with_arm_retry(args, lambda: _base_for_pr(args.pr_number, repo_path))
+
+
+def _arm_base_ref_refusal(args: argparse.Namespace, repo_path: Path) -> int | None:
+    """The arm's exit code when the PR's base ref refuses; None lets it proceed.
+
+    No ``origin`` means there is no committed copy to read and no ``gh`` call.
+    """
+    origin_error = _origin_error(repo_path)
+    if origin_error is not None:
+        return _refuse_undeterminable(origin_error) if origin_error else None
+    base, reason = _arm_base(args, repo_path)
+    if base:
+        return _config_refusal(args, _base_ref_gate(repo_path, base))
+    unreadable = _base_unreadable_result(args, reason)
+    print(json.dumps(unreadable.to_dict(), indent=2))
+    _report_arm_failure(unreadable)
+    return 1
+
+
 def cmd_arm_automerge(args: argparse.Namespace) -> int:
     """Arm auto-merge on a PR with bounded retry and read-back (#2576).
 
-    Re-checks the pr.auto_merge seam exactly as `check-automerge-allowed`
-    does, BEFORE any gh call: when it disallows arming this makes zero gh
-    calls and exits 3 (#2046). Prints one JSON result object on stdout; a
-    persistent failure also writes gh's last stderr to stderr and exits 1.
+    Re-checks the pr.auto_merge seam as `check-automerge-allowed` does. The
+    worktree's and the main checkout's copies are read BEFORE any gh call: when
+    either disallows arming this makes zero gh calls and exits 3 (#2046). The
+    copy on the PR's base ref is read next, which takes one read-only `gh pr
+    view`; a `false` there also exits 3 with no `gh pr merge` call. A base gh
+    cannot name exits 1 with `pr_base_unreadable:` and `attempts: 0`.
+    Prints one JSON result object on stdout; a persistent failure also writes
+    gh's last stderr to stderr and exits 1.
     Before any gh pr merge call it runs the merge-time CHANGELOG freeze guard
     (`check_merge_freeze`, #3190), but only when the read-back shows the PR is
     neither armed nor MERGED (#3329): a definite violation also exits 1, with
@@ -1904,7 +2456,10 @@ def cmd_arm_automerge(args: argparse.Namespace) -> int:
     An existing config whose pr.auto_merge cannot be determined also makes
     zero gh calls and exits 2 with no JSON (fail closed, #2581). A CI-evidence
     hold enforced for --head-sha (#3618) likewise makes zero gh calls and
-    exits 3 with ``status: skipped`` and its own ``detail``.
+    exits 3 with ``status: skipped`` and its own ``detail``. While any no-arm
+    marker exists, one read-only ``gh pr view`` names the PR's head branch: a
+    marked one exits 3 the same way, an unreadable one exits 1 with
+    ``pr_head_unreadable:`` and ``attempts: 0``.
     """
     if not shutil.which("gh"):
         return _invocation_error("`gh` CLI not found on PATH")
@@ -1916,27 +2471,21 @@ def cmd_arm_automerge(args: argparse.Namespace) -> int:
     if repo_path is None:
         return _invocation_error(error)
 
-    gate = read_automerge_gate(repo_path / PROJECT_CONFIG_PATH)
-    if gate.reason is not None:
-        return _refuse_undeterminable(gate.reason)
-    if not gate.allowed:
-        skipped = ArmResult(
-            pr_number=args.pr_number,
-            max_attempts=args.attempts,
-            status=ARM_STATUS_SKIPPED,
-            detail=(
-                "pr.auto_merge: false in .claude/project-config.yaml (#2046) "
-                "-- no gh call made"
-            ),
-        )
-        print(json.dumps(skipped.to_dict(), indent=2))
-        return EXIT_ARM_DISALLOWED
+    refused = _config_refusal(args, _local_gate(repo_path))
+    if refused is not None:
+        return refused
 
     held = _hold_skipped_result(args, repo_path)
     if held is not None:
         print(json.dumps(held.to_dict(), indent=2))
         sys.stderr.write(held.detail + "\n")
         return EXIT_ARM_DISALLOWED
+
+    refused = _no_arm_code(args, repo_path)
+    if refused is None:
+        refused = _arm_base_ref_refusal(args, repo_path)
+    if refused is not None:
+        return refused
 
     result = arm_automerge(
         args.pr_number,
@@ -2004,13 +2553,13 @@ def mark_ready(pr_number: int, *, cwd: Path | None = None) -> ReadyResult:
         result.detail = "isDraft read back false -- no gh pr ready call"
         return result
     if is_draft is None:
-        result.gh_stderr = error[:GH_STDERR_LIMIT]
+        result.gh_stderr = _cap_gh_stderr(error)
         result.detail = f"could not read isDraft before flipping: {error}"
         return result
     flip = run(["gh", "pr", "ready", str(pr_number)], cwd=cwd)
     result.flipped = True
     result.gh_exit_code = flip.returncode
-    result.gh_stderr = flip.stderr.strip()[:GH_STDERR_LIMIT]
+    result.gh_stderr = _cap_gh_stderr(flip.stderr.strip())
     if flip.returncode != 0:
         result.detail = (
             f"gh pr ready exited {flip.returncode}; refusing to trust the read-back"
@@ -2089,7 +2638,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Print true/false for whether pr.auto_merge permits "
             "`gh pr merge --auto`: exit 0 allowed, exit 1 explicit "
-            "pr.auto_merge: false, exit 2 undeterminable config or invalid "
+            "pr.auto_merge: false in the worktree, the main checkout or the "
+            "open PR's base ref, exit 2 undeterminable config or invalid "
             "--repo-path (fail closed)"
         ),
     )
@@ -2098,10 +2648,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "Path inside the repository whose .claude/project-config.yaml "
-            "should be read (normalized to the git toplevel)"
+            "should be read (normalized to the git toplevel; default: the git "
+            "toplevel of the current directory)"
         ),
     )
     check_allowed.set_defaults(func=cmd_check_automerge_allowed)
+
+    _add_check_merge_parser(sub)
 
     arm = sub.add_parser(
         "arm-automerge",
@@ -2191,8 +2744,41 @@ def build_parser() -> argparse.ArgumentParser:
     ready.set_defaults(func=cmd_ready)
 
     _add_ci_hold_parser(sub)
+    _add_no_arm_parser(sub)
 
     return parser
+
+
+def _add_check_merge_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    """Register ``check-merge-allowed``, the check before a direct merge."""
+    merge = sub.add_parser(
+        "check-merge-allowed",
+        help=(
+            "Print true/false for whether a direct `gh pr merge` is allowed: "
+            "exit 0 allowed, exit 1 explicit pr.auto_merge: false in the main "
+            "checkout or on the PR's base ref, exit 2 unreadable (leave the PR "
+            "for a human)"
+        ),
+    )
+    merge.add_argument(
+        "--repo-path",
+        type=Path,
+        required=True,
+        help=(
+            "Any checkout of the PR's repository. Its own project-config.yaml "
+            "is not read"
+        ),
+    )
+    context = merge.add_mutually_exclusive_group(required=True)
+    context.add_argument("--pr", type=int, help="Pull request about to be merged")
+    context.add_argument(
+        "--no-pr",
+        action="store_true",
+        help="Setup verification before a PR exists: read the local copies only",
+    )
+    merge.set_defaults(func=cmd_check_merge_allowed)
 
 
 def _add_ci_hold_parser(
@@ -2242,6 +2828,35 @@ def _add_ci_hold_parser(
     hold_release = hold_sub.add_parser("release", help="Remove the hold (idempotent)")
     hold_release.add_argument("--repo-path", type=Path, help=repo_help)
     hold_release.set_defaults(func=cmd_ci_hold_release)
+
+
+def _add_no_arm_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    """Register ``no-arm set|status|release``."""
+    no_arm = sub.add_parser(
+        "no-arm",
+        help=(
+            "Per-branch marker that withholds auto-merge for a run a person is "
+            "guiding (set | status | release)"
+        ),
+    )
+    no_arm_sub = no_arm.add_subparsers(dest="no_arm_cmd", required=True)
+    for name, text in (
+        ("set", "Withhold arming for the branch (idempotent)"),
+        ("status", "Print whether the branch is marked, as JSON"),
+        ("release", "Allow arming for the branch again (idempotent)"),
+    ):
+        command = no_arm_sub.add_parser(name, help=text)
+        command.add_argument(
+            "--repo-path",
+            type=Path,
+            help="Path inside the repository (default: the current directory's)",
+        )
+        command.add_argument(
+            "--branch", help="Branch to act on (default: the one checked out)"
+        )
+        command.set_defaults(func=cmd_no_arm)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -41,7 +41,7 @@ from tests._shared.cli_preflight import walk_click_tree
 _CLIENT_SHORT_EXEMPT: dict[tuple[str, ...], str] = {}
 
 # ``cw ...`` help and runtime mentions that intentionally name something that is
-# not a command. Empty today: every mention must resolve.
+# not a command. Every mention must otherwise resolve. Empty today.
 _MENTION_EXEMPT: set[str] = set()
 
 _MIN_COMMAND_COUNT = 40

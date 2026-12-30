@@ -24,7 +24,6 @@ from cw.models import (
     ReapPolicy,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionStatus,
     Stage,
     TicketTask,
@@ -1446,22 +1445,18 @@ class TestRecipeParkMarkerPoisonClear:
         assert closed.status == SessionStatus.COMPLETED
         assert closed.completed_reason == CompletionReason.CRASHED
 
-    def test_salvage_check_skipped_for_non_daemon_session_origin(
+    def test_worker_salvages_review_approval(
         self,
         tmp_config_dir: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The salvage gate checks session.origin is SessionOrigin.DAEMON before
-        ever calling salvage_terminal_result — a USER-origin session is still
-        crash-stamped even when the (mocked) salvage lookup would hit,
-        mirroring phantom.py's own DAEMON-only salvage gate."""
+        """Salvage a terminal approval instead of crash-stamping the worker."""
         self._stale_45m(monkeypatch)
         task = _make_task(disposition=None, attempts=1, session_id="sess-1")
         session = _make_session(
             last_result={"paused_status": "silently_idle"},
             consecutive_salvage_skips=1,
             surface_ref="surf-dead",
-            origin=SessionOrigin.USER,
         )
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[session]))
@@ -1481,13 +1476,13 @@ class TestRecipeParkMarkerPoisonClear:
         assert recovered == ["GEN-1"]
         store = load_dev_queue()
         requeued = store.tasks[0]
-        assert requeued.status == QueueItemStatus.PENDING
+        assert requeued.status == QueueItemStatus.BLOCKED_ON_USER
         state = CwState.model_validate_json(
             (tmp_config_dir / ".local" / "share" / "cw" / "sessions.json").read_text()
         )
         closed = state.find_by_name_or_id("sess-1")
         assert closed is not None
-        assert closed.completed_reason == CompletionReason.CRASHED
+        assert closed.completed_reason != CompletionReason.CRASHED
 
 
 class TestRecipeCancelledRowRestore:
@@ -1831,6 +1826,41 @@ class TestParkMarkerPoisonClearDoorRefusal:
         assert recovered == ["GEN-1"]
         return load_dev_queue().tasks[0]
 
+    @pytest.mark.parametrize("arm", ["salvage", "refusal"])
+    @pytest.mark.parametrize("row_session_id", ["sess-1", None])
+    def test_stores_posted_ids_on_every_row(
+        self,
+        tmp_config_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        arm: str,
+        row_session_id: str | None,
+    ) -> None:
+        from cw.reconcile.concierge import _act_on_park_marker_poison_candidates
+
+        task = _make_task(disposition=None, attempts=1, session_id=row_session_id)
+        sibling = _make_task(disposition=None, attempts=1, session_id=None)
+        sibling.status = QueueItemStatus.CANCELLED
+        save_dev_queue(DevQueueStore(tasks=[task, sibling]))
+        save_state(CwState(sessions=[]))
+        payload = _shipped_salvage_payload()
+        payload["posted_comment_ids"] = ["IC_claim"]
+        closed = (
+            (True, AutoDevResult.model_validate(payload), None)
+            if arm == "salvage"
+            else (False, None, self._refusal(payload))
+        )
+        monkeypatch.setattr(
+            f"{_PARK_MARKER_POISON}._close_confirmed_dead_session",
+            lambda *_a, **_kw: closed,
+        )
+
+        _act_on_park_marker_poison_candidates([self._candidate()], now=_NOW)
+
+        assert [
+            [(claim.comment_id, claim.session_id) for claim in row.posted_comments]
+            for row in load_dev_queue().tasks
+        ] == [[("IC_claim", "sess-1")], [("IC_claim", "sess-1")]]
+
     def test_routes_routable_foreign_autodev_result(
         self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -2093,13 +2123,15 @@ class TestIsSessionDeadRosterCapture:
     _CAPTURED = datetime(2026, 7, 6, 12, 0, 0, tzinfo=UTC)
     _OLD = _CAPTURED - timedelta(seconds=ROSTER_REGISTRATION_SLACK_SECONDS + 600)
 
-    def _session(self, *, resumed_at: datetime | None) -> Session:
+    def _session(self, *, surface_bound_at: datetime | None) -> Session:
         return _make_session(
-            surface_ref="absent-ref", started_at=self._OLD, resumed_at=resumed_at
+            surface_ref="absent-ref",
+            started_at=self._OLD,
+            surface_bound_at=surface_bound_at,
         )
 
     def test_resumed_after_the_capture_is_not_dead(self) -> None:
-        session = self._session(resumed_at=self._CAPTURED + timedelta(seconds=1))
+        session = self._session(surface_bound_at=self._CAPTURED + timedelta(seconds=1))
 
         assert not _is_session_dead(
             session, {"other"}, roster_captured_at=self._CAPTURED
@@ -2108,7 +2140,7 @@ class TestIsSessionDeadRosterCapture:
     def test_bound_after_the_capture_is_not_dead(self) -> None:
         """#3339: a fresh spawn's ``surface_bound_at`` after the capture spares
         it even though ``started_at`` predates the slack."""
-        session = self._session(resumed_at=None).model_copy(
+        session = self._session(surface_bound_at=None).model_copy(
             update={"surface_bound_at": self._CAPTURED + timedelta(seconds=1)}
         )
 
@@ -2128,12 +2160,12 @@ class TestIsSessionDeadRosterCapture:
         )
 
     def test_both_stamps_before_the_slack_is_dead(self) -> None:
-        session = self._session(resumed_at=self._OLD + timedelta(seconds=1))
+        session = self._session(surface_bound_at=self._OLD + timedelta(seconds=1))
 
         assert _is_session_dead(session, {"other"}, roster_captured_at=self._CAPTURED)
 
     def test_default_none_ignores_a_post_capture_resume(self) -> None:
-        session = self._session(resumed_at=self._CAPTURED + timedelta(seconds=1))
+        session = self._session(surface_bound_at=self._CAPTURED + timedelta(seconds=1))
 
         assert _is_session_dead(session, {"other"})
 
@@ -2141,7 +2173,7 @@ class TestIsSessionDeadRosterCapture:
         assert _is_session_dead(None, set(), roster_captured_at=self._CAPTURED)
 
     def test_present_ref_is_alive(self) -> None:
-        session = self._session(resumed_at=None)
+        session = self._session(surface_bound_at=None)
 
         assert not _is_session_dead(
             session, {"absent-ref"}, roster_captured_at=self._CAPTURED

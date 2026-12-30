@@ -67,6 +67,7 @@ These are the only checks. Keep the surface small so MUST_FIX stays meaningful.
 - A Touch-point Contract entry's `Match` is NOT_FOUND but the plan still depends on the asserted behavior downstream (planner flagged the gap and didn't revise).
 - The prompt supplied a `## Binding Pre-flight Resolutions` section but the plan omits `## Pre-flight Resolution Conformance`.
 - A binding resolution item has no conformance line (MISSING).
+- A step reads or writes state that another process, session or stage also writes (a shared file, a queue row, a ledger, a cache, a tracker comment) and the plan does not name how it detects that the state moved since it last read it.
 
 **Format-only carve-out (severity floor).** A regression in the *presentation shape only* of a Check 1 required section — `## Patterns Found`, `## Touch-point Contract`, or `## Pre-flight Resolution Conformance` — is not automatically MUST_FIX, even when it trips one of the Reject bullets above (e.g., trading the mandated verbatim-quote fields for a different table or prose shape). Downgrade to SHOULD_FIX only when **both** hold: (a) each affected entry still names enough (a file and line, or equivalent) to locate the underlying claim, and (b) the reviewer independently re-reads the cited touch-points in *this* review pass and confirms every claim is still accurate — reusing a prior pass's verdict without re-reading does not qualify. This carve-out does **not** apply when the regression also destroys verifiability — file:line or quote absent, claim unconfirmable — those cases remain MUST_FIX per the Reject bullets above. Scoped strictly to Check 1's three required sections named above; it does not extend to Checks 2-5.
 
@@ -135,6 +136,10 @@ grep -rn "def _patch_\|def _make_\|def _build_" <test_dir>
 - An empty `unmatched` array is PASS.
 - Absent input (`none`, `unavailable`, or not supplied) is N/A.
 - The reviewer never re-verifies a quote, does no general fact-checking of prose claims, and cannot waive an entry: an `unmatched` entry is MUST_FIX even if the quote looks plausible, and a `Decided:` label does not remove it.
+
+## MUST_FIX requires a rule id and check-specific evidence
+
+A MUST_FIX finding names the one rule it applies (`rule_id`, from the closed rule list for the check it declares) and carries `rule_evidence`: a verbatim plan quote for content that is present, or a statement of what is absent for a missing section or entry. A MUST_FIX with no rule id, a rule from another check, or evidence that does not support the rule is recorded as SHOULD_FIX. On a dispatched headless row the closed rule list and the exact JSON shape come from the `cw dev-queue plan-ledger context` output appended to your prompt; follow it over the Output Template below.
 
 ## Verdict Format
 

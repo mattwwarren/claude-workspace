@@ -8,14 +8,15 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 import sys
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
-from unittest.mock import MagicMock, patch
+from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import ANY, MagicMock, patch
 
 import click
 import pytest
@@ -42,6 +43,7 @@ from cw.cli.sessions import _display_sessions, _display_status
 from cw.cli.sprint import _resolve_version
 from cw.config import (
     clients_file,
+    init_client,
     load_clients,
     load_state,
     orchestrator_config_file,
@@ -61,12 +63,14 @@ from cw.models import (
     OrchestratorEventType,
     ParkCommentMarker,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
     TicketTask,
 )
+from cw.models.pr_ref import PrRef
+from cw.onboarding import MergeDefault, MergeOutcome
+from cw.setup_record import MergeDefaultSetup, record_path
 from cw.sprint import AppliedBuildout, BuildoutPlan
 from tests._adopt_pr_helpers import make_repair_feedback
 from tests._cli_review_helpers import _enter_operator_machine
@@ -81,6 +85,9 @@ from tests._reconcile_helpers import (
     _write_transcript_records,
 )
 from tests._shared.cli_preflight import _write_project_config_yaml
+from tests._shared.default_paths import default_path
+from tests._shared.git_repos import git_in
+from tests._shared.scope_park_builders import RECOVERY_ONLY_FIELDS
 from tests._shared.session_seeding import (
     _audit_failure_logged,
     _fail_audit_append,
@@ -89,6 +96,8 @@ from tests._shared.session_seeding import (
     _seed_daemon_session,
 )
 from tests._shared.stop_hook_context import _write_stop_hook_transcript
+from tests._tool_fakes import FakeGhCli
+from tests.test_onboarding import NO_MAIN_CHECKOUT, build_layout
 from tests.test_result import _valid_payload
 from tests.test_sprint import CONFIG_YAML, MINIMAL_RFC, _plan
 
@@ -257,84 +266,36 @@ class TestCli:
         assert result.exit_code == 0
         assert "Claude Workspace" in result.output
 
-    def test_start_dispatches(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.start_session") as mock_start:
-            runner.invoke(main, ["start", "my-client"])
-            mock_start.assert_called_once_with(
-                "my-client",
-                "impl",
-                worktree=None,
-                parent=None,
-            )
+    _REMOVED_INTERACTIVE_COMMANDS = ("start", "bg", "resume", "done", "watch", "daemon")
+    _KEPT_INSPECTION_COMMANDS = ("list", "status", "peek")
 
-    def test_start_with_purpose(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.start_session") as mock_start:
-            runner.invoke(main, ["start", "--purpose", "idea", "my-client"])
-            mock_start.assert_called_once_with(
-                "my-client",
-                "idea",
-                worktree=None,
-                parent=None,
-            )
+    def test_removed_interactive_commands_not_registered(self) -> None:
+        # RFC 0013 A1 (D-A1): the interactive session commands are removed
+        # outright, with no stub or deprecation no-op. ``main`` is a LazyGroup
+        # (#2934), so check both the static map and what Click resolves.
+        from cw.cli._lazy import LAZY_COMMANDS
 
-    def test_start_with_worktree(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.start_session") as mock_start:
-            runner.invoke(
-                main,
-                ["start", "--worktree", "feat/search", "my-client"],
-            )
-            mock_start.assert_called_once_with(
-                "my-client",
-                "impl",
-                worktree="feat/search",
-                parent=None,
-            )
+        ctx = click.Context(main)
+        for name in self._REMOVED_INTERACTIVE_COMMANDS:
+            assert name not in LAZY_COMMANDS, f"{name!r} still in LAZY_COMMANDS"
+            assert main.get_command(ctx, name) is None, f"{name!r} still resolves"
+        for name in self._KEPT_INSPECTION_COMMANDS:
+            assert main.get_command(ctx, name) is not None, f"{name!r} missing"
 
-    def test_start_with_parent(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.start_session") as mock_start:
-            runner.invoke(
-                main,
-                ["start", "--parent", "abc12345", "my-client"],
-            )
-            mock_start.assert_called_once_with(
-                "my-client",
-                "impl",
-                worktree=None,
-                parent="abc12345",
-            )
-
-    def test_start_without_parent_passes_none(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.start_session") as mock_start:
-            runner.invoke(main, ["start", "my-client"])
-            _, kwargs = mock_start.call_args
-            assert kwargs.get("parent") is None
-
-    def test_bg_dispatches(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.background_session") as mock_bg:
-            runner.invoke(main, ["bg"])
-            mock_bg.assert_called_once_with(None, notify=None, auto=False)
-
-    def test_bg_with_session_name(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.background_session") as mock_bg:
-            runner.invoke(main, ["bg", "personal/debt"])
-            mock_bg.assert_called_once_with(
-                "personal/debt",
-                notify=None,
-                auto=False,
-            )
-
-    def test_resume_dispatches(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.resume_session") as mock_resume:
-            runner.invoke(main, ["resume", "my-session"])
-            mock_resume.assert_called_once_with("my-session")
+    def test_help_lists_none_of_removed_commands(self) -> None:
+        result = CliRunner().invoke(main, ["--help"])
+        assert result.exit_code == 0
+        listed: set[str] = set()
+        in_block = False
+        for line in result.output.splitlines():
+            if line.strip() == "Commands:":
+                in_block = True
+                continue
+            if in_block and line.startswith("  ") and line.strip():
+                listed.add(line.split()[0])
+        for name in self._REMOVED_INTERACTIVE_COMMANDS:
+            assert name not in listed, f"{name!r} still listed in --help"
+        assert set(self._KEPT_INSPECTION_COMMANDS) <= listed
 
     def test_list_dispatches(self) -> None:
         runner = CliRunner()
@@ -348,59 +309,11 @@ class TestCli:
             runner.invoke(main, ["status"])
             mock_status.assert_called_once()
 
-    def test_done_dispatches(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.done_session") as mock_done:
-            runner.invoke(main, ["done", "my-session"])
-            mock_done.assert_called_once_with(
-                "my-session",
-                cleanup=False,
-                force=False,
-            )
-
-    def test_done_with_cleanup(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.done_session") as mock_done:
-            runner.invoke(main, ["done", "my-session", "--cleanup", "--force"])
-            mock_done.assert_called_once_with(
-                "my-session",
-                cleanup=True,
-                force=True,
-            )
-
-    def test_done_no_session_arg(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.done_session") as mock_done:
-            runner.invoke(main, ["done"])
-            mock_done.assert_called_once_with(
-                None,
-                cleanup=False,
-                force=False,
-            )
-
     def test_config_dispatches(self) -> None:
         runner = CliRunner()
         with patch("cw.cli.config_cmds.show_config") as mock_config:
             runner.invoke(main, ["config"])
             mock_config.assert_called_once()
-
-    def test_error_display(self) -> None:
-        runner = CliRunner()
-        with patch(
-            "cw.cli.sessions.start_session",
-            side_effect=CwError("Test error message"),
-        ):
-            result = runner.invoke(main, ["start", "bad-client"])
-            assert result.exit_code != 0
-            assert "Test error message" in result.output
-
-    def test_daemon_once_emits_deprecation_notice(self) -> None:
-        """cw daemon --once: banner calls it deprecated, redirects to dev-queue run."""
-        runner = CliRunner()
-        result = runner.invoke(main, ["daemon", "--once"])
-        assert result.exit_code == 0
-        assert "deprecated and has no effect" in result.output
-        assert "cw dev-queue run" in result.output
 
 
 class TestLogging:
@@ -487,7 +400,7 @@ class TestUpgradeWorkers:
             returncode=0, stdout="Respawned 3 workers\n", stderr=""
         )
         with patch(
-            "cw.cli.maintenance.subprocess.run", return_value=completed
+            "cw.cli.maintenance._upgrade_workers.subprocess.run", return_value=completed
         ) as mock_run:
             result = runner.invoke(main, ["upgrade-workers"])
             mock_run.assert_called_once_with(
@@ -502,7 +415,9 @@ class TestUpgradeWorkers:
     def test_subprocess_nonzero_propagates_exit_code(self) -> None:
         runner = CliRunner()
         completed = SimpleNamespace(returncode=2, stdout="", stderr="boom\n")
-        with patch("cw.cli.maintenance.subprocess.run", return_value=completed):
+        with patch(
+            "cw.cli.maintenance._upgrade_workers.subprocess.run", return_value=completed
+        ):
             result = runner.invoke(main, ["upgrade-workers"])
             assert result.exit_code == 2
             assert "boom" in result.output
@@ -510,7 +425,7 @@ class TestUpgradeWorkers:
     def test_claude_not_on_path(self) -> None:
         runner = CliRunner()
         with patch(
-            "cw.cli.maintenance.subprocess.run",
+            "cw.cli.maintenance._upgrade_workers.subprocess.run",
             side_effect=FileNotFoundError(2, "No such file or directory", "claude"),
         ):
             result = runner.invoke(main, ["upgrade-workers"])
@@ -728,7 +643,7 @@ class TestSignalStop:
         patch on ``cw.cli._hook_io.sys.stdin``, so this case is exercised by
         calling the command's callback directly with a fake stdin instead.
         The actual stdin read lives in ``cw.cli._hook_io`` (shared with the
-        ``guard-cwd`` PreToolUse hook, #940), not in ``cw.cli.sessions``.
+        ``agent-spawn-pre`` PreToolUse hook), not in ``cw.cli.sessions``.
         """
 
         class _RaisingStdin:
@@ -791,25 +706,18 @@ class TestSignalStop:
         assert daemon.stop_calls == [short_id]
         assert daemon.list_live_session_short_ids() == set()
 
-    def test_does_not_stop_user_origin_session(
+    def test_does_not_stop_mismatched_surface(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """USER-origin sessions are not bg workers — leave them alone.
-
-        signal-stop fires for any session whose worktree carries the
-        injected hook context, but cleanup via ``claude stop`` only makes
-        sense for daemon-origin bg workers. An interactive session that
-        happened to land at the same cwd would not have a roster entry.
-        """
+        """A stale Stop hook cannot terminate another worker."""
         from cw.native_daemon import FakeNativeDaemonClient
 
         session = self._seed_session(tmp_path, sess_id="sess-user")
         state = load_state()
         target = next(s for s in state.sessions if s.id == session.id)
-        target.origin = SessionOrigin.USER
         target.surface_ref = "tmux-pane-3"
         save_state(state)
         assert session.worktree_path is not None
@@ -870,7 +778,7 @@ class TestSignalStop:
 
         hook_stdin = json.dumps(
             {
-                "session_id": "claude-uuid-bg",
+                "session_id": "claude-short-id-uuid",
                 "cwd": str(worktree),
                 "hook_event_name": "Stop",
                 "background_tasks": [
@@ -1009,29 +917,21 @@ class TestSignalStop:
         assert any(e.payload.get("session_id") == session.id for e in events)
 
     # ------------------------------------------------------------------
-    # Origin-aware Stop hook (issue #165, Phase B of multiplexer-removal).
-    #
-    # USER-origin sessions are interactive: the Stop hook fires at every
-    # agent turn, but the human is still driving. Mark IDLE so daemon
-    # triggers / wait loops can react, but DO NOT emit SESSION_COMPLETED
-    # and DO NOT call native_daemon.stop (the session has no roster entry).
-    # DAEMON-origin behavior must stay intact — that path completes the
-    # session, emits the event, and stops the bg worker as before.
+    # Stop hook identity and lifecycle checks.
     # ------------------------------------------------------------------
 
-    def test_signal_stop_user_origin_active_transitions_to_idle(
+    def test_signal_stop_mismatched_surface_stays_active(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """USER-origin + ACTIVE → IDLE, claude_session_id persisted, no event."""
+        """A stale hook leaves active worker state untouched."""
         from cw.native_daemon import FakeNativeDaemonClient
 
         session = self._seed_session(tmp_path, sess_id="sess-user-active")
         state = load_state()
         target = next(s for s in state.sessions if s.id == session.id)
-        target.origin = SessionOrigin.USER
         target.status = SessionStatus.ACTIVE
         target.surface_ref = "tmux-pane-9"
         save_state(state)
@@ -1056,8 +956,8 @@ class TestSignalStop:
         assert result.exit_code == 0, result.output
 
         updated = next(s for s in load_state().sessions if s.id == session.id)
-        assert updated.status == SessionStatus.IDLE
-        assert updated.claude_session_id == "claude-uuid-user"
+        assert updated.status == SessionStatus.ACTIVE
+        assert updated.claude_session_id is None
         assert updated.completed_at is None
         assert updated.completed_reason is None
 
@@ -1069,19 +969,18 @@ class TestSignalStop:
 
         assert daemon.stop_calls == []
 
-    def test_signal_stop_user_origin_idle_is_noop(
+    def test_signal_stop_worker_idle_is_noop(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """USER-origin + IDLE: widened idempotency guard catches re-fires."""
+        """Worker + IDLE: widened idempotency guard catches re-fires."""
         from cw.native_daemon import FakeNativeDaemonClient
 
         session = self._seed_session(tmp_path, sess_id="sess-user-idle")
         state = load_state()
         target = next(s for s in state.sessions if s.id == session.id)
-        target.origin = SessionOrigin.USER
         target.status = SessionStatus.IDLE
         save_state(state)
         assert session.worktree_path is not None
@@ -1119,19 +1018,18 @@ class TestSignalStop:
 
         assert daemon.stop_calls == []
 
-    def test_signal_stop_user_origin_backgrounded_is_noop(
+    def test_signal_stop_backgrounded_worker_completes(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """USER-origin + BACKGROUNDED: silent no-op via inside-branch ACTIVE check."""
+        """A legacy backgrounded worker completes on Stop."""
         from cw.native_daemon import FakeNativeDaemonClient
 
         session = self._seed_session(tmp_path, sess_id="sess-user-bgrd")
         state = load_state()
         target = next(s for s in state.sessions if s.id == session.id)
-        target.origin = SessionOrigin.USER
         target.status = SessionStatus.BACKGROUNDED
         save_state(state)
         assert session.worktree_path is not None
@@ -1142,10 +1040,6 @@ class TestSignalStop:
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
         )
-
-        pre_state = load_state()
-        pre_target = next(s for s in pre_state.sessions if s.id == session.id)
-        pre_snapshot = pre_target.model_dump()
 
         hook_stdin = json.dumps(
             {
@@ -1159,13 +1053,13 @@ class TestSignalStop:
         assert result.exit_code == 0, result.output
 
         post_target = next(s for s in load_state().sessions if s.id == session.id)
-        assert post_target.model_dump() == pre_snapshot
+        assert post_target.status == SessionStatus.COMPLETED
 
         events = read_events(
             consumer="test-user-bgrd",
             event_types=[OrchestratorEventType.SESSION_COMPLETED],
         )
-        assert not any(e.payload.get("session_id") == session.id for e in events)
+        assert any(e.payload.get("session_id") == session.id for e in events)
 
         assert daemon.stop_calls == []
 
@@ -1181,7 +1075,6 @@ class TestSignalStop:
         session = self._seed_session(tmp_path, sess_id="sess-daemon-regress")
         state = load_state()
         target = next(s for s in state.sessions if s.id == session.id)
-        target.origin = SessionOrigin.DAEMON
         target.status = SessionStatus.ACTIVE
         save_state(state)
         assert session.worktree_path is not None
@@ -1379,7 +1272,6 @@ class TestSignalStop:
             name="test-client/auto-dev/137",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -1481,7 +1373,6 @@ class TestSignalStop:
             name="test-client/auto-dev/137",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -1513,7 +1404,7 @@ class TestSignalStop:
         (transcript_dir / f"{claude_session_id}.jsonl").write_text(
             json.dumps(record) + "\n"
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -1574,7 +1465,6 @@ class TestSignalStop:
             name="test-client/auto-dev/214",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -1602,7 +1492,7 @@ class TestSignalStop:
         (project_dir / f"{claude_session_id}.jsonl").write_text(
             json.dumps(record) + "\n"
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -1652,7 +1542,6 @@ class TestSignalStop:
             name="test-client/auto-dev/1487",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -1684,7 +1573,7 @@ class TestSignalStop:
         (project_dir / f"{claude_session_id}.jsonl").write_text(
             json.dumps(record) + "\n"
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -1806,7 +1695,6 @@ class TestSignalStop:
             name="test-client/auto-dev/137",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -1872,7 +1760,6 @@ class TestSignalStop:
             name="test-client/auto-dev/137",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -1924,7 +1811,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_NO_OP
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2015,7 +1902,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_NO_OP
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2118,7 +2005,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_NO_OP
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2190,7 +2077,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_316_PREMISES_PENDING_V2
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2256,7 +2143,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_316_AMBIGUITIES_PENDING_V2
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2323,7 +2210,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_VALIDATION_FAILED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2403,7 +2290,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_VALIDATION_FAILED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2478,7 +2365,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_BLOCKED_RETRY
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2544,7 +2431,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_BLOCKED_NO_RETRY
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2620,7 +2507,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, stale_claude_id, _SENTINEL_251_BLOCKED_RETRY
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2666,7 +2553,6 @@ class TestSignalStop:
             name="test-client/auto-dev/137",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             worktree_path=worktree,
             status=SessionStatus.ACTIVE,
@@ -2762,7 +2648,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, s1_claude_id, _SENTINEL_251_BLOCKED_RETRY
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2877,7 +2763,7 @@ class TestSignalStop:
         worktree, session = self._setup_headless_session(
             tmp_path, f"sess-918-{name}", f"worktree-918-{name}"
         )
-        write_clients_yaml(staged_client("test-client", "/tmp/ws-test"))
+        write_clients_yaml(staged_client("test-client", default_path("ws-test")))
         save_dev_queue(
             DevQueueStore(
                 tasks=[
@@ -2900,7 +2786,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, sentinel_text
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -3143,7 +3029,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_918_STAGE_COMPLETE
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -3244,7 +3130,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_918_STAGE_COMPLETE
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -3343,7 +3229,7 @@ class TestSignalStop:
             claude_session_id,
             _SENTINEL_263_SCHEMA_VERSION_UNSUPPORTED,
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -3425,7 +3311,7 @@ class TestSignalStop:
             claude_session_id,
             _SENTINEL_263_SCHEMA_VERSION_UNSUPPORTED,
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -3566,7 +3452,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_918_MALFORMED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -3644,7 +3530,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_285_SHIPPED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         # Simulate EnterWorktree: nested worktree dir with cw-context.json
         # (Claude Code copies hook settings into nested worktrees, so the
@@ -3733,7 +3619,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_1149_LATER_STAGE_BLOCKED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -3859,7 +3745,7 @@ class TestSignalStop:
         )
         # The gate is fail-closed on an unknown client, so the row's client
         # must be registered even when the ticket-level map does the arming.
-        write_clients_yaml(ClientSpec("test-client", "/tmp/ws-2135"))
+        write_clients_yaml(ClientSpec("test-client", default_path("ws-2135")))
         self._write_headless_context(
             worktree,
             session_id=session.id,
@@ -3874,7 +3760,7 @@ class TestSignalStop:
                 records,
                 filename=f"{self._PARK_CSID}.jsonl",
             )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -5018,7 +4904,7 @@ class TestSignalStop:
         write_clients_yaml(
             ClientSpec(
                 "test-client",
-                "/tmp/ws-2135",
+                default_path("ws-2135"),
                 lanes=[
                     {
                         "name": "default",
@@ -5106,7 +4992,7 @@ class TestSignalStop:
             f"worktree-2458-{name}",
             surface_ref=f"sfref-2458-{name}",
         )
-        write_clients_yaml(staged_client("test-client", "/tmp/ws-test"))
+        write_clients_yaml(staged_client("test-client", default_path("ws-test")))
         self._stage_emit_cli_result(session.id, payload)
         self._seed_running_row(session.id, stage=stage, attempts=attempts)
         self._write_headless_context(
@@ -5116,7 +5002,7 @@ class TestSignalStop:
         )
         fake_home = tmp_path / f"fake-home-2458-{name}"
         fake_home.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -5344,12 +5230,19 @@ class TestSignalStop:
         # #2458: nothing staged -> the lock-free peek must resolve from the
         # cw-context.json flag alone; it must never fall through to a
         # fleet-wide sessions.json load to answer "is anything staged".
-        assert load_state_call_count == 0
+        # #4034/#4595: the one lockless read is the session snapshot taken
+        # before the peek (foreign-hook check, early-return record); the peek
+        # itself reads none.
+        assert load_state_call_count == 1
 
         post = next(s for s in load_state().sessions if s.id == session.id)
         assert post.model_dump() == pre_snapshot
         assert self._reload_task().status == QueueItemStatus.RUNNING
-        assert read_events(consumer="t2458-nothing-staged") == []
+        # #4034: the only event is the non-paging early-return audit record.
+        assert [
+            (e.type.value, e.payload["reason"])
+            for e in read_events(consumer="t2458-nothing-staged")
+        ] == [("session.stop_hook_early_return", "background_tasks_pending")]
         assert daemon.stop_calls == []
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
         assert context["agent_spawn_stamp"]["unresolved_count"] == 1
@@ -5872,7 +5765,8 @@ class TestSignalStop:
         messages = [
             r.getMessage()
             for r in caplog.records
-            if r.name == "cw.cli.stop_hook" and "sentinel_unroutable" in r.getMessage()
+            if r.name == "cw.cli.stop_hook"
+            and r.getMessage().startswith("sentinel_unroutable:")
         ]
         assert len(messages) == 1
         assert session.id in messages[0]
@@ -6191,7 +6085,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-170"
         worktree.mkdir(parents=True)
@@ -6224,7 +6118,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-731"
         worktree.mkdir(parents=True)
@@ -6274,7 +6168,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-200"
         worktree.mkdir(parents=True)
@@ -6292,7 +6186,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-201"
         worktree.mkdir(parents=True)
 
@@ -6318,7 +6212,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-202"
         worktree.mkdir(parents=True)
         encoded = str(worktree).replace("/", "-").replace(".", "-")
@@ -6355,7 +6249,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-203"
         worktree.mkdir(parents=True)
         self._write_ticket_context(worktree, "203")
@@ -6930,7 +6824,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-215"
         worktree.mkdir(parents=True)
@@ -6955,7 +6849,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-214"
         worktree.mkdir(parents=True)
@@ -6983,7 +6877,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-bad"
         worktree.mkdir(parents=True)
@@ -7012,7 +6906,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-warn-dedup"
         worktree.mkdir(parents=True)
@@ -7056,7 +6950,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-warn-dedup-multi"
         worktree.mkdir(parents=True)
@@ -7108,7 +7002,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-empty"
         worktree.mkdir(parents=True)
@@ -7127,7 +7021,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-missing"
         worktree.mkdir(parents=True)
 
@@ -7155,7 +7049,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-userblock"
         worktree.mkdir(parents=True)
         encoded = str(worktree).replace("/", "-").replace(".", "-")
@@ -7190,7 +7084,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-591a"
         worktree.mkdir(parents=True)
 
@@ -7268,7 +7162,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-591b"
         worktree.mkdir(parents=True)
 
@@ -7399,9 +7293,9 @@ class TestCompleteCallbacks:
                 ),
                 Session(
                     id="comp0002",
-                    name="test-client/idea",
+                    name="test-client/impl-done",
                     client="test-client",
-                    purpose=SessionPurpose.IDEA,
+                    purpose=SessionPurpose.IMPL,
                     status=SessionStatus.COMPLETED,
                     workspace_path=sample_client.workspace_path,
                 ),
@@ -7414,7 +7308,7 @@ class TestCompleteCallbacks:
         )
         names = [item.value for item in items]
         assert "test-client/impl" in names
-        assert "test-client/idea" not in names
+        assert "test-client/impl-done" not in names
 
     def test_complete_session_prefix_filter(
         self,
@@ -7637,20 +7531,6 @@ class TestShowStatusFreshness:
         assert "fatal: Could not resolve host" in output
 
 
-class TestBgNotifyCli:
-    def test_bg_with_notify(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.background_session") as mock_bg:
-            runner.invoke(main, ["bg", "--notify", "idea"])
-            mock_bg.assert_called_once_with(None, notify="idea", auto=False)
-
-    def test_bg_with_notify_short(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.background_session") as mock_bg:
-            runner.invoke(main, ["bg", "-n", "idea"])
-            mock_bg.assert_called_once_with(None, notify="idea", auto=False)
-
-
 class TestInitCli:
     def test_init_with_args(
         self,
@@ -7667,14 +7547,14 @@ class TestInitCli:
         assert result.exit_code == 0, result.output
         assert "Added client 'my-repo'" in result.output
         assert "cw init my-repo --onboard-only" in result.output
-        assert "will not be runnable" in result.output
+        assert "Onboarding skipped (optional)" in result.output
 
     def test_init_no_onboarding_warns(
         self,
         tmp_config_dir: Path,
         make_git_repo: Callable[[str], Path],
     ) -> None:
-        """--no-onboarding warns the client is not runnable and points to onboard."""
+        """--no-onboarding names what was left out and that it is optional."""
         repo = make_git_repo("my-repo")
 
         runner = CliRunner()
@@ -7683,11 +7563,14 @@ class TestInitCli:
             ["init", "my-repo", "--path", str(repo), "--no-onboarding"],
         )
         assert result.exit_code == 0, result.output
-        assert "will not be runnable" in result.output
+        assert "Onboarding skipped (optional)" in result.output
         assert "cw init my-repo --onboard-only" in result.output
-        assert "cw start my-repo" not in result.output
+        for added in (".mcp.json", "Bash(cw:*)", "SessionStart hook", "CLAUDE.md"):
+            assert added in result.output
+        assert "cw skills install" in result.output
+        assert "cw start" not in result.output
 
-    def test_init_with_branch_and_purposes(
+    def test_init_with_branch(
         self,
         tmp_config_dir: Path,
         make_git_repo: Callable[[str], Path],
@@ -7704,8 +7587,6 @@ class TestInitCli:
                 str(repo),
                 "--branch",
                 "develop",
-                "--purposes",
-                "impl,idea",
                 "--no-onboarding",
             ],
         )
@@ -7714,7 +7595,30 @@ class TestInitCli:
         clients = load_clients()
         assert "my-repo" in clients
         assert clients["my-repo"].default_branch == "develop"
-        assert len(clients["my-repo"].auto_purposes) == 2
+
+    def test_init_rejects_purposes_option(
+        self,
+        tmp_config_dir: Path,
+        make_git_repo: Callable[[str], Path],
+    ) -> None:
+        repo = make_git_repo("my-repo")
+
+        runner = CliRunner()
+        result = runner.invoke(
+            main,
+            [
+                "init",
+                "my-repo",
+                "--path",
+                str(repo),
+                "--purposes",
+                "impl",
+                "--no-onboarding",
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert "No such option" in result.output
+        assert "purposes" not in {p.name for p in main.commands["init"].params}
 
     def test_init_interactive(
         self,
@@ -7727,7 +7631,7 @@ class TestInitCli:
         result = runner.invoke(
             main,
             ["init", "--no-onboarding"],
-            input=f"my-repo\n{repo}\nmain\n",
+            input=f"my-repo\n{repo}\nmain\n\n",
         )
         assert result.exit_code == 0, result.output
         assert "Added client 'my-repo'" in result.output
@@ -7778,10 +7682,16 @@ class TestInitCli:
         repo = make_git_repo("my-repo")
 
         with (
-            patch("cw.cli.maintenance.register_mcp_servers") as mock_mcp,
-            patch("cw.cli.maintenance.install_cw_allowlist") as mock_allow,
-            patch("cw.cli.maintenance.install_sessionstart_hook") as mock_hook,
-            patch("cw.cli.maintenance.install_claude_md_snippet") as mock_md,
+            patch("cw.cli.maintenance._client_setup.register_mcp_servers") as mock_mcp,
+            patch(
+                "cw.cli.maintenance._client_setup.install_cw_allowlist"
+            ) as mock_allow,
+            patch(
+                "cw.cli.maintenance._client_setup.install_sessionstart_hook"
+            ) as mock_hook,
+            patch(
+                "cw.cli.maintenance._client_setup.install_claude_md_snippet"
+            ) as mock_md,
         ):
             runner = CliRunner()
             result = runner.invoke(
@@ -7813,11 +7723,17 @@ class TestInitCli:
         assert result.exit_code == 0, f"Setup failed: {result.output}"
 
         with (
-            patch("cw.cli.maintenance.register_mcp_servers") as mock_mcp,
-            patch("cw.cli.maintenance.install_cw_allowlist") as mock_allow,
-            patch("cw.cli.maintenance.install_sessionstart_hook") as mock_hook,
-            patch("cw.cli.maintenance.install_claude_md_snippet") as mock_md,
-            patch("cw.cli.maintenance.init_client") as mock_init,
+            patch("cw.cli.maintenance._client_setup.register_mcp_servers") as mock_mcp,
+            patch(
+                "cw.cli.maintenance._client_setup.install_cw_allowlist"
+            ) as mock_allow,
+            patch(
+                "cw.cli.maintenance._client_setup.install_sessionstart_hook"
+            ) as mock_hook,
+            patch(
+                "cw.cli.maintenance._client_setup.install_claude_md_snippet"
+            ) as mock_md,
+            patch("cw.cli.maintenance._client_setup.init_client") as mock_init,
         ):
             result = runner.invoke(
                 main,
@@ -7900,10 +7816,18 @@ class TestInitCli:
         mock_hook = MagicMock()
         mock_md = MagicMock()
 
-        monkeypatch.setattr("cw.cli.maintenance.register_mcp_servers", mock_mcp)
-        monkeypatch.setattr("cw.cli.maintenance.install_cw_allowlist", mock_allow)
-        monkeypatch.setattr("cw.cli.maintenance.install_sessionstart_hook", mock_hook)
-        monkeypatch.setattr("cw.cli.maintenance.install_claude_md_snippet", mock_md)
+        monkeypatch.setattr(
+            "cw.cli.maintenance._client_setup.register_mcp_servers", mock_mcp
+        )
+        monkeypatch.setattr(
+            "cw.cli.maintenance._client_setup.install_cw_allowlist", mock_allow
+        )
+        monkeypatch.setattr(
+            "cw.cli.maintenance._client_setup.install_sessionstart_hook", mock_hook
+        )
+        monkeypatch.setattr(
+            "cw.cli.maintenance._client_setup.install_claude_md_snippet", mock_md
+        )
 
         runner = CliRunner()
         result = runner.invoke(
@@ -7912,12 +7836,668 @@ class TestInitCli:
         )
 
         assert result.exit_code == 0, result.output
-        mock_mcp.assert_called_once_with(repo, "my-repo")
+        mock_mcp.assert_called_once_with(repo, "my-repo", on_write=ANY)
         mock_allow.assert_called_once()
-        mock_hook.assert_called_once_with(repo)
-        mock_md.assert_called_once_with(repo)
-        assert "cw start my-repo" in result.output
-        assert "will not be runnable" not in result.output
+        mock_hook.assert_called_once_with(repo, on_write=ANY)
+        mock_md.assert_called_once_with(repo, on_write=ANY)
+        assert "cw skills install" in result.output
+        assert "cw start" not in result.output
+        assert "Onboarding skipped" not in result.output
+
+
+MERGE_CONFIG = ".claude/project-config.yaml"
+MERGE_FALSE = "pr:\n  auto_merge: false\n"
+MERGE_TRUE = "pr:\n  auto_merge: true\n"
+_REPO_VIEW = ("repo", "view")
+_COLLABORATORS = ("api", "--paginate")
+_PR_LIST = ("pr", "list")
+
+
+def _init(*args: object, answers: str | None = None) -> Result:
+    return CliRunner().invoke(main, ["init", *map(str, args)], input=answers)
+
+
+def _script_handoff(gh: FakeGhCli) -> None:
+    """The three handoff reads, in the shapes the real gh printed (2026-12-22)."""
+    gh.reply(
+        *_REPO_VIEW,
+        stdout='{"nameWithOwner":"acme/widgets","viewerPermission":"ADMIN"}\n',
+    )
+    gh.reply(*_COLLABORATORS, stdout="alice\nbob\n")
+    gh.reply(*_PR_LIST, stdout='[{"autoMergeRequest":null,"number":7}]\n')
+
+
+@pytest.mark.usefixtures("tmp_config_dir")
+class TestInitSetup:
+    """``cw init``'s merge default, setup record and ``--remove`` (#4419)."""
+
+    @pytest.fixture(autouse=True)
+    def user_settings(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        path = tmp_path / "user" / "settings.json"
+        path.parent.mkdir()
+        monkeypatch.setattr("cw.onboarding._CLAUDE_SETTINGS_PATH", path)
+        return path
+
+    @pytest.fixture
+    def repo(self, make_git_repo: Callable[[str], Path]) -> Path:
+        return make_git_repo("proj")
+
+    @staticmethod
+    def _registry() -> bytes | None:
+        path = clients_file()
+        return path.read_bytes() if path.exists() else None
+
+    # --- the merge default -------------------------------------------------
+
+    def test_init_no_onboarding_writes_default_and_no_global_grant(
+        self, repo: Path, user_settings: Path
+    ) -> None:
+        result = _init("proj", "--path", repo, "--no-onboarding")
+        assert result.exit_code == 0, result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_FALSE
+        assert f"wrote {repo.resolve() / MERGE_CONFIG}: pr.auto_merge: false" in (
+            result.output
+        )
+        assert "a human merges" in result.output
+        assert not user_settings.exists()
+        assert not (repo / ".mcp.json").exists()
+        assert not (repo / ".claude" / "settings.json").exists()
+
+    @pytest.mark.parametrize("cause", ["dangling-symlink", "oserror"])
+    def test_init_merge_default_write_failure_refuses_registration(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch, cause: str
+    ) -> None:
+        before = self._registry()
+        if cause == "dangling-symlink":
+            (repo / ".claude").mkdir()
+            (repo / MERGE_CONFIG).symlink_to("nowhere")
+            expected = ("dangling symlink", "Repair or remove it")
+        else:
+
+            def _full(*_args: object, **_kwargs: object) -> None:
+                raise OSError(28, "No space left on device")
+
+            monkeypatch.setattr("cw.onboarding.atomic_write_bytes", _full)
+            expected = ("No space left on device", "writable, then run cw init again")
+        result = _init("proj", "--path", repo, "--no-onboarding")
+        assert result.exit_code == 1
+        assert "client 'proj' was not registered" in result.output
+        for text in expected:
+            assert text in result.output
+        assert self._registry() == before
+        assert not record_path("proj").exists()
+        if cause == "oserror":
+            assert not (repo / ".claude").exists()
+
+    @pytest.mark.parametrize("want_true", [False, True])
+    def test_init_registration_failure_rolls_back_merge_default(
+        self,
+        repo: Path,
+        gh: FakeGhCli,
+        monkeypatch: pytest.MonkeyPatch,
+        want_true: bool,
+    ) -> None:
+        _script_handoff(gh)
+        before = self._registry()
+        seen: list[str] = []
+
+        def _full(*_args: object) -> None:
+            seen.append((repo / MERGE_CONFIG).read_text())
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr("cw.config.atomic_write_text", _full)
+        flags = ["--auto-merge"] if want_true else []
+        result = _init("proj", "--path", repo, "--no-onboarding", *flags)
+        assert result.exit_code != 0
+        assert seen == [MERGE_FALSE]
+        assert not (repo / ".claude").exists()
+        assert not record_path("proj").exists()
+        assert self._registry() == before
+
+    def test_init_non_git_path_still_refused(self, tmp_path: Path) -> None:
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        before = self._registry()
+        result = _init("proj", "--path", plain)
+        assert result.exit_code == 1
+        assert "Path is not a git repository" in result.output
+        assert self._registry() == before
+        assert list(plain.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("content", "report"),
+        [
+            ("pr:\n  tool: gh\n", "unset: current behavior allows arming"),
+            (MERGE_TRUE, "unchanged: pr.auto_merge: true"),
+            ("pr: [x\n", "unreadable: cw refuses to arm auto-merge until it is fixed"),
+        ],
+    )
+    def test_init_existing_config_is_reported_and_kept(
+        self, repo: Path, content: str, report: str
+    ) -> None:
+        _write_project_config_yaml(repo, content)
+        result = _init("proj", "--path", repo, "--no-onboarding", "--no-auto-merge")
+        assert result.exit_code == 0, result.output
+        assert report in result.output
+        assert "was not applied" in result.output
+        assert (repo / MERGE_CONFIG).read_text() == content
+
+    @pytest.mark.parametrize("layout", NO_MAIN_CHECKOUT)
+    @pytest.mark.parametrize("flags", [(), ("--no-onboarding",)])
+    def test_init_commit_first_layouts_refuse_registration(
+        self, repo: Path, tmp_path: Path, layout: str, flags: tuple[str, ...]
+    ) -> None:
+        path = build_layout(layout, repo, tmp_path)
+        before = self._registry()
+        result = _init("proj", "--path", path, *flags)
+        assert result.exit_code == 1, result.output
+        assert "was not registered" in result.output
+        assert "Commit .claude/project-config.yaml" in result.output
+        assert self._registry() == before
+        assert not list(tmp_path.rglob("project-config.yaml"))
+
+    def test_init_refusal_names_an_uncommitted_file_the_gate_ignores(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        path = build_layout("separate-git-dir", repo, tmp_path)
+        _write_project_config_yaml(path, MERGE_FALSE)
+        result = _init("proj", "--path", path, "--no-onboarding")
+        assert result.exit_code == 1
+        assert "is not read for the merge check" in result.output
+
+    @pytest.mark.parametrize("layout", NO_MAIN_CHECKOUT)
+    @pytest.mark.parametrize(
+        ("content", "report"),
+        [("pr:\n  tool: gh\n", "unset:"), (MERGE_FALSE, "pr.auto_merge: false")],
+    )
+    def test_init_committed_config_without_main_checkout_registers(
+        self, repo: Path, tmp_path: Path, layout: str, content: str, report: str
+    ) -> None:
+        _write_project_config_yaml(repo, content)
+        git_in(repo, "add", MERGE_CONFIG)
+        git_in(repo, "commit", "-m", "merge setting")
+        path = build_layout(layout, repo, tmp_path)
+        result = _init("proj", "--path", path, "--no-onboarding")
+        assert result.exit_code == 0, result.output
+        assert report in result.output
+        assert "proj" in load_clients()
+
+    # --- opting in to auto-merge -------------------------------------------
+
+    def test_init_auto_merge_verified_writes_true(
+        self, repo: Path, gh: FakeGhCli
+    ) -> None:
+        _script_handoff(gh)
+        gh.reply(
+            *_PR_LIST,
+            stdout='[{"autoMergeRequest":{"mergeMethod":"SQUASH"},"number":9}]',
+        )
+        result = _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert result.exit_code == 0, result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_TRUE
+        assert "pr.auto_merge: true (cw may arm auto-merge)" in result.output
+        assert "can push and merge: alice, bob" in result.output
+        assert "PR #9 already has auto-merge armed" in result.output
+        assert gh.argvs() == [
+            ["gh", "repo", "view", "--json", "nameWithOwner,viewerPermission"],
+            [
+                "gh",
+                "api",
+                "--paginate",
+                "repos/acme/widgets/collaborators?per_page=100",
+                "--jq",
+                ".[] | select(.permissions.push) | .login",
+            ],
+            ["gh", "pr", "list", "--json", "number,autoMergeRequest"],
+        ]
+        assert gh.lock_snapshots == [()] * 3
+        assert {record.timeout for record in gh.records} == {30}
+        assert {record.cwd for record in gh.records} == {repo.resolve()}
+
+        undone = _init("proj", "--remove")
+        assert undone.exit_code == 0, undone.output
+        assert not (repo / MERGE_CONFIG).exists()
+
+    @pytest.mark.parametrize(
+        ("prefix", "reply", "fact"),
+        [
+            pytest.param(
+                _REPO_VIEW,
+                {"stdout": '{"nameWithOwner":"acme/widgets","viewerPermission":null}'},
+                "viewer permission",
+                id="permission-unreadable",
+            ),
+            pytest.param(
+                _REPO_VIEW,
+                {"returncode": 4, "stderr": "please run: gh auth login"},
+                "please run: gh auth login",
+                id="unauthenticated",
+            ),
+            pytest.param(
+                _COLLABORATORS,
+                {"returncode": 1, "stderr": "gh: Must have push access (HTTP 403)"},
+                "collaborators with push (gh: Must have push access",
+                id="collaborators-refused",
+            ),
+            pytest.param(
+                _COLLABORATORS,
+                {"stdout": ""},
+                "no collaborator with push access",
+                id="no-collaborators",
+            ),
+            pytest.param(
+                _PR_LIST,
+                {"returncode": 1},
+                "auto-merge is off for the PR (gh exited 1)",
+                id="pr-list-fails",
+            ),
+            pytest.param(
+                _PR_LIST,
+                {"stdout": '[{"number":7}]'},
+                "unexpected pull request list",
+                id="auto-merge-key-missing",
+            ),
+            pytest.param(
+                _PR_LIST,
+                {"stdout": "not json"},
+                "unexpected pull request list",
+                id="pr-list-garbled",
+            ),
+            pytest.param(
+                (), {"raises": FileNotFoundError("gh")}, "not installed", id="gh-absent"
+            ),
+            pytest.param(
+                _PR_LIST,
+                {"raises": subprocess.TimeoutExpired(["gh"], 30)},
+                "gh did not finish",
+                id="timeout",
+            ),
+        ],
+    )
+    def test_init_auto_merge_unverified_keeps_false_and_exits_nonzero(
+        self,
+        repo: Path,
+        gh: FakeGhCli,
+        prefix: tuple[str, ...],
+        reply: dict[str, Any],
+        fact: str,
+    ) -> None:
+        if prefix:
+            _script_handoff(gh)
+        gh.reply(*prefix, **reply)
+        result = _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert result.exit_code == 1
+        assert fact in result.output
+        assert "gh auth login with an account that has push access" in result.output
+        assert "cw init proj --remove" in result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_FALSE
+        assert "proj" in load_clients()
+
+    @pytest.mark.parametrize(
+        ("extra", "tail"),
+        [
+            (("--no-onboarding",), " --no-onboarding"),
+            ((), ""),
+            (("--branch", "develop"), " --branch develop"),
+        ],
+    )
+    def test_init_unverified_remedy_is_the_full_rerun_command(
+        self, repo: Path, gh: FakeGhCli, extra: tuple[str, ...], tail: str
+    ) -> None:
+        gh.reply("repo", "view", returncode=1, stderr="no auth")
+        result = _init("proj", "--path", repo, "--auto-merge", *extra)
+        assert result.exit_code == 1
+        rerun = f"cw init proj --path {shlex.quote(str(repo))} --auto-merge{tail}"
+        assert f"cw init proj --remove and {rerun}, or edit " in result.output
+
+    def test_init_unverified_existing_value_offers_only_a_hand_edit(
+        self, repo: Path, gh: FakeGhCli
+    ) -> None:
+        gh.reply("repo", "view", returncode=1, stderr="no auth")
+        _write_project_config_yaml(repo, MERGE_FALSE)
+        result = _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert result.exit_code == 1
+        assert f"Then edit {repo / MERGE_CONFIG} by hand." in result.output
+        assert "--remove" not in result.output
+
+    @pytest.mark.parametrize("relpath", [".mcp.json", ".claude/settings.json"])
+    def test_init_unreadable_onboarding_file_warns_and_continues(
+        self, repo: Path, relpath: str
+    ) -> None:
+        (repo / relpath).mkdir(parents=True)
+
+        for args in (("--path", repo), ("--onboard-only",)):
+            result = _init("proj", *args)
+
+            assert result.exit_code == 0, result.output
+            assert f"in {repo / relpath}, cw left it unchanged" in result.output
+            assert (repo / relpath).is_dir()
+        assert (repo / ".claude" / "CLAUDE.md").is_file()
+
+    def test_init_true_write_failure_stays_false_and_exits_nonzero(
+        self, repo: Path, gh: FakeGhCli, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _script_handoff(gh)
+
+        def _full(*_args: object, **_kwargs: object) -> bytes:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr("cw.setup_record.replace_merge_default", _full)
+        result = _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert result.exit_code == 1
+        assert "pr.auto_merge stays false" in result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_FALSE
+        assert _init("proj", "--remove").exit_code == 0
+        assert not (repo / MERGE_CONFIG).exists()
+
+    @pytest.mark.parametrize("passing", [True, False])
+    def test_init_auto_merge_leaves_existing_value(
+        self, repo: Path, gh: FakeGhCli, passing: bool
+    ) -> None:
+        if passing:
+            _script_handoff(gh)
+        _write_project_config_yaml(repo, MERGE_FALSE)
+        result = _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert result.exit_code == (0 if passing else 1)
+        assert "was not applied" in result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_FALSE
+
+    @pytest.mark.parametrize("flags", [(), ("--no-auto-merge",)])
+    def test_init_without_auto_merge_makes_no_gh_call(
+        self, repo: Path, gh: FakeGhCli, flags: tuple[str, ...]
+    ) -> None:
+        assert _init("proj", "--path", repo, *flags).exit_code == 0
+        assert gh.calls == []
+
+    @pytest.mark.parametrize("answer", ["", "y"])
+    def test_init_interactive_asks_and_defaults_to_human(
+        self, repo: Path, gh: FakeGhCli, answer: str
+    ) -> None:
+        _script_handoff(gh)
+        result = _init("--no-onboarding", answers=f"proj\n{repo}\nmain\n{answer}\n")
+        assert result.exit_code == 0, result.output
+        assert "Let cw arm auto-merge (unattended merge)? [y/N]" in result.output
+        want = MERGE_TRUE if answer else MERGE_FALSE
+        assert (repo / MERGE_CONFIG).read_text() == want
+        assert len(gh.calls) == (3 if answer else 0)
+
+    def test_init_flag_answers_the_prompt(self, repo: Path) -> None:
+        result = _init(
+            "--no-onboarding", "--no-auto-merge", answers=f"proj\n{repo}\nmain\n"
+        )
+        assert result.exit_code == 0, result.output
+        assert "unattended merge" not in result.output
+
+    def test_init_repo_repaired_after_the_first_look_stays_false(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The handoff check was skipped, so ``true`` is never written unverified."""
+        real = MergeDefaultSetup.inspect
+        first = [MergeDefault(MergeOutcome.FAILED, cause="x", fix="y")]
+        monkeypatch.setattr(
+            MergeDefaultSetup, "inspect", lambda s: first.pop() if first else real(s)
+        )
+        result = _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert result.exit_code == 1
+        assert "the merge handoff was not verified" in result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_FALSE
+
+    def test_init_from_a_worktree_names_its_own_uncommitted_config(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        wt = tmp_path / "wt"
+        git_in(repo, "worktree", "add", "-b", "x", str(wt))
+        _write_project_config_yaml(wt, MERGE_TRUE)
+        result = _init("proj", "--path", wt, "--no-onboarding")
+        assert result.exit_code == 0, result.output
+        assert f"note: {wt.resolve() / MERGE_CONFIG} is not committed" in result.output
+        assert (repo / MERGE_CONFIG).read_text() == MERGE_FALSE
+
+    def test_init_auto_merge_asks_nothing_about_an_unknown_repository(
+        self, repo: Path, gh: FakeGhCli
+    ) -> None:
+        gh.reply(*_PR_LIST, stdout="[]")
+        _init("proj", "--path", repo, "--no-onboarding", "--auto-merge")
+        assert [argv[1:3] for argv in gh.argvs()] == [["repo", "view"], ["pr", "list"]]
+
+    def test_init_asks_only_when_the_answer_would_be_used(self, repo: Path) -> None:
+        by_name = _init("one", "--path", repo, "--no-onboarding")
+        shared = _init("--no-onboarding", answers=f"two\n{repo}\nmain\n")
+        assert (by_name.exit_code, shared.exit_code) == (0, 0)
+        assert "unattended merge" not in by_name.output + shared.output
+
+    # --- recording and --remove --------------------------------------------
+
+    def test_init_onboard_only_never_writes_merge_default(self, repo: Path) -> None:
+        init_client("proj", repo)
+        result = _init("proj", "--onboard-only")
+        assert result.exit_code == 0, result.output
+        assert (repo / ".mcp.json").exists()
+        assert not (repo / MERGE_CONFIG).exists()
+
+    def test_init_second_run_has_no_diff(self, repo: Path) -> None:
+        assert _init("proj", "--path", repo).exit_code == 0
+        files = [p for p in repo.rglob("*") if p.is_file() and ".git" not in p.parts]
+        before = {p: p.read_bytes() for p in [*files, record_path("proj")]}
+        assert _init("proj", "--onboard-only").exit_code == 0
+        assert {p: p.read_bytes() for p in before} == before
+
+    def test_init_second_onboard_only_then_remove_restores_first_baseline(
+        self, repo: Path, user_settings: Path
+    ) -> None:
+        user_settings.write_text('{"permissions": {"allow": ["Bash(ls:*)"]}}')
+        (repo / ".mcp.json").write_text('{"mcpServers": {}}')
+        before = self._registry()
+        assert _init("proj", "--path", repo).exit_code == 0
+        assert _init("proj", "--onboard-only").exit_code == 0
+        result = _init("proj", "--remove")
+        assert result.exit_code == 0, result.output
+        assert user_settings.read_text() == '{"permissions": {"allow": ["Bash(ls:*)"]}}'
+        assert (repo / ".mcp.json").read_text() == '{"mcpServers": {}}'
+        left = [p.name for p in (repo / ".claude").iterdir()]
+        assert left == []
+        assert (self._registry() or b"") == (before or b"")
+        assert not record_path("proj").exists()
+
+    @pytest.mark.parametrize("original", ['{"permissions": {"allow": []}}', None])
+    def test_init_then_remove_keeps_a_symlinked_user_settings_file(
+        self, repo: Path, user_settings: Path, tmp_path: Path, original: str | None
+    ) -> None:
+        """``None`` is a dangling link into a directory that does not exist."""
+        target = tmp_path / "dotfiles" / "settings.json"
+        if original is not None:
+            target.parent.mkdir()
+            target.write_text(original)
+        user_settings.unlink(missing_ok=True)
+        user_settings.symlink_to(target)
+
+        result = _init("proj", "--path", repo)
+        assert result.exit_code == 0, result.output
+        assert user_settings.is_symlink()
+        assert "Bash(cw:*)" in target.read_text()
+
+        undone = _init("proj", "--remove")
+        assert undone.exit_code == 0, undone.output
+        assert user_settings.is_symlink()
+        assert user_settings.readlink() == target
+        assert (target.read_text() if target.exists() else None) == original
+
+    def test_init_dangling_user_settings_link_it_cannot_write_is_left(
+        self, repo: Path, user_settings: Path, tmp_path: Path
+    ) -> None:
+        locked = tmp_path / "locked"
+        locked.mkdir(mode=0o500)
+        user_settings.unlink(missing_ok=True)
+        user_settings.symlink_to(locked / "dotfiles" / "settings.json")
+
+        result = _init("proj", "--path", repo)
+
+        assert result.exit_code == 0, result.output
+        assert f"in {user_settings}, cw left it unchanged" in result.output
+        assert user_settings.is_symlink()
+        assert _init("proj", "--remove").exit_code == 0
+        assert user_settings.is_symlink()
+
+    def test_init_remove_restores_clients_yaml_bytes(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        text = (
+            "clients:\n"
+            f"    one:\n        workspace_path: {tmp_path}\n"
+            "        auto_purposes:\n            - impl\n"
+            "    # about two\n"
+            f"    two:\n        workspace_path: {tmp_path}  # here\n"
+        )
+        clients_file().parent.mkdir(parents=True, exist_ok=True)
+        clients_file().write_text(text)
+        assert _init("proj", "--path", repo, "--no-onboarding").exit_code == 0
+        assert clients_file().read_text() != text
+        assert _init("proj", "--remove").exit_code == 0
+        assert clients_file().read_text() == text
+
+    def test_init_remove_keeps_client_written_between_write_and_seal(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = MergeDefaultSetup.after_write
+
+        def _racing(setup: MergeDefaultSetup, data: bytes) -> None:
+            with clients_file().open("a") as handle:
+                handle.write(f"  late:\n    workspace_path: {tmp_path}\n")
+            real(setup, data)
+
+        monkeypatch.setattr(MergeDefaultSetup, "after_write", _racing)
+        assert _init("proj", "--path", repo, "--no-onboarding").exit_code == 0
+        assert set(load_clients()) >= {"proj", "late"}
+        result = _init("proj", "--remove")
+        assert result.exit_code == 0, result.output
+        assert "formatting may be normalized" in result.output
+        assert "late" in load_clients()
+        assert "proj" not in load_clients()
+
+    def test_init_remove_after_the_entry_was_deleted_by_hand(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        assert _init("proj", "--path", repo, "--no-onboarding").exit_code == 0
+        text = f"clients:\n  mine:\n    workspace_path: {tmp_path}\n"
+        clients_file().write_text(text)
+        result = _init("proj", "--remove")
+        assert result.exit_code == 0, result.output
+        assert "proj is already gone from it" in result.output
+        assert clients_file().read_text() == text
+        assert not (repo / MERGE_CONFIG).exists()
+
+    def test_init_remove_leaves_other_client_untouched(
+        self, repo: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        other = make_git_repo("other")
+        assert _init("proj", "--path", repo).exit_code == 0
+        assert _init("other", "--path", other).exit_code == 0
+        files = [other / MERGE_CONFIG, other / ".mcp.json", record_path("other")]
+        before = [path.read_bytes() for path in files]
+        assert _init("proj", "--remove").exit_code == 0
+        assert [path.read_bytes() for path in files] == before
+        assert "other" in load_clients()
+        assert "proj" not in load_clients()
+
+    def test_init_remove_refuses_queue_rows(self, repo: Path) -> None:
+        from cw.dev_queue import save_dev_queue
+        from cw.models import DevQueueStore
+
+        assert _init("proj", "--path", repo).exit_code == 0
+        save_dev_queue(
+            DevQueueStore(tasks=[TicketTask(ticket_id="T-9", client="proj")])
+        )
+        for flags in ((), ("--dry-run",)):
+            result = _init("proj", "--remove", *flags)
+            assert result.exit_code == 1
+            assert "still has dev-queue rows: T-9" in result.output
+        assert (repo / MERGE_CONFIG).exists()
+
+    @pytest.mark.parametrize("ended", [False, True])
+    def test_init_remove_refuses_live_session(
+        self, repo: Path, tmp_path: Path, tmp_config_dir: Path, ended: bool
+    ) -> None:
+        assert _init("proj", "--path", repo).exit_code == 0
+        status = SessionStatus.COMPLETED if ended else SessionStatus.ACTIVE
+        _seed_daemon_session(tmp_path, tmp_config_dir, client="proj", status=status)
+        state = load_state()
+        theirs = {"id": "other001", "name": "other/x", "client": "other"}
+        live = {"status": SessionStatus.ACTIVE}
+        state.sessions.append(state.sessions[0].model_copy(update=theirs | live))
+        save_state(state)
+        result = _init("proj", "--remove")
+        assert result.exit_code == (0 if ended else 1)
+        assert ("sessions that have not ended" in result.output) is not ended
+        assert (repo / MERGE_CONFIG).exists() is not ended
+
+    def test_init_remove_dry_run_changes_nothing(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        assert _init("proj", "--path", repo).exit_code == 0
+
+        def _tree() -> dict[Path, bytes]:
+            return {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+        before = _tree()
+        preview = _init("proj", "--remove", "--dry-run")
+        assert preview.exit_code == 0, preview.output
+        assert _tree() == before
+        done = _init("proj", "--remove")
+        assert f"delete: {repo.resolve() / MERGE_CONFIG}" in preview.output
+        assert preview.output.splitlines()[1:] == done.output.splitlines()[1:]
+
+    def test_init_remove_unknown_client_fails(self) -> None:
+        result = _init("nobody", "--remove")
+        assert result.exit_code == 1
+        assert "'nobody' not found, and there is no setup record" in result.output
+
+    def test_init_remove_emits_no_event(self, repo: Path) -> None:
+        assert _init("proj", "--path", repo).exit_code == 0
+        before = read_events()
+        assert _init("proj", "--remove").exit_code == 0
+        assert read_events() == before
+
+    @pytest.mark.parametrize(
+        ("flags", "message"),
+        [
+            (("--remove", "--onboard-only"), "mutually exclusive"),
+            (("--remove", "--no-onboarding"), "mutually exclusive"),
+            (("--remove", "--record-before", "a"), "mutually exclusive"),
+            (("--record-before", "a", "--record-after", "a"), "mutually exclusive"),
+            (("--dry-run",), "--dry-run needs --remove"),
+            (("--remove", "--auto-merge"), "cannot be used with --remove"),
+            (("--onboard-only", "--no-auto-merge"), "cannot be used with --onboard"),
+        ],
+    )
+    def test_init_remove_rejects_conflicting_flags(
+        self, repo: Path, flags: tuple[str, ...], message: str
+    ) -> None:
+        init_client("proj", repo)
+        result = _init("proj", *flags)
+        assert result.exit_code == 1
+        assert message in result.output
+        assert "proj" in load_clients()
+
+    @pytest.mark.parametrize(
+        "flags", [("--remove",), ("--record-before", "a"), ("--record-after", "a")]
+    )
+    def test_init_mode_flags_need_a_name(self, flags: tuple[str, ...]) -> None:
+        result = _init(*flags)
+        assert result.exit_code == 1
+        assert f"Name is required with {flags[0]}" in result.output
+
+    def test_init_record_flags_round_trip(self, repo: Path) -> None:
+        init_client("proj", repo)
+        paths = [repo / "a.md", repo / "b.md"]
+        before = _init("proj", "--record-before", paths[0], "--record-before", paths[1])
+        assert f"captured: {paths[1]}" in before.output
+        paths[0].write_text("setup")
+        after = _init("proj", "--record-after", paths[0], "--record-after", paths[1])
+        assert f"recorded: {paths[0]}" in after.output
+        assert f"unchanged: {paths[1]}" in after.output
+        assert _init("proj", "--remove").exit_code == 0
+        assert not paths[0].exists()
+        assert "proj" in load_clients()
 
 
 # ---------------------------------------------------------------------------
@@ -8517,10 +9097,10 @@ class TestSpawnCloseTaskCancellation:
         assert t.status == QueueItemStatus.CANCELLED
         assert t.session_id is None
 
-    def test_spawn_close_user_origin_does_not_touch_task(
+    def test_spawn_close_without_surface_cancels_task(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        """USER-origin session close → RUNNING task is NOT cancelled."""
+        """Closing a worker cancels its task even without a surface."""
         from cw.cli.spawn import _spawn_close_impl
         from cw.dev_queue import load_dev_queue, save_dev_queue
         from cw.models import DevQueueStore, QueueItemStatus, TicketTask
@@ -8533,7 +9113,6 @@ class TestSpawnCloseTaskCancellation:
             name="test-client/auto-dev/user-close-sess",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.USER,
             workspace_path=workspace,
             status=SessionStatus.ACTIVE,
             surface_ref=None,
@@ -8555,7 +9134,7 @@ class TestSpawnCloseTaskCancellation:
 
         store = load_dev_queue()
         t = next(t for t in store.tasks if t.ticket_id == "USER-CLOSE-1")
-        assert t.status == QueueItemStatus.RUNNING
+        assert t.status == QueueItemStatus.CANCELLED
 
     def test_spawn_close_no_task_for_session_is_ok(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -8593,10 +9172,9 @@ class TestSessionsLockTimeoutCli:
         [
             ["spawn", "close", "--confirmed-dead", "close-sess-1"],
             ["spawn", "complete", "close-sess-1", "--status", "shipped"],
-            ["done", "close-sess-1"],
             ["doctor", "--reap", "close-sess-1"],
         ],
-        ids=["spawn-close", "spawn-complete", "done", "doctor-reap"],
+        ids=["spawn-close", "spawn-complete", "doctor-reap"],
     )
     def test_command_exits_nonzero_with_actionable_error(
         self,
@@ -8778,7 +9356,6 @@ class TestPeek:
             id=sess_id,
             name=name,
             client="test-client",
-            origin=SessionOrigin.USER,
             status=status,
             workspace_path=workspace,
             worktree_path=worktree,
@@ -8811,14 +9388,12 @@ class TestPeek:
         claude_session_id = session.claude_session_id
         assert claude_session_id is not None
         _write_stop_hook_transcript(fake_home, cwd, claude_session_id, text)
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
     @staticmethod
     def _patch_empty_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         """Point ``Path.home`` at an empty tmp home (no transcript present)."""
-        monkeypatch.setattr(
-            "cw.cli.sessions.Path.home", lambda: tmp_path / "empty-home"
-        )
+        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
 
     def test_peek_happy_path(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -8960,7 +9535,7 @@ class TestPeek:
         (transcript_dir / f"{session.claude_session_id}.jsonl").write_text(
             json.dumps(user_record) + "\n"
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         runner = CliRunner()
         result = runner.invoke(main, ["peek", session.name])
@@ -8984,7 +9559,6 @@ class TestAmbiguousSessionName:
                         id=sid,
                         name=self._NAME,
                         client="test-client",
-                        origin=SessionOrigin.USER,
                         status=status,
                         workspace_path=tmp_path,
                         worktree_path=None,
@@ -9002,63 +9576,10 @@ class TestAmbiguousSessionName:
             assert sid in result.output
         assert "pass an id to choose" in result.output
 
-    def test_bg_ambiguous_name_reports_candidates(self, tmp_path: Path) -> None:
-        self._seed_same_named(tmp_path, status=SessionStatus.ACTIVE)
-        result = CliRunner().invoke(main, ["bg", self._NAME])
-        self._assert_candidates_reported(result)
-        assert all(s.status == SessionStatus.ACTIVE for s in load_state().sessions)
-
-    def test_resume_ambiguous_name_reports_candidates(self, tmp_path: Path) -> None:
-        self._seed_same_named(tmp_path)
-        result = CliRunner().invoke(main, ["resume", self._NAME])
-        self._assert_candidates_reported(result)
-
-    def test_done_ambiguous_name_reports_candidates(self, tmp_path: Path) -> None:
-        self._seed_same_named(tmp_path, status=SessionStatus.ACTIVE)
-        result = CliRunner().invoke(main, ["done", self._NAME])
-        self._assert_candidates_reported(result)
-        assert all(s.status == SessionStatus.ACTIVE for s in load_state().sessions)
-
     def test_peek_ambiguous_name_reports_candidates(self, tmp_path: Path) -> None:
         self._seed_same_named(tmp_path, status=SessionStatus.ACTIVE)
         result = CliRunner().invoke(main, ["peek", self._NAME])
         self._assert_candidates_reported(result)
-
-    def test_bg_all_with_duplicate_names_backgrounds_both_no_warning(
-        self, tmp_path: Path
-    ) -> None:
-        self._seed_same_named(tmp_path, status=SessionStatus.ACTIVE)
-        result = CliRunner().invoke(main, ["bg", "--all"])
-        assert result.exit_code == 0, result.output
-        assert "Warning: could not background" not in result.output
-        assert all(
-            s.status == SessionStatus.BACKGROUNDED for s in load_state().sessions
-        )
-
-
-class TestWatchCommand:
-    def test_watch_help(self) -> None:
-        from click.testing import CliRunner
-
-        from cw.cli import main
-
-        runner = CliRunner()
-        result = runner.invoke(main, ["watch", "--help"])
-        assert result.exit_code == 0
-        assert "--interval" in result.output
-
-    def test_watch_invokes_watch_flat(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from click.testing import CliRunner
-
-        from cw.cli import main
-        from cw.cli import sessions as cli
-
-        called: list[object] = []
-        monkeypatch.setattr(cli, "watch_flat", lambda **kwargs: called.append(kwargs))
-        runner = CliRunner()
-        result = runner.invoke(main, ["watch"])
-        assert result.exit_code == 0
-        assert called
 
 
 # ---------------------------------------------------------------------------
@@ -9593,6 +10114,7 @@ class TestDevQueueSingletonLock:
         assert "999999" in result.output
         assert "cw dev-queue run" in result.output
 
+    @pytest.mark.usefixtures("no_loop_identity_probe")
     def test_serve_blocked_when_run_already_running(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -11453,7 +11975,7 @@ class TestDevQueueTasksPrState:
                         status=QueueItemStatus.BLOCKED_ON_USER,
                         disposition="dependency_hold",
                         blocked_reason="dependency_unmerged",
-                        blocked_on_pr=88,
+                        blocked_on_pr=PrRef(number=88),
                     ),
                     TicketTask(
                         ticket_id="GEN-2322",
@@ -11817,8 +12339,11 @@ class TestDevQueueTasksPrState:
         result = runner.invoke(main, ["dev-queue", "tasks", "--json"])
         assert result.exit_code == 0, result.output
         data = _json.loads(result.output)
+        # #4042: an unconfigured row lacks exactly the recovery-only fields.
         missing = set(TicketTask.model_fields.keys()) - set(data[0].keys())
-        assert not missing, f"tasks --json is missing fields: {sorted(missing)}"
+        assert missing == RECOVERY_ONLY_FIELDS, (
+            f"tasks --json is missing fields: {sorted(missing)}"
+        )
 
     def test_tasks_json_projects_blocked_on_pr_to_int_with_repo(
         self, tmp_config_dir: Path
@@ -11832,7 +12357,9 @@ class TestDevQueueTasksPrState:
         save_dev_queue(
             DevQueueStore(
                 tasks=[
-                    TicketTask(ticket_id="GEN-1", client="c", blocked_on_pr=88),
+                    TicketTask(
+                        ticket_id="GEN-1", client="c", blocked_on_pr=PrRef(number=88)
+                    ),
                     TicketTask.model_validate(
                         {
                             "ticket_id": "GEN-2",
@@ -11855,7 +12382,8 @@ class TestDevQueueTasksPrState:
         assert rows["GEN-2"]["blocked_on_repo"] == "acme/widgets"
         assert rows["GEN-3"]["blocked_on_pr"] is None
         assert rows["GEN-3"]["blocked_on_repo"] is None
-        expected_keys = set(TicketTask.model_fields) | {"blocked_on_repo"}
+        dumped_fields = set(TicketTask.model_fields) - RECOVERY_ONLY_FIELDS
+        expected_keys = dumped_fields | {"blocked_on_repo"}
         assert all(set(row) == expected_keys for row in rows.values())
 
     def test_tasks_human_table_operator_relevant_fields_present(
@@ -12396,7 +12924,6 @@ class TestDevQueueWait:
         from cw.models import (
             DevQueueStore,
             QueueItemStatus,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
             TicketTask,
@@ -12408,7 +12935,6 @@ class TestDevQueueWait:
             client="genhealth",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=pathlib.Path("/tmp/ws"),
             reap_proposed_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
@@ -12687,7 +13213,9 @@ class TestDevQueueApproveCli:
             message = "event inbox unavailable"
             raise OSError(message)
 
-        monkeypatch.setattr("cw.dev_queue.approval.record_event", _fail_scope_event)
+        monkeypatch.setattr(
+            "cw.dev_queue.approval_audit.record_event", _fail_scope_event
+        )
         result = CliRunner().invoke(
             main, ["dev-queue", "approve", "ACME-1", "--client", "acme"]
         )
@@ -12937,6 +13465,7 @@ class TestDevQueueApproveCli:
         # #3772: the durable grant rides the same event; its exact-path list
         # and head are the approval's, and the CLI binds it to the slug it
         # resolved from the client's git dir.
+        assert isinstance(grant, dict)
         assert grant["paths"] == ["a.py", "b.py"]
         assert grant["head"] == self._SCOPE_DRIFT_HEAD
         assert grant["repo"] == "acme/widgets"
@@ -12972,28 +13501,6 @@ class TestDevQueueApproveCli:
 
         assert result.exit_code == 0, result.output
         assert load_dev_queue().tasks[0].scope_grants[0].repo is None
-
-    def test_approve_scope_drift_and_post_marker_mutually_exclusive(
-        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        events = self._seed_scope_drift(tmp_config_dir, tmp_path, monkeypatch)
-        result = CliRunner().invoke(
-            main,
-            [
-                "dev-queue",
-                "approve",
-                "ACME-1",
-                "--client",
-                "acme",
-                "--scope-drift",
-                "a.py",
-                "--post-marker",
-            ],
-        )
-
-        assert result.exit_code == 2
-        assert "mutually exclusive" in result.output
-        assert events == []
 
     def test_approve_scope_drift_wrong_blocked_reason_errors_cleanly(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -13063,7 +13570,7 @@ class TestDevQueueApproveCli:
         " `cw dev-queue requeue --stage finalize` afterward. A later"
         " review round or a moved HEAD invalidates it; FINALIZE"
         " re-checks both before shipping. Requires --reason. Mutually"
-        " exclusive with --post-marker and --scope-drift."
+        " exclusive with --scope-drift."
     )
 
     _REASON_HELP = (
@@ -13231,17 +13738,8 @@ class TestDevQueueApproveCli:
         assert events == []
         assert load_dev_queue().tasks[0].must_fix_override is None
 
-    @pytest.mark.parametrize(
-        "extra",
-        [["--post-marker"], ["--scope-drift", "a.py"]],
-        ids=["post_marker", "scope_drift"],
-    )
-    def test_approve_override_must_fix_mutually_exclusive(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        extra: list[str],
+    def test_approve_override_must_fix_and_scope_drift_mutually_exclusive(
+        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         events = self._seed_must_fix(tmp_config_dir, tmp_path, monkeypatch)
         result = CliRunner().invoke(
@@ -13255,7 +13753,8 @@ class TestDevQueueApproveCli:
                 "--override-must-fix",
                 "--reason",
                 "why",
-                *extra,
+                "--scope-drift",
+                "a.py",
             ],
         )
 
@@ -13546,7 +14045,7 @@ class TestDevQueueWaitSentinelAware:
         import json as _json
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535"
@@ -13603,7 +14102,7 @@ class TestDevQueueWaitSentinelAware:
         import json as _json
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-mp"
@@ -13658,7 +14157,7 @@ class TestDevQueueWaitSentinelAware:
         which proves the sentinel was not treated as terminal.
         """
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-sc"
@@ -13754,7 +14253,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.auto_dev_result import parse_stdout
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535b"
@@ -13810,7 +14309,7 @@ class TestDevQueueWaitSentinelAware:
         import json as _json
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535c"
@@ -13922,7 +14421,7 @@ class TestDevQueueWaitSentinelAware:
         import json as _json
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535i"
@@ -14030,7 +14529,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.cli.dev_queue._group import _WAIT_EXIT_ATTENTION
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535d"
@@ -14432,7 +14931,7 @@ class TestDevQueueWaitSentinelAware:
     ) -> None:
         """TERMINAL via sentinel without --json emits human-readable line."""
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535f"
@@ -14589,7 +15088,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.reconcile._shared._transcripts import _transcript_age_seconds
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "no-transcript"
@@ -14620,7 +15119,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.reconcile._shared._transcripts import _transcript_age_seconds
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "no-candidates"
@@ -14649,7 +15148,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.reconcile._shared._transcripts import _transcript_age_seconds
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "stale-mtime"
@@ -14754,7 +15253,7 @@ class TestDevQueueWaitSentinelAware:
         instead of trusting that leftover transcript sentinel.
         """
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-2397"
@@ -15187,7 +15686,6 @@ class TestDoctorTargetedReap:
             CwState,
             DevQueueStore,
             QueueItemStatus,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
             TicketTask,
@@ -15206,7 +15704,6 @@ class TestDoctorTargetedReap:
             client="client-a",
             purpose=SessionPurpose.IMPL,
             status=SessionStatus.ACTIVE,
-            origin=SessionOrigin.DAEMON,
             workspace_path=_Path("/tmp/ws"),
         )
         save_state(CwState(sessions=[sess]))
@@ -15253,13 +15750,6 @@ class TestDoctorTargetedReap:
         monkeypatch.setattr(
             "cw.doctor.core._check_claude_version",
             lambda: CheckResult("claude-version", ok=True, detail="stubbed"),
-        )
-        # Why: codex-capability FAILs hard when the codex binary is absent
-        # (CI, most dev machines) — stub it like claude-version so this test
-        # still asserts a healthy-env exit 0.
-        monkeypatch.setattr(
-            "cw.doctor.core._check_codex_capability",
-            lambda: CheckResult("codex-capability", ok=True, detail="stubbed"),
         )
 
         runner = CliRunner()
@@ -15944,6 +16434,27 @@ class TestConfigGroup:
             assert result.exit_code == 0, result.output
             mock_cfg.assert_called_once()
 
+    def test_config_show_removed_local_backend_exits_1_with_the_removal_text(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        """#3995: a clients.yaml naming backend: local fails the load, no fallback."""
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        (tmp_config_dir / ".config" / "cw" / "clients.yaml").write_text(
+            "clients:\n"
+            "  acme:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    pipeline:\n"
+            "      executors:\n"
+            "        impl:\n"
+            "          backend: local\n"
+        )
+        result = CliRunner().invoke(main, ["config", "show"])
+        assert result.exit_code == 1
+        assert (
+            "the 'local' (aider) executor backend was removed (#3995" in result.output
+        )
+
     def test_config_concurrency_get(self, tmp_config_dir: Path, tmp_path: Path) -> None:
         """cw config concurrency get exits 0 and shows concurrency layers."""
         runner = CliRunner()
@@ -16283,7 +16794,7 @@ class TestBoardCommand:
 
     def test_board_invokes_run_board(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """board command delegates to run_board."""
-        from cw.cli import maintenance as cli_module
+        from cw.cli.maintenance import _board as cli_module
 
         called: list[dict[str, object]] = []
         monkeypatch.setattr(cli_module, "run_board", lambda **kw: called.append(kw))

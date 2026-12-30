@@ -8,11 +8,12 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from cw.auto_dev_result import OperatorConstraintsSource
+from cw.blocked_result import make_blocked
 from cw.codex_fix_loop import (
     _MAX_FIX_CYCLES,
     FIX_CYCLE_FLOOR_SECONDS,
@@ -48,16 +49,16 @@ from cw.codex_review import (
     run_review,
     synthesize_codex_review_result,
 )
+from cw.codex_review import _roles as codex_roles
 from cw.codex_review import core as codex_review_core
-from cw.codex_review._capability import _PROBE_ARGV
 from cw.codex_review._engine_round import EngineRoundSpec
 from cw.codex_runner import CodexRunResult
 from cw.codex_usage import UsageAccumulator
+from cw.dev_queue.review_records import record_finding_dispositions
 from cw.events import read_events
 from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.gh import AGENT_COMMENT_MARKER
-from cw.local_runner import make_blocked
-from cw.models import SandboxMode, Stage, TicketTask
+from cw.models import Stage, TicketTask
 from cw.models.enums import OrchestratorEventType
 from cw.models.operator_constraint import OperatorConstraint
 from cw.models.usage import UsageStage
@@ -65,7 +66,6 @@ from cw.review_engine.context import EngineContext
 from cw.review_finding_dispositions import (
     FindingDisposition,
     _disposition_key,
-    render_finding_disposition_block,
 )
 from cw.review_findings import (
     AcceptedFinding,
@@ -76,6 +76,7 @@ from cw.review_findings import (
 )
 from cw.stage_verification.growth import LoopGrowthBudget, RunGrowth
 from tests import _git_sandbox
+from tests._cli_review_helpers import _seed_review_row
 from tests._codex_review_helpers import (
     _Clock,
     _install_pre_commit_hook,
@@ -101,12 +102,12 @@ from tests._shared.review_builders import (
 )
 from tests._shared.session_seeding import _make_ticket_task
 from tests._tool_fakes import codex_usage_stdout
-from tests.test_review_adjudication import _make_voided_finding
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_fix_loop.constraints import OperatorConstraints
     from cw.codex_runner import CodexRunner
     from cw.review_findings import ReviewerFindingsDocument
     from tests._codex_review_helpers import ServedSnapshot
@@ -218,7 +219,7 @@ _MF_MECH_REJECTED_DOC = _doc([_MF_MECHANICAL_DEFECT])
 class _FixLoopRunner:
     """CodexRunner double for the fix loop.
 
-    Review and probe calls return the review doc for the current pass; the
+    Review calls return the review doc for the current pass; the
     pass index advances after each fix invocation. Fix calls (told apart by
     the shared :func:`_is_fix_argv`, never by a sandbox value) run the queued
     behavior — a
@@ -434,7 +435,7 @@ class TestFixCycleFloor:
 
         # The fix invocation ran (floor never blocked it) and the loop cleared.
         assert len(runner.calls) == 1
-        assert "workspace-write" in runner.calls[0]["argv"]  # type: ignore[operator]
+        assert _is_fix_argv(_argv_of(runner.calls[0]))
         assert out.status == "stage_complete"
 
     def test_reasoning_effort_reaches_review_fix_and_rereview(
@@ -554,18 +555,19 @@ def _stage_complete(worktree: Path) -> tuple[AutoDevResult, ReviewVerdict]:
 
 
 class TestFixInvocation:
-    def test_fix_argv_is_workspace_write_not_read_only(
+    def test_fix_argv_carries_no_sandbox_flag(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
+        # #4253: the fix turn runs in the developer's configured sandbox.
         worktree = _worktree(make_git_repo, "wt-argv")
         runner = _FixLoopRunner([_MF_DOC, _CLEAN_DOC])
         _run_loop(runner, worktree, session_id="s-argv")
 
-        fix_calls = [c for c in runner.calls if "workspace-write" in c["argv"]]  # type: ignore[operator]
-        assert fix_calls
-        for call in fix_calls:
-            assert "read-only" not in call["argv"]  # type: ignore[operator]
-            assert "-o" not in call["argv"]  # type: ignore[operator]
+        fix_argvs = [a for a in map(_argv_of, runner.calls) if _is_fix_argv(a)]
+        assert fix_argvs
+        for argv in fix_argvs:
+            assert "--sandbox" not in argv
+            assert "-o" not in argv
 
     def test_fix_prompt_excludes_should_fix(
         self, make_git_repo: Callable[..., Path]
@@ -574,7 +576,7 @@ class TestFixInvocation:
         runner = _FixLoopRunner([_MF_SF_DOC, _CLEAN_DOC])
         _run_loop(runner, worktree, session_id="s-prompt")
 
-        fix_call = next(c for c in runner.calls if "workspace-write" in c["argv"])  # type: ignore[operator]
+        fix_call = next(c for c in runner.calls if _is_fix_argv(_argv_of(c)))
         prompt = fix_call["stdin"]
         assert isinstance(prompt, str)
         assert "MFA" in prompt  # the MUST_FIX finding's summary
@@ -645,14 +647,14 @@ class TestFixInvocation:
     ) -> None:
         """#3063 (R5): ``--json`` makes the fix stdout JSONL; classification holds.
 
-        ``_park_invocation_failure`` calls only ``_classify_codex_failure``, which
-        reads the exit code, timeout and ``-o`` file: the capacity and
+        ``_park_invocation_failure`` classifies through
+        ``_classify_codex_failure``, which reads the exit code, timeout and
+        ``-o`` file, and refines only a usage limit (#4171): the capacity and
         input-too-large refinements (``_is_model_capacity_error`` and friends)
         run on the reviewer roles and the PLAN, IMPL and FINALIZE turns, never
         here. So a capacity ``turn.failed`` on a fix turn is still a plain
         ``nonzero_exit`` / ``codex_error`` park, with the JSONL in the
-        diagnostics ``stdout_excerpt``. Wiring the refinement into the fix park
-        would be a behaviour change and is filed as debt, not done here.
+        diagnostics ``stdout_excerpt`` and codex's message in the details.
         """
         worktree = _worktree(make_git_repo, "wt-fix-capacity")
         capacity = codex_audit_fixture("capacity_turn_failed.jsonl")
@@ -666,6 +668,11 @@ class TestFixInvocation:
         assert out.blocker is not None
         assert out.blocker.reason == "codex_error"
         assert out.blocker.reason != CODEX_MODEL_CAPACITY
+        assert out.blocker.retry_eligible is not True
+        assert out.blocker.details.startswith(
+            "codex fix cycle 1 failed (codex_error): Selected model is at capacity. "
+            "Please try a different model"
+        )
         bundle = diagnostics_bundle_dir("s-fix-capacity")
         (path,) = bundle.glob("fix-cycle-1-nonzero_exit-*.json")
         assert "turn.failed" in path.read_text()
@@ -763,15 +770,14 @@ class TestFixInvocation:
         assert out.status == "stage_complete"
         assert out.review.fix_cycles_used == 1
 
-    def test_noop_fix_warning_names_the_approval_denial(
+    def test_noop_fix_warning_suggests_checking_host_policy(
         self,
         make_git_repo: Callable[..., Path],
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        # #1767: a denied escalation exits 0 with an empty tree, so the no-op
-        # warning (one shared text at both sites) ties it to its cause.
+        # An empty diff alone cannot establish whether an escalation failed.
         assert "produced no changes" in commit._NO_CHANGES_WARNING
-        assert "approval_policy=never" in commit._NO_CHANGES_WARNING
+        assert "host approval policy" in commit._NO_CHANGES_WARNING
         worktree = _worktree(make_git_repo, "wt-fix-noop-hint")
         runner = _FixLoopRunner([_MF_DOC, _CLEAN_DOC])
         with caplog.at_level(logging.WARNING, logger="cw.codex_fix_loop.commit"):
@@ -779,8 +785,7 @@ class TestFixInvocation:
 
         messages = [r.getMessage() for r in caplog.records]
         assert any(
-            "produced no changes" in m and "approval_policy=never denied it" in m
-            for m in messages
+            "produced no changes" in m and "host approval policy" in m for m in messages
         )
 
     def test_commit_exception_treated_as_fix_failure(
@@ -998,66 +1003,37 @@ class TestFixLoopDispositionTracking:
         assert updated == {}
 
     def test_suppressed_must_fix_never_enters_tracker(self) -> None:
-        """#1814: a voided MUST_FIX must not be handed to the fix agent.
+        """#1814: a settled MUST_FIX must not be handed to the fix agent.
 
         Before this ticket the filter read ``severity == MUST_FIX`` with no
-        disposition check, so a finding ``apply_voided_suppression`` had just
+        disposition check, so a finding the row had just
         stamped ``"rejected"`` — already removed from ``must_fix``/``blocking``
         — was still tracked as open and fed to the next cycle's fix prompt.
         """
-        voided = _accepted(_MF_A).model_copy(
+        settled = _accepted(_MF_A).model_copy(
             update={
                 "disposition": "rejected",
-                "disposition_detail": "suppressed: voided by operator comment",
+                "disposition_detail": "suppressed by prior REJECTED adjudication",
             }
         )
         still_open = _accepted(_MF_B)
 
-        updated = _track_cycle0({}, [voided, still_open])
+        updated = _track_cycle0({}, [settled, still_open])
 
         assert list(updated) == [_open_finding_key(still_open.finding)]
 
-    def test_previously_tracked_finding_drops_out_once_voided(self) -> None:
-        """A void landing mid-loop retires an already-tracked finding."""
+    def test_previously_tracked_finding_drops_out_once_settled(self) -> None:
+        """A settle landing mid-loop retires an already-tracked finding."""
         af = _accepted(_MF_A)
         open_findings = {_open_finding_key(af.finding): af}
-        voided = af.model_copy(
+        settled = af.model_copy(
             update={
                 "disposition": "rejected",
-                "disposition_detail": "suppressed: voided by operator comment",
+                "disposition_detail": "suppressed by prior REJECTED adjudication",
             }
         )
 
-        assert _track_cycle0(open_findings, [voided]) == {}
-
-
-class TestVoidedFindingNeverEngagesFixLoop:
-    """#1814: a cycle-0 MUST_FIX the operator already voided ends the run."""
-
-    def test_voided_sole_must_fix_returns_with_zero_fix_cycles(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        worktree = _worktree(make_git_repo, "wt-voided-no-loop")
-        monkeypatch.setattr(
-            "cw.codex_review._context.core._load_voided_findings",
-            lambda *_a, **_kw: [
-                _make_voided_finding(
-                    severity="MUST_FIX",
-                    file="new.py",
-                    summary="MFA",
-                    evidence="def broken():",
-                )
-            ],
-        )
-        runner = _FixLoopRunner([_MF_DOC])
-
-        result, verdict = _run_loop(runner, worktree)
-
-        assert runner.fix_calls == 0
-        assert result.status == "stage_complete"
-        assert verdict is not None
-        assert verdict.blocking is False
-        assert verdict.accepted[0].disposition == "rejected"
+        assert _track_cycle0(open_findings, [settled]) == {}
 
 
 # ---------------------------------------------------------------------------
@@ -2015,11 +1991,7 @@ class TestFixLoopDisabledGate:
         assert loop_runner.fix_calls == 0
         # One review pass worth of per-role calls (however many roles
         # run_review selects) — no re-review, since no fix cycle ran.
-        # +1 for the #1709 filesystem-capability probe: loop_runner runs first
-        # on a cold per-test cache and pays the probe; plain_runner's later call
-        # is a warm cache hit. The probe's argv has no "workspace-write", so
-        # _FixLoopRunner books it as a review call.
-        assert loop_runner.review_calls == plain_runner.review_calls + 1
+        assert loop_runner.review_calls == plain_runner.review_calls
         assert loop_result.review.fix_cycles_used == 0
         # No commits landed — the disabled gate never invoked the fix loop.
         assert git_in(worktree, "rev-parse", "HEAD") == head_before
@@ -2579,39 +2551,22 @@ class TestFixPromptAndArgv:
 
     def test_argv_omits_schema_and_output_flags(self) -> None:
         argv = _build_fix_codex_argv(model="gpt-x", reasoning_effort=None)
-        assert argv[:4] == ["codex", "exec", "--sandbox", "workspace-write"]
+        assert argv[:2] == ["codex", "exec"]
+        assert "--sandbox" not in argv
         assert "--output-schema" not in argv
         assert "-o" not in argv
         assert argv[-2:] == ["-m", "gpt-x"]
-        # An unpinned effort emits no model_reasoning_effort pair (codex's
-        # built-in default applies when no effort is pinned;
-        # the approval override (#1767) always rides.
+        # Codex selects both unpinned effort and approval behavior.
         assert not any(a.startswith("model_reasoning_effort=") for a in argv)
-        assert argv[4:6] == ["-c", "approval_policy=never"]
-        assert argv[6] == "--json"
+        assert not any(a.startswith("approval_policy=") for a in argv)
+        assert argv[2] == "--json"
 
     def test_argv_pins_reasoning_effort(self) -> None:
         argv = _build_fix_codex_argv(model="gpt-x", reasoning_effort="max")
-        assert argv[:4] == ["codex", "exec", "--sandbox", "workspace-write"]
+        assert argv[:2] == ["codex", "exec"]
         idx = argv.index("model_reasoning_effort=max")
         assert argv[idx - 1] == "-c"
         assert argv[-2:] == ["-m", "gpt-x"]
-
-    def test_argv_carries_the_injected_sandbox_mode(self) -> None:
-        # #1767: read-only is illegal at config load, so it is injected below
-        # the validator to make a dropped mode detectable.
-        argv = _build_fix_codex_argv(
-            model=None, reasoning_effort=None, sandbox_mode=SandboxMode.READ_ONLY
-        )
-        assert argv == [
-            "codex",
-            "exec",
-            "--sandbox",
-            "read-only",
-            "-c",
-            "approval_policy=never",
-            "--json",
-        ]
 
     def test_fix_argv_streams_json_and_is_not_ephemeral(self) -> None:
         # #3063: --json so the turn's usage is readable; no --ephemeral, so the
@@ -2622,7 +2577,7 @@ class TestFixPromptAndArgv:
 
 
 # ---------------------------------------------------------------------------
-# Per-role sandbox modes reach every codex call of the loop (#1767)
+# Every codex call of the loop inherits the host policy
 # ---------------------------------------------------------------------------
 
 
@@ -2632,119 +2587,41 @@ def _argv_of(call: dict[str, object]) -> list[str]:
     return [str(arg) for arg in argv]
 
 
-def _sandbox_of(argv: list[str]) -> str:
-    return argv[argv.index("--sandbox") + 1]
-
-
-def _carries_override_after_sandbox(argv: list[str], mode: str) -> bool:
-    idx = argv.index("--sandbox")
+def _inherits_exec_policy(argv: list[str]) -> bool:
     return (
-        argv[idx : idx + 4] == ["--sandbox", mode, "-c", "approval_policy=never"]
-        and argv.count("approval_policy=never") == 1
+        not any(a.startswith("approval_policy=") for a in argv)
+        and "--sandbox" not in argv
     )
 
 
-class TestFixLoopSandboxModes:
-    def test_fix_sandbox_mode_reaches_the_fix_invocation(
+class TestFixLoopExecPolicy:
+    def test_fix_failure_diagnostics_argv_records_what_ran(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
-        worktree = _worktree(make_git_repo, "wt-fix-mode")
-        runner = _FixLoopRunner([_MF_DOC, _CLEAN_DOC], [_editor()])
-        out, _ = _run_loop(
-            runner,
-            worktree,
-            session_id="s-fix-mode",
-            fix_sandbox_mode=SandboxMode.READ_ONLY,
-        )
-
-        assert out.status == "stage_complete"
-        fix_argvs = [a for a in map(_argv_of, runner.calls) if _is_fix_argv(a)]
-        assert len(fix_argvs) == 1
-        assert all(_carries_override_after_sandbox(a, "read-only") for a in fix_argvs)
-
-    def test_fix_failure_diagnostics_argv_records_the_mode_that_ran(
-        self, make_git_repo: Callable[..., Path]
-    ) -> None:
-        worktree = _worktree(make_git_repo, "wt-fix-mode-park")
+        worktree = _worktree(make_git_repo, "wt-fix-policy-park")
         runner = _FixLoopRunner(
             [_MF_DOC],
             fix_behaviors=[CodexRunResult(returncode=1, stdout="", stderr="boom")],
         )
-        _run_loop(
-            runner,
-            worktree,
-            session_id="s-fix-mode-park",
-            fix_sandbox_mode=SandboxMode.READ_ONLY,
-        )
+        _run_loop(runner, worktree, session_id="s-fix-policy-park")
 
-        bundle = diagnostics_bundle_dir("s-fix-mode-park")
+        bundle = diagnostics_bundle_dir("s-fix-policy-park")
         (path,) = bundle.glob("fix-cycle-1-nonzero_exit-*.json")
         argv = json.loads(path.read_text())["argv_sanitized"]
-        assert _carries_override_after_sandbox(argv, "read-only")
+        assert _inherits_exec_policy(argv)
 
-    def test_reviewer_sandbox_mode_reaches_cycle_zero_and_rereview(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        worktree = _worktree(make_git_repo, "wt-reviewer-mode")
-        result0, verdict = _blocking_stub(worktree)
-        seen: dict[str, object] = {}
-
-        def _review(**kwargs: object) -> tuple[AutoDevResult, ReviewVerdict]:
-            seen["review"] = kwargs["reviewer_sandbox_mode"]
-            return result0, verdict
-
-        clean_result, clean_verdict = _stage_complete(worktree)
-
-        def _rereview(**kwargs: object) -> tuple[object, object, object]:
-            seen["rereview"] = kwargs["reviewer_sandbox_mode"]
-            return clean_result, clean_verdict, _stub_prepared()
-
-        monkeypatch.setattr("cw.codex_fix_loop.review_pass.run_review", _review)
-        monkeypatch.setattr("cw.codex_fix_loop._driver._rereview", _rereview)
-        runner = _SequencedRunner([CodexRunResult(returncode=0, stdout="", stderr="")])
-        _run_loop(
-            runner,
-            worktree,
-            session_id="s-reviewer-mode",
-            reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-        )
-
-        assert seen == {
-            "review": SandboxMode.WORKSPACE_WRITE,
-            "rereview": SandboxMode.WORKSPACE_WRITE,
-        }
-        # The fix invocation keeps its own (default) mode.
-        assert _sandbox_of(_argv_of(runner.calls[0])) == "workspace-write"
-
-    def test_every_codex_call_of_a_composed_loop_carries_mode_and_override(
+    def test_every_codex_call_of_a_composed_loop_inherits_policy(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
-        worktree = _worktree(make_git_repo, "wt-composed-mode")
+        worktree = _worktree(make_git_repo, "wt-composed-policy")
         runner = _FixLoopRunner([_MF_DOC, _CLEAN_DOC], [_editor()])
-        out, _ = _run_loop(
-            runner,
-            worktree,
-            session_id="s-composed-mode",
-            reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-        )
+        out, _ = _run_loop(runner, worktree, session_id="s-composed-policy")
 
         assert out.status == "stage_complete"
         argvs = [_argv_of(c) for c in runner.calls]
         assert argvs
-        assert all(_carries_override_after_sandbox(a, "workspace-write") for a in argvs)
-        kinds = [
-            "probe"
-            if "--skip-git-repo-check" in a
-            else "fix"
-            if _is_fix_argv(a)
-            else "review"
-            for a in argvs
-        ]
-        # Probe first (cold cache), cycle-0 roles, the fix, re-review roles;
-        # the re-review's probe is a cache hit only because it asked for the
-        # same mode, so a dropped hop would show up as a read-only probe.
-        assert kinds[0] == "probe"
-        assert kinds.count("probe") == 1
+        assert all(_inherits_exec_policy(a) for a in argvs)
+        kinds = ["fix" if _is_fix_argv(a) else "review" for a in argvs]
         assert kinds.count("fix") == 1
         fix_at = kinds.index("fix")
         assert "review" in kinds[:fix_at]
@@ -2798,28 +2675,18 @@ class TestFixLoopCarriesAuditMetrics:
         assert all(r.thread_id == "<THREAD_ID>" for r in verdict.agents_run)
 
 
-# ---------------------------------------------------------------------------
-# Filesystem-capability probe is spent once per invocation (#1709)
-# ---------------------------------------------------------------------------
-
-
-class TestCapabilityProbeIsCachedAcrossCycles:
-    """The probe is a real ``codex exec`` round-trip, so a fix loop that
-    re-prepares a review pass every cycle must not pay for it every cycle."""
-
-    def test_probe_runs_exactly_once_across_a_two_cycle_loop(
+class TestRereviewSpecStatus:
+    def test_agent_spec_status_survives_a_two_cycle_loop(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
-        worktree = _worktree(make_git_repo, "wt-probe-once")
+        worktree = _worktree(make_git_repo, "wt-rereview-spec")
         runner = _FixLoopRunner([_MF_DOC, _CLEAN_DOC], [_editor()])
-        out, verdict = _run_loop(runner, worktree, session_id="s-probe-once")
+        out, verdict = _run_loop(runner, worktree, session_id="s-rereview-spec")
 
         assert out.status == "stage_complete"
         # Cycle 0's review pass plus _rereview's per-cycle pass both call
         # _prepare_review_pass; only the first misses the cache.
         assert runner.fix_calls == 1
-        probe_calls = [c for c in runner.calls if c["argv"] == list(_PROBE_ARGV)]
-        assert len(probe_calls) == 1
         # #1773: _rereview's own synthesis hop threads the prepared pass's
         # agent-spec status through to the verdict it returns, exactly as
         # run_review's does.
@@ -3001,6 +2868,33 @@ class TestRereviewForwardsFindingDispositions:
             )
         }
 
+    @pytest.mark.parametrize("settled", [True, False])
+    def test_a_settle_on_the_row_between_passes_reaches_the_rereview(
+        self, settled: bool, make_git_repo: Callable[..., Path]
+    ) -> None:
+        """#4654: the operator settles during cycle 1; the claimed task never knows."""
+        worktree = _worktree(make_git_repo, f"wt-4654-midloop-{settled}")
+        _seed_review_row("T-1", "test")
+        task = _task()
+
+        def _fix_and_settle(wt: Path, argv: list[str]) -> CodexRunResult:
+            if settled:
+                head = git_in(wt, "rev-parse", "HEAD")
+                record_finding_dispositions("T-1", "test", self._ledger(head))
+            return _editor()(wt, argv)
+
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[_fix_and_settle])
+
+        out, verdict = _run_loop(
+            runner, worktree, session_id=f"s-4654-midloop-{settled}", task=task
+        )
+
+        assert task.finding_dispositions == {}
+        assert verdict is not None
+        assert verdict.blocking is not settled
+        assert (out.status == "stage_complete") is settled
+        assert (runner.fix_calls == 1) is settled
+
     def test_both_call_sites_receive_the_ledger(
         self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -3063,61 +2957,6 @@ class TestRereviewForwardsFindingDispositions:
         assert verdict is not None
         assert verdict.blocking is False
         assert result.status == "stage_complete"
-
-    def test_refused_marker_records_reach_the_verdict_from_a_rereview(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """#2210 round 3: the refusal hop, the fix loop's copy of ``run_review``.
-
-        A record the marker carried but the write path refused never enters the
-        ledger, so it can only reach the verdict if ``_rereview`` threads
-        ``prepared.refused_dispositions`` into synthesis beside it. Forwarding
-        the ledger alone would leave every fix-loop cycle silent about it.
-        """
-        worktree = _worktree(make_git_repo, "wt-2210-rereview-refused")
-        ledger = self._ledger(git_in(worktree, "rev-parse", "HEAD"))
-        (key,) = ledger
-        forged = {key: ledger[key].model_copy(update={"actor": ""})}
-        served = _serve_comments(
-            monkeypatch,
-            [
-                {
-                    "author": {"login": "op"},
-                    "body": render_finding_disposition_block(forged),
-                }
-            ],
-            login="op",
-        )
-        monkeypatch.setattr(
-            "cw.codex_background._sync_finding_dispositions_to_running_task",
-            lambda **_kw: None,
-        )
-        base = _git_sandbox.run("rev-parse", "HEAD~1", cwd=str(worktree)).stdout.strip()
-        _, verdict, prepared = _driver._rereview(
-            runner=_FixLoopRunner([_MF_DOC]),
-            task=_make_ticket_task(
-                ticket_id="T-2210", client="test", stage=Stage.REVIEW
-            ),
-            worktree=worktree,
-            default_branch="main",
-            base_branch="main",
-            model=None,
-            reasoning_effort=None,
-            remaining=None,
-            session_id="s-2210-rereview-refused",
-            previous_reviewed_sha=base,
-            prior_open_findings=[],
-            cycle=1,
-            snapshots=served.ctx,
-        )
-
-        assert prepared.finding_dispositions == {}
-        assert [(r.key, r.missing) for r in prepared.refused_dispositions] == [
-            (key, ["actor"])
-        ]
-        assert verdict is not None
-        assert verdict.blocking is True
-        assert [r.key for r in verdict.refused_dispositions] == [key]
 
 
 class TestClaimTierGateReachesBothSynthesisHops:
@@ -3238,6 +3077,7 @@ _LOCK_CONTENT = "import threading\n_L = threading.Lock()\n"
 _FOO_BAR_CONTENT = "def foo_bar():\n    pass\n"
 _LOGIN = "operator-login"
 _DRIVER_LOGGER = "cw.codex_fix_loop._driver"
+_FOO_BAR_ID = "IC_kwDOPLACEHOLDER000000077"
 _CONSTRAINTS_HEADING = "## Binding Operator Constraints"
 
 
@@ -3255,7 +3095,7 @@ def _foo_bar_comment() -> dict[str, object]:
             "<!-- auto-dev-preflight-resolutions -->"
         ),
         "createdAt": "2026-10-08T00:00:00Z",
-        "id": "IC_kwDOPLACEHOLDER000000077",
+        "id": _FOO_BAR_ID,
     }
 
 
@@ -3503,21 +3343,50 @@ class TestConstraintsThroughLoop:
         assert "new.py:1 adds foo_bar" in out.blocker.details
         assert git_in(worktree, "rev-parse", "HEAD") == head_before
 
-    def test_operator_login_none_fails_closed_no_constraints(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    def test_a_qualifying_comment_binds_without_a_login(
+        self,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
+        """The operator login is not consulted, so an unresolved one costs nothing."""
         worktree = _worktree(make_git_repo, "wt-constraint-nologin")
         served = _serve_comments(monkeypatch, [_foo_bar_comment()], login=None)
-        runner = _FixLoopRunner(
-            [_MF_DOC, _CLEAN_DOC], fix_behaviors=[_editor("new.py", _FOO_BAR_CONTENT)]
-        )
+        runner = _foo_bar_runner()
 
         out, _ = _run_loop(
             runner, worktree, session_id="s-c-nologin", snapshots=served.ctx
         )
 
+        assert out.blocker is not None
+        assert out.blocker.reason == CODEX_FIX_CONSTRAINT_VIOLATION
+        assert _CONSTRAINTS_HEADING in _fix_prompts(runner)[0]
+        assert not [r for r in _driver_records(caplog) if "login" in r.getMessage()]
+
+    def test_an_unset_tracker_enforces_no_comment_prohibition(
+        self,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-constraint-unset")
+        served = _serve_comments(
+            monkeypatch,
+            [{**_foo_bar_comment(), "authorAssociation": None}],
+            github=False,
+            holds_claims=True,
+            operator_ids=(_LOGIN,),
+        )
+        runner = _foo_bar_runner()
+
+        out, _ = _run_loop(
+            runner, worktree, session_id="s-c-unset", snapshots=served.ctx
+        )
+
         assert out.status == "stage_complete"
         assert _CONSTRAINTS_HEADING not in _fix_prompts(runner)[0]
+        assert "association_unknown" in caplog.text
+        assert _source_of(out) is OperatorConstraintsSource.TRACKER_UNREADABLE
 
 
 def _marker_comment(token: str, created_at: str, comment_id: str) -> dict[str, object]:
@@ -3532,22 +3401,24 @@ def _marker_comment(token: str, created_at: str, comment_id: str) -> dict[str, o
 
 
 class TestConstraintsOffGitHubThroughLoop:
-    """#3712: off GitHub the evaluator binds by operator id, not by login."""
+    """On a declared non-GitHub tracker any commenter's prohibitions bind."""
 
-    def test_an_operator_id_comment_binds_without_a_resolved_login(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("operator_ids", [(), (_LOGIN,), ("someone-else",)])
+    def test_any_commenter_binds_whatever_the_operator_ids(
+        self,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+        operator_ids: tuple[str, ...],
     ) -> None:
         worktree = _worktree(make_git_repo, "wt-mcp-constraint")
         served = _serve_comments(
             monkeypatch,
-            [_foo_bar_comment()],
+            [{**_foo_bar_comment(), "authorAssociation": None}],
             login=None,
             github=False,
-            operator_ids=(_LOGIN,),
+            operator_ids=operator_ids,
         )
-        runner = _FixLoopRunner(
-            [_MF_DOC, _CLEAN_DOC], fix_behaviors=[_editor("new.py", _FOO_BAR_CONTENT)]
-        )
+        runner = _foo_bar_runner()
 
         out, _ = _run_loop(
             runner, worktree, session_id="s-mcp-constraint", snapshots=served.ctx
@@ -3558,29 +3429,9 @@ class TestConstraintsOffGitHubThroughLoop:
         assert _CONSTRAINTS_HEADING in _fix_prompts(runner)[0]
         assert _source_of(out) is OperatorConstraintsSource.COMMENT
 
-    def test_a_comment_by_a_non_operator_id_binds_nothing(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        worktree = _worktree(make_git_repo, "wt-mcp-constraint-other")
-        served = _serve_comments(
-            monkeypatch,
-            [_foo_bar_comment()],
-            login=None,
-            github=False,
-            operator_ids=("someone-else",),
-        )
-        runner = _FixLoopRunner([_MF_DOC, _CLEAN_DOC])
-
-        out, _ = _run_loop(
-            runner, worktree, session_id="s-mcp-other", snapshots=served.ctx
-        )
-
-        assert out.status == "stage_complete"
-        assert _CONSTRAINTS_HEADING not in _fix_prompts(runner)[0]
-        assert _source_of(out) is OperatorConstraintsSource.NONE
-
+    @pytest.mark.parametrize("github", [True, False], ids=["github", "declared"])
     def test_the_newest_comment_is_the_last_in_snapshot_order(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, github: bool
     ) -> None:
         """Never a string ``max`` over ``createdAt``: the later-in-order comment
         wins even though its timestamp sorts lower."""
@@ -3590,9 +3441,7 @@ class TestConstraintsOffGitHubThroughLoop:
                 _marker_comment("older_tok", "2026-10-09T00:00:00Z", "c1"),
                 _marker_comment("newer_tok", "2026-10-01T00:00:00Z", "c2"),
             ],
-            login=None,
-            github=False,
-            operator_ids=(_LOGIN,),
+            github=github,
         )
 
         loaded = _load(served)
@@ -3600,24 +3449,8 @@ class TestConstraintsOffGitHubThroughLoop:
         assert loaded is not None
         assert loaded.forbidden_tokens == frozenset({"newer_tok"})
 
-    def test_github_still_takes_the_max_created_at(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        served = _serve_comments(
-            monkeypatch,
-            [
-                _marker_comment("older_tok", "2026-10-09T00:00:00Z", "c1"),
-                _marker_comment("newer_tok", "2026-10-01T00:00:00Z", "c2"),
-            ],
-        )
 
-        loaded = _load(served)
-
-        assert loaded is not None
-        assert loaded.forbidden_tokens == frozenset({"older_tok"})
-
-
-def _load(served: ServedSnapshot) -> object:
+def _load(served: ServedSnapshot) -> OperatorConstraints | None:
     return _driver._load_constraints(served.snapshot, served.ctx, _task(), None)
 
 
@@ -3645,12 +3478,40 @@ class TestLoadConstraintsObservability:
         )
         assert record.args == ("T-1",)
 
-    def test_operator_login_none_logs_warning(
+    @pytest.mark.parametrize(
+        ("comments", "served_kwargs", "source", "reason"),
+        [
+            ([{"authorAssociation": "NONE"}], {}, _FOO_BAR_ID, "author_untrusted"),
+            ([{"authorAssociation": None}], {}, _FOO_BAR_ID, "association_unknown"),
+            (
+                [],
+                {"body": RESOLUTIONS_MARKER, "body_association": "NONE"},
+                "body",
+                "author_untrusted",
+            ),
+            (
+                [],
+                {"body": RESOLUTIONS_MARKER, "body_association": None},
+                "body",
+                "association_unknown",
+            ),
+        ],
+        ids=["comment", "comment-unknown", "body", "body-unknown"],
+    )
+    def test_a_marker_that_does_not_bind_logs_one_warning(
         self,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
+        comments: list[dict[str, object]],
+        served_kwargs: dict[str, Any],
+        source: str,
+        reason: str,
     ) -> None:
-        served = _serve_comments(monkeypatch, _observed_comments(), login=None)
+        served = _serve_comments(
+            monkeypatch,
+            [{**_foo_bar_comment(), **c} for c in comments],
+            **served_kwargs,
+        )
 
         with caplog.at_level(logging.INFO, logger=_DRIVER_LOGGER):
             loaded = _load(served)
@@ -3658,11 +3519,22 @@ class TestLoadConstraintsObservability:
         (record,) = _driver_records(caplog)
         assert loaded is None
         assert record.levelname == "WARNING"
-        assert record.msg == (
-            "codex fix loop: operator login unresolved (ticket=%s); marker "
-            "comments are ignored (fail closed)"
-        )
-        assert record.args == ("T-1",)
+        assert record.args == ("T-1", source, reason)
+        assert "does not bind" in record.getMessage()
+
+    def test_a_binding_or_unmarked_body_logs_nothing(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        bodies: list[dict[str, Any]] = [
+            {"body": RESOLUTIONS_MARKER},
+            {"body": "plain", "body_association": "NONE"},
+        ]
+        for kwargs in bodies:
+            served = _serve_comments(monkeypatch, [], **kwargs)
+            assert _load(served) is None
+        assert _driver_records(caplog) == []
 
     def test_marker_comment_with_zero_tokens_logs_warning(
         self,
@@ -3684,6 +3556,7 @@ class TestLoadConstraintsObservability:
             "IC_kwDOPLACEHOLDER000000077",
             "T-1",
             "2026-10-08T00:00:00Z",
+            _LOGIN,
         )
 
     def test_active_constraints_log_info(
@@ -3696,17 +3569,20 @@ class TestLoadConstraintsObservability:
         with caplog.at_level(logging.INFO, logger=_DRIVER_LOGGER):
             loaded = _load(served)
 
-        (record,) = _driver_records(caplog)
+        # The agent-marked scan quotes the marker, so it is named as not binding.
+        unbound, record = _driver_records(caplog)
+        assert unbound.args is not None
+        assert "agent_authored" in unbound.args
         assert loaded is not None
         assert record.levelname == "INFO"
         assert record.msg == (
             "codex fix loop: operator constraints active (ticket=%s, "
-            "comment_created_at=%s, tokens=%d, kinds=%d)"
+            "comment_created_at=%s, author=%s, tokens=%d, kinds=%d)"
         )
         # #3204: the observed comment's `;` after "A7" now cuts the Deferred
         # sentence before `TicketTask`, so tokens drop {TicketTask, sessions_lock}
         # to {sessions_lock}. Kinds stay {LOCK}.
-        assert record.args == ("T-1", "2026-10-07T22:06:12Z", 1, 1)
+        assert record.args == ("T-1", "2026-10-07T22:06:12Z", _LOGIN, 1, 1)
 
     def test_no_marker_comment_logs_nothing(
         self,
@@ -3946,12 +3822,12 @@ class TestRowConstraintsObservability:
         )
         assert record.args == ("T-1", 1)
 
-    def test_login_none_logs_the_comment_warning_then_the_row_line(
+    def test_no_snapshot_logs_the_comment_warning_then_the_row_line(
         self,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        served = _serve_comments(monkeypatch, [], login=None)
+        served = _serve_comments(monkeypatch, None)
 
         with caplog.at_level(logging.INFO, logger=_DRIVER_LOGGER):
             loaded = _driver._load_constraints(
@@ -3960,7 +3836,7 @@ class TestRowConstraintsObservability:
 
         warning, info = _driver_records(caplog)
         assert loaded is not None
-        assert "operator login unresolved" in warning.getMessage()
+        assert "comments unavailable" in warning.getMessage()
         assert info.levelname == "INFO"
         assert "row constraints active" in info.getMessage()
 
@@ -4295,6 +4171,30 @@ def test_driver_threads_tolerated_to_the_cycle(
     assert seen["tolerated"] == frozenset({"tol.py"})
 
 
+def test_driver_threads_tolerated_to_every_role_guard(
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4249: cycle 0 and every re-review guard their roles with the paths."""
+    worktree = _worktree(make_git_repo, "wt-thread-tolerated-guard")
+    tolerated: list[frozenset[str]] = []
+    real_role = codex_roles._run_codex_role
+
+    def _spy_role(**kwargs: Any) -> Any:
+        tolerated.append(kwargs["owner"].tolerated)
+        return real_role(**kwargs)
+
+    monkeypatch.setattr(codex_roles, "_run_codex_role", _spy_role)
+
+    _run_loop(
+        _FixLoopRunner([_MF_DOC, _CLEAN_DOC]),
+        worktree,
+        tolerated=frozenset({"tol.py"}),
+    )
+
+    assert len(tolerated) >= 2
+    assert set(tolerated) == {frozenset({"tol.py"})}
+
+
 def test_driver_defaults_tolerated_to_the_empty_set(
     make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4348,9 +4248,7 @@ class TestSeedFindings:
         )
 
         prompt = next(
-            call["stdin"]
-            for call in runner.calls
-            if "workspace-write" in str(call["argv"])
+            call["stdin"] for call in runner.calls if _is_fix_argv(_argv_of(call))
         )
         assert isinstance(prompt, str)
         assert "MFA" in prompt
@@ -4673,9 +4571,7 @@ class TestEngineThreadedThroughTheLoop:
     _SPEC = EngineRoundSpec(
         context=EngineContext(
             skill="repo-review",
-            guarded_paths=(),
             ticket_id="T-1",
-            client="test",
             default_branch="main",
         )
     )
@@ -4803,8 +4699,8 @@ class TestOperatorConstraintsSourceStamp:
             (False, None, (), OperatorConstraintsSource.TRACKER_UNREADABLE),
             # No readable snapshot on GitHub: the absence proves nothing.
             (True, None, (), OperatorConstraintsSource.TRACKER_UNREADABLE),
-            # A snapshot off GitHub with no operator_ids binds nothing.
-            (False, [], (), OperatorConstraintsSource.TRACKER_UNREADABLE),
+            # A declared non-GitHub snapshot is readable without operator_ids.
+            (False, [], (), OperatorConstraintsSource.NONE),
         ],
     )
     def test_clean_exit_carries_the_source(

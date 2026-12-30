@@ -9,22 +9,27 @@ verbatim. These tests drive the resolver directly and through the real
 
 from __future__ import annotations
 
+import itertools
 from typing import TYPE_CHECKING
 
 import pytest
 
+from cw.cli.review.converge_roster import FLOOR_ROLE, delta_category_roles
 from cw.codex_review import _prepare_review_pass
 from cw.codex_review._context import EngineRoster
-from cw.codex_review._context._agent_spec import TRANSITIVE_IMPACT_REVIEWER_ROLE
+from cw.codex_review._context._agent_spec import (
+    _REVIEWER_ROLE_AGENT_FILES,
+    TRANSITIVE_IMPACT_REVIEWER_ROLE,
+)
 from cw.codex_review._context._file_selection import (
     _categorize_changed_files,
+    _FileCategories,
     _select_reviewer_roles,
 )
 from cw.codex_review._context._prompt_text import _TRANSITIVE_IMPACT_RESPONSIBILITY
 from cw.codex_review._context._roster import resolve_roster
 from tests._codex_review_helpers import _populate_global_agents_dir, _task, _write
 from tests._shared.workflow_text import _cmd
-from tests._tool_fakes import ScriptedCodexRunner
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -203,6 +208,67 @@ class TestRosterDocLockstep:
         }
 
 
+#: Spawnable role name -> its label in the "Large scope" list of
+#: ``auto-dev-review.md`` (#4113). The delta roster prints the role names.
+_ROLE_LABELS = {
+    "Code Quality Reviewer": "Code Quality",
+    "Architecture Reviewer": "Architecture",
+    "Test Reviewer": "Test Quality",
+    "Performance Reviewer": "Performance",
+    "API Contract Validator": "API Contract",
+    "Deployment Reviewer": "Deployment",
+    TRANSITIVE_IMPACT_REVIEWER_ROLE: "Transitive Impact",
+    "SysAdmin Reviewer": "SysAdmin / Scope",
+    "Data Safety Reviewer": "Data Safety",
+    "Product Manager Reviewer": "Product Manager",
+}
+
+
+def _every_delta_category_role() -> set[str]:
+    """Every role ``delta_category_roles`` can return, over all inputs."""
+    roles: set[str] = set()
+    for flags in itertools.product((False, True), repeat=len(_FileCategories._fields)):
+        categories = _FileCategories(*flags)
+        for tier, mutates, ticket, large in itertools.product(
+            ("small", "large"), (False, True), (False, True), (False, True)
+        ):
+            roles.update(
+                delta_category_roles(
+                    tier,
+                    categories,
+                    mutates_persisted_state=mutates,
+                    has_ticket_context=ticket,
+                    large_diff=large,
+                )
+            )
+    return roles
+
+
+class TestDeltaRosterDocLockstep:
+    """#4113: the delta roster names only roles the prose and the codex table know."""
+
+    def test_the_large_scope_labels_match_the_map(self) -> None:
+        labels = [
+            line[2:].split(" (", 1)[0]
+            for line in _large_scope_list(_cmd("auto-dev-review.md")).splitlines()
+            if line.startswith("- ")
+        ]
+        assert sorted(labels) == sorted(_ROLE_LABELS.values())
+
+    def test_the_map_keys_are_the_spawnable_roles(self) -> None:
+        assert set(_ROLE_LABELS) == set(_REVIEWER_ROLE_AGENT_FILES)
+
+    def test_every_printable_role_is_mapped(self) -> None:
+        assert _every_delta_category_role() <= set(_ROLE_LABELS)
+        assert FLOOR_ROLE in _ROLE_LABELS
+
+    def test_always_on_roles_never_come_from_categories(self) -> None:
+        printable = _every_delta_category_role()
+        assert "SysAdmin Reviewer" not in printable
+        assert "Product Manager Reviewer" not in printable
+        assert "Data Safety Reviewer" in printable
+
+
 class TestPrepareReviewPassWithARoster:
     def test_roles_prompts_and_statuses_come_from_the_roster(
         self,
@@ -218,8 +284,6 @@ class TestPrepareReviewPassWithARoster:
             worktree,
             "main",
             config_branch="main",
-            runner=ScriptedCodexRunner(),
-            session_id="s-roster",
             engine_roster=_ROSTER,
         )
 
@@ -257,8 +321,6 @@ class TestPrepareReviewPassWithARoster:
             worktree,
             "main",
             config_branch="main",
-            runner=ScriptedCodexRunner(),
-            session_id="s-roster-poison",
             engine_roster=_ROSTER,
         )
 
@@ -275,8 +337,6 @@ class TestPrepareReviewPassWithARoster:
             worktree,
             "main",
             config_branch="main",
-            runner=ScriptedCodexRunner(),
-            session_id="s-roster-full",
             delta_from_sha=None,
             engine_roster=_ROSTER,
         )
@@ -289,23 +349,18 @@ class TestPrepareReviewPassWithARoster:
         make_git_repo_with_origin: Callable[..., tuple[Path, Path]],
     ) -> None:
         worktree, _origin = make_git_repo_with_origin("wt-roster-none")
-        runner = ScriptedCodexRunner()
 
         default = _prepare_review_pass(
             _task(),
             worktree,
             "main",
             config_branch="main",
-            runner=runner,
-            session_id="s-none",
         )
         explicit = _prepare_review_pass(
             _task(),
             worktree,
             "main",
             config_branch="main",
-            runner=runner,
-            session_id="s-none",
             engine_roster=None,
         )
 

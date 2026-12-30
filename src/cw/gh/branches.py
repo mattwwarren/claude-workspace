@@ -116,7 +116,8 @@ def branch_head_sha_on_origin(
     """*branch*'s head commit SHA on origin as (sha, gh_available) (#2337).
 
     (None, True) = absent/transient/unparseable; (None, False) = no gh. The
-    scope-drift approval refuses on (None, *): no head to bind to. *cwd*
+    scope-drift approval then asks branch_exists_on_origin whether the branch
+    is absent (#4442), and otherwise refuses: no head to bind to. *cwd*
     scopes the call to a client's repo, as for branch_exists_on_origin.
     """
     return _fetch_branch_head_sha_on_origin(branch, timeout, cwd=cwd)

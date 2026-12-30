@@ -19,13 +19,11 @@ from cw import claude_review, codex_review
 from cw.claude_review import FakeClaudeRunner
 from cw.cli import main
 from cw.codex_review import _prepare_review_pass
-from cw.codex_runner import FakeCodexRunner
 from cw.config import get_client
 from cw.dev_queue import add_ticket
 from cw.models import QueueItemStatus, Stage
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._codex_review_helpers import _SequencedRunner, exclude_cw_dir
-from tests._review_convergence_helpers import warm_codex_capability
 from tests._shared.cli_preflight import _write_tracker_config
 from tests._shared.git_repos import git_in
 from tests._shared.session_seeding import _make_ticket_task
@@ -161,7 +159,7 @@ def make_harness(
 
     Writes the client (*client_extra* rides in its ``clients.yaml`` entry,
     e.g. a ``review`` block), adds the RUNNING REVIEW-stage dev-queue row,
-    warms the codex capability cache and reads the reviewer roster the pass
+    and reads the reviewer roster the pass
     selects.
     """
     repo, _origin = make_git_repo_with_origin("wt-confirm")
@@ -180,14 +178,11 @@ def make_harness(
         scope_hint="small",
     )
     add_ticket(task)
-    warm_codex_capability(repo, task)
     roles = _prepare_review_pass(
         task,
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id="confirm-roles",
     ).roles
     return Harness(
         repo=repo,

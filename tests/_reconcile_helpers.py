@@ -28,7 +28,6 @@ from cw.events import read_events
 from cw.exceptions import RemoteRefUnresolvedError
 from cw.gh import BranchPr
 from cw.launch_marker import current_launch_marker
-from cw.local_runner import AIDER_LOG_RELATIVE_PATH
 from cw.models import (
     HOOK_CONTEXT_RELATIVE_PATH,
     ClientConfig,
@@ -44,7 +43,6 @@ from cw.models import (
     QueueItemStatus,
     ReapPolicy,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -63,11 +61,7 @@ from cw.reconcile.gate_recipes import (
     capture_plan_probes,
     run_gate_recipes,
 )
-from cw.reconcile.harvest_synthesis import HarvestFacts
-from cw.reconcile.local import (
-    _act_on_local_harvest_candidates,
-    capture_local_harvest_facts,
-)
+from cw.reconcile.local import _act_on_local_harvest_candidates
 from cw.reconcile.review_recipes import ReviewRecipeCandidate
 from cw.reconcile.review_recipes._shared import RepoSlugs, _find_review_task
 from cw.reconcile.review_recipes.address_review import (
@@ -86,6 +80,7 @@ from cw.reconcile.unowned_running import (
 from cw.worktree import OnBranch, worktree_path_for
 from tests import _git_sandbox
 from tests._clients_yaml import staged_client, write_clients_yaml
+from tests._shared.default_paths import default_path
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 from tests._shared.stop_hook_context import (
     _write_hook_context_file,
@@ -104,6 +99,26 @@ _FAKE_SURFACE_REF = "fake-short-id"
 _SLUG_GUARDED_ACTS: tuple[Callable[..., object], ...] = (
     _act_address_review,
     _act_auto_fix_ci,
+)
+
+
+# Typed out rather than imported, so a built prompt is pinned on the sentence
+# text itself (#4062).
+HOST_KILL_SENTENCE = (
+    "Never stop a process by name or pattern (`killall`, `pkill` other than "
+    "`pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or "
+    "`pidof`): these match processes across the whole host, so they can kill "
+    "another worktree's test run. Signal the pid of what you started instead."
+)
+WORKTREE_ISOLATION_SENTENCE = (
+    "You are already isolated: cw started this session inside its own git "
+    "worktree, your current working directory. The background-session "
+    "instruction to call `EnterWorktree` before editing does not apply here, "
+    "even though the directory is not under `.claude/worktrees/`. Do not call "
+    "`EnterWorktree`; edit, commit and push in this directory."
+)
+ADDRESS_REVIEW_PROMPT_42 = (
+    f"/address-review 42\n\n{WORKTREE_ISOLATION_SENTENCE}\n\n{HOST_KILL_SENTENCE}"
 )
 
 
@@ -244,7 +259,6 @@ def _mk_session(
         id=sid,
         name=f"client-a/{sid}",
         purpose=purpose,
-        origin=SessionOrigin.USER,
         status=status,
         worktree_path=None,
         surface_ref=surface_ref,
@@ -592,7 +606,7 @@ def _shipped_salvage_payload(ticket_id: str = "salv-1") -> dict[str, Any]:
         },
         "plan_source": "github_issue_existing",
         "branch": f"auto-dev/{ticket_id}",
-        "worktree_path": f"/tmp/wt/{ticket_id}",
+        "worktree_path": str(default_path("wt") / ticket_id),
         "fork_point_sha": "abc1234",
         "commits": ["sha1"],
         "pr": {
@@ -674,7 +688,7 @@ def _stage_complete_payload() -> dict[str, Any]:
         },
         "plan_source": "github_issue_existing",
         "branch": "dev/salv-stage",
-        "worktree_path": "/tmp/wt/salv-stage",
+        "worktree_path": str(default_path("wt") / "salv-stage"),
         "fork_point_sha": "deadbeef",
         "commits": ["sha-a", "sha-b"],
         "pr": None,
@@ -1170,7 +1184,7 @@ def _client_with_lane(
         return base.model_copy(update={"name": client_name, "lanes": [lane]})
     return ClientConfig(
         name=client_name,
-        workspace_path=workspace_path or Path("/tmp/ws"),
+        workspace_path=workspace_path or default_path("ws"),
         lanes=[lane],
     )
 
@@ -1457,6 +1471,8 @@ def _arrange(
     attempts: int = 1,
     claimed_at: datetime | None = _CLAIM,
     session: Session | None = None,
+    session_id: str | None = None,
+    ever_spawned: bool = False,
     **row_overrides: object,
 ) -> TicketTask:
     """A claim whose stamp failed: context written, session recorded, row unbound."""
@@ -1467,6 +1483,8 @@ def _arrange(
         ticket_id=_TICKET,
         attempts=attempts,
         claimed_at=claimed_at,
+        session_id=session_id,
+        ever_spawned=ever_spawned,
         **row_overrides,
     )
 
@@ -1546,9 +1564,8 @@ def run_gate_recipes_prefetched(
     *,
     now: datetime,
     config: OrchestratorConfig,
-    deferred: DeferredReconcileJobs | None = None,
 ) -> list[str]:
-    """Capture the plan prefetch from disk, then run and drain ``run_gate_recipes``.
+    """Capture the plan prefetch from disk, then run ``run_gate_recipes``.
 
     Stands in for ``reconcile()``'s lockless plan pre-pass (#2545) followed by
     the in-lock recipe run, for tests that drive ``run_gate_recipes`` directly.
@@ -1561,36 +1578,34 @@ def run_gate_recipes_prefetched(
         config=config,
         probes=probes,
     )
-    return call_and_drain(
-        run_gate_recipes, now=now, config=config, plan_probes=probes, deferred=deferred
-    )
+    return run_gate_recipes(now=now, config=config, plan_probes=probes)
 
 
-def recording_plan_fetch(
+def recording_plan_read(
     calls: list[str], *, body: str | None = None
 ) -> Callable[..., str | None]:
-    """A ``fetch_approved_plan_comment`` stand-in that records each ticket id.
+    """A ``_local_plan_body`` stand-in that records each ticket id.
 
     Returns *body* for every call. Install it at
-    ``cw.reconcile.gate_recipes.fetch_approved_plan_comment`` (the binding
-    ``stub_fetch_plan`` patches).
+    ``cw.reconcile.gate_recipes._local_plan_body`` (the binding
+    ``stub_local_plan`` patches).
     """
 
-    def _fetch(ticket_id: str, **_k: object) -> str | None:
-        calls.append(ticket_id)
+    def _read(task: TicketTask, _client_cfg: object) -> str | None:
+        calls.append(task.ticket_id)
         return body
 
-    return _fetch
+    return _read
 
 
-def forbidden_plan_fetch() -> Callable[..., str | None]:
-    """A ``fetch_approved_plan_comment`` stand-in that fails the test if called."""
+def forbidden_plan_read() -> Callable[..., str | None]:
+    """A ``_local_plan_body`` stand-in that fails the test if called."""
 
-    def _fetch(ticket_id: str, **_k: object) -> str | None:
-        msg = f"the plan-of-record read must not run here (ticket {ticket_id})"
+    def _read(task: TicketTask, _client_cfg: object) -> str | None:
+        msg = f"the plan-of-record read must not run here (ticket {task.ticket_id})"
         raise AssertionError(msg)
 
-    return _fetch
+    return _read
 
 
 # ---------------------------------------------------------------------------
@@ -1645,7 +1660,7 @@ def _mk_local_session(
 
 def _touch_aider_log(worktree: Path) -> None:
     """Leave the empty ``.cw/aider.log`` a real aider launch always leaves (#2512)."""
-    log_path = worktree / AIDER_LOG_RELATIVE_PATH
+    log_path = worktree / ".cw" / "aider.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text("", encoding="utf-8")
 
@@ -1659,6 +1674,7 @@ def _legacy_handle_state(sess: Session) -> CwState:
     """
     raw = CwState(sessions=[sess]).model_dump(mode="json")
     raw["schema_version"] = 18
+    raw["sessions"][0]["origin"] = "daemon"
     del raw["sessions"][0]["local_liveness"]["backend"]
     migrated = migrate_cw_state(raw)
     assert migrated["sessions"][0]["local_liveness"]["backend"] == "aider"
@@ -1718,18 +1734,7 @@ def act_on_local_harvest(
     config: OrchestratorConfig | None = None,
     codex_probes: CleanProbes | None = None,
 ) -> list[str]:
-    """``reconcile()``'s harvest-facts pre-pass, then the local harvest act (#2565).
-
-    Captures the git facts lockless over *state* and *task_by_ticket*'s rows
-    (the act's own task scope), then runs ``_act_on_local_harvest_candidates``
-    with them -- the stand-in for ``reconcile()``'s capture-then-lock, as
-    ``capture_repo_slugs`` is for the review recipes. Capture and act run
-    back to back in this one call, so a caller's ``freeze_time`` covers both.
-    """
-    facts = HarvestFacts()
-    capture_local_harvest_facts(
-        state, list((task_by_ticket or {}).values()), facts=facts
-    )
+    """Run the local harvest act over *candidates* (the in-lock half of reconcile)."""
     return _act_on_local_harvest_candidates(
         state,
         candidates,
@@ -1737,7 +1742,6 @@ def act_on_local_harvest(
         task_by_ticket=task_by_ticket,
         config=config,
         codex_probes=codex_probes,
-        harvest_facts=facts,
     )
 
 

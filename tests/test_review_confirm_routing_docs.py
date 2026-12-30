@@ -85,7 +85,9 @@ def test_the_reason_is_in_the_stage_three_exit_table() -> None:
     row = next(
         line
         for line in _cmd("auto-dev.md").splitlines()
-        if line.startswith("| S3 clean-mode `record-round --kind confirm` decides")
+        if line.startswith(
+            "| S3 clean-mode `record-round` (payload `kind: confirm`) decides"
+        )
     )
     assert f'`blocker.reason: "{REASON}"`' in row
     assert "BLOCKED_ON_USER" in row
@@ -119,7 +121,7 @@ def test_the_confirm_bullet_keeps_its_order_and_qualifies_adjudication() -> None
         bullet,
         "cw review check-voided",
         "cw review converge suppress",
-        "cw review converge record-round --kind confirm",
+        "cw review converge record-round` (payload `kind: confirm`)",
     )
     assert voided < suppress < record_round
     assert "then adjudication unless the previous round was an engine pass" in bullet
@@ -131,7 +133,7 @@ def test_the_engine_pass_sentence_names_only_the_two_pre_steps() -> None:
         sentence,
         "cw review check-voided",
         "cw review converge suppress",
-        "cw review converge record-round --kind confirm",
+        "cw review converge record-round` (payload `kind: confirm`)",
     )
     assert voided < suppress < record_round
     assert "are the only pre-steps" in sentence

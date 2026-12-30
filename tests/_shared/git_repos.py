@@ -6,10 +6,10 @@ plugin. Moved from ``tests/conftest.py`` (#2668).
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -20,7 +20,6 @@ from cw.config import load_state, save_state
 from cw.models import (
     ClientConfig,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
 )
@@ -296,14 +295,24 @@ CAFE_QUOTED = '"caf\\303\\251.py"'
 def write_non_utf8_named_file(repo: Path, content: str = "x\n") -> str:
     """Create a file whose name is not valid UTF-8 and return its ``fsdecode`` name.
 
-    Skips off Linux: macOS (APFS) rejects non-UTF-8 filenames. The returned
-    name carries a lone surrogate; ``os.fsencode`` gives the original bytes back.
+    The returned name carries a lone surrogate. Skip only when the filesystem
+    rejects that byte sequence, which depends on the mount, not the host OS.
     """
-    if sys.platform != "linux":
-        pytest.skip("non-UTF-8 filenames need a Linux filesystem")
     name = os.fsdecode(NON_UTF8_NAME_BYTES)
-    (repo / name).write_text(content, encoding="utf-8")
+    try:
+        (repo / name).write_text(content, encoding="utf-8")
+    except OSError as exc:
+        if exc.errno != errno.EILSEQ:
+            raise
+        pytest.skip("test filesystem rejects non-UTF-8 filenames")
     return name
+
+
+@pytest.fixture
+def non_utf8_filenames(tmp_path: Path) -> None:
+    """Probe beside the test repository without dirtying its working tree."""
+    name = write_non_utf8_named_file(tmp_path)
+    (tmp_path / name).unlink()
 
 
 def replace_dir_with_file(repo: Path, name: str = "pkg") -> None:
@@ -392,6 +401,64 @@ def diverge_origin_default(
     commit_tracked_file(worktree, filename, mine)
     git_in(worktree, "push", "origin", branch)
     push_commit_to_origin(origin, base, side_dir, filename, theirs)
+
+
+#: The branch the self-origin default-branch fixtures check out (#1823).
+DEFAULT_REPO_BRANCH = "dev/1823"
+#: The file both sides of a :func:`conflicting_default_repo` edit.
+DEFAULT_REPO_SHARED_FILE = "shared.txt"
+#: The file only the branch side of a disjoint-churn fixture edits.
+DEFAULT_REPO_BRANCH_ONLY_FILE = "branch_only.txt"
+
+
+def seed_default_repo(make_git_repo: Callable[..., Path], name: str) -> Path:
+    """Self-origin repo carrying both fixture files on ``main``/``origin/main``.
+
+    ``origin`` points at the repo itself, so ``origin/main`` resolves with no
+    network. Moved from ``test_dispatch_branch_freshness.py``'s ``_seed_repo``.
+    """
+    repo = make_git_repo(name)
+    git_in(repo, "remote", "add", "origin", str(repo))
+    commit_tracked_file(repo, DEFAULT_REPO_SHARED_FILE, "one\ntwo\nthree\nfour\nfive\n")
+    commit_tracked_file(repo, DEFAULT_REPO_BRANCH_ONLY_FILE, "base\n")
+    git_in(repo, "fetch", "origin", "main")
+    return repo
+
+
+def behind_default_repo(
+    make_git_repo: Callable[..., Path],
+    name: str,
+    *,
+    branch_file: str,
+    branch_body: str,
+    main_body: str,
+) -> Path:
+    """Repo whose ``dev/1823`` is behind an ``origin/main`` that moved.
+
+    The branch commits *branch_body* to *branch_file*; ``main`` then commits
+    *main_body* to the shared file. ``dev/1823`` is checked out on return.
+    """
+    repo = seed_default_repo(make_git_repo, name)
+    git_in(repo, "checkout", "-b", DEFAULT_REPO_BRANCH)
+    commit_tracked_file(repo, branch_file, branch_body)
+    git_in(repo, "checkout", "main")
+    commit_tracked_file(repo, DEFAULT_REPO_SHARED_FILE, main_body)
+    git_in(repo, "fetch", "origin", "main")
+    git_in(repo, "checkout", DEFAULT_REPO_BRANCH)
+    return repo
+
+
+def conflicting_default_repo(
+    make_git_repo: Callable[..., Path], name: str = "bf"
+) -> Path:
+    """Repo whose ``dev/1823`` conflicts with ``origin/main`` in the shared file."""
+    return behind_default_repo(
+        make_git_repo,
+        name,
+        branch_file=DEFAULT_REPO_SHARED_FILE,
+        branch_body="BRANCH\ntwo\nthree\nfour\nfive\n",
+        main_body="MAIN\ntwo\nthree\nfour\nfive\n",
+    )
 
 
 def leave_conflicting_merge(worktree: Path, base: str = "main") -> None:
@@ -567,10 +634,9 @@ def occupy_worktree(
                 name=f"{client.name}/impl/occupant",
                 client=client.name,
                 purpose=SessionPurpose.IMPL,
-                origin=SessionOrigin.USER,
                 workspace_path=client.workspace_path,
                 worktree_path=worktree,
-                status=SessionStatus.ACTIVE,
+                status=SessionStatus.BACKGROUNDED,
             )
         )
         save_state(state)
@@ -615,7 +681,6 @@ def _vouch_for_roster_worker(client: ClientConfig, short_id: str) -> None:
             name=f"{client.name}/impl/occupant-vouch",
             client=client.name,
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=client.workspace_path,
             worktree_path=None,
             status=SessionStatus.BACKGROUNDED,

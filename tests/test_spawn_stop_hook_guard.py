@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH
-from cw.spawn import _stop_hook_command
+from cw.spawn_hooks import _stop_hook_command
 
 # Representative Stop-hook payload; the guard must pass it through untouched.
 _PAYLOAD = '{"cwd":"/nonexistent","hook_event_name":"Stop"}'

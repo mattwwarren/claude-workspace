@@ -10,7 +10,7 @@ import subprocess
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING, ClassVar, get_args
 
 import pytest
 import yaml
@@ -114,7 +114,6 @@ from cw.models import (
     PrState,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -157,6 +156,7 @@ from tests._shared.git_repos import (
     occupy_worktree,
     tree_fingerprint,
 )
+from tests._shared.review_builders import stub_signed_tracker_comment
 from tests._shared.session_seeding import (
     _make_daemon_session,
     _make_tick_summary,
@@ -166,6 +166,7 @@ from tests._shared.stop_hook_context import _symlink_loop
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
+    from typing import Concatenate
 
     from cw.models import OrchestratorEvent
     from cw.native_daemon import NativeDaemonClient
@@ -189,6 +190,18 @@ def _captured_windows(kwargs: dict[str, object]) -> Mapping[str, datetime]:
         msg = f"dispatch_tick was called without a window mapping: {windows!r}"
         raise TypeError(msg)
     return windows
+
+
+def _hanging_fetch[**P, R](real: Callable[P, R]) -> Callable[P, R]:
+    """Wrap *real* (subprocess.run) so a ``git fetch`` argv times out."""
+
+    def _hang(*args: P.args, **kwargs: P.kwargs) -> R:
+        cmd = args[0]
+        if isinstance(cmd, list) and cmd[:2] == ["git", "fetch"]:
+            raise subprocess.TimeoutExpired(cmd, 1.0)
+        return real(*args, **kwargs)
+
+    return _hang
 
 
 def _stub_review_head_sha(monkeypatch: pytest.MonkeyPatch, sha: str) -> None:
@@ -269,9 +282,10 @@ def test_dispatch_package_submodules_import_without_cycle() -> None:
     assert routing is not None
     assert review_gates is not None
     assert impl_gates is not None
-    assert routing._should_gate_for_unconcluded_finalize_regress_merge is not None
+    # vars() reads the module namespace: these are imports routing does not export.
+    assert vars(routing)["_should_gate_for_unconcluded_finalize_regress_merge"]
     # The two-way pair resolves in both directions at runtime.
-    assert routing._should_gate_for_branch_staleness is not None
+    assert vars(routing)["_should_gate_for_branch_staleness"]
     assert review_gates._park_scope_hint_gate is not None
 
 
@@ -325,7 +339,6 @@ class TestDispatchTickSpawnsSession:
         state = load_state()
         assert len(state.sessions) == 1
         sess = state.sessions[0]
-        assert sess.origin == SessionOrigin.DAEMON
         assert "GEN-100" in sess.name
 
         # Native daemon should have been called
@@ -350,7 +363,7 @@ class TestDispatchTickSpawnsSession:
 
         assert len(daemon.spawn_calls) == 1
         _cwd, prompt = daemon.spawn_calls[0]
-        assert prompt == "/auto-dev-plan GEN-300 --headless"
+        assert prompt.splitlines()[0] == "/auto-dev-plan GEN-300 --headless"
 
     def test_dispatch_tick_links_workers_to_parent(
         self,
@@ -384,7 +397,7 @@ class TestDispatchTickSpawnsSession:
         assert spawned == 2
 
         state = load_state()
-        workers = [s for s in state.sessions if s.origin == SessionOrigin.DAEMON]
+        workers = [s for s in state.sessions if s.id != parent.id]
         assert len(workers) == 2
         for w in workers:
             assert w.parent_session_id == parent.id
@@ -1601,15 +1614,16 @@ class TestConsumeBranchConflictPrecompute:
     ) -> None:
         import cw.dispatch.loop as loop_mod
         import cw.merge_probe as probe_mod
+        from cw._git import run_git
         from cw.dispatch.branch_freshness import has_conflicting_branch
-        from tests.test_dispatch_branch_freshness import _conflicting
+        from tests._shared.git_repos import conflicting_default_repo
 
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
         self._seed(sample_client_config, repo)
         order: list[str] = []
         locked = False
-        real_lock = loop_mod.dev_queue_lock
-        real_git = probe_mod.run_git
+        real_lock = dev_queue_lock
+        real_git = run_git
         real_apply = loop_mod.apply_pending_completions
 
         @contextlib.contextmanager
@@ -1717,9 +1731,9 @@ class TestConsumeBranchConflictPrecompute:
             resolve_conflicting_branches,
         )
         from cw.models import OrchestratorEvent as Event
-        from tests.test_dispatch_branch_freshness import _behind_repo
+        from tests._shared.git_repos import behind_default_repo
 
-        repo = _behind_repo(
+        repo = behind_default_repo(
             make_git_repo,
             "consume",
             branch_file="shared.txt",
@@ -1789,6 +1803,225 @@ class TestConsumeBranchConflictPrecompute:
             assert gated.disposition != BRANCH_STALENESS_GATE_DISPOSITION
 
 
+class TestImplBranchConflictGate:
+    """#4145: an IMPL completion over a conflicting branch parks at IMPL.
+
+    Real self-origin repos; the verdict is computed outside any lock by
+    ``row_branch_conflicts`` and installed, as the consume path and the Stop
+    hook do.
+    """
+
+    _TICKET = "GEN-4145"
+    _IMPL_COMPLETE: ClassVar[dict[str, object]] = {
+        "status": "stage_complete",
+        "stage_reached": "stage2_impl",
+    }
+
+    @staticmethod
+    def _clients(tmp_path: Path) -> dict[str, ClientConfig]:
+        return {
+            "test-client": ClientConfig(
+                name="test-client", workspace_path=tmp_path, default_branch="main"
+            )
+        }
+
+    def _route(
+        self,
+        repo: Path,
+        tmp_path: Path,
+        *,
+        status: str = "stage_complete",
+        last_result: dict[str, object] | None = None,
+        **row: object,
+    ) -> TicketTask:
+        from cw.dispatch import apply_staged_decision
+        from cw.dispatch.branch_freshness import (
+            precomputed_branch_conflicts,
+            row_branch_conflicts,
+        )
+
+        task = _make_ticket_task(
+            ticket_id=self._TICKET,
+            client="test-client",
+            status=QueueItemStatus.RUNNING,
+            stage=Stage.IMPL,
+            worktree_path=repo,
+            **row,
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        clients = self._clients(tmp_path)
+        with precomputed_branch_conflicts(row_branch_conflicts(task, clients)):
+            apply_staged_decision(
+                task,
+                status,
+                last_result if last_result is not None else self._IMPL_COMPLETE,
+                clients,
+            )
+        return task
+
+    def test_a_conflicting_impl_completion_parks_at_impl(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import BRANCH_STALENESS_GATE_DISPOSITION
+        from tests._shared.git_repos import conflicting_default_repo
+
+        task = self._route(conflicting_default_repo(make_git_repo), tmp_path)
+
+        assert (task.status, task.stage, task.disposition) == (
+            QueueItemStatus.BLOCKED_ON_USER,
+            Stage.IMPL,
+            BRANCH_STALENESS_GATE_DISPOSITION,
+        )
+
+    def test_a_clean_impl_completion_advances(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        from tests._shared.git_repos import behind_default_repo
+
+        repo = behind_default_repo(
+            make_git_repo,
+            "impl-clean",
+            branch_file="branch_only.txt",
+            branch_body="branch work\n",
+            main_body="main churn\n",
+        )
+
+        task = self._route(repo, tmp_path)
+
+        assert task.stage == Stage.REVIEW
+        assert task.status == QueueItemStatus.PENDING
+
+    @pytest.mark.parametrize(
+        ("conflicting", "expected"),
+        [
+            pytest.param(
+                True,
+                (QueueItemStatus.BLOCKED_ON_USER, Stage.IMPL, "branch_behind_main"),
+                id="conflict",
+            ),
+            pytest.param(
+                False, (QueueItemStatus.PENDING, Stage.REVIEW, None), id="clean"
+            ),
+        ],
+    )
+    def test_the_consume_path_probes_and_routes_a_stored_completion(
+        self,
+        make_git_repo: Callable[..., Path],
+        tmp_path: Path,
+        conflicting: bool,
+        expected: tuple[QueueItemStatus, Stage, str | None],
+    ) -> None:
+        """No verdict is installed here: ``consume_completed_sessions`` computes
+        its own from the stored row and session."""
+        from tests._shared.git_repos import (
+            behind_default_repo,
+            conflicting_default_repo,
+        )
+        from tests._shared.session_seeding import _seed_sessions
+
+        repo = (
+            conflicting_default_repo(make_git_repo)
+            if conflicting
+            else behind_default_repo(
+                make_git_repo,
+                "impl-consume-clean",
+                branch_file="branch_only.txt",
+                branch_body="branch work\n",
+                main_body="main churn\n",
+            )
+        )
+        write_clients_yaml(self._clients(tmp_path)["test-client"])
+        task = _make_ticket_task(
+            ticket_id=self._TICKET,
+            client="test-client",
+            status=QueueItemStatus.RUNNING,
+            stage=Stage.IMPL,
+            worktree_path=repo,
+            session_id="sess-4145",
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        _seed_sessions(
+            _make_daemon_session(
+                id="sess-4145",
+                name=f"test-client/auto-dev/{self._TICKET}",
+                client="test-client",
+                status=SessionStatus.COMPLETED,
+                worktree_path=repo,
+                last_result=self._IMPL_COMPLETE,
+            )
+        )
+        record_event(
+            OrchestratorEventType.SESSION_COMPLETED,
+            {
+                "ticket_id": self._TICKET,
+                "session_id": "sess-4145",
+                "client": "test-client",
+            },
+        )
+
+        consume_completed_sessions()
+
+        (row,) = load_dev_queue().tasks
+        assert (row.status, row.stage, row.disposition) == expected
+
+    def test_the_stage_walk_parks_at_the_impl_rung(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import BRANCH_STALENESS_GATE_DISPOSITION
+        from tests._shared.git_repos import conflicting_default_repo
+
+        task = self._route(
+            conflicting_default_repo(make_git_repo),
+            tmp_path,
+            status="blocked",
+            last_result={"status": "blocked", "stage_reached": "stage4b_pr_create"},
+        )
+
+        assert (task.status, task.stage, task.disposition) == (
+            QueueItemStatus.BLOCKED_ON_USER,
+            Stage.IMPL,
+            BRANCH_STALENESS_GATE_DISPOSITION,
+        )
+
+    def test_the_unconcluded_merge_gate_keeps_precedence(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import UNCONCLUDED_FINALIZE_REGRESS_MERGE_GATE_DISPOSITION
+        from tests._shared.git_repos import conflicting_default_repo, git_in
+
+        repo = conflicting_default_repo(make_git_repo)
+
+        task = self._route(
+            repo,
+            tmp_path,
+            finalize_regress_branch_head=git_in(repo, "rev-parse", "HEAD"),
+            finalize_regress_merge_conflict_detected=True,
+        )
+
+        assert task.disposition == UNCONCLUDED_FINALIZE_REGRESS_MERGE_GATE_DISPOSITION
+
+    def test_the_incident_row_no_longer_reaches_review(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """FINALIZE aborted its merge and regressed: the flag is False and HEAD
+        is unmoved, so the #2421 gate passes it; the conflict gate parks it."""
+        from cw.dev_queue import BRANCH_STALENESS_GATE_DISPOSITION
+        from tests._shared.git_repos import conflicting_default_repo, git_in
+
+        repo = conflicting_default_repo(make_git_repo)
+
+        task = self._route(
+            repo,
+            tmp_path,
+            stage_high_water=Stage.FINALIZE,
+            finalize_regress_branch_head=git_in(repo, "rev-parse", "HEAD"),
+            finalize_regress_merge_conflict_detected=False,
+        )
+
+        assert task.stage == Stage.IMPL
+        assert task.disposition == BRANCH_STALENESS_GATE_DISPOSITION
+
+
 class TestConsumeReviewTipSweep:
     """#2994: the REVIEW staleness tip check runs before the lock, bounded per tick.
 
@@ -1847,7 +2080,7 @@ class TestConsumeReviewTipSweep:
         monkeypatch.setattr(review_gates, "tolerates_review_move", _must_not_run)
         stub_head(monkeypatch, self.HEAD)
 
-        real_lock = loop_mod.dev_queue_lock
+        real_lock = dev_queue_lock
 
         @contextlib.contextmanager
         def _recording_lock() -> Iterator[None]:
@@ -2146,7 +2379,6 @@ class TestDispatchTickReturnsCount:
             name="test-client/auto-dev/GEN-999",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -2347,7 +2579,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-impl GEN-BYPASS --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-impl GEN-BYPASS --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
@@ -2393,10 +2628,57 @@ class TestDispatchTickAutoBypassesApprovedPlan:
 
         spawned_2 = dispatch_tick(simple_config, native_daemon=daemon).spawned
         assert spawned_2 == 1
-        assert daemon.spawn_calls[1][1] == "/auto-dev-impl GEN-BYPASS --headless"
+        assert (
+            daemon.spawn_calls[1][1].splitlines()[0]
+            == "/auto-dev-impl GEN-BYPASS --headless"
+        )
 
         bypass_events_after = [p for _, p, cid in stage_changed if cid == "GEN-BYPASS"]
         assert len(bypass_events_after) == 1
+
+    def test_plan_stage_claim_no_bypass_when_the_ledger_is_pending(
+        self,
+        sample_client_config: ClientConfig,
+        simple_config: OrchestratorConfig,
+    ) -> None:
+        """A signed-off plan on disk does not skip PLAN while the findings
+        ledger holds an open blocking gap (#4254): the worker still spawns at
+        PLAN, so the codex plan run can clear the ledger."""
+        from cw.plan_ledger import write_ledger
+        from cw.worktree import create_worktree
+        from tests._shared.plan_ledger_builders import make_ledger as _ledger
+        from tests._shared.plan_ledger_builders import make_ledger_finding as _record
+        from tests._shared.review_builders import plan_body
+
+        write_clients_yaml(sample_client_config)
+        branch = f"{sample_client_config.feature_branch_prefix}/GEN-LEDGER"
+        worktree = create_worktree(sample_client_config, branch, allow_dirty_reuse=True)
+        cw_dir = worktree / ".cw"
+        cw_dir.mkdir(parents=True, exist_ok=True)
+        (cw_dir / "plan.md").write_text(plan_body(), encoding="utf-8")
+        digest = write_ledger(
+            _ledger(
+                _record(original_severity="MUST_FIX", effective_severity="MUST_FIX"),
+                ticket_id="GEN-LEDGER",
+                client="test-client",
+            )
+        )
+        add_ticket(
+            TicketTask(
+                ticket_id="GEN-LEDGER", client="test-client", plan_ledger_digest=digest
+            )
+        )
+
+        daemon = FakeNativeDaemonClient()
+        spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
+
+        assert spawned == 1
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-LEDGER --headless"
+        )
+        (running,) = load_dev_queue().running()
+        assert running.stage == Stage.PLAN
 
     def test_plan_stage_claim_no_bypass_when_no_plan_md(
         self,
@@ -2405,30 +2687,20 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Ordinary fresh-ticket path: no .cw/plan.md anywhere -> no bypass,
-        and no network call is added to the common path.
-
-        ``fetch_approved_plan_comment`` is stubbed to raise if called at all:
-        the automatic dispatch call site passes ``allow_tracker_fallback=
-        False``, so the local miss must short-circuit before ever reaching
-        the tracker fallback.
-        """
+        and a signed plan comment on the ticket changes nothing (#4654)."""
         write_clients_yaml(sample_client_config)
 
-        def _fail_if_called(*_args: object, **_kwargs: object) -> str | None:
-            msg = "fetch_approved_plan_comment must not be called on the automatic path"
-            raise AssertionError(msg)
-
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-            _fail_if_called,
-        )
+        stub_signed_tracker_comment(monkeypatch)
         add_ticket(TicketTask(ticket_id="GEN-FRESH", client="test-client"))
 
         daemon = FakeNativeDaemonClient()
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-FRESH --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-FRESH --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
@@ -2456,7 +2728,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-UNSIGNED --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-UNSIGNED --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
@@ -2542,7 +2817,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-REGRESS --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-REGRESS --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
@@ -2589,7 +2867,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-NOIMPL --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-NOIMPL --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
@@ -2648,7 +2929,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-LANENOIMPL --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-LANENOIMPL --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
@@ -2693,7 +2977,7 @@ class TestDispatchTickAutoBypassesApprovedPlan:
             "cw.dev_queue.lifecycle", OrchestratorEventType.TASK_STAGE_CHANGED
         )
 
-        real_load_dev_queue = screening_mod.load_dev_queue
+        real_load_dev_queue = load_dev_queue
         call_count = {"n": 0}
 
         def _fake_load_dev_queue() -> DevQueueStore:
@@ -2712,7 +2996,10 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
 
         assert spawned == 1
-        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-RACE --headless"
+        assert (
+            daemon.spawn_calls[0][1].splitlines()[0]
+            == "/auto-dev-plan GEN-RACE --headless"
+        )
 
         running = load_dev_queue().running()
         assert len(running) == 1
@@ -2807,7 +3094,6 @@ def test_dispatch_tick_reconciles_phantoms_before_counting(
                     name=f"{sample_client_config.name}/auto-dev/TKT-OLD",
                     client=sample_client_config.name,
                     purpose=SessionPurpose.IMPL,
-                    origin=SessionOrigin.DAEMON,
                     status=SessionStatus.ACTIVE,
                     workspace_path=sample_client_config.workspace_path,
                     surface_ref="dead",
@@ -2899,7 +3185,6 @@ def test_crash_revert_respawn_rejects_old_event_completes_new(
                     name=f"{sample_client_config.name}/auto-dev/TKT-RACE",
                     client=sample_client_config.name,
                     purpose=SessionPurpose.IMPL,
-                    origin=SessionOrigin.DAEMON,
                     status=SessionStatus.ACTIVE,
                     workspace_path=sample_client_config.workspace_path,
                     surface_ref="dead",
@@ -5227,7 +5512,9 @@ class TestDispatchCodexCapabilityGate:
         )
         capable = CodexCapabilityDiagnosis(None, "0.144.5")
 
-        def _probe_result(idx: int, diagnosis: CodexCapabilityDiagnosis) -> object:
+        def _probe_result(
+            idx: int, diagnosis: CodexCapabilityDiagnosis
+        ) -> _SpawnOutcome | None:
             dispatch_module._codex_capability_cache.clear()
             monkeypatch.setattr(
                 "cw.dispatch.claim.codex_capability.codex_capability_diagnosis",
@@ -5267,7 +5554,9 @@ def test_dispatch_tick_runs_diagnostics_cleanup_outside_lock(
     def _spy(*, retention_hours: int) -> int:
         captured["retention_hours"] = retention_hours
         captured["lock_held"] = is_rank_held(LockRank.SESSIONS)
-        captured["calls"] = int(captured.get("calls", 0)) + 1
+        calls = captured.get("calls", 0)
+        assert isinstance(calls, int)
+        captured["calls"] = calls + 1
         return 0
 
     monkeypatch.setattr("cw.dispatch.tick.cleanup_expired_diagnostics", _spy)
@@ -5379,9 +5668,8 @@ class TestClaimStampsClaimedAt:
 
     _TICKET = "GEN-2591-claim"
 
-    def _claim(
-        self, client: ClientConfig, config: OrchestratorConfig
-    ) -> TicketTask | None:
+    @staticmethod
+    def _claim(client: ClientConfig, config: OrchestratorConfig) -> TicketTask | None:
         from cw.dispatch.claim import _claim_next_pending
 
         task, _ = _claim_next_pending(
@@ -5398,10 +5686,11 @@ class TestClaimStampsClaimedAt:
         from freezegun import freeze_time
 
         from cw.dispatch.claim import screening
+        from cw.reconcile._shared._reap import resolve_attempt_ceiling
 
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id=self._TICKET, client="test-client"))
-        real_ceiling = screening.resolve_attempt_ceiling
+        real_ceiling = resolve_attempt_ceiling
 
         with freeze_time("2026-10-07 09:00:00") as frozen:
 
@@ -5459,7 +5748,7 @@ class TestClaimStampsLaunchMarker:
 
     _TICKET = "GEN-2615-claim"
     # Reused, not re-implemented: the same claim driver as the v44 tests.
-    _claim = TestClaimStampsClaimedAt._claim
+    _claim = staticmethod(TestClaimStampsClaimedAt._claim)
 
     def test_claim_stores_this_process_marker(
         self,
@@ -6327,7 +6616,6 @@ class TestSpawnCloseRaceRegression:
             name="test-client/auto-dev/RACE-1",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             workspace_path=workspace,
             status=SessionStatus.ACTIVE,
             surface_ref="fake-surface-ref",
@@ -6397,7 +6685,6 @@ class TestAccumulateTaskCost:
             id=session_id,
             name="test-client/auto-dev/GEN-1",
             client="test-client",
-            origin=SessionOrigin.USER,
             workspace_path=Path("/dev/null"),
             surface_ref=None,
             worktree_path=None,
@@ -6804,7 +7091,6 @@ class TestDispatchTickEvents:
             name="test-client/auto-dev/OTHER-1",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -7414,7 +7700,6 @@ class TestDispatchUsageLimitBackoff:
 
         The saved value is a per-client mapping since #1409, keyed by the
         client that actually hit the limit."""
-        import cw.dispatch
 
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id="GEN-UL-PERSIST", client="test-client"))
@@ -7438,7 +7723,7 @@ class TestDispatchUsageLimitBackoff:
 
         # Patch time.sleep so the loop exits on the second tick.
         call_count = 0
-        original_tick = cw.dispatch.loop.dispatch_tick
+        original_tick = dispatch_tick
 
         def one_shot_tick(*args: object, **kwargs: object) -> DispatchTickResult:
             nonlocal call_count
@@ -7498,7 +7783,6 @@ class TestDispatchUsageLimitBackoff:
         a per-tick re-read, this process's in-memory usage_limited_until never
         diverges from what it loaded at startup (empty here), so it would keep
         spawning through another process's active backoff for that client."""
-        import cw.dispatch
 
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id="GEN-1346-XPROC", client="test-client"))
@@ -7508,7 +7792,7 @@ class TestDispatchUsageLimitBackoff:
 
         call_count = 0
         captured: list[Mapping[str, datetime]] = []
-        real_tick = cw.dispatch.loop.dispatch_tick
+        real_tick = dispatch_tick
 
         def observing_tick(*args: object, **kwargs: object) -> DispatchTickResult:
             nonlocal call_count
@@ -7570,7 +7854,7 @@ class TestDispatchUsageLimitBackoff:
 
         call_count = 0
         captured: list[Mapping[str, datetime]] = []
-        real_tick = cw.dispatch.loop.dispatch_tick
+        real_tick = dispatch_tick
 
         def corrupting_tick(*args: object, **kwargs: object) -> DispatchTickResult:
             nonlocal call_count
@@ -7622,8 +7906,6 @@ class TestDispatchUsageLimitBackoff:
         tick 2 spawn normally."""
         from freezegun import freeze_time
 
-        import cw.dispatch
-
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id="GEN-1346-EXPIRE", client="test-client"))
 
@@ -7637,7 +7919,7 @@ class TestDispatchUsageLimitBackoff:
 
             call_count = 0
             captured: list[Mapping[str, datetime]] = []
-            real_tick = cw.dispatch.loop.dispatch_tick
+            real_tick = dispatch_tick
 
             def advancing_tick(*args: object, **kwargs: object) -> DispatchTickResult:
                 nonlocal call_count
@@ -7677,8 +7959,6 @@ class TestDispatchUsageLimitBackoff:
         dispatch.usage_limit_cleared exactly once (#1343 R1)."""
         from freezegun import freeze_time
 
-        import cw.dispatch
-
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id="GEN-1343-CLEARED", client="test-client"))
 
@@ -7691,7 +7971,7 @@ class TestDispatchUsageLimitBackoff:
             merge_and_save_usage_limited_until({"test-client": expiring})
 
             call_count = 0
-            real_tick = cw.dispatch.loop.dispatch_tick
+            real_tick = dispatch_tick
 
             def advancing_tick(*args: object, **kwargs: object) -> DispatchTickResult:
                 nonlocal call_count
@@ -7763,8 +8043,6 @@ class TestDispatchUsageLimitBackoff:
         backoff_seconds (#1343 R2)."""
         from freezegun import freeze_time
 
-        import cw.dispatch
-
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id="GEN-1343-RESTART", client="test-client"))
 
@@ -7779,7 +8057,7 @@ class TestDispatchUsageLimitBackoff:
             merge_and_save_usage_limited_until({"test-client": expiring})
 
             call_count = 0
-            real_tick = cw.dispatch.loop.dispatch_tick
+            real_tick = dispatch_tick
 
             def advancing_tick(*args: object, **kwargs: object) -> DispatchTickResult:
                 nonlocal call_count
@@ -8079,8 +8357,6 @@ class TestUsageLimitResetThreading:
         """run_dispatch_loop saves the parsed reset when usable, else the flat."""
         from freezegun import freeze_time
 
-        import cw.dispatch
-
         write_clients_yaml(sample_client_config)
         add_ticket(TicketTask(ticket_id="GEN-UL-RESET-LOOP", client="test-client"))
 
@@ -8111,9 +8387,7 @@ class TestUsageLimitResetThreading:
             daemon.usage_limit_reset_at = reset_at
 
             call_count = 0
-            original_tick: Callable[..., DispatchTickResult] = (
-                cw.dispatch.loop.dispatch_tick
-            )
+            original_tick: Callable[..., DispatchTickResult] = dispatch_tick
 
             def one_shot_tick(*args: object, **kwargs: object) -> DispatchTickResult:
                 nonlocal call_count
@@ -8669,7 +8943,6 @@ class TestTier2LaneAllocation:
             name="test-client/auto-dev/IMPL-RUNNING",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -8784,7 +9057,6 @@ class TestLaneCapCountingWithBlockedOnUser:
             name="test-client/auto-dev/IMPL-BLOCKED",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -9075,7 +9347,6 @@ class TestLaneCapCountingWithAwaitingSignoff:
             name="test-client/auto-dev/SIGNOFF-2",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -9242,7 +9513,6 @@ def test_opencode_lane_max1_running_holds_slot(
         name="test-client/auto-dev/OC-RUNNING",
         client="test-client",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.ACTIVE,
         workspace_path=sample_client_config.workspace_path,
     )
@@ -9307,7 +9577,6 @@ def test_opencode_lane_max1_blocked_holds_slot(
         name="test-client/auto-dev/OC-BLOCKED",
         client="test-client",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         status=SessionStatus.ACTIVE,
         workspace_path=sample_client_config.workspace_path,
     )
@@ -13252,6 +13521,28 @@ class TestApplyStagedDecision:
         )
         assert resolve_hold_finalize(task_global, clients_no_lane, config_auto) is None
 
+    @pytest.mark.parametrize("lane", [DEFAULT_LANE, "no-such-lane"])
+    def test_resolve_hold_finalize_client_key_sits_between_lane_and_global(
+        self, tmp_path: Path, lane: str
+    ) -> None:
+        """The client's key applies to every lane, declared or not (#4424)."""
+        from cw.dispatch import resolve_hold_finalize
+
+        task = TicketTask(ticket_id="HC1", client="test-client", lane=lane)
+        config_auto = OrchestratorConfig(default_finalize_gate="auto")
+        client = ClientConfig(
+            name="test-client",
+            workspace_path=tmp_path,
+            finalize_gate="manual",
+            lanes=[LaneConfig(name=DEFAULT_LANE)],
+        )
+
+        assert resolve_hold_finalize(task, {client.name: client}, config_auto) == (
+            "manual"
+        )
+        unset = client.model_copy(update={"finalize_gate": None})
+        assert resolve_hold_finalize(task, {unset.name: unset}, config_auto) is None
+
     def test_resolve_hold_finalize_falls_through_for_unknown_client_or_lane(
         self, tmp_path: Path
     ) -> None:
@@ -13428,8 +13719,8 @@ class TestApplyStagedDecision:
         task.signoff = "operator"
         apply_staged_decision(task, "stage_complete", None, self._clients(tmp_path))
 
-        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.status != QueueItemStatus.AWAITING_OPERATOR_SIGNOFF
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.disposition == FINALIZE_GATE_HELD_DISPOSITION
         assert task.stage == Stage.REVIEW
 
@@ -13599,8 +13890,8 @@ class TestApplyStagedDecision:
             self._clients(tmp_path),
         )
 
-        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.status != QueueItemStatus.COMPLETED
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.stage == Stage.FINALIZE
         assert task.disposition == "review_pending_approval"
         assert task.computed_scope_tier == tier
@@ -13627,8 +13918,8 @@ class TestApplyStagedDecision:
             self._clients(tmp_path),
         )
 
-        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.status != QueueItemStatus.COMPLETED
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.stage == Stage.FINALIZE
         assert task.disposition == "review_pending_approval"
         assert task.computed_scope_tier == "small"
@@ -13789,8 +14080,8 @@ class TestApplyStagedDecision:
         task.hold_finalize = "manual"
         apply_staged_decision(task, "stage_complete", None, self._clients(tmp_path))
 
-        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.status != QueueItemStatus.AWAITING_OPERATOR_SIGNOFF
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.disposition == _APPROVAL_GATE_REASON
         assert task.disposition != FINALIZE_GATE_HELD_DISPOSITION
         assert task.stage == Stage.REVIEW
@@ -14750,7 +15041,7 @@ class TestApplyStagedDecision:
         REVIEW->FINALIZE, regress FINALIZE->IMPL]. session_id must still be the
         real value at the moment Rule 5a's regress condition is evaluated.
         """
-        import cw.dispatch
+        from cw.dev_queue.lifecycle import _stage_regress
         from cw.dispatch import apply_staged_decision
 
         stage_changed = capture_events(
@@ -14758,7 +15049,7 @@ class TestApplyStagedDecision:
         )
 
         captured_session_id: list[str | None] = []
-        real_stage_regress = cw.dispatch.routing.stage_failure._stage_regress
+        real_stage_regress = _stage_regress
 
         def _spy_stage_regress(
             task: TicketTask, target_stage: Stage, *, merge_conflict_detected: bool
@@ -15473,25 +15764,17 @@ class TestApplyStagedDecision:
         assert task.disposition != "review_pending_approval"
         assert task.stage == Stage.REVIEW
 
-    def test_codex_review_degraded_document_parks_without_signoff(
+    @pytest.mark.parametrize("role", ["Architecture Reviewer", "Test Reviewer"])
+    @pytest.mark.parametrize("failed", [False, True])
+    def test_codex_review_health_routes_without_signoff(
         self,
         tmp_path: Path,
         make_git_repo: Callable[..., Path],
         monkeypatch: pytest.MonkeyPatch,
+        role: str,
+        failed: bool,
     ) -> None:
-        """#1702 end-to-end: a real degraded reviewer document, run through the
-        UNMODIFIED codex producer, parks at the routing layer.
-
-        Proves the wiring between ``_derive_health``'s real output and the new
-        gate -- not just a hand-built ``last_result`` dict.
-
-        ``reviewer_role="Architecture Reviewer"`` is deliberate post-#1856:
-        the fixture-default "Test Reviewer" role's ``status="degraded"`` is
-        now specifically carved out of health downgrade (see
-        ``test_test_reviewer_only_degraded_document_does_not_park_end_to_end``
-        below), so this park-path regression test pins a role the carve-out
-        does not apply to.
-        """
+        """#4393: a completed review with limitations advances for every role."""
         from cw.codex_review import synthesize_codex_review_result
         from cw.dispatch import apply_staged_decision
         from tests._codex_review_helpers import _task as _codex_task
@@ -15503,7 +15786,7 @@ class TestApplyStagedDecision:
             worktree=worktree,
             documents=[
                 _make_reviewer_doc(
-                    status="degraded", reviewer_role="Architecture Reviewer"
+                    status="failed" if failed else "degraded", reviewer_role=role
                 )
             ],
             failures=[],
@@ -15513,15 +15796,8 @@ class TestApplyStagedDecision:
             default_branch="main",
             fix_loop_enabled=False,
         )
-        # The producer is untouched by this ticket: assert its real output shape
-        # before feeding it through routing.
         assert result.status == "stage_complete"
-        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
-
-        # #2123: the real producer now stamps review.reviewed_sha from the
-        # reviewed_sha passed above, so match the measured HEAD to it — the
-        # staleness gate runs ahead of review-health and would otherwise
-        # preempt the park this test pins.
+        # Match the measured HEAD so the staleness gate does not preempt health.
         assert result.review.reviewed_sha == "sha"
         _stub_review_head_sha(monkeypatch, "sha")
 
@@ -15531,56 +15807,13 @@ class TestApplyStagedDecision:
             task, result.status, result.model_dump(mode="json"), self._clients(tmp_path)
         )
 
-        assert task.status == QueueItemStatus.BLOCKED_ON_USER
-        assert task.disposition == "review_health_gate"
-        assert task.stage == Stage.REVIEW
-
-    def test_test_reviewer_only_degraded_document_does_not_park_end_to_end(
-        self,
-        tmp_path: Path,
-        make_git_repo: Callable[..., Path],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """#1856 AC3 end-to-end: a Test-Reviewer-only ``status="degraded"``
-        document — the read-only-sandbox tax (Test Reviewer cannot start
-        pytest under codex review's read-only sandbox) — must NOT trigger the
-        review-health-gate park. Mirrors
-        ``test_codex_review_degraded_document_parks_without_signoff`` above,
-        but with the fixture-default Test Reviewer role, run through the same
-        real ``synthesize_codex_review_result`` -> ``apply_staged_decision``
-        path.
-        """
-        from cw.codex_review import synthesize_codex_review_result
-        from cw.dispatch import apply_staged_decision
-        from tests._codex_review_helpers import _task as _codex_task
-        from tests._shared.review_builders import _make_diff, _make_reviewer_doc
-
-        worktree = make_git_repo("wt-1856-test-reviewer-only-degraded")
-        result, _verdict = synthesize_codex_review_result(
-            task=_codex_task(),
-            worktree=worktree,
-            documents=[_make_reviewer_doc(status="degraded")],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-1856",
-            default_branch="main",
-            fix_loop_enabled=False,
-        )
-        assert result.health.recommendation == "PROCEED"
-        # #2123: match the measured HEAD to the sha the producer stamped, so
-        # the advance this test asserts is not preempted by the staleness gate.
-        assert result.review.reviewed_sha == "sha"
-        _stub_review_head_sha(monkeypatch, "sha")
-
-        task = self._make_running_task("RHG-E2E-2", stage=Stage.REVIEW)
-        apply_staged_decision(
-            task, result.status, result.model_dump(mode="json"), self._clients(tmp_path)
-        )
-
-        assert task.status == QueueItemStatus.PENDING
-        assert task.stage == Stage.FINALIZE
-        assert task.disposition != "review_health_gate"
+        if failed:
+            assert task.status == QueueItemStatus.BLOCKED_ON_USER
+            assert task.disposition == "review_health_gate"
+            assert task.stage == Stage.REVIEW
+        else:
+            assert task.status == QueueItemStatus.PENDING
+            assert task.stage == Stage.FINALIZE
 
 
 # ---------------------------------------------------------------------------
@@ -15763,7 +15996,8 @@ class TestBranchStalenessGate:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """#1823: the multi-hop stage walk stops at its REVIEW rung."""
+        """#1823: the multi-hop stage walk stops at its first gated rung,
+        which is IMPL since #4145."""
         from cw.dev_queue import BRANCH_STALENESS_GATE_DISPOSITION
         from cw.dispatch import apply_staged_decision
 
@@ -15780,14 +16014,14 @@ class TestBranchStalenessGate:
 
         assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.disposition == BRANCH_STALENESS_GATE_DISPOSITION
-        assert task.stage == Stage.REVIEW  # walk stopped at the REVIEW rung
+        assert task.stage == Stage.IMPL  # walk stopped at the IMPL rung
 
-    def test_impl_stage_staleness_is_not_gated(
+    def test_impl_stage_conflict_is_gated(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The gate is REVIEW-scoped, mirroring all four sibling gates."""
+        """#4145: an IMPL completion over a conflicting branch parks at IMPL."""
         from cw.dispatch import apply_staged_decision
 
         self._set_staleness(monkeypatch, stale=True)
@@ -15800,8 +16034,8 @@ class TestBranchStalenessGate:
             self._clients(tmp_path),
         )
 
-        assert task.disposition != "branch_behind_main"
-        assert task.stage == Stage.REVIEW  # advanced IMPL->REVIEW unattended
+        assert task.disposition == "branch_behind_main"
+        assert task.stage == Stage.IMPL
 
     def test_branch_staleness_gate_disposition_excluded_from_hold_dispositions(
         self,
@@ -16737,14 +16971,18 @@ class TestEmptyDiffGate:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The multi-hop stage walk stops at its REVIEW rung on empty-diff."""
+        """The multi-hop stage walk stops at its REVIEW rung on empty-diff.
+
+        The walk starts at REVIEW: since #4145 a conflicting branch parks at
+        the IMPL rung, before the REVIEW rung this case pins is reached.
+        """
         from cw.dev_queue import EMPTY_DIFF_GATE_DISPOSITION
         from cw.dispatch import apply_staged_decision
 
         self._set_ahead(monkeypatch, ahead=0)
         self._set_staleness(monkeypatch, stale=True)
 
-        task = self._make_running_task("EDG-R3", stage=Stage.IMPL)
+        task = self._make_running_task("EDG-R3", stage=Stage.REVIEW)
         task.session_id = "sess-edg-r3"
         apply_staged_decision(
             task,
@@ -17186,14 +17424,17 @@ class TestUnconcludedFinalizeRegressMergeGate:
         from cw.dispatch.routing import stage_failure as stage_failure_mod
 
         seen: list[Path | None] = []
+        resolve_kwargs: list[dict[str, object]] = []
 
         def _probe(path: Path | None) -> bool | None:
             seen.append(path)
             return measured
 
-        monkeypatch.setattr(
-            stage_failure_mod, "resolve_task_worktree", lambda _t, _c: _STUB_WORKTREE
-        )
+        def _resolve(_t: object, _c: object, **kw: object) -> Path:
+            resolve_kwargs.append(kw)
+            return _STUB_WORKTREE
+
+        monkeypatch.setattr(stage_failure_mod, "resolve_task_worktree", _resolve)
         monkeypatch.setattr(stage_failure_mod, "merge_in_progress", _probe)
         task = self._make_task("UFM-S1", stage=Stage.FINALIZE, marker=None)
         task.stage_base_ref = self._MARKER
@@ -17206,6 +17447,7 @@ class TestUnconcludedFinalizeRegressMergeGate:
 
         assert task.stage == Stage.IMPL
         assert seen == [_STUB_WORKTREE]
+        assert resolve_kwargs == [{"verify_checkout": False}]
         assert task.finalize_regress_branch_head == self._MARKER
         assert task.finalize_regress_merge_conflict_detected is (measured is True)
 
@@ -18846,22 +19088,44 @@ class TestLaneCircuitBreaker:
 def _spy_spawn_outcomes(monkeypatch: pytest.MonkeyPatch) -> list[_SpawnOutcome]:
     """Record every ``_SpawnOutcome`` the lane walk receives (#2502)."""
     from cw.dispatch import lanes as lanes_mod
+    from cw.dispatch.claim.spawn import _spawn_claimed_task
 
-    real = lanes_mod._spawn_claimed_task
     outcomes: list[_SpawnOutcome] = []
+    spy = _recording_outcomes(_spawn_claimed_task, outcomes)
+    monkeypatch.setattr(lanes_mod, "_spawn_claimed_task", spy)
+    return outcomes
 
-    def _spy(task: TicketTask, client: ClientConfig, **kwargs: object) -> _SpawnOutcome:
-        outcome = real(task, client, **kwargs)
+
+def _recording_outcomes[**P](
+    real: Callable[P, _SpawnOutcome], outcomes: list[_SpawnOutcome]
+) -> Callable[P, _SpawnOutcome]:
+    """Wrap *real* so each outcome it returns is also appended to *outcomes*."""
+
+    def _spy(*args: P.args, **kwargs: P.kwargs) -> _SpawnOutcome:
+        outcome = real(*args, **kwargs)
         outcomes.append(outcome)
         return outcome
 
-    monkeypatch.setattr(lanes_mod, "_spawn_claimed_task", _spy)
-    return outcomes
+    return _spy
 
 
 def _raise_oserror(*_args: object, **_kwargs: object) -> None:
     msg = "dev_queue.json unwritable"
     raise OSError(msg)
+
+
+def _failing_first_call[**P](
+    real: Callable[Concatenate[TicketTask, P], None], attempts: list[str]
+) -> Callable[Concatenate[TicketTask, P], None]:
+    """Wrap *real* so its first call raises OSError; record each ticket id."""
+
+    def _flaky(task: TicketTask, /, *args: P.args, **kwargs: P.kwargs) -> None:
+        attempts.append(task.ticket_id)
+        if len(attempts) == 1:
+            _raise_oserror()
+        real(task, *args, **kwargs)
+
+    return _flaky
 
 
 class TestSpawnFailureClassification:
@@ -18895,7 +19159,7 @@ class TestSpawnFailureClassification:
     def _tick_with_raising_daemon(
         self,
         ticket_id: str,
-        exc: BaseException,
+        exc: Exception,
         sample_client_config: ClientConfig,
         breaker_config: OrchestratorConfig,
         monkeypatch: pytest.MonkeyPatch,
@@ -19365,20 +19629,14 @@ class TestPostLaunchSpawnFailure:
     ) -> None:
         """(c2b) The stamp fails once; the handler's one retry binds the row."""
         from cw.dispatch.claim import spawn as claim_spawn
+        from cw.dispatch.claim.claimed_row import _stamp_spawn_success
 
         outcomes, pages = self._arrange(
             sample_client_config, monkeypatch, capture_events
         )
-        real_stamp = claim_spawn._stamp_spawn_success
         attempts: list[str] = []
-
-        def _flaky(task: TicketTask, **kwargs: object) -> None:
-            attempts.append(task.ticket_id)
-            if len(attempts) == 1:
-                _raise_oserror()
-            real_stamp(task, **kwargs)
-
-        monkeypatch.setattr(claim_spawn, "_stamp_spawn_success", _flaky)
+        flaky = _failing_first_call(_stamp_spawn_success, attempts)
+        monkeypatch.setattr(claim_spawn, "_stamp_spawn_success", flaky)
         daemon = FakeNativeDaemonClient()
 
         dispatch_tick(breaker_config, native_daemon=daemon)
@@ -19710,6 +19968,7 @@ class TestStampFailedThenAdopted:
         monkeypatch: pytest.MonkeyPatch,
     ) -> tuple[Session, FakeNativeDaemonClient]:
         from cw.dispatch.claim import spawn as claim_spawn
+        from cw.dispatch.claim.claimed_row import _stamp_spawn_success
         from cw.models import HOOK_CONTEXT_RELATIVE_PATH
 
         write_clients_yaml(client)
@@ -19717,7 +19976,7 @@ class TestStampFailedThenAdopted:
         add_ticket(
             TicketTask(ticket_id=self._TICKET, client="test-client", ever_spawned=False)
         )
-        real_stamp = claim_spawn._stamp_spawn_success
+        real_stamp = _stamp_spawn_success
         monkeypatch.setattr(claim_spawn, "_stamp_spawn_success", _raise_oserror)
         daemon = FakeNativeDaemonClient()
 
@@ -20438,18 +20697,22 @@ class TestRunDispatchLoopStaleDispatchWatchHook:
         )
         order: list[str] = []
 
+        def _register() -> list[str]:
+            order.append("register")
+            return []
+
+        def _release() -> list[str]:
+            order.append("release")
+            return []
+
         monkeypatch.setattr(
-            "cw.dispatch.loop.register_stale_dispatch_watched_prs",
-            lambda: order.append("register") or [],
+            "cw.dispatch.loop.register_stale_dispatch_watched_prs", _register
         )
         monkeypatch.setattr(
             "cw.dispatch.loop.hydrate_pr_states",
             lambda _config: order.append("hydrate"),
         )
-        monkeypatch.setattr(
-            "cw.dispatch.loop.release_stale_gated_tasks",
-            lambda: order.append("release") or [],
-        )
+        monkeypatch.setattr("cw.dispatch.loop.release_stale_gated_tasks", _release)
         run_dispatch_loop(once=True, emit=None)
         assert order == ["register", "hydrate", "release"]
 
@@ -20910,10 +21173,12 @@ class TestRunDispatchLoopStaleClientWatchdogHook:
             "cw.dispatch.gating.usage_limit.reconcile", lambda **_kw: None
         )
         order: list[str] = []
-        monkeypatch.setattr(
-            "cw.dispatch.loop.dispatch_tick",
-            lambda *_a, **_k: (order.append("tick"), DispatchTickResult(spawned=0))[1],
-        )
+
+        def _spy_tick(*_a: object, **_k: object) -> DispatchTickResult:
+            order.append("tick")
+            return DispatchTickResult(spawned=0)
+
+        monkeypatch.setattr("cw.dispatch.loop.dispatch_tick", _spy_tick)
         monkeypatch.setattr(
             "cw.dispatch.loop._notify_stale_clients_with_pending",
             lambda **_kwargs: order.append("watchdog"),
@@ -21046,14 +21311,9 @@ class TestRunDispatchLoopTickFetchGate:
         )
         monkeypatch.setattr("cw.dispatch.loop.time.sleep", lambda _: None)
 
-        real_run = subprocess.run
-
-        def _hang(cmd: object, **kwargs: object) -> object:
-            if isinstance(cmd, list) and cmd[:2] == ["git", "fetch"]:
-                raise subprocess.TimeoutExpired(cmd, 1.0)
-            return real_run(cmd, **kwargs)
-
-        monkeypatch.setattr("cw.worktree._git.subprocess.run", _hang)
+        monkeypatch.setattr(
+            "cw.worktree._git.subprocess.run", _hanging_fetch(subprocess.run)
+        )
         gates: list[TickFetchGate | None] = []
         outcomes: list[type[BaseException]] = []
         ticks = 2
@@ -22529,7 +22789,6 @@ class TestClaimNextPendingStalePr:
             name="test-client/auto-dev/OTHER-1",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -22899,7 +23158,6 @@ class TestClaimNextPendingTrackerMcpGate:
             name="test-client/auto-dev/OTHER-1",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=sample_client_config.workspace_path,
         )
@@ -23106,16 +23364,11 @@ class TestStaleDispatchSentinelRouting:
 def _mixed_ceiling_sessions() -> list[Session]:
     """One DAEMON/USER x every-status x two-client session apiece."""
     sessions: list[Session] = []
-    for i, (status, origin, client) in enumerate(
-        (s, o, c)
-        for s in SessionStatus
-        for o in SessionOrigin
-        for c in ("ceil-client", "other-client")
+    for i, (status, client) in enumerate(
+        (s, c) for s in SessionStatus for c in ("ceil-client", "other-client")
     ):
         sessions.append(
-            _make_daemon_session(
-                id=f"ceil{i:04d}", status=status, origin=origin, client=client
-            )
+            _make_daemon_session(id=f"ceil{i:04d}", status=status, client=client)
         )
     return sessions
 
@@ -23125,9 +23378,7 @@ def _legacy_ceiling_count(sessions: list[Session], name: str) -> int:
     return sum(
         1
         for s in sessions
-        if s.client == name
-        and s.origin == SessionOrigin.DAEMON
-        and s.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
+        if s.client == name and s.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
     )
 
 

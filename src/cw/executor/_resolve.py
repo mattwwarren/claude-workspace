@@ -6,12 +6,10 @@ from typing import TYPE_CHECKING
 
 from cw.executor.codex import CodexExecutor
 from cw.executor.core import ClaudeNativeExecutor
-from cw.executor.local import LocalExecutor
 from cw.executor.opencode import OpencodeExecutor
 from cw.models import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
     ClientConfig,
     Stage,
@@ -109,8 +107,6 @@ def resolve_executor(
 ) -> StageExecutor:
     """Return the executor for task.stage, selected by backend (RFC 0005 E1)."""
     config = resolve_executor_config(task.stage, task, client)
-    if config.backend == LOCAL_BACKEND:
-        return LocalExecutor(config=config)
     if config.backend == CODEX_BACKEND:
         return CodexExecutor(config=config, native_daemon=native_daemon)
     if config.backend == CLAUDE_NATIVE_BACKEND:

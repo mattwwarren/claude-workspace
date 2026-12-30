@@ -42,13 +42,11 @@ from cw.exceptions import (
     UnknownClientError,
 )
 from cw.models import (
-    DEFAULT_AUTO_PURPOSES,
     ClientConfig,
     ConcurrencyOverrides,
     CwState,
     LaneConfig,
     OrchestratorConfig,
-    SessionPurpose,
 )
 
 if TYPE_CHECKING:
@@ -196,11 +194,6 @@ per_client_ceiling: {}
 # max_parallel_clients: null  # uncomment to cap how many clients dispatch per tick
 linear_prefix_map: {}
 reap_policy: signal_only  # default: signal only; set to auto to restore self-healing
-busy_wait_guard_enabled: true  # default: true; false disables cw guard-busy-wait
-busy_wait_guard_repeat_threshold: 3  # default: 3; identical Bash calls before a block
-busy_wait_guard_window_seconds: 300  # default: 300; rolling window for the count above
-subagent_spawn_guard_enabled: true  # default: true; false allows forked/untyped spawns
-background_tool_guard_enabled: true  # default: true; false allows Monitor and bg Bash
 # disallowed_mcp_tools: []  # patterns denied to every DAEMON worker, e.g.
 #   ["mcp__plugin_linear_linear__*"] to block Linear MCP in headless workers.
 #   MIGRATION: github-issues clients that relied on the old automatic Linear
@@ -452,7 +445,7 @@ def mutate_state(
     Invariant: every ``save_state`` call outside ``config.py`` is either
     inside a ``with sessions_lock():`` block **or** in a helper whose
     docstring states the caller must hold the lock (the reconcile pattern).
-    Sites in ``cli.py``, ``session.py``, and ``orchestrate.py`` that cannot
+    Sites in ``cli.py`` and ``orchestrate.py`` that cannot
     use this helper carry a ``# Why not mutate_state:`` comment explaining
     the disqualifying condition (subprocess inside lock, dual-lock, or
     network call).
@@ -622,10 +615,12 @@ def _parse_yaml_text(text: str) -> Any:
 def load_clients() -> dict[str, ClientConfig]:
     """Load client configurations from ~/.config/cw/clients.yaml."""
     path = clients_file()
-    if not path.exists():
-        return {}
+    return parse_clients_text(_read_config_text(path), path) if path.exists() else {}
 
-    raw = _parse_yaml_text(_read_config_text(path))
+
+def parse_clients_text(text: str, path: Path) -> dict[str, ClientConfig]:
+    """Parse and validate a ``clients.yaml`` document; *path* only names it."""
+    raw = _parse_yaml_text(text)
     if raw is None:
         return {}
     if not isinstance(raw, dict):
@@ -717,9 +712,10 @@ def load_state() -> CwState:
         return CwState.model_validate(raw)
 
 
-def save_state(state: CwState) -> None:
+def save_state(state: CwState, *, retirement_confirmation: str | None = None) -> None:
     """Persist session state to disk atomically.
 
+    The caller owns sessions_lock. This function never acquires it.
     On the first write over a legacy-schema file, copies the pre-migration
     bytes to ``.sessions.json.0.x-backup`` before overwriting (#2951). The
     backup is decided from the on-disk file, so it holds for any writer.
@@ -728,6 +724,9 @@ def save_state(state: CwState) -> None:
         path = state_file()
         refuse_real_state_write(path)
         state_dir().mkdir(parents=True, exist_ok=True)
+        _state_backup.backup_retired_sessions(
+            path, confirmation=retirement_confirmation
+        )
         _state_backup.backup_legacy_state(path)
         atomic_write_text(path, state.model_dump_json(indent=2))
 
@@ -894,9 +893,6 @@ def show_config() -> None:
         else:
             click.echo(f"    path:   {client.workspace_path}")
             click.echo(f"    branch: {client.default_branch}")
-        if client.auto_purposes != DEFAULT_AUTO_PURPOSES:
-            purposes_str = ", ".join(p.value for p in client.auto_purposes)
-            click.echo(f"    purposes: {purposes_str}")
         if client.worktree_base:
             click.echo(f"    worktrees: {client.worktree_base}")
 
@@ -916,29 +912,15 @@ def _is_git_repo(path: Path) -> bool:
         return result.returncode == 0
 
 
-_VALID_PURPOSES = frozenset(p.value for p in SessionPurpose)
-
-
-def _validate_purposes(purposes: list[str]) -> None:
-    """Validate that all purpose strings are known SessionPurpose values."""
-    for p in purposes:
-        if p not in _VALID_PURPOSES:
-            valid = ", ".join(sorted(_VALID_PURPOSES))
-            msg = f"Invalid purpose '{p}'. Valid purposes: {valid}"
-            raise CwError(msg)
-
-
 def _validate_init_inputs(
     name: str,
     workspace_path: Path,
     default_branch: str,
-    auto_purposes: list[str] | None,
 ) -> None:
     """Validate all inputs for init_client.
 
-    Performs format validation (name, branch, purposes) and filesystem
-    checks (directory exists, git repository). The git check invokes
-    a subprocess.
+    Performs format validation (name, branch) and filesystem checks
+    (directory exists, git repository). The git check invokes a subprocess.
     """
     if not _SAFE_CLIENT_NAME.match(name):
         msg = (
@@ -954,9 +936,6 @@ def _validate_init_inputs(
         )
         raise CwError(msg)
 
-    if auto_purposes:
-        _validate_purposes(auto_purposes)
-
     if not workspace_path.is_dir():
         msg = f"Path does not exist or is not a directory: {workspace_path}"
         raise CwError(msg)
@@ -971,16 +950,22 @@ def init_client(
     workspace_path: Path,
     *,
     default_branch: str = "main",
-    auto_purposes: list[str] | None = None,
     bounded: bool = False,
+    before_write: Callable[[], Callable[[], None]] | None = None,
+    after_write: Callable[[bytes], None] | None = None,
 ) -> None:
     """Add a new client to clients.yaml.
 
     Validates inputs, creates config dir/file if needed, and uses
     ruamel.yaml round-trip parsing to preserve existing comments. *bounded*
     is forwarded to :func:`clients_lock` (``cw init`` passes ``True``).
+
+    Both callbacks run under the lock. *before_write* runs after the
+    duplicate-name check and returns an undo, called if the client is then not
+    written; raising from it refuses the registration. *after_write* receives
+    the exact bytes written to clients.yaml.
     """
-    _validate_init_inputs(name, workspace_path, default_branch, auto_purposes)
+    _validate_init_inputs(name, workspace_path, default_branch)
 
     # Ensure config dir exists
     config_dir().mkdir(parents=True, exist_ok=True)
@@ -1017,13 +1002,10 @@ def init_client(
         entry = CommentedMap()
         entry["workspace_path"] = str(workspace_path)
         entry["default_branch"] = default_branch
-        if auto_purposes:
-            entry["auto_purposes"] = auto_purposes
 
         clients_map[name] = entry
 
-        buf = StringIO()
-        rt.dump(doc, buf)
+        undo = before_write() if before_write is not None else None
         # Why: guarded here (immediately before the content write) rather than
         # before config_dir().mkdir()/clients_lock() above, unlike the other
         # refuse_real_state_write call sites. A pre-guard escape only costs an
@@ -1032,5 +1014,14 @@ def init_client(
         # exists to prevent — so closing the lock-acquisition window wasn't
         # judged worth the larger, differently-shaped change of guarding
         # every *_lock() context manager. See GitHub #1017 plan decision.
-        refuse_real_state_write(clients_path)
-        atomic_write_text(clients_path, buf.getvalue())
+        try:
+            buf = StringIO()
+            rt.dump(doc, buf)
+            refuse_real_state_write(clients_path)
+            atomic_write_text(clients_path, buf.getvalue())
+        except BaseException:
+            if undo is not None:
+                undo()
+            raise
+        if after_write is not None:
+            after_write(buf.getvalue().encode("utf-8"))

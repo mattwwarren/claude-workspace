@@ -531,6 +531,24 @@ class TestConverge:
             for line in friction
         )
 
+    def test_failed_confirm_cannot_converge_on_resume(self, wt: Path) -> None:
+        """#4393: a failed document still means the diff went unread."""
+
+        def failed_role(role: str) -> ClaudeRunResult:
+            doc = _doc_json(role=role, status="failed")
+            return ClaudeRunResult(0, review_envelope(doc), "")
+
+        client = _client(wt)
+        runner = RoleAwareClaudeRunner(failed_role)
+        first = _apply(wt, client, runner)
+        replay = _resume(wt, client, runner)
+        assert replay is not None
+        for outcome in (first, replay):
+            assert outcome.result.blocker is not None
+            assert "failed_role:" in (outcome.result.blocker.details or "")
+            assert outcome.result.review.converged is False
+        assert _ledger(wt).last_clean_sha is None
+
     def test_only_the_five_fields_are_merged(self, wt: Path) -> None:
         result, verdict = _codex(wt)
         before = result.review.model_copy(update={"fix_cycles_used": 2})
@@ -832,6 +850,30 @@ class TestLedgerStates:
             line.startswith("review_round_")
             for line in outcome.result.friction_highlights
         )
+
+    def test_a_reset_native_ledger_is_not_refused_as_foreign(self, wt: Path) -> None:
+        """Another ticket's native ledger is reset to a fresh codex one, not parked."""
+        write_ledger(
+            wt, fresh_ledger(ticket_id="T-other", loop_backend="claude-native")
+        )
+        outcome = _apply(wt, _client(wt), RoleAwareClaudeRunner(_clean_role))
+        assert outcome.result.blocker is None
+        persisted = _ledger(wt)
+        assert persisted.ticket_id == "T-1"
+        assert persisted.loop_backend == "codex"
+        assert len(persisted.reset_history) == 1
+
+    def test_a_codex_ledger_restamped_by_a_native_init_is_still_accepted(
+        self, wt: Path
+    ) -> None:
+        """A native ``converge init`` restamps the field; its codex loop round stays."""
+        ledger = _codex_ledger(wt, (live_merge_base(wt), [round_finding()]))
+        write_ledger(wt, ledger.model_copy(update={"loop_backend": "claude-native"}))
+        outcome = _apply(wt, _client(wt), RoleAwareClaudeRunner(_clean_role))
+        assert outcome.result.blocker is None
+        persisted = _ledger(wt)
+        assert persisted.status == "converged"
+        assert persisted.loop_backend == "codex"
 
 
 # ---------------------------------------------------------------------------

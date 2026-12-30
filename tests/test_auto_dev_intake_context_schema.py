@@ -3,28 +3,25 @@
 Two contracts live here:
 
 - #1794: each comment is ``{author, created_at, body}``, not a bare body string.
-- #2700: the ticket text is keyed ``ticket_title``/``ticket_body``. The two
-  Python readers (``_load_ticket_context``, ``build_task_message``) read those
-  keys; the tests below render the context from the real renderer and drive
-  both real readers with it, so a key rename on either side fails here.
+- #2700: the ticket text is keyed ``ticket_title``/``ticket_body``. The one
+  Python reader (the codex_review context loader ``_load_ticket_context`` in
+  ``src/cw/codex_review/_context/core.py``) reads those keys; the tests below
+  render the context from the real renderer and drive the real reader with it,
+  so a key rename on either side fails here.
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from cw.codex_review import _load_ticket_context
 from cw.codex_review._context import _prepare_review_pass
-from cw.codex_runner import FakeCodexRunner
-from cw.local_runner import TASK_CONTEXT_RELATIVE_PATH, build_task_message
 from cw.ticket_snapshot import render_context
 from tests._codex_review_helpers import _task
 from tests._shared.git_repos import git_in
 from tests._shared.ticket_context import make_snapshot, write_context_json
 from tests._shared.workflow_text import _cmd
-from tests.test_check_impl_guard_staleness import _run
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -112,21 +109,6 @@ def test_codex_review_reader_loads_intake_example(tmp_path: Path) -> None:
     assert body in ticket_text
 
 
-def test_local_runner_reader_loads_intake_example(tmp_path: Path) -> None:
-    example = _example_context()
-    title = _example_text(example, "ticket_title")
-    body = _example_text(example, "ticket_body")
-    write_context_json(tmp_path, example)
-    (tmp_path / ".cw" / "plan.md").write_text("plan content", encoding="utf-8")
-
-    build_task_message(tmp_path)
-
-    context = (tmp_path / TASK_CONTEXT_RELATIVE_PATH).read_text(encoding="utf-8")
-    assert "## Ticket:" in context
-    assert title in context
-    assert body in context
-
-
 def test_example_comment_entry_shape() -> None:
     """Superset: the T1 fields are additive; the three reader keys stay (R5)."""
     entry = _example_comment(_example_context())
@@ -147,33 +129,6 @@ def test_rendered_file_pins_all_seven_2700_keys_by_name() -> None:
         assert key in example
 
 
-def test_example_comment_shape_accepted_by_staleness_script(tmp_path: Path) -> None:
-    """The context.json comment shape (snake_case ``created_at``) is read by
-    the impl-guard staleness script, not silently skipped."""
-    # The captured comments include agent-marked ones, which the script skips by
-    # design (#2438); the operator-authored capture is the one this shape must reach.
-    comments = _example_context()["comments"]
-    assert isinstance(comments, list)
-    entry = dict(
-        next(
-            c
-            for c in comments
-            if isinstance(c, dict)
-            and "<!-- cw-agent-authored -->" not in str(c["body"])
-        )
-    )
-    entry["created_at"] = _STALE_COMMENT_AT
-    comments_file = tmp_path / "comments.json"
-    comments_file.write_text(json.dumps([entry]), encoding="utf-8")
-
-    code, verdict = _run(
-        "--head-commit-at", _HEAD_COMMIT_AT, "--comments-file", str(comments_file)
-    )
-
-    assert code == 0
-    assert verdict["stale"] is True
-
-
 def test_intake_example_adds_product_manager_to_small_tier_roster(
     make_git_repo: Callable[[str], Path],
 ) -> None:
@@ -190,8 +145,6 @@ def test_intake_example_adds_product_manager_to_small_tier_roster(
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id="s-intake-roster",
     )
 
     assert prepared.roles == _SMALL_TIER_WITH_TICKET
@@ -212,8 +165,28 @@ def test_roster_without_context_json_omits_product_manager(
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id="s-no-context-roster",
     )
 
     assert prepared.roles == _SMALL_TIER_NO_TICKET
+
+
+def test_intake_runs_the_helper_with_json() -> None:
+    content = _cmd("auto-dev-intake.md")
+    assert "cw ticket snapshot <n> -c <client> --json\n" in content
+    assert "cw ticket snapshot <ID> -c <client> --json --from-json -" in content
+
+
+def test_intake_helper_failure_blocks_whatever_the_fetch_warning_says() -> None:
+    """#4599: no continue branch, unlike a comments fetch that only warned."""
+    content = _cmd("auto-dev-intake.md")
+    start = content.index("**Reading the result.**")
+    paragraph = content[start : content.index("\n", start)]
+    assert "`recorded: false` is not an error" in paragraph
+    assert (
+        "is `ticket helper failed`, whatever the comments-fetch WARN below says about"
+        " continuing: exit `blocked`"
+    ) in paragraph
+    assert '`blocker.reason: "ticket_helper_failed"`' in paragraph
+    assert "`cw dev-queue resolve <ticket> -c <client>`" in paragraph
+    assert "`cw dev-queue approve <ticket> -c <client>`" in paragraph
+    assert "A free-text ticket has no comments and runs nothing" in paragraph

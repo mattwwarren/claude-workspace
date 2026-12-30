@@ -17,17 +17,15 @@ from cw.codex_review import (
     run_review,
 )
 from cw.codex_review import core as codex_review_core
-from cw.codex_review._capability import _build_probe_argv
-from cw.codex_runner import CodexRunResult, FakeCodexRunner
+from cw.codex_runner import CodexRunResult
 from cw.events import read_events
-from cw.models import SandboxMode
 from cw.models.enums import OrchestratorEventType
+from cw.read_only_guard import TurnOwner
 from cw.review_convergence import unread_from_verdict
 from cw.review_finding_dispositions import (
     FindingDisposition,
     _disposition_key,
 )
-from cw.review_markers import RefusedDisposition
 from tests._cli_review_helpers import CLAIM_ROW1_CANDIDATE, CLAIM_ROW1_RECORDED
 from tests._codex_review_helpers import (
     _all_ok,
@@ -45,7 +43,6 @@ from tests._codex_review_helpers import (
 )
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.review_builders import _make_reviewer_doc
-from tests.test_review_adjudication import _make_voided_finding
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -67,8 +64,6 @@ def test_run_review_threads_session_id_and_reasoning_effort_to_run_codex_role(
 
     monkeypatch.setattr("cw.codex_review._roles._run_codex_role", _spy_run_codex_role)
     run_review(
-        # One queued result for the cold-cache filesystem-capability probe
-        # (#1709); _run_codex_role is monkeypatched, so no role consumes a slot.
         runner=_SequencedRunner([_ok_result()]),
         task=_task(),
         worktree=worktree,
@@ -84,8 +79,43 @@ def test_run_review_threads_session_id_and_reasoning_effort_to_run_codex_role(
     assert captured["reasoning_effort"] == "max"
 
 
+def test_run_review_owns_every_role_guard_as_the_task(
+    make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4249: tolerated paths and the recovery-ref list reach each role's owner."""
+    worktree = make_git_repo("wt-run-review-owner")
+    owners: list[object] = []
+
+    def _spy_run_codex_role(**kwargs: object) -> tuple[object, object, object, object]:
+        owners.append(kwargs["owner"])
+        return _make_reviewer_doc(), None, {}, []
+
+    monkeypatch.setattr("cw.codex_review._roles._run_codex_role", _spy_run_codex_role)
+    refs: list[str] = []
+    run_review(
+        runner=_SequencedRunner([_ok_result()]),
+        task=_task(),
+        worktree=worktree,
+        default_branch="main",
+        base_branch="main",
+        model=None,
+        reasoning_effort=None,
+        wall_clock_budget_seconds=None,
+        session_id="sess-owner",
+        fix_loop_enabled=False,
+        tolerated=frozenset({"notes/"}),
+        recovery_refs=refs,
+    )
+    assert owners
+    for owner in owners:
+        assert isinstance(owner, TurnOwner)
+        assert owner.ticket_id == _task().ticket_id
+        assert owner.tolerated == frozenset({"notes/"})
+        assert owner.recovery_refs is refs
+
+
 # ---------------------------------------------------------------------------
-# reviewer_sandbox_mode reaches the probe and every role (#1767)
+# Every role inherits the host policy
 # ---------------------------------------------------------------------------
 
 
@@ -98,23 +128,20 @@ def _argvs(runner: _SequencedRunner) -> list[list[str]]:
     return argvs
 
 
-def _assert_all_in_mode(argvs: list[list[str]], mode: str) -> None:
+def _assert_all_carry_the_policy(argvs: list[list[str]]) -> None:
     assert argvs
     for argv in argvs:
-        idx = argv.index("--sandbox")
-        assert argv[idx : idx + 4] == ["--sandbox", mode, "-c", "approval_policy=never"]
+        assert not any(a.startswith("approval_policy=") for a in argv)
+        assert "--sandbox" not in argv
 
 
-class TestRunReviewSandboxMode:
-    def test_unsharded_run_review_threads_the_mode_to_probe_and_roles(
+class TestRunReviewExecPolicy:
+    def test_unsharded_run_review_inherits_policy_for_roles(
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
-        repo = make_git_repo("wt-run-review-mode")
+        repo = make_git_repo("wt-run-review-policy")
         git_in(repo, "checkout", "-b", "feature")
         commit_tracked_file(repo, "mod.py", "def broken():\n")
-        # A cold cache for the workspace-write fingerprint: the probe takes
-        # the first slot, then one slot per role (an ``_ok_result`` stdout
-        # carries no sentinel, which is a determinate "incapable" verdict).
         runner = _SequencedRunner([_ok_result() for _ in range(8)])
         run_review(
             runner=runner,
@@ -125,24 +152,21 @@ class TestRunReviewSandboxMode:
             model=None,
             reasoning_effort=None,
             wall_clock_budget_seconds=None,
-            session_id="s-run-review-mode",
+            session_id="s-run-review-policy",
             fix_loop_enabled=False,
-            reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
         )
         argvs = _argvs(runner)
-        assert argvs[0] == _build_probe_argv(SandboxMode.WORKSPACE_WRITE)
         assert len(argvs) > 1
-        _assert_all_in_mode(argvs, "workspace-write")
+        assert all("--output-schema" in argv for argv in argvs)
+        _assert_all_carry_the_policy(argvs)
 
-    def test_sharded_run_review_threads_the_mode_to_every_shard(
+    def test_sharded_run_review_inherits_policy_for_every_shard(
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
-        repo = _large_diff_repo(make_git_repo, "wt-shard-mode")
-        setup = _sharded_setup(repo, "s-shard-mode")
+        repo = _large_diff_repo(make_git_repo, "wt-shard-policy")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
-        # _sharded_setup warmed the read-only fingerprint only, so the
-        # workspace-write probe takes the first slot.
-        runner = _SequencedRunner([_ok_result(), *_all_ok(roles, shards)])
+        runner = _SequencedRunner(_all_ok(roles, shards))
         _result, verdict = run_review(
             runner=runner,
             task=_task(),
@@ -152,60 +176,15 @@ class TestRunReviewSandboxMode:
             model=None,
             reasoning_effort=None,
             wall_clock_budget_seconds=None,
-            session_id="s-shard-mode",
+            session_id="s-shard-policy",
             fix_loop_enabled=False,
             max_prompt_chars=setup.limit,
-            reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
         )
         argvs = _argvs(runner)
-        assert len(argvs) == 1 + len(roles) * shards
-        assert argvs[0] == _build_probe_argv(SandboxMode.WORKSPACE_WRITE)
-        _assert_all_in_mode(argvs, "workspace-write")
+        assert len(argvs) == len(roles) * shards
+        _assert_all_carry_the_policy(argvs)
         assert verdict is not None
         assert verdict.shards
-
-    def test_run_prepared_roles_threads_the_mode_unsharded(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        repo = make_git_repo("wt-prepared-mode")
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepared-mode",
-        )
-        runner = _SequencedRunner([_ok_result(role) for role in prepared.roles])
-        codex_review_core.run_prepared_roles(
-            prepared,
-            runner=runner,
-            worktree=repo,
-            model=None,
-            reasoning_effort=None,
-            wall_clock_budget_seconds=None,
-            session_id="s-prepared-mode",
-            max_prompt_chars=None,
-            reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-        )
-        _assert_all_in_mode(_argvs(runner), "workspace-write")
-
-    def test_prepare_review_pass_probes_in_the_requested_mode(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        repo = make_git_repo("wt-prepare-mode")
-        runner = FakeCodexRunner()
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=runner,
-            session_id="s-prepare-mode",
-            reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-        )
-        assert runner.calls[0]["argv"] == _build_probe_argv(SandboxMode.WORKSPACE_WRITE)
-        assert prepared.capability.fingerprint.sandbox_mode == "workspace-write"
 
 
 # ---------------------------------------------------------------------------
@@ -227,15 +206,11 @@ class TestPrepareReviewPass:
         git_in(repo, "add", "mod.py")
         git_in(repo, "commit", "-m", "add mod.py")
 
-        # This throwaway pass also warms the #1709 capability cache, so the
-        # real run_review below gets a cache hit and spends no runner slot.
         prepared = _prepare_review_pass(
             _task(),
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare-run",
         )
         results = [_ok_result() for _ in prepared.roles]
         results[0] = _ok_result(
@@ -270,64 +245,6 @@ class TestPrepareReviewPass:
         assert prepared.review_config is not None
         assert verdict.review_config == prepared.review_config
 
-    def test_run_review_threads_prepared_voided_findings_into_synthesis(
-        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # #1814: same passthrough shape as the #1773 assertion above, for the
-        # voided-findings hop. Covers core.py's own
-        # prepared.voided_findings -> synthesize_codex_review_result threading;
-        # the suppression function itself is unit-tested elsewhere.
-        repo = make_git_repo("wt-prepare-voided-run")
-        git_in(repo, "checkout", "-b", "feature")
-        (repo / "mod.py").write_text("def broken():\n", encoding="utf-8")
-        git_in(repo, "add", "mod.py")
-        git_in(repo, "commit", "-m", "add mod.py")
-
-        monkeypatch.setattr(
-            "cw.codex_review._context.core._load_voided_findings",
-            lambda *_a, **_kw: [
-                _make_voided_finding(
-                    severity="MUST_FIX",
-                    file="mod.py",
-                    summary="Bug here",
-                    evidence="def broken():",
-                )
-            ],
-        )
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-voided-run",
-        )
-        results = [_ok_result() for _ in prepared.roles]
-        results[0] = _ok_result(
-            findings=[
-                _finding_payload(
-                    severity="MUST_FIX", file="mod.py", line_start=1, line_end=1
-                )
-            ]
-        )
-        result, verdict = run_review(
-            runner=_SequencedRunner(results),
-            task=_task(),
-            worktree=repo,
-            default_branch="main",
-            base_branch="main",
-            model=None,
-            reasoning_effort=None,
-            wall_clock_budget_seconds=None,
-            session_id="sess-voided-run",
-            fix_loop_enabled=False,
-        )
-
-        assert verdict is not None
-        assert verdict.blocking is False
-        assert result.status == "stage_complete"
-        assert [af.disposition for af in verdict.accepted] == ["rejected"]
-
     def test_run_review_threads_prepared_finding_dispositions_into_synthesis(
         self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -344,34 +261,29 @@ class TestPrepareReviewPass:
         key = _disposition_key("mod.py", "Bug here")
         assert key is not None
         monkeypatch.setattr(
-            "cw.codex_review._context.core._load_finding_dispositions",
-            lambda *_a, **_kw: (
-                {
-                    key: FindingDisposition(
-                        outcome="REJECTED",
-                        rationale="settled in an earlier round",
-                        recorded_at="2026-08-16T00:00:00Z",
-                        # #2210 round 2: only a fully-provenanced record is
-                        # applied, so the fixture carries what the writer
-                        # records.
-                        actor="mattwwarren",
-                        # #2232: the sha this pass reviews, i.e. "settled
-                        # against exactly this code". This case is about the
-                        # ledger reaching synthesis, not about drift.
-                        reviewed_sha=git_in(repo, "rev-parse", "HEAD"),
-                        summary="Bug here",
-                    )
-                },
-                [],
-            ),
+            "cw.codex_review._context.core._current_finding_dispositions",
+            lambda _task: {
+                key: FindingDisposition(
+                    outcome="REJECTED",
+                    rationale="settled in an earlier round",
+                    recorded_at="2026-08-16T00:00:00Z",
+                    # #2210 round 2: only a fully-provenanced record is
+                    # applied, so the fixture carries what the writer
+                    # records.
+                    actor="mattwwarren",
+                    # #2232: the sha this pass reviews, i.e. "settled
+                    # against exactly this code". This case is about the
+                    # ledger reaching synthesis, not about drift.
+                    reviewed_sha=git_in(repo, "rev-parse", "HEAD"),
+                    summary="Bug here",
+                )
+            },
         )
         prepared = _prepare_review_pass(
             _task(),
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-dispositions-run",
         )
         assert prepared.finding_dispositions
         results = [_ok_result() for _ in prepared.roles]
@@ -400,62 +312,6 @@ class TestPrepareReviewPass:
         assert result.status == "stage_complete"
         assert [af.disposition for af in verdict.accepted] == ["rejected"]
 
-    def test_run_review_threads_refused_marker_records_onto_the_verdict(
-        self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # #2210 round 3: a marker record refused at parse time is not in the
-        # ledger, so it rides beside it (prepared.refused_dispositions ->
-        # synthesize_codex_review_result) to reach the verdict. The finding it
-        # tried to silence keeps blocking.
-        repo = make_git_repo("wt-prepare-dispositions-refused")
-        git_in(repo, "checkout", "-b", "feature")
-        (repo / "mod.py").write_text("def broken():\n", encoding="utf-8")
-        git_in(repo, "add", "mod.py")
-        git_in(repo, "commit", "-m", "add mod.py")
-
-        key = _disposition_key("mod.py", "Bug here")
-        assert key is not None
-        refused = [RefusedDisposition(key=key, missing=["actor"])]
-        monkeypatch.setattr(
-            "cw.codex_review._context.core._load_finding_dispositions",
-            lambda *_a, **_kw: ({}, refused),
-        )
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-dispositions-refused",
-        )
-        assert prepared.refused_dispositions == refused
-        results = [_ok_result() for _ in prepared.roles]
-        results[0] = _ok_result(
-            findings=[
-                _finding_payload(
-                    severity="MUST_FIX", file="mod.py", line_start=1, line_end=1
-                )
-            ]
-        )
-        result, verdict = run_review(
-            runner=_SequencedRunner(results),
-            task=_task(),
-            worktree=repo,
-            default_branch="main",
-            base_branch="main",
-            model=None,
-            reasoning_effort=None,
-            wall_clock_budget_seconds=None,
-            session_id="sess-dispositions-refused",
-            fix_loop_enabled=False,
-        )
-
-        assert verdict is not None
-        assert verdict.blocking is True
-        assert verdict.refused_dispositions == refused
-        assert result.blocker is not None
-        assert "Disposition records refused" in result.blocker.details
-
     def _reworded_run(
         self,
         repo: Path,
@@ -469,32 +325,27 @@ class TestPrepareReviewPass:
         key = _disposition_key("mod.py", CLAIM_ROW1_RECORDED)
         assert key is not None
         monkeypatch.setattr(
-            "cw.codex_review._context.core._load_finding_dispositions",
-            lambda *_a, **_kw: (
-                {
-                    key: FindingDisposition(
-                        outcome="REJECTED",
-                        rationale="settled in an earlier round",
-                        recorded_at="2026-08-16T00:00:00Z",
-                        actor="mattwwarren",
-                        # #2232: the sha this pass reviews. These cases are
-                        # about the claim tier's gate, not drift, so the
-                        # record says the code has not moved and the drift
-                        # check short-circuits without shelling out.
-                        reviewed_sha=git_in(repo, "rev-parse", "HEAD"),
-                        summary=CLAIM_ROW1_RECORDED,
-                    )
-                },
-                [],
-            ),
+            "cw.codex_review._context.core._current_finding_dispositions",
+            lambda _task: {
+                key: FindingDisposition(
+                    outcome="REJECTED",
+                    rationale="settled in an earlier round",
+                    recorded_at="2026-08-16T00:00:00Z",
+                    actor="mattwwarren",
+                    # #2232: the sha this pass reviews. These cases are
+                    # about the claim tier's gate, not drift, so the
+                    # record says the code has not moved and the drift
+                    # check short-circuits without shelling out.
+                    reviewed_sha=git_in(repo, "rev-parse", "HEAD"),
+                    summary=CLAIM_ROW1_RECORDED,
+                )
+            },
         )
         prepared = _prepare_review_pass(
             _task(),
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id=session_id,
         )
         results = [_ok_result() for _ in prepared.roles]
         results[0] = _ok_result(
@@ -612,14 +463,11 @@ def test_run_review_threads_metrics_onto_verdict_agents_run(
     git_in(repo, "add", "mod.py")
     git_in(repo, "commit", "-m", "add mod.py")
 
-    # Warms the #1709 capability cache; run_review below is then a cache hit.
     prepared = _prepare_review_pass(
         _task(),
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id="s-run-review-metrics",
     )
     jsonl = _AUDIT_FIXTURE.read_text(encoding="utf-8")
     runner = _SequencedRunner([_ok_result(stdout=jsonl) for _ in prepared.roles])
@@ -669,8 +517,6 @@ def _run_review_with(
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id=session_id,
     )
     runner = _SequencedRunner([_ok_result() for _ in prepared.roles])
     return run_review(
@@ -705,8 +551,6 @@ def test_run_review_forwards_no_suppression_by_default(
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id="s-sup-default",
     )
     run_review(
         runner=_SequencedRunner([_ok_result() for _ in prepared.roles]),
@@ -773,7 +617,7 @@ class TestShardedRunReview:
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-shard-run")
-        setup = _sharded_setup(repo, "s-shard-run")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
         runner = _SequencedRunner(_all_ok(roles, shards))
 
@@ -798,7 +642,7 @@ class TestShardedRunReview:
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-shard-dirty")
-        setup = _sharded_setup(repo, "s-shard-dirty")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
         target = setup.plans[1].files[0]
         results = _all_ok(roles, shards)
@@ -818,7 +662,7 @@ class TestShardedRunReview:
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-shard-partial")
-        setup = _sharded_setup(repo, "s-shard-partial")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
         results = _all_ok(roles, shards)
         results[len(roles)] = CodexRunResult(returncode=1, stdout="", stderr="boom")
@@ -838,7 +682,7 @@ class TestShardedRunReview:
     ) -> None:
         """Phase 1 item 3b: the accepted duplicate on a failure path."""
         repo = _large_diff_repo(make_git_repo, "wt-shard-dup")
-        setup = _sharded_setup(repo, "s-shard-dup")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
         results = _all_ok(roles, shards)
         results[0] = _ok_result(
@@ -863,7 +707,7 @@ class TestShardedRunReview:
         self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-shard-budget")
-        setup = _sharded_setup(repo, "s-shard-budget")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
         runner = _SequencedRunner(_all_ok(roles, shards))
         budget = 3600
@@ -893,7 +737,7 @@ class TestShardedRunReview:
         self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-shard-spent")
-        setup = _sharded_setup(repo, "s-shard-spent")
+        setup = _sharded_setup(repo)
         roles = setup.prepared.roles
         # Only the first shard's calls can run: the stepping clock spends the
         # whole budget before the second shard asks for its share.
@@ -924,8 +768,6 @@ class TestShardedRunReview:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-huge",
         )
         overhead, costs = _shard_limit_inputs(prepared)
         small = max(cost for path, cost in costs.items() if path != "huge/blob.py")
@@ -949,8 +791,6 @@ class TestShardedRunReview:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-none",
         )
         planned: list[object] = []
         monkeypatch.setattr(
@@ -976,8 +816,6 @@ class TestShardedRunReview:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-fits",
         )
         runner = _SequencedRunner([_ok_result(role) for role in prepared.roles])
 

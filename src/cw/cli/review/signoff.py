@@ -26,9 +26,8 @@ from cw.cli.review.attestation import (
     _WORKTREE_HELP,
     CONTEXT_RELATIVE_PATH,
     attestation_verdict,
-    live_client,
-    raw_attestation,
 )
+from cw.cli.review.attestation_context import live_client, raw_attestation
 from cw.cli.review.check_approval import _guard_root, _string_field
 from cw.cli.review.converge import read_context
 from cw.models.client import CLIENT_CONTEXT_KEY

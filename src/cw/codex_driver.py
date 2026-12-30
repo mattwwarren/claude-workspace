@@ -130,8 +130,6 @@ def run_codex_review_stage(
         sess_name=session.name,
         config_model=executor_config.model,
         config_reasoning_effort=executor_config.reasoning_effort,
-        config_reviewer_sandbox_mode=executor_config.reviewer_sandbox_mode,
-        config_fix_sandbox_mode=executor_config.fix_sandbox_mode,
         usage=usage,
     )
 
@@ -149,8 +147,8 @@ def run_codex_plan_stage(
     :func:`run_codex_review_stage` does. *wall_clock_budget_seconds* is
     accepted for the shared CLI signature and ignored: no cw timer bounds the
     PLAN turn or its review stations (ADR-0014). Only the PLAN stage's model
-    and reasoning effort are read from its executor config; the turn's
-    read-only sandbox is fixed, not configured.
+    and reasoning effort are read from its executor config; cw passes no
+    ``--sandbox`` (#4253), so no sandbox is configured.
     """
     del wall_clock_budget_seconds
     session, client, task, worktree, executor_config = _load_stage_run(
@@ -182,10 +180,9 @@ def run_codex_impl_stage(
     Re-derives the run from the persisted RUNNING row and session, as
     :func:`run_codex_plan_stage` does. *wall_clock_budget_seconds* is accepted
     for the shared CLI signature and ignored: no cw timer bounds the IMPL turn
-    (ADR-0014). The IMPL stage's model, reasoning effort and
-    ``fix_sandbox_mode`` are read from its executor config: the turn edits
-    files, so it runs under the lane's write-capable sandbox, while PLAN, the
-    review stations and tracker IO stay read-only.
+    (ADR-0014). The IMPL stage's model and reasoning effort are read from its
+    executor config. The turn edits files in the sandbox the developer's codex
+    configuration selects (cw passes no ``--sandbox``, #4253).
     """
     del wall_clock_budget_seconds
     session, client, task, worktree, executor_config = _load_stage_run(
@@ -201,7 +198,6 @@ def run_codex_impl_stage(
         sess_name=session.name,
         model=executor_config.model,
         reasoning_effort=executor_config.reasoning_effort,
-        sandbox_mode=executor_config.fix_sandbox_mode,
         usage=usage,
     )
 
@@ -218,8 +214,8 @@ def run_codex_finalize_stage(
     #3062 (RFC 0018 C3). Re-derives the run from the persisted RUNNING row and
     session, as :func:`run_codex_impl_stage` does. *wall_clock_budget_seconds*
     is accepted for the shared CLI signature and ignored (ADR-0014). Only the
-    FINALIZE stage's model and reasoning effort are read: the turn is
-    read-only, so ``fix_sandbox_mode`` does not apply.
+    FINALIZE stage's model and reasoning effort are read; cw passes no
+    ``--sandbox`` (#4253).
     """
     del wall_clock_budget_seconds
     session, client, task, worktree, executor_config = _load_stage_run(

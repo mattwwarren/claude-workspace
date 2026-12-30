@@ -207,11 +207,9 @@ def review_dispositions(
     unparseable renders AGE as '?' rather than failing the listing.
 
     This reads the dev-queue row's ledger: `cw review settle` writes it
-    directly (#2701), and each review pass also folds in any marker comment it
-    could read from a GitHub ticket thread. It is NOT a live fetch of the
-    ticket thread, so a marker posted on a GitHub ticket that no review pass
-    has read yet will not appear here; a settle recorded through the CLI
-    appears immediately. Same snapshot-of-the-row convention as `cw dev-queue
+    directly (#2701), and so does `cw review converge operator-settle` (#4654).
+    A marker posted as a ticket comment settles nothing and never appears here.
+    Same snapshot-of-the-row convention as `cw dev-queue
     tasks`.
     """
     config = load_effective_config()

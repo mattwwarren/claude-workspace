@@ -392,29 +392,41 @@ class WorktreeOccupiedError(WorktreeError):
         self.reason = reason
 
 
+class WorktreeSetupError(CwError):
+    """A client's ``worktree_setup`` command failed or could not run (#4445).
+
+    Deliberately not a :class:`WorktreeError`: the lane circuit breaker counts
+    those, and this failure parks its one row instead. The message is stamped
+    as the park's breadcrumbs, so it never carries command output.
+    """
+
+    __slots__ = ()
+
+
+class WorktreeSetupClaimLostError(CwError):
+    """The row was cancelled or claimed again while ``worktree_setup`` ran (#4445).
+
+    Another process owns the row's state now, so the dispatch claim path spawns
+    nothing and leaves the row as it is.
+    """
+
+    __slots__ = ()
+
+
 class HookContextConflictError(CwError):
     """Hook-context injection refused to overwrite a worktree's existing state.
 
-    Two functionally distinct raise reasons, both from
-    :func:`cw.spawn._write_hook_context`:
+    The existing
+    ``.claude/cw-context.json`` references a session that is still
+    non-terminal in cw state, so its hook context must not be stolen
+    (issue #427 fix 2).
 
-    1. **USER-origin settings conflict** — a user-owned
-       ``.claude/settings.local.json`` already exists in the worktree. The
-       user-managed file must not be silently clobbered with the cw Stop-hook
-       template; callers (Phase C of multiplexer-removal) route this to a
-       clean failure mode rather than overwriting.
-    2. **DAEMON-origin live-session conflict** — the worktree's existing
-       ``.claude/cw-context.json`` references a session that is still
-       non-terminal in cw state, so its hook context must not be stolen
-       (issue #427 fix 2).
-
-    Only reason 2 supplies ``conflicting_session_id`` — the id of the session
+    The exception supplies ``conflicting_session_id`` — the id of the session
     that blocks the reuse. The dispatch claim path stamps it onto the owning
     task so concierge recipe 1 can refuse to requeue a row it already proved
-    cannot spawn until that session is closed (GitHub #1674). It stays None
-    for reason 1, whose raise site has no session to name.
+    cannot spawn until that session is closed (GitHub #1674).
 
-    ``genuinely_live`` (#2077) is True only for reason 2, and only when the
+    ``genuinely_live`` (#2077) is True only when the
     raise site independently corroborated the conflicting session's liveness
     via :func:`cw.worktree.live_home_reason` (a live session or daemon worker
     is actually homed on the worktree), not merely its non-terminal status in
@@ -451,6 +463,18 @@ class RemoteRefUnresolvedError(CwError):
     BLOCKED_ON_USER with the action list retained. The split matters because
     since #2075 the generic path charges no attempt, so a ref that can never
     resolve would otherwise loop review -> failed dispatch -> review forever.
+    """
+
+    __slots__ = ()
+
+
+class BaseMergeConflictError(CwError):
+    """Merging the base branch into a fix-loop branch would conflict.
+
+    Raised by ``cw.reconcile.review_recipes.fix_agent._probe_default_merge``
+    when ``origin/<base>`` conflicts with the worktree. Nothing is merged. A
+    typed subclass so ``cw.reconcile.fix_dispatch`` parks the row
+    ``fix_dispatch_merge_conflict`` instead of the generic clear-and-revert.
     """
 
     __slots__ = ()
@@ -574,8 +598,9 @@ class SpawnUnregisteredError(CwError):
     After ``claude --bg`` returns a short session id, cw polls the daemon
     roster to verify the supervisor actually adopted the worker. When the id
     is absent after the polling window elapses, this error is raised instead
-    of leaving a phantom RUNNING session that burns a 30-minute idle cycle
-    before the watchdog reaps it.
+    of leaving a phantom RUNNING session for reconcile to find: under the
+    default ``reap_policy: signal_only`` that only proposes a reap and parks
+    the task for the operator.
 
     The caller (dispatch loop) handles it the same as any broad spawn
     failure: revert the task to PENDING for retry. A distinct
@@ -594,7 +619,7 @@ class WorkerLaunchedError(CwError):
     transcript, the parent lookup, or the ``sessions.json`` write.
     :class:`SpawnUnregisteredError` is the one exception: it stays a backend
     failure. Also raised by the fire-and-forget spawn skeleton
-    (``cw.executor.core``, codex, opencode and aider) when reading the
+    (``cw.executor.core``, codex and opencode; formerly aider too) when reading the
     launched process's start time or storing its liveness handle fails
     (#2592). The worker is live when this is raised, so it is the opposite of
     that error and of :class:`DisclaimerNotAcceptedError`, which both mean no
@@ -658,6 +683,27 @@ class AmbiguousSessionIdentifierError(CwError):
         super().__init__("\n".join(lines))
         self.identifier = identifier
         self.candidates = tuple(candidates)
+
+
+class SessionCallerError(CwError):
+    """The process asking for a session's inbox is not provably that session (#4606).
+
+    ``code`` is the stable reason the MCP tools return as ``error``; ``detail``
+    is the sentence shown beside it and never carries message content.
+    """
+
+    __slots__ = ("code", "detail")
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+        self.detail = detail
+
+
+class UnknownInboxMessageError(CwError):
+    """An acknowledgement named a message id the session's inbox does not hold."""
+
+    __slots__ = ()
 
 
 class DuplicatedHunkError(CwError):

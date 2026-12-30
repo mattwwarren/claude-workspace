@@ -7,6 +7,7 @@ Moved from ``tests/conftest.py`` (#2668).
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -38,6 +39,19 @@ _COMMANDS_ROOT = _REPO_ROOT / ".claude" / "commands"
 
 # Root of the repo-tracked skill prose, backing the shared ``_skill`` reader.
 _SKILLS_ROOT = _REPO_ROOT / ".claude" / "skills"
+
+
+# Root of the repo-tracked subagent definitions, backing ``_agent_frontmatter``.
+_AGENTS_ROOT = _REPO_ROOT / ".claude" / "agents"
+
+
+def _agent_frontmatter(name: str) -> dict[str, object]:
+    """Return the parsed YAML frontmatter of ``.claude/agents/<name>``."""
+    content = (_AGENTS_ROOT / name).read_text(encoding="utf-8")
+    _, frontmatter, _ = content.split("---", 2)
+    parsed = yaml.safe_load(frontmatter)
+    assert isinstance(parsed, dict)
+    return parsed
 
 
 def _iter_src_files() -> list[Path]:
@@ -308,3 +322,33 @@ def _bash_fences(content: str) -> list[str]:
             fences.append("\n".join(body))
         index += 1
     return fences
+
+
+# Prose roots scanned by the worker-bash-fence lints (#3029, #4062): every
+# skill, command and agent markdown file a dispatched worker may copy from.
+_PROSE_ROOTS = ("commands", "skills", "agents")
+
+
+def _prose_files() -> list[Path]:
+    claude = _REPO_ROOT / ".claude"
+    return sorted(
+        path for root in _PROSE_ROOTS for path in (claude / root).rglob("*.md")
+    )
+
+
+def yaml_fence_containing(content: str, needle: str) -> dict[str, Any]:
+    """Parse the one ```yaml fenced block in *content* that contains *needle*.
+
+    Hoisted from ``tests/test_models.py``'s CONFIG_REFERENCE pin (#3976) once
+    ``tests/test_orchestrator_channel_docs.py`` needed the same parse for
+    ``docs/operator-channel.md``. Fails unless exactly one block matches.
+    """
+    fences = re.findall(r"```yaml\n(.*?)\n```", content, re.DOTALL)
+    matching = [fence for fence in fences if needle in fence]
+    assert len(matching) == 1, (
+        f"expected exactly one fenced yaml block containing {needle!r},"
+        f" found {len(matching)}"
+    )
+    parsed = yaml.safe_load(matching[0])
+    assert isinstance(parsed, dict)
+    return parsed

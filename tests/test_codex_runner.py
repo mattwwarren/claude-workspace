@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
@@ -15,6 +16,8 @@ from cw.codex_runner import (
     FakeCodexRunner,
     RealCodexJobRunner,
     RealCodexRunner,
+    _reasoning_effort_argv,
+    build_codex_exec_argv,
     build_codex_run_argv,
     build_codex_run_env,
 )
@@ -22,6 +25,63 @@ from cw.worktree import resolve_worker_tmpdir
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+# ---------------------------------------------------------------------------
+# build_codex_exec_argv: the one ``codex exec`` launch builder (#4594)
+# ---------------------------------------------------------------------------
+
+
+class TestBuildCodexExecArgv:
+    def test_bare(self) -> None:
+        assert build_codex_exec_argv(model=None, reasoning_effort=None) == [
+            "codex",
+            "exec",
+            "--json",
+            "--ephemeral",
+        ]
+
+    def test_every_argument_in_its_pinned_order(self, tmp_path: Path) -> None:
+        schema, output = tmp_path / "s.json", tmp_path / "o.json"
+        argv = build_codex_exec_argv(
+            model="gpt-5",
+            reasoning_effort="max",
+            schema_path=schema,
+            output_path=output,
+            add_dir="/scratch",
+        )
+        assert argv == [
+            "codex",
+            "exec",
+            "--json",
+            "--ephemeral",
+            "-c",
+            "model_reasoning_effort=max",
+            "--output-schema",
+            str(schema),
+            "-o",
+            str(output),
+            "-m",
+            "gpt-5",
+            "--add-dir",
+            "/scratch",
+        ]
+
+    def test_a_turn_that_keeps_its_rollout_omits_ephemeral(self) -> None:
+        argv = build_codex_exec_argv(model="m", reasoning_effort=None, ephemeral=False)
+        assert argv == ["codex", "exec", "--json", "-m", "m"]
+
+    def test_add_dir_without_a_model(self) -> None:
+        argv = build_codex_exec_argv(
+            model=None, reasoning_effort=None, add_dir="/scratch"
+        )
+        assert argv[-2:] == ["--add-dir", "/scratch"]
+        assert "-m" not in argv
+
+    def test_the_none_level_is_an_explicit_pin(self) -> None:
+        # "none" is a real codex level, distinct from the unpinned None.
+        assert _reasoning_effort_argv("none") == ["-c", "model_reasoning_effort=none"]
+        assert _reasoning_effort_argv(None) == []
 
 
 # ---------------------------------------------------------------------------
@@ -202,6 +262,33 @@ def test_run_codex_timeout(tmp_path: Path) -> None:
     assert result.timed_out is True
 
 
+def test_run_codex_timeout_closes_pipes_and_reaps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A timed-out run closes all three pipes and reaps its child (#4350)."""
+    import subprocess
+
+    real_popen = subprocess.Popen
+    spawned: list[Any] = []
+
+    def _recording_popen(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        proc = real_popen(argv, *args, **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", _recording_popen)
+    result = RealCodexRunner().run(tmp_path, ["sleep", "60"], 0, stdin="x")
+    assert result.timed_out is True
+    (proc,) = spawned
+    assert proc.returncode is not None
+    assert proc.stdin is not None
+    assert proc.stdout is not None
+    assert proc.stderr is not None
+    assert proc.stdin.closed
+    assert proc.stdout.closed
+    assert proc.stderr.closed
+
+
 def test_real_runner_reads_output_file(tmp_path: Path) -> None:
     """RealCodexRunner.run() reads the file at the argv '-o' path after exit."""
     output_path = tmp_path / "output.json"
@@ -244,3 +331,39 @@ def test_real_runner_no_stdin_is_backward_compatible(tmp_path: Path) -> None:
     result = runner.run(tmp_path, ["cat"], None)
     assert result.returncode == 0
     assert result.stdout == ""
+
+
+def test_real_runner_redacts_stderr_before_the_4000_cut(tmp_path: Path) -> None:
+    """A token straddling the 4000-character cut leaves no value fragment (#4043)."""
+    token = "ghp_" + "a" * 36
+    script = "import sys; sys.stderr.write(" + repr(token + "x" * 3980) + ")"
+    result = RealCodexRunner().run(tmp_path, [sys.executable, "-c", script], 30)
+    assert "aaaa" not in result.stderr
+    assert "<redacted>" in result.stderr
+
+
+class TestRealRunnerWithholdsNextLineValues:
+    """A value on the line after a bare marker is withheld before the cut (#4043)."""
+
+    def test_next_line_multi_word_value_never_reaches_the_result(
+        self, tmp_path: Path
+    ) -> None:
+        # A real subprocess writes a bare marker then a multi-word value. Redaction
+        # alone consumes only the first word of the value; withholding removes all.
+        script = (
+            "import sys; sys.stderr.write('token:\\nalpha beta gamma\\n');"
+            "sys.stderr.flush()"
+        )
+        result = RealCodexRunner().run(tmp_path, [sys.executable, "-c", script], 30)
+        assert "beta" not in result.stderr
+        assert "gamma" not in result.stderr
+        assert "withheld" in result.stderr
+
+
+def test_real_runner_withholds_escaped_json_before_cut(tmp_path: Path) -> None:
+    stderr = r"{\"password\": \"" + "X" * 4050 + r"\"}"
+    script = "import sys; sys.stderr.write(" + repr(stderr) + ")"
+    result = RealCodexRunner().run(tmp_path, [sys.executable, "-c", script], 30)
+    assert result.returncode == 0
+    assert "XXXX" not in result.stderr
+    assert "withheld" in result.stderr

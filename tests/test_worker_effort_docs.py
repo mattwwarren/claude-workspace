@@ -1,8 +1,8 @@
 """Doc conformance for ``worker_effort`` (#2350).
 
 Pins the operator-facing strings: the CONFIG_REFERENCE field row and gating
-sentence, the cost-control example, and the README row. Needles are matched
-after :func:`_norm`, so line wrapping does not matter.
+sentence, and the cost-control example. Needles are matched after :func:`_norm`,
+so line wrapping does not matter.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from tests._shared.workflow_text import _norm
 
 _ROOT = Path(__file__).resolve().parent.parent
 _CONFIG = _ROOT / "config" / "CONFIG_REFERENCE.md"
-_README = _ROOT / "README.md"
 
 _GATING = (
     "The default applies to full model ids starting `claude-opus-5-5`, "
@@ -52,8 +51,3 @@ def test_config_reference_cost_control_has_effort_example() -> None:
 
 def test_config_reference_states_gating_sentence() -> None:
     assert _norm(_GATING) in _norm(_CONFIG.read_text(encoding="utf-8"))
-
-
-def test_readme_row_mentions_worker_effort_and_inherit() -> None:
-    row = _row(_README.read_text(encoding="utf-8"), "worker_effort")
-    assert "`inherit`" in row

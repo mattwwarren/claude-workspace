@@ -35,7 +35,12 @@ from cw.dev_queue.scope_drift_guard import (
 )
 from cw.dev_queue.storage import dev_queue_lock
 from cw.events import inbox_path, read_events, record_event
-from cw.models import OrchestratorEventType, QueueItemStatus, Stage
+from cw.models import (
+    DevQueueStore,
+    OrchestratorEventType,
+    QueueItemStatus,
+    Stage,
+)
 from cw.models.events import PrState
 from cw.review_adjudication import Adjudication, apply_adjudication
 from cw.review_convergence import (
@@ -58,6 +63,7 @@ from tests._review_convergence_helpers import (
     engine_pass_ledger,
 )
 from tests._shared.scope_grant_builders import drift_details
+from tests._shared.scope_park_builders import write_confirm_ledger
 from tests._ticket_view_helpers import (
     ACME,
     ACME_TICKET,
@@ -71,7 +77,6 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import IO
 
-    from cw.models import DevQueueStore
     from cw.review_convergence import ConvergenceLedger
     from cw.review_findings import ReviewVerdict
 
@@ -114,53 +119,7 @@ def isolated_park(
         stage_reached="stage2_impl",
     ).model_dump(mode="json")
     seed_queue([task], sessions=[session])
-    ledger_path = worktree / ".cw/review-convergence.json"
-    ledger_path.parent.mkdir(parents=True)
-    ledger_path.write_text(
-        json.dumps(
-            {
-                "ticket_id": ACME_TICKET,
-                "fork_point": "f" * 40,
-                "max_cycles": 2,
-                "loop_backend": "codex",
-                "confirm_backend": "claude",
-                "checkpoint_3a_sha": _HEAD,
-                "status": "stopped",
-                "stop_reason": "confirm_must_fix",
-                "stop_identities": [
-                    {
-                        "severity": "MUST_FIX",
-                        "file": "src/widget.py",
-                        "summary_normalized": "Cover the widget",
-                    }
-                ],
-                "rounds": [
-                    {
-                        "round": 2,
-                        "kind": "confirm",
-                        "backend": "claude",
-                        "reviewed_sha": _HEAD,
-                        "new_accepted": 1,
-                        "new_fix": 1,
-                        "new_operator_action": 0,
-                        "new_settled": 0,
-                        "resurfaced_settled": 0,
-                        "clean": False,
-                        "roster": [],
-                        "recorded_at": "2026-01-01T00:00:00Z",
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    verdict = engine_confirm_verdict(
-        must_fix=["Cover the widget"], sha=_HEAD, file="src/widget.py"
-    )
-    save_round_verdict(ledger_path, 2, verdict)
-    ledger = load_ledger(ledger_path)
-    assert ledger is not None
-    save_ledger(ledger_path, bind_confirm_verdict(ledger, 2, verdict))
+    ledger_path = write_confirm_ledger(worktree, _HEAD, ticket_id=ACME_TICKET)
     remote: dict[str, object] = {
         "headRefName": _BRANCH,
         "headRefOid": _HEAD,
@@ -1312,10 +1271,15 @@ def _assert_grant_settle_order(
     ledger = load_ledger(ledger_path)
     assert ledger is not None
     assert len(ledger.settled) == 1
+    # The reject is recorded on the row too (#4654); nothing else of it moved.
+    store = load_dev_queue()
+    (record,) = store.tasks[0].finding_dispositions.values()
+    assert record.outcome == "REJECTED"
     if fail_audit:
-        assert dev_queue_file().read_bytes() == queue_before
+        store.tasks[0].finding_dispositions = {}
+        assert store == DevQueueStore.model_validate_json(queue_before)
     else:
-        assert len(load_dev_queue().tasks[0].scope_grants) == 1
+        assert len(store.tasks[0].scope_grants) == 1
     assert [event.type for event in read_events()] == [
         OrchestratorEventType.TASK_TRANSITION,
         (

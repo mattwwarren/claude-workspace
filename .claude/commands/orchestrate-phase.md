@@ -102,4 +102,4 @@ Works with existing workflow:
 - **`/plan-to-issues`** - Creates issues that orchestration consumes
 - **`/start-issue`** - Detects orchestration state and prompts to resume
 - **`/review-standard`** - Called during post-review stage
-- **`/session-done`** - Updates orchestration checkpoints
+- Save the current orchestration checkpoint before ending the session.

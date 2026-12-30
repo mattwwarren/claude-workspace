@@ -30,6 +30,7 @@ from cw.doctor._shared import (
 from cw.doctor.agent_spec_drift import _check_agent_spec_drift
 from cw.doctor.bindings import _check_bindings
 from cw.doctor.capabilities import _check_base_backend, _check_harness_capabilities
+from cw.doctor.codex_capability import _check_codex_capability
 from cw.doctor.codex_fix_loop import _check_codex_fix_loop
 from cw.doctor.commit_hook import _check_commit_hook, _check_hook_install_python
 from cw.doctor.config_checks import (
@@ -63,6 +64,7 @@ from cw.doctor.loop_health import (
     _check_timed_out_merged,
 )
 from cw.doctor.merge_gate import _check_merge_gate_disabled
+from cw.doctor.outbox_undelivered import _check_outbox_undelivered
 from cw.doctor.pending_skip_wedge import _check_wedge_pending_worktree_occupied
 from cw.doctor.repo_bare import _check_repo_bare
 from cw.doctor.review_convergence import _check_review_convergence
@@ -81,7 +83,6 @@ from cw.doctor.user_level_hooks import _check_user_level_stop_hook
 from cw.doctor.versions import (
     _check_bypass_disclaimer,
     _check_claude_version,
-    _check_codex_capability,
     _check_cw_deps,
     _check_cw_deps_drift,
     _check_cw_version,
@@ -103,6 +104,7 @@ from cw.doctor.wedge import (
 )
 from cw.doctor.worker_tmp_fallback import _check_worker_tmp_fallback
 from cw.doctor.worker_tmpdir import _check_worker_tmpdir_scope
+from cw.doctor.worktree_setup import _check_worktree_setup_failures
 from cw.exceptions import CwError
 from cw.reconcile import ticket_id_for_session
 
@@ -393,6 +395,7 @@ def _client_config_checks(clients: dict[str, ClientConfig]) -> list[CheckResult]
         *_check_commit_hook(clients),
         *_check_repo_bare(clients),
         *_check_hook_install_python(clients),
+        *_check_worktree_setup_failures(clients),
     ]
 
 
@@ -477,13 +480,15 @@ def run_doctor(
     report.checks.append(_check_cw_deps_drift())
     report.checks.append(_check_skills_commands_drift())
     report.checks.append(_check_user_level_stop_hook())
-    report.checks.append(_check_codex_capability())
+    report.checks.append(_check_codex_capability(_clients))
     report.checks.append(_check_daemon_reachable())
     report.checks.append(_check_ssh_key_loaded())
     report.checks.extend(_check_loop_health())
     report.checks.extend(_check_loop_liveness())
     report.checks.append(_check_loop_code_identity())
-    report.checks.extend([_check_inbox_size(), _check_event_archives()])
+    report.checks.extend(
+        [_check_inbox_size(), _check_event_archives(), *_check_outbox_undelivered()]
+    )
     report.checks.extend(
         [_check_sessions_size(), _check_lock_holds(), _check_sessions_auto_prune()]
     )

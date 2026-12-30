@@ -30,12 +30,18 @@ pytest.register_assert_rewrite("tests._shared")
 pytest_plugins = [
     "tests._session_home",
     "tests._git_sandbox",
+    "tests._ci_shard_plugin",
     "tests._shared.lock_helpers",
     "tests._shared.autouse_isolation",
     "tests._shared.session_guards",
+    "tests._shared.integration_files",
     "tests._shared.git_repos",
+    "tests._shared.gate_job_fixtures",
     "tests._shared.daemon_fakes",
     "tests._shared.dispatch_fixtures",
     "tests._shared.step25_gates",
     "tests._shared.engine_round_helpers",
+    "tests._shared.operator_channel_fixtures",
+    "tests._shared.memory_streams",
+    "tests._shared.ticket_client_fixtures",
 ]

@@ -16,8 +16,8 @@ Three hard contracts:
   ``TIP_CHECK_BUDGET_SECONDS`` merge budget, and up to three merges, each bounded
   by ``PROBE_TIMEOUT_SECONDS``). At least one check runs per tick, so the queue
   always shrinks. The bound covers the checks only, not every read: planning a
-  row (``plan_review_staleness``: one local ``git rev-parse HEAD``, one
-  ``git branch --show-current`` for an unstamped row, a ledger read) runs for each
+  row (``plan_review_staleness``: file reads of HEAD, of the branch for an
+  unstamped row, and of the ledger; git only in a reftable repo) runs for each
   pending event up to the cut before the cap is consulted, and the locked gate
   plans each row again. Those reads are local and bounded by the pending events,
   as ``branch_freshness``'s checkout check is; they are not metered.

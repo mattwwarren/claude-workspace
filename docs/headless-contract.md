@@ -55,6 +55,7 @@ All interactive gates in the pipeline collapse to one of: AUTO-SKIP, AUTO-CONTIN
 | S2.5 files outside plan, threshold exceeded (`check_plan_scope_conformance.py` exit 1 **with a valid JSON verdict**) | EXIT `blocked` with `blocker.reason: "plan_scope_drift"`, `blocker.details` enumerating the unplanned paths (routes to BLOCKED_ON_USER; not finalize). Do NOT spawn reviewers |
 | S2.5 scope-conformance script exit 1 **without** a valid JSON verdict (tooling failure, not drift) | EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details` explains the script exited 1 without producing a valid verdict. Do NOT spawn reviewers |
 | S2.5 scope-conformance script exit 2 (plan has no parseable `## Files Modified`) | Append `"impl_scope_conformance_unparsed: <stderr>"` to `friction_highlights`; continue (fail-open) |
+| S2.5 or S3b gate not run (headless): a gate job or push job was not run (`auto-dev.md` Worker Execution Discipline rule 8) and no gate failed | EXIT `blocked` with `blocker.reason: "gate_not_run"`, `retry_eligible: false`, `pr: null`. Step 2.5: `stage_reached` and `blocker.stage` `"stage2_impl"`, `details` beginning `Step 2.5 gate not run: `. Step 3b: `stage_reached` and `blocker.stage` `"stage3_review"`, `details` beginning `Step 3b fix gate not run: `, no fix cycle consumed. Not regress-eligible, charges no attempt. |
 | S3 review (any scope) | Always run reviewers |
 | S3 MUST_FIX (any scope) | Run fix loop; expected 2 cycles, hard-cap at 5 |
 | S3 review clean / SHOULD_FIX, small | AUTO-CONTINUE → S4 |
@@ -67,7 +68,7 @@ All interactive gates in the pipeline collapse to one of: AUTO-SKIP, AUTO-CONTIN
 | S3 fix-loop cycle 3+ OR scope growth at any cycle | Append to `friction_highlights`, set `health.fix_loop_escalated: true`, continue |
 | S4d `cw review debt file` exits 1 (deferrals still unticketed after the one re-file), or S3 `cw review debt record` exits 1 (MCP ID report failed verification) | EXIT `blocked` with `blocker.reason: "review_debt_unfiled"`, `retry_eligible: true` (`blocker.stage: "stage4_review_debt"` for the finalize gate, which runs before this run arms auto-merge; a PR an earlier run already armed stays armed; a plain charged park, #3041) |
 | S4c `/prep-pr` BLOCK whose details are review findings (`gate:` begins `Step 8 ship-it` or equals `Step 7 max review cycles`, `details:` carries `MUST_FIX`, not claimed by the unavailability, denied-arm or base-branch-state classifiers) | EXIT `blocked` with `blocker.reason: "agent_block"` (also posts the blocking findings as a tracker comment under `## Blocking Review Findings` / `### Finalize ship-it gate findings`, redacted and never truncated, then `cw signal-park`; still Sub-rule 5a regress-eligible, and on `github-issues` the regressed IMPL run receives the comment as evidence; on a non-GitHub tracker the carve-out delivers it only when the comment's `author_id` is in `bindings.tickets.operator_ids` and otherwise withholds (`identity_unresolved`), so the findings stay in the tracker comment and are not passed to the regressed IMPL run, #2794) |
-| S4c create-path quality gate timeout (headless): a `/prep-pr` Step 7 quality gate or Step 8 project ship-it pre-PR gate command cut off at the foreground ceiling, or the Step 4c.1b pre-spawn run cut off at its ceiling (#4064), is what stopped the run before a PR existed and no gate ran to completion and failed, however `/prep-pr` reported it (such a run is claimed here, not by the findings row, even when its `gate:` begins `Step 8 ship-it` and its output quotes `MUST_FIX`), not claimed by the unavailability classifier and not deferred to the denied-arm check, and the filtered worktree is clean | EXIT `blocked` with `blocker.reason: "gate_timeout"`, `pr: null` and no `pr_info`; `stage_reached` and `blocker.stage` are `"stage4b_pr_create"`; no verify gate, no `gh pr merge`; not regress-eligible (parks BLOCKED_ON_USER at FINALIZE, no `pr_url`, no attempt charged, released only by the operator's requeue). A dirty worktree falls back to `agent_block`. Defined in `auto-dev-finalize.md` Step 4c "Create-path gate-timeout classifier" (#3380). |
+| S4c create-path gate not run (headless): a gate job or push job was not run (`auto-dev.md` Worker Execution Discipline rule 8: `CW_GATE_JOB_NOT_RUN`, three errored calls in a row for one gate, or, on a host without the job runner, a gate call cut off at its tool `timeout`) for a `/prep-pr` Step 7 quality gate, a Step 8 project ship-it pre-PR gate, the `/prep-pr` Step 1 or ship-it Step 2 push with `origin/<branch>` still behind, or the Step 4c.1b gates or pushes, and that is what stopped the run before a PR existed, no gate ran to completion and failed, however `/prep-pr` reported it (such a run is claimed here, not by the findings row, even when its `gate:` begins `Step 8 ship-it` and its output quotes `MUST_FIX`), not claimed by the unavailability classifier and not deferred to the denied-arm check, and the filtered worktree is clean | EXIT `blocked` with `blocker.reason: "gate_not_run"`, `pr: null` and no `pr_info`; `stage_reached` and `blocker.stage` are `"stage4b_pr_create"`; no verify gate, no `gh pr merge`; not regress-eligible (parks BLOCKED_ON_USER at FINALIZE, no `pr_url`, no attempt charged, released only by the operator's requeue). A dirty worktree falls back to `agent_block`. Defined in `auto-dev-finalize.md` Step 4c "Create-path gate-not-run classifier" (#3380, #4267). |
 | S4c.1b pre-spawn quality gate (headless create path, #4064, before the S4c spawn): a gate fails (after one autofix retry, only where `detect-gates` prints an autofix) or dirties the worktree | EXIT `blocked` with `blocker.reason: "agent_block"`, `pr: null`; `/prep-pr` is not spawned, so its fix loop does not run; Sub-rule 5a regress-eligible; the Base-branch-state classifier (#2320) runs first. Defined in `auto-dev-finalize.md` Step 4c.1b. |
 | S4c.1b pre-spawn git refresh (headless create path, before the S4c spawn): the merge from the git-refresh fence conflicts | EXIT `blocked` with `blocker.reason: "agent_block"`, `stage_reached` and `blocker.stage` `"stage4b_pr_create"`, `pr: null`, `details: "Step 4c.1b: HEADLESS BLOCK — merge conflict: <files>"`; `/prep-pr` is not spawned. Defined in `auto-dev-finalize.md` Step 4c.1b. |
 | Any other agent BLOCK (Plan / prep-pr / etc.) | EXIT `blocked` with `blocker.reason: "agent_block"` |
@@ -75,10 +76,10 @@ All interactive gates in the pipeline collapse to one of: AUTO-SKIP, AUTO-CONTIN
 | Project `ship-it.md` interactive steps (e.g. tag-confirmation prompts) | EXIT `blocked` with `blocker.reason: "agent_block"` (collapses under the "Any other agent BLOCK" row above — never silently skipped) |
 | S4a merge gate (small only — large already exited) | EXIT `merge_gate_blocked` if prior pipeline PR open |
 | S4b PR creation, small | AUTO-CREATE with auto-merge |
-| S4c/S4d post-arm auto-merge verification (#1140) | arm is the bounded-retry `prep_pr_finalize.py arm-automerge` (4 attempts, read-back of `autoMergeRequest`); both Step 4c's main-session re-verification (after one headless re-arm) and Step 4d's reuse-path "Enable auto-merge" sub-step re-verify via `prep_pr_finalize.py verify --require-automerge` and EXIT `blocked` with `blocker.reason: "automerge_not_armed"` on failure; `blocker.details` carries gh's stderr (#3861: after a persistent refusal on a PR GitHub reports CONFLICTING or DIRTY, the text begins `pr_conflicting:`, names the base and the `mergeable` / `mergeStateStatus` values, calls the conflict the likely cause, and keeps gh's stderr). `arm-automerge` exit 3 means `pr.auto_merge: false` and no gh call was made; its skipped result is exactly `status: "skipped"`, `pr_number: <n>`, `attempts: 0`, `max_attempts: <max>`, `pr_state: ""`, `gh_exit_code: null`, `gh_stderr: ""`, and callers treat it as leave-open (no BLOCK, no `automerge_not_armed`). `arm-automerge` requires `--head-sha <40-hex>` (ship-it Step 4: `git rev-parse HEAD`; Step 4c: the verify JSON `head_sha`; Step 4d: `git rev-parse HEAD` in the worktree) and passes it as `gh pr merge --match-head-commit`, tying the arm to the verified SHA at arm time (closing the verify-to-arm window); a mismatch is an exit-1 failure whose `gh_stderr` becomes `blocker.details`, never a skip, and the pin applies only to arms the call issues, not to an already-armed PR. Exit 2 can also mean an existing `.claude/project-config.yaml` whose `pr.auto_merge` cannot be determined (fail closed, #2581): no gh call, no JSON, stderr names the reason. A classifier-denied arm (the `arm-automerge` Bash call denied by the auto-mode permission classifier, so it has no exit status and `arm_automerge()` never ran, #2625) is variant (d) of the same `automerge_not_armed` sentinel, marker `arm-automerge blocked by the auto-mode permission classifier`, not `tool_denied`; it is not retried and not worked around. |
+| S4c/S4d post-arm auto-merge verification (#1140) | arm is the bounded-retry `prep_pr_finalize.py arm-automerge` (4 attempts, read-back of `autoMergeRequest`); both Step 4c's main-session re-verification (after one headless re-arm) and Step 4d's reuse-path "Enable auto-merge" sub-step re-verify via `prep_pr_finalize.py verify --require-automerge` and EXIT `blocked` with `blocker.reason: "automerge_not_armed"` on failure; `blocker.details` carries gh's stderr (#3861: after a persistent refusal on a PR GitHub reports CONFLICTING or DIRTY, the text begins `pr_conflicting:`, names the base and the `mergeable` / `mergeStateStatus` values, calls the conflict the likely cause, and keeps gh's stderr). `arm-automerge` exit 3 means `pr.auto_merge: false` in the worktree, the main checkout or the PR's base branch, and no `gh pr merge` call was made; its skipped result is exactly `status: "skipped"`, `pr_number: <n>`, `attempts: 0`, `max_attempts: <max>`, `pr_state: ""`, `gh_exit_code: null`, `gh_stderr: ""`, and callers treat it as leave-open (no BLOCK, no `automerge_not_armed`). `arm-automerge` requires `--head-sha <40-hex>` (ship-it Step 4: `git rev-parse HEAD`; Step 4c: the verify JSON `head_sha`; Step 4d: `git rev-parse HEAD` in the worktree) and passes it as `gh pr merge --match-head-commit`, tying the arm to the verified SHA at arm time (closing the verify-to-arm window); a mismatch is an exit-1 failure whose `gh_stderr` becomes `blocker.details`, never a skip, and the pin applies only to arms the call issues, not to an already-armed PR. Exit 2 can also mean an existing `.claude/project-config.yaml` whose `pr.auto_merge` cannot be determined (fail closed, #2581): no `gh pr merge` call, no JSON, stderr names the reason. A classifier-denied arm (the `arm-automerge` Bash call denied by the auto-mode permission classifier, so it has no exit status and `arm_automerge()` never ran, #2625) is variant (d) of the same `automerge_not_armed` sentinel, marker `arm-automerge blocked by the auto-mode permission classifier`, not `tool_denied`; it is not retried and not worked around. |
 | S4c.6 reuse-path quality gate (headless, open-PR reuse path only, before S4d): a detected gate fails or dirties the worktree | EXIT `blocked` with `blocker.reason: "agent_block"` and `pr_info` set (no arm, no draft flip); Sub-rule 5a regress-eligible; the Base-branch-state classifier (#2320) runs first. |
-| S4c.6 reuse-path quality gate timeout (headless, open-PR reuse path only): a gate call was cut off at its foreground ceiling and the worktree is clean | EXIT `blocked` with `blocker.reason: "gate_timeout"` and `pr_info` set (`auto_merge: false`); no arm, no disarm, no `gh pr merge` (auto-merge left as found); stop at the first timeout; not regress-eligible (parks BLOCKED_ON_USER at FINALIZE, `pr_url` stamped, no attempt charged). The classification is defined in `auto-dev-finalize.md` Step 4c.6 "Headless ceiling" (#3372). |
-| S4c.6 reuse-path CI-evidence park (headless; the base branch's `quality_gates.ci_evidence` maps a gate): `ci-reuse-plan` returns a non-null `park` (a mapped check is pending, missing or red at the PR head, or the base branch declares `ci_evidence` but PyYAML is unavailable), the Step 4c create-path check finds a live `ci-hold`, or `ci-hold status` / `ci-hold release` fails | EXIT `blocked` with `blocker.reason: "awaiting_ci_evidence"` and `pr_info` set (`auto_merge: false`); no arm, no gate run locally; not regress-eligible (parks BLOCKED_ON_USER at FINALIZE, `pr_url` stamped, no attempt charged). The flavor is the `blocker.details` prefix. Defined in `auto-dev-finalize.md` Step 4c create-path check and Step 4c.6 (#3618). |
+| S4c.6 reuse-path quality gate not run (headless, open-PR reuse path only): a gate job printed `CW_GATE_JOB_NOT_RUN`, three calls for one gate errored in a row, or, on a host without the job runner, a gate call was cut off at its tool `timeout`, and the worktree is clean | EXIT `blocked` with `blocker.reason: "gate_not_run"` and `pr_info` set (`auto_merge: false`); no arm, no disarm, no `gh pr merge` (auto-merge left as found); stop at the first gate not run; not regress-eligible (parks BLOCKED_ON_USER at FINALIZE, `pr_url` stamped, no attempt charged). Defined in `auto-dev-finalize.md` Step 4c.6 "Gate job wait (no time limit)" (#4267). |
+| S4c.6 reuse-path CI-evidence park (headless; the base branch's `quality_gates.ci_evidence` maps a gate): `ci-reuse-plan` returns a non-null `park` (a mapped check is red at the PR head, or the base branch declares `ci_evidence` but PyYAML is unavailable), or the Step 4d item 2c wait ends with a mapped check still pending or missing and not proven required on the base branch, or no arm can happen, or the Step 4c create-path check finds a corrupt or unevaluated `ci-hold`, or `ci-hold status` / `ci-hold release` fails | EXIT `blocked` with `blocker.reason: "awaiting_ci_evidence"` and `pr_info` set (`auto_merge: false`); no arm, no gate run locally; not regress-eligible (parks BLOCKED_ON_USER at FINALIZE, `pr_url` stamped, no attempt charged). The flavor is the `blocker.details` prefix. Defined in `auto-dev-finalize.md` Step 4c create-path check, Step 4c.6 and Step 4d item 2c (#3618, #4539). |
 | S5 CI wait | AUTO-SKIP — return immediately after auto-merge enabled. CI watching = orchestrator concern |
 | Trailing /schedule asks | suppress |
 
@@ -110,7 +111,7 @@ The skill emits **exactly one** sentinel block per invocation. If the parser fin
 
 **Interactive mode:** this block is NOT emitted. Absence of sentinels in stdout is itself a signal that the run was not headless (or the skill failed before reaching the emit step — see §6).
 
-**Producer push (#2382).** A Claude-backed worker records the payload on its session with `cw result emit -` immediately before framing it (the *Sentinel emit rule* in `.claude/commands/auto-dev.md`). That write is the authoritative copy: the Stop hook takes an emitted result over the transcript frame (#536), so the bytes cw routes on are the bytes cw validated, not a re-typed copy in prose. `cw result emit` validates strictly — none of the §6 parse-boundary coercions apply — and exits 1 with `field.path: message` lines on a malformed payload, which the worker fixes and re-emits. A non-null `plan_draft_fingerprint` is treated as a claim only; the recorded digest is recomputed by cw from `.cw/plan-draft.md` (§3.3). The framed block in stdout is still required: it is the display copy, the transcript's forensic record, and the parse path (§6) whenever nothing was recorded — a worker whose `cw` predates `result emit`, a denied call, or an opencode worker (no `cw-context.json`, so no session to push onto).
+**Producer push (#2382).** A Claude-backed worker records the payload on its session with `cw result emit -` immediately before framing it (the *Sentinel emit rule* in `.claude/commands/auto-dev.md`). That write is the authoritative copy: the Stop hook takes an emitted result over the transcript frame (#536), so the bytes cw routes on are the bytes cw validated, not a re-typed copy in prose. `cw result emit` validates strictly — none of the §6 parse-boundary coercions apply — and exits 1 with `field.path: message` lines on a malformed payload, which the worker fixes and re-emits. It also exits 1, recording nothing, on a `stage_complete` at `stage2_impl` whose HEAD conflicts with the session's base branch, naming the conflicted files (#4145); a probe that cannot run is logged and the emit proceeds. A non-null `plan_draft_fingerprint` is treated as a claim only; the recorded digest is recomputed by cw from `.cw/plan-draft.md` (§3.3). The framed block in stdout is still required: it is the display copy, the transcript's forensic record, and the parse path (§6) whenever nothing was recorded — a worker whose `cw` predates `result emit`, a denied call, or an opencode worker (no `cw-context.json`, so no session to push onto).
 
 ### 3.2 Schema
 
@@ -155,6 +156,8 @@ The skill emits **exactly one** sentinel block per invocation. If the parser fin
   "friction_highlights": [],
   "blocker": null,
   "next_actions": ["wait_for_ci"],
+  "posted_comment_ids": [],
+  "post_failure_reason": null,
   "plan_draft_fingerprint": null
 }
 ```
@@ -199,15 +202,31 @@ The skill emits **exactly one** sentinel block per invocation. If the parser fin
 | `blocker` | object \| null | See §4.2. Required non-null when `status = "blocked"`. Exception (#777): `merge_gate_blocked` MAY also carry a non-null blocker to surface the gate reason (e.g. `prior_pipeline_pr_open`); `blocker` must be `null` for every other status. |
 | `next_actions` | string[] | Advisory list cw can act on without prose-parsing. See §4.3. |
 | `cost_usd` | number \| null | Total USD cost of the run (#124). Optional — producers that don't track cost omit it; consumers treat `null` as "cost unknown". Must be non-negative when present. |
-| `resolution_consumed` | bool | **#1896** — true iff this plan-stage pause round consumed an operator resolution, with provenance in `resolution_evidence` below. Producer: `.claude/commands/auto-dev-plan.md` Step 1c.0's settlement mechanism, on a resumed round that transcribes an operator's reply to a previously-parked ambiguity/premise via its own step 5, AND the round still exits paused through a Step 4c EXIT bullet. Never set by the Pre-branch integrity checks' cap-check (`ambiguity_scan_unconverged`) or stub-check (`deferred_stub_unresolved`) hard-exits, whatever the round settled (#2154) — that ceiling protection is deliberate; see the emission rule in `auto-dev-plan.md`. Scoped to that mechanism only (#2098) — a Step 1b `## Binding Pre-flight Resolutions` merge (an operator comment folded into the plan-agent prompt before generation) is a *different* mechanism and never sets this field; its trace is the plan's own `## Pre-flight Resolution Conformance` section and `friction_highlights`. Consumer: `cw.dispatch.productivity` treats a bare `true` with no `resolution_evidence` as not credited (anti-gaming; widening this field's emission would let any re-dispatch of a ticket carrying a pre-flight comment emit `true` forever, defeating the crashloop ceiling). Defaults to `false` when omitted. |
-| `resolution_evidence` | object \| null | **#1896** — provenance for `resolution_consumed` above: the settlement round's source comment id and the settled item ids. `null` when `resolution_consumed` is `false` or absent. |
-| `plan_draft_fingerprint` | string \| null | **#2102** — SHA-256 (full lowercase hex) of `.cw/plan-draft.md` with its bookkeeping lines stripped, per the *Plan-draft fingerprint rule* in `.claude/commands/auto-dev-plan.md` (the sole definition of the computation). Producer: every plan-stage sentinel emission that has a draft in hand — the Stage 1 completion sentinel and every park exit — emitting `null` explicitly when no draft exists. Consumer: `cw dev-queue approve` copies it onto the dev-queue row as `plan_approved_fingerprint` (schema v36), which `spawn.py` threads to the next worker in `queue_metadata`, where Checkpoint 1's Large-scope carve-out requires it to equal the resumed draft's freshly-computed fingerprint before the recorded approval counts as evidence. `null` is absent evidence, never a wildcard match. Defaults to `null` when omitted (pre-#2102 producers). |
+| `resolution_consumed` | bool | **#1896** — true iff this plan-stage pause round consumed an operator resolution, with provenance in `resolution_evidence` below. Producer: `.claude/commands/auto-dev-plan.md` Step 1c.0's settlement mechanism, on a resumed round that transcribes a dev-queue row entry (`cw dev-queue resolve`) answering a previously-parked ambiguity/premise via its own step 5, AND the round still exits paused through a Step 4c EXIT bullet. Never set by the Pre-branch integrity checks' cap-check (`ambiguity_scan_unconverged`) or stub-check (`deferred_stub_unresolved`) hard-exits, whatever the round settled (#2154) — that ceiling protection is deliberate; see the emission rule in `auto-dev-plan.md`. Scoped to that mechanism only (#2098) — a Step 1b `## Binding Pre-flight Resolutions` merge (an operator comment folded into the plan-agent prompt before generation) is a *different* mechanism and never sets this field; its trace is the plan's own `## Pre-flight Resolution Conformance` section and `friction_highlights`. Consumer: `cw.dispatch.productivity` treats a bare `true` with no `resolution_evidence` as not credited (anti-gaming; widening this field's emission would let any re-dispatch of a ticket carrying a pre-flight comment emit `true` forever, defeating the crashloop ceiling). Defaults to `false` when omitted. |
+| `resolution_evidence` | object \| null | **#1896** — provenance for `resolution_consumed` above: the settlement round's source and the settled item ids. For a row entry `comment_id` is `row:<round>`. `null` when `resolution_consumed` is `false` or absent. |
+| `plan_draft_fingerprint` | string \| null | **#2102** — SHA-256 (full lowercase hex) of `.cw/plan-draft.md` with its bookkeeping lines stripped, per the *Plan-draft fingerprint rule* in `.claude/commands/auto-dev-plan.md` (the sole definition of the computation). Producer: every plan-stage sentinel emission that has a draft in hand — the Stage 1 completion sentinel and every park exit — emitting `null` explicitly when no draft exists. Consumer: `cw dev-queue approve` copies it onto the dev-queue row as `plan_approved_fingerprint` (schema v36), which `spawn.py` threads to the next worker in `queue_metadata`, where Checkpoint 1's Large-scope carve-out requires it to equal the freshly-computed fingerprint of the ticket plan or resumed draft before the recorded approval counts as evidence. `null` is absent evidence, never a wildcard match. Defaults to `null` when omitted (pre-#2102 producers). |
+| `posted_comment_ids` | string[] | **#4598** — the ids of the tracker comments this session posted itself, as its tracker tool returned them (on GitHub the comment's `node_id`, or its URL). Optional, default `[]`. An integer is read as text; a blank or non-text entry is dropped with a warning and never fails the payload. |
+| `post_failure_reason` | string \| null | **#4598** — why a comment this session tried to post did not land. Optional, default `null`. cw logs it; it never blocks or parks a stage. |
+
+**Note (reported comments, #4598, RFC 0028 H2):** cw keeps every reported id on the ticket's queue rows (dev-queue schema 70) and carries it to the next worker as `queue_metadata.posted_comment_ids` (context schema 28, present only when non-empty). A reported comment supplies no resolutions and does not serve as a quoted ticket source; its prohibitions still constrain the codex fix loop. A GitHub id that is not a node id is looked up when the result arrives and again on each dispatch tick. Until it is found or a successful lookup shows no such comment, `queue_metadata.posted_comment_hold` is `true` and no comment on that ticket binds; `cw dev-queue approve` and `cw dev-queue resolve` still work. Both fields are optional additions, so there is no sentinel `schema_version` bump.
+
+**Note (gate releases, #4605, RFC 0028 P5):** `queue_metadata.gate_releases` (context schema 29, dev-queue schema 71) lists every approval gate a gate recipe released on the ticket: `{recipe, from_stage, session_id, predicate_snapshot, released_at}`, oldest first, `[]` when there is none. The key is always present and the list is never cleared. `from_stage` is the stage whose gate was released. cw posts no comment about a release. The claude-native PLAN and IMPL stages name a `plan` release, and FINALIZE names a `review` release, in the comment they post themselves; the codex and opencode lanes do not name it yet. The list is a record, never approval evidence.
 
 **Note (A8, #1130):** `commits`, `friction_highlights`, and `next_actions` array items must be non-empty, non-whitespace strings; blank items are dropped at the parse boundary. Unlike A6/A7, no placeholder is injected when filtering leaves the array empty — none of these fields is gated behind a status-specific "must be non-empty" invariant (contrast `ambiguities`/`premises`, §4.4), so an empty result here is simply a valid empty list.
 
-**Note (codex PLAN resume round, #3464):** On the codex PLAN lane the model never emits the sentinel: the read-only turn returns a strict `{plan_markdown, sentinel, settlements}` document and cw stamps every field it owns. `settlements` is a required model-facing list of `{item_id, token, source}` claims (a closed token vocabulary; `source` is an operator comment id or `row:<round>`); cw validates each one against the settled-line grammar, the park ordinal and the newest park comment, and writes the `plan-stage-settled` line itself. `resolution_consumed` and `resolution_evidence` are cw-stamped from the accepted settlements only, on an `ambiguities_pending_resolution` or `premises_pending_verification` park; `resolution_evidence.comment_id` is the comment id, `row:<N>` for a row resolution, or the distinct sources joined with `,`. The friction token `plan_resume_model_text_discarded` is retired: an approved draft now takes the fast path with no turn, so there is no model text to discard. On the codex PLAN lane, cw revokes a standing plan approval only on positive evidence of a changed input (a new row resolution, or a marker comment or body section that is new or different while the persisted applied comment or body source is itself still observed in the payload); a previously applied source that is merely absent from the fetched payload (whatever other marker sources it carries), or a partial snapshot, leaves the approval standing and routes the round to a fail-closed park for the operator (blocked and retry-eligible), not to a re-scan.
+**Note (codex PLAN resume round, #3464):** On the codex PLAN lane the model never emits the sentinel: the read-only turn returns a strict `{plan_markdown, sentinel, settlements}` document and cw stamps every field it owns. `settlements` is a required model-facing list of `{item_id, token, source}` claims (a closed token vocabulary; `source` is the id of the binding pre-flight resolutions comment, or `row:<round>`); cw validates each one against the settled-line grammar, the park ordinal and the newest park comment, and writes the `plan-stage-settled` line itself. `resolution_consumed` and `resolution_evidence` are cw-stamped from the accepted settlements only, on an `ambiguities_pending_resolution` or `premises_pending_verification` park; `resolution_evidence.comment_id` is the comment id, `row:<N>` for a row resolution, or the distinct sources joined with `,`. The friction token `plan_resume_model_text_discarded` is retired: an approved draft now takes the fast path with no turn, so there is no model text to discard. On the codex PLAN lane, cw revokes a standing plan approval only on positive evidence of a changed input (a new row resolution, or a marker comment or body section that is new or different while the persisted applied comment or body source is itself still observed in the payload); a previously applied source that is merely absent from the fetched payload (whatever other marker sources it carries), or a partial snapshot, leaves the approval standing and routes the round to a fail-closed park for the operator (blocked and retry-eligible), not to a re-scan.
 
-**Comment approval and the operator-authority alternate (#3465).** On the codex PLAN lane a large plan is approved by a row approval, by the operator-authority alternate, or by a comment token. A comment approves only when its author's `author_id` is in `bindings.tickets.operator_ids` (matched casefolded; the snapshot does not carry the issue author, so the issue author is not an approver; empty `operator_ids` on GitHub means row evidence only), the comment carries the line `<!-- auto-dev-comment-approval -->`, it directly follows a park header, and it is the last operator comment. The approval is bound to the parked draft: it holds only while the plan's fingerprint equals the one the previous park persisted. A scan rewrite, a Plan Reviewer revision or an answer that changes the plan consumes it and the plan re-parks with the friction token `plan_comment_approval_consumed:`. The alternate (`operator_approval_no_delta`) requires that no operator-authority comment is newer than the row approval (a `--post-marker` audit comment counts) and a persisted `body_sha` equal to the live body's.
+**Note (codex PLAN station records, #4246, RFC 0024 P2):** Every codex PLAN exit that ran the review stations appends two kinds of `friction_highlights` token. One per station spec, deduplicated across a revision round: `plan spec: <role> source=<repo|global|none> sha256=<first 12 hex>`. One per Plan Reviewer `MUST_FIX` the rule classifier would downgrade, never deduplicated: `plan rule downgrade: Plan Reviewer finding=<i> check=<c> rule=<id|none> reason=<missing|unknown|wrong_check|no_evidence> MUST_FIX->SHOULD_FIX`, where `<i>` is the 0-based index among the findings that passed validation and `check`/`rule` render `other` for any value that is not id-shaped. These tokens are records; gating is decided on the findings ledger. With `RULE_BAR_ACTIVE` enabled, the ledger, its views and its comments use the effective severity on both PLAN lanes (RFC 0024 P10). The codex station's own advisory finding lines always show the reviewer's severity.
+
+**Note (codex PLAN findings ledger, #4245, RFC 0024 P1):** Every codex PLAN exit that ran the stations records the Plan Reviewer's findings in the ticket's findings ledger. A write that is refused (over a size or count cap) or fails (an OSError, a lock timeout, a row that moved underneath it) on an advisory review never changes the result's status: it appends the friction token `plan_ledger_not_recorded: <exception class>` (the class name only, never text). Since #4254 a failed write on a binding review (the Plan Reviewer review that gates the plan) blocks the stage with `codex_error`, `retry_eligible: false` and `blocker.details` `plan ledger not recorded: <exception class>`, and writes no `.cw/plan.md`. A ledger whose context cannot be read before the Plan Reviewer runs appends `plan_ledger_context_unavailable: <exception class>` on either kind of review; the reviewer still runs and the record step decides. On an advisory review a ledger that fails its integrity check keeps the park like any other failure (`plan_ledger_not_recorded: LedgerUntrustedError`, #4397), and every such token is also listed under `### Advisory run failures` in the park comment. On a binding review it blocks the stage with the existing `codex_error` reason, `retry_eligible: false` and `blocker.details` `plan ledger untrusted: <missing|mismatch|invalid|too_new>`, with exactly one `stage.errored`. No new blocker reason or event type.
+
+**Note (codex PLAN review rounds, #4254, RFC 0024 P3):** The PLAN review loop runs up to 3 revision turns on both PLAN lanes: codex counts its own turns, and the claude-native lane counts them in the ledger's `revisions_used` (`cw dev-queue plan-ledger`). The Plan Reviewer returns one status per open ledger id (`open` or `resolved`, and `reopened` with a cause for a resolved id a change broke again); a missing, duplicate or unknown status blocks `plan_unreviewable`. The reviser may dispute a finding with `{id, evidence}`; a disputed finding stays open until the reviewer resolves it. After the first review, a new finding in a section the revision did not change, with no cited cause, is downgraded `MUST_FIX` to `SHOULD_FIX` and does not gate; the friction token is `plan delta downgrade: Plan Reviewer <id> reason=<outside_changed_sections|reopened_without_cause> MUST_FIX->SHOULD_FIX`, distinct from the `plan rule downgrade` token above. A blocking finding whose section is unchanged across two post-revision reviews, or whose dispute is held twice, parks `plan_review_deadlock`; one still open after the third revision parks `plan_review_unconverged`. Open decisions park `ambiguities_pending_resolution` (RFC 0024 P4) at the first binding review that leaves one open, after the deadlock check and before any gap revision; a deadlock block still lists them under `Plan Reviewer open decisions:`, and lines under it never start with `- Plan Reviewer [MUST_FIX] `, so `cw usage-report --flow` counts gap lines only. The ledger schema is 2: findings recorded under schema 1 are record-only and do not gate, and a cw older than this change reads a v2 ledger as `too_new`. The ledger's optional `decision_park` field (the park's ordinal, time and item-to-finding map) and its `revisions_used` count (default 0) are additive, so the schema stays 2 with no version bump; a cw older than them reads a ledger carrying either field as `invalid`. The same holds for the optional `decision_park.session_id` (the claude-lane session that parked, `null` on the codex lane) and the ledger finding's optional `advisory_raised_at` (when an advisory review first recorded a decision).
+
+**Note (plan obligations, #4255, RFC 0024 P7):** `queue_metadata.plan_obligations` (context schema 27) carries the plan findings still open on the ticket to an IMPL or REVIEW run: `{text, count}` when the row's findings ledger holds open SHOULD_FIX findings (carried ones first, resolved ones left out), `null` when the row has no ledger or nothing is open or the stage is not IMPL or REVIEW, and `{error: <reason>}` (`missing`, `mismatch`, `invalid` or `too_new`) when the ledger could not be read, so an unknown list differs from an empty one. The key is always present. An IMPL run that sees `{error}` ends `blocked` with `blocker.reason: "impl_failed"` and `blocker.details: "plan_obligations_unreadable: <error>"`, and the codex IMPL lane blocks the same way before its turn. For each listed id the implementation agent reports one `friction_highlights` line: `plan_obligation: <id> handled code=<path> test=<path::name>`, `plan_obligation: <id> not_needed: <reason>` or `plan_obligation: <id> out_of_scope: <path> <reason>`. An `out_of_scope` obligation leaves its file untouched, and a `stage_complete` result adds the `next_actions` entry `scope_owner_plan_obligation: <id> <path>` for the scope owner. cw checks none of these lines and adds no result field, park verb or scope grant. A review run receives the same list as an `## Open Plan Obligations` prompt block, or a line saying the list could not be read. Both PLAN lanes write the ledger (RFC 0024 P8): the claude-native lane records each review through `cw dev-queue plan-ledger record`, which also stores its decision park.
+
+**Note (stage-local counts, #4259, RFC 0024 M1)** — Plan Reviewer `plan-ledger record`, `plan-ledger revise` and the corresponding Codex PLAN writes emit `plan.ledger_recorded` after committing the ledger. This best-effort event carries counts for the usage report. An event failure cannot fail the ledger write. The parent retains responsibility for stage events.
+
+**Plan approval is on the row (#3465, #4654).** On the codex PLAN lane a large plan is approved by a row approval only, and it holds only while the plan's fingerprint equals `plan_approved_fingerprint`. A scan rewrite, a Plan Reviewer revision or an answer that changes the plan needs a new `cw dev-queue approve`. No ticket comment approves a plan, on any lane, and no absence of newer comments carries an approval over to a changed plan.
 
 ### 3.4 `pr_created` — Phase D pre-merge PR snapshot (issue #174)
 
@@ -253,7 +272,7 @@ The `status` field is a closed set. Consumers MUST treat unknown statuses as a p
 | `forbidden_area` | `--forbidden` constraint matched a planned file; ticket rejected before impl started. |
 | `blocked` | Unrecoverable error mid-pipeline; see `blocker` field for details. |
 | `no_op` | Pre-flight detected the ticket already satisfied (or otherwise not work-bearing); no plan, no branch, no PR. Introduced at `schema_version=2`. Rationale: terse, neutral wording — does not presume the cause (already-merged dupe, invalid ticket, code already covers it). The actor (skill / cw) decides what to do via `next_actions` (typically `close_issue_as_completed`). Emitted at `schema_version=3` with `stage_reached='stage1_pre_flight'` and `plan_source='none'`. (During the rollout window, parsers also accept this shape under `schema_version=2`.) |
-| `ambiguities_pending_resolution` | Planning halted because the ambiguity scan surfaced clarifying questions that exceed the auto-resolve threshold; no branch created. The `ambiguities` array is non-empty. Introduced at `schema_version=4`. |
+| `ambiguities_pending_resolution` | Planning halted because the ambiguity scan surfaced clarifying questions that exceed the auto-resolve threshold; no branch created. The `ambiguities` array is non-empty. On a codex PLAN lane it is also the decision park: the Plan Reviewer left an open decision, and each item is one decision, with `next_actions: ["user_resolve_ambiguities"]`. Introduced at `schema_version=4`. |
 | `empty_diff_blocked` | The branch exists but measures **zero commits ahead of `origin/<default_branch>`** — there is no diff to review and nothing for a PR to carry, so the run parks for orchestrator triage instead of presenting an empty diff at the Stage 4 approval prompt as if it were an ordinary scope-tier decision (#1870). Post-branch, unlike `scope_exceeded`/`forbidden_area`: `branch` is non-null and a `blocker` MAY be present (typically `empty_diff_no_commits`, naming the branch and base measured). `next_actions` is empty (terminal-reject). Legal at both `stage2_impl` and `stage3_review` — whichever stage detected it. Dispatch independently re-verifies this condition with its own git measurement at the REVIEW→FINALIZE checkpoint, so a producer that never emits this status is still caught. Accepted under all supported schema versions (rollout exception) until the producer skills bump their emitted `schema_version` to 6. |
 | `stale_dispatch` | This ticket **already has an open, unmerged PR** from an earlier dispatch, so the run refuses rather than re-implementing on top of work already in review (#1862). Distinct from `no_op` (nothing is complete — the PR is unmerged and unreviewed) and from `blocked` (nothing is broken — the PR is healthy, just not this session's to duplicate). The discovered PR's identity travels in `blocker.details` (number/URL/review state), NOT in `pr`, which stays null: this run did not create it. `next_actions` is empty (terminal-reject). Legal at `stage1_pre_flight` (the Stage 0 intake self-check, the common case) and at any later stage a resume path discovers it — pre-branch or post-branch, so `branch` is unconstrained. Dispatch runs an independent pre-dispatch gate for the same condition (see §"The `stale_dispatch_gate` Disposition" below), so a producer that never emits this status is still caught. Accepted under all supported schema versions (rollout exception) until the producer skills bump their emitted `schema_version` to 7. |
 | `premises_pending_verification` | Planning halted because the Plan Soundness Reviewer flagged unverified premises; no branch created. The `premises` array is non-empty. Promoted from §4.4 interim state at `schema_version=4`. (A sentinel whose every premise is fully resolved — `verified: true` + a non-empty `resolution` string — is rewritten to `stage_complete` at the parse boundary before this status is ever observed by a consumer; see the "resolved premise items downgrade" row in §6's coercion table, #1325.) |
@@ -285,43 +304,47 @@ Full v3 shape with Phase B and Phase E fields (issue #174):
 
 | Reason | Meaning |
 |---|---|
-| `impl_failed` | Implementation agent returned BLOCK or failed quality gates after 2 attempts. |
+| `impl_failed` | Implementation agent returned BLOCK or failed quality gates after 2 attempts. `details` starting `scope_retry_stale` or `scope_retry_unreadable` is the retry boundary check ("Plan Scope Drift Recovery: Worker Contract (#4042)"). |
 | `review_blocked` | MUST_FIX findings persisted after 5 fix-loop cycles (the hard cap). Also posts the still-unresolved blocking findings as a tracker comment (#1815). In clean mode (`review.convergence: clean`, #2787) it is also the `max_cycles` backstop stop (its `blocker.details` says so); a same-tip `cw dev-queue requeue` releases it once the operator has raised `review.max_cycles`. The posted comment body is also saved to `.cw/review-park-findings.json` so a REVIEW regress into IMPL delivers it (#3762). |
 | `review_not_converging` | **#2787** — a clean-mode review (`review.convergence: clean`) stopped because the new-accepted-finding count failed to fall across the no-progress window (a window whose smallest count is 1 is noise and never stalls) (`no_progress`) or a finding was fixed and came back (`oscillation`). Posts the convergence history comment then `cw signal-park`; `blocker.stage` is `"stage3_review"`, `retry_eligible: false`; routes to BLOCKED_ON_USER. Release per stop: `no_progress` is released only by a commit (`cw dev-queue requeue <T> -c <C> --stage impl --regress`); `oscillation` by `cw review converge operator-settle` for every recurring finding and then a same-tip `cw dev-queue requeue <T> -c <C>`, or by a commit. Open-enum addition. |
 | `confirm_backend_unavailable` | **#2787** — the clean-mode independent confirmation round could not run because its backend is down: codex missing, an auth failure or another non-zero exit the backend itself reported, or a crash (`cw review confirm` exit 3). A member of `OPERATOR_UNAVAILABLE_BLOCKER_REASONS`: an uncharged `awaiting_operator_availability` park with `retry_eligible: true`, so the backend must be restored before the requeue. It means backend-down only: content-level reviewer failures (a partial review, reviewers failing, unparseable output, findings discarded unread, a prompt-size rejection (`input_too_large`, `file_too_large`)) and an interrupted or stale confirmation job are `agent_block`, and the fourth same-cause failure at one sha escalates to `agent_block`. Open-enum addition. On a codex REVIEW lane (#2791) the confirm backend is Claude: `claude` missing from PATH, every reviewer role failing on the backend side (an `is_error` envelope, an auth failure or another non-zero exit), or a crashed call. `blocker.details` then starts with `backend=claude;`. Content-level Claude failures there return the synthesized `codex_*` reason instead, and nothing is recorded against the ledger. |
-| `codex_convergence_ledger_error` | **#2791** — a ledger, git or file step failed after a completed codex review under `review.convergence: clean`: an unreadable, corrupt or foreign convergence ledger (one another loop backend wrote), a `git merge-base` failure, a codex verdict whose `reviewed_sha` is not HEAD, or a failed ledger save. `blocker.stage: "stage3_review"`, `retry_eligible: true`. It parks the row to BLOCKED_ON_USER and the orchestrator may requeue it: dispatch never reads `retry_eligible`, so the flag is advice and nothing auto-retries. The advice is conditional on cause: a failed save is transient, but a foreign or corrupt ledger or a `reviewed_sha` that is not HEAD repeats identically, so triage `blocker.details` before the requeue (`cw dev-queue requeue <T> -c <C> --stage review`). The park is charged; it is not an uncharged operator-availability park. The completed codex review and its verdict are kept, so the verdict comment still posts. Open-enum addition, no version bump (A17 precedent). |
+| `codex_convergence_ledger_error` | **#2791** — a ledger, git or file step failed after a completed codex review under `review.convergence: clean`: an unreadable, corrupt or foreign convergence ledger (one stamped for another loop backend that holds no codex loop round), a `git merge-base` failure, a codex verdict whose `reviewed_sha` is not HEAD, or a failed ledger save. `blocker.stage: "stage3_review"`, `retry_eligible: true`. It parks the row to BLOCKED_ON_USER and the orchestrator may requeue it: dispatch never reads `retry_eligible`, so the flag is advice and nothing auto-retries. The advice is conditional on cause: a failed save is transient, but a foreign or corrupt ledger or a `reviewed_sha` that is not HEAD repeats identically, so triage `blocker.details` before the requeue (`cw dev-queue requeue <T> -c <C> --stage review`). The park is charged; it is not an uncharged operator-availability park. The completed codex review and its verdict are kept, so the verdict comment still posts. Open-enum addition, no version bump (A17 precedent). |
 | `codex_fix_gate_failed` | **#3056** — a codex fix cycle changed files, but a repo quality gate refused it before the commit: a gate (from `prep_pr_state.py detect-gates`, pinned at cycle start) exited non-zero or left the worktree changed, or `prep_pr_state.py` was missing, stale (no `gate-timeout`) or failing. `blocker.stage: "stage3_review"`, `retry_eligible` unset. The cycle's edits are pinned under `refs/cw/refused-cycles/` (named in `recovery_hint`) and the worktree is reset; fix what the gate reports (or install `prep_pr_state.py`), then `cw dev-queue requeue <T> -c <C> --stage review`. A gate with a declared autofix (#3412) is first autofixed and re-checked; it parks only if that re-check still fails, with the original output. Open-enum addition, no version bump. |
-| `plan_missing` (codex IMPL, #3530) | Its `details` may carry `identity_unresolved:` on a non-GitHub tracker when no operator id is configured or a plan-marked comment has no author id, so the plan author could not be checked. Open-enum addition, no version bump. |
-| `impl_failed` (codex IMPL, #3061) | At `stage2_impl` on the codex IMPL executor this reason also covers cw-run checks, named in `blocker.details`: `merge_in_progress` (#3529: a worktree arrived mid-merge with no regress into IMPL, an adopted merge's conflict markers or untouched unmerged path survived the turn, or `MERGE_HEAD` outlived cw's commit), `resume_turn_made_no_change` (#3529: a resumed branch's turn left the tree unchanged), `Pre-Stage Detector Guard: HEADLESS BLOCK` (#3529: the staleness script's marker is missing or stale), `merge_conflict_with_default_branch` (a non-repair row's branch conflicts with `origin/<default>`), `review_feedback_stale` (repair feedback no longer matches the live PR, repo, head or branch, or a lookup failed), `repair_turn_made_no_change`, a failing quality gate (its output follows), a gate 4 ruff, mypy, mypy-baseline or `tests.prepare` failure (#3531, `details` start `Step 2.5 gate 4 failed:`) and a scope-conformance tooling failure. `next_actions: ["user_resolve_codex_impl_failure"]`. Fix the cause, then `cw dev-queue requeue <T> -c <C>`. Reasons reused unchanged, no version bump: `plan_missing`, `plan_scope_drift`, `empty_diff_no_commits` (status `empty_diff_blocked`), `impl_not_pushed`, `codex_fix_scope_drift`, `codex_fix_dirty_start`, `codex_fix_hook_failed`. |
+| `plan_missing` (codex IMPL, #3530) | No `.cw/plan.md`, plan copy or outbox entry holds the plan; a ticket comment is never read as one (#4654). On a row with `plan_copy_fingerprint` set (#4600) its `details` name the check cw's own plan copy failed: `copy_missing`, `copy_unreadable`, `copy_identity_mismatch`, `copy_corrupt` or `fingerprint_mismatch`. The claim path parks an IMPL row of any backend `plan_missing` for the same checks before a worker starts, with `blocked_reason` `plan_missing: <check>`. Open-enum addition, no version bump. |
+| `impl_failed` (codex IMPL, #3061) | At `stage2_impl` on the codex IMPL executor this reason also covers cw-run checks, named in `blocker.details`: `merge_in_progress` (#3529: a worktree arrived mid-merge with no regress into IMPL, an adopted merge's conflict markers or untouched unmerged path survived the turn, or `MERGE_HEAD` outlived cw's commit), `resume_turn_made_no_change` (#3529: a resumed branch's turn left the tree unchanged), `Pre-Stage Detector Guard: HEADLESS BLOCK` (#3529: the staleness script's marker is missing or stale), `could not restore` (#3920: the turn changed `.cw/plan.md` and cw could not put the pre-turn plan back), `review_feedback_stale` (repair feedback no longer matches the live PR, repo, head or branch, or a lookup failed), `repair_turn_made_no_change`, a failing quality gate (its output follows; a red gate, ruff or mypy on the touched files first gets one gate repair turn, RFC 0024 I1, #4248, and only a refusal that survives it parks), a gate 4 ruff, mypy, mypy-baseline or `tests.prepare` failure (#3531, `details` start `Step 2.5 gate 4 failed:`) and a scope-conformance tooling failure. `next_actions: ["user_resolve_codex_impl_failure"]`. Fix the cause, then `cw dev-queue requeue <T> -c <C>`. Reasons reused unchanged, no version bump: `plan_missing`, `plan_scope_drift`, `empty_diff_no_commits` (status `empty_diff_blocked`), `impl_not_pushed`, `codex_fix_scope_drift`, `codex_fix_dirty_start`, `codex_fix_hook_failed`. |
 | `codex_plan_artifact_missing` | **#3060 (RFC 0018 C1)** — the codex PLAN executor had no plan to write: the turn returned an empty `plan_markdown`, or `.cw/plan.md` could not be written or did not carry both sign-off markers after cw stamped them. `blocker.stage: "stage1_plan"`, `retry_eligible: false`, `next_actions: ["user_resolve_codex_plan_failure"]`. Read `blocker.details`, fix the cause, then `cw dev-queue requeue <T> -c <C>`. Open-enum addition, no version bump. |
-| `codex_plan_gate_failed` | **#3060 (RFC 0018 C1)** — a codex PLAN gate-set-B check refused the plan the turn returned: no `## Files Modified` section with a path, not exactly one `**Scope tier:**` line, or the sentinel's `scope.tier` disagreeing with the plan's tier line. `details` names the gate (`files_modified`, `scope_tier_line`, `scope_tier_match`). The model classifies the tier; cw only cross-checks it. `blocker.stage: "stage1_plan"`, `retry_eligible: false`. Requeue at plan to regenerate. Open-enum addition, no version bump. |
-| `codex_review_worktree_mutated` | **#2791** — a Claude confirm role changed the task worktree's HEAD or `git status` while `claude -p` ran. The reviewer subprocess runs with empty settings sources, so no operator or project hook should load; this check is the belt-and-braces backstop (gitignored paths and anything outside the worktree are invisible to it). `blocker.stage: "stage3_review"`, `retry_eligible: false`; it parks the row to BLOCKED_ON_USER and nothing auto-retries. `blocker.details` starts `backend=claude; role=<role>;` and names the HEAD change or the first changed `git status` lines. The worktree is left as found: inspect `git status` and `git log`, revert any commit the reviewer process authored, remove whatever wrote to the worktree, then `cw dev-queue requeue <T> -c <C> --stage review`. Nothing is recorded against the ledger and no outage is counted. Open-enum addition. |
-| `clean_review_unsupported_backend` | **#2797** — under `review.convergence: clean`, a REVIEW-stage spawn on a backend that declares REVIEW but whose REVIEW lane writes no convergence ledger, so finalize Step 4.0b would park the ticket anyway. No live producer remains since RFC 0019 H2 (#3709): `local` (aider), the only backend it covered, declares IMPL only and now parks a REVIEW spawn as `stage_unsupported` first. The name stays documented for rows already parked under it and for a future harness that declares REVIEW without clean-mode support. The executor's pre-flight returns it before any agent runs; nothing is launched. `blocker.stage: "stage3_review"`, `retry_eligible: false`; it parks the row to BLOCKED_ON_USER and nothing auto-retries. `blocker.details` names the backend (`backend=<name>`) and the ways out. A bare `cw dev-queue requeue` does not clear it: change the config first (set `review.convergence: blocking`, or give the lane a `claude-native`, `codex` or `opencode` REVIEW executor), then requeue. Open-enum addition, no version bump (A17 precedent). |
-| `stage_unsupported` | **RFC 0019 H2 (#3709)** — the generic stage pre-flight refused a spawn whose stage the routed harness does not declare (`cw schema show harness-capabilities`). Producers: opencode HARDEN and FINALIZE (the claude-native `auto-dev-finalize.md` runs steps an opencode subprocess cannot run, and no real run has verified it, RFC 0018 B1, #3059), codex HARDEN, and every `local` stage except IMPL (#3219). The executor refuses after claim, before the binary or endpoint probe and before any agent runs; nothing is launched. `blocker.details` names the harness and the stage (`harness=<name>`, the stage, the declared stages) and the way out: route the stage to a harness that declares it (change the lane's `executors.<stage>`), then `cw dev-queue requeue`. `retry_eligible: false`, except a HARDEN park, which leaves it unset; `stage_reached` and `blocker.stage` are the dispatched stage's entry marker (`stage1_plan`, `stage3_review`, or `stage4a_merge_gate` for FINALIZE and HARDEN). A bare requeue does not clear it. It replaces three older reasons, which readers still accept (see the alias table below). Open-enum addition, no version bump. |
+| `codex_plan_gate_failed` | **#3060 (RFC 0018 C1)** — a codex PLAN gate-set-B check refused the plan the turn returned: no `## Files Modified` section with a path, not exactly one `**Scope tier:**` line, or the sentinel's `scope.tier` disagreeing with the plan's tier line. `details` names the gate (`files_modified`, `scope_tier_line`, `scope_tier_match`). The model classifies the tier; cw only cross-checks it. `blocker.stage: "stage1_plan"`, `retry_eligible: false`. Requeue at plan to regenerate. A codex PLAN may first spend one format re-emit turn per dispatch when the defect is only one of the named mechanical gates (`scope_tier_line`, `files_modified_heading`, `working_plan_heading`); the re-emit keeps every other line unchanged, and every gate reruns on its result. Its friction tokens are `plan_format_reemit: applied gates=<list>` and `plan_format_reemit: not applied gates=<list> (<reason>)`. The block means the defect was not on that list, the re-emit failed or changed content, or the dispatch's one re-emit was already spent. Open-enum addition, no version bump. |
+| `codex_review_worktree_mutated` | **#2791** — a Claude confirm role changed the task worktree's HEAD or `git status` while `claude -p` ran. The reviewer subprocess loads the user's and the branch's settings, so their hooks run, and a hook that writes into the worktree trips this reason too (gitignored paths and anything outside the worktree are invisible to it). `blocker.stage: "stage3_review"`, `retry_eligible: false`; it parks the row to BLOCKED_ON_USER and nothing auto-retries. `blocker.details` starts `backend=claude; role=<role>;` and names the HEAD change or the first changed `git status` lines. Since #4249 the role's read-only guard restores an attributable write (a clean before-state on the same branch): the commit and the changed files are pinned under `refs/cw/read-only-role-writes/<ticket>/<role>-<stamp>`, audited by one `read_only_role.refused` event, and reset, so the worktree is back at its before-state; anything not attributable is left as found. Read `cw event tail --type read_only_role.refused` for the ref (`git log <ref>` shows committed work, `git stash apply <ref>` recovers uncommitted work), remove whatever wrote to the worktree, then `cw dev-queue requeue <T> -c <C> --stage review`. Nothing is recorded against the ledger and no outage is counted. Open-enum addition. |
+| `read_only_role_wrote` | **#4249 (RFC 0024 S1)** — a read-only role wrote during its turn: a codex reviewer role, a plan station, an engine role, the aggregator or the one-turn engine turn (`engine-turn`, #4332), the codex PLAN or FINALIZE turn, or (details `unverifiable`) a Claude confirm role whose after-state could not be read. cw snapshots the worktree before and after every such turn (HEAD, branch, index, `git status`, content digests of every status path, the authoritative `.cw/` artifacts and every ignore source); gitignored caches are not a change. An attributable write (clean before-state, same branch, HEAD unchanged or a descendant) is pinned under `refs/cw/read-only-role-writes/<ticket>/<role>-<stamp>`, audited by one `read_only_role.refused` event and reset; anything else is left untouched (preserve and stop). Exception (#4397): an advisory codex plan station whose write was verifiably restored does not produce this reason; the park is kept, with `plan_station_write_restored: <role>` in `friction_highlights` and in the park comment. Producers: the codex reviewer lane via `ReviewerRunFailure.reason` (`blocker.stage: "stage3_review"`), the codex PLAN executor via its plan block, the codex FINALIZE executor via `FinalizeBlock`. `retry_eligible: false`, `retry_delay_seconds: null` (ADR-0002: the role would write again); not transient. `blocker.details` is `role=<role>; head=<a> -> <b>|unchanged; paths=<up to 10 C-quoted paths>` and never carries diff text or the ref; the ref is in the event, the WARNING log and the `cw review confirm` exit-4 payload (`recovery_refs`). Parks BLOCKED_ON_USER; the orchestrator reads `cw event tail --type read_only_role.refused`, recovers anything worth keeping from the ref, then `cw dev-queue requeue <T> -c <C>`. A failed before-snapshot does not launch the role and parks the stage's `codex_error` with details `read_only_guard_snapshot_failed`. Open-enum addition. |
+| `codex_usage_limit` | **#4171** — a codex turn failed because the codex account hit its usage limit (the turn's terminal message contains "hit your usage limit"). Producers: every codex turn path — the PLAN, IMPL and FINALIZE turns, the plan revision, resolutions revision and format re-emit turns, the plan stations, the IMPL gate repair, the fix cycle and its hook repair, the reviewer roles, the engine roles, aggregator and one-turn engine turn. `blocker.details` names the turn and carries the redacted terminal message (for example `the IMPL turn hit a codex usage limit: <message>`). `retry_eligible: true`. The failing turn arms the host-wide codex hold (`codex_usage_limited_until` in `dispatch_state.json`), and dispatch requeues the row PENDING at the same stage: uncharged while that hold is live, charged (one unproductive attempt, with a WARNING) when it is not, so the attempt ceiling still bounds a relaunch loop. The claim leaves codex-backend rows PENDING until the hold lapses or `cw dev-queue usage-limit clear-codex` lifts it; Claude and opencode rows are not held. Open-enum addition. |
+| `clean_review_unsupported_backend` | **#2797** — under `review.convergence: clean`, a REVIEW-stage spawn on a backend that declares REVIEW but whose REVIEW lane writes no convergence ledger, so finalize Step 4.0b would park the ticket anyway. No live producer remains: `local` (aider), the only backend it covered, parked REVIEW as `stage_unsupported` first since RFC 0019 H2 (#3709) and was removed in #3995. The name stays documented for rows already parked under it and for a future harness that declares REVIEW without clean-mode support. The executor's pre-flight returns it before any agent runs; nothing is launched. `blocker.stage: "stage3_review"`, `retry_eligible: false`; it parks the row to BLOCKED_ON_USER and nothing auto-retries. `blocker.details` names the backend (`backend=<name>`) and the ways out. A bare `cw dev-queue requeue` does not clear it: change the config first (set `review.convergence: blocking`, or give the lane a `claude-native`, `codex` or `opencode` REVIEW executor), then requeue. Open-enum addition, no version bump (A17 precedent). |
+| `stage_unsupported` | **RFC 0019 H2 (#3709)** — the generic stage pre-flight refused a spawn whose stage the routed harness does not declare (`cw schema show harness-capabilities`). Producers: opencode HARDEN and FINALIZE (the claude-native `auto-dev-finalize.md` runs steps an opencode subprocess cannot run, and no real run has verified it, RFC 0018 B1, #3059), and codex HARDEN. The executor refuses after claim, before the binary or endpoint probe and before any agent runs; nothing is launched. `blocker.details` names the harness and the stage (`harness=<name>`, the stage, the declared stages) and the way out: route the stage to a harness that declares it (change the lane's `executors.<stage>`), then `cw dev-queue requeue`. `retry_eligible: false`, except a HARDEN park, which leaves it unset; `stage_reached` and `blocker.stage` are the dispatched stage's entry marker (`stage1_plan`, `stage3_review`, or `stage4a_merge_gate` for FINALIZE and HARDEN). A bare requeue does not clear it. It replaces three older reasons, which readers still accept (see the alias table below). Open-enum addition, no version bump. |
 | `pr_already_terminal` | **#3062 (RFC 0018 C3)** — the codex FINALIZE executor's Detector Guard found the ticket's feature-branch PR already CLOSED (not merged), so there is nothing to ship and cw never reopens or recreates it. `blocker.stage: "stage4a_merge_gate"`, `retry_eligible: false`; a bare requeue does not clear it. Read `blocker.details`, decide whether the closure was intended, then reopen the PR or requeue after the branch is dealt with. Open-enum addition, no version bump. |
 | `merge_conflict_post_push` | **#3062 (RFC 0018 C3), #3542** — the codex FINALIZE executor found a conflict between the feature branch and `origin/<base>` that it did not resolve. Before the push the default-branch merge probe reports it and cw makes no merge. After the push cw makes at most one merge of `origin/<base>`: the #3861 CHANGELOG-union repair into a non-default base (the arm-time `pr_conflicting:` repair, #3939, can supply it, and the #3190 release-cut sync is not counted), or, on a run that created the PR, the semantic auto-resolve with `classify_merge_conflict.py`. It parks this reason when the resolver refuses or cannot run, a gate fails on the resolved merge (cw reverts the merge, or says `NOT reverted` and leaves it in the local worktree), or the PR is still not mergeable; `blocker.details` says which. Before a PR exists `retry_eligible: false` (the branch is not pushed) and `blocker.stage: "stage4b_pr_create"`; once a PR exists `retry_eligible: true`, `blocker.stage: "stage5_post_create"` and the payload carries `pr_info` (`number`, `url`, `auto_merge: false`, `base`). The exception is the `NOT reverted` park: cw could not revert the merge it made, so it is `retry_eligible: false` and the unpushed merge commit stays in the local worktree; do not push it, and inspect and reset the worktree as `blocker.details` says first. Tracked edits a revert would discard are pinned under `refs/cw/finalize-preserved/<sha>` first and named in `blocker.details`; if that pin fails the reset is refused and the park is `NOT reverted`. Resolve the conflict on the branch, then `cw dev-queue requeue <T> -c <C> --stage finalize`. Open-enum addition, no version bump. |
 | `scope_tier_unresolvable` | **#3062 (RFC 0018 C3)** — the codex FINALIZE executor could not resolve the review scope tier from the carried-through context (plan and sentinel), and the Large-tier approval gate must not be skipped on a guess. `blocker.stage: "stage4a_merge_gate"`, `retry_eligible: true`. Restore the plan or tier source, then `cw dev-queue requeue <T> -c <C> --stage finalize`. Open-enum addition, no version bump. |
-| `repair_entry_unsupported_backend` | **#2944, RFC 0018 B1 (#3059)** — an IMPL spawn of a row carrying repair feedback (`queue_metadata.review_feedback`) on a backend that does not read it. The opencode pre-flight refuses any such row (`repair_entry: blocks_any_feedback`); the local executor refuses an adopted row (feedback and adoption branch, `blocks_adopted`). Refused before any agent runs by the stage pre-flight (RFC 0019 H2, #3709), with its name unchanged; `blocker.details` names the backend. Parity was decided fail-closed by #2983. |
-| `base_unsupported_backend` | **#3781, RFC 0020 A1** — an IMPL/REVIEW/FINALIZE spawn of a row with a non-null `base_branch` on a harness that does not deliver the base (claude-native and codex deliver it; opencode and local do not, RFC 0020 S3b #3840). Refused before any agent runs by the stage pre-flight, `retry_eligible: false`; `blocker.details` names the backend. |
+| `repair_entry_unsupported_backend` | **#2944, RFC 0018 B1 (#3059)** — an IMPL spawn of a row carrying repair feedback (`queue_metadata.review_feedback`) on a backend that does not read it. The opencode pre-flight refuses any such row (`repair_entry: blocks_any_feedback`); the removed local executor (#3995) refused only an adopted row (`blocks_adopted`). Refused before any agent runs by the stage pre-flight (RFC 0019 H2, #3709), with its name unchanged; `blocker.details` names the backend. Parity was decided fail-closed by #2983. |
+| `base_unsupported_backend` | **#3781, RFC 0020 A1** — an IMPL/REVIEW/FINALIZE spawn of a row with a non-null `base_branch` on a harness that does not deliver the base (claude-native and codex deliver it; opencode does not, RFC 0020 S3b #3840). Refused before any agent runs by the stage pre-flight, `retry_eligible: false`; `blocker.details` names the backend. |
 | `plan_deviation` | A non-deferrable Stage-3 finding (impl deviates from an explicit plan requirement/prohibition) survived the fix loop or was judged beyond fix-loop scope. The pipeline does not assign plan-vs-impl blame — it exits `blocked`; the orchestrator uses `cw dev-queue requeue --regress` to send it back to impl, or revisits the plan. Also posts the blocking findings that caused the exit — regardless of severity — as a tracker comment (#1817). The posted comment body is also saved to `.cw/review-park-findings.json` so a REVIEW regress into IMPL delivers it (#3762). |
 | `review_operator_actionable` | An accepted MUST_FIX finding carrying `no_diff_anchor: true` — valid and in-scope, but its remedy lies outside this diff entirely (a follow-up ticket that was never filed, an artifact that exists nowhere), so the fix loop structurally cannot act on it. Adjudicated `outcome: "operator_action"` at Checkpoint 3a and posted to the ticket as a `## Operator-Actionable Review Findings` checklist, which the orchestrator executes (ADR-0020). `blocker.stage` is `"stage3_review"`; routes to BLOCKED_ON_USER, not finalize. A finding that is both `no_diff_anchor` and NON_DEFERRABLE never reaches this reason — it exits `plan_deviation` instead (#1817). In clean mode (#2787) a same-tip `cw dev-queue requeue` after the orchestrator has executed the checklist releases the stop. |
 | `review_debt_unfiled` | **#3041** (RFC 0017 (pending merge)) — deferred review findings are still without a review-debt ticket: finalize Step 4d's one `cw review debt file` re-file exited 1 (`incomplete` or `mcp_pending`), or a Linear (MCP) client's `cw review debt record` failed ID verification at Checkpoint 3a. `blocker.stage` is `"stage4_review_debt"` for the finalize gate, which runs before cw arms auto-merge, so a blocked run never arms the PR; a PR an earlier run already armed stays armed (cw does not disarm it) and `pr_info.auto_merge` reports its armed state. `retry_eligible: true`. A plain charged `blocked` park: it is not a member of `OPERATOR_UNAVAILABLE_BLOCKER_REASONS`. Re-running `cw review debt file -c <C> --ticket <T>` dedupes and completes the filing (cw lists a queue ticket's findings in one `review-debt` roll-up issue, so the retry appends only the findings not yet listed; several `ticket:` lines and several debt records can name the same issue, an additive change that alters no field of this contract). On a codex or opencode lane this is also the one place the review rounds' deferrals are filed (#3137 follow-up); an unticketed defer that none of the last two recorded rounds raised is skipped, not counted as unfiled. The codex FINALIZE executor runs the same gate (#3543, Step 4d) before the arm. **Accepted per-backend hard-fail:** on a Linear (MCP) tracker the codex lane has no agent that can file the payloads `cw review debt file` emits, so a codex FINALIZE run with unfiled deferrals ends `blocked` / `review_debt_unfiled` (status `mcp_pending`) until an operator releases it. Release: in the ticket worktree run `cw review debt emit -c <C> --ticket <T> --deferred-findings .cw/deferred-findings.md` and take the payload paths from its JSON `files` list, not a directory listing. For each payload, search the tracker for its `marker`, file a ticket with its `title` and `body` verbatim when none carries it, and write `[{"key": ..., "ticket_id": ..., "url": ...}]`, one entry per key, to a JSON file. Then run `cw review debt record --ids <file> -c <C> --ticket <T> --deferred-findings .cw/deferred-findings.md`, and when it exits 0, `cw dev-queue requeue <T> -c <C> --stage finalize`. A `github-issues` lane with `auto_create_issues` off is not affected (`emitted_only` exits 0). Open-enum addition, no version bump. |
-| `review_engine_modified` | The Claude-native review stage's `cw review engine preflight` exited 3 (RFC 0017, #3039): the branch touches the repo review engine skill or a path in its `guarded_paths`, so the engine would judge its own change and the round does not run. The `touched` paths are posted under `## Blocking Review Findings`. `blocker.stage` is `"stage3_review"`, `retry_eligible: false`; routes to BLOCKED_ON_USER, not finalize. Released by the operator: `cw review engine allow --ticket <T> --head-sha <sha> --reason "<why>" -c <C>` (recorded on the row, pinned to that exact head, event `review.engine_allowed`) then `cw dev-queue requeue <T> -c <C>`. Since RFC 0018 A4 (#3216) the codex review lane parks with the same reason when its in-process engine round's D-13 preflight finds a touched engine path (every round, not only cycle 0). Open-enum addition, no version bump. The posted comment body is also saved to `.cw/review-park-findings.json` so a REVIEW regress into IMPL delivers it (#3762). |
 | `review_confirm_must_fix` | The Claude-native review stage's clean-mode confirm round after a repo review engine pass (RFC 0017 I3, #3042) raised a new MUST_FIX or a never-deferrable `coverage.*`/`acceptance.*` SHOULD_FIX: `cw review converge record-round` decided `stop_confirm_must_fix` (ledger stop `confirm_must_fix`, event `review.confirm_escalated`). The round is never adjudicated and charges no fix cycle; its SHOULD_FIX findings are deferred and filed as review debt. The stop identities are posted under `## Blocking Review Findings`. `blocker.stage` is `"stage3_review"`, `retry_eligible: false`; routes to BLOCKED_ON_USER, not finalize. Released by the operator: `cw dev-queue approve <T> -c <C> --override-must-fix --reason "<why>"` (reads the parked round's saved verdict and converges the ledger) then `cw dev-queue requeue <T> -c <C> --stage finalize`, or `cw dev-queue requeue <T> -c <C> --stage impl --regress` for a real defect or a never-deferrable finding. Since RFC 0018 A4 (#3216) the codex review lane parks with the same reason when the confirm round after its engine pass decides `stop_confirm_must_fix`; it saves the decided verdict, so the same `approve --override-must-fix` release applies. Open-enum addition, no version bump. The posted comment body is also saved to `.cw/review-park-findings.json` so a REVIEW regress into IMPL delivers it (#3762). |
-| `review_engine_unsupported_backend` | **#3216** (RFC 0018 A4) — the client sets `review.engine`, but this REVIEW lane cannot run it. `blocker.details` names the backend and one cause: `backend_unsupported` (an `opencode` or `local` REVIEW lane; its pre-flight refuses before any agent runs), `no_codex_manifest` (a codex lane whose default-branch skill has no `cw-engine.json`, including a single-file `.claude/commands/<n>.md` engine), `codex_not_declared` (the manifest's `backends` does not list `codex`) or `manifest_invalid` (any other manifest rejection, with `<reason>: <field_path>`). The codex lane checks at the start of its background run, before any codex call; the dispatch tick reads no git. `blocker.stage` is `"stage3_review"`, `retry_eligible: false`; routes to BLOCKED_ON_USER (disposition `review_engine_unsupported_backend`). Fix the lane config or add or repair the manifest (`cw review engine validate --kind manifest`), then `cw dev-queue requeue <T> -c <C>`. Open-enum addition, no version bump. |
+| `review_engine_unsupported_backend` | **#3216** (RFC 0018 A4) — the client sets `review.engine`, but this REVIEW lane cannot run it. `blocker.details` names the backend and one cause: `backend_unsupported` (an `opencode` REVIEW lane; its pre-flight refuses before any agent runs), `no_codex_manifest` (no longer emitted since #4332: a skill with no `cw-engine.json`, including a single-file `.claude/commands/<n>.md` engine, now runs the one-turn round of section 12.10, though rows parked before that change still carry it), `codex_not_declared` (the manifest's `backends` does not list `codex`) or `manifest_invalid` (any other manifest rejection, with `<reason>: <field_path>`). The codex lane checks at the start of its background run, before any codex call; the dispatch tick reads no git. `blocker.stage` is `"stage3_review"`, `retry_eligible: false`; routes to BLOCKED_ON_USER (disposition `review_engine_unsupported_backend`). Fix the lane config or repair the manifest (`cw review engine validate --kind manifest`), then `cw dev-queue requeue <T> -c <C>`; a row parked as `no_codex_manifest` before #4332 is released by the requeue alone. Open-enum addition, no version bump. |
 | `plan_scope_drift` | Step 2.5 gate 2: the delivered diff touched more unplanned files than `.claude/scripts/check_plan_scope_conformance.py`'s allowance — `max(abs_floor, round(plan_file_count * (ratio - 1)))`, v1 defaults `ratio=1.5` / `abs_floor=5`, overridable per-repo via `[tool.cw.scope_conformance]` in `pyproject.toml` (#1779). Mechanical and pre-review: a file-set measurement taken *after impl, before review*, where `plan_deviation` is a reviewer's judgment about content raised during Stage 3. `blocker.stage` is `"stage2_impl"`, and `blocker.details` enumerates the specific unplanned paths — the operator's entire authorization surface. Distinct from the `scope_exceeded` **status**, which fires *before impl started* from the Stage-1 plan's own estimate and carries no blocker at all. |
 | `agent_block` | Any other agent returned friction level BLOCK that the pipeline could not auto-resolve. A FINALIZE `/prep-pr` BLOCK whose details are review findings also posts the blocking findings as a tracker comment first (#2794); the reason and `blocker.details` are unchanged. A codex REVIEW lane's cycle-0 review prompt that cannot be sharded under the codex prompt limit (`file_too_large` or `input_too_large`) is also `agent_block`, with `retry_eligible: false`, raised before any codex call (#2867): `blocker.details` names the cause, the file when one is set and `actual_chars=<n> max_chars=<m>`. So is a fix-loop re-review delta that cannot be sharded, raised before any codex call for that cycle; its `blocker.details` also names the cycle (#2877) and notes that the fix commits through that cycle (including the commit whose delta went unreviewed) stay pushed on the branch while a requeue restarts at cycle 0 over the whole diff, re-planned from scratch. |
-| `plan_unreviewable` | Plan Reviewer (spec station) returned MUST_FIX both before and after a single Step 1f.4 revision cycle — needs orchestrator triage, not another auto-revision. No branch created. `blocker.stage` is `"stage1_plan"`. Also posts the persisting blocking findings as a tracker comment (#1815) |
-| `plan_unsound` | Plan Soundness Reviewer returned a MUST_FIX (direction contradicts a codified `ARCHITECTURE.md` §7/§8 rule) in a headless run, or it persisted after a Step 1f.4 revision cycle. No branch created. `blocker.stage` is `"stage1_plan"`. Also posts the persisting blocking findings as a tracker comment (#1815) |
+| `plan_unreviewable` | Plan Reviewer (spec station) returned invalid or unparseable review output, or a Step 1f.4 revision left no usable plan — needs orchestrator triage, not another auto-revision. No branch created. `blocker.stage` is `"stage1_plan"`. Also posts the persisting blocking findings as a tracker comment (#1815). On either PLAN lane (#4254) it is also the reason for invalid Plan Reviewer statuses |
+| `plan_review_unconverged` | Both PLAN lanes (#4254). The Plan Reviewer still held an open blocking finding after the third revision turn. No branch created. `blocker.stage` is `"stage1_plan"`; `retry_eligible: false`; `blocker.details` lists the open findings. Also posts the findings as a tracker comment |
+| `plan_review_deadlock` | Both PLAN lanes (#4254). A blocking finding's section stayed unchanged across two post-revision reviews, or the planner's dispute of it was held twice. No branch created. `blocker.stage` is `"stage1_plan"`; `retry_eligible: false`; `blocker.details` carries both sides of each deadlocked finding and the `cw dev-queue resolve <T> -c <C> --file <decisions.md>` command that releases it. Also posts the findings as a tracker comment |
+| `plan_unsound` | Plan Soundness Reviewer returned a MUST_FIX (direction contradicts a codified `ARCHITECTURE.md` §7/§8 rule) in a headless run (no revision cycle runs for it). No branch created. `blocker.stage` is `"stage1_plan"`. Also posts the persisting blocking findings as a tracker comment (#1815) |
 | `ambiguity_scan_unconverged` | Step 1c's ambiguity/premise scan parked for 2 consecutive rounds without converging (round cap reached). No branch created. `blocker.stage` is `"stage1_plan"`; `retry_eligible: true`; the still-open item(s) and round count are named verbatim in `blocker.details` (#1683) |
 | `deferred_stub_unresolved` | Step 1c's pre-branch stub check found a `## Deferred Premises` entry still marked `PENDING` after the scan required to classify it. No branch created. `blocker.stage` is `"stage1_plan"`; `retry_eligible: true`; the unresolved stub(s) are named verbatim in `blocker.details` (#1683) |
 | `scope_tier_stale` | Step 1g.0's tier re-verification found the tier last computed this invocation differs from the tier freshly recomputed from the plan's current state, which could otherwise silently skip the Large-tier operator-approval gate. No branch created. `blocker.stage` is `"stage1_plan"`; `retry_eligible: true`; `blocker.details` names both tiers with their `(files, lines, forbidden_touched)` tuples (#1815, #1897) |
 | `automerge_not_armed` | Auto-merge was never armed: `arm-automerge` exhausted its bounded retries, or `gh pr merge --auto` reported success but the read-back (`autoMergeRequest`) came back null, or gh refused the `--match-head-commit` pin because the PR head differed from the verified SHA. `blocker.details` carries gh's stderr (or states the exit-0 null read-back). A `pr_conflicting:` prefix (#3861) names a PR GitHub reports conflicting; its text calls the conflict the likely cause, not a certain one. Codex's arm-time repairs (#3939), for a `changelog_merge_freeze:` or a `pr_conflicting:` refusal, change the details when they fail: a sync that did not move (a clean freeze sync re-arms instead), or moved with no `head_sha`, prefixes them with `<refusal prefix> changelog-sync ...`; a failed fetch (`pr_conflicting:` only) appends `repair not attempted: ...` with no prefix; a failed push keeps the original details and appends the push error and the local-only note (`retry_eligible: false`), with no prefix. Fires from `auto-dev-finalize.md` Step 4c's re-verification or Step 4d's reuse-path arm+verify (#1140, #2576). Variant (d) (#2625): the arm Bash call was denied by the auto-mode permission classifier before `prep_pr_finalize.py` started; `blocker.details` begins `arm-automerge blocked by the auto-mode permission classifier` and quotes the denial verbatim, and `recovery_hint` carries the head-pinned command for the orchestrator to run. |
-| `gate_timeout` | **#3372** — headless finalize Step 4c.6 (open-PR reuse path): a reuse-path quality gate call was cut off at its foreground ceiling and the worktree stayed clean. The classification is defined once in `auto-dev-finalize.md` Step 4c.6 "Headless ceiling"; a non-zero exit the gate produced on its own, including 124 or 137, is `agent_block` (an exit 124 from the worker's own ceiling wrapper is a cut-off, not a gate exit). No `gh pr merge` runs, so auto-merge is left as found. `blocker.stage` is `"stage5_post_create"`, `retry_eligible: false`, `pr: null` with `pr_info` set; `blocker.details` names the gate exactly as `detect-gates` printed it, the head, the foreground ceiling and the gates not run. Parks BLOCKED_ON_USER at FINALIZE (disposition `gate_timeout`); not regress-eligible and charges no attempt. Released by the orchestrator: confirm required CI is green at the head, run the gate by hand with no time limit, `prep_pr_state.py gate-pass record <gate>` on a clean tree, then `cw dev-queue requeue <T> -c <C>`. **#3380** — create path: finalize's Create-path gate-timeout classifier (Step 4c) emits this reason when a `/prep-pr` Step 7 quality gate or Step 8 ship-it pre-PR gate cut off at the ceiling is what stopped the run before a PR existed, however it was reported, no gate failed and the worktree is clean (a dirty worktree falls back to `agent_block`); that variant emits `stage_reached` and `blocker.stage` `"stage4b_pr_create"`, `pr: null` and no `pr_info`, so the row has no `pr_url`, no CI to confirm and no auto-release: only the requeue releases it. Record no gate-pass for a `Step 8 ship-it` gate. Step 4c.1b emits the same create-path variant when its own pre-spawn gate run is cut off (#4064). Open-enum addition, no version bump. |
-| `awaiting_ci_evidence` | **#3618** — headless finalize: the base branch's committed `quality_gates.ci_evidence` maps one or more detected gates to CI checks that have not all finished green at the PR head, so those gates were not run locally and cw did not arm auto-merge. Fires from the Step 4c create-path check (a headless `/prep-pr` Step 7 deferred a gate and left a per-worktree `ci-hold`) and from Step 4c.6 (`ci-reuse-plan` parked on a pending, missing or red mapped check, or the base branch declares `ci_evidence` but PyYAML is unavailable, or `ci-hold status` / `ci-hold release` failed). `pr: null` with `pr_info` set, `blocker.stage` is `"stage5_post_create"`, `blocker.details` begins `ci_evidence_deferred:`, `ci_evidence_pending:`, `ci_evidence_red:` or `ci_evidence_hold_error:` (one reason, four flavors); `retry_eligible: true` except `red`. Parks BLOCKED_ON_USER at FINALIZE (disposition `awaiting_ci_evidence`); not regress-eligible and charges no attempt. Released by `cw dev-queue requeue <T> -c <C>` once the mapped checks have finished; red is a CI failure, not a gate failure, and follows the `ci_failing` parked-row route. Open-enum addition, no version bump. |
+| `gate_not_run` | **#4267** — headless impl, review or finalize: a gate job was not run, so nothing passed or failed and nothing is regressed (`auto-dev.md` Worker Execution Discipline rule 8). Emitted when a gate or push job printed `CW_GATE_JOB_NOT_RUN` (three lost jobs for one gate), when three calls for one gate errored in a row, or, on a host without the job runner, when a gate call was cut off at its tool `timeout`. A gate that ran and failed, whatever its exit code, is `agent_block`, never this reason. Impl and review: Step 2.5, Mitigation 1 and the Step 3b fix gate emit it with the values in the S2.5 or S3b gate-not-run row, and the row parks BLOCKED_ON_USER at the stage it was in. Reuse path: Step 4c.6, `pr: null` with `pr_info` set, `blocker.stage` `"stage5_post_create"`, auto-merge left as found; Step 4c.5 parks the same shape after reverting its local merge with `git reset --hard <PRE_MERGE_SHA>`. Create path: finalize's Create-path gate-not-run classifier (Step 4c) and Step 4c.1b emit it with `stage_reached` and `blocker.stage` `"stage4b_pr_create"`, `pr: null` and no `pr_info` (a dirty worktree falls back to `agent_block`). `retry_eligible: false`; `blocker.details` names the gate or push, the head, the job id and the gates not run. Parks BLOCKED_ON_USER at FINALIZE (disposition `gate_not_run`); not regress-eligible and charges no attempt. Released by the orchestrator: read `details` and `.cw/gate-jobs/*/output.log` in the row's worktree, fix what stopped the run, then `cw dev-queue requeue <T> -c <C>`. Open-enum addition, no version bump. |
+| `gate_timeout` | **Legacy: no longer produced; kept for stored rows** (#3372, #3380). A row parked with it before gate jobs existed had a headless finalize gate call cut off at the foreground ceiling with the worktree clean: on the reuse path (Step 4c.6) `blocker.stage` `"stage5_post_create"`, `pr: null` with `pr_info` set and auto-merge left as found; on the create path `stage_reached` and `blocker.stage` `"stage4b_pr_create"`, `pr: null` and no `pr_info`. `retry_eligible: false`. Parks BLOCKED_ON_USER at FINALIZE (disposition `gate_timeout`); not regress-eligible and charges no attempt. Released by the orchestrator: if the row has a PR, confirm required CI is green at the head; run the gate by hand with no time limit; on a clean tree run `prep_pr_state.py gate-pass record <gate>` for a gate `detect-gates` names (record nothing for a `Step 8 ship-it` gate); then `cw dev-queue requeue <T> -c <C>`. |
+| `awaiting_ci_evidence` | **#3618** — headless finalize: the base branch's committed `quality_gates.ci_evidence` maps one or more detected gates to CI checks, those gates were not run locally, and cw could not show that arming was safe, so it did not arm auto-merge. A check required on the base branch with no bypass does not on its own park the row while it is pending, missing or green (#4539). For any other mapped check, claude finalize first waits up to 30 minutes for green at the PR head; codex finalize does not wait. Fires from the Step 4c create-path check (a corrupt or unevaluated per-worktree `ci-hold`), from Step 4c.6 (`ci-reuse-plan` found a red mapped check, or the base branch declares `ci_evidence` but PyYAML is unavailable), and from Step 4d item 2c (red, or the wait ended with no green, or no arm can happen); any of them also parks when `ci-hold status` / `ci-hold release` failed. `pr: null` with `pr_info` set, `blocker.stage` is `"stage5_post_create"`, `blocker.details` begins `ci_evidence_deferred:`, `ci_evidence_pending:`, `ci_evidence_red:` or `ci_evidence_hold_error:` (one reason, four flavors); `retry_eligible: true` except `red`. Parks BLOCKED_ON_USER at FINALIZE (disposition `awaiting_ci_evidence`); not regress-eligible and charges no attempt. Released by `cw dev-queue requeue <T> -c <C>` once the mapped checks have finished; red is a CI failure, not a gate failure, and follows the `ci_failing` parked-row route. Open-enum addition, no version bump. |
 | `empty_diff_no_commits` | The branch measures zero commits ahead of `origin/<default_branch>` — nothing to review or ship (#1870). Usable with the `empty_diff_blocked` status (its canonical pairing) and with plain `blocked`, for a producer that detects the condition but has not adopted the new status. `details` names the branch and the base it was measured against; `blocker.stage` is whichever of `stage2_impl`/`stage3_review` detected it. |
 | `pr_already_open` | An open, unmerged PR already exists for this ticket's own feature branch (#1862). Canonical pairing for the `stale_dispatch` status; also usable with plain `blocked` for a producer that detects the condition but has not adopted the new status. `details` MUST name the discovered PR (number, URL, and review state if known) — that identity is the whole triage signal, since `pr` stays null for this status. `blocker.stage` is whichever stage detected it (`stage1_pre_flight` for the Stage 0 intake self-check). Deliberately distinct from cw's own `pr_already_open_pre_dispatch`, the `blocked_reason` its *code-side* pre-dispatch gate stamps when no agent ever ran. |
-| `destructive_directive_requires_operator` | A directive sourced from a tracker comment would delete a remote branch, force-push or rewrite history on a shared branch, discard uncommitted/committed work, or close/reopen a ticket. Never actioned headlessly whatever the comment's provenance — an automated session posts under the operator's own account, so an agent-written comment and an operator's are indistinguishable without the `<!-- cw-agent-authored -->` marker (#2097). The worker parks it for the orchestrator, which acts on it after collecting evidence (ADR-0020). `details` quotes the directive verbatim and names the comment (author, created timestamp, marked/unmarked); `retry_eligible: false`. See `.claude/commands/auto-dev.md`'s "Comment provenance rule". |
+| `ticket_helper_failed` | `cw ticket snapshot --json` exited non-zero or printed unusable output. Nothing is granted. `details` carries the helper's error text and the `cw dev-queue` commands. `retry_eligible: false`. At an approval gate the stage parks with the gate status instead. See section 14. |
 | `operator_unavailable` | Operator/dependency currently unreachable (e.g. locked push key, network/GitHub outage) — not a broken implementation leg. cw classifies this via `OPERATOR_UNAVAILABLE_BLOCKER_REASONS` and tags the park distinctly (RFC 0011 A1). |
 | `dependency_unmerged` | This ticket was split from a dependency chain (#2233/#2213 precedent) and cannot proceed until an upstream PR merges — not a broken implementation leg. cw classifies this via `OPERATOR_UNAVAILABLE_BLOCKER_REASONS` and tags the park distinctly (RFC 0011 A1); `retry_eligible: true` (#2260). Producer prose: the intake appendix's `intake.sentinel-dependency-unmerged` section (#2321). When `blocker.depends_on_pr` carries a positive same-repo PR number, or `blocker.depends_on_pr_ref` an `"owner/repo#N"` ref naming this client's own repo (Phase F below, #3634), routing parks the row as disposition `dependency_hold` with `blocked_on_pr` set: the row frees its lane slot, and the serve tick releases it once that PR merges (a worker park follows the lane's `reap_policy`). A `depends_on_pr_ref` naming any other repo, or both fields set, arms nothing: the park ends up `awaiting_operator` with no id, and the operator holds it with `cw dev-queue hold --until-pr-merged owner/repo#N`. Without the id the park stays `awaiting_operator` and has no automatic release trigger; since #3774 it frees its lane slot once its worker is settled (its session terminal, or none named) and stays visible as `parked=` in `cw dev-queue status` until an operator requeues it. |
 | `impl_comments_unreadable_after_regress` | Orientation's live tracker-comment fetch failed after this IMPL entry was reached via `_stage_regress` (`.claude/commands/auto-dev-impl.md`) — continuing on stale cached comments would defeat the regress. cw classifies this via `OPERATOR_UNAVAILABLE_BLOCKER_REASONS` and tags the park distinctly (RFC 0011 A1); `retry_eligible: true` (#2415). |
@@ -385,15 +408,15 @@ Advisory only. cw acts on these without parsing prose.
 | Action | When | Consumer behavior |
 |---|---|---|
 | `wait_for_ci` | `status = shipped` (always — `shipped` normally implies auto-merge enabled per §4.1) | cw polls CI; on success the orchestrator job is done, unless `pr.auto_merge` is `false`: then CI success does not merge the PR and the job is not done. If the UI-evidence gate held the arm, act on the accompanying `attach_ui_evidence_and_enable_automerge` or `attach_ui_evidence` entry and its friction (next rows). If the repo's `.claude/project-config.yaml` declares `pr.auto_merge: false`, the PR is left open for a manual merge; that case adds no `next_actions` entry or friction of its own. |
-| `attach_ui_evidence_and_enable_automerge` | `status = shipped` after the UI-evidence gate held the arm on an unarmed PR, and the repo allows auto-merge (`check-automerge-allowed`, #3997) (#3543): `pr.auto_merge: false`, friction `ui_evidence_missing` or `ui_evidence_unreadable` (the diff, or the PR body when there are UI files, could not be read) | Always follows `wait_for_ci`. The PR has UI files and no embedded media. The orchestrator embeds the evidence in the PR description and runs `gh pr merge --auto --squash`. |
+| `attach_ui_evidence_and_enable_automerge` | `status = shipped` after the UI-evidence gate held the arm on an unarmed PR, and the repo allows auto-merge (`check-automerge-allowed`, #3997) (#3543): `pr.auto_merge: false`, friction `ui_evidence_missing` or `ui_evidence_unreadable` (the diff, or the PR body when there are UI files, could not be read) | Always follows `wait_for_ci`. The PR has UI files and no embedded media. The orchestrator embeds the evidence in the PR description and arms with `~/.claude/scripts/prep_pr_finalize.py arm-automerge <PR number> --repo-path <worktree> --head-sha <head-sha>`; if that refuses, the PR stays open for a human. |
 | `attach_ui_evidence` | codex FINALIZE (#3543): the gate fired on a PR that was already armed, `pr.auto_merge: true`, friction `ui_evidence_missing_on_armed_pr` beside `ui_evidence_missing` or `ui_evidence_unreadable`; or the gate held an unarmed PR and the repo disallows auto-merge (`pr.auto_merge: false`, or an enforced CI-evidence hold, #3997), friction `ui_evidence_missing` or `ui_evidence_unreadable` only | Always follows `wait_for_ci`. cw does not disarm an armed PR. The orchestrator embeds the evidence in the PR description; on a disallowed PR it must not enable auto-merge. |
 | `user_approve_plan` | `status = plan_pending_approval` | Notify the orchestrator that a large-scope plan is in Linear awaiting approval (the gate recipe usually clears it first; for `scope_hint: large` the orchestrator notifies the human instead of approving). |
 | `user_approve_review` | `status = review_pending_approval` | Notify the orchestrator that a branch is pushed for review (the gate recipe usually clears it first; for `scope_hint: large` the orchestrator notifies the human instead of approving). |
 | `requeue_stage_finalize` | `status = review_pending_approval`, finalize Step 4.0b park with reason `tip_check_fetch_failed` (#2910) | The tip check could not fetch origin. Once the network or credential cause is fixed, `cw dev-queue requeue <T> -c <C> --stage finalize` re-runs finalize, which re-checks the tip. No review round runs and the convergence ledger is untouched. An agent may run it unless the row carries `scope_hint: large`. |
 | `resolve_merge_gate` | `status = merge_gate_blocked` | Notify the orchestrator that the prior pipeline PR must merge first. The orchestrator then requeues the ticket (`cw dev-queue requeue`) once it lands; no blind automatic re-dispatch exists. |
 | `close_issue_as_completed` | `status = no_op` | Close the ticket as already completed (the work was a no-op because the system is already in the desired state). Consumer chooses how to close — Linear "Done", GitHub `gh issue close --reason completed`, etc. |
-| `user_resolve_ambiguities` | `status = ambiguities_pending_resolution` | Notify the orchestrator that the ambiguity scan surfaced questions requiring disposition. The `ambiguities` array holds the structured questions. The orchestrator answers them from the ticket's sources of truth (escalating only a genuine product/scope fork), records the answers on the issue, and re-dispatches the ticket. |
-| `user_verify_premises` | `status = premises_pending_verification` | Notify the orchestrator that one or more premises must be verified before the plan can proceed. The `premises` array holds the structured entries. The orchestrator verifies them, records the results on the issue, and re-dispatches. |
+| `user_resolve_ambiguities` | `status = ambiguities_pending_resolution` | Notify the orchestrator that the ambiguity scan surfaced questions requiring disposition. The `ambiguities` array holds the structured questions. The orchestrator answers them from the ticket's sources of truth (escalating only a genuine product/scope fork) and records the answers with `cw dev-queue resolve <T> -c <C> --file <decisions.md>`, which requeues the row itself. An answer on the ticket settles nothing. |
+| `user_verify_premises` | `status = premises_pending_verification` | Notify the orchestrator that one or more premises must be verified before the plan can proceed. The `premises` array holds the structured entries. The orchestrator verifies them and records the results with `cw dev-queue resolve <T> -c <C> --file <decisions.md>`, which requeues the row itself. A result on the ticket settles nothing. |
 
 Empty list for terminal-reject (`scope_exceeded`, `forbidden_area`, `blocked`), with two `blocked` exceptions: a pre-flight block (`stage_reached = stage1_pre_flight`, e.g. the Origin Sync gate, #226) MUST carry a non-empty `next_actions` drawn from `{sync_local_main, manual_intervention}`, and a blocked result whose actions all start with a `user_resolve_*` / `user_decide_*` / `user_verify_*` prefix is a paused-for-human shape, not a terminal reject (#328). `stage_complete` and `merge_pending` carry no defined actions (typically empty). For `shipped`, `next_actions` always contains `wait_for_ci` — and `wait_for_ci` MUST NOT appear on any other status. For `ambiguities_pending_resolution` and `premises_pending_verification`, `next_actions` is non-empty. `next_actions` is otherwise an open vocabulary — parsers MUST pass unknown actions through unchanged (do not act on them, do not reject the payload).
 
@@ -410,7 +433,7 @@ Both `ambiguities_pending_resolution` and `premises_pending_verification` (§4.1
 
 **Producer note (#2432, no schema change):** the `premises` array also excludes items the plan-stage agent classified `Impact: NONE` with a non-empty `Impact-Reason:` sub-bullet (a validly-exempting item per the Impact gate — a bare `NONE` without one, or a malformed `Impact:` token, is NOT excluded and remains subject to ordinary `Verified`-based routing). Those items are folded into `## Self-Verified Premises` and cited in `friction_highlights`, mirroring #1192's self-verified-this-session exclusion. **Wire shape when one nonetheless reaches the array (R5):** the same defense-in-depth reasoning as #1325's producer/parser split applies below — should a validly-exempting item leak onto the wire anyway (the producer-prompt partition above does not cover every path, mirroring #1325's pre-existing-resolution gap), it carries `impact: "none"` **paired with** a non-empty `impact_reason` string transcribing the plan's `Impact-Reason:` sub-bullet text; an `impact: "none"` item with no (or a blank) `impact_reason` key is not a validly-exempting item on the wire either, mirroring `verified`/`resolution`'s pairing exactly.
 
-**Producer note (#1411, no schema change):** the `premises` array also excludes premises the plan-stage agent closed via a **pre-existing binding resolution** (the Step 4a Resolution gate in `auto-dev-plan.md`): the Product Manager Reviewer's `Resolution:` sub-bullet whose identifier (`R<n>` or `row:<round>`) exists in the live binding set — a `## Binding Pre-flight Resolutions` item, a marker-bearing comment or body item, or a dev-queue `operator_resolutions` entry — and whose quoted text is a verbatim substring of it. Those items are folded into `## Self-Verified Premises` and cited in `friction_highlights` as `self-verified premise (binding resolution): …`; a `Resolution:` that fails verification is NOT excluded and follows ordinary `Verified`/`Impact` routing. **Wire shape when one nonetheless reaches the array:** `verified: true` (strict JSON boolean) paired with a non-empty `resolution` string naming the identifier and quote — the key is `resolution`; `resolves` (the key quoted in #1325's evidence) is not an alias, and a `verified`-only or `resolution`-only item stays parked.
+**Producer note (#1411, no schema change):** the `premises` array also excludes premises the plan-stage agent closed via a **pre-existing binding resolution** (the Step 4a Resolution gate in `auto-dev-plan.md`): the Product Manager Reviewer's `Resolution:` sub-bullet whose identifier (`R<n>` or `row:<round>`) exists in the live binding set — an item of the body section that binds, else of the newest binding resolutions comment, or a dev-queue `operator_resolutions` entry — and whose quoted text is a verbatim substring of it. Those items are folded into `## Self-Verified Premises` and cited in `friction_highlights` as `self-verified premise (binding resolution): …`; a `Resolution:` that fails verification is NOT excluded and follows ordinary `Verified`/`Impact` routing. **Wire shape when one nonetheless reaches the array:** `verified: true` (strict JSON boolean) paired with a non-empty `resolution` string naming the identifier and quote — the key is `resolution`; `resolves` (the key quoted in #1325's evidence) is not an alias, and a `verified`-only or `resolution`-only item stays parked.
 
 **Producer note (#2343, no schema change):** a self-verified exclusion from the `premises` array now requires a well-formed `Observed-at`, `Kind` and `Tool-call` stamp within the dispatch window (checked by `.claude/scripts/check_premise_evidence.py`, which validates shape and freshness only, not that the quoted call ran). A stale carried-forward or unbound premise therefore appears in `premises` as an ordinary `unverified` item instead of staying excluded. This is a producer-side inclusion-criteria change only; the array's shape and key union are unchanged.
 
@@ -435,9 +458,9 @@ The stage contract lives as prose in thirteen command docs: `.claude/commands/au
 
 **Ranges (RFC 0018 A3, #3058).** An element body may be bracketed by `<!-- el-begin: <scope>.<slug> -->`, a whole column-0 line directly above the element's `el:` tag, and `<!-- el-end: <scope>.<slug> -->`, a whole line after a blank line, directly before the next tag (two adjacent ranged elements read `el-end X`, `el-begin Y`, `el: Y`). The begin and end carry the id of the tag between them. The scanner reports `range_unpaired`, `range_nested`, `range_id_mismatch` and `range_in_fence`, and a second range for one id is `tag_duplicate`; an `el-end` line is exempt from the anchor rule. `strip_doc_tags` drops all three strict tag forms. A range makes the body a *neutral block*: `cw.contract_manifest.render_stage_prompt(stage, backend, docs_root=...)` renders a codex plan, impl or finalize prompt from the ranged blocks of `auto-dev-plan.md`, `auto-dev-impl.md`, `auto-dev-finalize.md`, `prep-pr.md` and, when it is tagged, `ship-it.md`, wrapped in a small glue and the sentinel framing imported from the opencode runner. Blocks are verbatim doc text. A body that names Claude-only machinery stays unranged, and `CLAUDE_ONLY_DENYLIST` (14 literal, case-sensitive tokens) is checked at runtime on the whole output; a hit raises `RenderError`. The renderer serves codex only, for `plan`, `impl` and `finalize`. A block is rendered when its id is in the stage's needed set (`needed_element_ids`: the ids of that stage whose codex cell is not `not-applicable`) and its codex cell is not `deferred` to the RFC 0017 ticket (#3216); flipping that cell later renders the block with no doc change. Three goldens, `tests/fixtures/contract_render/<stage>-codex.txt`, pin the renders. After an intended change to a ranged block, regenerate them with `CW_UPDATE_GOLDEN=1 uv run pytest tests/test_contract_render.py`. `docs_root` is the repo-tracked `.claude/commands` copy, never `~/.claude/commands`.
 
-`src/cw/data/contract_manifest.yaml` gives every id one disposition per backend (`claude-native`, `codex`, `opencode`, `local`): `implemented`, `fails-closed`, `deferred` or `not-applicable`, each citing a code, text, prompt or doc reference, or a ticket. Ticket references are format-checked only. Every `Status` value (§4.1) and every known `blocker.reason` (§4.2) must sit in some element's `covers` list. `src/cw/contract_manifest/` holds the models, the tag scanner, the reference resolver and the checker, and its package docstring states the element unit and id rules. `tests/test_contract_manifest.py` fails on any gap. No codex cell is `fails-closed` (RFC 0018 D1, #3064): every codex stage has an `implemented` cell citing the cw-run gate that carries it.
+`src/cw/data/contract_manifest.yaml` gives every id one disposition per backend (`claude-native`, `codex`, `opencode`): `implemented`, `fails-closed`, `deferred` or `not-applicable`, each citing a code, text, prompt or doc reference, or a ticket. Ticket references are format-checked only. Every `Status` value (§4.1) and every known `blocker.reason` (§4.2) must sit in some element's `covers` list. `src/cw/contract_manifest/` holds the models, the tag scanner, the reference resolver and the checker, and its package docstring states the element unit and id rules. `tests/test_contract_manifest.py` fails on any gap. No codex cell is `fails-closed` (RFC 0018 D1, #3064): every codex stage has an `implemented` cell citing the cw-run gate that carries it.
 
-**The authoring rule: tag every new contract rule.** A new rule in a command doc gets a tag, plus a manifest element that lists all four backends. A new `Status` value or `blocker.reason` goes in some element's `covers`. Add the tag on its own line and change no prose, so the doc still equals its untagged text once the tags are stripped. A new neutral range must be denylist-clean and placed as described above (`el-begin` as `<!-- el-begin: <scope>.<slug> -->`, `el-end` as `<!-- el-end: <scope>.<slug> -->`), and the doc must still equal its untagged text once the tags are stripped.
+**The authoring rule: tag every new contract rule.** A new rule in a command doc gets a tag, plus a manifest element that lists all three backends. A new `Status` value or `blocker.reason` goes in some element's `covers`. Add the tag on its own line and change no prose, so the doc still equals its untagged text once the tags are stripped. A new neutral range must be denylist-clean and placed as described above (`el-begin` as `<!-- el-begin: <scope>.<slug> -->`, `el-end` as `<!-- el-end: <scope>.<slug> -->`), and the doc must still equal its untagged text once the tags are stripped.
 
 ---
 
@@ -486,6 +509,13 @@ A degraded agent is one that returned ANY of:
 `health.shortcuts` items are filtered the same way (blank entries dropped at the parse boundary, no placeholder — A8, #1130).
 
 ### 5.3 `health.agent_health_summary` — Phase C per-agent breakdown (issue #174)
+
+For the structured Codex review and Claude confirm roles, a completed
+`degraded` review contributes MEDIUM confidence and `any_incomplete_risk:
+true`. Its detail remains visible. On an otherwise clean review this yields
+`PROCEED`, so a missing optional mutation check cannot force a requeue.
+A `failed` role contributes LOW confidence and `EXIT_FOR_HUMAN_REVIEW`.
+Execution failures and blocking findings retain their own routing.
 
 **Gap addressed:** When the §5.1 health aggregation rule downgrades to `review_pending_approval`, the orchestrator sees `health.downgrade_applied=true` and `health.lowest_agent_confidence=LOW` but cannot tell *which* agent caused the degradation — a retry targeting the specific agent is not possible without that detail.
 
@@ -627,7 +657,11 @@ Until then, cw must treat all non-terminal exits as orchestrator-driven recovery
 
 **Note (A17 addendum, #2918, retired by #2979, recorded again by #2980):** A converge ledger round may carry `kind: delta`. #2918 recorded it over a merge of the default branch that overlapped the branch's files; #2979 retired that round (a textually clean merge never stales the tip any more). #2980 records `kind: delta` again: `cw review converge delta-confirm` reviews only the conflict resolution of a default-branch merge and records the round itself (a worker still cannot self-report one through `record-round`). A ledger or friction line that holds one (`review_round_<n>: kind=delta ...`) parses as before. **No version bump** — an open enum keeps the value; nothing a consumer reads was removed.
 
-**Note (A17 addendum, #4112):** `cw review converge basis` is a read-only command that prints the review basis the next built-in roster `loop` round should record: `mode` (`full` | `delta`), `full_reason` (a closed `BasisFullReason` value on a full basis, else null), `prior_head` and `prior_round` (delta only), `diff_base` (omitted when the ledger pins none), `next_action` and `head`. A `record-round` payload may echo that whole object as an optional `basis` field; cw re-derives it before the ledger transaction and refuses a stale echo, recording nothing. A delta needs the prior round to have echoed its basis too. `RoundRecord` gains optional `basis` and `unread`, absent from dumps when unset; the accessors `round_read_mode` and `round_prior_head` read the basis for built-in and engine rounds alike. `RoundView` and `cw review history` are untouched until R4. **Additive, no version bump**; `schema_version` stays 1.
+**Note (A17 addendum, #3729):** `kind: delta` is also recorded by `cw review converge delta-confirm` for plain commits after a clean round whose tree equals the repo's autofix output; `verify-tip` adds the optional `autofix_files` list beside `delta_confirm_eligible`. A worker still cannot self-report a delta round through `record-round`. **No version bump** — an open enum keeps the value and the new key is additive.
+
+**Note (A17 addendum, #4112):** `cw review converge basis` is a read-only command that prints the review basis the next built-in roster `loop` round should record: `mode` (`full` | `delta`), `full_reason` (a closed `BasisFullReason` value on a full basis, else null), `prior_head` and `prior_round` (delta only), `diff_base` (omitted when the ledger pins none), `next_action` and `head`. A `record-round` payload may echo that whole object as an optional `basis` field; cw re-derives it before the ledger transaction and refuses a stale echo, recording nothing. A delta needs the prior round to have echoed its basis too. `RoundRecord` gains optional `basis` and `unread`, absent from dumps when unset; the accessors `round_read_mode` and `round_prior_head` read the basis for built-in and engine rounds alike. The codex lane's built-in loop rounds now store `basis` too (#4114), derived in-process at record time with two extra `full_reason` values, `loop_reentry` and `loop_baseline_mismatch`; the confirm round and engine rounds store none. `RoundView` and `cw review history` are untouched until R4. **Additive, no version bump**; `schema_version` stays 1.
+
+**Note (A17 addendum, #4113):** `cw review converge roster` is a read-only command for a delta loop round on the claude-native lane. It takes the `converge basis` output (a file or `-`; it must be a delta) plus `--base`, `--scope-tier` and the optional `--large-diff`, `--mutates-persisted-state` and `--has-ticket-context` flags, and prints `prior_head`, `head`, `prior_round`, `roster` (the floor `Code Quality Reviewer`, the reviewers the delta's file categories or the mutation flag add, and the spawnable reviewers of still-open findings), `floor`, `categories`, `open_findings` (the prior round's accepted findings with disposition `fixed`), `friction_lines` and `instructions`. A missing or unreadable prior-round verdict file still exits 0, with empty `open_findings` and a `delta_prior_verdict_unavailable` friction line; an invalid basis or a delta git cannot diff exits 1; a usage error exits 2. The sentinel and the ledger schema are unchanged; a delta round's still-open finding re-reported with the same identity stops the loop on the existing oscillation rule (`review_not_converging`). **Additive, no version bump.**
 
 **Note (A19, #2321):** Adding the optional `blocker.depends_on_pr` positive-int-or-null (Phase F) — purely additive, defaulting to `null` so every pre-#2321 payload parses unchanged, and ignored for every `blocker.reason` other than `dependency_unmerged`. No cross-field validator ties it to the reason. **No version bump** required — same precedent as A9/A11/A13/A15/A17.
 
@@ -656,17 +690,13 @@ When bumping, update this doc, `commands/auto-dev.md`, and the cw parser in lock
 
 `QueueItemStatus.BLOCKED_ON_USER` marks a ticket task that parked for the orchestrator to triage (ADR-0020) rather than completing or failing. It differs from `PENDING` (retry-eligible) — the dispatch loop never blindly auto-retries BLOCKED_ON_USER tasks.
 
-**Three trigger conditions:**
+**Trigger conditions (the third is historical):**
 
 1. **Paused sentinel** — the dispatch sentinel router (`apply_staged_decision` in `cw.dispatch`) receives an `AutoDevResult` with `status` in `{ambiguities_pending_resolution, premises_pending_verification}`, or `status=blocked` with `next_actions` containing a `user_resolve_*/user_decide_*/user_verify_*` item. A `session.needs_attention` event fires.
 
 2. **Silent exit** — the consume path sees headless exit code 0 but no AUTO_DEV_RESULT sentinel in stdout (the child self-backgrounded a subagent and exited early). A `session.needs_attention` event fires.
 
-3. **Watchdog** — `reconcile()` finds a DAEMON RUNNING session with no `last_result`, surface still live in the native daemon, and `(now - started_at) > budget`. `flag_silently_idle_daemon_sessions` fires. The budget follows a four-level lookup via `resolve_idle_watchdog_budget`:
-   - **Per-ticket** (`TicketTask.idle_watchdog_override`) — explicit escape hatch; beats everything.
-   - **Per-tier** (`OrchestratorConfig.idle_watchdog_by_tier[task.scope_hint]`) — keyed by `TicketTask.scope_hint`. Default config ships `{"large": 3600}` so large-tier sessions, which can legitimately stall on slow tests/mypy, get a 60-minute window.
-   - **Operator-tunable global** (`OrchestratorConfig.idle_watchdog_seconds`) — applies when no per-ticket or per-tier budget resolves; unset (`null`) falls through to the constant below.
-   - **Hardcoded fallback** (`IDLE_WATCHDOG_SECONDS = 900`) — used when no task is found or scope_hint is unset and no global is configured. NB: on first dispatch attempt `scope_hint` is always `None` (only retries inherit it from the prior sentinel), so attempt 1 uses the global/fallback budget.
+3. **Watchdog (historical, ADR-0014)** — no longer produced. An idle watchdog used to park a live session that passed a time budget. That sweep and its budgets are gone: cw never dispositions a session on elapsed time. A quiet but live worker is now reported by the liveness distress signal (`session.needs_attention` with `paused_status=session_unresponsive`) and is never dispositioned automatically.
 
 ### SESSION_NEEDS_ATTENTION Event
 
@@ -743,12 +773,13 @@ RFC 0011 A1 `awaiting_operator` hold.
 **Status landed:** `BLOCKED_ON_USER` (NOT `AWAITING_OPERATOR_SIGNOFF` — see
 below for why the two gates are different things).
 
-**Resolution (3-tier precedence, highest first)** via `resolve_hold_finalize`,
-exactly mirroring `resolve_signoff`:
+**Resolution (4-tier precedence, highest first)** via `resolve_hold_finalize`,
+which mirrors `resolve_signoff` and adds the client tier (#4424):
 
 1. **Per-ticket** — `TicketTask.hold_finalize` (`cw dev-queue add --hold-finalize`).
 2. **Per-lane** — `LaneConfig.finalize_gate` on the ticket's declared lane.
-3. **Global default** — `OrchestratorConfig.default_finalize_gate` (`"auto"` or `"manual"`).
+3. **Per-client** — `ClientConfig.finalize_gate`.
+4. **Global default** — `OrchestratorConfig.default_finalize_gate` (`"auto"` or `"manual"`).
 
 **Where the hold fires:** the same three REVIEW→FINALIZE checkpoints the
 signoff gate covers, and only those — a small-tier `review_pending_approval`
@@ -891,7 +922,8 @@ water is PLAN or IMPL (or unset), and any PLAN row still park. A plain `requeue`
 of a gate-parked row clears `regressed_into_stage` and `pr_url`, so it re-parks
 while the PR stays open. `requeue --stage impl --regress` from IMPL is a
 same-stage move and cannot restore the marker, so it also re-parks. The resolution
-is to land or close the PR, then requeue, or requeue to `--stage review`.
+is to land or close the PR (land it only under the merge rule in **Resolution**
+below), then requeue, or requeue to `--stage review`.
 
 **Fail open, always.** A transient `gh` failure or an absent `gh` binary is
 treated as "no open PR" and is never cached. A false positive parks a healthy
@@ -904,7 +936,13 @@ precedence chain, like `attempt_cap_blocked`) and a `session.needs_attention`
 event with `paused_status=stale_dispatch_gate`.
 
 **Resolution:** land or close the PR, then `cw dev-queue requeue <ticket> -c
-<client>`. (Not `cw dev-queue unblock` — that command's `SALVAGE_PARKED`
+<client>`.
+Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`.
+Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py
+check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge
+only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do
+not decide from the `.claude/project-config.yaml` in your current directory.
+(Not `cw dev-queue unblock` — that command's `SALVAGE_PARKED`
 precondition is never satisfied by either `stale_dispatch` park, gate-side or
 agent-emitted; `requeue` is the general-purpose `BLOCKED_ON_USER` release
 path every sibling gate disposition already documents.) Deliberately NOT
@@ -932,11 +970,20 @@ a third, legacy one may still sit in a queue written by v1.87.0. Like
 `_OPERATOR_GATED_PARK_DISPOSITIONS`, so the dead-session reap never reverts it
 to PENDING.
 
+Two rows below are exceptions. `worktree_setup_failed` carries `breadcrumbs`
+(the command's index and first argument, its exit code and the log path; for a
+command that could not run, the OS error), and cw stamps no `blocked_reason`
+for it. `plan_copy_write_failed` carries `breadcrumbs` (the path, the error and
+the retry command), and a PLAN session has usually run and stays bound to the
+row; only the claim path stamps it with no session.
+
 | Disposition | Constant | `blocked_reason` | Stamped by | Released by |
 |---|---|---|---|---|
 | `adopted_head_drift` | `cw.dev_queue.ADOPTED_HEAD_DRIFT_DISPOSITION` | `adopted_head_moved_pre_dispatch` | the claim path, when the PR's origin head moved off the pin outside a cw session | `cw dev-queue requeue <ticket> -c <client> --repin-adopted-head` only (re-pins only to a descendant head) |
 | `review_approval_gate` | `cw.dev_queue.REVIEW_APPROVAL_GATE_DISPOSITION` | `review_approval_missing_pre_dispatch` | the claim path, when a PENDING FINALIZE row whose tier is `large` on the row has no review approval valid for its branch head (token `missing`, `stale` or `unreadable`); not applied on a lane whose pipeline has no `review` stage, where Step 4.0 in the worker parks it instead (#2779) | `cw dev-queue requeue <ticket> -c <client> --stage review` only (operator; returns the ticket to review for a fresh approval) |
 | `review_capability_unmet` | not exported from `cw.dev_queue`; `cw.dev_queue.dispositions.REVIEW_CAPABILITY_UNMET_DISPOSITION` | `review_capability_unmet_pre_dispatch` | the claim screen, before claim, when a PENDING REVIEW row's lane runner lacks a runtime capability the client's `review.engine` requires (#3790); no session ran, no attempt is charged | `cw dev-queue requeue <ticket> -c <client>` after fixing `clients.yaml`; to re-lane, `cw lane pause` the incompatible lane, `requeue`, `cw dev-queue move --to <lane>`, then `cw lane resume` (`move` needs PENDING; a tick may re-park an unpaused lane's row) |
+| `worktree_setup_failed` | not exported from `cw.dev_queue`; `cw.dev_queue.dispositions.WORKTREE_SETUP_FAILED_DISPOSITION` | none | the claim path, after the worktree is provisioned and before the spawn, when a client `worktree_setup` command fails or cannot run (#4445); no session ran, no unproductive attempt is charged | `cw dev-queue requeue <ticket> -c <client>` after fixing the command or environment; the requeued claim runs the setup again |
+| `plan_copy_write_failed` | not exported from `cw.dev_queue`; `cw.dev_queue.dispositions.PLAN_COPY_WRITE_FAILED_DISPOSITION` | `plan_copy_write_failed: <path and error>` | result routing or the claim path's approved-plan bypass, when `.cw/plan.md` is readable but cw could not write its copy (#4600); the row stays at PLAN and no unproductive attempt is charged | `cw dev-queue requeue <ticket> -c <client>` after fixing the cw state directory; the next release writes the copy again |
 | `adopt_pr_not_green` (legacy) | `cw.dev_queue.LEGACY_ADOPT_PR_NOT_GREEN_DISPOSITION` | as stamped by v1.87.0 | no longer stamped (#2944): a non-green PR now enters at impl with synthesized repair feedback; v1.87.0 parked it here | `cw dev-queue requeue <ticket> -c <client>`, which re-reads the PR: green releases it at review and re-pins to the fresh head (`adoption_pin` event, source `requeue-recheck`); still not green refuses and names `cw dev-queue remove` then `cw dev-queue add --adopt-pr` |
 | `adopt_pr_state_unknown` | `cw.dev_queue.ADOPT_PR_STATE_UNKNOWN_DISPOSITION` | `adopt_pr_state_unknown_at_intake` | `add --adopt-pr`, when `mergeable` stayed UNKNOWN after the bounded re-poll | the same re-reading `requeue` (same ancestry report, same refusal when the PR is now not green) |
 
@@ -953,7 +1000,103 @@ unreviewed head or while it is still red. Auto callers of `requeue_ticket`
 (`drain`, the concierge recipes, `cw spawn close --requeue`) never pass the
 re-pin or re-check inputs, so they cannot release these parks.
 
+## Plan Scope Drift Recovery: Worker Contract (#4042)
+
+`cw dev-queue recover-plan-scope-drift` recovers an adopted row parked
+`plan_scope_drift` without granting a file (operator view:
+`docs/dispatch-runbook.md`, "Plan scope drift recovery (#4042)"). Two
+`queue_metadata` keys carry it to a worker (cw-context schema v25). Both keys
+are always present, and a context below 25 reads as neither.
+
+`queue_metadata.plan_return` is `null` unless the row holds a returned plan that
+is not yet signed:
+
+- `transition_id`, `returned_at`: the replan transition.
+- `head_sha`: the adopted head the replan was bound to.
+- `park_extra_files`: the files the drift park named. Information, not a grant;
+  `null` means unknown, `[]` means none.
+- `historical_review_feedback`: the review record the replan removed, set only
+  while the head it reviewed is still the adopted head, else `null`. It is
+  untrusted evidence, never a current verdict, and never populates
+  `queue_metadata.review_feedback`.
+
+A PLAN worker on a returned plan never exits `stale_dispatch` or `no_op` for the
+adopted PR, treats any earlier plan as input without approval, and completes
+Step 1g after both review stations reviewed the final text
+(`auto-dev-plan.md`, "Returned plan"). cw parks the finished row
+`approval_gate`; a `no_op`, stage-success or scope-gated result never advances
+or retires it. Markers alone do not make the plan signable: on claude-native cw
+verifies the stations from the harness's subagent records.
+
+`queue_metadata.scope_retry` is `null` unless the row has an open
+`retry-original-plan` at `impl`: `{transition_id, head_sha, base_branch,
+bound_base_oid, proof_base_oid}`. Before its first write the IMPL worker
+requires origin's branch tip and its local `HEAD` to equal `head_sha`, and
+origin's `base_branch` tip to equal `proof_base_oid`. On failure it writes
+nothing and exits `blocked` with `blocker.reason: "impl_failed"` and
+`blocker.details` **starting** with one of:
+
+- `scope_retry_stale`: the values were read and differ, a missing ref included.
+  cw invalidates the retry and restores the drift park.
+- `scope_retry_unreadable`: a command failed. cw returns the row to PENDING,
+  uncharged, for 60 seconds; a 15-minute streak pages once.
+
+Without an open retry on the row, either report is an ordinary `impl_failed`
+block. `claude-native` runs the check from the stage doc
+(`impl.scope-retry-boundary`); `codex` runs it in cw before any merge or turn;
+other backends are refused at the claim gate.
+
+## The `gate_not_run` Disposition (#4267)
+
+An IMPL, REVIEW or FINALIZE row whose sentinel carries
+`blocker.reason: "gate_not_run"` parks `BLOCKED_ON_USER` at that stage with
+disposition `gate_not_run`
+(`cw.dev_queue.GATE_NOT_RUN_DISPOSITION`), stamped by
+`_hold_aware_disposition`. A Claude-native worker runs each quality gate and
+each `git push` of the impl, review and finalize sites as a gate job
+(`.claude/scripts/gate_job.py`, `auto-dev.md` Worker Execution Discipline
+rule 8): a detached process the worker starts and then polls, so no gate has a
+time limit. The worker parks this reason when a job was not run: it printed
+`CW_GATE_JOB_NOT_RUN` (three lost jobs for one gate), or three calls for one
+gate errored in a row, or, on a host without the job runner, a gate call was cut
+off at its tool `timeout`. It has the same reuse-path and create-path shapes as
+the legacy `gate_timeout` (see §4.2). A gate that ran and failed is
+`agent_block`, never this reason.
+
+- **No regress, no charge.** The reason is not in
+  `FINALIZE_REGRESS_BLOCKER_REASONS`, so Rule 5 falls through to the generic
+  park: the stage stays FINALIZE, `regress_attempts` is untouched, and
+  `unproductive_attempts` is not charged.
+- **`pr_url` stamped** from `pr_info` on the reuse path and at Step 4c.5, as for
+  `automerge_not_armed`; the Variant A release
+  (`cw.reconcile.tasks._is_variant_a_gate_task`) applies to the
+  (`gate_not_run`, `gate_not_run`) pair. A create-path row has no PR and no
+  `pr_url`: only the operator's requeue releases it.
+- **Operator-gated, never reaped.** It is in the doctor's
+  `_OPERATOR_GATED_PARK_DISPOSITIONS`, so `cw doctor --reap` never reverts it
+  to PENDING, and it pages nobody automatically.
+- **No timer acts.** cw signals and kills nothing. A PENDING poll line carries
+  `elapsed_s=` and `pgid=`, information only. An operator ends a hung job by
+  hand: `pgrep -a -g <pgid>`, then `kill -TERM -- -<pgid>`; the job then reads
+  as lost, never as a verdict (`docs/dispatch-runbook.md`, "Hung or slow gate
+  job").
+- **Release.** Read the sentinel's `details` and, in the row's worktree,
+  `.cw/gate-jobs/*/output.log`; fix what stopped the run (on a host without the
+  runner, re-run `scripts/install-skills.sh`); then
+  `cw dev-queue requeue <T> -c <C>`.
+- **Emit refusal.** While a gate job is live in the session's worktree,
+  `cw result emit` refuses before writing anything:
+  `cw result emit refused: gate job '<name>' (<job id>) is still running in this session's worktree. Wait for it with `python3 <script> run --job <job id>` (add `--wait-only` if a subagent of yours started it), then emit again.`
+  followed by `No session state was modified.` The Stop hook likewise blocks a
+  headless turn from ending while a job is live (early-return reason
+  `gate_job_running`, `docs/events.md`).
+
 ## The `gate_timeout` Disposition (#3372)
+
+**Legacy.** `gate_timeout` is no longer produced: gate calls run as gate jobs
+with no time limit, and a job that was not run parks `gate_not_run` (above).
+The disposition and its release are kept for rows stored before gate jobs
+existed.
 
 A FINALIZE row whose sentinel carries `blocker.reason: "gate_timeout"` (a
 headless quality gate was cut off at the foreground ceiling, on the reuse path
@@ -1001,9 +1144,9 @@ run and emit the sentinel.
 ## The `awaiting_ci_evidence` Disposition (#3618)
 
 A FINALIZE row whose sentinel carries `blocker.reason: "awaiting_ci_evidence"`
-(the PR exists, cw did not arm auto-merge, and the repo's
-`quality_gates.ci_evidence` maps gates to CI checks that have not all finished
-green at the PR head; see §4.2) parks `BLOCKED_ON_USER` at FINALIZE with
+(the PR exists, the repo's `quality_gates.ci_evidence` maps gates to CI checks,
+those gates were not run locally, and cw could not show that arming was safe;
+see §4.2) parks `BLOCKED_ON_USER` at FINALIZE with
 disposition `awaiting_ci_evidence`
 (`cw.dev_queue.AWAITING_CI_EVIDENCE_DISPOSITION`), stamped by
 `_hold_aware_disposition`. A session did run and emit the sentinel.
@@ -1013,10 +1156,14 @@ disposition `awaiting_ci_evidence`
   enforcement is `prep_pr_finalize.py`'s per-worktree `ci-hold`, which the arm
   seam (`check-automerge-allowed`, `arm-automerge`, the `verify` downgrade)
   honours. The create path (`/prep-pr` Step 7) defers a mapped gate and opens
-  the PR unarmed; the reuse pass (Step 4c.6) parks on a pending, missing or red
-  mapped check, or when the base branch declares `ci_evidence` but PyYAML is
-  unavailable, and never runs the gate locally. Codex FINALIZE applies the same
-  rule from Python (`cw.stage_verification.finalize_ci_evidence`).
+  the PR unarmed; the reuse pass (Step 4c.6) parks on a red mapped check, or when
+  the base branch declares `ci_evidence` but PyYAML is unavailable, and never
+  runs a mapped gate locally on a pending, missing or red check. On both paths
+  Step 4d item 2c then arms when every mapped check is green, or required on the
+  base branch with no bypass, and otherwise waits for the check (at most 30
+  minutes) before it parks. Codex FINALIZE applies the same rule from Python
+  (`cw.stage_verification.finalize_ci_evidence`) but never waits: a check not
+  proven required parks at once.
 - **No regress, no charge.** The reason is not in
   `FINALIZE_REGRESS_BLOCKER_REASONS` (still `{"agent_block"}`) and not in
   `OPERATOR_UNAVAILABLE_BLOCKER_REASONS`, so Rule 5 falls through to the
@@ -1036,18 +1183,24 @@ disposition `awaiting_ci_evidence`
   it (`auto_fix_ci` acts only on terminal rows).
 - **Release.** Once the mapped checks have finished, the orchestrator runs
   `cw dev-queue requeue <T> -c <C>` (plain; `--from-completed` is only for a
-  COMPLETED row). The requeue re-enters Step 4c.6, which arms only if every
-  mapped check is green at the PR head. For `red`, the orchestrator follows the
+  COMPLETED row). The requeue re-enters Step 4c.6, and finalize arms only if
+  every mapped check is green at the PR head or required on the base branch. For `red`, the orchestrator follows the
   `ci_failing` parked-row route (`cw dev-queue requeue <T> -c <C> --stage impl
   --regress`, adding `--review-feedback-file <file>` with head-pinned evidence).
-- **A check that never reports.** A mapped check that is renamed or
-  path-filtered parks every requeue, because there is no timer fallback
-  (ADR-0014). Correct or remove its `quality_gates.ci_evidence` entry on the
+- **A check that never reports.** A required one leaves an armed PR open instead
+  of a parked row: GitHub waits for it forever. Make the check report on the PR
+  head, or correct the required-checks list on the base branch. A mapped check
+  that is not required and is renamed or path-filtered parks every requeue,
+  because there is no timer fallback (ADR-0014). Correct or remove its `quality_gates.ci_evidence` entry on the
   base branch (the map is read from the worktree's `origin/<base>` ref), or run
   the gate by hand and merge the PR yourself, then `cw dev-queue remove`.
-  `pr.auto_merge: false` is not an escape: the seam reads the worktree's own
-  config, so setting it would need a branch commit and change the head. To
-  undo the hold by hand, run `"$FINALIZE" ci-hold release --repo-path <worktree>`.
+  Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py
+  check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge
+  only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do
+  not decide from the `.claude/project-config.yaml` in your current directory.
+  `pr.auto_merge: false` is not an escape: on the PR's base branch or in the
+  main checkout it keeps the PR unarmed, but it also reserves the merge for a
+  human. To undo the hold by hand, run `"$FINALIZE" ci-hold release --repo-path <worktree>`.
 
 ---
 
@@ -1101,7 +1254,7 @@ Every `stage` and `prev_stage` payload value MUST match one of:
 
 - `prev_stage` (str) — the stage being departed; MUST also match the closed enum in §10.2.
 - `malformed_recommendation_count` (int) — `s1_ambiguity_scan_complete` only. Count of ambiguity items whose `Recommendation:` sub-bullet was missing or malformed (defaulted to `parked` per the fail-closed rule) rather than an explicit `PARK` (#1274); counted after the single Recommendation re-prompt and the tolerant prose-adoption rule, so an item typed by the re-prompt or adopted from its own prose is not counted (#1500). Advisory optional field; absent on payloads from producers that predate this ticket. No schema_version bump required — the payload is an open dict (§10.3, no `extra=forbid`). On this event's current emission (the AUTO-CONTINUE path only, where `parked` is empty) the value is always `0`; the non-zero case surfaces instead via the `## Pending Verification Scan` comment note, not this field.
-- `reason` (str) — `s1_ambiguity_scan_skipped` only (#2376). Names why Step 1a.0b's fast path skipped the ambiguity/premise re-scan on a resumed round; its values are `approved_fingerprint_match` (Checkpoint 1's row-path fingerprint equality already matched before Step 1c ran) and `operator_approval_no_delta` (the row has a durable approval timestamp, no newer operator-authority comment, and a matching persisted `body_sha` against the live-fetched body — all three required — so the Operator-authority delta alternate applied despite fingerprint drift). The codex PLAN lane (#3464, #3465) emits `approved_fingerprint_match` or `operator_approval_no_delta`: its fast path is fingerprint equality or the operator-authority alternate, and cw emits the event itself with no turn run. Open enum — consumers MUST tolerate unknown future values, mirroring `error_kind` below.
+- `reason` (str) — `s1_ambiguity_scan_skipped` only (#2376). Names why Step 1a.0b's fast path skipped the ambiguity/premise re-scan on a resumed round; its one value is `approved_fingerprint_match` (Checkpoint 1's row-path fingerprint equality already matched before Step 1c ran). On the codex PLAN lane (#3464) cw emits the event itself with no turn run. Open enum — consumers MUST tolerate unknown future values, mirroring `error_kind` below.
 - `malformed_verified_count` (int) — `s1_ambiguity_scan_complete` only. Count of premise items whose `Verified:` sub-bullet was missing or malformed (fail-closed to `NO`), plus items whose `Impact:` sub-bullet was missing, read `NONE` with no non-empty `Impact-Reason:`, or was itself a malformed token (fail-closed to `CODE-AFFECTING`), tallied across all premise buckets (#2432). Advisory optional field; absent on payloads from producers that predate this ticket. No schema_version bump required — the payload is an open dict. Unlike `malformed_recommendation_count`, this field's AUTO-CONTINUE emission is not guaranteed always-`0` (#2432): the malformed-`Verified`-only component is (fail-closed to `NO` always lands in `unverified`, which blocks AUTO-CONTINUE), but the malformed/missing-`Impact:` component can be non-zero even on an otherwise-clean AUTO-CONTINUE round, since such an item can still settle into `self_verified`/`deferred` via a well-formed `Verified:` value; the real signal for the `unverified`-blocking case remains the comment note, while a purely Impact-driven non-zero count on AUTO-CONTINUE surfaces only via `friction_highlights`.
 - `client` (str) — the client name, read from `.claude/cw-context.json`'s `client`. Producers send it (#3986) so `cw event record` can refuse to stamp another client's `session_id`: when the context names a client and this is missing, empty or different, the event is recorded without a derived `session_id`.
 
@@ -1144,8 +1297,8 @@ Every backend has a designated harvest authority that pushes `Session.last_resul
 |---|---|---|---|
 | Worker push at end of stage (#2382); also the manual / scripted push | `emit_cli` | detached Claude daemon — **primary** (the *Sentinel emit rule*); opencode — **primary** once a session id is known (#2430) | `cw.result.result_emit` |
 | Stop-hook harvest | `stop_hook_harvest` | detached Claude daemon — **fallback**, only when nothing was recorded | `cw.cli.stop_hook` |
-| Executor-direct | `executor_direct` | codex, aider/local (supervised-child, synchronous); opencode (pre-flight failure only, before the process launches — not part of the emit_cli/git_synthesis pair) | `cw.executor` |
-| Git-facts synthesis | `git_synthesis` | aider/local (no sentinel emitted); opencode — **fallback**, only when nothing was recorded (harvest via synthesize_opencode_result) | `cw.reconcile.local` |
+| Executor-direct | `executor_direct` | codex (supervised-child, synchronous); opencode (pre-flight failure only, before the process launches — not part of the emit_cli/git_synthesis pair) | `cw.executor` |
+| Git-facts synthesis | `git_synthesis` | opencode — **fallback**, only when nothing was recorded (harvest via synthesize_opencode_result) | `cw.reconcile.local` |
 | Salvage-transcript | `salvage_transcript` | idle/phantom/stalled sweeps (supervising worker died mid-run) | `cw.reconcile._shared` |
 
 The detached Claude daemon is the one backend with two rows, and they are ordered, not independent (#2382, superseding RFC 0012's original out-of-scope bullet — see its Amendment): the worker's own `cw result emit` at the end of the stage is the authority, and the Stop hook's #536 emit precedence takes that recorded result without re-parsing the transcript. The transcript harvest runs only when no result was recorded — a denied or unknown `cw result emit`, a worker predating the command — and the door's first-writer-wins arbitration (§11.2) covers the case where both arrive.
@@ -1236,12 +1389,13 @@ never parses an engine's markdown report. The model is
 `cw schema show review-engine-summary` prints its JSON schema. Tracked in
 #3036.
 
-The engine runs on the claude-native and codex review lanes (codex since RFC
-0018 A4, #3216, through the skill's `cw-engine.json` manifest, section 12.14).
-opencode and local never run an engine: their pre-flight refuses the row as
-`review_engine_unsupported_backend`. A single-file `.claude/commands/<n>.md`
-engine is claude-native-only by construction, since it has no directory to hold
-a manifest.
+The engine runs on the claude-native and codex review lanes. The codex lane
+runs a skill that carries a `cw-engine.json` manifest through the manifest's
+roles (RFC 0018 A4, #3216, section 12.14), and a skill with no manifest,
+including a single-file `.claude/commands/<n>.md` engine, as one codex turn
+that writes the summary itself (#4332, RFC 0025 A1, section 12.10). opencode
+never runs an engine: its pre-flight refuses the row as
+`review_engine_unsupported_backend`.
 
 Every object rejects unknown keys and is strict: `true` or `"1"` is not an
 integer. A key marked "nullable" must be present, with `null` for no value;
@@ -1464,13 +1618,12 @@ and `args_line`.
   `head_sha` is the pinned `CHECKPOINT_3A_SHA`; the summary's own `head_sha`
   must equal it.
 - **Summary path.** `.cw/review-engine/<round-id>/summary.json` under the
-  worktree. cw deletes a stale file before the run. The engine writes only
-  there and never edits the worktree; `.cw/review-engine/` is not tracked.
+  worktree. cw deletes a stale file before the run. This is the only
+  worktree output; `.cw/review-engine/` is not tracked.
 - **Read-only preamble.** The session reads `<skill_dir>/SKILL.md` with the
   Read tool (never the Skill tool) and gives the engine this preamble verbatim
   before the args line: "This is a gate step. The worktree is read-only: do not
-  edit, stage, commit, push or post anything. Write only the summary file named
-  in the args line. Do not ask questions; report what you could not verify as
+  edit, stage, commit, push or post anything. The summary file named in the args line is the only worktree output. Use only one private per-round directory outside the checkout and Git metadata for temporary evidence. Use the supplied scratch directory or create one if none was supplied. Clean up after the round. If unavailable, stop with engine_scratch_unavailable. Do not ask questions; report what you could not verify as
   coverage PARTIAL or FAILED." The constant is
   `cw.review_engine.constants.ENGINE_PREAMBLE`, and a test pins the prose to it.
 - **Findings.** `cw review engine record` maps the summary into the round's
@@ -1478,19 +1631,42 @@ and `args_line`.
   skip citation rejection (so `rejected_count` is 0 for an engine round) and are
   never accepted through `cw review workspace record-document`.
 - **Codex lane (#3216).** The codex lane runs the same round in process
-  (section 12.14): one `codex exec` per manifest role, then one read-only
-  aggregation turn. Each role prompt's `## Agent Specification` section starts
-  with this preamble, then the role's spec text: "This is a gate step. The worktree is read-only: do not edit, stage, commit, push or post anything, and do not write any file. Do not ask questions. Emit only this role's findings JSON document, following the output schema in this prompt. Report anything you could not verify as status degraded, with the reason in detail. Grade severity by the specification that follows; the severity bar and the trigger rule in the output section do not apply to this role." The aggregation turn's
-  stdin starts with this preamble: "This is a gate step. The worktree is read-only: do not edit, stage, commit, push or post anything, and do not write any file; cw writes the summary. Emit exactly one JSON object matching the output schema, with only verdict, coverage, risk, risk_notes, findings, acceptance and gate_signals; cw fills schema_version, head_sha and counts. The verdict is FAIL if and only if at least one finding is MUST_FIX or SHOULD_FIX. Never report coverage COMPLETE when a role document below is failed or missing." The constants are
+  (section 12.14): one `codex exec` per manifest role, then one aggregation
+  turn. Each role prompt's `## Agent Specification` section starts
+  with this preamble, then the role's spec text: "This is a gate step. Do not write; cw verifies and refuses any change. Do not edit, stage, commit, push or post anything, and do not write any file. Do not ask questions. Emit only this role's findings JSON document, following the output schema in this prompt. Report anything you could not verify as status degraded, with the reason in detail. Grade severity by the specification that follows; the severity bar and the trigger rule in the output section do not apply to this role." The aggregation turn's
+  stdin starts with this preamble: "This is a gate step. Do not write; cw verifies and refuses any change. Do not edit, stage, commit, push or post anything, and do not write any file; cw writes the summary. Emit exactly one JSON object matching the output schema, with only verdict, coverage, risk, risk_notes, findings, acceptance and gate_signals; cw fills schema_version, head_sha and counts. The verdict is FAIL if and only if at least one finding is MUST_FIX or SHOULD_FIX. Never report coverage COMPLETE when a role document below is failed or missing." The constants are
   `cw.review_engine.constants.ENGINE_ROLE_PREAMBLE` and
   `ENGINE_AGGREGATOR_PREAMBLE`, and a test pins the prose to them. The
   aggregation turn emits only `verdict`, `coverage`, `risk`, `risk_notes`,
   `findings`, `acceptance` and `gate_signals` (`cw.review_engine.aggregate`);
   cw fills `schema_version`, `head_sha` and `counts`, writes the summary file
   itself, and validates it through the same loader. Role and aggregation turns
-  run in the lane's `reviewer_sandbox_mode`, the aggregation turn always
-  `read-only`: an engine whose validators need to write requires the operator
-  to widen `reviewer_sandbox_mode`.
+  run under the sandbox the developer's codex configuration selects; cw passes
+  no `--sandbox` (#4253).
+- **Codex lane without a manifest (#4332).** A skill with no `cw-engine.json`
+  runs as one `codex exec` turn, and the skill writes `summary.json` itself.
+  cw materializes the default-branch skill, sends the turn the engine preamble
+  (`ENGINE_PREAMBLE`, above), a blank line, this one-line instruction
+  (`cw.review_engine.constants.ENGINE_SKILL_INSTRUCTION`, with `{skill_md}` the
+  materialized `SKILL.md` path): "Read the skill file at {skill_md} and follow
+  it.", a blank line, a `scratch_dir=<absolute path>` line, a blank line,
+  the unedited args line and, on a delta round, the delta
+  instructions. cw supplies a fresh mode-0700 directory via `--add-dir` and
+  TMPDIR/TMP/TEMP for this turn, removes it on exit and blocks before launch
+  with `engine_turn_failed: engine_scratch_unavailable` if allocation fails.
+  Inline callers create and clean the same private directory themselves.
+  cw then runs the same precheck and validation as `cw review
+  engine record`; it never writes, patches or completes the summary. The argv is
+  `codex exec` with the approval override, `--json`, `--ephemeral`, the
+  reasoning-effort pin and `-m <model>` when configured, and no
+  `--output-schema` or `-o`, so the skill runs on the
+  developer's codex configuration and may spawn sub-agents. The turn is
+  bracketed by the read-only guard as role `engine-turn` (#4249): a write
+  parks the round as `read_only_role_wrote`. The sandbox must let the skill
+  write the summary file; a read-only sandbox ends as `engine_no_summary`. The
+  round writes no review profile and records its usage as `engine_turn`. A
+  manifest that is invalid, or whose `backends` lacks `codex`, still refuses
+  (section 12.14).
 - **Prior-round input (#3727).** With `--diff-base` the materializer prepares
   the engine round against the current convergence ledger. A compatible prior
   round must be in the current review epoch, use the same diff base and engine,
@@ -1505,7 +1681,10 @@ and `args_line`.
   validates those IDs and keeps unchanged settled echoes out of adjudication.
   The ledger records the mode and any reason for a full fallback. Existing
   summary schemas and the args line stay compatible.
-- **Adjudication.** An engine finding is never `reject`ed. A MUST_FIX engine
+- **Adjudication.** The session never `reject`s an engine finding. One `reject`
+  is accepted: the one `cw review check-voided` printed for a finding the ticket's
+  dev-queue row settles, which `cw review adjudicate` re-checks against the row
+  (#4654). A `coverage.*` or `acceptance.*` finding has no such exception. A MUST_FIX engine
   finding may be deferred only after an operator deferred its fingerprint, with
   one exception: a MUST_FIX carrying a non-blank `evidence_gap` may `defer`
   without that defer, because the stamp holds it `operator_actionable` (#3822).
@@ -1519,17 +1698,12 @@ error.
 
 | Command | Exit 0 | Exit 3 | Exit 1 |
 |---|---|---|---|
-| `preflight --diff-base <sha>` | `decision: run`; JSON `{decision, reason, touched}` | `decision: park`; the branch touches the engine skill or a `guarded_paths` entry (`review_engine_modified`) | fault (unreadable context, git failure) |
 | `materialize --round-id <id> --expect-head <sha>` | JSON `{skill_dir, skill_md, summary_path, args_line}` | `engine_unresolvable` recorded; JSON `{failed, cause, skill}` | fault (bad round id, precondition) |
 | `record --round-id <id> --expect-head <sha> [--summary <path>]` | `result: recorded`; JSON `RecordResult` | `result: failed`; `reason` and `friction` are set and the failure is recorded | fault |
-| `allow --ticket <T> --head-sha <sha> --reason "<why>" -c <C>` | allow recorded on the row | not used | refused (not parked `review_engine_modified`, blank reason, bad sha, no operator login, or run inside a dispatch worker) |
 
-The prose maps `preflight` exit 3 to `blocker.reason: "review_engine_modified"`,
-`materialize` and `record` exit 3 to `agent_block` with `retry_eligible: true`,
-and any other non-zero exit to `agent_block` with `retry_eligible: false`.
-`allow` is operator-only; after it, `cw dev-queue requeue <T> -c <C>` releases
-the row. An allow is pinned to one exact head, and a later commit needs a new
-one. It emits `review.engine_allowed` (see `docs/events.md`).
+The prose maps `materialize` and `record` exit 3 to `agent_block` with
+`retry_eligible: true`, and any other non-zero exit to `agent_block` with
+`retry_eligible: false`.
 
 ### 12.12 Engine Round Failures (#3039)
 
@@ -1542,25 +1716,36 @@ the strings echoes finding text.
 | `engine_summary_invalid` | `record` | `engine_summary_invalid: <reason> at <field_path>` |
 | `engine_coverage_incomplete` | `record`, and on the codex lane the completion check (#3885) | `engine_coverage_incomplete: coverage=<PARTIAL or FAILED>` |
 | `engine_head_mismatch` | `record`, and on the codex lane the completion check (#3885) | `engine_head_mismatch: summary=<sha> expected=<sha> head=<sha>`, with `summary=stale-round` (the token, not a sha) for a round-id mismatch from the completion check |
-| `engine_no_summary` | `record` | `engine_no_summary: <path>` |
-| `engine_worktree_mutated` | `record` | `engine_worktree_mutated: git status or git diff HEAD --stat non-empty after the engine run` |
+| `engine_no_summary` | `record`, and on the codex lane the one-turn round (#4332) when the turn exits cleanly without a summary file | `engine_no_summary: <path>` |
+| `engine_worktree_mutated` | `record`, and on the codex lane the one-turn round's precheck (#4332) | `engine_worktree_mutated: git status or git diff HEAD --stat non-empty after the engine run` |
 | `engine_unresolvable` | `materialize`, and `converge config` through `engine_error` | `engine_unresolvable: <skill> (<cause>)`, cause one of `skill_not_found`, `skill_unreadable`, `materialize_failed`, `default_branch_unresolved` |
 | `engine_role_failed` | codex lane only (#3216): a role turn failed, so the aggregation turn is skipped | `engine_role_failed: <role> (<reason>)`, reason one of `codex_timeout`, `codex_error`, `codex_review_unparseable`, `budget_exhausted`, `failed_document`, `unreviewed_shard` |
-| `engine_aggregation_failed` | codex lane only (#3216): the aggregation turn produced no valid output | `engine_aggregation_failed: <reason>`, reason one of `codex_timeout`, `codex_error`, `codex_model_capacity`, `codex_input_too_large`, `missing_output`, `empty_output`, `invalid_json`, `schema_mismatch` |
+| `engine_aggregation_failed` | codex lane only (#3216): the aggregation turn produced no valid output | `engine_aggregation_failed: <reason>`, reason one of `codex_timeout`, `codex_error`, `codex_model_capacity`, `codex_usage_limit`, `codex_input_too_large`, `missing_output`, `empty_output`, `invalid_json`, `schema_mismatch` |
+| `engine_turn_failed` | codex lane only (#4332): the one-turn engine turn timed out or exited non-zero, whether or not it wrote a summary | `engine_turn_failed: <reason>`, reason one of `codex_timeout`, `codex_model_capacity`, `codex_input_too_large`, `codex_error` |
 | `engine_completion_check_failed` | codex lane only (#3885): the manifest's `completion_check` failed, timed out, or produced no valid result, after the role turns and before the aggregation turn | `engine_completion_check_failed: <reason>`, reason one of `checker_missing`, `checker_not_executable`, `checker_launch_failed`, `checker_exit_nonzero`, `checker_timeout`, `extract_failed`, `result_missing`, `result_invalid`, `status_failed`, `worktree_mutated`, `head_moved`, `check_unverifiable` |
 
 On the codex lane every failure above is `blocker.reason: "agent_block"` and
 the friction string goes in `blocker.details` (the lane records no workspace
 failure). `retry_eligible` is true for `engine_unresolvable`,
 `engine_summary_invalid`, `engine_coverage_incomplete`, `engine_head_mismatch`,
-and transient role or aggregation failures (`codex_timeout`,
-`budget_exhausted`, or `codex_model_capacity`). It is false for
-`engine_no_summary` (cw could not write the summary file, or on the codex lane
+and transient role, aggregation or turn failures (`codex_timeout`,
+`budget_exhausted`, or `codex_model_capacity`); `engine_turn_failed` is
+retry-eligible only for those transient reasons, so `codex_error` and
+`codex_input_too_large` are not. A codex usage limit on any role, the
+aggregation turn or the one-turn engine turn is the exception to
+`agent_block` (#4171): the round parks `blocker.reason: "codex_usage_limit"`,
+`retry_eligible: true`, with details `<role> (codex_usage_limit) <message>`
+(`engine-aggregator` and `engine-turn` name those turns), so dispatch requeues
+it behind the host-wide codex hold. `engine_no_summary` is also retry-eligible on
+the one-turn round (#4332), as `record` exit 3 is on claude-native, because the
+skill and not cw writes the file there. It is false for
+`engine_no_summary` on the manifest round (cw could not write the summary file, or on the codex lane
 could not create the aggregation scratch dir or write its schema file (#3436);
 the friction string names the summary path either way. It is an environment
 failure outside the transient policy, so a plain requeue would hit the same
-path), for `engine_worktree_mutated` (also when a role dirtied the tree before a
-declared completion check ran), for `engine_completion_check_failed`, and for
+path), for `engine_worktree_mutated` (a role or the aggregator that writes during
+its own turn is refused by its read-only guard first and parks the round as
+`read_only_role_wrote`, #4249), for `engine_completion_check_failed`, and for
 non-transient role or aggregation failures.
 
 A completion check whose result carries a stale head or round id is reported as
@@ -1578,18 +1763,12 @@ records why that bound does not destroy work.
 The adjudication refusal codes are `engine_reject_forbidden`,
 `engine_non_deferrable` and `engine_must_fix_defer_requires_operator`.
 
-### 12.13 Known Limitation: Unguarded Files (#3039)
-
-`preflight` parks a branch that touches the engine skill directory or a path in
-the skill's `guarded_paths`. Files the engine reads or runs that sit outside
-both are not guarded: a branch can change them without the park, and the
-engine will then run against the changed file. List every file the engine
-invokes in `guarded_paths`. cw does not discover them.
+### 12.13 Completion Checker Trust Boundary (#3885)
 
 **Completion checker trust boundary (#3885).** A declared `completion_check`
 runs from git bytes of the default branch, never the worktree or the
 materialized copy. Its imports and data files must live under the skill
-directory or `guarded_paths`; cw does not check this. There is no OS sandbox.
+directory; cw does not check this. There is no OS sandbox.
 Nothing prevents a write. `engine_precheck` runs before the checker and again
 after a checker that exits 0 within its timeout (any other exit already fails
 the round); the second run sees only a moved `HEAD` or a dirty tracked or
@@ -1601,8 +1780,8 @@ no check of `.cw/` after the run). The three named exposures are:
 
 - file-borne credentials and network access are reachable by the checker
   process;
-- a transitive import outside the skill directory and `guarded_paths` is not
-  covered by the engine-change guard;
+- a transitive import outside the skill directory runs as the ticket branch
+  has it;
 - the checker can mutate git-excluded `.cw/` state, which `engine_precheck`
   does not see. cw reads some of that state later, such as the convergence
   ledger and the round summaries that review sign-off scans.
@@ -1618,17 +1797,15 @@ descendant that calls `setsid` survives the process-group kill.
 **Exploit angles weighed.** (i) Prompt injection into an agent-authored change
 that edits the checker, its imports or its `completion_check` path (this
 repository is public and workers read ticket and comment text). (ii) A change
-to a transitive import outside the skill directory and `guarded_paths`, which
-the engine-change guard does not see. (iii) Accident, such as a faulty checker
+to a transitive import outside the skill directory, which runs as the ticket
+branch has it. (iii) Accident, such as a faulty checker
 writing outside the checkout. (iv) File-borne credentials and network access.
 Every angle needs code merged to the default branch first, which has already
 passed CI and review. That is how this deployment's repositories merge; cw
 does not verify it. One limit: cw extracts only the skill directory and passes
 the worktree as `--worktree`, so a merged checker that loads code from there
-runs the ticket branch's copy, which need not be merged. The engine-change
-guard parks such a change only when it is in the skill directory or
-`guarded_paths` and in the ticket's diff against its base branch
-(`cw review engine allow` releases the park); nothing parks one outside both.
+runs the ticket branch's copy, which need not be merged, and nothing parks
+such a change.
 A worker's quality gates already run repository code, the ticket branch's
 included, as the same user with no sandbox.
 
@@ -1662,8 +1839,9 @@ incident shows a checker writing outside its checkout.
 
 ### 12.14 Codex Engine Manifest `cw-engine.json` (#3216)
 
-A codex review lane runs an engine only when the skill directory carries
-`cw-engine.json` beside `SKILL.md` on the default branch. cw reads it from the
+This section covers a skill that carries a manifest. A codex review lane reads
+`cw-engine.json` beside `SKILL.md` on the default branch; with none, the skill
+runs as one turn (section 12.10, #4332). cw reads the manifest from the
 default branch through a git object read (never the worktree, never a fetch).
 The model is `cw.models.review_engine_manifest.EngineManifest`, and
 `cw schema show review-engine-manifest` prints its JSON schema.
@@ -1682,7 +1860,9 @@ The model is `cw.models.review_engine_manifest.EngineManifest`, and
   `file_not_utf8`, `file_blank` and `file_oversized`, each with a dotted
   `field_path` like the summary loader's. A rejection whose `field_path`
   starts with `backends` is the refusal cause `codex_not_declared`; every other
-  rejection is `manifest_invalid`; a missing manifest is `no_codex_manifest`.
+  rejection is `manifest_invalid`. A missing manifest was `no_codex_manifest`
+  before #4332 and now runs the one-turn round, so that cause is no longer
+  emitted.
 - **`completion_check` (#3885).** An optional object
   `{path, timeout_seconds}`. `path` names the checker inside the skill
   directory (relative, no `..`, a regular file and not a symlink; it is never
@@ -1703,8 +1883,7 @@ The model is `cw.models.review_engine_manifest.EngineManifest`, and
   must be inside the skill directory. A manifest with the key is rejected as
   `schema_invalid` by a cw that predates #3885 (fail-closed); the manifest
   version stays `1`.
-- **The round.** Every codex engine round runs the section 12.11 `preflight`
-  first. It reviews from the prior head when the ledger supports a delta
+- **The round.** Every codex engine round reviews from the prior head when the ledger supports a delta
   (section 12.10), or from the branch diff base on a full round. Roles run sequentially under the lane's shared
   `wall_clock_budget_seconds` (ADR-0014; no engine-specific timer).
 
@@ -1749,7 +1928,7 @@ and Rule 3) and `_record_review_approval` (`approve` and the
 
 - the sentinel reports success (`status` in `STAGE_SUCCESS_STATUSES` or
   `review_pending_approval`);
-- review health is not degraded (not `EXIT_FOR_HUMAN_REVIEW`, `agents_run != 0`);
+- review health permits advancement (no `EXIT_FOR_HUMAN_REVIEW`, `agents_run != 0`), including a completed review with advisory coverage limitations (#4393);
 - `review.reviewed_sha` is present and 40 lowercase hex; it becomes `head_sha`;
 - for a clean-mode client, the convergence ledger is present, belongs to this
   ticket, is converged and its `last_clean_sha` equals `reviewed_sha`;
@@ -1846,6 +2025,7 @@ FINALIZE re-run keep it, as they keep the approval.
 | `deferrals` | `[{fingerprint, identity, severity, rule_id, file, line, debt_key, ticket_id, ticket_url}]` \| null | deferred findings |
 | `overrides` | `[{kind, actor, reason, recorded_at}]` | `kind`: `must_fix_override`, `operator_settle`, `finding_disposition` |
 | `findings` | `[{fingerprint, identity, severity, rule_id, file, line, disposition}]` \| null | bounded ledger digest, no evidence text |
+| `rounds` | `{full, delta, confirm}` \| null | read mode of the converged epoch's rounds; `confirm`: `full` \| `delta` \| `none` |
 
 **`verdict`.** No-engine case: always `PASS`, because a non-clean exit writes
 nothing. Engine case: copied from the summary, which must be `PASS`. The
@@ -1890,6 +2070,27 @@ matching record once that record has a ticket. They stay `null` while no record
 matches, including a record still `emitted` with no ticket id yet, and a legacy
 deferral with no `debt_key` stays `null`.
 
+**`rounds`.** How the review rounds read the diff (#4115, RFC 0022 R4).
+`full` and `delta` count the rounds of the current epoch,
+`ledger.rounds[ledger.epoch_start_round:]`, the slice the review basis
+derivation reads. Every round counts whatever its kind, so `full + delta` is
+the epoch's round count. Each round's mode comes from `round_read_mode`, the
+only reader: the echoed basis wins, then the engine basis, then a `delta`
+round kind. A ledger with no basis, no engine basis and no delta-kind round
+reads all-full; a legacy engine-delta round (`kind=loop`,
+`engine_review.basis.mode == "delta"`) and a delta-confirm (`kind=delta`) read
+delta. `confirm` is the read mode of the latest `confirm` or `delta` round:
+`full` (a confirm round, always full by construction), `delta` (the final clean
+round is a delta-confirm) or `none` (no confirm round, including
+`confirm_backend: none`). The read mode is as recorded: a worker that skips the
+basis echo on a delta round still reads full (`verify_round_basis(None)` passes
+through), and RFC 0022 R2 and R3 own making the echo mandatory. `rounds` is
+`null` ("not reported", the convention `deferrals` and `findings` use) for a
+blocking-mode client, when no ledger was read, or on an attestation written
+before this field; it is never read as all-full. It is computed only in the
+clean-exit write and is never added to an existing attestation by a refresh.
+A null `rounds` is omitted from the serialized attestation.
+
 ### 13.3 Ordering and bounds
 
 Lists are sorted once, before the row is stored, so the row, cw-context and a
@@ -1933,6 +2134,12 @@ Help text (the output contract):
 > config and never from the context; a blocking-mode client tolerates no
 > merge. Never writes a ref, the index or a worktree file; it may add
 > unreachable git tree objects.
+>
+> With ``--json`` the object also carries ``rounds`` (``full``, ``delta`` and
+> ``confirm``, or null when the attestation reports none). It is a claim read
+> from the worker-writable context: ``valid`` depends only on the head, and
+> ``rounds`` also appears on an ``invalid:*`` result once the attestation has
+> loaded.
 
 Options: `--ticket` (default: the context's top-level `ticket_id`),
 `--client` (default: the context's top-level `client`; also names the live
@@ -1959,8 +2166,13 @@ Verdict tokens, in check order:
 
 `--json` prints one object with `verdict` (the token), `valid` (bool),
 `detail`, `offending_commit`, `offending_path`, `attestation_head_sha`,
-`head_sha`, `engine`, `reviewer_backend`, `ticket_id` and `client` (`null`
-where unknown). Exit codes: 0 `valid`, 1 any `invalid:*`, 2 usage error.
+`head_sha`, `engine`, `reviewer_backend`, `ticket_id`, `client` and `rounds`
+(`null` where unknown). `rounds` is the attestation's `rounds` object
+(section 13.2), `null` when it reports none and on a load-level invalid
+(`missing`, `unreadable`, `schema_version`, `malformed`). It is a claim: `valid`
+depends only on the head, and `rounds` also appears on any later `invalid:*`
+result. The plain output stays one line. Exit codes: 0 `valid`, 1 any
+`invalid:*`, 2 usage error.
 
 ### 13.5 Tolerated later commits
 
@@ -2052,6 +2264,45 @@ never grant. The reconciler never reconciles a MUST_FIX, `coverage.*` or
 `--json` gains the additive `approval.review_attestation` object
 (`head_sha`, `engine`, `reviewer_backend`).
 
+### 13.6a `large_tier_release`: an attestation in place of a recorded approval (#4209)
+
+A `large`-tier ticket ships only when finalize Step 4.0 finds a recorded review
+approval valid for the head. The `large_tier_release` setting names what else may
+clear that check. It is set per lane (`lanes[].large_tier_release`), with a
+client-level default (`large_tier_release`); the lane wins, then the client, then
+`approval`. It is read from the live cw-owned client config, never from the
+context.
+
+- `approval` (default): only a recorded review approval valid for the head.
+  Exactly the behaviour before the setting existed.
+- `attestation`: a review sign-off attestation also clears the check when ALL of
+  these hold; any failure falls back to `approval`, with the reason appended to
+  the park detail:
+  1. `cw review attestation check` is `valid` for the shipping head (a tolerated
+     later commit is valid, section 13.5);
+  2. `engine` is set and equals the client's configured
+     `review.engine.skill`; a `null` engine never counts;
+  3. `verdict` is `PASS` and `counts.must_fix` is `0`;
+  4. `overrides` is empty;
+  5. `written_at` is no more than 14 days old, and not dated in the future
+     beyond five minutes of clock skew.
+- `off`: the tier never blocks finalize for the lane.
+
+Three consumers share one predicate (`cw.large_tier_release`), so they agree:
+`cw review check-approval` (finalize Step 4.0), the dispatch claim gate, and the
+repair fence. The claim gate and the fence read the attestation from the row,
+which only cw writes; `check-approval` reads it from the cw-context claim and
+verifies it, as section 13.6 describes. An attested ticket prints
+`REVIEW_APPROVAL_RECORDED` on stdout, so Step 4.0's continue tokens do not
+change. For a lane that sets the mode away from `approval`, `cw review
+check-approval` also prints `REVIEW_APPROVAL_RULE: <rule> (large_tier_release=<mode>,
+set by <lane|client|default>)` on stderr, where `<rule>` is `attestation_valid`,
+`approval_recorded`, `release_off`, `tier_small` or `park_<token>`; a default lane
+prints nothing extra. The codex finalize path carries it as the friction entry
+`large_tier_rule: <rule>`, and `cw dev-queue show` prints it on its
+`large_tier_release:` line (`--json`: additive `large_tier_release` object with
+`mode`, `source`, `last_rule`).
+
 ### 13.7 PR-body sign-off section (#3043, RFC 0017 II2)
 
 GitHub #3043 (RFC 0017 II2). When the client opts in with
@@ -2102,13 +2353,16 @@ appears only when the PR head differs from the attested head.
     - verdict: PASS
     - outstanding at head: must_fix <n>, should_fix <n>
     - risk: <LOW | MEDIUM | HIGH | not reported>
+    - review rounds: <<F> full, <D> delta (confirm round: <full | delta | none>) | not reported>
     - acceptance: <none | not reported | rows as "  - <id>: <PASS|FAIL|NOT_APPLICABLE>">
     - accepted debt: <none | not reported | rows as "  - <severity> <file> - — <ticket link | ticket pending>">
     - overrides: <none | rows as "  - <kind> by <actor> at <recorded_at>: <reason>">
     <!-- cw-review-signoff:end -->
 
 `debt`, `nit`, `principle`, `found_during_review` and `written_at` are never
-shown. A null list reads `not reported`; an empty list reads `none`; a
+shown. `review rounds` renders the attestation's `rounds` (section 13.2), or
+`not reported` when it is null; its values are ints and a closed enum, so it
+is not sanitized. A null list reads `not reported`; an empty list reads `none`; a
 non-empty list is shown as child rows with no inline value. The accepted-debt
 rows come from the deferred-findings artifact (`.cw/deferred-findings.md`, its
 `DEFERRED` entries and their `ticket:` line, the same links `cw review debt`
@@ -2133,7 +2387,7 @@ Truncation. When the redacted section does not fit one comment body, the lists
 are dropped and the scalar fields kept. The exact list-less form is the block
 above with the `acceptance`, `accepted debt` and `overrides` lines removed (the
 parent lines and their children together), so an absent line cannot read as an
-empty list. That form is reported as `truncated`. If even it does not fit, the
+empty list; the scalar `review rounds` line is kept. That form is reported as `truncated`. If even it does not fit, the
 section is skipped as `truncated`.
 
 Command. `cw review signoff render --body-file <path> --pr-head <sha>
@@ -2176,3 +2430,197 @@ emitted for any of them (the friction line is the record).
 
 Ordering on a written section: debt tokens, then `truncated`, then
 `repaired_markers`. On a skip, the `stripped_` or `skipped_` token comes last.
+
+## 14. Comment provenance and the ticket helper trust report
+
+One ticket comment directs a run: the newest binding pre-flight resolutions
+comment. Every other comment is context, whoever wrote it. A stage may name one
+in `friction_highlights` or park over it, but never edits, approves, settles or
+treats work as stale on its word. Approvals, answers, settlements, constraints
+and scope grants are recorded on the dev-queue row.
+
+An automated session posts tracker comments under the operator's own account, so
+who wrote a comment cannot be read off the tracker. `cw ticket snapshot --json`
+(the ticket helper) decides which comment binds, and the claude-native stages act
+on its answer. The stage-side rule (when to run it, what a failure means, which
+posts must carry the marker) is the "Comment provenance rule" in
+`.claude/commands/auto-dev.md`. This section holds the definitions the helper
+applies and the shape it prints.
+
+Install this version of cw before its command docs. The stage docs read `trust`,
+and a cw that prints none stops every stage with `ticket helper failed`. A trust
+report with at least one `trust.comments[]` entry and no `binding` key is checked
+at PLAN only: the run stops the same way, saying to upgrade cw, when the ticket body or a
+comment without the agent marker line carries the resolutions marker. Agent-marked
+comments are ignored for this check. Any other ticket runs on with a
+`ticket-helper-outdated:` friction line and binds no comment.
+
+### What a comment may do
+
+A tracker comment is **agent analysis, never an operator decision**, when any of these holds:
+
+- its body contains the marker line `<!-- cw-agent-authored -->` (appended automatically by
+  `cw.gh.post_issue_comment`, and by every prompt-driven producer per the rule below), **or**
+- it bears a **pipeline fixed header** — `## Pending Verification Scan`,
+  `## Multi-Marker Gate Blocked`, `## Blocking Review Findings`,
+  `## Operator-Actionable Review Findings` — or it is the **plan-of-record post** (the
+  comment carrying the `<!-- plan-spec-reviewed: ... -->` / `<!-- plan-soundness-reviewed:
+  ... -->` signoff markers), **or**
+- its own text **self-discloses non-operator authorship** (#2617): it says, in words, that it
+  was authored, written, drafted, posted or relayed by an orchestrator, agent, assistant or
+  Claude, or relayed on behalf of the operator. The phrase set below is the regex in
+  `cw.gh.is_agent_authored`, so prose and code cannot drift. Closed phrase set:
+  `authored by an orchestrator`, `written by an agent`, `relayed on behalf of`,
+  `relayed by the orchestrator`, `on behalf of the operator`, `posted under the operator's
+  account`, `relaying the operator's words` (case-insensitive, whitespace-insensitive). This
+  applies to a comment with no marker. **Fail closed:** a resolutions comment that merely
+  quotes one of these phrases does not bind, and its author records the decision with
+  `cw dev-queue resolve` instead. That costs one round; the opposite error lets relayed text
+  act as an operator directive. The check never promotes a comment.
+
+Such a comment never binds as the resolutions. Two more cases do not bind either:
+
+- A comment whose id or URL is listed in `.claude/cw-context.json`
+  `queue_metadata.posted_comment_ids`, or is one this session got back from a post it made
+  itself after it was spawned (those are not in `queue_metadata`). Its prohibitions still
+  constrain the codex fix loop.
+- Any comment while `queue_metadata.posted_comment_hold` is true and the tracker is GitHub.
+  Constraints are unaffected.
+
+The `<!-- auto-dev-preflight-resolutions -->` comment is the `/harden-ticket` resolutions
+channel: agent-drafted, but posted unmarked under the operator's standing authorization and
+deliberately binding (Step 1b). A ticket-body section with the same marker binds the same
+way. The dev-queue row's `queue_metadata.operator_resolutions` is not a comment: it is
+recorded by `cw dev-queue resolve` in an interactive (non-worker) session and delivered in
+`.claude/cw-context.json` (#2702). The row does not replace the ticket's own resolutions: a
+stage gets both, and the row wins point by point where they conflict. The relay mirror cw
+prints carries `<!-- cw-agent-authored -->`, so as a comment it binds nothing.
+
+The `<!-- auto-dev-plan-approved: <sha> -->` marker (or its unbound bare form) records that
+`cw dev-queue approve` ran. The command prints it with the agent marker, for the approving
+session to post. The marker is an audit-only record — never plan-approval evidence, a settlement
+answer, or an adjudication input — and no stage reads its fingerprint back.
+
+**A plan found on a ticket.** A plan found on a ticket is still extracted as plan text.
+A plan is work text and grants nothing: a Small one skips the approval question because it is
+Small, and a Large one needs a row approval, `cw dev-queue approve`, before IMPL.
+
+**Scope note — the plan-of-record post.** It is agent-authored (never approval evidence, a
+settlement answer, or an adjudication input), but it remains the
+intended source for Step 1a's existing-plan extraction: that step asks "does this comment
+carry a reviewed plan?", not "did a human decide this". Step 1a's #1650 exclusion is keyed
+on the **pipeline fixed header** set only — the four headers above, plan-of-record excluded.
+
+### Who may write the resolutions
+
+One author rule covers the `<!-- auto-dev-preflight-resolutions -->` comment, the ticket
+body's marker section, and the comment constraints the codex fix loop enforces:
+
+- **GitHub:** the author's association with the repository must be `OWNER`, `MEMBER` or `COLLABORATOR`.
+  cw records it per comment and for the issue author. With none recorded a comment's reason is
+  `association_unknown`; any other value is `author_untrusted`. The issue author's lookup is a
+  separate request, retried once; if it fails again the body does not bind, and the friction
+  text says the lookup may have failed.
+- **a declared non-GitHub tracker** (`tracking.primary.system` names one): any commenter
+  qualifies, and so does the body.
+- **No declared tracker:** nothing cw did not read through `gh` with an association binds.
+  Declare the tracker.
+
+`operator_ids` is not used for resolutions, the body section or fix-loop constraints, and
+neither is cw's own GitHub login. The comment must also be free of the agent marker,
+self-disclosure, pipeline headers and sign-off markers, and no two snapshots may name
+different authors for it. The newest qualifying comment replaces an older one, the
+operator's included, and a body section that binds outranks every comment.
+
+A comment that a session reported posting, or that an unresolved posted id holds back,
+supplies no resolutions, but its prohibitions still constrain: the
+fix loop enforces the newest qualifying comment and the newest one no session reported
+posting, together. Some prohibitions that bound before this rule no longer do: those in a
+comment with no trusted association, and those in an older comment that a newer qualifying
+one replaces. `cw review constrain` records them on the row.
+
+A hardening edit made after a row answer is not a new delta: the row stays the source
+identity, so no revision runs. Record later changes with `cw dev-queue resolve`, which needs a
+row parked at the plan stage. When a resolutions comment is newer than the row's plan
+approval, the stage adds a `hardening-newer-than-approval:` friction line.
+
+On a declared non-GitHub tracker the body's marker section binds also when no snapshot is
+stored, because the turn reads the body itself. A hardening comment reaches a fresh row there only once a snapshot exists;
+PLAN does not refresh it. On GitHub, codex PLAN parks `blocked` with `plan_missing_context`
+(retry-eligible) when cw cannot record a snapshot and the ticket carries the resolutions
+marker. No plan is written, a row approval stands, and row entries do not lift the park.
+
+### Output
+
+One JSON object on stdout. `ticket_id`, `client`, `snapshot_digest`,
+`snapshot_fetched_at`, `previous_digest`, `comments`, `row_updated` and
+`context_path` are as before. Added:
+
+- `recorded`: false when cw's state could not take the snapshot (it could not be
+  written, the queue lock timed out, or the row kept changing). The run still
+  exits 0, `trust` is complete, `row_updated` is false and `snapshot_digest` is
+  the digest of the document this run read.
+- `row_found`: true when a queue row was read for the ticket, false when there is
+  none, null when the queue could not be read.
+- `trust.body_resolutions_bind`: whether the ticket body's resolutions section would
+  bind under the author rule. It does not say the body has one.
+- `trust.comments[]`: one `{id, binding, reason}` entry per comment, in ticket order,
+  oldest first.
+
+When `recorded` is false, `previous_digest` is the digest the row holds now, or
+null when it has none or could not be read, and `comments` is the number of
+comments in this run's document.
+
+`binding` is true exactly when `reason` is `bound`: the comment is a binding
+pre-flight resolutions comment. When several are, the newest wins. No comment body
+or author name is printed. Two comments sharing an id give two entries.
+
+`reason` is one of:
+
+- `bound`
+- `not_resolutions`: it lacks the resolutions marker
+- `agent_authored`: the marker line or self-disclosure
+- `pipeline_written`: a pipeline fixed header or a sign-off marker
+- `author_conflict`: two snapshots name different authors for the comment
+- `author_untrusted`: GitHub says the author is not an owner, member or collaborator
+- `association_unknown`: no association is recorded, or no tracker is declared
+- `claim_held`: an unresolved posted-comment id holds the ticket
+- `claimed`: a session reported posting it
+- `undetermined`: the queue could not be read, so nothing can be said to bind
+
+`--posted-id <id>` (repeatable) names a comment this session posted. It can only
+stop a comment binding. On GitHub pass the comment's node id: any other value, a URL
+included, stops every comment on the ticket from binding.
+
+### When the snapshot is not recorded
+
+The run leaves the document in `.cw/ticket-submissions/` in the worktree. The
+routing step, the dispatch loop, `cw dev-queue` settle, the Stop hook or the next
+helper run on that ticket records it. An older document never replaces a newer
+row snapshot, though a contradicting author in it still flags the comment. On
+GitHub the file is only a marker: cw never reads it, and the Stop hook or the next
+helper run fetches the issue again. A file that is not a readable submission moves
+to `.cw/ticket-submissions-rejected/` and records `ticket.snapshot_degraded`.
+
+cw creates the directory with mode 0700 and each file with mode 0600. A file
+with any group or other permission bit is moved aside the same way, and a
+directory with one is refused and left alone, so a file that arrived with a
+branch checkout is not taken as a session's submission. The limit: a checkout
+made under a 077 umask has no such bit, and cw cannot tell its files from its
+own.
+
+### When the helper fails
+
+A non-zero exit, output that is not JSON, or output without `trust` is
+`ticket helper failed`. No comment binds, and the stage parks with the gate's
+own status at an approval gate or exits `blocked` with `ticket_helper_failed`
+(§4.2). A ticket over a snapshot cap (comment count, one comment's size or the
+total size) is refused on every run, so it stops every stage until the ticket is
+cut down. Fix the helper error first: `cw dev-queue resolve` and
+`cw dev-queue approve` record a decision, but do not get past a failing helper.
+
+### What it does not detect
+
+Off GitHub the document is what the session reports. The helper does not detect
+omitted comments, altered text or a misreported author id. It does flag an author
+id that differs from an earlier snapshot's.

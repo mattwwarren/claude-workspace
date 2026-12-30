@@ -2,6 +2,7 @@
 
 Cross-module contract file (the ``test_sessions_lock.py`` precedent): the
 library functions in ``cw.dev_queue.{crud,approval,must_fix_override,requeue}``
+and ``cw.dev_queue.scope_recovery`` (#4042)
 forward an opt-in ``bounded`` to the dev-queue ``_lock``, and the operator
 ``cw dev-queue`` commands pass ``bounded=True`` so a wedged holder surfaces as
 a clean, non-zero exit instead of a silent hang.
@@ -47,9 +48,15 @@ from cw.dev_queue.operator_constraints import (
     record_operator_constraint,
     record_plan_constraints,
 )
-from cw.dev_queue.review_engine_allow import record_review_engine_allow
+from cw.dev_queue.scope_recovery import (
+    RecoveryRequest,
+    record_scope_blocker,
+    recover_plan_scope_drift,
+)
 from cw.exceptions import CwError, LockTimeoutError
 from cw.models import CwState, DevQueueStore, QueueItemStatus
+from cw.models.pr_ref import PrRef
+from cw.stage_verification.impl_gates import measure_installed_scope
 from tests._cli_review_helpers import _enter_operator_machine
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._shared.lock_helpers import _FakeClock, _hold_flock
@@ -59,6 +66,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
+    from cw.dev_queue.scope_recovery_state import RecoveryFacts
+    from cw.models import TicketTask
     from cw.native_daemon import FakeNativeDaemonClient
 
 _CLIENT = "acme"
@@ -105,9 +114,14 @@ _LOCK_MODULE = {
     "must_fix_override": "cw.dev_queue.must_fix_override._lock",
     "operator_resolutions": "cw.dev_queue.operator_resolutions._lock",
     "operator_constraints": "cw.dev_queue.operator_constraints._lock",
-    "review_engine_allow": "cw.dev_queue.review_engine_allow._lock",
     "requeue": "cw.dev_queue.requeue.core._lock",
+    "scope_recovery": "cw.dev_queue.scope_recovery._lock",
 }
+
+
+def _no_facts(task: TicketTask) -> RecoveryFacts:
+    msg = f"an empty queue reads no recovery facts for {task.ticket_id}"
+    raise AssertionError(msg)
 
 
 def _forwarding_cases(
@@ -148,14 +162,6 @@ def _forwarding_cases(
                 "T-1", _CLIENT, "operator reason", **kw
             ),
         ),
-        # #3039: the row-parked check runs after lock entry, so the empty queue
-        # raises "not found" inside the lock, like the cases above.
-        "record_review_engine_allow": (
-            "review_engine_allow",
-            lambda **kw: record_review_engine_allow(
-                "T-1", _CLIENT, "a" * 40, "operator reason", **kw
-            ),
-        ),
         "record_operator_resolution": (
             "operator_resolutions",
             lambda **kw: record_operator_resolution(
@@ -180,6 +186,35 @@ def _forwarding_cases(
             "requeue",
             lambda **kw: requeue_ticket("T-1", _CLIENT, native_daemon=daemon, **kw),
         ),
+        # #4042: both look the row up after lock entry.
+        "recover_plan_scope_drift": (
+            "scope_recovery",
+            lambda **kw: recover_plan_scope_drift(
+                "T-1",
+                _CLIENT,
+                RecoveryRequest("replan", "a" * 40, "recovery-" + "0" * 64),
+                read_facts=_no_facts,
+                repo=None,
+                actor="",
+                native_daemon=daemon,
+                meter=measure_installed_scope,
+                **kw,
+            ),
+        ),
+        "record_scope_blocker": (
+            "scope_recovery",
+            lambda **kw: record_scope_blocker(
+                "T-1",
+                _CLIENT,
+                PrRef(number=8),
+                park="recovery-" + "0" * 64,
+                read_facts=_no_facts,
+                repo="example/widgets",
+                bound_base_oid="a" * 40,
+                actor="",
+                **kw,
+            ),
+        ),
     }
 
 
@@ -194,11 +229,12 @@ _FORWARDING_NAMES = [
     "revoke_plan_approval",
     "approve_scope_drift_ticket",
     "approve_must_fix_override_ticket",
-    "record_review_engine_allow",
     "record_operator_resolution",
     "record_operator_constraint",
     "record_plan_constraints",
     "requeue_ticket",
+    "recover_plan_scope_drift",
+    "record_scope_blocker",
 ]
 
 

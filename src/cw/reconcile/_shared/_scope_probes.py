@@ -26,7 +26,6 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, NamedTuple
 
-from cw.models import SessionOrigin
 from cw.reconcile._shared._constants import _LIVE_STATUSES, _LOGGER_NAME
 from cw.reconcile._shared._roster import ticket_id_for_session
 from cw.reconcile.probe_store import BoundedProbeStore, ProbeStoreUnavailableError
@@ -106,9 +105,7 @@ def scope_probe_targets(state: CwState) -> list[Session]:
     return [
         session
         for session in state.sessions
-        if session.status in _LIVE_STATUSES
-        and session.origin is SessionOrigin.DAEMON
-        and session.worktree_path is not None
+        if session.status in _LIVE_STATUSES and session.worktree_path is not None
     ]
 
 

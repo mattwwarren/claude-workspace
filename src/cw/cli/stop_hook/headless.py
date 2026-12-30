@@ -200,8 +200,8 @@ def _resolve_and_complete_headless_session(
     (a concurrent caller already landed it terminal), but the session
     completes normally below, since no dispatch path will ever give this
     session another leg for this ticket once its task is genuinely terminal.
-    This closes the gap where such a session was previously left orphaned
-    until the wall-clock reaper noticed it.
+    This closes the gap where such a session was previously left orphaned;
+    cw does not end a session on elapsed time.
 
     Returns ``_HeadlessResolution(rescued=<bool>)`` once the session has been
     marked COMPLETED and persisted.

@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING
 
 import freezegun
 
+from tests._shared.default_paths import default_path
+
 if TYPE_CHECKING:
     import pytest
 
@@ -65,7 +67,7 @@ def _make_daemon_session(
         client=client,
         status=status,
         workspace_path=(
-            workspace_path if workspace_path is not None else Path("/tmp/ws")
+            workspace_path if workspace_path is not None else default_path("ws")
         ),
         surface_ref=surface_ref,
         worktree_path=None,

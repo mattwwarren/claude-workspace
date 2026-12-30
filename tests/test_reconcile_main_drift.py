@@ -28,7 +28,6 @@ from cw.models import (
     CwState,
     OrchestratorEventType,
     Session,
-    SessionOrigin,
     SessionStatus,
 )
 from cw.reconcile import (
@@ -54,6 +53,7 @@ from tests._reconcile_helpers import (
     _mk_daemon_session_with_worktree,
     probe_sessions_lock_free,
 )
+from tests._shared.default_paths import default_path
 from tests._shared.git_repos import commit_tracked_file, git_in
 
 
@@ -290,21 +290,20 @@ def test_main_drift_event_routes_to_client_badge(
     assert "client-a" in badges
 
 
-def test_main_drift_non_daemon_session_skipped(
+def test_main_drift_worker_with_dirty_main(
     tmp_config_dir: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A USER-origin session is not a worktree worker → no drift sweep event."""
+    """A worker with a dirty main checkout reports drift."""
     wt = tmp_path / "wt-user"
     sess = _mk_live_drift_session("drift-user", wt)
-    sess.origin = SessionOrigin.USER
     save_state(CwState(sessions=[sess]))
     _prime_drift_reconcile(monkeypatch, tmp_path, dirty=True, ff_safety="equal")
 
     reconcile()
 
-    assert _read_drift_events("test-drift-user") == []
+    assert _read_drift_events("test-drift-user")
 
 
 def test_detect_main_drift_skips_worktree_none() -> None:
@@ -385,8 +384,9 @@ def _clean(_c: object) -> bool:
 _CLIENTS = {"client-a": ClientConfig(name="client-a", workspace_path=Path("/tmp/ws"))}
 
 
-def _live(sid: str = "s1", wt: str = "/tmp/wt-a") -> Session:
-    return _mk_daemon_session_with_worktree(sid, SessionStatus.ACTIVE, Path(wt))
+def _live(sid: str = "s1", wt: str | None = None) -> Session:
+    worktree = Path(wt) if wt is not None else default_path("wt-a")
+    return _mk_daemon_session_with_worktree(sid, SessionStatus.ACTIVE, worktree)
 
 
 def _stub_store(payload: str | None) -> MainDriftProbes:
@@ -505,7 +505,7 @@ def test_real_git_dirty_checkout_emits_one_event(
     }
 
 
-@pytest.mark.parametrize("kind", ["none", "backgrounded", "user"])
+@pytest.mark.parametrize("kind", ["none", "backgrounded", "completed"])
 def test_detect_without_live_daemon_session_yields_nothing(kind: str) -> None:
     """A captured drift for a client with no live DAEMON session at detect
     time yields no candidate."""
@@ -516,9 +516,9 @@ def test_detect_without_live_daemon_session_yields_nothing(kind: str) -> None:
                 "bg", SessionStatus.BACKGROUNDED, Path("/tmp/wt")
             )
         ]
-    elif kind == "user":
+    elif kind == "completed":
         user = _live()
-        user.origin = SessionOrigin.USER
+        user.status = SessionStatus.COMPLETED
         sessions = [user]
 
     result = _detect_main_drift_candidates(
@@ -686,7 +686,7 @@ def test_capture_and_detect_share_the_target_predicate(
     unknown.client = "client-unknown"
     user = _live("user")
     user.client = "client-d"
-    user.origin = SessionOrigin.USER
+    user.status = SessionStatus.TIMED_OUT
     clients = {
         name: ClientConfig(name=name, workspace_path=Path(f"/tmp/{name}"))
         for name in ("client-a", "client-c", "client-d")

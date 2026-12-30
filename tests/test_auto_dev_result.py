@@ -20,11 +20,11 @@ from cw.auto_dev_result import (
     BLOCKER_REASON_SCHEMA_VERSION_UNSUPPORTED,
     BLOCKER_REASON_STATUS_UNKNOWN,
     BLOCKER_REASON_VALIDATION_FAILED,
-    DESTRUCTIVE_DIRECTIVE_BLOCKER_REASON,
     EMPTY_DIFF_BLOCKER_REASON,
     EXTERNAL_STATE_BLOCKER_REASON,
     FINALIZE_REGRESS_BLOCKER_REASONS,
     FREEFORM_BLOCKER_REASON_PREFIX,
+    GATE_NOT_RUN_BLOCKER_REASON,
     GATE_TIMEOUT_BLOCKER_REASON,
     IMPL_COMMENTS_UNREADABLE_AFTER_REGRESS_BLOCKER_REASON,
     KNOWN_BLOCKER_REASONS,
@@ -65,10 +65,12 @@ from cw.codex_review import (
     CODEX_FIX_HOOK_FAILED,
     CODEX_FIX_SCOPE_VIOLATION,
     CODEX_MUST_FIX_MECHANICALLY_REJECTED,
+    CODEX_USAGE_LIMIT,
     FIX_LOOP_DIVERGING,
 )
 from cw.codex_review._verdict._synthesis import _SCOPE_TIER_UNRESOLVABLE
 from cw.models import QueueItemStatus
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.stage_preflight import LEGACY_REASON_ALIASES, PreflightReason
 from cw.stage_verification.finalize_result import (
     MERGE_CONFLICT_POST_PUSH,
@@ -960,7 +962,7 @@ class TestKnownBlockerReasons:
 
     def test_is_known_blocker_reason_predicate(self) -> None:
         assert is_known_blocker_reason("agent_block")
-        assert is_known_blocker_reason(DESTRUCTIVE_DIRECTIVE_BLOCKER_REASON)
+        assert not is_known_blocker_reason("destructive_directive_requires_operator")
         assert is_known_blocker_reason(f"{FREEFORM_BLOCKER_REASON_PREFIX}anything")
         assert not is_known_blocker_reason(self._UNKNOWN)
 
@@ -1011,6 +1013,10 @@ class TestKnownBlockerReasons:
         """Same lockstep for cw.codex_review._const's blocker reasons."""
         assert CODEX_MUST_FIX_MECHANICALLY_REJECTED in KNOWN_BLOCKER_REASONS
         assert FIX_LOOP_DIVERGING in KNOWN_BLOCKER_REASONS
+        # #4249: the read-only guard's refusal reason.
+        assert READ_ONLY_ROLE_WROTE in KNOWN_BLOCKER_REASONS
+        # #4171: the codex usage-limit park, pinned to the _const copy.
+        assert CODEX_USAGE_LIMIT in KNOWN_BLOCKER_REASONS
         # #2633: the four new fix-loop guard reasons, plus the sensitive-path
         # park that rendered "(unrecognized)" before it was registered.
         assert {
@@ -1069,6 +1075,18 @@ class TestKnownBlockerReasons:
         assert PLAN_UNSOUND_BLOCKER_REASON == "plan_unsound"
         assert PLAN_UNREVIEWABLE_BLOCKER_REASON in KNOWN_BLOCKER_REASONS
         assert PLAN_UNSOUND_BLOCKER_REASON in KNOWN_BLOCKER_REASONS
+
+    def test_plan_review_round_reasons_are_named_and_registered(self) -> None:
+        """#4254: the review rounds' unconverged and deadlock exits."""
+        from cw.auto_dev_result.schema._vocab import (
+            PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
+            PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON,
+        )
+
+        assert PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON == "plan_review_unconverged"
+        assert PLAN_REVIEW_DEADLOCK_BLOCKER_REASON == "plan_review_deadlock"
+        assert PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON in KNOWN_BLOCKER_REASONS
+        assert PLAN_REVIEW_DEADLOCK_BLOCKER_REASON in KNOWN_BLOCKER_REASONS
 
 
 class TestCodexFinalizeReasonLockstep:
@@ -5164,6 +5182,58 @@ class TestGateTimeoutBlockerReason:
         assert result.blocker.reason in FINALIZE_REGRESS_BLOCKER_REASONS
 
 
+class TestGateNotRunBlockerReason:
+    """`gate_not_run` as a top-level blocker.reason: a gate job that was not
+    run (lost three times, errored three times, or cut off on a host without
+    the job runner). Mirrors TestGateTimeoutBlockerReason; `gate_timeout`
+    stays registered for stored rows.
+    """
+
+    def test_constant_value_and_registration(self) -> None:
+        assert GATE_NOT_RUN_BLOCKER_REASON == "gate_not_run"
+        assert GATE_NOT_RUN_BLOCKER_REASON in KNOWN_BLOCKER_REASONS
+        assert GATE_TIMEOUT_BLOCKER_REASON in KNOWN_BLOCKER_REASONS
+
+    def test_gate_not_run_excluded_from_finalize_regress(self) -> None:
+        assert GATE_NOT_RUN_BLOCKER_REASON not in FINALIZE_REGRESS_BLOCKER_REASONS
+
+    def test_gate_not_run_excluded_from_operator_unavailable(self) -> None:
+        assert GATE_NOT_RUN_BLOCKER_REASON not in OPERATOR_UNAVAILABLE_BLOCKER_REASONS
+
+    def test_blocked_gate_not_run_round_trips_as_open_enum(self) -> None:
+        """The reuse-path `gate_not_run` parses with no schema_version bump."""
+        p = _blocked_payload()
+        p["blocker"]["reason"] = GATE_NOT_RUN_BLOCKER_REASON
+        p["blocker"]["details"] = (
+            "Step 4c.6 reuse-path gate job not run: gate mypy, "
+            "CW_GATE_JOB_NOT_RUN gate=mypy lost=3"
+        )
+        result = parse_stdout(_wrap_sentinel(p))
+        assert isinstance(result, AutoDevResult)
+        assert result.blocker is not None
+        assert result.blocker.reason == GATE_NOT_RUN_BLOCKER_REASON
+
+    def test_create_path_gate_not_run_with_no_pr_info_round_trips(self) -> None:
+        """The create-path park parses at `stage4b_pr_create` with `pr: null`
+        and no `pr_info` key at all.
+        """
+        p = _blocked_payload()
+        p["stage_reached"] = "stage4b_pr_create"
+        p["blocker"]["stage"] = "stage4b_pr_create"
+        p["blocker"]["reason"] = GATE_NOT_RUN_BLOCKER_REASON
+        p["blocker"]["details"] = (
+            "Step 4c create path: /prep-pr Step 7 gate job not run: gate mypy"
+        )
+        assert "pr_info" not in p
+        result = parse_stdout(_wrap_sentinel(p))
+        assert isinstance(result, AutoDevResult)
+        assert result.pr is None
+        assert result.stage_reached == "stage4b_pr_create"
+        assert result.blocker is not None
+        assert result.blocker.stage == "stage4b_pr_create"
+        assert result.blocker.reason == GATE_NOT_RUN_BLOCKER_REASON
+
+
 class TestReviewAgentsRun:
     """#1237 — Review.agents_run field (count of reviewer agents that ran)."""
 
@@ -6317,7 +6387,11 @@ class TestReviewConvergenceInvariants:
 
     @pytest.mark.parametrize("status", ["review_pending_approval", "stage_complete"])
     def test_blocking_stage3_success_unaffected(self, status: str) -> None:
-        review = {"must_fix_initial": 1, "should_fix": 0, "fix_cycles_used": 1}
+        review: dict[str, object] = {
+            "must_fix_initial": 1,
+            "should_fix": 0,
+            "fix_cycles_used": 1,
+        }
         result = AutoDevResult.model_validate(_stage3_success_payload(status, review))
         assert result.review.convergence_mode is None
 
@@ -6460,3 +6534,51 @@ class TestAwaitingCiEvidenceBlockerReason:
         assert isinstance(result, AutoDevResult)
         assert result.blocker is not None
         assert result.blocker.reason == AWAITING_CI_EVIDENCE_BLOCKER_REASON
+
+
+# --- reported comments (#4598) ---
+
+
+def test_result_without_posted_ids_validates_unchanged() -> None:
+    result = AutoDevResult.model_validate(_plan_pending_payload())
+    assert result.posted_comment_ids == []
+    assert result.post_failure_reason is None
+
+
+def test_posted_ids_stringify_ints_and_drop_unusable_with_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A malformed id must not cost the session its whole result."""
+    raw = ["IC_a", 900, " IC_b ", "IC_a", "", None, True, {"id": "x"}]
+    with caplog.at_level(logging.WARNING):
+        result = AutoDevResult.model_validate(
+            _plan_pending_payload(posted_comment_ids=raw)
+        )
+    assert result.posted_comment_ids == ["IC_a", "900", "IC_b"]
+    assert "posted_comment_ids" in caplog.text
+
+
+@pytest.mark.parametrize("value", ["", "   ", None])
+def test_blank_post_failure_reason_is_none(value: str | None) -> None:
+    payload = _plan_pending_payload(post_failure_reason=value)
+    assert AutoDevResult.model_validate(payload).post_failure_reason is None
+
+
+def test_post_failure_reason_is_kept() -> None:
+    payload = _plan_pending_payload(post_failure_reason="gh exited 1")
+    result = AutoDevResult.model_validate(payload)
+    assert result.post_failure_reason == "gh exited 1"
+
+
+def test_wrongly_typed_report_fields_are_dropped_with_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    payload = _plan_pending_payload(
+        posted_comment_ids="IC_a", post_failure_reason=["gh exited 1"]
+    )
+    with caplog.at_level(logging.WARNING):
+        result = AutoDevResult.model_validate(payload)
+    assert result.posted_comment_ids == []
+    assert result.post_failure_reason is None
+    assert "posted_comment_ids is not a list" in caplog.text
+    assert "post_failure_reason is not a string" in caplog.text

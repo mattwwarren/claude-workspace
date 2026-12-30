@@ -12,6 +12,10 @@ from inside its worktree. When ``.cw/plan.md`` (relative to the current
 directory) has decided items that are not on the row, it prints one neutral
 note saying they are plan context, not binding decided constraints. It names
 no command to run, because the review stage never records.
+
+``--no-row-plan PATH`` serves a run that has no dev-queue row (an interactive
+``/auto-dev`` or ``/guided-issue``): with no row it renders *PATH*'s decided
+sections instead of failing. A row, when there is one, still wins.
 """
 
 from __future__ import annotations
@@ -25,7 +29,9 @@ from cw.cli.review._group import review
 from cw.config import load_effective_config
 from cw.dev_queue import load_dev_queue, resolve_client
 from cw.dev_queue.crud import _find_ticket
+from cw.exceptions import CwError
 from cw.models.operator_constraint import (
+    _PLAN_KIND_LABELS,
     DECIDED_SCOPE_INSTRUCTIONS,
     OPERATOR_CONSTRAIN_COMMAND,
     render_constraint_entries,
@@ -56,18 +62,59 @@ def _plan_has_unrecorded(recorded: set[str]) -> bool:
     return any(item.text not in recorded for item in parse_plan_decisions(text))
 
 
-def render_decided_block(ticket: str, client: str) -> str:
-    """The ``## Decided Constraints`` text for *ticket*'s row."""
-    entries = _find_ticket(load_dev_queue(), ticket, client).operator_constraints
-    operator, plan = split_constraints(entries)
-    parts = [
+def _block_parts(operator: str, plan: str) -> list[str]:
+    return [
         _HEADING,
         DECIDED_SCOPE_INSTRUCTIONS,
         f"**Operator constraints (`{OPERATOR_CONSTRAIN_COMMAND}`):**",
-        render_constraint_entries(operator) or _NONE_RECORDED,
+        operator or _NONE_RECORDED,
         "**Plan decisions (from the approved plan):**",
-        render_decided_entries(plan) or _NONE_RECORDED,
+        plan or _NONE_RECORDED,
     ]
+
+
+def _render_plan_file(path: Path) -> str:
+    """*path*'s decided items by kind, or ``""`` when there is no such file.
+
+    An existing plan that cannot be read is an error: with no row it is the
+    only source, so "None recorded." would hide its decisions.
+    """
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeDecodeError) as exc:
+        msg = f"could not read the plan {path}: {type(exc).__name__}"
+        raise CwError(msg) from exc
+    items = parse_plan_decisions(text)
+    ordered = [
+        item for kind in _PLAN_KIND_LABELS for item in items if item.kind == kind
+    ]
+    return "\n\n".join(
+        f"### Decided {_PLAN_KIND_LABELS[item.kind]} {number} (from the approved"
+        f" plan, not recorded on a row)\n{item.text}"
+        for number, item in enumerate(ordered, start=1)
+    )
+
+
+def render_decided_block(
+    ticket: str, client: str, no_row_plan: Path | None = None
+) -> str:
+    """The ``## Decided Constraints`` text for *ticket*'s row.
+
+    With no row, *no_row_plan*'s decisions; without that option, an error.
+    """
+    store = load_dev_queue()
+    try:
+        entries = _find_ticket(store, ticket, client).operator_constraints
+    except CwError:
+        if no_row_plan is None:
+            raise
+        return "\n\n".join(_block_parts("", _render_plan_file(no_row_plan)))
+    operator, plan = split_constraints(entries)
+    parts = _block_parts(
+        render_constraint_entries(operator), render_decided_entries(plan)
+    )
     if _plan_has_unrecorded({entry.text for entry in plan}):
         parts.append(_NOT_RECORDED_NOTE)
     return "\n\n".join(parts)
@@ -81,8 +128,14 @@ def render_decided_block(ticket: str, client: str) -> str:
     default=None,
     help="Client that owns the ticket's dev-queue row.",
 )
+@click.option(
+    "--no-row-plan",
+    type=click.Path(path_type=Path, dir_okay=False),
+    default=None,
+    help="With no dev-queue row, print this plan file's decisions instead.",
+)
 @handle_errors
-def review_decided(ticket: str, client: str | None) -> None:
+def review_decided(ticket: str, client: str | None, no_row_plan: Path | None) -> None:
     """Print the ticket's decided constraints for reviewers (#2984).
 
     Read-only. Prints every constraint entry on the cw dev-queue row,
@@ -90,4 +143,4 @@ def review_decided(ticket: str, client: str | None) -> None:
     heading with the reviewer instructions. Safe inside a dispatch worker.
     """
     resolved = resolve_client(ticket, load_effective_config(), client)
-    click.echo(render_decided_block(ticket, resolved))
+    click.echo(render_decided_block(ticket, resolved, no_row_plan))

@@ -7,6 +7,8 @@ Pure-markdown assertions over the auto-dev pipeline instruction files. Mirrors t
 import re
 from pathlib import Path
 
+import pytest
+
 from tests._shared.workflow_text import _appendix, _cmd
 
 ROOT = Path(__file__).parent.parent
@@ -155,6 +157,107 @@ def test_step1b_receives_all_comments() -> None:
     assert "ALL ticket comments in chronological order" in _step1b_section()
 
 
+def test_binding_filter_runs_before_the_tally() -> None:
+    """Only a comment the helper reports as binding is a source."""
+    window = _after(
+        _cmd("auto-dev-plan.md"),
+        "**Resolutions binding filter (Step 1b setup).**",
+        span=3000,
+    )
+    assert "has `binding: true`" in window
+    assert "`grants`" not in window
+    assert "before the tally and before newest-wins" in window
+    assert "`queue_metadata.operator_resolutions` is not a comment" in window
+    assert 'A helper failure is not "0 marker comments"' in window
+    assert "mirror" not in window
+
+
+def test_binding_filter_names_every_marker_that_does_not_bind() -> None:
+    window = " ".join(
+        _after(
+            _cmd("auto-dev-plan.md"),
+            "**Resolutions binding filter (Step 1b setup).**",
+            span=3000,
+        ).split()
+    )
+    for needle in (
+        "`preflight-resolutions-unbound: <id> reason=<reason>`",
+        "append `preflight-resolutions-unbound: body`; on GitHub add "
+        "`; the author-association lookup may have failed`",
+        "`; no author association recorded: the lookup may have failed, or check "
+        "that tracking.primary.system is github-issues`",
+        "Skip only a comment whose body carries the agent marker line "
+        "`<!-- cw-agent-authored -->`",
+        "with reason `agent_authored`",
+        "`posted-comment-id-unresolved: preflight resolutions comment <id> is held "
+        "until the next successful lookup`",
+    ):
+        assert needle in window, needle
+
+
+def test_a_body_section_binds_only_when_the_helper_says_so() -> None:
+    window = " ".join(
+        _after(_cmd("auto-dev-plan.md"), "**Body/comment precedence", span=2600).split()
+    )
+    assert "`trust.body_resolutions_bind: true`" in window
+    assert "binds nothing and suppresses no comment" in window
+
+
+def test_step1b_defines_the_binding_set_once() -> None:
+    content = _cmd("auto-dev-plan.md")
+    assert content.count("**Binding set.**") == 1
+    window = " ".join(_after(content, "**Binding set.**", span=900).split())
+    assert "`R<n>` is item *n* of the body section when it binds" in window
+    assert (
+        "newest marker comment whose `trust.comments[]` entry has `binding: true`"
+        in window
+    )
+    assert "`row:<round>`" in window
+    assert "the row wins" in window
+
+
+def _older_helper_paragraph() -> str:
+    section = _step1b_section()
+    start = section.index("**Older helper.**")
+    return " ".join(section[start : section.index("\n\n", start)].split())
+
+
+def test_an_older_helper_stops_a_ticket_with_an_unmarked_marker() -> None:
+    """Stop case: a report without `binding`, and a resolutions marker to miss."""
+    paragraph = _older_helper_paragraph()
+    assert (
+        "A trust report with at least one `trust.comments[]` entry and no `binding` key"
+    ) in paragraph
+    assert (
+        "Look for the resolutions marker in the ticket body and in every fetched "
+        "comment without the agent marker line `<!-- cw-agent-authored -->`. If one "
+        "carries it, treat the run as `ticket helper failed: this cw predates its "
+        "stage docs; upgrade cw`."
+    ) in paragraph
+
+
+def test_an_older_helper_continues_a_ticket_without_the_marker() -> None:
+    """Continue case: nothing could bind, so the run only notes the old helper."""
+    assert (
+        "Otherwise add the friction line `ticket-helper-outdated: trust report has "
+        "no preflight_resolutions purpose`, bind no comment and continue."
+    ) in _older_helper_paragraph()
+
+
+@pytest.mark.parametrize("skill", ["harden-ticket", "cw-fanout"])
+def test_skills_say_an_untrusted_authors_body_does_not_bind(skill: str) -> None:
+    text = " ".join(_skill(f"{skill}/SKILL.md").split())
+    assert "whose author is not an owner, member or collaborator" in text
+    assert "a body section there does not bind" in text
+    assert "cw dev-queue resolve" in text
+
+
+def test_plan_runs_the_helper_after_the_live_fetch() -> None:
+    window = _after(_cmd("auto-dev-plan.md"), "**Ticket helper.**", span=500)
+    assert "`cw ticket snapshot <ticket> -c <client> --json`" in window
+    assert "`ticket helper failed`" in window
+
+
 def test_plan_injects_binding_resolutions_section() -> None:
     """Step 1b injects a `## Binding Pre-flight Resolutions` section."""
     assert "## Binding Pre-flight Resolutions" in _cmd("auto-dev-plan.md")
@@ -172,6 +275,7 @@ def test_conformance_line_format() -> None:
         "<how the plan honors it> [SATISFIED | NOT APPLICABLE]"
     )
     assert template in _cmd("auto-dev-plan.md")
+    assert template.replace("- R<n>:", "- row:<round>:") in _cmd("auto-dev-plan.md")
 
 
 def test_conformance_placed_before_ambiguities() -> None:

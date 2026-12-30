@@ -17,11 +17,11 @@ from cw import codex_review_persist
 from cw.codex_review import _parse_unified_diff
 from cw.review_findings import REVIEW_VERDICT_JSON_RELATIVE_PATH
 from cw.stage_verification.baseline import (
-    _CW_REVIEW_ARTIFACTS,
+    CW_REVIEW_ARTIFACTS,
     CycleBaseline,
     DirtyStart,
-    _c_quote,
     best_effort_dirty_paths,
+    c_quote,
     capture_cycle_baseline,
     cycle_diff,
     cycle_touched_paths,
@@ -456,6 +456,7 @@ class TestAdoptedMergeNonAsciiPaths:
         baseline = capture_cycle_baseline(repo, merge_files=spelled)
         assert isinstance(baseline, CycleBaseline)
 
+    @pytest.mark.usefixtures("non_utf8_filenames")
     def test_a_non_utf8_merge_path_is_tolerated(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
@@ -463,10 +464,11 @@ class TestAdoptedMergeNonAsciiPaths:
         merge_files = _unconcluded_rename_merge(repo, added=_NON_UTF8)
         assert f"A  {_NON_UTF8_QUOTED}" in git_in(repo, "status", "--porcelain")
         assert _NON_UTF8_QUOTED in merge_files
-        assert _c_quote(_NON_UTF8) == _NON_UTF8_QUOTED
+        assert c_quote(_NON_UTF8) == _NON_UTF8_QUOTED
         baseline = capture_cycle_baseline(repo, merge_files=merge_files)
         assert isinstance(baseline, CycleBaseline)
 
+    @pytest.mark.usefixtures("non_utf8_filenames")
     def test_a_non_utf8_path_outside_the_merge_still_refuses_with_its_raw_line(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
@@ -492,7 +494,7 @@ class TestAdoptedMergeNonAsciiPaths:
         ],
     )
     def test_c_quote_matches_gits_spelling(self, path: str, quoted: str) -> None:
-        assert _c_quote(path) == quoted
+        assert c_quote(path) == quoted
 
 
 class TestCwReviewArtifacts:
@@ -501,14 +503,14 @@ class TestCwReviewArtifacts:
             str(codex_review_persist.REVIEW_VERDICT_COMMENT_RELATIVE_PATH),
             str(REVIEW_VERDICT_JSON_RELATIVE_PATH),
             str(codex_review_persist.REVIEW_UNPARSEABLE_ARTIFACT_RELATIVE_PATH),
-        } == _CW_REVIEW_ARTIFACTS
+        } == CW_REVIEW_ARTIFACTS
 
     def test_allowlist_is_the_three_expected_paths(self) -> None:
         assert {
             ".claude/review-verdict.md",
             ".claude/review-verdict.json",
             ".claude/review-verdict-unparseable.md",
-        } == _CW_REVIEW_ARTIFACTS
+        } == CW_REVIEW_ARTIFACTS
 
 
 class TestCycleTouchedPaths:
@@ -728,6 +730,7 @@ class TestBestEffortDirtyPaths:
 
         assert best_effort_dirty_paths(repo) == ("a.py", "b.py")
 
+    @pytest.mark.usefixtures("non_utf8_filenames")
     def test_non_utf8_dirty_path_is_returned_not_raised(
         self, make_git_repo: Callable[..., Path]
     ) -> None:

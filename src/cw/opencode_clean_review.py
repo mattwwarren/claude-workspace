@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from cw.bindings_block import REVIEW_NO_TRACKER_LINE
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH, OPENCODE_BACKEND
+from cw.models.gate_job_rule import GATE_JOB_RULE
 from cw.models.review_severity_bar import REVIEW_SEVERITY_BAR
 
 #: ``jq`` filter turning the exit-0 stdout of ``cw review confirm`` into a
@@ -343,6 +344,7 @@ def clean_review_body(ticket_id: str) -> str:
     """
     return (
         f"{REVIEW_NO_TRACKER_LINE}\n"
+        + GATE_JOB_RULE
         + _guard_steps(ticket_id)
         + _loop_round_step()
         + _confirm_step(ticket_id)
@@ -391,7 +393,9 @@ review.final_round_clean_sha):
   "ambiguities": [],
   "blocker": null,
   "prior_pr_warnings": [],
-  "next_actions": []
+  "next_actions": [],
+  "posted_comment_ids": [],
+  "post_failure_reason": null
 }
 AUTO_DEV_RESULT>>>
 """

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "cw-session": {
+      "command": "cw",
+      "args": ["session-channel", "proxy"]
+    }
+  }
+}

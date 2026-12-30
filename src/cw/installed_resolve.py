@@ -11,6 +11,9 @@ and never shells out.
 
 Diagnostics only: nothing here changes which file is chosen. The first
 candidate in the given order that classifies as ``ok`` wins, as before.
+The exceptions are the filesystem-only ``.git`` resolvers ``gitdir_of``
+(``cw.branch_ahead``, #4053) and ``find_git_dir`` (``cw.git_head``, #4230), which
+production measurements import. Nothing in this module shells out.
 """
 
 from __future__ import annotations
@@ -35,10 +38,12 @@ __all__ = [
     "Resolution",
     "State",
     "classify",
+    "find_git_dir",
     "format_miss",
     "format_recovered",
     "format_report",
     "git_in_flight",
+    "gitdir_of",
     "resolve_first_present",
 ]
 
@@ -116,8 +121,12 @@ def _nearest_existing(path: Path) -> Path | None:
     return None
 
 
-def _gitdir_of(dot_git: Path) -> Path | None:
-    """Return the git directory named by a ``.git`` entry, or ``None``."""
+def gitdir_of(dot_git: Path) -> Path | None:
+    """Return the git directory named by a ``.git`` entry, or ``None``.
+
+    Public since #4053: ``cw.branch_ahead.merge_in_progress`` reads
+    ``MERGE_HEAD`` through it under ``sessions_lock``.
+    """
     if dot_git.is_dir():
         return dot_git
     if not dot_git.is_file():
@@ -134,14 +143,18 @@ def _gitdir_of(dot_git: Path) -> Path | None:
     return target
 
 
-def _find_git_dir(start: Path) -> Path | None:
-    """Walk up from *start* to the first ``.git`` entry and resolve it."""
+def find_git_dir(start: Path) -> Path | None:
+    """Walk up from *start* to the first ``.git`` entry and resolve it.
+
+    Public since #4230: ``cw.git_head`` reads HEAD through it under
+    ``sessions_lock``. *start* must be absolute for the walk to leave it.
+    """
     for directory in (start, *start.parents):
         dot_git = directory / ".git"
         if not os.path.lexists(dot_git):
             continue
         try:
-            return _gitdir_of(dot_git)
+            return gitdir_of(dot_git)
         except OSError:
             return None
     return None
@@ -160,7 +173,7 @@ def git_in_flight(path: str) -> tuple[str, ...]:
         anchor = _nearest_existing(resolved.parent)
         if anchor is None:
             return ()
-        git_dir = _find_git_dir(anchor)
+        git_dir = find_git_dir(anchor)
         if git_dir is None:
             return ()
         return tuple(m for m in IN_FLIGHT_MARKERS if os.path.lexists(git_dir / m))

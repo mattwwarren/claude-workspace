@@ -1,6 +1,6 @@
 [project]
 name = "claude-workspace"
-version = "1.119.0"
+version = "1.140.0"
 description = "Multi-session workspace orchestrator for Claude Code"
 readme = "README.md"
 authors = [
@@ -16,6 +16,7 @@ dependencies = [
     "pyyaml>=6.0.3",
     "rich>=13.7",
     "ruamel.yaml>=0.18.6",
+    "websockets>=15,<17",
 
 ]
 
@@ -38,7 +39,6 @@ cw = "cw.cli:main"
 dev = [
     "pytest>=8.0",
     "pytest-mock>=3.12",
-    "pytest-asyncio>=0.24",
     "freezegun>=1.2",
     "pre-commit>=3.6",
     "ruff>=0.15.14",
@@ -48,9 +48,6 @@ dev = [
     "pytest-cov>=6.0",
     "pytest-xdist>=3.5",
     "diff-cover>=9.0",
-    # Direct test dependency (#2072): asserts the generated aiderignore against
-    # the same gitwildmatch matcher aider itself uses.
-    "pathspec>=1.0",
     # Direct test dependency: starlette.testclient imports httpx. mcp 2.x
     # depends on httpx2, not httpx, so nothing else pulls it in any more;
     # without this pin the channel-server tests fail collection on a
@@ -72,24 +69,68 @@ build-backend = "hatchling.build"
 packages = ["src/cw"]
 
 [tool.hatch.build.targets.wheel.force-include]
-# The codex PLAN (#3060), IMPL (#3061) and FINALIZE (#3062) executors render their prompts from
-# cw's own copy of the plan, impl, finalize and prep-pr command docs, read at run time as package data (cw/data/commands). The
-# source is outside src/cw, so it is not the second-file clash warned about
-# above: nothing under packages already lands at this wheel path.
-".claude/commands/auto-dev-plan.md" = "cw/data/commands/auto-dev-plan.md"
-".claude/commands/auto-dev-impl.md" = "cw/data/commands/auto-dev-impl.md"
+# The wheel carries cw's skills, commands, agents and scripts as package data
+# under cw/data, which `cw skills install` copies into ~/.claude (#4111). The
+# codex PLAN (#3060), IMPL (#3061) and FINALIZE (#3062) executors also render
+# their prompts from cw/data/commands. The sources are outside src/cw, so they
+# are not the second-file clash warned about above.
+#
+# Commands are mapped one file at a time so that project-scoped docs
+# (frontmatter `project-scope: true`), ship-it.md above all, never reach
+# cw/data/commands: the codex FINALIZE renderer reads a tagged ship-it.md from
+# that directory. tests/test_skills_bundle.py fails when this list drifts from
+# .claude/commands.
+".claude/commands/auto-debt.md" = "cw/data/commands/auto-debt.md"
+".claude/commands/auto-dev-finalize-appendix.md" = "cw/data/commands/auto-dev-finalize-appendix.md"
 ".claude/commands/auto-dev-finalize.md" = "cw/data/commands/auto-dev-finalize.md"
+".claude/commands/auto-dev-impl-appendix.md" = "cw/data/commands/auto-dev-impl-appendix.md"
+".claude/commands/auto-dev-impl.md" = "cw/data/commands/auto-dev-impl.md"
+".claude/commands/auto-dev-intake-appendix.md" = "cw/data/commands/auto-dev-intake-appendix.md"
+".claude/commands/auto-dev-intake.md" = "cw/data/commands/auto-dev-intake.md"
+".claude/commands/auto-dev-plan-appendix.md" = "cw/data/commands/auto-dev-plan-appendix.md"
+".claude/commands/auto-dev-plan.md" = "cw/data/commands/auto-dev-plan.md"
+".claude/commands/auto-dev-review-appendix.md" = "cw/data/commands/auto-dev-review-appendix.md"
+".claude/commands/auto-dev-review.md" = "cw/data/commands/auto-dev-review.md"
+".claude/commands/auto-dev.md" = "cw/data/commands/auto-dev.md"
+".claude/commands/graduate-plan.md" = "cw/data/commands/graduate-plan.md"
+".claude/commands/handoff.md" = "cw/data/commands/handoff.md"
+".claude/commands/install-cw.md" = "cw/data/commands/install-cw.md"
+".claude/commands/orchestrate-phase.md" = "cw/data/commands/orchestrate-phase.md"
+".claude/commands/post-review.md" = "cw/data/commands/post-review.md"
 ".claude/commands/prep-pr.md" = "cw/data/commands/prep-pr.md"
+".claude/commands/queue-issues.md" = "cw/data/commands/queue-issues.md"
+".claude/commands/review-monitor.md" = "cw/data/commands/review-monitor.md"
+".claude/commands/review-sweep.md" = "cw/data/commands/review-sweep.md"
+".claude/commands/review.md" = "cw/data/commands/review.md"
+".claude/commands/session-done.md" = "cw/data/commands/session-done.md"
+".claude/commands/setup.md" = "cw/data/commands/setup.md"
+".claude/agents" = "cw/data/agents"
+".claude/skills" = "cw/data/skills"
+".claude/scripts" = "cw/data/scripts"
+"scripts/excluded-scripts.txt" = "cw/data/excluded-scripts.txt"
 
 [tool.cw.changelog_freeze]
 # Released CHANGELOG sections are frozen for this tag and every later one;
 # older tags are accepted history (#2304).
 since_tag = "v1.51.0"
 
+[tool.coverage.run]
+core = "sysmon"  # as CI measures (COVERAGE_CORE: sysmon); shortens a local run
+
+[tool.coverage.report]
+# Logs list only files with misses (#4349). Totals, floors and coverage.xml
+# still count every file.
+skip_covered = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = ["-m", "not integration"]
+# Every warning fails the run, including unraisable exceptions (unclosed
+# streams, pipes, files) and unhandled thread exceptions (#4350). An ignore
+# entry is only for a warning raised inside a third-party package, one per
+# entry, with its reason.
+filterwarnings = ["error"]
 # Why: a full-suite run left ~220K files under pytest's default basetemp on
 # the shared 1M-inode /tmp tmpfs; three runs exhausted it on 2026-09-27,
 # taking down every headless worker on the host (#2474).
@@ -100,10 +141,11 @@ tmp_path_retention_count = 1
 markers = [
     "integration: end-to-end tests that shell out to external tools (claude --bg, codex, opencode); exempt from the tool launch guard and the raw-git guard (#3078)",
     "binary_on_path(*names): exempt from the optional-binary absence guard (#1753) for the given binary name(s), e.g. @pytest.mark.binary_on_path('codex')",
-    "platform_sensitive: exercises OS behaviour that differs between Linux and macOS (flock, fork, the process table, BSD shell userland); CI's macOS job runs only these and the integration tests",
+    "platform_sensitive: exercises OS behaviour that differs between Linux and macOS (flock, fork, the process table, BSD shell userland); the weekly macOS workflow runs the marked cases listed in tests/macos-smoke.txt",
     "release_cut: the changelog-machinery test set a release cut runs as a precaution (freeze check, sibling-bullet repair, rebuild and sync, merge-conflict classifier, release-tag and gate workflows); membership is pinned by RELEASE_CUT_FILES in tests/test_release_cut_set.py; run with -m release_cut",
     "tool_launch_expected(*names): exempt a deliberate, refused launch of the named guarded tool(s) (gh, claude, codex, opencode, uv, pre-commit, and cw for a long-running command, #3981; no names = all) from the launch-recorder teardown check (#3078)",
     "raw_git_allowed: exempt a test that launches git raw by design (bytes argv, the Popen-ceiling self-tests) from the raw-git guard (#3078); everything else uses tests/_git_sandbox.py",
+    "real_repair_worker: let the test spawn the real detached conflict-repair job process (#4269); every other test gets a stand-in for spawn_repair_worker that fails the test at teardown if called",
     "real_cw_write_allowed: exempt a test that must write under the real checkout's .cw/ from the real-.cw write guard (#3113); justify every use in the PR",
     "lock_violations_expected(*kinds): exempt a deliberate lock-invariant violation ('reentry', 'order', 'subprocess') from the harness teardown check (#1233, ADR-0019); a lock leak cannot be exempted",
 ]
@@ -220,8 +262,8 @@ ignore = [
     "TC002",
 ]
 "src/cw/review_adjudication/_models.py" = [
-    # `Adjudication.severity` / `VoidedFinding.severity` are pydantic field
-    # annotations, so `cw.review_findings.Severity` must be importable at
+    # `Adjudication.severity` is a pydantic field annotation, so
+    # `cw.review_findings.Severity` must be importable at
     # runtime for pydantic to resolve it at class-build time — a
     # TYPE_CHECKING-only import raises NameError there. The same case as the
     # two blocks above, and it only fires because the #2011
@@ -238,6 +280,14 @@ ignore = [
     # a TYPE_CHECKING-only import raises PydanticUndefinedAnnotation. Exactly
     # the `src/cw/review_adjudication/_models.py` and
     # `src/cw/review_findings/_models.py` TC001 case above.
+    "TC001",
+]
+"src/cw/codex_plan/_result.py" = [
+    # `PlanTurnDocument.settlements: list[PlanSettlement]` is a pydantic field
+    # annotation, so `cw.plan_review.PlanSettlement` must be importable at
+    # runtime for pydantic to resolve it at class-build time. Same case as the
+    # blocks above; it fires because RFC 0024 P8 (#4258) moved the model into
+    # the lane-neutral `cw.plan_review` package.
     "TC001",
 ]
 "src/cw/review_convergence/_identity.py" = [
@@ -271,9 +321,6 @@ ignore = [
     # moved these models into the sibling `_models` submodule, leaving this one
     # with no RUNTIME use of any of them.
     "TC001",
-]
-"src/cw/tui.py" = [
-    "TCH003",  # WatchRow Pydantic model needs runtime access to Path
 ]
 "src/cw/pr_events_auth.py" = [
     # CW_PR_EVENTS_HMAC_SECRET_ENV holds an ENV VAR NAME string, not a secret
@@ -316,11 +363,33 @@ ignore = [
 # off module import. Deferred import is the sanctioned mechanism, not a
 # workaround.
 "src/cw/dev_queue/crud.py" = ["PLC0415"]
+# posted_comments defers cw.dev_queue.crud and .storage inside functions:
+# dev_queue/crud.py imports posted_comments at module level to carry a
+# ticket's claims into a new row (#4598), so the reach back must be
+# function-level. It defers cw.dispatch.claimed_comments too: that module
+# imports posted_comments, and the Stop hook, which fires at every turn end,
+# must not load the dispatch package unless a reported id is pending.
+"src/cw/posted_comments.py" = ["PLC0415"]
+# read_only_guard (#4249) defers stage_verification.baseline,
+# codex_fix_loop.gate_autofix / cycle_restore / restore_report and
+# review_engine.constants inside functions: baseline imports
+# codex_review_persist, which imports cw.codex_review, and the codex_fix_loop
+# modules reach cw.codex_review too, while cw.codex_review._roles imports this
+# package; codex_review/__init__ imports _capability before it binds _const.
+# A top-level import is that cycle. Deferred imports are the sanctioned
+# mechanism.
+"src/cw/read_only_guard/_snapshot.py" = ["PLC0415"]
+"src/cw/read_only_guard/_restore.py" = ["PLC0415"]
 # approval defers cw.dispatch._should_gate_for_signoff (dev_queue ↔ dispatch
 # cycle) plus cw.auto_dev_result.SCOPE_GATED_APPROVAL_STATUSES / cw.config
 # .load_state inside _approve_ticket_locked. Deferred imports are the
 # sanctioned mechanism, not a workaround.
 "src/cw/dev_queue/approval.py" = ["PLC0415"]
+# plan_ledger_gate defers cw.plan_ledger and cw.executor inside functions:
+# both reach back into cw.dev_queue, whose __init__ imports approval, and
+# approval imports this module, so a top-level import is a cycle. The
+# deferred imports are the sanctioned mechanism.
+"src/cw/dev_queue/plan_ledger_gate.py" = ["PLC0415"]
 # review_attestation defers cw.dispatch.review_gates (the pure sentinel
 # predicates _resolve_review_reviewed_sha / _should_gate_for_review_health)
 # inside _clean_head, and cw.executor.resolve_executor_config inside _backend:
@@ -368,10 +437,10 @@ ignore = [
 # import at function level is the sanctioned mechanism, not a workaround (#698).
 "src/cw/reconcile/_shared/_routing.py" = ["PLC0415"]
 "src/cw/reconcile/_shared/_sentinels.py" = ["PLC0415"]
-# codex_background defers cw.dispatch.claim's _find_running_row inside
-# _sync_finding_dispositions_to_running_task (#1727): executor.py imports this
-# module at module top, and claim.py imports cw.executor, so a module-level import
-# here would hit a partially initialized module. The door, the revert and the
+# codex_background deferred cw.dispatch.claim's _find_running_row (#1727):
+# executor.py imports this module at module top, and claim.py imports cw.executor,
+# so a module-level import here would hit a partially initialized module. That
+# deferred import left with the comment-disposition sync (#4654). The door, the revert and the
 # stamp moved to codex_stage_completion (#3054), which carries its own ignore.
 # Inline import is the sanctioned mechanism.
 "src/cw/codex_background.py" = ["PLC0415"]
@@ -430,7 +499,10 @@ ignore = [
 # function level is the sanctioned mechanism, not a workaround.
 "src/cw/reconcile/review_recipes/address_review.py" = ["PLC0415"]
 # review_recipes.fix_agent defers the cw.spawn import inside dispatch_fix_agent
-# for the identical reason as address_review.py above (#2017). Inline import at
+# for the identical reason as address_review.py above (#2017). It also defers
+# cw.session_retention.find_session_by_id (#4103): session_retention imports
+# cw.reconcile at module top, so a module-level import closes a cycle that
+# breaks any process importing cw.session_retention first. Inline import at
 # function level is the sanctioned mechanism, not a workaround.
 "src/cw/reconcile/review_recipes/fix_agent.py" = ["PLC0415"]
 # review_recipes.auto_fix_ci defers cw.dev_queue.requeue_ticket (inside
@@ -480,6 +552,8 @@ ignore = [
 # startup cost (reason 3 above) and so tests can monkeypatch the names at their
 # source (reason 2 above).
 "src/cw/cli/review/confirm.py" = ["PLC0415"]
+# converge_roster defers cw.codex_review (#4113) for startup cost (reason 3 above).
+"src/cw/cli/review/converge_roster.py" = ["PLC0415"]
 "src/cw/cli/review/commands.py" = [
     "PLC0415",
     # `_AdjudicateInput.verdict`, `_VerifyFixesInput.verdict`,
@@ -510,23 +584,32 @@ ignore = [
 "src/cw/review_finding_dispositions/drift.py" = ["PLC0415"]
 "src/cw/review_finding_dispositions/emit.py" = ["PLC0415"]
 "src/cw/review_finding_dispositions/suppress.py" = ["PLC0415"]
-# codex_review/_context defers cw.codex_background
-# ._sync_finding_dispositions_to_running_task inside _prepare_review_pass
-# (#1838): codex_background imports cw.codex_fix_loop, which imports
-# cw.codex_review, so a module-level import here would close that cycle. Same
-# shape and rationale as the codex_background.py entry above.
+# codex_review/_context defers cw.dev_queue.review_records.find_ticket_row inside
+# _current_finding_dispositions (#4654): importing cw.dev_queue runs its package
+# __init__, which reaches the review packages, so a module-level import here can
+# close a cycle.
 "src/cw/codex_review/_context/core.py" = ["PLC0415"]
 # codex_fix_loop/park defers cw.codex_fix_loop.commit._build_fix_codex_argv
 # inside _park_fix_failure (#2370): commit.py imports park.py at module top
 # (_run_fix_and_commit parks through its builders), so a module-level import of
 # commit here would close that cycle. Inline import is the sanctioned mechanism.
 "src/cw/codex_fix_loop/park.py" = ["PLC0415"]
+# codex_review/_roles.py defers cw.tracker_io._argv (_disable_others,
+# TrackerIoConfigError) inside the reviewer argv builder and _run_codex_role
+# (#4253): cw.tracker_io imports cw.codex_review at module top, so a
+# module-level import here would close that cycle.
+"src/cw/codex_review/_roles.py" = ["PLC0415"]
 # native_daemon defers cw.worktree.apply_worker_tmpdir inside _spawn_clean_env
 # (#2470): cw.worktree's package __init__ imports _lifecycle, which imports
 # get_native_daemon_client from this module at module top, so a module-level
 # import here would hit a partially initialized module. Inline import is the
 # sanctioned mechanism, not a workaround.
 "src/cw/native_daemon.py" = ["PLC0415"]
+# git_head defers cw.worktree._git inside its reftable fallbacks (#4230):
+# cw.worktree's package __init__ imports _paths, which imports cw.git_head at
+# module top, so a module-level import here would close that cycle. Inline
+# import is the sanctioned mechanism, not a workaround.
+"src/cw/git_head.py" = ["PLC0415"]
 # Channel test files guard imports behind pytest.importorskip("starlette"/"mcp"),
 # so module-level imports legitimately follow executable code (E402).
 "tests/test_cw_pr_events_channel.py" = ["E402"]

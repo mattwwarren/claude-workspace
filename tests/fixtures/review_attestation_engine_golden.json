@@ -34,5 +34,10 @@
   ],
   "deferrals": [],
   "overrides": [],
-  "findings": []
+  "findings": [],
+  "rounds": {
+    "full": 2,
+    "delta": 0,
+    "confirm": "full"
+  }
 }

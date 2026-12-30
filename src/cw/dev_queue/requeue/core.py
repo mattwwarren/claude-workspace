@@ -21,6 +21,7 @@ from cw.dev_queue.adoption import (
     apply_adopted_requeue,
 )
 from cw.dev_queue.crud import _find_ticket
+from cw.dev_queue.dispositions import BRANCH_STALENESS_GATE_DISPOSITION
 from cw.dev_queue.gate_backoff import clear_gate_block_wait
 from cw.dev_queue.lifecycle import _reset_for_same_stage_requeue
 from cw.dev_queue.requeue.live_session import _refuse_if_live_session
@@ -35,10 +36,31 @@ from cw.dev_queue.storage import _lock, load_dev_queue, save_dev_queue
 from cw.events import record_event
 from cw.exceptions import RequeueStageError, RequeueStateError
 from cw.models import OrchestratorEventType, Stage
+from cw.models.tasks.schema import REGRESSED_OWN_BRANCH_HIGH_WATER
 from cw.native_daemon import NativeDaemonClient, get_native_daemon_client
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from cw.models import TicketTask
     from cw.models.review_feedback import ReviewFeedback
+
+
+def _released_regress_marker(parked: TicketTask, to_stage: Stage) -> Stage | None:
+    """The regress marker a forward or same-stage release leaves on the row.
+
+    ``None``, except for an IMPL re-run of a conflict park on a row that had
+    reached REVIEW or FINALIZE (#4145). Its open PR is its own work and the
+    first spawn of the regress consumed the marker, so without a fresh one the
+    open-PR gate (``cw.dispatch.pr_gate``, #3248) parks the row before any
+    harness receives the conflict.
+    """
+    rerun_of_conflict_park = (
+        parked.disposition == BRANCH_STALENESS_GATE_DISPOSITION
+        and parked.stage == to_stage == Stage.IMPL
+        and parked.stage_high_water in REGRESSED_OWN_BRANCH_HIGH_WATER
+    )
+    return Stage.IMPL if rerun_of_conflict_park else None
 
 
 def precheck_requeue(
@@ -56,6 +78,7 @@ def precheck_requeue(
     infer_regress: bool = False,
     repin_adopted_head: bool = False,
     adopt_recheck: AdoptedPrSnapshot | None = None,
+    operator_release: bool = False,
 ) -> None:
     """Raise what :func:`requeue_ticket` would refuse with, writing nothing.
 
@@ -77,6 +100,7 @@ def precheck_requeue(
     idempotent PENDING no-op (:func:`is_pending_requeue_noop`) returns before
     the live-session guard; *infer_regress* is passed to the stage gate.
     The adoption keywords feed only the pure ``adopted_requeue_refusal`` (#2943).
+    *operator_release* must match the one the real call will get (#4423).
     """
     if idempotent_pending and is_pending_requeue_noop(
         _find_ticket(load_dev_queue(), ticket_id, client_name),
@@ -99,7 +123,8 @@ def precheck_requeue(
     )
     if refusal is not None:
         raise RequeueStateError(refusal)
-    stages = resolve_pipeline_stages(task, get_client(client_name))
+    client_cfg = get_client(client_name)
+    stages = resolve_pipeline_stages(task, client_cfg)
     if allow_regress and stage_override is None:
         raise RequeueStageError(_regress_needs_stage_message(task, stages))
     if stage_override is not None and (
@@ -107,8 +132,10 @@ def precheck_requeue(
             task,
             stages,
             Stage(stage_override),
+            client_cfg,
             allow_regress=allow_regress,
             infer_regress=infer_regress,
+            operator_release=operator_release,
         )
         == "regress"
     ):
@@ -141,6 +168,8 @@ def requeue_ticket(
     repin_adopted_head: bool = False,
     adopt_recheck: AdoptedPrSnapshot | None = None,
     review_feedback: ReviewFeedback | None = None,
+    before_requeue: Callable[[], None] | None = None,
+    operator_release: bool = False,
 ) -> dict[str, str | bool | int]:
     """Requeue a BLOCKED_ON_USER or AWAITING_OPERATOR_SIGNOFF ticket, optionally
     at a specific stage.
@@ -213,6 +242,10 @@ def requeue_ticket(
             result keys appear only on a re-pin.
         review_feedback: CLI-only; attach a validated review report to the
             existing row while requeueing it at IMPL.
+        operator_release: when True (CLI only, outside a dispatch worker), a
+            person asked for this move, which releases the stop before
+            *stage_override* and no earlier one (#4423, ADR-0027). The default
+            releases nothing, so an automatic caller cannot cross a stop.
 
     Raises:
         RequeueLiveSessionError: if a daemon-live session exists for the
@@ -227,7 +260,7 @@ def requeue_ticket(
             is COMPLETED.
         RequeueStageError: if stage_override would regress without allow_regress,
             is not in the client's or lane's resolved pipeline, regresses a
-            non-blocked task, if
+            non-blocked task, crosses an unreleased operator stop, if
             allow_regress is set with no backward stage_override, or if a
             forward bypass targets stage 'impl' with no approved plan
             available locally or on the tracker (#1681).
@@ -290,6 +323,7 @@ def requeue_ticket(
             client_cfg=client_cfg,
             allow_regress=allow_regress,
             infer_regress=infer_regress,
+            operator_release=operator_release,
         )
 
         from_cancelled_applied = False
@@ -310,12 +344,16 @@ def requeue_ticket(
                     stage_override=stage_override,
                 )
             )
+            if before_requeue is not None:
+                before_requeue()
             _reset_for_same_stage_requeue(task)
             task.regress_attempts = 0
             # #1794: a forward/same-stage bypass resolves any pending regress
             # in the same lock, so the per-arrival marker must not survive to
-            # a later, unrelated stage entry.
-            task.regressed_into_stage = None
+            # a later, unrelated stage entry (bar one release, #4145).
+            task.regressed_into_stage = _released_regress_marker(
+                row_as_found, task.stage
+            )
 
         to_stage = task.stage
 

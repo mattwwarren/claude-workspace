@@ -1,5 +1,7 @@
 """Seam assertions for the ``cw.models.orchestrator_config`` package split (#2497).
 
+The golden schema includes plan.ledger_recorded from #4259.
+
 ``cw.models.orchestrator_config`` was a single 1313-line module. The split is a
 pure move, so the behavioral suite (``tests/test_models.py``) stays as it is;
 this file pins the things that suite cannot see:
@@ -25,9 +27,27 @@ this file pins the things that suite cannot see:
    field on ``StageExecutorConfig``.
    #4026 re-captured the three ``OrchestratorConfig`` entries (validation and
    serialization schemas, default dump) for ``event_archive_retention_days``.
+   #3995 re-captured the five executor-bearing entries again: the ``endpoint``
+   property and the ``local`` ``Harness`` value left the schemas.
    #4104 re-captured four entries (the ``LaneConfig`` validation and
    serialization schemas, the ``LaneConfig`` default dump, and the
    ``ClientConfig`` validation schema) for the ``worker_profile`` field.
+   #4209 re-captured the same four entries for ``large_tier_release``, which
+   is on ``LaneConfig`` and, as the client-level default, on ``ClientConfig``.
+   #4253 re-captured the executor-bearing entries: the
+   ``reviewer_sandbox_mode`` and ``fix_sandbox_mode`` properties and the
+   ``SandboxMode`` definition left the schemas.
+   #4331 re-captured the ``ClientConfig`` validation entry (``guarded_paths``
+   and its ``ReviewEngineConfig`` docstring paragraph left) and the three
+   event-type lists (``review.engine_allowed`` left).
+   #2130 re-captured the ``ClientConfig`` validation entry (``auto_purposes``
+   left, and the ``SessionPurpose`` definition with it, since no field
+   references it any more).
+   #4389 re-captured the three event-type lists (``worktree.setup``).
+   #4420 re-captured four entries (the ``LaneConfig`` validation and
+   serialization schemas, the ``LaneConfig`` default dump, and the
+   ``ClientConfig`` validation schema) for ``impl_gate`` and ``review_gate``.
+   #4424 re-captured the ``ClientConfig`` validation entry for ``finalize_gate``.
 2. The import surface is frozen. ``EXPECTED_EXPORTS`` is hard-coded, not
    re-derived from the package, so a dropped re-export fails loudly, and every
    ``cw.models`` re-export is the same object as the package's.
@@ -83,7 +103,7 @@ _SET_PATHS = (
     ("operator_channel_forward", "task_transition_statuses"),
 )
 
-# The 32 names ``cw.models`` imports from ``cw.models.orchestrator_config``.
+# The 31 names ``cw.models`` imports from ``cw.models.orchestrator_config``.
 _CW_MODELS_REEXPORTS = frozenset(
     {
         "_DEFAULT_OPERATOR_EVENT_TYPES",
@@ -93,7 +113,6 @@ _CW_MODELS_REEXPORTS = frozenset(
         "AGENT_SPAWN_SESSION_ID_KEY",
         "AGENT_SPAWN_STAMP_KEY",
         "AGENT_SPAWN_UNRESOLVED_COUNT_KEY",
-        "BASH_TOOL_NAME",
         "CLAUDE_NATIVE_BACKEND",
         "CODEX_BACKEND",
         "CONTEXT_JSON_RELATIVE_PATH",
@@ -102,8 +121,6 @@ _CW_MODELS_REEXPORTS = frozenset(
         "DEFAULT_DISK_PRESSURE_MIN_FREE_INODES",
         "DEFAULT_GLOBAL_ATTEMPT_CEILING",
         "HOOK_CONTEXT_RELATIVE_PATH",
-        "LOCAL_BACKEND",
-        "MONITOR_TOOL_NAME",
         "OPENCODE_BACKEND",
         "STAGED_EMIT_RESULT_KEY",
         "WORKER_TMPDIR_RELATIVE_PATH",
@@ -121,7 +138,7 @@ _CW_MODELS_REEXPORTS = frozenset(
     }
 )
 
-# The complete import surface of ``cw.models.orchestrator_config``: the 32
+# The complete import surface of ``cw.models.orchestrator_config``: the 31
 # ``cw.models`` re-exports plus ``CODEX_TIER_CLAIM_SUPPRESSION``, which
 # ``cw.codex_background`` imports from the package directly.
 EXPECTED_EXPORTS = _CW_MODELS_REEXPORTS | {"CODEX_TIER_CLAIM_SUPPRESSION"}
@@ -151,6 +168,13 @@ def _canonical_dump(dump: dict[str, object]) -> dict[str, object]:
 
 class TestSchemaGolden:
     """The schemas and default dumps match the pre-split capture exactly."""
+
+    def test_client_config_has_no_retired_auto_purposes(self) -> None:
+        """#2130: the golden pins ``auto_purposes`` out of ``ClientConfig``."""
+        client = _golden()["validation"]["ClientConfig"]
+        assert isinstance(client, dict)
+        assert "auto_purposes" not in client["properties"]
+        assert "SessionPurpose" not in client.get("$defs", {})
 
     def test_golden_layout(self) -> None:
         golden = _golden()
@@ -196,8 +220,8 @@ class TestImportSurface:
     """``from cw.models.orchestrator_config import X`` keeps working for every X."""
 
     def test_expected_exports_size(self) -> None:
-        assert len(_CW_MODELS_REEXPORTS) == 32
-        assert len(EXPECTED_EXPORTS) == 33
+        assert len(_CW_MODELS_REEXPORTS) == 29
+        assert len(EXPECTED_EXPORTS) == 30
 
     def test_all_matches_full_surface(self) -> None:
         assert set(pkg.__all__) == EXPECTED_EXPORTS
@@ -211,7 +235,7 @@ class TestImportSurface:
     def test_cw_models_reexport_is_the_same_object(self, name: str) -> None:
         assert getattr(cw.models, name) is getattr(pkg, name)
 
-    def test_cw_models_still_reexports_the_32_names(self) -> None:
+    def test_cw_models_still_reexports_the_31_names(self) -> None:
         assert set(cw.models.__all__) >= _CW_MODELS_REEXPORTS
 
     @pytest.mark.parametrize("name", sorted(EXPECTED_EXPORTS))

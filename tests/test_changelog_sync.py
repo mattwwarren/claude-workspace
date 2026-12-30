@@ -9,22 +9,32 @@ and mixed-ending cases and the helper-move enforcement test.
 from __future__ import annotations
 
 import ast
+import contextlib
+import os
+import signal
 import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from cw import changelog_sync
+from cw import _git, changelog_sync, merge_probe
 from cw.changelog_sync import DISPOSITION_DIRTY_WORKTREE, sync_changelog
 from cw.merge_probe import GitFailedError, MergeTreeResult, probe_default_merge
 from tests import _changelog_cut_helpers, _git_sandbox
 from tests._changelog_cut_helpers import (
     CL_BASE,
+    CL_BASE_EMPTY,
     CL_BRANCH,
+    CL_BRANCH_FROM_EMPTY,
+    CL_BRANCH_NO_SUBSECTION,
     CL_EXPECTED,
+    CL_EXPECTED_CHANGED_ONLY,
     CL_EXPECTED_POPULATED,
     CL_MAIN,
+    CL_MAIN_CHANGED_ONLY,
     CL_MAIN_POPULATED,
     GAMMA,
     RELEASED_1_0_0,
@@ -34,13 +44,17 @@ from tests._changelog_cut_helpers import (
     pyproject,
 )
 from tests._shared.git_repos import git_in, init_bare_origin
+from tests._shared.source_scan import mentions_identifier
 
 pytestmark = pytest.mark.release_cut
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 _TESTS = Path(__file__).resolve().parent
+_REAL_GATE = _TESTS.parent / ".claude" / "scripts" / "check_changelog_frozen.py"
+# The pre-commit hook helper sleeps this long holding the commit's stdout.
+_HOOK_HELPER_SECONDS = 60
 _MOVED = frozenset(
     {
         "TICKET",
@@ -92,6 +106,35 @@ def _released_part(text: str) -> str:
 
 
 # --- moved / created-subsection ----------------------------------------------
+
+
+def _hooked_fake(
+    monkeypatch: pytest.MonkeyPatch,
+    respond: Callable[[list[str]], subprocess.CompletedProcess[str] | None],
+) -> list[list[str]]:
+    """Answer ``changelog_sync.run_git_unbounded`` calls with *respond* first.
+
+    *respond* returns a result, raises, or returns ``None`` to run real git.
+    The merge and the commit are the only calls routed here (#4269).
+    """
+    real = _git.run_git_unbounded
+    calls: list[list[str]] = []
+
+    def _fake(
+        argv: Sequence[str], *, cwd: Path | str | None
+    ) -> subprocess.CompletedProcess[str]:
+        calls.append(list(argv))
+        answer = respond(list(argv))
+        return real(argv, cwd=cwd) if answer is None else answer
+
+    monkeypatch.setattr(changelog_sync, "run_git_unbounded", _fake)
+    return calls
+
+
+def _hook_says_no(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
+    if argv[0] == "commit":
+        return subprocess.CompletedProcess(argv, 1, "", "hook said no\n")
+    return None
 
 
 def test_moved_merges_once_and_rehomes_the_bullet(
@@ -225,6 +268,8 @@ def test_up_to_date_misfiled_is_refused(straddle: ReleaseMovedRepo) -> None:
         "changelog_released_section_touched",
     )
     assert result.inserted == ()
+    # Both merge orders flag it; the version is named once.
+    assert "released section(s) 1.1.0;" in result.detail
     assert _state(clone) == before
 
 
@@ -293,7 +338,7 @@ def test_mixed_line_endings_are_refused_not_normalised(
 def test_a_non_utf8_changelog_is_refused(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.run_git
+    real = _git.run_git
 
     def _latin1(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
         if argv[0] == "show" and kwargs.get("text") is False:
@@ -341,16 +386,7 @@ def test_an_unresolvable_base_is_unavailable(straddle: ReleaseMovedRepo) -> None
 def test_a_failed_commit_aborts_the_merge(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
-
-    def _failing_commit(
-        worktree: Path, argv: list[str], timeout: float
-    ) -> subprocess.CompletedProcess[str]:
-        if argv[0] == "commit":
-            return subprocess.CompletedProcess(argv, 1, "", "hook said no\n")
-        return real(worktree, argv, timeout)
-
-    monkeypatch.setattr(changelog_sync, "git_bounded", _failing_commit)
+    _hooked_fake(monkeypatch, _hook_says_no)
     before = _state(straddle.clone)
 
     result = sync_changelog(straddle.clone, "main")
@@ -361,27 +397,63 @@ def test_a_failed_commit_aborts_the_merge(
     assert _state(straddle.clone) == before
 
 
-def test_a_failed_abort_is_named_in_the_detail(
+def test_a_failed_commit_redacts_a_token_straddling_the_merge_probe_cut(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
+    """The ``merge_probe.failure_detail`` seam: its 200-character cut applies first.
 
-    def _failing(
-        worktree: Path, argv: list[str], timeout: float
-    ) -> subprocess.CompletedProcess[str]:
+    This is not the ``_answer`` pin (``TestAnswerRedactsBeforeCut``): only the
+    ``failure_detail`` fix turns it green, because the cut lands before ``_answer``.
+    """
+    token = "ghp_" + "a" * 36
+    prefix = "git commit exited 1: "
+    line = "x" * (merge_probe._DETAIL_LIMIT - len(prefix) - 20) + token
+
+    def _failing_commit(
+        argv: list[str],
+    ) -> subprocess.CompletedProcess[str] | None:
         if argv[0] == "commit":
-            msg = "git commit timed out after 120s"
-            raise GitFailedError(msg)
-        if argv[:2] == ["merge", "--abort"]:
-            return subprocess.CompletedProcess(argv, 128, "", "fatal: no merge\n")
-        return real(worktree, argv, timeout)
+            return subprocess.CompletedProcess(argv, 1, "", line + "\n")
+        return None
 
-    monkeypatch.setattr(changelog_sync, "git_bounded", _failing)
+    _hooked_fake(monkeypatch, _failing_commit)
 
     result = sync_changelog(straddle.clone, "main")
 
     assert result.state == "unavailable"
-    assert "git commit timed out after 120s" in result.detail
+    assert "git commit exited 1: " in result.detail
+    assert "ghp_" not in result.detail
+    assert "aaaa" not in result.detail
+    assert "<redacted>" in result.detail
+
+
+def test_a_failed_abort_is_named_in_the_detail(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = merge_probe.git_bounded
+
+    def _unlaunchable_commit(
+        argv: list[str],
+    ) -> subprocess.CompletedProcess[str] | None:
+        if argv[0] == "commit":
+            msg = "no git"
+            raise OSError(msg)
+        return None
+
+    def _failing_abort(
+        worktree: Path, argv: list[str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ["merge", "--abort"]:
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: no merge\n")
+        return real(worktree, argv, timeout)
+
+    _hooked_fake(monkeypatch, _unlaunchable_commit)
+    monkeypatch.setattr(changelog_sync, "git_bounded", _failing_abort)
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert "git commit could not run: no git" in result.detail
     assert "git merge --abort failed" in result.detail
     git_in(straddle.clone, "merge", "--abort")
 
@@ -389,7 +461,7 @@ def test_a_failed_abort_is_named_in_the_detail(
 def test_unreadable_merge_state_and_failed_abort_names_both(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
+    real = merge_probe.git_bounded
     probes: list[list[str]] = []
 
     def _fake(
@@ -401,12 +473,11 @@ def test_unreadable_merge_state_and_failed_abort_names_both(
                 msg = "git rev-parse timed out after 10s"
                 raise GitFailedError(msg)
             return real(worktree, argv, timeout)
-        if argv[0] == "commit":
-            return subprocess.CompletedProcess(argv, 1, "", "hook said no\n")
         if argv[:2] == ["merge", "--abort"]:
             return subprocess.CompletedProcess(argv, 128, "", "fatal: no merge\n")
         return real(worktree, argv, timeout)
 
+    _hooked_fake(monkeypatch, _hook_says_no)
     monkeypatch.setattr(changelog_sync, "git_bounded", _fake)
 
     result = sync_changelog(straddle.clone, "main")
@@ -423,18 +494,22 @@ def test_unreadable_merge_state_and_failed_abort_names_both(
 def test_a_merge_failure_that_leaves_no_merge_head_skips_the_abort(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
+    real = merge_probe.git_bounded
     calls: list[list[str]] = []
 
-    def _fake(
+    def _record(
         worktree: Path, argv: list[str], timeout: float
     ) -> subprocess.CompletedProcess[str]:
         calls.append(argv)
-        if argv[0] == "merge":
-            return subprocess.CompletedProcess(argv, 1, "", "merge refused\n")
         return real(worktree, argv, timeout)
 
-    monkeypatch.setattr(changelog_sync, "git_bounded", _fake)
+    def _refuse_merge(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
+        if argv[0] == "merge":
+            return subprocess.CompletedProcess(argv, 1, "", "merge refused\n")
+        return None
+
+    _hooked_fake(monkeypatch, _refuse_merge)
+    monkeypatch.setattr(changelog_sync, "git_bounded", _record)
     before = _state(straddle.clone)
 
     result = sync_changelog(straddle.clone, "main")
@@ -492,7 +567,7 @@ def test_a_blob_read_timeout_is_unavailable(
 def test_an_ancestry_error_is_unavailable(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
+    real = merge_probe.git_bounded
 
     def _broken_merge_base(
         worktree: Path, argv: list[str], timeout: float
@@ -529,7 +604,10 @@ def test_crlf_changelog_is_preserved_byte_for_byte(
 
 
 def _moved_names_taken_from_the_repair_helpers(path: Path) -> list[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    source = path.read_text(encoding="utf-8")
+    if not mentions_identifier(source, "_changelog_repair_helpers"):
+        return []
+    tree = ast.parse(source)
     found: list[str] = []
     for node in ast.walk(tree):
         if (
@@ -565,7 +643,7 @@ def _git_bounded_failing(
     monkeypatch: pytest.MonkeyPatch, fails: Callable[[list[str]], bool]
 ) -> None:
     """Make ``changelog_sync.git_bounded`` exit 128 for argv *fails* matches."""
-    real = changelog_sync.git_bounded
+    real = merge_probe.git_bounded
 
     def _fake(
         worktree: Path, argv: list[str], timeout: float
@@ -622,24 +700,90 @@ def test_a_blob_read_oserror_is_unavailable(
 def test_an_unreadable_merge_state_still_aborts(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
+    real = merge_probe.git_bounded
 
     def _fake(
         worktree: Path, argv: list[str], timeout: float
     ) -> subprocess.CompletedProcess[str]:
-        if argv[0] == "commit":
-            return subprocess.CompletedProcess(argv, 1, "", "hook said no\n")
-        if argv[-1] == "MERGE_HEAD":
+        if argv[-1] == "MERGE_HEAD" and _merge_head(worktree):
             msg = "git rev-parse timed out after 10s"
             raise GitFailedError(msg)
         return real(worktree, argv, timeout)
 
+    _hooked_fake(monkeypatch, _hook_says_no)
     monkeypatch.setattr(changelog_sync, "git_bounded", _fake)
     before = _state(straddle.clone)
 
     result = sync_changelog(straddle.clone, "main")
 
     assert result.state == "unavailable"
+    assert not _merge_head(straddle.clone)
+    assert _state(straddle.clone) == before
+
+
+def test_merge_and_commit_are_unbounded_while_probes_stay_bounded(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = merge_probe.git_bounded
+    bounded: list[list[str]] = []
+
+    def _record(
+        worktree: Path, argv: list[str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        bounded.append(argv)
+        return real(worktree, argv, timeout)
+
+    unbounded = _hooked_fake(monkeypatch, lambda _argv: None)
+    monkeypatch.setattr(changelog_sync, "git_bounded", _record)
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "moved"
+    assert [argv[0] for argv in unbounded] == ["merge", "commit"]
+    assert ["add", "--", "CHANGELOG.md"] in bounded
+    assert not [argv for argv in bounded if argv[0] in {"merge", "commit"}]
+
+
+def test_a_hook_backgrounding_a_helper_on_stdout_does_not_hang_the_sync(
+    straddle: ReleaseMovedRepo, tmp_path: Path
+) -> None:
+    pid_file = tmp_path / "hook-helper.pid"
+    hooks = straddle.clone / _git_sandbox.git(
+        straddle.clone, "rev-parse", "--git-path", "hooks"
+    )
+    hooks.mkdir(parents=True, exist_ok=True)
+    hook = hooks / "pre-commit"
+    script = f"#!/bin/sh\nsleep {_HOOK_HELPER_SECONDS} &\necho $! > {pid_file}\n"
+    hook.write_text(script + "exit 0\n", encoding="utf-8")
+    hook.chmod(0o755)
+    started = time.monotonic()
+    try:
+        result = sync_changelog(straddle.clone, "main")
+        elapsed = time.monotonic() - started
+    finally:
+        if pid_file.exists():
+            with contextlib.suppress(ProcessLookupError, ValueError):
+                os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
+
+    assert pid_file.exists(), "the pre-commit hook did not run"
+    assert result.state == "moved"
+    assert elapsed < _HOOK_HELPER_SECONDS / 2
+
+
+def test_an_interrupted_commit_aborts_the_merge_and_reraises(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _interrupt(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
+        if argv[0] == "commit":
+            raise KeyboardInterrupt
+        return None
+
+    _hooked_fake(monkeypatch, _interrupt)
+    before = _state(straddle.clone)
+
+    with pytest.raises(KeyboardInterrupt):
+        sync_changelog(straddle.clone, "main")
+
     assert not _merge_head(straddle.clone)
     assert _state(straddle.clone) == before
 
@@ -862,15 +1006,17 @@ class TestUnionConflict:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         clone = _changelog_cut_helpers.epic_sibling_repo(tmp_path, make_git_repo)
-        real = changelog_sync._checked
 
-        def _fail_union_merge(worktree: Path, argv: list[str], timeout: float) -> Any:
+        def _fail_union_merge(
+            argv: list[str],
+        ) -> subprocess.CompletedProcess[str] | None:
             if argv[:2] == ["merge", "--no-ff"] and "-m" in argv:
-                msg = "simulated merge failure"
-                raise GitFailedError(msg)
-            return real(worktree, argv, timeout)
+                return subprocess.CompletedProcess(
+                    argv, 1, "", "simulated merge failure\n"
+                )
+            return None
 
-        monkeypatch.setattr(changelog_sync, "_checked", _fail_union_merge)
+        _hooked_fake(monkeypatch, _fail_union_merge)
         before = _state(clone)
         result = sync_changelog(
             clone, "epic/1", union_conflict=True, default_branch="main"
@@ -879,3 +1025,242 @@ class TestUnionConflict:
         assert "simulated merge failure" in result.detail
         assert _state(clone) == before
         assert not _merge_head(clone)
+
+
+def _freeze_check(repo: Path) -> int:
+    """The real freeze script's exit code for merging HEAD into ``origin/main``."""
+    return subprocess.run(
+        [
+            sys.executable,
+            str(_REAL_GATE),
+            "--changelog",
+            str(repo / "CHANGELOG.md"),
+            "--merge-into",
+            "origin/main",
+            "--json",
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).returncode
+
+
+def _empty_base_repo(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    *,
+    branch_changelog: str = CL_BRANCH_FROM_EMPTY,
+    main_changelog: str = CL_MAIN_CHANGED_ONLY,
+) -> ReleaseMovedRepo:
+    """A branch forked while ``[Unreleased]`` was empty (#4563)."""
+    return cut_straddle_repo(
+        tmp_path,
+        make_git_repo,
+        base_changelog=CL_BASE_EMPTY,
+        branch_changelog=branch_changelog,
+        main_changelog=main_changelog,
+    )
+
+
+class TestFreezeCheckMergeOrder:
+    """#4563: the freeze check merges HEAD into the base, the reverse of a
+    ``git merge`` in the worktree, and the union driver orders lines by side.
+    """
+
+    def test_a_branch_from_an_empty_unreleased_is_moved(
+        self, tmp_path: Path, make_git_repo: Callable[..., Path]
+    ) -> None:
+        clone = _empty_base_repo(tmp_path, make_git_repo).clone
+        assert _freeze_check(clone) == 1
+
+        result = sync_changelog(clone, "main")
+
+        assert (result.state, result.disposition) == ("moved", None)
+        assert result.inserted == (GAMMA,)
+        committed = _committed_changelog(clone).decode("utf-8")
+        assert committed == CL_EXPECTED_CHANGED_ONLY
+        assert _freeze_check(clone) == 0
+        assert sync_changelog(clone, "main").state == "clean"
+
+    @pytest.mark.parametrize(
+        ("changelogs", "check_exit", "state", "disposition"),
+        [
+            pytest.param(
+                (CL_BASE_EMPTY, CL_BRANCH_FROM_EMPTY, CL_MAIN_CHANGED_ONLY),
+                1,
+                "moved",
+                None,
+                id="empty-base-changed-only",
+            ),
+            pytest.param(
+                (CL_BASE_EMPTY, CL_BRANCH_FROM_EMPTY, CL_MAIN),
+                1,
+                "moved",
+                None,
+                id="empty-base-main",
+            ),
+            pytest.param(
+                (CL_BASE_EMPTY, CL_BRANCH_FROM_EMPTY, CL_MAIN_POPULATED),
+                1,
+                "moved",
+                None,
+                id="empty-base-main-populated",
+            ),
+            pytest.param(
+                (CL_BASE, CL_BRANCH, CL_MAIN),
+                1,
+                "moved",
+                None,
+                id="populated-base",
+            ),
+            pytest.param(
+                (CL_BASE_EMPTY, CL_BRANCH_NO_SUBSECTION, CL_MAIN_CHANGED_ONLY),
+                1,
+                "refused",
+                "changelog_ambiguous",
+                id="no-subsection",
+            ),
+            pytest.param(
+                (CL_BASE_EMPTY, CL_BASE_EMPTY, CL_MAIN_CHANGED_ONLY),
+                0,
+                "clean",
+                None,
+                id="no-changelog-change",
+            ),
+        ],
+    )
+    def test_a_failing_freeze_check_is_never_clean(
+        self,
+        tmp_path: Path,
+        make_git_repo: Callable[..., Path],
+        changelogs: tuple[str, str, str],
+        check_exit: int,
+        state: str,
+        disposition: str | None,
+    ) -> None:
+        base, branch, main = changelogs
+        clone = cut_straddle_repo(
+            tmp_path,
+            make_git_repo,
+            base_changelog=base,
+            branch_changelog=branch,
+            main_changelog=main,
+        ).clone
+        before_exit = _freeze_check(clone)
+
+        result = sync_changelog(clone, "main")
+
+        assert (before_exit, result.state, result.disposition) == (
+            check_exit,
+            state,
+            disposition,
+        )
+        assert before_exit != 1 or result.state != "clean"
+        assert result.state != "moved" or _freeze_check(clone) == 0
+
+    def test_an_unavailable_freeze_order_probe_writes_nothing(
+        self,
+        tmp_path: Path,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        clone = _empty_base_repo(tmp_path, make_git_repo).clone
+        real = merge_probe.merge_tree
+
+        def _no_freeze_order(
+            worktree: Path, ours: str, theirs: str, *, timeout: float
+        ) -> MergeTreeResult:
+            if ours != "HEAD":
+                return MergeTreeResult("unavailable", None, (), "no freeze order")
+            return real(worktree, ours, theirs, timeout=timeout)
+
+        monkeypatch.setattr(changelog_sync, "merge_tree", _no_freeze_order)
+        before = _state(clone)
+
+        result = sync_changelog(clone, "main")
+
+        assert (result.state, result.detail) == ("unavailable", "no freeze order")
+        assert _state(clone) == before
+
+    def test_both_merge_orders_are_probed(
+        self, straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = merge_probe.merge_tree
+        orders: list[tuple[str, str]] = []
+
+        def _spy(
+            worktree: Path, ours: str, theirs: str, *, timeout: float
+        ) -> MergeTreeResult:
+            orders.append((ours, theirs))
+            return real(worktree, ours, theirs, timeout=timeout)
+
+        monkeypatch.setattr(changelog_sync, "merge_tree", _spy)
+
+        sync_changelog(straddle.clone, "main")
+
+        assert orders == [
+            ("HEAD", straddle.main_sha),
+            (straddle.main_sha, "HEAD"),
+        ]
+
+    @pytest.mark.parametrize(
+        "branch_changelog",
+        [
+            pytest.param(CL_BRANCH_FROM_EMPTY, id="subsection"),
+            pytest.param(CL_BRANCH_NO_SUBSECTION, id="no-subsection"),
+        ],
+    )
+    def test_union_conflict_keeps_the_plain_merge(
+        self,
+        tmp_path: Path,
+        make_git_repo: Callable[..., Path],
+        branch_changelog: str,
+    ) -> None:
+        clone = _empty_base_repo(
+            tmp_path, make_git_repo, branch_changelog=branch_changelog
+        ).clone
+        assert _freeze_check(clone) == 1
+
+        result = sync_changelog(
+            clone, "main", union_conflict=True, default_branch="trunk"
+        )
+
+        assert (result.state, result.inserted) == ("moved", ())
+        assert _git_sandbox.git(clone, "log", "-1", "--format=%s") == (
+            changelog_sync.UNION_COMMIT_MESSAGE
+        )
+        assert _freeze_check(clone) == 0
+
+
+class TestAnswerRedactsBeforeCut:
+    """``_answer`` redacts the detail before its head cut (#4043)."""
+
+    def test_detail_straddling_the_cut_leaves_no_fragment(self) -> None:
+        token = "ghp_" + "a" * 36
+        detail = "x" * (changelog_sync._DETAIL_LIMIT - 20) + token
+        result = changelog_sync._answer(
+            changelog_sync.SyncState.UNAVAILABLE, None, None, detail=detail
+        )
+        assert "ghp_" not in result.detail
+        assert "aaaa" not in result.detail
+        assert "<redacted>" in result.detail
+
+    def test_token_before_the_cut_is_redacted(self) -> None:
+        token = "ghp_" + "a" * 36
+        result = changelog_sync._answer(
+            changelog_sync.SyncState.UNAVAILABLE,
+            None,
+            None,
+            detail="error: " + token,
+        )
+        assert "ghp_" not in result.detail
+        assert "<redacted>" in result.detail
+
+    def test_escaped_json_assignment_before_cut_is_withheld(self) -> None:
+        text = r"{\"password\": \"" + "X" * changelog_sync._DETAIL_LIMIT + r"\"}"
+        result = changelog_sync._answer(
+            changelog_sync.SyncState.UNAVAILABLE, None, None, detail=text
+        )
+        assert "XXXX" not in result.detail
+        assert "withheld" in result.detail

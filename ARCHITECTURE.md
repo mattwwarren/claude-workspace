@@ -81,16 +81,24 @@ the daemon surface; no reconcile act removes a worktree, ADR-0014). The act phas
 `reap_policy` that defaults to `signal_only`: detection emits a distress event
 and routes the owning task to `BLOCKED_ON_USER`, but performs no destructive
 mutation until an authority — the lane's long-lived `ORCHESTRATE` session, or
-an explicit operator command (`cw doctor --reap`, `cw reconcile --apply`; per
+an explicit operator command (`cw doctor --reap`; per
 ADR-0020 the orchestrator session counts as the operator) — authorizes it. Automatic reaping (`reap_policy: auto`) is opt-in per lane, not
 the default. The daemon stops that are not gated (including the merged-PR,
 routed-sentinel and foreign-result completions and the leaked-worker sweep) act
 on workers whose owning session is terminal, or absent and evidenced orphaned
 (#2670: older than the 180 s grace and homed inside a configured client's cw
-worktree base; an unevidenced worker is spared). The one exception is the
-shipped release (#2715, ADR-0006 amendment): its target session was live at
-detect time, it acts only on a recorded `shipped` result whose own PR is OPEN
-or MERGED, and it fails closed on an absent, unreadable or foreign drain stamp. Callers must count `BLOCKED_ON_USER`/`REAP_PROPOSED` sessions as
+worktree base; an unevidenced worker is spared). Three exceptions stop a
+worker whose session was live at detect time. The shipped release (#2715,
+ADR-0006 amendment) acts only on a recorded `shipped` result whose own PR is
+OPEN or MERGED, and fails closed on an absent, unreadable or foreign drain
+stamp. The finished fix-session completion (#4034, ADR-0006 amendment and
+ADR-0014 `Clarification (#4034)`) acts only on a FIX-purpose session whose
+harness roster entry reports `state == "done"` and that a RUNNING row still
+names as its fix dispatch, and fails closed on every unevidenced case. The
+idle-teammate completion (#4597, ADR-0006 amendment and ADR-0014
+`Clarification (#4597)`) acts only on a session whose result is already routed
+and that the harness roster and job state show held open by idle teammates
+alone, and fails closed the same way. Callers must count `BLOCKED_ON_USER`/`REAP_PROPOSED` sessions as
 occupying capacity — a stalled, signal-only session does not free its slot
 just because it stopped making progress. That sentence now governs the
 per-client (session) ceiling: `counts_toward_client_ceiling`
@@ -119,9 +127,16 @@ and remains subject to ADR-0006's `reap_policy` gate. New health heuristics land
 advisories) first; promoting one to an automatic disposition requires a new
 ADR superseding this one. This is the constraint a plan reaches for when
 asked to fix a hang — "if it has been quiet for N minutes, do X to the
-session" — and it is forbidden as written. ADR-0014's `Clarification (#3256)`
-records the one roster stop an age gates (the leaked-worker sweep's 180 s
-grace) as a narrow, evidence-triggered exception.
+session" — and it is forbidden as written. ADR-0014 records two narrow,
+evidence-triggered exceptions where an age is one of the gates:
+`Clarification (#3256)` (the leaked-worker sweep's 180 s grace) and
+`Clarification (#4034)` (the finished fix-session completion, where roster
+`state == "done"` is the trigger and the transcript quiet time only delays).
+A third, `Clarification (#4539)`, is not evidence-triggered: an operator ruling
+bounds the finalize CI-evidence wait by the clock, and expiry only ends the wait
+in the park the run would have taken anyway. `Clarification (#4597)` (sessions
+only idle teammates hold open) compares no age: it records an automatic
+completion that rests on harness state and a routed result.
 
 See `docs/adr/0006-reaping-is-gated-by-an-authority.md`,
 `docs/adr/0009-branch-absence-is-diagnostic-not-completion.md`, and
@@ -228,7 +243,7 @@ mechanism, each carrying its own copy of the don't-clobber guard, with no
 record of which mechanism wrote the result. The invariant this RFC
 establishes: "every backend has a designated harvest authority that pushes
 through one validated door" — an importable `emit_result()` extracted from
-`cw result emit`'s internals. Supervised-child backends (codex, aider/local)
+`cw result emit`'s internals. Supervised-child backends (codex)
 harvest directly in their executor; the detached Claude daemon harvests via
 the Stop hook; reconcile's transcript scraping remains only as explicitly
 labeled salvage. "Consumers read `session.last_result` only — never
@@ -276,11 +291,12 @@ merge and offers it to `delta-confirm`. A second trigger for that one merge (#38
 `.claude/scripts/check_changelog_frozen.py` (a stdlib-only script that cannot
 import `cw`; its `--merge-into` mode runs its own `git merge-tree
 --write-tree`, #3190) are separate `git merge-tree` callers left alone. The clean-mode
-tip rule tolerates any merge git itself would write, on every loop backend. A
-conflict resolution or hand edit in such a merge is reviewed over the
-resolution alone by `cw review converge delta-confirm` when `verify-tip`
-reports `delta_confirm_eligible` (#2980), and every other move gets a normal
-full review round. The
+tip rule tolerates any merge git itself would write, on every loop backend. When
+`verify-tip` reports `delta_confirm_eligible`, `cw review converge delta-confirm`
+can review two kinds of changes in isolation. These are conflict resolutions
+or hand edits in a default-branch merge (#2980), and plain commits whose
+tree equals the repo's own autofix output (#3729, proved by `delta-confirm`
+in a scratch worktree), with other stale tips requiring a full review round. The
 `branch_behind_main` gate parks only on a probe-reported conflict, with its
 probes precomputed outside `dev_queue_lock` and failing open. The separate
 review-staleness gate (`review_artifacts_stale`) runs a bounded tip check of git
@@ -292,14 +308,49 @@ See `docs/adr/0022-a-clean-default-branch-merge-never-causes-a-review.md`.
 **ADR-0024 — the merge target is not the trust root.** `TicketTask.base_branch`
 (#3779) names the branch a row merges into; null means `client.default_branch`.
 Reads that ask what a branch merges into go through `resolve_base_branch(client,
-task)`. Reads that judge a branch (review engine source, guards, attestation,
-review configuration) stay on `client.default_branch` and never use the seam.
+task)`. Reads that judge a branch (review engine source, attestation, review configuration, the autofix-only proof's commands, script and tool config) stay on `client.default_branch` and never use the seam.
 The field is frozen once a row has spawned, and only `set_base_branch` writes
 it. See `docs/adr/0024-merge-target-and-trust-root-are-different-things.md`.
 The review, convergence, approval and scope-guard merge-target reads take the
 row's base (RFC 0020 S3a), and the codex lane follows them (S3b, #3840); the
 trust roots stay on the client default. `tests/test_default_branch_seam_guard.py` classifies
 every remaining `.default_branch` read in `src/`, so an unclassified one fails CI.
+
+**Read-only roles are verified around their own turn (#4249, RFC 0024 S1).**
+Every role that must not write (codex reviewer roles, plan stations, engine
+roles and the aggregator, the codex PLAN and FINALIZE turns, Claude confirm
+roles) runs between `before()` and a `finally: verify()` of a
+`cw.read_only_guard` guard owned by the row's ticket and client. The snapshot
+covers HEAD, branch, index, `git status`, per-path content digests, the
+authoritative `.cw/` artifacts and every ignore source; ignored caches are not
+a change. A refusal outranks the turn's own result. An attributable write is
+pinned under `refs/cw/read-only-role-writes/`, audited by one
+`read_only_role.refused` event and only then reset; anything else is preserved
+and the stage stops (`read_only_role_wrote`). One exception (#4397): an
+advisory codex plan station whose write was verifiably restored (the git state
+and the `.cw/` artifacts read back equal) keeps the park, which lists the
+write; its output is discarded. The tracker courier runs in
+a scratch directory under a git-free scratch guard. Codex reviewers run
+directly without a filesystem probe.
+On an unchanged checkout one before and one after snapshot suffice. Recovery
+rechecks a changed checkout for concurrent edits before restoring anything.
+`tests/test_read_only_guard_sites.py` classifies every launch site from the
+shared scan as guarded or a write role, so an unguarded new launch fails CI.
+
+**One codex launch policy (#4594, RFC 0028 S1).** Every codex stage turn
+gets its argv from `cw.codex_runner.build_codex_exec_argv` and runs under the
+developer's own Codex configuration, MCP servers and tools included. cw adds
+only the output plumbing and a model or effort the operator set. Codex prompts
+say that cw posts the tracker comments (`cw.stage_preamble.CW_POSTS_RULE`). The
+tracker courier (`cw.tracker_io`) is the one exception: it builds its own
+narrowed argv. `tests/test_codex_launch_argv.py` drives every caller, so a
+launch that bypasses the builder fails CI.
+
+**Worker permissions.** Codex selects the sandbox and approval policy for
+each launch. Claude background sessions use Claude's permission mode unless
+a caller supplies one. OpenCode selects its own approval behavior. The
+post-turn checkout checks cannot prevent writes outside the checkout.
+See [the review guidance](CLAUDE.md#respect-the-users-operating-choices).
 
 **Module size.** Source modules follow the package-split convention described
 in `CLAUDE.md`'s "Module Size" section (`CLAUDE.md:80-101`): keep modules
@@ -390,8 +441,13 @@ cites one of these.
     may mutate session status, dev-queue state, the daemon roster, or a
     worktree; time-based heuristics land as signals only, and a destructive
     act needs evidence or an operator command (the orchestrator session
-    counts, per ADR-0020). The leaked-worker sweep's age gate is the one
-    recorded exception (ADR-0014 `Clarification (#3256)`). — Source:
+    counts, per ADR-0020). The recorded exceptions are the leaked-worker
+    sweep's age gate (ADR-0014 `Clarification (#3256)`) and the finished
+    fix-session completion's settle delay (ADR-0014
+    `Clarification (#4034)`), and the finalize CI-evidence wait's bound
+    (ADR-0014 `Clarification (#4539)`, operator ruling). The idle-teammate
+    completion (ADR-0014 `Clarification (#4597)`) is evidence-triggered and
+    reads no age. — Source:
     `docs/adr/0014-timers-never-destroy-work.md`
 14. Lock discipline: state-file locks are acquired in non-decreasing rank
     (`sessions_lock`, then STATE locks, then the review ledger lock, then a
@@ -407,8 +463,7 @@ cites one of these.
     post-lock steps; surplus work is dropped only when the next tick re-finds
     it, and is otherwise carried over. Today the post-lock drain caps only
     daemon stops (`MAX_STOP_JOBS_PER_TICK`); every other post-lock job
-    (`StopKind.NOT_A_STOP`: the `gh` gate-recipe audit comments, reviewer
-    requests and conflict repairs) is uncapped by design. — Source:
+    (`StopKind.NOT_A_STOP`: reviewer requests and conflict repairs) is uncapped by design. — Source:
     `src/cw/reconcile/deferred.py` (`MAX_STOP_JOBS_PER_TICK`, #2551;
     `run_post_lock_jobs`, `StopKind.RECOVERABLE`/`CARRIED`/`NOT_A_STOP`); GitHub #1232
 16. A lockless prefetch mirrors its candidate predicate and is bounded: it
@@ -426,6 +481,39 @@ cites one of these.
     verdict-key miss or an unreadable sweep, because the router cannot defer
     from inside the gate. The fallback is observable by a WARNING and pinned at
     zero misses on the normal path.
+17. Trust the harness: cw calls out to a harness and trusts its tools,
+    configuration and skills, so a change adds no cw-side sandbox, guard or
+    hardening layer that restricts what a harness can do; a problem that only
+    arises because this repository develops cw is solved in this repository (a
+    reviewer, review extras, repository config), not in cw. It does not change
+    the operator gates. — Source: GitHub #4328
+18. A new PR workflow leaves its PR open with auto-merge off for a human to
+    merge unless the owner opts that repository into unattended merge, and
+    relaxing a stage stop never opts it in; this applies to new setups only
+    (existing setups keep current behavior), and enforcement landed with #4419
+    and #4424. One exception applies to every setup, existing ones included: an
+    explicit `pr.auto_merge: false` on the PR's base branch or in the main
+    checkout also blocks a direct merge and binds a branch that sets `true`.
+    — Source:
+    `docs/adr/0026-new-pr-workflows-leave-merging-to-a-human.md`
+19. A queue stage stop must be enforced by the dispatcher, never by a skill
+    alone (the one exception, the orchestrator not releasing a stop by explicit
+    CLI command, is an ADR-0020 conduct rule). `requeue --stage`, `add --stage`
+    and `add --adopt-pr` release only the stop before the stage they name, and
+    none in a dispatch worker (`unreleased_stop`,
+    `src/cw/dev_queue/direct_entry.py`). The stops
+    before implementation and review (#4420) are checked in the stage-advance
+    functions (`require_stage_entry`, `src/cw/stage_stops.py`), so a new route
+    fails closed. — Source:
+    `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
+20. A training approval must apply once and change no setting; cw must offer
+    to change future settings only after a complete guided run. One approval per
+    stop is enforced (#4423). The offer is claimed once per run, and a person
+    saves the previewed change (`src/cw/cli/guided_offer.py`, #4424). — Source:
+    `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
+21. One dispatch loop serves a state directory, and clients differ by settings
+    rather than by dispatcher. — Source:
+    `docs/adr/0028-one-dispatcher-per-state-directory.md`
 
 ## §8 Anti-patterns
 
@@ -435,7 +523,7 @@ principle, grounded in the same source document.
 1. Destructive reap under `signal_only` with no authority sign-off —
    force-removing a worktree, stopping a daemon, or reverting
    RUNNING→PENDING without a `reap_policy: auto` lane or an explicit
-   operator command (`cw doctor --reap`, `cw reconcile --apply`; the
+   operator command (`cw doctor --reap`; the
    orchestrator session counts, per ADR-0020) behind it.
    — Source: `docs/adr/0006-reaping-is-gated-by-an-authority.md`
 2. A second `session.last_result =` write path outside the RFC 0012 door —
@@ -497,7 +585,10 @@ principle, grounded in the same source document.
     or "resume and emit a sentinel on timeout" path that kills a process,
     stamps `TIMED_OUT`, reverts RUNNING→PENDING, parks `BLOCKED_ON_USER`,
     stops a daemon surface, or removes a worktree because a clock ran out
-    rather than because evidence arrived. — Source:
+    rather than because evidence arrived. The ADR's recorded clarifications
+    are the only exceptions, and each is evidence-triggered except one: the
+    finalize CI-evidence wait (`Clarification (#4539)`) is bounded by the
+    clock, and its expiry only ends the wait. — Source:
     `docs/adr/0014-timers-never-destroy-work.md`
 14. Acquiring a lock against the hierarchy (a STATE lock then
     `sessions_lock`, anything under an inbox or history lock), calling a
@@ -518,6 +609,32 @@ principle, grounded in the same source document.
     every tick), or one with no per-tick cap or no wall-clock budget. —
     Source: `src/cw/reconcile/gate_plan_probes.py`,
     `src/cw/reconcile/dirty_checks.py`; GitHub #1232
+17. Restricting the harness from inside cw — a new or widened cw-side sandbox,
+    guard, tool or permission deny, stripped configuration or skills, or other
+    hardening layer that narrows what a harness can do; or a change under
+    `src/cw/` whose only motivating problem arises because this repository
+    develops cw, where a reviewer, review extras or repository config would
+    have solved it. The operator gates are not an instance of this. — Source:
+    GitHub #4328
+18. Silently enabling auto-merge while relaxing a stage stop, making unattended
+    merge a default for new setups, or having the orchestrator or pipeline
+    merge a PR that a new setup left for a human. An existing setup that keeps
+    its current merge behavior is not an instance of this, except that an
+    explicit `pr.auto_merge: false` on the PR's base branch or in the main
+    checkout also blocks a direct merge there and binds a branch that sets
+    `true`. — Source:
+    `docs/adr/0026-new-pr-workflows-leave-merging-to-a-human.md`
+19. Enforcing a dispatcher stop only in a skill — a queue stage boundary that
+    holds only while a skill, prompt or session is there to pause it, so the
+    dispatcher would advance the row without it. — Source:
+    `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
+20. Persisting a training approval as a setting, offering to automate stages
+    after a partial, failed or abandoned run, or saving settings when the offer
+    is declined or dismissed. — Source:
+    `docs/adr/0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md`
+21. A dispatcher per client, or `--force` as a routine way to run a second loop
+    against the same state directory. — Source:
+    `docs/adr/0028-one-dispatcher-per-state-directory.md`
 
 ## Reference Table
 
@@ -536,7 +653,7 @@ new one.
 | [0008](docs/adr/0008-tracker-resolution-is-a-typed-seam.md) | Tracker resolution is a declared descriptor, not bespoke code | Proposed |
 | [0010](docs/adr/0010-live-dashboard-extends-orchestrate-watch.md) | The live work dashboard extends `cw orchestrate watch`, not a new surface *(superseded by `cw board`; the name was reused by #2693)* | Accepted |
 | [0013](docs/adr/0013-agent-delegated-ticket-work.md) | Provider-portable ticket work is agent work; cw keeps one GitHub-only programmatic client | Accepted |
-| [0015](docs/adr/0015-voided-finding-suppression-is-content-anchored.md) | Voided-finding suppression is content-anchored, never positional | Accepted |
+| [0015](docs/adr/0015-voided-finding-suppression-is-content-anchored.md) | Voided-finding suppression is content-anchored, never positional | Superseded by RFC 0028 D-19 |
 | [0016](docs/adr/0016-ledger-claim-matching-is-gated-and-measured.md) | Ledger claim matching ships gated and measured, never on by default | Accepted |
 | [0020](docs/adr/0020-the-operator-is-the-orchestrator-session.md) | The operator is the orchestrator session; a human is escalated to only for product or scope forks | Accepted |
 | [0024](docs/adr/0024-merge-target-and-trust-root-are-different-things.md) | The merge target (`TicketTask.base_branch`) is not the trust root (`client.default_branch`) | Accepted |

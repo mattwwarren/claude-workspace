@@ -78,11 +78,11 @@ cw event tail --since <DISPATCH_TS> --type session.completed --json | \
 
 `--json` prints the literal `[]` when no event matches yet (the normal state while the worker runs) and one JSON object per line otherwise. The `objects |` guard skips the `[]`; without it `jq` exits 5 (`Cannot index array with string "payload"`) on the first empty poll.
 
-Until that returns a row, or a reasonable timeout (default 30 minutes — match the Layer 1 backstop in `signal-stop`).
+Until that returns a row, or this skill's own wait limit passes (default 30 minutes). The limit only ends the smoke test's wait: cw does not time the worker out.
 
 While waiting, surface progress sparingly. Print one line on `session.spawned` (with the worker id + worktree path), then go silent until completion. The user can `cw event tail` themselves if they want intermediate noise.
 
-If completion never arrives within the timeout, surface the worker id + `cw status` snapshot and stop. The orchestrator (the session running the smoke test) decides whether to retry: triage per the blocker/timeout evidence (`cw dev-queue requeue`, or `cw spawn close --confirmed-dead <id>` first, only once the worker is verified dead: absent from the daemon roster, transcript flat, no live process) rather than blindly re-running.
+If completion never arrives within that limit, surface the worker id + `cw status` snapshot and stop. The orchestrator (the session running the smoke test) decides whether to retry: triage per the blocker/timeout evidence (`cw dev-queue requeue`, or `cw spawn close --confirmed-dead <id>` first, only once the worker is verified dead: absent from the daemon roster, transcript flat, no live process) rather than blindly re-running.
 
 ### Step 4 — validate
 
@@ -125,7 +125,7 @@ smoke-test: #999 → no_sentinel — worker session 4f44d145 exited without emit
 ## Failure modes
 
 - **Pre-flight refuses, user wants override** — `--skip-preflight` advisory mode. Print a one-line warning banner before dispatching so the user sees the smoke test happened in degraded mode.
-- **Worker spawned but `session.completed` never arrives** — surface worker id + last seen transcript timestamp; stop after the 30-minute window. The Layer 1 backstop should fire a `TIMED_OUT` sentinel; if it didn't, that's #185 / Layer 1 territory.
+- **Worker spawned but `session.completed` never arrives** — surface worker id + last seen transcript timestamp; stop waiting after the 30-minute window. The worker may still be running, because cw does not end it; check it with `/cw-queue-peek`.
 - **`/cw-validate-result` fails to resolve the transcript** — the worker session may have been reaped before the smoke test finished. Surface the session id and the `~/.claude/projects/...` candidate paths.
 - **Pre-flight check `not_already_queued` fires for a stale RUNNING entry** — the queue may have a phantom from a prior crash. Surface and suggest `cw doctor --reap`; do not auto-reap.
 
@@ -143,4 +143,3 @@ smoke-test: #999 → no_sentinel — worker session 4f44d145 exited without emit
 - `#187` — `/cw-fanout` (multi-ticket parallel dispatch; companion of this skill).
 - `#190` — `plan_source` enum drift surfaced via dogfood (resolved: `github_issue_existing` now accepted).
 - `#191` — Status enum drift (`premises_pending_verification` / `ambiguities_pending_resolution`) surfaced via dogfood (resolved: promoted to canonical v4 statuses).
-- `#185` — Layer 1 backstop edge case (no Stop hook ⇒ no timeout fire). This skill's 30-minute timeout matches the Layer 1 cap.

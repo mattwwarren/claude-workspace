@@ -1,7 +1,5 @@
 """Doc-structure guards for the #2211 read-only-helper rule and spawn typing.
 
-Pairs the code-level guard (``tests/test_cli_subagent_policy.py``) with the
-prose half, mirroring ``tests/test_impl_guard_staleness_docs.py``'s pattern.
 Two distinct things are pinned here:
 
 1. the ``Read Only Helper`` agent's tool allowlist, which is the *capability*
@@ -18,10 +16,12 @@ other commands do rather than spawn instructions of their own.
 six role names are not registered agent types (then-residual gap R7); the
 resolution is that they never were types — they are prompt-defined roles that
 already ran as implicitly-general-purpose agents, so naming ``general-purpose``
-is behavior-preserving. That closed the inventory, which is what let
-``classify_spawn`` flip from record-only to deny on an omitted type. Registering
-any of the six as real agents was #2253's question, and #2253 decided they stay
-prompt-defined roles; ``TestReviewSweepSitesAreTyped`` pins that decision.
+is behavior-preserving. Registering any of the six as real agents was #2253's
+question, and #2253 decided they stay prompt-defined roles;
+``TestReviewSweepSitesAreTyped`` pins that decision.
+
+Typing a spawn, never forking and never setting ``name`` are advice (#4596,
+#4597, RFC 0028). cw refuses no spawn.
 """
 
 from __future__ import annotations
@@ -30,23 +30,19 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
 
-from tests._shared.workflow_text import _appendix, _cmd
+from tests._shared.workflow_text import (
+    _AGENTS_ROOT,
+    _agent_frontmatter,
+    _appendix,
+    _cmd,
+    _norm,
+    _section_between,
+)
 
-_AGENTS_ROOT = Path(__file__).resolve().parents[1] / ".claude" / "agents"
 _COMMANDS_ROOT = Path(__file__).resolve().parents[1] / ".claude" / "commands"
 
 _GENERAL_PURPOSE = 'subagent_type: "general-purpose"'
-
-
-def _agent_frontmatter(name: str) -> dict[str, object]:
-    """Return the parsed YAML frontmatter of ``.claude/agents/<name>``."""
-    content = (_AGENTS_ROOT / name).read_text(encoding="utf-8")
-    _, frontmatter, _ = content.split("---", 2)
-    parsed = yaml.safe_load(frontmatter)
-    assert isinstance(parsed, dict)
-    return parsed
 
 
 class TestReadOnlyHelperAgent:
@@ -58,6 +54,7 @@ class TestReadOnlyHelperAgent:
     def test_agent_can_read(self) -> None:
         tools = _agent_frontmatter("read-only-helper.md")["tools"]
 
+        assert isinstance(tools, list)
         assert "Read" in tools
 
     def test_agent_has_no_tool_that_can_write_or_push(self) -> None:
@@ -69,6 +66,7 @@ class TestReadOnlyHelperAgent:
         """
         tools = _agent_frontmatter("read-only-helper.md")["tools"]
 
+        assert isinstance(tools, list)
         for forbidden in ("Bash", "Edit", "Write", "NotebookEdit", "Agent", "Task"):
             assert forbidden not in tools
 
@@ -92,6 +90,9 @@ class TestImplDocSpawnRules:
         assert 'subagent_type: "Read Only Helper"' in content
         assert "#2211" in content
 
+    def test_impl_doc_claims_no_fork_refusal(self) -> None:
+        assert "refuses an explicit fork" not in _cmd("auto-dev-impl.md")
+
     def test_impl_doc_forbids_forking(self) -> None:
         content = _cmd("auto-dev-impl.md")
 
@@ -102,19 +103,12 @@ class TestImplDocSpawnRules:
 
         assert "Read-only helper spawns: capability, not instruction (#2211)" in content
 
-    def test_appendix_states_the_omitted_type_refusal(self) -> None:
-        """Round 1 shipped this case record-only; the appendix must not still
-        say so, or it understates what the guard now refuses."""
-        content = _appendix("impl")
+    def test_appendix_states_no_spawn_is_refused(self) -> None:
+        """#4596 and #4597 removed every refusal; the docs must not promise one."""
+        content = _norm(_appendix("impl"))
 
-        assert "`subagent_type` **not named at all** → **refused**" in content
-
-    def test_appendix_explains_what_unblocked_the_refusal(self) -> None:
-        """The inventory is the whole argument for denying — keep it on record."""
-        content = _appendix("impl")
-
-        assert "Why the omitted case was gated behind an inventory" in content
-        assert "#2253" in content
+        assert "`cw agent-spawn-pre` counts a spawn and refuses none" in content
+        assert "refused, exit 2" not in content
 
     def test_appendix_drops_the_open_2253_phrasing(self) -> None:
         content = _appendix("impl")
@@ -122,34 +116,28 @@ class TestImplDocSpawnRules:
         assert "ordered behind this ticket" not in content
         assert "gets its own answer rather than a" not in content
 
-    def test_appendix_documents_the_config_kill_switch(self) -> None:
-        assert "subagent_spawn_guard_enabled" in _appendix("impl")
+    @pytest.mark.parametrize("stage", ["impl", "review"])
+    def test_no_doc_names_the_removed_kill_switch(self, stage: str) -> None:
+        assert "subagent_spawn_guard_enabled" not in _appendix(stage)
+        assert "subagent_spawn_guard_enabled" not in _cmd(f"auto-dev-{stage}.md")
 
-    def test_appendix_states_the_residual_gaps(self) -> None:
-        content = _appendix("impl")
-
-        for gap in ("R1", "R4", "R7"):
-            assert gap in content
+    def test_appendix_states_the_residual_gap(self) -> None:
+        assert "**R1 — " in _appendix("impl")
 
     def test_appendix_points_at_the_deferred_half(self) -> None:
         assert "#2248" in _appendix("impl")
 
 
-def _appendix_refusal_list() -> str:
-    """The impl appendix's "What `cw agent-spawn-pre` now refuses" list."""
-    content = _appendix("impl")
-    start = content.index("### What `cw agent-spawn-pre` now refuses")
-    end = content.index("**Why the omitted case was gated behind an inventory.**")
-    return content[start:end]
-
-
 class TestNamedSpawnDocs:
-    """#2688: a named spawn is an idle teammate that strands the session."""
+    """#2688: a named spawn is an idle teammate; the advice against it stays."""
 
     def test_impl_doc_forbids_a_named_spawn(self) -> None:
         content = _cmd("auto-dev-impl.md")
 
         assert "Never set `name` on an Agent spawn (#2688)" in content
+
+    def test_impl_doc_claims_no_named_spawn_refusal(self) -> None:
+        assert "refuses a named spawn" not in _cmd("auto-dev-impl.md")
 
     def test_impl_doc_says_untyped_not_unnamed(self) -> None:
         """ "Unnamed" meant "no ``subagent_type``"; with the ``name`` rule it
@@ -159,23 +147,27 @@ class TestNamedSpawnDocs:
         assert "An untyped or forked spawn takes no `cw` roster entry" in content
         assert "An unnamed or forked spawn" not in content
 
-    def test_appendix_refusal_list_names_the_named_spawn(self) -> None:
-        section = _appendix_refusal_list()
+    def test_appendix_says_when_a_teammate_stops_holding_the_session(self) -> None:
+        section = _norm(
+            _section_between(
+                _appendix("impl"),
+                "### Named spawns / idle teammates (#2688)",
+                "### Residual gaps",
+            )
+        )
 
-        assert "non-blank `name`" in section
-        assert "#2688" in section
+        assert "result is staged or routed" in section
+        assert "not yet captured" not in section
+        assert "Backstop" in section
 
-    def test_appendix_carries_the_named_spawn_subsection(self) -> None:
-        content = _appendix("impl")
+    @pytest.mark.parametrize("appendix", [True, False])
+    def test_review_docs_do_not_say_the_session_never_completes(
+        self, *, appendix: bool
+    ) -> None:
+        text = _norm(_appendix("review") if appendix else _cmd("auto-dev-review.md"))
 
-        assert "Named spawns / idle teammates (#2688)" in content
-        assert "#2710" in content
-
-    def test_appendix_still_states_the_kill_switch(self) -> None:
-        content = _appendix("impl")
-        start = content.index("Named spawns / idle teammates (#2688)")
-
-        assert "subagent_spawn_guard_enabled" in content[start:]
+        assert "session is never completed either" not in text
+        assert "until its result is routed" in text
 
 
 class TestAgentSpawnRule:
@@ -189,7 +181,7 @@ class TestAgentSpawnRule:
 
     def _rule(self) -> str:
         content = _cmd("auto-dev.md")
-        start = content.index("**Agent spawn typing rule (#2211):**")
+        start = content.index("**Agent spawn typing rule:**")
         return content[start : content.index("\n\n", start)]
 
     def test_spawn_rule_requires_a_named_subagent_type(self) -> None:
@@ -201,23 +193,16 @@ class TestAgentSpawnRule:
     def test_spawn_rule_names_the_read_only_helper_alternative(self) -> None:
         assert "Read Only Helper" in self._rule()
 
-    def test_spawn_rule_states_the_explicit_fork_refusal(self) -> None:
+    def test_spawn_rule_advises_against_a_fork_without_claiming_a_refusal(self) -> None:
         rule = self._rule()
 
         assert "Never fork" in rule
-        assert "refuses an explicit fork" in rule
+        assert "cw agent-spawn-pre" not in rule
+        assert "refuses" not in rule
 
     def test_spawn_rule_does_not_leave_2253_open(self) -> None:
         """#2253 is settled; the rule must not still say it is tracking."""
         assert "tracks whether" not in self._rule()
-
-    def test_spawn_rule_states_deny_on_omission(self) -> None:
-        """Round 1 could only promise a WARN here; the rule now promises a
-        refusal, and must not be left describing the weaker behavior."""
-        rule = self._rule()
-
-        assert "refuses an omitted type" in rule
-        assert "warns on an omitted type" not in rule
 
 
 class TestBareSpawnSitesAreTyped:
@@ -292,7 +277,7 @@ _RENAMED_REVIEW_SWEEP_ROLES = (
 
 
 class TestReviewSweepSitesAreTyped:
-    """The inventory gap that gated deny-on-omission, closed and pinned.
+    """The last untyped spawn sites, typed and pinned.
 
     Asserted per row rather than by occurrence count: a count passes no matter
     which rows carry the type, so it would not notice one role losing it.
@@ -348,7 +333,7 @@ class TestReviewMdWasAlreadyClean:
     """``review.md`` needed no edit — its table already names real types.
 
     Pinned rather than merely asserted in prose: this file is the record that
-    the inventory behind deny-on-omission was actually checked here, so a
+    the spawn-site inventory was actually checked here, so a
     later edit that drops the Agent Type column has to argue with a test.
     """
 

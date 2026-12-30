@@ -12,10 +12,13 @@ Package split: issue #2193.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, NewType
 
 from cw._predicates import is_positive_real_int, parse_repo_pr_ref
-from cw.auto_dev_result.schema._vocab import IMPACT_REASON_KEY
+from cw.auto_dev_result.schema._vocab import _LOGGER_NAME, IMPACT_REASON_KEY
+
+_log = logging.getLogger(_LOGGER_NAME)
 
 # GitHub #2321 — a same-repo PR number a dependency park waits on. Defined here
 # (not in _models) so the pure validator below and the model share it without a cycle.
@@ -48,6 +51,48 @@ def parse_depends_on_pr_ref(value: object) -> DependsOnPrRef | None:
     if parsed is None:
         return None
     return DependsOnPrRef(f"{parsed[0]}#{parsed[1]}")
+
+
+def normalize_posted_comment_ids(value: object) -> list[str]:
+    """The usable comment ids in a reported ``posted_comment_ids`` (#4598).
+
+    Never raises: a stage must not fail on how it reported a post. An int is
+    stringified (a REST id), blanks and every other type are dropped with a
+    WARNING, and duplicates keep their first position.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        _log.warning(
+            "posted_comment_ids is not a list; ignored type=%s", type(value).__name__
+        )
+        return []
+    ids: list[str] = []
+    for index, item in enumerate(value):
+        is_int = isinstance(item, int) and not isinstance(item, bool)
+        text = str(item).strip() if is_int or isinstance(item, str) else ""
+        if not text:
+            _log.warning(
+                "posted_comment_ids[%d] is not a usable comment id; dropped type=%s",
+                index,
+                type(item).__name__,
+            )
+            continue
+        ids.append(text)
+    return list(dict.fromkeys(ids))
+
+
+def normalize_post_failure_reason(value: object) -> str | None:
+    """The stripped ``post_failure_reason``, None when blank or unusable (#4598)."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        _log.warning(
+            "post_failure_reason is not a string; ignored type=%s",
+            type(value).__name__,
+        )
+        return None
+    return value.strip() or None
 
 
 def _reject_empty_string_items(v: list[str], field_name: str) -> list[str]:

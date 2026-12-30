@@ -1,8 +1,7 @@
 """Tests for ``cw.review_history.attribution``: wall time and attribution (#2790).
 
-Voided events come from the real ``apply_voided_suppression`` and stage
-events from the real ``record_event``; nothing here hand-types a payload
-the producer would emit.
+Voided events have no producer since #4654: ``voided_suppression`` records the
+payload the removed one did. Stage events come from the real ``record_event``.
 """
 
 from __future__ import annotations

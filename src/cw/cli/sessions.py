@@ -1,21 +1,20 @@
-"""Session lifecycle commands.
+"""Session inspection commands: ``list``/``status``/``guide``/``peek``.
 
-Covers ``start``/``bg``/``resume``/``list``/``status``/``watch``/``done``/
-``guide``/``peek`` plus the ``daemon`` deprecation shim and ``completion``.
-The ``signal-stop`` Stop-hook backstop lives in :mod:`cw.cli.stop_hook`.
+Also holds ``completion``. The ``signal-stop`` backstop lives in
+:mod:`cw.cli.stop_hook`.
 """
 
 from __future__ import annotations
 
 import importlib.resources
+import json
 from collections import deque
-from pathlib import Path
 
 import click
 
+from cw._state_backup import preview_retirement
 from cw._util import _iter_assistant_text_blocks, claude_project_dir
 from cw.cli._base import (
-    _complete_client,
     _complete_session,
     _relative_time,
     handle_errors,
@@ -25,99 +24,50 @@ from cw.cli._freshness import (
     _emit_freshness_subline,
     _is_freshness_failure_detail,
 )
-from cw.config import load_clients, load_state
+from cw.config import load_clients, load_state, save_state, sessions_lock, state_file
 from cw.exceptions import CwError
 from cw.models import (
-    WORKER_PURPOSES,
     DispatchSkipReason,
     SessionStatus,
 )
 from cw.orchestrate import latest_tick_summary_by_client
-from cw.session import (
-    background_all_sessions,
-    background_session,
-    done_session,
-    resume_session,
-    start_session,
-)
-from cw.tui import watch_flat
 
 
-@main.command()
-@click.argument("client", shell_complete=_complete_client)
+@main.command(name="migrate-sessions")
 @click.option(
-    "--purpose",
-    type=click.Choice([p.value for p in WORKER_PURPOSES]),
-    default="impl",
-    help="Session purpose.",
-)
-@click.option(
-    "--worktree",
-    "-w",
-    default=None,
-    help="Git branch for worktree isolation (e.g. feat/search).",
-)
-@click.option(
-    "--parent",
-    default=None,
-    help="Parent session ID to link as a worker session.",
+    "--confirm",
+    metavar="DIGEST",
+    help="Apply only the exact file reviewed in the preview.",
 )
 @handle_errors
-def start(client: str, purpose: str, worktree: str | None, parent: str | None) -> None:
-    """Start or resume a Claude Code session for a client."""
-    start_session(client, purpose, worktree=worktree, parent=parent)
+def migrate_sessions(confirm: str | None) -> None:
+    """Preview or confirm retirement of legacy interactive sessions.
 
-
-@main.command()
-@click.argument(
-    "session_name", required=False, default=None, shell_complete=_complete_session
-)
-@click.option(
-    "--notify",
-    "-n",
-    type=click.Choice([p.value for p in WORKER_PURPOSES]),
-    default=None,
-    help="Notify a sibling session after backgrounding.",
-)
-@click.option(
-    "--auto",
-    is_flag=True,
-    default=False,
-    help="Mark as auto-backgrounded (used by hooks).",
-)
-@click.option(
-    "--all",
-    "all_sessions",
-    is_flag=True,
-    default=False,
-    help="Background all active sessions sequentially.",
-)
-@handle_errors
-def bg(
-    session_name: str | None,
-    notify: str | None,
-    auto: bool,
-    all_sessions: bool,
-) -> None:
-    """Background the current session (auto-handoff).
-
-    Optionally specify SESSION_NAME to background a specific session
-    remotely (e.g. 'personal/debt' or a session ID).
-
-    Use --all to background every active session sequentially.
+    Drain the queue and stop writers first. Without --confirm this only
+    prints affected IDs and the digest of the file being reviewed.
     """
-    if all_sessions:
-        background_all_sessions(notify=notify, auto=auto)
-    else:
-        background_session(session_name, notify=notify, auto=auto)
-
-
-@main.command()
-@click.argument("session_name", shell_complete=_complete_session)
-@handle_errors
-def resume(session_name: str) -> None:
-    """Resume a backgrounded session."""
-    resume_session(session_name)
+    if confirm is None:
+        plan = preview_retirement(state_file())
+        if plan is None:
+            click.echo("No legacy interactive sessions to retire.")
+            return
+        click.echo(
+            json.dumps(
+                {
+                    "session_ids": plan.dropped,
+                    "count": len(plan.dropped),
+                    "digest": plan.digest,
+                }
+            )
+        )
+        return
+    with sessions_lock():
+        plan = preview_retirement(state_file())
+        if plan is None or plan.digest != confirm:
+            msg = "State changed or digest invalid. Run cw migrate-sessions again."
+            raise CwError(msg)
+        save_state(load_state(), retirement_confirmation=confirm)
+    click.echo(f"Retired {len(plan.dropped)} sessions. Backup and audit saved.")
 
 
 @main.command(name="list")
@@ -127,7 +77,7 @@ def list_sessions() -> None:
 
     Read-only: never reconciles, takes no sessions lock and runs no ``gh`` or
     ``git``. A dead session shows as recorded until the next dispatch tick,
-    ``cw start`` or ``cw doctor --reap``. For scripts use
+    ``cw doctor --reap``. For scripts use
     ``cw session list --json``.
     """
     _display_sessions()
@@ -141,42 +91,10 @@ def status() -> None:
     Read-only: never reconciles, takes no sessions lock and runs no ``gh`` or
     ``git``. Shows sessions as recorded, plus the last dispatch tick's
     freshness gates. A dead session stays listed until the next dispatch tick,
-    ``cw start`` or ``cw doctor --reap``. For scripts use
+    ``cw doctor --reap``. For scripts use
     ``cw session list --json``.
     """
     _display_status()
-
-
-@main.command()
-@click.option(
-    "--interval",
-    type=int,
-    default=5,
-    show_default=True,
-    help="Seconds between data refreshes (1-60).",
-)
-@handle_errors
-def watch(interval: int) -> None:
-    """Live flat-table work board (sessions + dev-queue tickets).
-
-    Keybindings: j/k navigate  p=peek  c=spawn-complete  o=open  r=refresh  q=quit
-    """
-    watch_flat(interval=interval, home=str(Path.home()))
-
-
-@main.command()
-@click.argument(
-    "session_name", required=False, default=None, shell_complete=_complete_session
-)
-@click.option("--cleanup", is_flag=True, help="Remove associated worktree.")
-@click.option("--force", is_flag=True, help="Force worktree removal.")
-@handle_errors
-def done(session_name: str | None, cleanup: bool, force: bool) -> None:
-    """Mark a session as completed (not resumable).
-
-    Optionally removes the associated worktree with --cleanup.
-    """
-    done_session(session_name, cleanup=cleanup, force=force)
 
 
 @main.command(name="guide")
@@ -206,11 +124,9 @@ def _display_sessions() -> None:
             continue
 
         if s.status == SessionStatus.ACTIVE:
-            since = _relative_time(s.resumed_at or s.started_at)
+            since = _relative_time(s.surface_bound_at or s.started_at)
         elif s.status == SessionStatus.IDLE:
             since = _relative_time(s.idle_at or s.started_at)
-        elif s.status == SessionStatus.BACKGROUNDED:
-            since = _relative_time(s.backgrounded_at or s.started_at)
         else:
             since = _relative_time(s.started_at)
 
@@ -270,7 +186,7 @@ def _display_status() -> None:
     if active:
         click.echo("Active:")
         for s in active:
-            since = _relative_time(s.resumed_at or s.started_at)
+            since = _relative_time(s.surface_bound_at or s.started_at)
             click.echo(f"  {s.name} (since {since})")
 
     if idled:
@@ -283,28 +199,6 @@ def _display_status() -> None:
         click.echo("Backgrounded:")
         for s in backgrounded:
             click.echo(f"  {s.name}")
-
-
-@main.command(name="daemon")
-@click.option(
-    "--once",
-    is_flag=True,
-    default=False,
-    expose_value=False,
-    help="Accepted for backwards compatibility; has no effect.",
-)
-@handle_errors
-def daemon() -> None:
-    """Deprecated no-op — emits a notice and exits.
-
-    ``cw daemon`` never dispatched dev-queue tickets. To dispatch the
-    dev-queue, use ``cw dev-queue run``.
-    """
-    click.echo(
-        "Note: `cw daemon` is deprecated and has no effect — it never dispatched\n"
-        "dev-queue tickets. To dispatch the dev-queue, use `cw dev-queue run`.",
-        err=True,
-    )
 
 
 _COMPLETION_SCRIPTS = {

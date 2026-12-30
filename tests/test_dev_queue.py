@@ -8,7 +8,7 @@ import logging
 import threading
 import time
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, TypedDict, cast
 
 import pytest
 from click.testing import CliRunner
@@ -17,9 +17,10 @@ from pydantic import ValidationError
 
 from cw.atomic import _BACKUP_SUFFIX
 from cw.cli import main
-from cw.config import load_clients, load_orchestrator_config
+from cw.config import get_client, load_clients, load_orchestrator_config
 from cw.dev_queue import (
     DEFAULT_PRUNE_OLDER_THAN_DAYS,
+    STAGE_STOP_HELD_DISPOSITION,
     _find_ticket,
     _lock,
     add_ticket,
@@ -34,6 +35,7 @@ from cw.dev_queue import (
     prune_tickets,
     register_watched_pr,
     remove_ticket,
+    requeue_ticket,
     resolve_client,
     save_dev_queue,
     save_plan,
@@ -58,7 +60,12 @@ from cw.dispatch import (
     _lane_stats_for_client,
 )
 from cw.dispatch.claim.screening import resolve_occupied_ticket_ids
-from cw.exceptions import CwError, LaneNotFoundError, UnknownClientError
+from cw.exceptions import (
+    ApproveGateError,
+    CwError,
+    LaneNotFoundError,
+    UnknownClientError,
+)
 from cw.models import (
     DEFAULT_LANE,
     DEFAULT_STAGE,
@@ -80,7 +87,9 @@ from cw.models import (
     UsageLimitAct,
     WatchedPr,
 )
-from cw.plan_fingerprint import compute_body_sha
+from cw.models.gate_release import GateRelease
+from cw.models.pr_ref import PrRef
+from cw.plan_fingerprint import compute_body_sha, parse_leading_block
 from cw.reconcile.liveness_page import close_command
 from cw.worktree import is_genuinely_live_home_reason, worktree_path_for
 from tests._adopt_pr_helpers import make_repair_feedback
@@ -97,19 +106,33 @@ from tests._shared.daemon_fakes import (
     _stop_leaves_worker_listed,
     _stop_makes_roster_unreadable,
 )
+from tests._shared.default_paths import default_path
 from tests._shared.lock_helpers import _seed_lock_holds
-from tests._shared.review_builders import plan_body, stub_fetch_plan
+from tests._shared.review_builders import (
+    plan_body,
+    store_plan_copy,
+    stub_local_plan,
+    stub_signed_tracker_comment,
+)
 from tests._shared.scope_grant_builders import make_grant
+from tests._shared.scope_park_builders import (
+    RECOVERY_ONLY_FIELDS,
+    make_recovered_task,
+)
 from tests._shared.session_seeding import (
     _make_daemon_session,
     _make_ticket_task,
     _patch_ticks,
 )
+from tests._shared.stage_stop_builders import no_stop_client
 from tests._ticket_view_helpers import (
     CASES,
     bound_session_for,
     install_acme_client,
     make_blocked,
+    make_constraints,
+    make_override,
+    make_resolutions,
     make_task,
     seed_queue,
     write_lane_client,
@@ -126,9 +149,40 @@ if TYPE_CHECKING:
     from cw.models.review_feedback import ReviewFeedback
     from cw.models.scope_grant import ScopeGrant
     from cw.native_daemon import FakeNativeDaemonClient
+    from cw.review_adjudication import AdjudicationOutcome
     from cw.review_convergence import ConvergenceLedger
     from cw.review_findings import ReviewVerdict
     from tests._shared.daemon_fakes import CapturedEvent
+
+
+class _ScopeDriftSeed(TypedDict, total=False):
+    """The parked-row facts a refusal case overrides."""
+
+    stage: Stage
+    blocked_reason: str
+    status: QueueItemStatus
+
+
+class _FindingExtra(TypedDict, total=False):
+    """The adjudication an operator-action finding carries."""
+
+    outcome: AdjudicationOutcome
+    rationale: str
+
+
+class _TerminalOptIns(TypedDict, total=False):
+    """The flags that opt a terminal row into a requeue."""
+
+    from_cancelled: bool
+    from_failed: bool
+    from_completed: bool
+
+
+class _RestageFlags(TypedDict):
+    """The flags that let a PENDING row be restaged in place."""
+
+    idempotent_pending: bool
+    infer_regress: bool
 
 
 # ---------------------------------------------------------------------------
@@ -1068,7 +1122,7 @@ class TestDevQueueLaneBreakdownOccupants:
                 status=QueueItemStatus.BLOCKED_ON_USER,
                 disposition="dependency_hold",
                 blocked_reason="dependency_unmerged",
-                blocked_on_pr=42,
+                blocked_on_pr=PrRef(number=42),
             )
         )
         add_ticket(
@@ -1832,6 +1886,8 @@ class TestConcurrentAccess:
         stop.set()
         for t in threads:
             t.join(timeout=5)
+        # A hung worker would otherwise pass the asserts below (#4350).
+        assert not any(t.is_alive() for t in threads)
 
         assert not reader_errors, (
             f"Reader observed {len(reader_errors)} partial writes: {reader_errors[:3]}"
@@ -1879,6 +1935,8 @@ class TestConcurrentAccess:
         stop.set()
         for t in threads:
             t.join(timeout=5)
+        # A hung worker would otherwise pass the asserts below (#4350).
+        assert not any(t.is_alive() for t in threads)
 
         assert not reader_errors, (
             f"Reader observed {len(reader_errors)} partial writes: {reader_errors[:3]}"
@@ -2190,6 +2248,35 @@ class TestRemoveTicket:
         remove_ticket("TKT-10", "genhealth")
         store = load_dev_queue()
         assert len(store.tasks) == 0
+
+    def test_remove_ticket_returns_removed_rows(self, tmp_dev_queue: Path) -> None:
+        """The CLI warns from the rows deleted under the lock (#4051)."""
+        pending = TicketTask(ticket_id="TKT-RET", client="genhealth")
+        parked = TicketTask(
+            ticket_id="TKT-RET",
+            client="genhealth",
+            status=QueueItemStatus.BLOCKED_ON_USER,
+            disposition="terminal_sibling",
+        )
+        other = TicketTask(ticket_id="TKT-OTHER", client="genhealth")
+        save_dev_queue(DevQueueStore(tasks=[pending, parked, other]))
+        by_disposition = remove_ticket(
+            "TKT-RET", "genhealth", disposition="terminal_sibling"
+        )
+        assert [t.disposition for t in by_disposition] == ["terminal_sibling"]
+        by_status = remove_ticket(
+            "TKT-RET", "genhealth", status=QueueItemStatus.PENDING
+        )
+        assert [t.ticket_id for t in by_status] == ["TKT-RET"]
+        assert [t.ticket_id for t in load_dev_queue().tasks] == ["TKT-OTHER"]
+        dup_a = TicketTask(ticket_id="TKT-ALL", client="genhealth", priority=1)
+        dup_b = TicketTask(ticket_id="TKT-ALL", client="genhealth", priority=2)
+        save_dev_queue(DevQueueStore(tasks=[dup_a, dup_b]))
+        removed = remove_ticket("TKT-ALL", "genhealth", remove_all=True)
+        assert [t.priority for t in removed] == [1, 2]
+        save_dev_queue(DevQueueStore(tasks=[other]))
+        single = remove_ticket("TKT-OTHER", "genhealth")
+        assert [t.ticket_id for t in single] == ["TKT-OTHER"]
 
     def test_raises_on_zero_match(self, tmp_dev_queue: Path) -> None:
         save_dev_queue(DevQueueStore(tasks=[]))
@@ -2960,7 +3047,7 @@ class TestPruneTickets:
             )
         )
         events = capture_events("cw.dev_queue.crud", OrchestratorEventType.TASK_DELETED)
-        real_load = crud.load_dev_queue
+        real_load = load_dev_queue
         injected: list[str] = []
 
         def _load_then_race() -> DevQueueStore:
@@ -3156,6 +3243,89 @@ class TestCLIDevQueueRemove:
         store = load_dev_queue()
         assert len(store.tasks) == 1
         assert store.tasks[0].disposition == "awaiting_operator"
+
+    @staticmethod
+    def _remove(*extra: str) -> Result:
+        return CliRunner().invoke(
+            main, ["dev-queue", "remove", "CLI-R2", "--client", "genhealth", *extra]
+        )
+
+    def test_remove_warns_when_row_holds_constraints(self, tmp_dev_queue: Path) -> None:
+        task = TicketTask(
+            ticket_id="CLI-R2",
+            client="genhealth",
+            operator_constraints=make_constraints(1),
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        result = self._remove()
+        assert result.exit_code == 0, result.output
+        assert load_dev_queue().tasks == []
+        assert result.stdout == "Removed CLI-R2 from genhealth dev-queue.\n"
+        assert result.stderr == (
+            "warning: removal of CLI-R2 (genhealth) discarded 1 operator constraint,"
+            " priority 0, attempt counts (attempts 0, unproductive 0, regress 0),"
+            " stage high-water unset, plan approval (not approved). Operator"
+            " constraints cannot be re-entered as recorded (each carries an actor,"
+            " round and kind).\n"
+        )
+
+    def test_remove_warning_plural_form(self, tmp_dev_queue: Path) -> None:
+        task = TicketTask(
+            ticket_id="CLI-R2",
+            client="genhealth",
+            operator_constraints=make_constraints(5),
+            operator_resolutions=make_resolutions([10, 10]),
+            priority=7,
+            attempts=3,
+            stage=Stage.IMPL,
+            stage_high_water=Stage.IMPL,
+            plan_approved_at=datetime(2026, 10, 1, tzinfo=UTC),
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        result = self._remove()
+        assert result.exit_code == 0, result.output
+        assert result.stderr == (
+            "warning: removal of CLI-R2 (genhealth) discarded 5 operator constraints,"
+            " 2 operator resolutions, priority 7, attempt counts (attempts 3,"
+            " unproductive 0, regress 0), stage high-water impl, plan approval and"
+            " scope grants. Operator constraints cannot be re-entered as recorded"
+            " (each carries an actor, round and kind).\n"
+        )
+
+    def test_remove_without_constraints_prints_no_warning(
+        self, tmp_dev_queue: Path
+    ) -> None:
+        save_dev_queue(
+            DevQueueStore(tasks=[TicketTask(ticket_id="CLI-R2", client="genhealth")])
+        )
+        result = self._remove()
+        assert result.exit_code == 0, result.output
+        assert result.stderr == ""
+        assert result.stdout == "Removed CLI-R2 from genhealth dev-queue.\n"
+
+    def test_remove_all_warns_per_row_with_constraints(
+        self, tmp_dev_queue: Path
+    ) -> None:
+        tasks = [
+            TicketTask(
+                ticket_id="CLI-R2",
+                client="genhealth",
+                operator_constraints=make_constraints(n),
+            )
+            for n in (1, 0, 2)
+        ]
+        save_dev_queue(DevQueueStore(tasks=tasks))
+        result = self._remove("--all")
+        assert result.exit_code == 0, result.output
+        assert load_dev_queue().tasks == []
+        warnings = result.stderr.splitlines()
+        assert len(warnings) == 2
+        assert warnings[0].startswith(
+            "warning: removal of CLI-R2 (genhealth) discarded 1 operator constraint,"
+        )
+        assert warnings[1].startswith(
+            "warning: removal of CLI-R2 (genhealth) discarded 2 operator constraints,"
+        )
 
     def test_remove_multi_match_error_mentions_selectors(
         self, tmp_dev_queue: Path
@@ -4298,7 +4468,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["pr_state"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v8_pr_state_preserved_idempotently(self) -> None:
         """Existing pr_state survives a second migration pass (idempotent)."""
@@ -4342,7 +4512,7 @@ class TestMigrateDevQueue:
         """migrate_dev_queue bumps schema_version to current regardless of input."""
         raw: dict[str, object] = {"schema_version": 1, "tasks": []}
         migrated = migrate_dev_queue(raw)
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v9_signoff_preserved_idempotently(self) -> None:
         """Existing signoff value survives a second migration pass."""
@@ -4377,7 +4547,7 @@ class TestMigrateDevQueue:
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["escalation_parked_at"] is None
         assert migrated["tasks"][0]["escalation_fired_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v10_escalation_fields_preserved_idempotently(self) -> None:
         """Existing escalation timestamps survive a second migration pass."""
@@ -4420,7 +4590,7 @@ class TestMigrateDevQueue:
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["false_park_recovery_count"] == 0
         assert migrated["tasks"][0]["false_park_recovery_next_eligible_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v11_false_park_recovery_backoff_preserved_idempotently(self) -> None:
         """Existing false-park-recovery backoff state survives a second
@@ -4462,7 +4632,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["gate_recipe_failed_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v12_gate_recipe_failed_at_preserved_idempotently(self) -> None:
         """Existing gate_recipe_failed_at timestamp survives a second
@@ -4500,7 +4670,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["escalate_merge_block_fired_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v14_escalate_merge_block_fired_at_preserved_idempotently(self) -> None:
         """Existing escalate_merge_block_fired_at survives a second migration."""
@@ -4537,7 +4707,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["request_reviewer_fired_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v16_request_reviewer_fired_at_preserved_idempotently(self) -> None:
         """Existing request_reviewer_fired_at survives a second migration."""
@@ -4574,7 +4744,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["auto_fix_ci_fired_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v17_auto_fix_ci_fired_at_preserved_idempotently(self) -> None:
         """Existing auto_fix_ci_fired_at survives a second migration."""
@@ -4611,7 +4781,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["address_review_fired_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v18_address_review_fired_at_preserved_idempotently(self) -> None:
         """Existing address_review_fired_at survives a second migration."""
@@ -4648,7 +4818,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["last_blocked_result"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v19_last_blocked_result_preserved_idempotently(self) -> None:
         """Existing last_blocked_result survives a second migration."""
@@ -4689,7 +4859,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["cross_repo_override"] is False
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v20_cross_repo_override_preserved_idempotently(self) -> None:
         """Existing cross_repo_override survives a second migration."""
@@ -4727,7 +4897,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["stage_high_water"] == "impl"
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_migrate_dev_queue_fills_stage_high_water_default_when_stage_also_missing(
         self,
@@ -4749,7 +4919,7 @@ class TestMigrateDevQueue:
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["stage"] == DEFAULT_STAGE.value == "plan"
         assert migrated["tasks"][0]["stage_high_water"] == DEFAULT_STAGE.value == "plan"
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v21_stage_high_water_preserved_idempotently(self) -> None:
         """Existing stage_high_water survives a second migration pass unchanged,
@@ -4789,7 +4959,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["blocked_reason"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_migrate_dev_queue_fills_hold_finalize_default(self) -> None:
         """migrate_dev_queue fills hold_finalize=None on tasks missing the key
@@ -4807,7 +4977,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["hold_finalize"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v23_hold_finalize_preserved_idempotently(self) -> None:
         """An existing hold_finalize value survives a second migration pass."""
@@ -4845,7 +5015,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["attention_digest_buffered_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v24_attention_digest_buffered_at_preserved_idempotently(
         self,
@@ -4887,7 +5057,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["salvage_no_sentinel_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v25_salvage_no_sentinel_at_preserved_idempotently(self) -> None:
         """An existing salvage_no_sentinel_at value survives a second
@@ -4926,7 +5096,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["regressed_into_stage"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v27_regressed_into_stage_preserved_idempotently(self) -> None:
         """An already-stamped regressed_into_stage survives a second migration
@@ -4965,7 +5135,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["finalize_regress_branch_head"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v28_finalize_regress_branch_head_preserved_idempotently(self) -> None:
         """An already-stamped finalize_regress_branch_head survives a second
@@ -5004,7 +5174,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["finalize_regress_merge_conflict_detected"] is False
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v43_finalize_regress_merge_conflict_detected_preserved_idempotently(
         self,
@@ -5048,13 +5218,13 @@ class TestMigrateDevQueue:
         }
 
         migrated = migrate_dev_queue(json.loads(json.dumps(v43_data)))
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
         assert "claimed_at" not in migrated["tasks"][0]
 
         dev_queue_file().parent.mkdir(parents=True, exist_ok=True)
         dev_queue_file().write_text(json.dumps(v43_data))
         store = load_dev_queue()
-        assert store.schema_version == 66
+        assert store.schema_version == 71
         assert store.tasks[0].claimed_at is None
         assert store.tasks[0].attempts == 1
 
@@ -5080,13 +5250,13 @@ class TestMigrateDevQueue:
         }
 
         migrated = migrate_dev_queue(json.loads(json.dumps(v44_data)))
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
         assert "fix_dispatch_launched_worker" not in migrated["tasks"][0]
 
         dev_queue_file().parent.mkdir(parents=True, exist_ok=True)
         dev_queue_file().write_text(json.dumps(v44_data))
         store = load_dev_queue()
-        assert store.schema_version == 66
+        assert store.schema_version == 71
         assert store.tasks[0].fix_dispatch_launched_worker is None
         assert store.tasks[0].fix_dispatch_session_id == "fix-sess"
 
@@ -5131,7 +5301,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["pending_operator_comment"] is False
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v29_pending_operator_comment_preserved_idempotently(self) -> None:
         """An already-raised pending_operator_comment survives a second
@@ -5190,7 +5360,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["finding_dispositions"] == {}
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v31_finding_dispositions_preserved_idempotently(self) -> None:
         """An already-populated ledger survives a second migration pass — the
@@ -5235,7 +5405,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["ever_spawned"] is True
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v33_ever_spawned_preserved_idempotently(self) -> None:
         """An explicit ever_spawned=False survives a second migration pass --
@@ -5271,7 +5441,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["pending_fix_dispatch"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_migrate_dev_queue_fills_fix_dispatch_session_id_default(self) -> None:
         """migrate_dev_queue fills fix_dispatch_session_id=None (v34, #2017)."""
@@ -5347,7 +5517,7 @@ class TestMigrateDevQueue:
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["stale_gate_detected_at"] is None
         assert migrated["tasks"][0]["blocked_on_pr"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v31_migration_fills_both_v30_and_v31_fields_in_one_pass(self) -> None:
         """A single pre-v30 row gains BOTH #1713's and #1838's fields.
@@ -5372,7 +5542,7 @@ class TestMigrateDevQueue:
         assert migrated["tasks"][0]["stale_gate_detected_at"] is None
         assert migrated["tasks"][0]["blocked_on_pr"] is None
         assert migrated["tasks"][0]["finding_dispositions"] == {}
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_v32_migration_fills_both_v31_and_v32_fields_in_one_pass(self) -> None:
         """A single pre-v31 row gains BOTH #1838's and #1750's fields.
@@ -5398,14 +5568,14 @@ class TestMigrateDevQueue:
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["finding_dispositions"] == {}
         assert migrated["tasks"][0]["unproductive_attempts"] == 0
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_migrate_dev_queue_fills_watched_prs_default(self) -> None:
         """migrate_dev_queue fills watched_prs=[] on a store missing the key (v15)."""
         raw: dict[str, object] = {"schema_version": 14, "tasks": []}
         migrated = migrate_dev_queue(raw)
         assert migrated["watched_prs"] == []
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_migrate_dev_queue_preserves_existing_watched_prs(self) -> None:
         """An existing watched_prs list survives migration untouched (idempotent)."""
@@ -6402,8 +6572,25 @@ class TestDevQueueTasks:
         assert isinstance(tasks, list)
         assert len(tasks) == 3
         # #3634: plus the additive blocked_on_repo projection key.
-        assert set(tasks[0].keys()) == set(TicketTask.model_fields) | {
-            "blocked_on_repo"
+        # #4042: minus the recovery-only fields of an unconfigured row.
+        dumped_fields = set(TicketTask.model_fields) - RECOVERY_ONLY_FIELDS
+        assert set(tasks[0].keys()) == dumped_fields | {"blocked_on_repo"}
+
+    def test_tasks_json_emits_every_field_of_a_recovered_row(
+        self, tmp_config_dir: Path
+    ) -> None:
+        """#4042: populated recovery fields are emitted like any other field."""
+        task = make_recovered_task()
+        save_dev_queue(DevQueueStore(tasks=[task]))
+
+        result = CliRunner().invoke(main, ["dev-queue", "tasks", "--json"])
+
+        assert result.exit_code == 0, result.output
+        row = json.loads(result.output)[0]
+        assert set(row) == set(TicketTask.model_fields) | {"blocked_on_repo"}
+        dumped = task.model_dump(mode="json")
+        assert {name: row[name] for name in RECOVERY_ONLY_FIELDS} == {
+            name: dumped[name] for name in RECOVERY_ONLY_FIELDS
         }
 
     def test_tasks_filter_by_client(self, tmp_config_dir: Path) -> None:
@@ -6512,16 +6699,12 @@ def _make_session(
     workspace_path: Path | None = None,
 ) -> Session:
     """Build a Session with minimal required fields."""
-    from pathlib import Path
-
-    from cw.models import SessionOrigin
 
     return _make_daemon_session(
         id=session_id,
         name=f"genhealth/impl-{session_id}",
         client="genhealth",
-        origin=SessionOrigin.USER,
-        workspace_path=workspace_path or Path("/tmp/ws"),
+        workspace_path=workspace_path or default_path("ws"),
         surface_ref=None,
         worktree_path=None,
         started_at=datetime.now(UTC),
@@ -6605,10 +6788,10 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess0001")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -6642,10 +6825,10 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         stale_parked_at = datetime(2020, 1, 1, tzinfo=UTC)
         stale_fired_at = datetime(2020, 1, 1, tzinfo=UTC)
@@ -6881,10 +7064,10 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-plain-1")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -7183,10 +7366,10 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         events = capture_events(
             "cw.dev_queue.lifecycle", OrchestratorEventType.TASK_STAGE_CHANGED
@@ -7224,11 +7407,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         events = capture_events(
             "cw.dev_queue.lifecycle", OrchestratorEventType.TASK_STAGE_CHANGED
         )
@@ -7256,11 +7434,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-unrev1")
         save_dev_queue(DevQueueStore(tasks=[task]))
         session = _make_session(
@@ -7291,11 +7464,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-fallback1")
         task.worktree_path = tmp_path / "wt"
         (task.worktree_path / ".cw").mkdir(parents=True)
@@ -7325,11 +7493,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-noplanmd")
         task.worktree_path = tmp_path / "wt-noplanmd"
         task.worktree_path.mkdir(parents=True)
@@ -7365,10 +7528,10 @@ class TestApproveTicket:
             "<!-- plan-spec-reviewed: 2026-07-08 v2 -->\n"
             "<!-- plan-soundness-reviewed: 2026-07-08 v1 unterminated, no close"
         )
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             unclosed_body,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-unclosed1")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -7395,11 +7558,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-planmderr")
         task.worktree_path = tmp_path / "wt-planmderr"
         (task.worktree_path / ".cw" / "plan.md").mkdir(parents=True)
@@ -7429,11 +7587,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-promote1")
         cw_dir = _seed_plan_worktree(
             task,
@@ -7475,11 +7628,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-promote2")
         cw_dir = _seed_plan_worktree(
             task, tmp_path / "wt-promote2", draft=_RECONCILED_DRAFT_BODY
@@ -7574,11 +7722,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-promote4")
         worktree = tmp_path / "wt-promote4"
         cw_dir = _seed_plan_worktree(task, worktree, plan=plan_body())
@@ -7627,11 +7770,6 @@ class TestApproveTicket:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id=session_id)
         if draft is not None or plan is not None:
             _seed_plan_worktree(
@@ -7998,8 +8136,8 @@ class TestApproveTicket:
     ) -> None:
         """Event-first ordering: a failed append aborts before persistence,
         leaving the row parked and the draft unpromoted."""
-        from cw.dev_queue import approval as approval_module
         from cw.dev_queue import approve_ticket
+        from cw.events import record_event as real_record_event
         from cw.exceptions import ApproveGateError
 
         task = self._arm_plan_pending(
@@ -8009,7 +8147,6 @@ class TestApproveTicket:
         assert task.worktree_path is not None
         cw_dir = task.worktree_path / ".cw"
         before = load_dev_queue().model_dump()
-        real_record_event = approval_module.record_event
 
         def _record(
             etype: OrchestratorEventType,
@@ -8057,7 +8194,7 @@ class TestApproveTicket:
             msg = "queue file unwritable"
             raise OSError(msg)
 
-        monkeypatch.setattr("cw.dev_queue.approval.save_dev_queue", _raise_save)
+        monkeypatch.setattr("cw.dev_queue.approval_audit.save_dev_queue", _raise_save)
 
         with pytest.raises(OSError, match="queue file unwritable"):
             approve_ticket("GEN-500", "genhealth")
@@ -8091,6 +8228,7 @@ class TestApproveScopeDrift:
         monkeypatch: pytest.MonkeyPatch,
         *,
         head: tuple[str | None, bool] = (_APPROVED_HEAD, True),
+        exists: tuple[bool | None, bool] = (None, True),
         status: QueueItemStatus = QueueItemStatus.BLOCKED_ON_USER,
         stage: Stage = Stage.IMPL,
         blocked_reason: str = "plan_scope_drift",
@@ -8119,6 +8257,10 @@ class TestApproveScopeDrift:
 
         monkeypatch.setattr(
             "cw.dev_queue.scope_drift.branch_head_sha_on_origin", _fake_head
+        )
+        monkeypatch.setattr(
+            "cw.dev_queue.scope_drift.branch_exists_on_origin",
+            lambda _branch, **_kwargs: exists,
         )
         monkeypatch.setattr(
             "cw.operator_identity.cached_gh_login", lambda: "test-operator"
@@ -8813,7 +8955,7 @@ class TestApproveScopeDrift:
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        kwargs: dict[str, object],
+        kwargs: _ScopeDriftSeed,
         match: str,
     ) -> None:
         """Precedence (#3772): status, stage, reason, empty list, then exact paths."""
@@ -9734,7 +9876,7 @@ class TestApproveMustFixOverride:
         worktree, verdict, _ = self._seed_confirm_park(
             tmp_config_dir, tmp_path, monkeypatch
         )
-        extra = (
+        extra: _FindingExtra = (
             {"outcome": "operator_action", "rationale": "needs an operator"}
             if reason == "operator_action"
             else {}
@@ -10123,10 +10265,10 @@ class TestApproveTicketLockedResolved:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         row_a = _make_blocked_task(stage=Stage.PLAN, session_id="sess0001")
         row_a.created_at = datetime(2026, 7, 1, tzinfo=UTC)
@@ -10620,10 +10762,10 @@ class TestApproveTicketLockedForceHold:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(spec=False, soundness=False),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-fh-4")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -10644,10 +10786,10 @@ class TestApproveTicketLockedForceHold:
         assert requeued["finalize_held"] is False
 
         # Now the reviewed-plan advance path.
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         advanced_task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-fh-5")
         save_dev_queue(DevQueueStore(tasks=[advanced_task]))
@@ -10755,7 +10897,7 @@ class TestApproveTicketLockedForceHold:
         from cw.models import OrchestratorEventType
 
         events = capture_events(
-            "cw.dev_queue.approval", OrchestratorEventType.SCOPE_ROUTING_DECISION
+            "cw.dev_queue.approval_audit", OrchestratorEventType.SCOPE_ROUTING_DECISION
         )
         self._arm_force_held_review_row(
             tmp_config_dir, tmp_path, "sess-fh-scope-2", scope_hint="large"
@@ -10798,7 +10940,7 @@ class TestApproveTicketLockedForceHold:
         from cw.models import OrchestratorEventType
 
         events = capture_events(
-            "cw.dev_queue.approval", OrchestratorEventType.SCOPE_ROUTING_DECISION
+            "cw.dev_queue.approval_audit", OrchestratorEventType.SCOPE_ROUTING_DECISION
         )
         self._arm_force_held_review_row(tmp_config_dir, tmp_path, "sess-fh-ev-1")
 
@@ -11003,6 +11145,182 @@ def _only_row() -> TicketTask:
     return next(t for t in load_dev_queue().tasks if t.ticket_id == "GEN-500")
 
 
+class TestStageStopRelease:
+    """#4420: ``approve`` releases one operator stop, and only a person can."""
+
+    @staticmethod
+    def _seed(
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        *,
+        stage: Stage = Stage.PLAN,
+        held: bool = True,
+        status: str = "stage_complete",
+        gates: tuple[str, ...] = ("impl_gate", "review_gate"),
+        **row: object,
+    ) -> None:
+        from cw.config import save_state
+        from cw.models import CwState
+
+        _write_client_yaml(
+            tmp_config_dir, tmp_path, extra=dict.fromkeys(gates, "manual")
+        )
+        task = _make_blocked_task(
+            stage=stage,
+            session_id="sess-stop",
+            disposition=STAGE_STOP_HELD_DISPOSITION if held else status,
+        )
+        save_dev_queue(DevQueueStore(tasks=[task.model_copy(update=row)]))
+        session = _make_session(session_id="sess-stop", last_result={"status": status})
+        save_state(CwState(sessions=[session]))
+
+    @pytest.fixture(autouse=True)
+    def _no_reviewed_plan(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """No plan carries review markers unless a test says so."""
+
+    def test_one_approve_releases_one_stop(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import approve_ticket
+        from cw.dispatch import apply_staged_decision
+
+        self._seed(tmp_config_dir, tmp_path)
+
+        result = approve_ticket("GEN-500", "genhealth")
+
+        assert (result["from_stage"], result["to_stage"]) == ("plan", "impl")
+        assert "stage_stop_held" not in result
+        row = _only_row()
+        assert (row.stage, row.status) == (Stage.IMPL, QueueItemStatus.PENDING)
+        # The next boundary has its own stop.
+        row.status = QueueItemStatus.RUNNING
+        apply_staged_decision(
+            row,
+            "stage_complete",
+            {"status": "stage_complete", "stage_reached": "stage2_impl"},
+            {"genhealth": get_client("genhealth")},
+        )
+        assert row.stage is Stage.IMPL
+        assert row.disposition == STAGE_STOP_HELD_DISPOSITION
+
+    def test_the_review_stop_is_released_too(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import approve_ticket
+
+        self._seed(tmp_config_dir, tmp_path, stage=Stage.IMPL)
+        assert approve_ticket("GEN-500", "genhealth")["to_stage"] == "review"
+        assert _only_row().stage is Stage.REVIEW
+
+    def test_a_held_plan_without_review_markers_advances(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        """The seam only holds results dispatch would have advanced, so sending
+        this row back for plan review would park it here again forever."""
+        from cw.dev_queue import approve_ticket
+
+        self._seed(tmp_config_dir, tmp_path, gates=("impl_gate",))
+        result = approve_ticket("GEN-500", "genhealth")
+        assert result["plan_requeued"] is False
+        assert _only_row().stage is Stage.IMPL
+
+    @pytest.mark.parametrize("gates", [("impl_gate",), ()], ids=["stop", "omitted"])
+    def test_an_unreviewed_plan_gate_still_goes_back_to_plan_review(
+        self, tmp_config_dir: Path, tmp_path: Path, gates: tuple[str, ...]
+    ) -> None:
+        from cw.dev_queue import approve_ticket
+
+        self._seed(
+            tmp_config_dir,
+            tmp_path,
+            held=False,
+            status="plan_pending_approval",
+            gates=gates,
+        )
+        result = approve_ticket("GEN-500", "genhealth")
+        assert result["plan_requeued"] is True
+        assert _only_row().stage is Stage.PLAN
+        assert _only_row().status is QueueItemStatus.PENDING
+
+    def test_a_pending_ledger_still_goes_back_to_plan(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import approve_ticket
+        from tests._shared.plan_ledger_builders import make_ledger_finding, seed_ledger
+
+        digest = seed_ledger(
+            make_ledger_finding(
+                original_severity="MUST_FIX", effective_severity="MUST_FIX"
+            ),
+            ticket_id="GEN-500",
+            client="genhealth",
+        )
+        self._seed(tmp_config_dir, tmp_path, plan_ledger_digest=digest)
+        result = approve_ticket("GEN-500", "genhealth")
+        assert result["plan_ledger_pending"] is True
+        assert result["plan_requeued"] is True
+        assert _only_row().stage is Stage.PLAN
+
+    def test_an_automatic_approve_changes_nothing(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        capture_events: Callable[..., list[CapturedEvent]],
+    ) -> None:
+        from cw.dev_queue import _approve_ticket_locked, dev_queue_lock
+
+        self._seed(tmp_config_dir, tmp_path, held=False, status="plan_pending_approval")
+        before = load_dev_queue()
+        audit = capture_events("cw.dev_queue.approval_audit")
+
+        with dev_queue_lock():
+            result = _approve_ticket_locked("GEN-500", "genhealth", plan_reviewed=True)
+
+        assert result == {
+            "from_stage": "plan",
+            "to_stage": "plan",
+            "ticket_id": "GEN-500",
+            "client": "genhealth",
+            "awaiting_signoff": False,
+            "plan_requeued": False,
+            "finalize_held": False,
+            "plan_approved_fingerprint": None,
+            "plan_promoted": False,
+            "body_drift_warning": None,
+            "review_approver_kind": None,
+            "review_approved_sha": None,
+            "stage_stop_held": True,
+        }
+        assert load_dev_queue() == before
+        assert audit == []
+
+    def test_a_plain_requeue_reruns_the_same_stage(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        self._seed(tmp_config_dir, tmp_path)
+        requeue_ticket("GEN-500", "genhealth")
+        assert _only_row().stage is Stage.PLAN
+        assert _only_row().status is QueueItemStatus.PENDING
+
+    def test_an_operator_requeue_to_the_stage_releases(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        self._seed(tmp_config_dir, tmp_path, stage=Stage.IMPL)
+        requeue_ticket(
+            "GEN-500", "genhealth", stage_override="review", operator_release=True
+        )
+        assert _only_row().stage is Stage.REVIEW
+
+    def test_the_refusal_names_the_disposition(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import approve_ticket
+
+        self._seed(tmp_config_dir, tmp_path, held=False, status="blocked")
+        with pytest.raises(ApproveGateError, match="'stage_stop_held'"):
+            approve_ticket("GEN-500", "genhealth")
+
+
 class TestReviewApprovalRecord:
     """#2767: a REVIEW-stage release records who approved which reviewed head."""
 
@@ -11046,9 +11364,9 @@ class TestReviewApprovalRecord:
             if event_type == OrchestratorEventType.SCOPE_ROUTING_DECISION:
                 raise OSError(message)
 
-        monkeypatch.setattr("cw.dev_queue.approval.record_event", _raise_event)
+        monkeypatch.setattr("cw.dev_queue.approval_audit.record_event", _raise_event)
 
-        with caplog.at_level(logging.WARNING, logger="cw.dev_queue.approval"):
+        with caplog.at_level(logging.WARNING, logger="cw.dev_queue.approval_audit"):
             result = approve_ticket("GEN-500", "genhealth")
 
         assert result["audit_event_recorded"] is False
@@ -11100,7 +11418,7 @@ class TestReviewApprovalRecord:
         from cw.dev_queue import _approve_ticket_locked, dev_queue_lock
 
         events = capture_events(
-            "cw.dev_queue.approval", OrchestratorEventType.SCOPE_ROUTING_DECISION
+            "cw.dev_queue.approval_audit", OrchestratorEventType.SCOPE_ROUTING_DECISION
         )
         _seed_gate_row(tmp_config_dir, tmp_path)
 
@@ -11126,7 +11444,7 @@ class TestReviewApprovalRecord:
         from cw.dev_queue import approve_ticket
 
         events = capture_events(
-            "cw.dev_queue.approval", OrchestratorEventType.SCOPE_ROUTING_DECISION
+            "cw.dev_queue.approval_audit", OrchestratorEventType.SCOPE_ROUTING_DECISION
         )
         _seed_gate_row(tmp_config_dir, tmp_path, signoff=True)
 
@@ -11168,12 +11486,12 @@ class TestReviewApprovalRecord:
         from cw.dev_queue import approve_ticket
 
         events = capture_events(
-            "cw.dev_queue.approval", OrchestratorEventType.SCOPE_ROUTING_DECISION
+            "cw.dev_queue.approval_audit", OrchestratorEventType.SCOPE_ROUTING_DECISION
         )
-        target = "cw.dev_queue.lifecycle.fetch_approved_plan_comment"
+        target = "cw.dev_queue.lifecycle._local_plan_body"
         plan_result: dict[str, object] = {"status": "plan_pending_approval"}
         for reviewed, disposition in ((False, "plan_requeued"), (True, "advanced")):
-            stub_fetch_plan(
+            stub_local_plan(
                 monkeypatch, plan_body(spec=reviewed, soundness=reviewed), target=target
             )
             events.clear()
@@ -11230,6 +11548,7 @@ class TestReviewApprovalRecord:
         from cw.exceptions import ApproveGateError
 
         events = capture_events("cw.dev_queue.approval")
+        audit_events = capture_events("cw.dev_queue.approval_audit")
         _seed_gate_row(
             tmp_config_dir,
             tmp_path,
@@ -11249,6 +11568,7 @@ class TestReviewApprovalRecord:
         assert t.stage == Stage.FINALIZE
         _assert_no_review_record(t)
         assert events == []
+        assert audit_events == []
 
 
 # ---------------------------------------------------------------------------
@@ -11289,15 +11609,8 @@ class TestRequeueTicket:
         from cw.dev_queue import requeue_ticket
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        # No worktree exists in this test, so the #1681 impl-bypass guard
-        # falls through to the tracker check -- stub it deterministically
-        # rather than let it hit a real (unstubbed) `gh` call.
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess9002")
+        store_plan_copy(task, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         result = requeue_ticket("GEN-500", "genhealth", stage_override="impl")
@@ -11357,17 +11670,11 @@ class TestRequeueTicket:
         from cw.dev_queue import requeue_ticket
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        # No worktree exists in this test; stub the tracker fallback the
-        # #1681 impl-bypass guard falls through to (see test above).
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         events = capture_events(
             "cw.dev_queue.lifecycle", OrchestratorEventType.TASK_STAGE_CHANGED
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-fwd1")
+        store_plan_copy(task, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         requeue_ticket("GEN-500", "genhealth", stage_override="impl")
@@ -11638,14 +11945,8 @@ class TestRequeueTicket:
         from cw.dev_queue import requeue_ticket
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        # No worktree exists in this test; stub the tracker fallback the
-        # #1681 impl-bypass guard falls through to.
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess9104")
+        store_plan_copy(task, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         result = requeue_ticket(
@@ -11669,14 +11970,6 @@ class TestRequeueTicket:
         from cw.dev_queue import requeue_ticket
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        # No worktree exists in this test; stub the tracker fallback the
-        # #1681 impl-bypass guard falls through to for the forward GEN-501
-        # call below (backward regress calls are unaffected by the guard).
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.REVIEW, session_id="sess9105")
         save_dev_queue(DevQueueStore(tasks=[task]))
 
@@ -11690,6 +11983,7 @@ class TestRequeueTicket:
         task2 = _make_blocked_task(
             ticket_id="GEN-501", stage=Stage.PLAN, session_id="sess9106"
         )
+        store_plan_copy(task2, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task2]))
         result2 = requeue_ticket("GEN-501", "genhealth", stage_override="impl")
         assert result2["regressed"] is False
@@ -12240,11 +12534,6 @@ class TestRequeueTicket:
             "cw.dev_queue.requeue.plan_guard.worktree_path_for",
             lambda _client, _branch: missing_wt,
         )
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-1")
         save_dev_queue(DevQueueStore(tasks=[task]))
 
@@ -12286,11 +12575,6 @@ class TestRequeueTicket:
             "cw.dev_queue.requeue.plan_guard._checked_out_branch",
             lambda _wt_path: "some-other-branch",
         )
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-2")
         save_dev_queue(DevQueueStore(tasks=[task]))
 
@@ -12319,11 +12603,6 @@ class TestRequeueTicket:
             "cw.dev_queue.requeue.plan_guard._checked_out_branch",
             lambda _wt_path: branch,
         )
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-3")
         save_dev_queue(DevQueueStore(tasks=[task]))
 
@@ -12336,9 +12615,7 @@ class TestRequeueTicket:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Reused worktree with a validly-marked .cw/plan.md -> succeeds, and
-        the tracker network call is never made (common reused-worktree path
-        must stay zero-network-cost)."""
+        """Reused worktree with a validly-marked .cw/plan.md -> succeeds."""
         from cw.dev_queue import requeue_ticket
 
         _write_client_yaml(tmp_config_dir, tmp_path)
@@ -12355,15 +12632,6 @@ class TestRequeueTicket:
             "cw.dev_queue.requeue.plan_guard._checked_out_branch",
             lambda _wt_path: branch,
         )
-
-        def _fail_if_called(_ticket_id: str, **_kwargs: object) -> str | None:
-            msg = "fetch_approved_plan_comment must not be called on the local-hit path"
-            raise AssertionError(msg)
-
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-            _fail_if_called,
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-4")
         save_dev_queue(DevQueueStore(tasks=[task]))
 
@@ -12371,14 +12639,14 @@ class TestRequeueTicket:
 
         assert result["to_stage"] == "impl"
 
-    def test_requeue_stage_impl_bypass_tracker_fallback_recovers_succeeds(
+    def test_requeue_stage_impl_bypass_reads_the_durable_copy(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """No local worktree, but the tracker carries a reviewed plan comment
-        -> the tracker-fallback recovers it and the requeue succeeds."""
+        """No local worktree, but the row is bound to a signed durable copy
+        -> the guard reads it and the requeue succeeds."""
         from cw.dev_queue import requeue_ticket
 
         _write_client_yaml(tmp_config_dir, tmp_path)
@@ -12387,27 +12655,21 @@ class TestRequeueTicket:
             "cw.dev_queue.requeue.plan_guard.worktree_path_for",
             lambda _client, _branch: missing_wt,
         )
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-5")
+        store_plan_copy(task, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         result = requeue_ticket("GEN-500", "genhealth", stage_override="impl")
 
         assert result["to_stage"] == "impl"
 
-    def test_requeue_stage_impl_bypass_tracker_unmarked_comment_raises(
+    def test_requeue_stage_impl_bypass_unsigned_copy_raises(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A tracker comment with no signoff markers doesn't count as reviewed
-        -- proves the guard uses _plan_body_signoff_ok, not a bare "comment
-        exists" check."""
+        """A copy with a missing signoff marker doesn't count as reviewed."""
         from cw.dev_queue import requeue_ticket
         from cw.exceptions import RequeueStageError
 
@@ -12417,78 +12679,40 @@ class TestRequeueTicket:
             "cw.dev_queue.requeue.plan_guard.worktree_path_for",
             lambda _client, _branch: missing_wt,
         )
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(spec=False),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-6")
+        store_plan_copy(task, plan_body(spec=False))
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         with pytest.raises(RequeueStageError):
             requeue_ticket("GEN-500", "genhealth", stage_override="impl")
 
-    # -- #1906: honest tracker gate for the impl-bypass plan-availability
-    # guard -- fetch_approved_plan_comment is GitHub-only; skip the call
-    # (and the misleading "was found on the tracker" claim) when the
-    # resolved tracker is positively known to be non-GitHub. -------------
-
-    def _assert_fetch_approved_plan_comment_not_called(
-        self, _ticket_id: str, **_kwargs: object
-    ) -> str | None:
-        msg = (
-            "fetch_approved_plan_comment must not be called for a"
-            " known non-GitHub tracker"
-        )
-        raise AssertionError(msg)
-
-    def test_requeue_stage_impl_bypass_honest_for_non_github_tracker(
+    def test_requeue_stage_impl_bypass_ignores_a_signed_tracker_comment(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A Linear-tracked client's impl-bypass guard never calls the
-        GitHub-only fetch_approved_plan_comment -- it isn't the right
-        tracker to ask -- and the resulting refusal message must not claim
-        the tracker was checked for a reviewed plan comment, since it
-        wasn't."""
+        """#4654: a signed plan comment with no file and no copy releases nothing."""
         from cw.dev_queue import requeue_ticket
         from cw.exceptions import RequeueStageError
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        _write_project_config_yaml(
-            tmp_path / "ws", "tracking:\n  primary:\n    system: linear\n"
-        )
-        missing_wt = tmp_path / "no-such-worktree"
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.worktree_path_for",
-            lambda _client, _branch: missing_wt,
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-            self._assert_fetch_approved_plan_comment_not_called,
-        )
+        stub_signed_tracker_comment(monkeypatch)
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-7a")
         save_dev_queue(DevQueueStore(tasks=[task]))
 
-        with pytest.raises(RequeueStageError) as exc_info:
+        with pytest.raises(RequeueStageError):
             requeue_ticket("GEN-500", "genhealth", stage_override="impl")
 
-        msg = str(exc_info.value)
-        assert "was found on the tracker" not in msg
-        assert "linear" in msg
-        assert "GEN-500" in msg
+        assert load_dev_queue().tasks[0].stage == Stage.PLAN
 
-    def test_requeue_stage_impl_bypass_github_tracker_message_unchanged(
+    def test_requeue_stage_impl_bypass_refusal_message(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Regression: a github-issues (or unconfigured) tracker's refusal
-        message is byte-identical to the pre-#1906 text -- the GitHub/
-        default path is untouched."""
+        """One refusal for every tracker: it names the file and the copy only."""
         from cw.dev_queue import requeue_ticket
         from cw.dev_queue.lifecycle import _PLAN_SOUNDNESS_MARKER, _PLAN_SPEC_MARKER
         from cw.exceptions import RequeueStageError
@@ -12498,11 +12722,6 @@ class TestRequeueTicket:
         monkeypatch.setattr(
             "cw.dev_queue.requeue.plan_guard.worktree_path_for",
             lambda _client, _branch: missing_wt,
-        )
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-7c")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -12514,10 +12733,10 @@ class TestRequeueTicket:
         expected = (
             f"Cannot requeue ticket 'GEN-500' to stage 'impl':"
             f" no approved plan is available. '{wt_path / '.cw' / 'plan.md'}'"
-            " is missing or stale, and no reviewed plan comment"
-            f" ('{_PLAN_SPEC_MARKER}' + '{_PLAN_SOUNDNESS_MARKER}')"
-            " was found on the tracker. Let Stage 1 (plan) run and post its"
-            " approved plan first, or requeue at --stage plan instead."
+            " and cw's plan copy are missing, stale or not signed off"
+            f" ('{_PLAN_SPEC_MARKER}' + '{_PLAN_SOUNDNESS_MARKER}')."
+            " Let Stage 1 (plan) run and sign its plan"
+            " first, or requeue at --stage plan instead."
             " To re-run planning:"
             " `cw dev-queue requeue GEN-500 -c genhealth --stage plan`."
         )
@@ -12587,186 +12806,6 @@ class TestRequeueTicket:
             "GEN-504", "genhealth", stage_override="finalize"
         )
         assert result_finalize["to_stage"] == "finalize"
-
-    # -- #1286: allow_tracker_fallback -- lets the automatic dispatch-time
-    # caller (claim.py) skip the network-bound tracker fallback while leaving
-    # the manual CLI's default behavior byte-identical. -------------------
-
-    def test_impl_bypass_plan_available_no_tracker_fallback_skips_network_on_local_miss(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """No worktree/plan.md locally, allow_tracker_fallback=False -> the
-        tracker (resolve_tracker + fetch_approved_plan_comment) is never
-        consulted at all -- the whole point of the flag on dispatch's hot
-        per-claim path."""
-        from cw.config import get_client
-        from cw.dev_queue.requeue import (
-            _impl_bypass_plan_available,
-            _ImplBypassPlanCheck,
-        )
-
-        _write_client_yaml(tmp_config_dir, tmp_path)
-        wt_path = tmp_path / "reused-worktree"
-        wt_path.mkdir()
-        branch = "dev/GEN-500"
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.worktree_path_for",
-            lambda _client, _branch: wt_path,
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard._checked_out_branch",
-            lambda _wt_path: branch,
-        )
-
-        def _fail_if_called(*_args: object, **_kwargs: object) -> str | None:
-            msg = "resolve_tracker/fetch_approved_plan_comment must not be called"
-            raise AssertionError(msg)
-
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.resolve_tracker", _fail_if_called
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-            _fail_if_called,
-        )
-        task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-9a")
-        client_cfg = get_client("genhealth")
-
-        result = _impl_bypass_plan_available(
-            task, client_cfg, allow_tracker_fallback=False
-        )
-
-        assert result == _ImplBypassPlanCheck(
-            False, tracker_checked=False, tracker=None
-        )
-
-    def test_impl_bypass_plan_available_default_still_falls_back_to_tracker(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """No allow_tracker_fallback arg at all -> default (True) preserves the
-        existing manual-CLI behavior: the tracker fallback still runs and can
-        recover an approved plan comment."""
-        from cw.config import get_client
-        from cw.dev_queue.requeue import _impl_bypass_plan_available
-
-        _write_client_yaml(tmp_config_dir, tmp_path)
-        wt_path = tmp_path / "reused-worktree"
-        wt_path.mkdir()
-        branch = "dev/GEN-500"
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.worktree_path_for",
-            lambda _client, _branch: wt_path,
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard._checked_out_branch",
-            lambda _wt_path: branch,
-        )
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
-        task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-9b")
-        client_cfg = get_client("genhealth")
-
-        result = _impl_bypass_plan_available(task, client_cfg)
-
-        assert result.available is True
-        assert result.tracker_checked is True
-
-    def test_impl_bypass_plan_available_scopes_tracker_fetch_to_client_repo(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """The tracker fallback reads the ticket's own client repo, not ambient
-        CWD (#2884): the cwd passed is ``_git_dir(client_cfg)``."""
-        from cw.config import get_client
-        from cw.dev_queue.requeue import _impl_bypass_plan_available
-        from cw.worktree import _git_dir
-
-        _write_client_yaml(tmp_config_dir, tmp_path)
-        wt_path = tmp_path / "reused-worktree"
-        wt_path.mkdir()
-        repo_path = tmp_path / "client-repo"
-        repo_path.mkdir()
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.worktree_path_for",
-            lambda _client, _branch: wt_path,
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard._checked_out_branch",
-            lambda _wt_path: "dev/GEN-500",
-        )
-        seen_cwds: list[Path | None] = []
-
-        def _fake_fetch(_ticket_id: str, *, cwd: Path | None = None) -> str:
-            seen_cwds.append(cwd)
-            return plan_body()
-
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment", _fake_fetch
-        )
-        task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-cwd")
-        client_cfg = get_client("genhealth").model_copy(update={"repo_path": repo_path})
-
-        result = _impl_bypass_plan_available(task, client_cfg)
-
-        assert result.tracker_checked is True
-        assert seen_cwds == [_git_dir(client_cfg)]
-        assert seen_cwds == [repo_path]
-
-    def test_impl_bypass_plan_available_local_hit_ignores_fallback_flag(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """A valid signed-off .cw/plan.md is present -> the local-hit fast path
-        returns True and never consults the tracker, regardless of
-        allow_tracker_fallback -- the flag only affects the fallback, not the
-        local-hit short-circuit."""
-        from cw.config import get_client
-        from cw.dev_queue.requeue import _impl_bypass_plan_available
-
-        _write_client_yaml(tmp_config_dir, tmp_path)
-        wt_path = tmp_path / "reused-worktree"
-        cw_dir = wt_path / ".cw"
-        cw_dir.mkdir(parents=True)
-        (cw_dir / "plan.md").write_text(plan_body(), encoding="utf-8")
-        branch = "dev/GEN-500"
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.worktree_path_for",
-            lambda _client, _branch: wt_path,
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard._checked_out_branch",
-            lambda _wt_path: branch,
-        )
-
-        def _fail_if_called(_ticket_id: str, **_kwargs: object) -> str | None:
-            msg = "fetch_approved_plan_comment must not be called on the local-hit path"
-            raise AssertionError(msg)
-
-        monkeypatch.setattr(
-            "cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-            _fail_if_called,
-        )
-        task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-bypass-9c")
-        client_cfg = get_client("genhealth")
-
-        result = _impl_bypass_plan_available(
-            task, client_cfg, allow_tracker_fallback=False
-        )
-
-        assert result.available is True
 
     # -- #2695: reset_attempts -------------------------------------------------
 
@@ -13464,7 +13503,7 @@ _PRECHECK_REFUSALS: list[
         "RequeueStageError",
     ),
     (
-        QueueItemStatus.PENDING,
+        QueueItemStatus.COMPLETED,
         Stage.REVIEW,
         {"stage_override": "impl", "allow_regress": True},
         "RequeueStageError",
@@ -13574,7 +13613,8 @@ class TestPrecheckRequeue:
         monkeypatch.setattr("cw.dev_queue.requeue.core.record_event", _no_event)
         self._seed(tmp_config_dir, tmp_path, status, Stage.REVIEW)
         before = load_dev_queue().model_dump()
-        flags = {flag: True} if flag is not None else {}
+        # *flag* is one of the opt-in names this case is parametrized with.
+        flags = cast("_TerminalOptIns", {flag: True} if flag is not None else {})
 
         precheck_requeue(
             "GEN-500",
@@ -13799,11 +13839,6 @@ class TestRequeueReviewDeliveryDegrade:
 
         _write_client_yaml(tmp_config_dir, tmp_path)
         _stub_review_backend(monkeypatch, _SYNTHETIC_BACKEND, "linear")
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         events = capture_events(
             "cw.dev_queue.requeue.core",
             OrchestratorEventType.REQUEUE_REVIEW_DELIVERY_DEGRADED,
@@ -13811,6 +13846,7 @@ class TestRequeueReviewDeliveryDegrade:
         task_impl = _make_blocked_task(
             ticket_id="GEN-510", stage=Stage.PLAN, session_id="sess-degrade-7a"
         )
+        store_plan_copy(task_impl, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task_impl]))
         assert (
             requeue_ticket("GEN-510", "genhealth", stage_override="impl")["to_stage"]
@@ -14555,10 +14591,10 @@ class TestCLIApprove:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess7001")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -14618,11 +14654,6 @@ class TestCLIApprove:
         runner = CliRunner()
 
         # Case 1: unreviewed plan -> plan_requeued=True, echoed re-queue message.
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-evt1")
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(
@@ -14648,12 +14679,17 @@ class TestCLIApprove:
             " — re-queued at plan stage to run Plan Quality Review."
             " Re-run auto-dev-plan (or dispatch) to proceed."
         ) in result.output
+        assert (
+            "accepts it only while that draft's fingerprint is unchanged. A changed"
+            " draft re-parks plan_pending_approval"
+        ) in result.output
+        assert "operator comment" not in result.output
 
         # Case 2: reviewed plan -> plan_requeued=False, ordinary advance message.
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         task2 = _make_blocked_task(
             ticket_id="GEN-501", stage=Stage.PLAN, session_id="sess-evt2"
@@ -14687,11 +14723,6 @@ class TestCLIApprove:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess7101")
         cw_dir = _seed_plan_worktree(
             task,
@@ -14733,11 +14764,6 @@ class TestCLIApprove:
         from cw.models import CwState
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess7102")
         worktree = tmp_path / "wt-cli-fail"
         cw_dir = _seed_plan_worktree(task, worktree, plan=plan_body())
@@ -14787,6 +14813,47 @@ class TestCLIRequeue:
         t = next(t for t in store.tasks if t.ticket_id == "GEN-500")
         assert t.status == QueueItemStatus.PENDING
 
+    def test_requeue_releases_a_pre_upgrade_engine_park(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        """A row parked review_engine_modified before the park was removed.
+
+        It still carries the old ``review_engine_allows`` list. A plain requeue
+        releases it to PENDING at REVIEW, and the save drops the old key.
+        """
+        from cw.config import dev_queue_file
+
+        _write_client_yaml(tmp_config_dir, tmp_path)
+        task = _make_blocked_task(
+            stage=Stage.REVIEW,
+            session_id="sess-eng",
+            disposition="review_engine_modified",
+            blocked_reason="review_engine_modified",
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        path = dev_queue_file()
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["tasks"][0]["review_engine_allows"] = [
+            {
+                "head_sha": "a" * 40,
+                "actor": "octocat",
+                "reason": "reviewed",
+                "recorded_at": "2026-01-01T00:00:00Z",
+            }
+        ]
+        path.write_text(json.dumps(raw), encoding="utf-8")
+
+        result = CliRunner().invoke(
+            main, ["dev-queue", "requeue", "GEN-500", "--client", "genhealth"]
+        )
+
+        assert result.exit_code == 0, result.output
+        t = next(t for t in load_dev_queue().tasks if t.ticket_id == "GEN-500")
+        assert t.status == QueueItemStatus.PENDING
+        assert t.stage == Stage.REVIEW
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert "review_engine_allows" not in saved["tasks"][0]
+
     def test_requeue_with_forward_stage(
         self,
         tmp_config_dir: Path,
@@ -14795,14 +14862,8 @@ class TestCLIRequeue:
     ) -> None:
         """--stage impl from plan advances forward."""
         _write_client_yaml(tmp_config_dir, tmp_path)
-        # No worktree exists in this test; stub the tracker fallback the
-        # #1681 impl-bypass guard falls through to.
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess6002")
+        store_plan_copy(task, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         runner = CliRunner()
@@ -14927,11 +14988,6 @@ class TestCLIRequeue:
         monkeypatch.setattr(
             "cw.dev_queue.requeue.plan_guard.worktree_path_for",
             lambda _client, _branch: missing_wt,
-        )
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
         )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-cli-bypass")
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -15099,14 +15155,8 @@ class TestCLIRequeue:
     ) -> None:
         """Plain forward requeue omits the regress_attempts key entirely."""
         _write_client_yaml(tmp_config_dir, tmp_path)
-        # No worktree exists in this test; stub the tracker fallback the
-        # #1681 impl-bypass guard falls through to.
-        stub_fetch_plan(
-            monkeypatch,
-            plan_body(),
-            target="cw.dev_queue.requeue.plan_guard.fetch_approved_plan_comment",
-        )
         task = _make_blocked_task(stage=Stage.PLAN, session_id="sess6105")
+        store_plan_copy(task, plan_body())
         save_dev_queue(DevQueueStore(tasks=[task]))
 
         captured: list[dict[str, object]] = []
@@ -15630,10 +15680,10 @@ class TestCLIApproveRoutedOrphan:
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         world = _seed_cli_orphan(tmp_config_dir, tmp_path, monkeypatch)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         pending_copy = world.task.model_copy(update={"status": QueueItemStatus.PENDING})
         reason = resolve_occupied_ticket_ids(
@@ -15667,10 +15717,10 @@ class TestCLIApproveRoutedOrphan:
         shape: str,
     ) -> None:
         world = _seed_cli_orphan(tmp_config_dir, tmp_path, monkeypatch)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         approved = capture_events(
             "cw.cli.dev_queue.approve", OrchestratorEventType.TICKET_APPROVED
@@ -15701,10 +15751,10 @@ class TestCLIApproveRoutedOrphan:
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         world = _seed_cli_orphan(tmp_config_dir, tmp_path, monkeypatch)
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         _write_agent_spawn_stamp(
             world.worktree,
@@ -15776,10 +15826,10 @@ class TestCLIApproveRoutedOrphan:
             session_id=_ORPHAN_ID,
         )
         save_dev_queue(DevQueueStore(tasks=[world.task, other]))
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
 
         result = _invoke("approve")
@@ -16146,6 +16196,24 @@ class TestCLIDevQueueDrain:
         assert result.exit_code == 0, result.output
         assert "No held tickets to drain" in result.output
 
+    @pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["drain", "dry-run"])
+    def test_drain_never_releases_a_stage_stop(
+        self, tmp_config_dir: Path, tmp_path: Path, flags: tuple[str, ...]
+    ) -> None:
+        """#4420: a stop is released one ticket at a time, never in a batch."""
+        _write_client_yaml(tmp_config_dir, tmp_path)
+        task = _make_blocked_task(disposition=STAGE_STOP_HELD_DISPOSITION)
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        before = load_dev_queue()
+
+        result = CliRunner().invoke(
+            main, ["dev-queue", "drain", "--held", "--client", "genhealth", *flags]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "No held tickets to drain for genhealth." in result.output
+        assert load_dev_queue() == before
+
     def test_drain_lane_filter(self, tmp_config_dir: Path, tmp_path: Path) -> None:
         from cw.dev_queue import AWAITING_OPERATOR_DISPOSITION
 
@@ -16492,7 +16560,7 @@ class TestTransitionTaskStatus:
                 client="genhealth",
                 status=QueueItemStatus.PENDING,
                 stale_gate_detected_at=datetime.now(UTC),
-                blocked_on_pr=42,
+                blocked_on_pr=PrRef(number=42),
             )
             transition_task_status(task, status)
             assert task.stale_gate_detected_at is None, (
@@ -16981,25 +17049,12 @@ class TestHoldAwareDisposition:
 
         assert AWAITING_OPERATOR_DISPOSITION == "awaiting_operator"
 
-    def test_review_engine_modified_reason_returns_its_own_disposition(self) -> None:
-        """#3039: the engine park maps to its own disposition, not a hold."""
-        from cw.dev_queue import HOLD_DISPOSITIONS, REVIEW_ENGINE_MODIFIED_DISPOSITION
-
-        assert (
-            self._derive("blocked", "review_engine_modified")
-            == "review_engine_modified"
-            == REVIEW_ENGINE_MODIFIED_DISPOSITION
-        )
-        assert REVIEW_ENGINE_MODIFIED_DISPOSITION not in HOLD_DISPOSITIONS
-        assert len(HOLD_DISPOSITIONS) == 2
-
     def test_review_engine_unsupported_reason_returns_its_own_disposition(
         self,
     ) -> None:
         """#3216: the unsupported-backend park maps to its own disposition."""
         from cw.dev_queue import (
             HOLD_DISPOSITIONS,
-            REVIEW_ENGINE_MODIFIED_DISPOSITION,
             REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
         )
 
@@ -17009,9 +17064,6 @@ class TestHoldAwareDisposition:
             == REVIEW_ENGINE_UNSUPPORTED_DISPOSITION
         )
         assert REVIEW_ENGINE_UNSUPPORTED_DISPOSITION not in HOLD_DISPOSITIONS
-        assert (
-            REVIEW_ENGINE_UNSUPPORTED_DISPOSITION != REVIEW_ENGINE_MODIFIED_DISPOSITION
-        )
         assert len(HOLD_DISPOSITIONS) == 2
 
     def test_gate_timeout_reason_returns_its_own_disposition(self) -> None:
@@ -17038,6 +17090,35 @@ class TestHoldAwareDisposition:
         assert len(HOLD_DISPOSITIONS) == 2
         assert GATE_TIMEOUT_DISPOSITION not in DRAIN_DISPOSITIONS
         assert GATE_TIMEOUT_BLOCKER_REASON not in OPERATOR_UNAVAILABLE_BLOCKER_REASONS
+
+    def test_gate_not_run_reason_returns_its_own_disposition(self) -> None:
+        """A gate job that was not run maps to its own disposition.
+
+        Like gate_timeout: not a hold, not a drain, not an operator-unavailable
+        reason, and distinct from the gate_timeout disposition stored rows keep.
+        """
+        from cw.auto_dev_result import (
+            GATE_NOT_RUN_BLOCKER_REASON,
+            OPERATOR_UNAVAILABLE_BLOCKER_REASONS,
+        )
+        from cw.dev_queue import (
+            DRAIN_DISPOSITIONS,
+            GATE_NOT_RUN_DISPOSITION,
+            GATE_TIMEOUT_DISPOSITION,
+            HOLD_DISPOSITIONS,
+        )
+
+        assert (
+            self._derive("blocked", GATE_NOT_RUN_BLOCKER_REASON)
+            == GATE_NOT_RUN_DISPOSITION
+            == "gate_not_run"
+        )
+        not_run: str = GATE_NOT_RUN_DISPOSITION
+        assert not_run != GATE_TIMEOUT_DISPOSITION
+        assert GATE_NOT_RUN_DISPOSITION not in HOLD_DISPOSITIONS
+        assert len(HOLD_DISPOSITIONS) == 2
+        assert GATE_NOT_RUN_DISPOSITION not in DRAIN_DISPOSITIONS
+        assert GATE_NOT_RUN_BLOCKER_REASON not in OPERATOR_UNAVAILABLE_BLOCKER_REASONS
 
     def test_awaiting_ci_evidence_reason_returns_its_own_disposition(self) -> None:
         """#3618: the CI-evidence park maps to its own disposition.
@@ -17413,7 +17494,7 @@ class TestStageRegress:
 
         # Ordinary forward advance (approve_ticket's path): PLAN -> IMPL.
         task.status = QueueItemStatus.RUNNING
-        _advance_task_pointer(task, stages)
+        _advance_task_pointer(task, stages, client=no_stop_client())
 
         assert task.stage == Stage.IMPL
         # Cumulative counter correctly still nonzero (bounds FINALIZE self-heal).
@@ -17517,7 +17598,7 @@ class TestStageHighWaterStamping:
 
         stages = [Stage.HARDEN, Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE]
         task = _make_stage_task(stage=Stage.HARDEN, stage_high_water=None)
-        _advance_task_pointer(task, stages)
+        _advance_task_pointer(task, stages, client=no_stop_client())
         assert task.stage_high_water == Stage.PLAN
 
     def test_advance_harden_plan_impl_sets_high_water_to_impl(self) -> None:
@@ -17525,9 +17606,9 @@ class TestStageHighWaterStamping:
 
         stages = [Stage.HARDEN, Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE]
         task = _make_stage_task(stage=Stage.HARDEN, stage_high_water=None)
-        _advance_task_pointer(task, stages)  # HARDEN -> PLAN
+        _advance_task_pointer(task, stages, client=no_stop_client())  # HARDEN -> PLAN
         task.status = QueueItemStatus.RUNNING
-        _advance_task_pointer(task, stages)  # PLAN -> IMPL
+        _advance_task_pointer(task, stages, client=no_stop_client())  # PLAN -> IMPL
         assert task.stage_high_water == Stage.IMPL
 
     def test_advance_does_not_lower_high_water(self) -> None:
@@ -17535,7 +17616,7 @@ class TestStageHighWaterStamping:
 
         stages = [Stage.HARDEN, Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE]
         task = _make_stage_task(stage=Stage.HARDEN, stage_high_water=Stage.REVIEW)
-        _advance_task_pointer(task, stages)  # HARDEN -> PLAN
+        _advance_task_pointer(task, stages, client=no_stop_client())  # HARDEN -> PLAN
         assert task.stage_high_water == Stage.REVIEW
 
     def test_stage_regress_leaves_high_water_unchanged(self) -> None:
@@ -17562,6 +17643,7 @@ class TestStageHighWaterStamping:
             stage_override="harden",
             client_cfg=client_cfg,
             allow_regress=True,
+            operator_release=True,
         )
         assert task.stage_high_water == Stage.IMPL
 
@@ -17581,6 +17663,7 @@ class TestStageHighWaterStamping:
             stage_override="review",
             client_cfg=client_cfg,
             allow_regress=False,
+            operator_release=True,
         )
         assert task.stage_high_water == Stage.REVIEW
 
@@ -17600,6 +17683,7 @@ class TestStageHighWaterStamping:
             stage_override="review",
             client_cfg=client_cfg,
             allow_regress=False,
+            operator_release=True,
         )
         assert task.stage_high_water == Stage.FINALIZE
 
@@ -17669,7 +17753,7 @@ class TestStampSalvageStage:
         task = _make_stage_task(stage=Stage.HARDEN, stage_high_water=None)
         for _ in range(len(stages) - 1):
             task.status = QueueItemStatus.RUNNING
-            _advance_task_pointer(task, stages)
+            _advance_task_pointer(task, stages, client=no_stop_client())
         assert task.stage == Stage.FINALIZE
         assert task.stage_high_water == Stage.FINALIZE
 
@@ -17821,7 +17905,13 @@ class TestRegisterOrAdoptWatchedPr:
             update={"status": existing_status}
         )
         save_dev_queue(DevQueueStore(watched_prs=[existing]))
-        hold_hit = _watch_collision(load_dev_queue(), "foo/bar", 70, incoming_client)
+        # The no-client case is outside the hold path's signature; the shared
+        # predicate it forwards to accepts None, which is what this case pins.
+        collision = cast(
+            "Callable[[DevQueueStore, str, int, str | None], WatchedPr | None]",
+            _watch_collision,
+        )
+        hold_hit = collision(load_dev_queue(), "foo/bar", 70, incoming_client)
         result = register_or_adopt_watched_pr(self._watched(incoming_client))
         assert (result == "collision") is expect_collision
         assert (hold_hit is not None) is expect_collision
@@ -17921,7 +18011,7 @@ class TestUnproductiveAttempts:
         assert task.unproductive_attempts == 0
 
     def test_schema_version_bumped_to_32(self) -> None:
-        assert DEV_QUEUE_SCHEMA_VERSION == 66
+        assert DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_migrate_fills_unproductive_attempts_default(self) -> None:
         """migrate_dev_queue fills unproductive_attempts=0 on legacy rows (v32)."""
@@ -18072,7 +18162,9 @@ class TestUnproductiveAttempts:
             status=QueueItemStatus.RUNNING,
             stage=Stage.PLAN,
         )
-        _advance_task_pointer(task, [Stage.PLAN, Stage.IMPL, Stage.REVIEW])
+        _advance_task_pointer(
+            task, [Stage.PLAN, Stage.IMPL, Stage.REVIEW], client=no_stop_client()
+        )
         assert task.unproductive_attempts == 0
         assert task.stage == Stage.IMPL
 
@@ -18084,7 +18176,9 @@ class TestUnproductiveAttempts:
             stage=Stage.PLAN,
             unproductive_attempts=3,
         )
-        _advance_task_pointer(task, [Stage.PLAN, Stage.IMPL, Stage.REVIEW])
+        _advance_task_pointer(
+            task, [Stage.PLAN, Stage.IMPL, Stage.REVIEW], client=no_stop_client()
+        )
         assert task.unproductive_attempts == 3
 
     def test_stage_regress_never_charges(self) -> None:
@@ -18119,13 +18213,6 @@ class TestUnproductiveAttempts:
 
 
 _LINEAR_PROJECT_CONFIG = "tracking:\n  primary:\n    system: linear\n"
-
-
-def _assert_fetch_not_called(_ticket_id: str, **_kwargs: object) -> str | None:
-    msg = (
-        "fetch_approved_plan_comment must not be called for a known non-GitHub tracker"
-    )
-    raise AssertionError(msg)
 
 
 def _seed_plan_pending(
@@ -18224,7 +18311,7 @@ class TestPlanApprovedAtStamp:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["plan_approved_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_migrate_preserves_plan_approved_at_idempotently(self) -> None:
         """A recorded approval survives a second migration pass."""
@@ -18259,11 +18346,6 @@ class TestPlanApprovedAtStamp:
         that is exactly the round the re-dispatched plan stage must see it."""
         from cw.dev_queue import approve_ticket
 
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-stamp1")
 
         result = approve_ticket("GEN-500", "genhealth")
@@ -18278,10 +18360,10 @@ class TestPlanApprovedAtStamp:
     ) -> None:
         from cw.dev_queue import approve_ticket
 
-        stub_fetch_plan(
+        stub_local_plan(
             monkeypatch,
             plan_body(),
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
+            target="cw.dev_queue.lifecycle._local_plan_body",
         )
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-stamp2")
 
@@ -18334,7 +18416,7 @@ class TestAdvisoryNoteMigration:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["advisory_note"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_migrate_preserves_advisory_note_idempotently(self) -> None:
         """A recorded advisory_note survives a second migration pass."""
@@ -18376,7 +18458,7 @@ class TestAdvisoryNoteMigration:
 
         store = load_dev_queue()
 
-        assert store.schema_version == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert store.schema_version == DEV_QUEUE_SCHEMA_VERSION == 71
         assert store.tasks[0].advisory_note is None
 
 
@@ -18407,7 +18489,7 @@ class TestUsageLimitActMigration:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["usage_limit_act"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_migrate_preserves_usage_limit_act_idempotently(self) -> None:
         """An intent already on the row survives a second migration pass."""
@@ -18449,7 +18531,7 @@ class TestUsageLimitActMigration:
 
         store = load_dev_queue()
 
-        assert store.schema_version == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert store.schema_version == DEV_QUEUE_SCHEMA_VERSION == 71
         assert store.tasks[0].usage_limit_act is None
 
     def test_v39_row_with_codex_orphan_link_migrates_to_v41(
@@ -18478,7 +18560,7 @@ class TestUsageLimitActMigration:
 
         migrated = migrate_dev_queue(json.loads(json.dumps(v39_data)))
         task_raw = migrated["tasks"][0]
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
         assert task_raw["usage_limit_act"] is None
         assert task_raw["codex_orphan_session_id"] == "sess-orphan"
         assert task_raw["codex_orphan_rescan_next_eligible_at"] == (
@@ -18489,7 +18571,7 @@ class TestUsageLimitActMigration:
         dev_queue_file().write_text(json.dumps(v39_data))
         store = load_dev_queue()
         task = store.tasks[0]
-        assert store.schema_version == 66
+        assert store.schema_version == 71
         assert task.usage_limit_act is None
         assert task.codex_orphan_session_id == "sess-orphan"
         assert task.codex_orphan_rescan_next_eligible_at == datetime(
@@ -18589,7 +18671,7 @@ class TestCodexOrphanLinkMigration:
         task_raw = migrated["tasks"][0]
         assert task_raw["codex_orphan_session_id"] is None
         assert task_raw["codex_orphan_rescan_next_eligible_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_migrate_preserves_a_recorded_link_idempotently(self) -> None:
         raw: dict[str, object] = {
@@ -18634,7 +18716,7 @@ class TestCodexOrphanLinkMigration:
 
         store = load_dev_queue()
 
-        assert store.schema_version == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert store.schema_version == DEV_QUEUE_SCHEMA_VERSION == 71
         assert store.tasks[0].codex_orphan_session_id is None
         assert store.tasks[0].codex_orphan_rescan_next_eligible_at is None
 
@@ -18660,13 +18742,13 @@ class TestV59TotalTokens:
         }
 
         migrated = migrate_dev_queue(json.loads(json.dumps(v58_data)))
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
         assert "total_tokens" not in migrated["tasks"][0]
 
         dev_queue_file().parent.mkdir(parents=True, exist_ok=True)
         dev_queue_file().write_text(json.dumps(v58_data))
         store = load_dev_queue()
-        assert store.schema_version == 66
+        assert store.schema_version == 71
         assert store.tasks[0].total_tokens is None
 
     def test_total_tokens_round_trips_through_save_and_load(self) -> None:
@@ -18698,13 +18780,13 @@ class TestV58LaunchMarker:
         }
 
         migrated = migrate_dev_queue(json.loads(json.dumps(v57_data)))
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
         assert "launch_marker" not in migrated["tasks"][0]
 
         dev_queue_file().parent.mkdir(parents=True, exist_ok=True)
         dev_queue_file().write_text(json.dumps(v57_data))
         store = load_dev_queue()
-        assert store.schema_version == 66
+        assert store.schema_version == 71
         assert store.tasks[0].launch_marker is None
 
     def test_marker_round_trips_through_save_and_load(self) -> None:
@@ -18888,7 +18970,7 @@ class TestPlanApprovedFingerprintStamp:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["plan_approved_fingerprint"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
 
     def test_migrate_preserves_plan_approved_fingerprint_idempotently(self) -> None:
         """A recorded fingerprint survives a second migration pass."""
@@ -18926,7 +19008,7 @@ class TestPlanApprovedFingerprintStamp:
             return {"schema_version": 47, "tasks": [row]}
 
         migrated = migrate_dev_queue(_v47())
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 66
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
         review_keys = ("review_approved_at", "review_approver_kind")
         for key in (*review_keys, "review_approved_sha"):
             assert key not in migrated["tasks"][0]
@@ -18958,11 +19040,6 @@ class TestPlanApprovedFingerprintStamp:
         names the exact draft the operator saw."""
         from cw.dev_queue import approve_ticket
 
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         _seed_plan_pending(
             tmp_config_dir,
             tmp_path,
@@ -18983,11 +19060,6 @@ class TestPlanApprovedFingerprintStamp:
         records the absence rather than inventing a value."""
         from cw.dev_queue import approve_ticket
 
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-fp2")
 
         result = approve_ticket("GEN-500", "genhealth")
@@ -19009,11 +19081,6 @@ class TestPlanApprovedFingerprintStamp:
         the length, not the untrusted value."""
         from cw.dev_queue import approve_ticket
 
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         _seed_plan_pending(
             tmp_config_dir,
             tmp_path,
@@ -19119,11 +19186,6 @@ class TestPlanApprovedFingerprintStamp:
         from tests._shared.session_seeding import _plan_pending_payload
 
         fingerprint = "f" * 64
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         _write_client_yaml(tmp_config_dir, tmp_path)
         save_dev_queue(
             DevQueueStore(
@@ -19156,11 +19218,6 @@ class TestPlanApprovedFingerprintStamp:
         same approved draft."""
         from cw.dev_queue import approve_ticket
 
-        stub_fetch_plan(
-            monkeypatch,
-            None,
-            target="cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-        )
         _seed_plan_pending(
             tmp_config_dir,
             tmp_path,
@@ -19176,55 +19233,82 @@ class TestPlanApprovedFingerprintStamp:
         assert t.plan_approved_fingerprint == "e" * 64
 
 
-class TestPlanIsReviewedScopesFetchToClientRepo:
-    """`_plan_is_reviewed` runs the tracker read in the client's repo (#2884)."""
+class TestPlanIsReviewedSources:
+    """`_plan_is_reviewed` reads the local file, then cw's copy, never a comment."""
 
-    def _record_fetch(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> list[tuple[str, Path | None]]:
-        seen: list[tuple[str, Path | None]] = []
-
-        def _fake_fetch(ticket_id: str, *, cwd: Path | None = None) -> str:
-            seen.append((ticket_id, cwd))
-            return plan_body()
-
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment", _fake_fetch
-        )
-        return seen
-
-    def test_client_cfg_passes_git_dir_as_cwd(
+    def test_a_signed_tracker_comment_alone_is_not_reviewed(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from cw.config import get_client
         from cw.dev_queue.lifecycle import _plan_is_reviewed
-        from cw.worktree import _git_dir
 
         _write_client_yaml(tmp_config_dir, tmp_path)
-        repo_path = tmp_path / "client-repo"
-        repo_path.mkdir()
-        client_cfg = get_client("genhealth").model_copy(update={"repo_path": repo_path})
-        seen = self._record_fetch(monkeypatch)
-        task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-rev-cwd")
+        stub_signed_tracker_comment(monkeypatch)
+        task = _make_blocked_task(stage=Stage.PLAN)
 
-        assert _plan_is_reviewed(task, client_cfg) is True
-        assert seen == [("GEN-500", _git_dir(client_cfg))]
-        assert seen[0][1] == repo_path
+        assert _plan_is_reviewed(task, get_client("genhealth")) is False
+        assert _plan_is_reviewed(task, None) is False
 
-    def test_no_client_cfg_keeps_ambient_cwd(
-        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("local", [None, "# unsigned\n"])
+    def test_a_signed_copy_is_reviewed_without_a_signed_file(
+        self, tmp_path: Path, local: str | None
     ) -> None:
         from cw.dev_queue.lifecycle import _plan_is_reviewed
 
-        seen = self._record_fetch(monkeypatch)
-        task = _make_blocked_task(stage=Stage.PLAN, session_id="sess-rev-none")
+        task = _make_blocked_task(stage=Stage.PLAN)
+        task.worktree_path = tmp_path / "wt-copy"
+        if local is not None:
+            (task.worktree_path / ".cw").mkdir(parents=True)
+            (task.worktree_path / ".cw" / "plan.md").write_text(local, encoding="utf-8")
+        assert _plan_is_reviewed(task, None) is False
+
+        store_plan_copy(task, plan_body())
 
         assert _plan_is_reviewed(task, None) is True
-        assert seen == [("GEN-500", None)]
+
+    def test_an_unsigned_or_unbound_copy_is_not_reviewed(self) -> None:
+        from cw.dev_queue.lifecycle import _plan_is_reviewed
+
+        task = _make_blocked_task(stage=Stage.PLAN)
+        store_plan_copy(task, plan_body(soundness=False))
+        assert _plan_is_reviewed(task, None) is False
+        store_plan_copy(task, plan_body())
+        task.plan_copy_fingerprint = "0" * 64
+        assert _plan_is_reviewed(task, None) is False
 
 
-class TestPlanIsReviewedTrackerAware:
-    """`_plan_is_reviewed` never asks GitHub about a Linear-tracked ticket, and
+def test_a_row_carrying_pre_4654_comment_state_still_loads() -> None:
+    """R4: the stored fields and values that named a comment keep loading."""
+    record = {
+        "ticket_id": "GEN-500",
+        "client": "genhealth",
+        "stage": "plan",
+        "status": "blocked_on_user",
+        "created_at": "2026-12-01T00:00:00Z",
+        "plan_approved_at": "2026-12-01T01:00:00Z",
+        "plan_approved_fingerprint": "a" * 64,
+        "pending_operator_comment": True,
+        "blocked_reason": "destructive_directive_requires_operator",
+    }
+    store = DevQueueStore.model_validate(
+        {"schema_version": DEV_QUEUE_SCHEMA_VERSION, "tasks": [record]}
+    )
+    (task,) = store.tasks
+    assert task.plan_approved_fingerprint == "a" * 64
+    assert task.plan_approved_at is not None
+    assert task.pending_operator_comment is True
+    assert task.blocked_reason == "destructive_directive_requires_operator"
+    block = parse_leading_block(
+        "<!-- plan-stage-scan-round: 1 -->\n"
+        f"<!-- plan-stage-last-evaluated: operator_comment=IC_1|body_sha={'b' * 64}"
+        " -->\n"
+        "<!-- plan-stage-resolutions-applied: source=comment:IC_1 -->\n"
+    )
+    assert block.applied == "comment:IC_1"
+
+
+class TestPlanIsReviewedWorktree:
+    """`_plan_is_reviewed`
     resolves the real branch-derived worktree for dispatch-driven rows whose
     ``worktree_path`` is never stamped."""
 
@@ -19240,7 +19324,7 @@ class TestPlanIsReviewedTrackerAware:
         checked_out: str | None = "dev/GEN-500",
     ) -> None:
         patch_worktree(monkeypatch, "worktree_path_for", lambda _client, _branch: wt)
-        patch_worktree(monkeypatch, "_checked_out_branch", lambda _wt: checked_out)
+        patch_worktree(monkeypatch, "read_branch", lambda _wt: checked_out)
 
     def test_linear_tracker_skips_fetch_and_reads_branch_worktree(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -19251,10 +19335,6 @@ class TestPlanIsReviewedTrackerAware:
 
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-lin1")
         _write_project_config_yaml(tmp_path / "ws", _LINEAR_PROJECT_CONFIG)
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-            _assert_fetch_not_called,
-        )
         wt = tmp_path / "wt-lin1"
         self._write_wt_plan(wt, plan_body())
         self._point_lifecycle_at(monkeypatch, wt)
@@ -19273,10 +19353,6 @@ class TestPlanIsReviewedTrackerAware:
 
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-lin2")
         _write_project_config_yaml(tmp_path / "ws", _LINEAR_PROJECT_CONFIG)
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-            _assert_fetch_not_called,
-        )
         wt = tmp_path / "wt-lin2"
         self._write_wt_plan(wt, plan_body(soundness=False))
         self._point_lifecycle_at(monkeypatch, wt)
@@ -19293,10 +19369,6 @@ class TestPlanIsReviewedTrackerAware:
 
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-lin3")
         _write_project_config_yaml(tmp_path / "ws", _LINEAR_PROJECT_CONFIG)
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-            _assert_fetch_not_called,
-        )
         wt = tmp_path / "wt-lin3"
         self._write_wt_plan(wt, plan_body())
         self._point_lifecycle_at(monkeypatch, wt, checked_out="dev/OTHER-1")
@@ -19312,44 +19384,11 @@ class TestPlanIsReviewedTrackerAware:
 
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-lin4")
         _write_project_config_yaml(tmp_path / "ws", _LINEAR_PROJECT_CONFIG)
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-            _assert_fetch_not_called,
-        )
         self._point_lifecycle_at(monkeypatch, tmp_path / "no-such-wt")
 
         result = approve_ticket("GEN-500", "genhealth")
 
         assert result["plan_requeued"] is True
-
-    def test_github_tracker_still_fetches_first(
-        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Regression: a positively-GitHub tracker keeps the tracker-first
-        order -- the fetch is consulted and wins over a stale local file."""
-        from cw.dev_queue import approve_ticket
-
-        _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-gh1")
-        _write_project_config_yaml(
-            tmp_path / "ws", "tracking:\n  primary:\n    system: github-issues\n"
-        )
-        calls: list[str] = []
-
-        def _fetch(ticket_id: str, **_k: object) -> str | None:
-            calls.append(ticket_id)
-            return plan_body()
-
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment", _fetch
-        )
-        wt = tmp_path / "wt-gh1"
-        self._write_wt_plan(wt, plan_body(spec=False))
-        self._point_lifecycle_at(monkeypatch, wt)
-
-        result = approve_ticket("GEN-500", "genhealth")
-
-        assert calls == ["GEN-500"]
-        assert result["to_stage"] == "impl"
 
     def test_explicit_worktree_path_wins_over_branch_derivation(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -19360,10 +19399,6 @@ class TestPlanIsReviewedTrackerAware:
 
         _seed_plan_pending(tmp_config_dir, tmp_path, session_id="sess-wt1")
         _write_project_config_yaml(tmp_path / "ws", _LINEAR_PROJECT_CONFIG)
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment",
-            _assert_fetch_not_called,
-        )
 
         def _boom(_client: object, _branch: object) -> Path:
             msg = "worktree_path_for must not run when worktree_path is stamped"
@@ -19593,8 +19628,8 @@ class TestApproveRefusalsNameNextCommand:
         assert str(excinfo.value).endswith(
             " No approve or `requeue --stage` can act on it until the lane pipeline"
             " includes that stage; fix the lane's pipeline.stages, or run"
-            " `cw dev-queue remove ACM-1 -c acme` and re-add the ticket. A plain"
-            " `requeue` re-runs the current stage."
+            " `cw dev-queue remove ACM-1 -c acme` and re-add the ticket."
+            f" {_EXAMPLE_B_LOSS} A plain `requeue` re-runs the current stage."
         )
 
 
@@ -19796,11 +19831,40 @@ class TestMoveAndFindRefusalsNameNextCommand:
         )
 
 
-_REMOVE_ADD_SENTENCE = (
-    " To change the stage of a PENDING row, remove it and re-add it with"
-    " --stage: `cw dev-queue remove ACM-1 -c acme`, then"
-    " `cw dev-queue add ACM-1 -c acme --stage {stage}`."
+_EXAMPLE_A_LOSS = (
+    "Removing the row discards 5 operator constraints, 2 operator resolutions,"
+    " priority 7, attempt counts (attempts 3, unproductive 0, regress 0), stage"
+    " high-water impl, plan approval and scope grants; a re-added row starts"
+    " fresh."
 )
+_EXAMPLE_B_LOSS = (
+    "Removing the row discards priority 0, attempt counts (attempts 0,"
+    " unproductive 0, regress 0), stage high-water unset, plan approval (not"
+    " approved); a re-added row starts fresh."
+)
+
+
+def _pending_example_a(stage: Stage, **overrides: object) -> TicketTask:
+    """A PENDING row holding the worked-example-A state (#4051)."""
+    fields: dict[str, object] = {
+        "status": QueueItemStatus.PENDING,
+        "stage": stage,
+        "stage_high_water": Stage.IMPL,
+        "operator_constraints": make_constraints(5),
+        "operator_resolutions": make_resolutions([10, 10]),
+        "priority": 7,
+        "attempts": 3,
+        "plan_approved_at": datetime(2026, 10, 1, tzinfo=UTC),
+        "session_id": "sess-1",
+        "stage_base_ref": "base-ref",
+        "review_approved_at": datetime(2026, 10, 2, tzinfo=UTC),
+        "review_approved_sha": "a" * 40,
+        "must_fix_override": make_override(),
+        "disposition": "approval_gate",
+        "blocked_reason": "stale",
+    }
+    fields.update(overrides)
+    return make_task(**fields)
 
 
 class TestRequeueRefusalsNameNextCommand:
@@ -19889,31 +19953,175 @@ class TestRequeueRefusalsNameNextCommand:
                 "ACM-1", "acme", native_daemon=self.fake, idempotent_pending=True
             )
 
-    @pytest.mark.parametrize(
-        ("row_stage", "target", "error_name"),
-        [
-            (Stage.PLAN, "review", "RequeueStateError"),
-            (Stage.REVIEW, "plan", "RequeueStageError"),
-        ],
-        ids=["forward", "backward"],
-    )
-    def test_pending_with_another_stage_names_remove_and_add(
-        self, row_stage: Stage, target: str, error_name: str
+    @pytest.mark.parametrize("call_name", ["precheck", "real"])
+    def test_pending_forward_restage_succeeds_in_place(
+        self,
+        call_name: str,
+        capture_events: Callable[..., list[CapturedEvent]],
     ) -> None:
-        import cw.exceptions
         from cw.dev_queue import precheck_requeue, requeue_ticket
 
-        error = getattr(cw.exceptions, error_name)
-        seed_queue([make_task(status=QueueItemStatus.PENDING, stage=row_stage)])
-        sentence = _REMOVE_ADD_SENTENCE.format(stage=target)
-        kwargs = {"idempotent_pending": True, "infer_regress": True}
-        with pytest.raises(error) as excinfo:
-            requeue_ticket("ACM-1", "acme", target, native_daemon=self.fake, **kwargs)
-        assert str(excinfo.value).endswith(sentence)
-        assert "Run: `cw dev-queue wait ACM-1 -c acme`" in str(excinfo.value)
-        with pytest.raises(error) as excinfo:
-            precheck_requeue("ACM-1", "acme", target, native_daemon=self.fake, **kwargs)
-        assert str(excinfo.value).endswith(sentence)
+        events = capture_events("cw.dev_queue.lifecycle")
+        seed_queue([_pending_example_a(Stage.IMPL, total_cost_usd=1.5)])
+        kwargs: _RestageFlags = {"idempotent_pending": True, "infer_regress": True}
+        if call_name == "precheck":
+            precheck_requeue(
+                "ACM-1", "acme", "review", native_daemon=self.fake, **kwargs
+            )
+        result = requeue_ticket(
+            "ACM-1", "acme", "review", native_daemon=self.fake, **kwargs
+        )
+        assert result["regressed"] is False
+        assert result["already_pending"] is False
+        task = load_dev_queue().tasks[0]
+        assert task.stage == Stage.REVIEW
+        assert task.status == QueueItemStatus.PENDING
+        assert task.session_id is None
+        assert task.stage_base_ref is None
+        assert task.regress_attempts == 0
+        assert task.regressed_into_stage is None
+        assert task.stage_high_water == Stage.REVIEW
+        assert len(task.operator_constraints) == 5
+        assert len(task.operator_resolutions) == 2
+        assert (task.priority, task.attempts) == (7, 3)
+        assert task.unproductive_attempts == 0
+        assert task.total_cost_usd == 1.5
+        assert task.must_fix_override is None
+        assert task.review_approved_at is None
+        assert task.review_approved_sha is None
+        # PENDING -> PENDING clears the standard latches (not a pure no-op).
+        assert task.disposition is None
+        assert task.blocked_reason is None
+        types = [etype for etype, _payload, _corr in events]
+        assert types.count(OrchestratorEventType.TASK_STAGE_CHANGED) == 1
+        assert OrchestratorEventType.TASK_TRANSITION not in types
+        stage_event = next(
+            payload
+            for etype, payload, _corr in events
+            if etype == OrchestratorEventType.TASK_STAGE_CHANGED
+        )
+        assert stage_event["direction"] == "advance"
+
+    @pytest.mark.parametrize("target", ["plan", "impl"])
+    def test_pending_backward_restage_regresses_in_place(
+        self,
+        target: str,
+        capture_events: Callable[..., list[CapturedEvent]],
+    ) -> None:
+        from cw.dev_queue import precheck_requeue, requeue_ticket
+
+        events = capture_events("cw.dev_queue.lifecycle")
+        task = _pending_example_a(
+            Stage.REVIEW,
+            stage_high_water=Stage.REVIEW,
+            scope_grants=[make_grant()],
+        )
+        seed_queue([task])
+        kwargs: _RestageFlags = {"idempotent_pending": True, "infer_regress": True}
+        precheck_requeue("ACM-1", "acme", target, native_daemon=self.fake, **kwargs)
+        result = requeue_ticket(
+            "ACM-1", "acme", target, native_daemon=self.fake, **kwargs
+        )
+        assert result["regressed"] is True
+        assert result["regress_inferred"] is True
+        row = load_dev_queue().tasks[0]
+        assert row.stage.value == target
+        assert row.status == QueueItemStatus.PENDING
+        assert row.regress_attempts == 1
+        assert row.regressed_into_stage == Stage(target)
+        assert row.stage_high_water == Stage.REVIEW
+        assert len(row.operator_constraints) == 5
+        assert len(row.operator_resolutions) == 2
+        assert (row.attempts, row.unproductive_attempts) == (3, 0)
+        assert row.session_id is None
+        assert row.review_approved_at is None
+        if target == "plan":
+            assert row.plan_approved_at is None
+            assert row.scope_grants == []
+        else:
+            assert row.plan_approved_at is not None
+            assert row.scope_grants != []
+        types = [etype for etype, _payload, _corr in events]
+        assert OrchestratorEventType.TASK_TRANSITION not in types
+
+    def test_pending_restage_to_impl_still_needs_a_plan(self) -> None:
+        from cw.dev_queue import requeue_ticket
+        from cw.exceptions import RequeueStageError
+
+        seed_queue([make_task(status=QueueItemStatus.PENDING, stage=Stage.PLAN)])
+        before = load_dev_queue().model_dump()
+        with pytest.raises(RequeueStageError, match="no approved plan"):
+            requeue_ticket(
+                "ACM-1",
+                "acme",
+                "impl",
+                native_daemon=self.fake,
+                idempotent_pending=True,
+                infer_regress=True,
+            )
+        assert load_dev_queue().model_dump() == before
+
+    def test_pending_restage_refused_while_session_live(self) -> None:
+        from cw.dev_queue import precheck_requeue, requeue_ticket
+        from cw.exceptions import RequeueLiveSessionError
+
+        task = make_task(
+            status=QueueItemStatus.PENDING, stage=Stage.IMPL, session_id="sess-live"
+        )
+        seed_queue([task], [bound_session_for(task, surface_ref="abcd1234")])
+        self.fake._live.add("abcd1234")
+        before = load_dev_queue().model_dump()
+        kwargs: _RestageFlags = {"idempotent_pending": True, "infer_regress": True}
+        with pytest.raises(RequeueLiveSessionError):
+            precheck_requeue(
+                "ACM-1", "acme", "review", native_daemon=self.fake, **kwargs
+            )
+        with pytest.raises(RequeueLiveSessionError):
+            requeue_ticket("ACM-1", "acme", "review", native_daemon=self.fake, **kwargs)
+        assert load_dev_queue().model_dump() == before
+
+    def test_pending_backward_without_inference_still_needs_regress(self) -> None:
+        from cw.dev_queue import requeue_ticket
+        from cw.exceptions import RequeueStageError
+
+        seed_queue([make_task(status=QueueItemStatus.PENDING, stage=Stage.REVIEW)])
+        with pytest.raises(RequeueStageError, match="Use --regress") as excinfo:
+            requeue_ticket(
+                "ACM-1",
+                "acme",
+                "plan",
+                native_daemon=self.fake,
+                idempotent_pending=True,
+            )
+        assert "remove it and re-add" not in str(excinfo.value)
+        assert "cw dev-queue add" not in str(excinfo.value)
+
+    def test_non_parked_non_pending_restage_still_refused(self) -> None:
+        from cw.dev_queue import requeue_ticket
+        from cw.exceptions import RequeueStageError, RequeueStateError
+
+        seed_queue([make_task(status=QueueItemStatus.RUNNING, stage=Stage.IMPL)])
+        with pytest.raises(RequeueStateError, match="expected BLOCKED_ON_USER"):
+            requeue_ticket(
+                "ACM-1",
+                "acme",
+                "review",
+                native_daemon=self.fake,
+                idempotent_pending=True,
+                infer_regress=True,
+            )
+        with pytest.raises(RequeueStageError, match="Cannot regress") as excinfo:
+            requeue_ticket(
+                "ACM-1",
+                "acme",
+                "plan",
+                allow_regress=True,
+                native_daemon=self.fake,
+                idempotent_pending=True,
+            )
+        assert "expected PENDING, BLOCKED_ON_USER or AWAITING_OPERATOR_SIGNOFF" in str(
+            excinfo.value
+        )
 
     def test_pending_regress_at_the_same_stage_has_no_remove_add_sentence(self) -> None:
         from cw.dev_queue import requeue_ticket
@@ -20020,6 +20228,24 @@ class TestRequeueRefusalsNameNextCommand:
             " No --stage requeue can act on a row whose stage is not in its lane"
             " pipeline; fix the lane's pipeline.stages, or run"
             " `cw dev-queue remove ACM-1 -c acme` and re-add the ticket."
+            f" {_EXAMPLE_B_LOSS}"
+        )
+
+    def test_current_stage_not_in_pipeline_names_what_removal_discards(self) -> None:
+        from cw.dev_queue import requeue_ticket
+        from cw.exceptions import RequeueStageError
+
+        row = _pending_example_a(
+            Stage.IMPL, status=QueueItemStatus.BLOCKED_ON_USER
+        ).model_copy(update={"stage": Stage.HARDEN})
+        seed_queue([row])
+        with pytest.raises(RequeueStageError, match="is not in the pipeline") as exc:
+            requeue_ticket("ACM-1", "acme", "review", native_daemon=self.fake)
+        assert str(exc.value).endswith(
+            " No --stage requeue can act on a row whose stage is not in its lane"
+            " pipeline; fix the lane's pipeline.stages, or run"
+            " `cw dev-queue remove ACM-1 -c acme` and re-add the ticket."
+            f" {_EXAMPLE_A_LOSS}"
         )
 
     def test_target_stage_not_in_pipeline(self, tmp_path: Path) -> None:
@@ -20156,13 +20382,14 @@ class TestFinalizeLessLaneRefusals:
         rule can match there: the forwarding is pinned on the call itself."""
         import cw.dev_queue.requeue.unblock as requeue_mod
         from cw.dev_queue import unblock_ticket
+        from cw.dev_queue.next_commands import refusal_suffix as real_suffix
         from cw.exceptions import UnblockStateError
         from cw.models import ReapReason
 
         task = make_blocked(stage=Stage.REVIEW)
         session = bound_session_for(task, reap_reason=ReapReason.SALVAGE_PARKED)
         self._seed_must_fix(tmp_path, stages, [session])
-        real_load = requeue_mod.load_dev_queue
+        real_load = load_dev_queue
         calls = 0
 
         def _flip_on_second_read() -> DevQueueStore:
@@ -20174,7 +20401,6 @@ class TestFinalizeLessLaneRefusals:
             return store
 
         seen: list[object] = []
-        real_suffix = requeue_mod.refusal_suffix
 
         def _spy(*args: Any, **kwargs: Any) -> str:
             seen.append(kwargs["finalize_in_pipeline"])
@@ -20241,7 +20467,7 @@ class TestUnblockRefusalsNameNextCommand:
         seed_queue(
             [task], [bound_session_for(task, reap_reason=ReapReason.SALVAGE_PARKED)]
         )
-        real_load = requeue_mod.load_dev_queue
+        real_load = load_dev_queue
         calls = 0
 
         def _flip_on_second_read() -> DevQueueStore:
@@ -20480,3 +20706,210 @@ def _strict_task(
     return build_queued_task(ticket_id, client, lane=lane, stage=Stage.PLAN).model_copy(
         update={"status": status}
     )
+
+
+class TestGateNotRunParksAtImplAndReview:
+    """#4268: Step 2.5 and Step 3b park ``gate_not_run`` at their own stage.
+
+    The generic Rule 5 park already handles any stage: BLOCKED_ON_USER, the
+    stage kept, disposition ``gate_not_run``, and no unproductive charge.
+    """
+
+    @pytest.mark.parametrize(
+        ("stage", "blocker_stage"),
+        [(Stage.IMPL, "stage2_impl"), (Stage.REVIEW, "stage3_review")],
+    )
+    def test_gate_not_run_parks_and_keeps_the_stage(
+        self, tmp_path: Path, stage: Stage, blocker_stage: str
+    ) -> None:
+        from cw.dispatch import apply_staged_decision
+
+        task = _make_ticket_task(
+            ticket_id="GNR-1",
+            client="test-client",
+            status=QueueItemStatus.RUNNING,
+            stage=stage,
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        clients = {
+            "test-client": ClientConfig(name="test-client", workspace_path=tmp_path)
+        }
+        last_result: dict[str, object] = {
+            "status": "blocked",
+            "pr": None,
+            "blocker": {
+                "stage": blocker_stage,
+                "reason": "gate_not_run",
+                "retry_eligible": False,
+                "details": "Step 2.5 gate not run: gate 3; job none",
+            },
+        }
+
+        apply_staged_decision(task, "blocked", last_result, clients)
+
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
+        assert task.stage == stage
+        assert task.disposition == "gate_not_run"
+        assert task.blocked_reason == "gate_not_run"
+        assert task.unproductive_attempts == 0
+
+    @pytest.mark.parametrize("stage", [Stage.IMPL, Stage.REVIEW])
+    def test_gate_not_run_charges_no_unproductive_attempt(
+        self, tmp_path: Path, stage: Stage
+    ) -> None:
+        from cw.dispatch.routing.stage_failure import _route_stage_failure
+
+        task = _make_ticket_task(
+            ticket_id="GNR-2",
+            client="test-client",
+            status=QueueItemStatus.RUNNING,
+            stage=stage,
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        blocker: dict[str, object] = {"stage": "stage2_impl", "reason": "gate_not_run"}
+        _route_stage_failure(
+            task,
+            {"test-client": ClientConfig(name="test-client", workspace_path=tmp_path)},
+            "blocked",
+            {"status": "blocked", "blocker": blocker},
+            blocker,
+            "gate_not_run",
+            "gate_not_run",
+            claim_unproductive=True,
+        )
+
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
+        assert task.stage == stage
+        assert task.unproductive_attempts == 0
+
+
+class TestPostedCommentsMigration:
+    """Schema v70 (#4598) backfills ``posted_comments``."""
+
+    @staticmethod
+    def _raw(**row: object) -> dict[str, object]:
+        base = {"ticket_id": "T-1", "client": "test-client", "status": "pending"}
+        return {"schema_version": 68, "tasks": [{**base, **row}]}
+
+    def test_migrate_fills_posted_comments(self) -> None:
+        migrated = migrate_dev_queue(self._raw())
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
+        assert migrated["tasks"][0]["posted_comments"] == []
+
+    def test_migrate_preserves_posted_comments(self) -> None:
+        claims = [{"comment_id": "IC_a", "session_id": "s", "stage": "plan"}]
+        migrated = migrate_dev_queue(self._raw(posted_comments=claims))
+        assert migrated["tasks"][0]["posted_comments"] == claims
+
+
+class TestGateReleaseOnApproval:
+    """#4605: a recipe's release is saved with the approval, or not at all."""
+
+    @staticmethod
+    def _approve(
+        stage: Stage, *, plan_reviewed: bool | None = None, session_id: str = "s-1"
+    ) -> GateRelease:
+        from cw.dev_queue import _approve_ticket_locked, dev_queue_lock
+
+        release = GateRelease(
+            recipe="recipe-under-test",
+            from_stage=stage,
+            session_id=session_id,
+            predicate_snapshot={"files": 3},
+            released_at=datetime(2026, 12, 28, 12, 0, tzinfo=UTC),
+        )
+        with dev_queue_lock():
+            _approve_ticket_locked(
+                "GEN-500", "genhealth", plan_reviewed=plan_reviewed, release=release
+            )
+        return release
+
+    def test_saved_on_an_advance(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        _seed_gate_row(tmp_config_dir, tmp_path)
+
+        release = self._approve(Stage.REVIEW)
+
+        assert _only_row().stage is Stage.FINALIZE
+        assert _only_row().gate_releases == [release]
+
+    def test_saved_on_a_signoff_park(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        _seed_gate_row(tmp_config_dir, tmp_path, signoff=True)
+
+        release = self._approve(Stage.REVIEW)
+
+        assert _only_row().status is QueueItemStatus.AWAITING_OPERATOR_SIGNOFF
+        assert _only_row().gate_releases == [release]
+
+    def test_saved_on_a_plan_requeue(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        plan_park: dict[str, object] = {"status": "plan_pending_approval"}
+        _seed_gate_row(
+            tmp_config_dir, tmp_path, stage=Stage.PLAN, last_result=plan_park
+        )
+
+        release = self._approve(Stage.PLAN, plan_reviewed=False)
+
+        row = _only_row()
+        assert (row.stage, row.status) == (Stage.PLAN, QueueItemStatus.PENDING)
+        assert row.gate_releases == [release]
+
+    def test_a_second_release_is_appended(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        task = _seed_gate_row(tmp_config_dir, tmp_path)
+        first = self._approve(Stage.REVIEW)
+        parked = task.model_copy(update={"gate_releases": _only_row().gate_releases})
+        save_dev_queue(DevQueueStore(tasks=[parked]))
+
+        second = self._approve(Stage.REVIEW, session_id="s-2")
+
+        assert _only_row().gate_releases == [first, second]
+
+    def test_not_saved_when_the_finalize_hold_declines(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        task = _seed_gate_row(tmp_config_dir, tmp_path)
+        held = task.model_copy(update={"hold_finalize": "manual"})
+        save_dev_queue(DevQueueStore(tasks=[held]))
+
+        self._approve(Stage.REVIEW)
+
+        assert _only_row().stage is Stage.REVIEW
+        assert _only_row().gate_releases == []
+
+    def test_not_saved_when_an_operator_stop_declines(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        TestStageStopRelease._seed(
+            tmp_config_dir, tmp_path, held=False, status="plan_pending_approval"
+        )
+
+        self._approve(Stage.PLAN, plan_reviewed=True)
+
+        assert _only_row().stage is Stage.PLAN
+        assert _only_row().gate_releases == []
+
+    def test_not_saved_when_the_approval_is_refused(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        _seed_gate_row(tmp_config_dir, tmp_path, last_result={"status": "shipped"})
+
+        with pytest.raises(ApproveGateError):
+            self._approve(Stage.REVIEW)
+
+        assert _only_row().gate_releases == []
+
+    def test_a_human_approval_records_no_release(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import approve_ticket
+
+        _seed_gate_row(tmp_config_dir, tmp_path)
+
+        approve_ticket("GEN-500", "genhealth")
+
+        assert _only_row().stage is Stage.FINALIZE
+        assert _only_row().gate_releases == []

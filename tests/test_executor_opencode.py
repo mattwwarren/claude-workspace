@@ -12,18 +12,17 @@ import pytest
 
 from cw.auto_dev_result import AutoDevResult
 from cw.bindings_block import BINDINGS_BEGIN, bindings_block_for
+from cw.blocked_result import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR
 from cw.config import load_state
 from cw.executor import OpencodeExecutor, resolve_executor
 from cw.executor.core import FakeFireAndForgetRunner, _PreflightOK
 from cw.executor.opencode import _opencode_preflight
-from cw.local_runner import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR
 from cw.models import (
     OPENCODE_BACKEND,
     ClientConfig,
     LastResultSource,
     MustFixOverride,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -245,7 +244,7 @@ def test_opencode_executor_spawn_impl_stage(
         assert len(fake_runner.calls) == 1
         call = fake_runner.calls[0]
         assert call["argv"][0] == "opencode"
-        assert "--auto" in call["argv"]
+        assert "--auto" not in call["argv"]
         prompt = call["argv"][-1]
         assert "auto-dev-impl.md" not in prompt
         assert "T-1" in prompt
@@ -442,7 +441,6 @@ def _sess() -> Session:
         name="test/finalize",
         client="test",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.DAEMON,
         workspace_path=Path("/tmp"),
     )
 

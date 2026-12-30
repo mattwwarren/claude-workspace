@@ -22,6 +22,7 @@ from cw.codex_review import (
     CODEX_INPUT_TOO_LARGE,
     CODEX_MAX_PROMPT_CHARS,
     CODEX_MODEL_CAPACITY,
+    CODEX_USAGE_LIMIT,
     INPUT_SIZES_PATTERN,
     STAGE4A_MERGE_GATE,
     STAGE4B_PR_CREATE,
@@ -32,9 +33,12 @@ from cw.codex_review._const import (
     _AUDIT_ARGV_FLAGS,
     _EPHEMERAL_FLAG,
     _JSON_FLAG,
-    _lean_profile_argv,
 )
 from cw.executor_diagnostics import ExecutorFailureCategory
+from cw.review_engine.constants import (
+    AGGREGATION_FAILED_REASONS,
+    AGGREGATION_REASON_CODEX_USAGE_LIMIT,
+)
 
 
 def test_category_to_reason_mapping_is_total() -> None:
@@ -76,6 +80,15 @@ def test_finalize_stage_constants_are_the_wire_values() -> None:
 def test_codex_model_capacity_is_transient() -> None:
     """#1836: a provider-capacity blip must be retry-eligible, not parked."""
     assert CODEX_MODEL_CAPACITY in _TRANSIENT_FAILURE_REASONS
+
+
+def test_codex_usage_limit_is_transient_and_backend_down() -> None:
+    """#4171: a usage limit resets on its own and says the backend is unusable."""
+    assert CODEX_USAGE_LIMIT == "codex_usage_limit"
+    assert CODEX_USAGE_LIMIT in _TRANSIENT_FAILURE_REASONS
+    assert CODEX_USAGE_LIMIT in BACKEND_DOWN_REASONS
+    assert AGGREGATION_REASON_CODEX_USAGE_LIMIT == CODEX_USAGE_LIMIT
+    assert CODEX_USAGE_LIMIT in AGGREGATION_FAILED_REASONS
 
 
 def test_codex_model_capacity_is_its_own_reason_code() -> None:
@@ -140,58 +153,13 @@ def test_audit_argv_flags_are_the_json_and_ephemeral_pair() -> None:
     assert _AUDIT_ARGV_FLAGS == ("--json", "--ephemeral")
 
 
-@pytest.mark.parametrize(
-    "module", ["codex_plan", "codex_impl", "codex_finalize", "tracker_io"]
-)
-def test_stage_argv_modules_keep_no_private_audit_flag_copy(module: str) -> None:
-    """One definition of the pair (#3063): the stage builders import it."""
-    source = (
-        Path(__file__).resolve().parents[1] / "src" / "cw" / module / "_argv.py"
-    ).read_text(encoding="utf-8")
+@pytest.mark.parametrize("module", ["tracker_io/_argv.py", "codex_runner.py"])
+def test_argv_builder_modules_keep_no_private_audit_flag_copy(module: str) -> None:
+    """One definition of the pair (#3063): both builders use it."""
+    source = (Path(__file__).resolve().parents[1] / "src" / "cw" / module).read_text(
+        encoding="utf-8"
+    )
 
     assert "_AUDIT_FLAGS" not in source
     assert '("--json", "--ephemeral")' not in source
     assert "_AUDIT_ARGV_FLAGS" in source
-
-
-# The ten features verified on codex 0.167.0 (#1711), in the operator's order.
-# Test-local on purpose: an independent copy, so a drift in src fails here.
-_LEAN_FEATURES = [
-    "hooks",
-    "memories",
-    "multi_agent",
-    "multi_agent_v2",
-    "plugins",
-    "plugin_sharing",
-    "browser_use",
-    "browser_use_external",
-    "browser_use_full_cdp_access",
-    "computer_use",
-]
-_LEAN_LITERAL = [
-    "--ignore-user-config",
-    "--strict-config",
-    "-c",
-    "project_doc_max_bytes=0",
-    "-c",
-    "mcp_servers={}",
-    *[token for feature in _LEAN_FEATURES for token in ("--disable", feature)],
-]
-
-
-def test_lean_profile_argv_is_the_pinned_literal() -> None:
-    argv = _lean_profile_argv()
-    assert argv == _LEAN_LITERAL
-    assert argv.count("--disable") == 10
-    assert "personality" not in argv
-
-
-def test_lean_profile_argv_never_repeats_the_exec_policy_flags() -> None:
-    argv = _lean_profile_argv()
-    assert "--sandbox" not in argv
-    assert not any("approval_policy" in token for token in argv)
-
-
-def test_lean_profile_argv_returns_a_fresh_list() -> None:
-    _lean_profile_argv().append("--mutated")
-    assert _lean_profile_argv() == _LEAN_LITERAL

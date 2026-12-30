@@ -51,6 +51,8 @@ For any `Blocker` instance produced by `cw.auto_dev_result.parse_stdout`:
   | `review_blocked`      | `false`          | `null`                |
   | `agent_block`         | `false`          | `null`                |
   | `plan_unreviewable`   | `false`          | `null`                |
+  | `plan_review_unconverged` | `false`      | `null`                |
+  | `plan_review_deadlock` | `false`         | `null`                |
 
 - Producer MAY leave both fields null during a rollout window. Consumers
   treat null as "escalate to orchestrator triage" (the safe default), which never

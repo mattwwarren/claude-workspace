@@ -265,6 +265,40 @@ def _reset_repair_latches() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_repair_worker(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Refuse a real detached repair job launch unless marked (#4269).
+
+    ``launch_repair_job`` spawns a detached ``python -m ...repair_job_worker``
+    that would outlive the test. The stand-in records the call and raises
+    ``OSError``; ``_run_isolated`` swallows that into a ``pr.action_failed``,
+    so the call is also failed here at teardown. ``inline_repair_worker``
+    (``tests/_shared/dispatch_fixtures.py``) patches over it with an in-process
+    run; ``@pytest.mark.real_repair_worker`` keeps the real launcher.
+    """
+    if request.node.get_closest_marker("real_repair_worker") is not None:
+        yield
+        return
+    from cw.reconcile.review_recipes import repair_job
+
+    spawned: list[Path] = []
+
+    def _refuse(slot: Path, _lock_fd: int) -> int:
+        spawned.append(slot)
+        msg = "real repair worker launch refused in tests (#4269)"
+        raise OSError(msg)
+
+    monkeypatch.setattr(repair_job, "spawn_repair_worker", _refuse)
+    yield
+    if spawned:
+        pytest.fail(
+            f"a test launched a real repair worker for {spawned}: use the"
+            " inline_repair_worker fixture or mark it real_repair_worker"
+        )
+
+
+@pytest.fixture(autouse=True)
 def _reset_dirty_check_outage_state() -> Iterator[None]:
     """Reset the dirty-check pre-pass's in-process outage state (#2662).
 
@@ -434,12 +468,7 @@ def _mock_disk_usage(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-# Moved to ``tests/_tool_fakes.py`` (#3078). Bound here so pytest registers
-# them from this plugin's namespace: the codex capability probe stays autouse
-# suite-wide and ``fake_codex_job_runner`` stays requestable by name.
-_mock_codex_capability_probe = _tool_fakes._mock_codex_capability_probe
-
-
+# Register shared fixtures from this plugin namespace (#3078).
 fake_codex_job_runner = _tool_fakes.fake_codex_job_runner
 gh = _tool_fakes.gh
 
@@ -448,7 +477,7 @@ gh = _tool_fakes.gh
 def _isolate_global_agents_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Point the agent-spec global fallback at an empty directory (#1773).
 
-    Sibling of ``_mock_codex_capability_probe``: ``_resolve_agent_spec`` falls
+    ``_resolve_agent_spec`` falls
     back to ``~/.claude/agents/<role>.md`` when the worktree has no usable
     repo-local copy, and a developer machine's real ``~/.claude/agents/`` is
     populated. Without this, every test that reaches ``_prepare_review_pass``
@@ -485,6 +514,25 @@ def _isolate_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     home.mkdir()
     tests._session_home.write_minimal_gitconfig(home)
     monkeypatch.setenv("HOME", str(home))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_codex_layers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide the host's ``CODEX_HOME`` and ``/etc/codex`` layers (#4253).
+
+    Lean reviewer launches read the user and system codex layers to disable
+    each declared MCP server by name. ``_isolate_home`` hides ``~/.codex``
+    but not ``CODEX_HOME`` or the system layer, so a host server would leak
+    into every reviewer argv. A test that stages ``CODEX_HOME`` or a system
+    layer runs after this fixture and wins.
+
+    No-op when the session opted out of the HOME redirect, as
+    ``_isolate_home`` is, so a live run keeps the operator's ``CODEX_HOME``.
+    """
+    if tests._session_home.SESSION_HOME is None:
+        return
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setattr("cw.backend_mcp_config._SYSTEM_LAYERS", {})
 
 
 @pytest.fixture(autouse=True)
@@ -636,7 +684,7 @@ def _isolate_process_table(
     zombie ``codex`` makes every unpatched scan on the host inconclusive, so
     the result depended on the machine, not the test.
 
-    Sibling of ``_mock_codex_capability_probe``. Patched at ``psutil`` rather
+    Patched at ``psutil`` rather
     than at ``_codex_processes_in`` so tests that fake the table with their
     own ``psutil.process_iter`` patch keep working (a later patch wins). A
     test that needs the real reader scopes its results to pids it owns with
@@ -718,6 +766,17 @@ def _reset_legacy_tracker_gate_warnings(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.fixture(autouse=True)
+def _reset_retired_auto_purposes_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test an empty retired ``auto_purposes`` warn-once set (#2130).
+
+    ``cw.models.client`` warns once per process per client name when it drops
+    the retired key; without a reset the first test to load such a client
+    would silence every later test's notice assertion.
+    """
+    monkeypatch.setattr("cw.models.client._WARNED_RETIRED_AUTO_PURPOSES", set())
+
+
+@pytest.fixture(autouse=True)
 def _reset_reachability_warn_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give each test an empty binding-reachability warn-once map (#3744).
 
@@ -743,6 +802,17 @@ def _lock_invariants(
     trace = lock_invariants.install(monkeypatch)
     yield
     lock_invariants.finish(trace, request.node)
+
+
+@pytest.fixture(autouse=True)
+def _stop_operator_stuck_scan(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Join the stuck scan before the lock-invariant check runs (#4554)."""
+    # Set up after _lock_invariants, so torn down before it.
+    request.getfixturevalue("_lock_invariants")
+    yield
+    from tests._shared.operator_channel_fixtures import stop_stuck_scan_thread
+
+    stop_stuck_scan_thread()
 
 
 @pytest.fixture(autouse=True)

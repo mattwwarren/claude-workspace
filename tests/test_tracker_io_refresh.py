@@ -239,7 +239,8 @@ class TestArgv:
         assert 'mcp_servers.linear.enabled_tools=["get_issue","list_comments"]' in argv
         assert "--output-schema" in argv
         assert "-o" in argv
-        assert argv[argv.index("--sandbox") + 1] == "read-only"
+        assert "--sandbox" not in argv
+        assert not any(a.startswith("approval_policy=") for a in argv)
         assert not any(a.startswith("apps.") for a in argv)
         stdin = runner.calls[0]["stdin"]
         assert isinstance(stdin, str)
@@ -254,7 +255,7 @@ class TestArgv:
         courier_snapshot(runner, seeded_row(), _client(tmp_path))
 
         argv = _argv(runner)
-        assert "apps.linear.default_tools_enabled=true" in argv
+        assert "apps.linear.default_tools_enabled=true" not in argv
         assert "enabled_tools" not in " ".join(argv)
         assert "through the `linear` app" in str(runner.calls[0]["stdin"])
 
@@ -343,6 +344,20 @@ class TestCourierUnreachable:
         assert error.reason == "courier_unreachable"
         assert runner.calls == []
         _assert_nothing_recorded()
+
+    @pytest.mark.parametrize("key", ["asdk_app_example", "_default"])
+    def test_disabled_app_never_launches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+    ) -> None:
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        (tmp_path / "config.toml").write_text(f"[apps.{key}]\nenabled=false")
+        runner = _runner(_run(tracker_io_refresh_result()))
+        binding = bindings_linear_mcp(
+            server="asdk_app_example", tools=LINEAR_RENAMED_TOOLS, operator_ids=["op-1"]
+        )
+        error = _failure(runner, seeded_row(), _client(tmp_path, bindings=binding))
+        assert error.reason == "courier_unreachable"
+        assert not runner.calls
 
     def test_declared_but_disabled_server(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -569,7 +584,7 @@ class TestExceptionContract:
 
 
 class TestReasonMap:
-    def test_keys_are_the_eight_reasons_the_path_can_see(self) -> None:
+    def test_keys_are_the_ten_reasons_the_path_can_see(self) -> None:
         assert set(REFRESH_REASON_MAP) == {
             TrackerIoReason.TRACKER_UNSUPPORTED,
             TrackerIoReason.MCP_SERVER_UNNAMED,
@@ -579,7 +594,16 @@ class TestReasonMap:
             TrackerIoReason.PLAN_REFUSED,
             TrackerIoReason.TURN_TIMEOUT,
             TrackerIoReason.TURN_EXIT_NONZERO,
+            TrackerIoReason.READ_ONLY_ROLE_WROTE,
+            TrackerIoReason.SNAPSHOT_FAILED,
         }
+
+    def test_guard_refusals_map_to_existing_refresh_reasons(self) -> None:
+        """#4249: a write is ``refused``; an unreadable scratch is unreachable."""
+        assert REFRESH_REASON_MAP[TrackerIoReason.READ_ONLY_ROLE_WROTE] == "refused"
+        assert (
+            REFRESH_REASON_MAP[TrackerIoReason.SNAPSHOT_FAILED] == "courier_unreachable"
+        )
 
     def test_every_value_is_in_the_closed_vocabulary(self) -> None:
         assert set(REFRESH_REASON_MAP.values()) <= set(REFRESH_REASONS)

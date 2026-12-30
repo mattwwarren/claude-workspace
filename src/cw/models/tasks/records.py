@@ -1,8 +1,8 @@
 """Small persisted record models carried on ``TicketTask``.
 
 ``PendingFixDispatch``, ``LaunchedFixWorker``, ``LaunchMarker``,
-``UsageLimitAct``, ``MustFixOverride`` and ``ReviewEngineAllow``. Pydantic and
-the standard library only.
+``UsageLimitAct`` and ``MustFixOverride``. Pydantic and the standard library
+only.
 """
 
 from __future__ import annotations
@@ -139,19 +139,4 @@ class MustFixOverride(BaseModel):
     reason: str
     reviewed_sha: str
     finding_ids: list[tuple[str, str]]
-    recorded_at: datetime
-
-
-class ReviewEngineAllow(BaseModel):
-    """Operator allow of a repo review engine round on one reviewed HEAD (#3039).
-
-    Recorded by ``cw review engine allow`` on a row parked
-    ``review_engine_modified``. ``head_sha`` binds it to the exact HEAD whose
-    engine-path diff the operator inspected: a later commit needs a new allow.
-    """
-
-    # NOT extra=forbid — persisted/runtime state, see #1200
-    head_sha: str
-    actor: str
-    reason: str
     recorded_at: datetime

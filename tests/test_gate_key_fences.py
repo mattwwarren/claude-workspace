@@ -1,11 +1,11 @@
 """Doc and executed tests for the Step 2.5 gate fences' use of gate_key.py (#2436).
 
-Four fences name the gate paths: the impl setup fence, gate 2, gate 3 and the
-``auto-dev.md`` monolith. Each must resolve ``gate_key.py``, stop with the
+Two gate job bodies name the gate paths (#4268): the impl Step 2.5 job and the
+``auto-dev.md`` monolith job. Each must resolve ``gate_key.py``, stop with the
 install remedy when it is absent, and build ``cw-gate-wt-``/``cw-gate-tmp-``
-from the key it prints, never from ``$CW_SESSION``. The setup and monolith
-fences must also claim the path before their destructive self-heal and arm
-their cleanup only after the claim succeeds.
+from the key it prints, never from ``$CW_SESSION``. Each must also claim the
+path before its destructive self-heal and arm its cleanup only after the claim
+succeeds. Gate 2 diffs refs from the session worktree and names no gate path.
 
 The fence comments are worded so that none of the forbidden tokens appears in
 them, and the token assertions below stay strict over the whole fence text,
@@ -40,12 +40,12 @@ from tests._shared.step25_gates import (
     GateBed,
     assert_gate_key_helper_missing,
     fill_gate_fence,
-    gate2_fence,
     gate_key_for,
-    impl_gate3_fence,
-    impl_gate_setup_fence,
+    impl_gate_job_body,
+    impl_gate_job_fence,
     make_claimant,
     monolith_gate_fence,
+    monolith_launch_fence,
 )
 from tests._shared.workflow_text import _bash_fences, _cmd
 from tests._tool_fakes import write_bin_stub
@@ -63,12 +63,10 @@ _mod = load_guard_script_module(GATE_KEY_SCRIPT, "gate_key")
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 _FENCES: dict[str, Callable[[], str]] = {
-    "setup": impl_gate_setup_fence,
-    "gate2": gate2_fence,
-    "gate3": impl_gate3_fence,
+    "impl": impl_gate_job_body,
     "monolith": monolith_gate_fence,
 }
-_CLAIMING = ("setup", "monolith")
+_CLAIMING = ("impl", "monolith")
 
 _KEY_CALL = "python3 \"$KEY_SCRIPT\" --branch '<branch-name>'"
 _FORBIDDEN = (
@@ -80,7 +78,6 @@ _FORBIDDEN = (
     "git-common-dir",
     "printf '%s\\n%s\\n'",
 )
-_GATE2_FORBIDDEN = ("rev-parse", "GUARD_ROOT", "$PWD", "CTX_WORKTREE", "SESSION_ROOT")
 _CLAIM_CALL = "--branch '<branch-name>' --claim --key \"$GATE_KEY\" --gate-root"
 _RELEASE_CALL = '--release --key "$GATE_KEY"'
 _CLEANUP_GUARD = '[ -z "${GATE_WT_CLEANED:-}" ] || return 0; GATE_WT_CLEANED=1'
@@ -112,8 +109,7 @@ def _forbidden_tokens(fence: str, extra: tuple[str, ...] = ()) -> list[str]:
 def test_fence_calls_gate_key_and_builds_paths_from_it(name: str) -> None:
     fence = _FENCES[name]()
     assert _KEY_CALL in fence
-    anchor = "$SESSION_WT" if name == "gate2" else "$GUARD_ROOT"
-    assert f'"{anchor}/.claude/scripts/gate_key.py"' in fence
+    assert '"$GUARD_ROOT/.claude/scripts/gate_key.py"' in fence
     assert '"$HOME/.claude/scripts/gate_key.py"' in fence
     assert_gate_key_helper_missing(fence[: fence.index(_KEY_CALL)])
     assert f'"{_DEFAULT_ROOT}/cw-gate-wt-$GATE_KEY"' in fence
@@ -123,8 +119,7 @@ def test_fence_calls_gate_key_and_builds_paths_from_it(name: str) -> None:
         "could not compute the gate key ($KEY_SCRIPT; $(python3 --version 2>&1))"
         in (fence)
     )
-    extra = _GATE2_FORBIDDEN if name == "gate2" else ()
-    assert _forbidden_tokens(fence, extra) == []
+    assert _forbidden_tokens(fence) == []
 
 
 def test_forbidden_token_check_bites_on_a_synthetic_fence() -> None:
@@ -164,15 +159,17 @@ def test_cw_gate_root_spelling_check_bites_on_a_synthetic_fence() -> None:
     assert synthetic.count("CW_GATE_ROOT") != synthetic.count(_DEFAULT_ROOT)
 
 
-def test_impl_doc_states_the_per_call_gate_contract() -> None:
+def test_impl_doc_states_the_one_job_gate_contract() -> None:
+    """#4268: one gate job owns the claim, the temp worktree and the cleanup."""
     content = _cmd("auto-dev-impl.md")
-    start = content.index("that cwd confusion is the bug this step fixes.")
-    end = content.index("FORK_POINT is recomputed", start)
-    sentence = content[start:end]
-    assert "cover the setup call only" in sentence
-    assert "re-derive" in sentence
-    assert "gate 1" not in sentence.lower()
-    assert "gate 5" not in sentence.lower()
+    start = content.index("**Gate order.**")
+    paragraph = content[start : content.index("\n\n", start)]
+    assert "Gates 1, 3, 4 and 5 run inside one gate job" in paragraph
+    assert "owns the claim" in paragraph
+    assert "cleanup" in paragraph
+    assert "always name both refs" in paragraph
+    assert "cover the setup call only" not in content
+    assert "never origin-qualified refs from the session worktree" not in content
 
 
 def _cleanup_text(fence: str) -> str:
@@ -211,7 +208,7 @@ def test_cleanup_is_armed_only_after_the_claim(name: str) -> None:
 
 
 def test_cleanup_arming_check_bites_on_a_synthetic_fence() -> None:
-    fence = impl_gate_setup_fence()
+    fence = impl_gate_job_body()
     moved = fence.replace("\nGATE_WT_CLEANED=\n", "\n").replace(
         _GENERATION_CAPTURE,
         f"GATE_WT_CLEANED=\n{_GENERATION_CAPTURE}",
@@ -222,7 +219,7 @@ def test_cleanup_arming_check_bites_on_a_synthetic_fence() -> None:
 
 
 def test_flag_init_precedes_function_check_bites_on_a_synthetic_fence() -> None:
-    fence = impl_gate_setup_fence()
+    fence = impl_gate_job_body()
     cleanup = _cleanup_text(fence)
     disarm = "trap - EXIT INT TERM\n"
     moved = fence.replace(cleanup + "\n", "", 1).replace(
@@ -291,7 +288,7 @@ def test_cw_session_tmp_path_regex_flags_only_keyed_paths(
     assert (_CW_SESSION_TMP_PATH.search(line) is not None) is flagged
 
 
-def test_exactly_the_four_fences_name_gate_paths() -> None:
+def test_exactly_the_two_job_fences_name_gate_paths() -> None:
     claude = _REPO_ROOT / ".claude"
     docs = [*claude.glob("commands/*.md"), *claude.glob("skills/**/SKILL.md")]
     naming = [
@@ -300,7 +297,7 @@ def test_exactly_the_four_fences_name_gate_paths() -> None:
         for fence in _bash_fences(doc.read_text(encoding="utf-8"))
         if "cw-gate-wt-" in fence or "cw-gate-tmp-" in fence
     ]
-    expected = [build() for build in _FENCES.values()]
+    expected = [impl_gate_job_fence(), monolith_launch_fence()]
     assert sorted(naming) == sorted(expected)
     for fence in naming:
         assert 'python3 "$KEY_SCRIPT"' in fence
@@ -310,19 +307,24 @@ def test_exactly_the_four_fences_name_gate_paths() -> None:
 # --- Executed ------------------------------------------------------------------
 
 
-def _setup_body(echo_paths: bool = True) -> str:
-    body = fill_gate_fence(impl_gate_setup_fence())
-    return body + ('\necho "PATHS=$TMPWT|$TMPDIR"\n' if echo_paths else "\n")
-
-
-def _monolith_preamble() -> str:
-    lines = monolith_gate_fence().splitlines()
+def _preamble(body: str) -> str:
+    """A job body up to its ``git worktree add``: the claim and the setup."""
+    lines = body.splitlines()
     end = next(
         i
         for i, line in enumerate(lines)
         if line.startswith("git worktree add --detach")
     )
     return "\n".join(lines[: end + 1])
+
+
+def _setup_body(echo_paths: bool = True) -> str:
+    body = fill_gate_fence(_preamble(impl_gate_job_body()))
+    return body + ('\necho "PATHS=$TMPWT|$TMPDIR"\n' if echo_paths else "\n")
+
+
+def _monolith_preamble() -> str:
+    return _preamble(monolith_gate_fence())
 
 
 def _echoed_paths(result: subprocess.CompletedProcess[str]) -> str:
@@ -625,7 +627,7 @@ def test_stale_generation_release_after_a_same_shell_reentry_keeps_the_newer_rec
 
 
 def test_absent_owner_record_decision_is_recorded_in_all_three_places() -> None:
-    marker = "Absent owner record (#2676)"
+    marker = "Absent owner record"
     module_doc = _mod.__doc__ or ""
     assert marker in module_doc
     paragraphs = []
@@ -634,13 +636,15 @@ def test_absent_owner_record_decision_is_recorded_in_all_three_places() -> None:
         start = text.index(marker)
         paragraph = text[start : text.index("\n\n", start)]
         assert "treated as unowned" in paragraph
-        assert "gates 2-4" in paragraph
-        assert "#3210" in paragraph
+        assert "only from external removal of the record" in paragraph
+        assert "gates 2-4" not in paragraph
+        assert "#3210" not in paragraph
         paragraphs.append(paragraph)
     assert paragraphs[0] == paragraphs[1]
     assert "treated as unowned" in module_doc
-    assert "gates 2-4" in module_doc
-    assert "#3210" in module_doc
+    assert "only from external removal of the record" in " ".join(module_doc.split())
+    assert "gates 2-4" not in module_doc
+    assert "#3210" not in module_doc
 
 
 def test_setup_fence_runs_without_cw_session_env(
@@ -653,7 +657,7 @@ def test_setup_fence_runs_without_cw_session_env(
 
 
 _EARLIER_FENCES: dict[str, Callable[[], str]] = {
-    "setup": lambda: fill_gate_fence(impl_gate_setup_fence()),
+    "setup": lambda: fill_gate_fence(_preamble(impl_gate_job_body())),
     "monolith_preamble": lambda: fill_gate_fence(_monolith_preamble()),
 }
 
@@ -767,7 +771,7 @@ def test_term_during_the_gate_runs_the_removal_once(
 
 def _claiming_body(name: str) -> str:
     """A runnable body for a claiming fence (setup, or the monolith preamble)."""
-    if name == "setup":
+    if name == "impl":
         return _setup_body(echo_paths=False)
     return fill_gate_fence(_monolith_preamble()) + "\n"
 
@@ -833,21 +837,20 @@ def test_fences_agree_on_gate_paths(
     )
     assert monolith.returncode == 0, monolith.stdout + monolith.stderr
     assert _echoed_paths(monolith) == expected
-    tmpwt.mkdir()
-    gate3 = bed.run(
+    job = bed.run(
         fill_gate_fence(
-            impl_gate3_fence(),
+            impl_gate_job_body(),
             test_command='printf \'PATHS=%s|%s\\n\' "$PWD" "$TMPDIR"',
         ),
         repo,
     )
-    assert gate3.returncode == 0, gate3.stdout + gate3.stderr
-    assert _echoed_paths(gate3) == expected
+    assert job.returncode == 0, job.stdout + job.stderr
+    assert _echoed_paths(job) == expected
+    assert not tmpwt.exists()
+    assert not tmpdir.exists()
 
 
-@pytest.mark.parametrize(
-    ("name", "code"), [("setup", 1), ("gate3", 3), ("monolith", 1)]
-)
+@pytest.mark.parametrize(("name", "code"), [("impl", 1), ("monolith", 1)])
 def test_missing_helper_stops_without_creating_any_gate_path(
     tmp_path: Path,
     make_git_repo_with_origin: Callable[..., tuple[Path, Path]],
@@ -862,7 +865,7 @@ def test_missing_helper_stops_without_creating_any_gate_path(
     assert not [path for path in bed.gate_root.iterdir() if "cw-gate-" in path.name]
 
 
-@pytest.mark.parametrize("name", ["setup", "gate3", "monolith"])
+@pytest.mark.parametrize("name", ["impl", "monolith"])
 def test_a_non_hex_key_is_rejected_with_the_interpreter_version(
     tmp_path: Path,
     make_git_repo_with_origin: Callable[..., tuple[Path, Path]],
@@ -900,9 +903,7 @@ def test_fence_resolves_helper_through_cw_before_the_key_call(name: str) -> None
     assert 'if [ -f "$candidate" ]; then KEY_SCRIPT=' not in fence
 
 
-@pytest.mark.parametrize(
-    ("name", "code"), [("setup", 1), ("gate3", 3), ("monolith", 1)]
-)
+@pytest.mark.parametrize(("name", "code"), [("impl", 1), ("monolith", 1)])
 def test_dangling_helper_is_a_miss_with_the_target_on_stderr(
     tmp_path: Path,
     make_git_repo_with_origin: Callable[..., tuple[Path, Path]],
@@ -926,7 +927,7 @@ def test_dangling_helper_is_a_miss_with_the_target_on_stderr(
     assert not [path for path in bed.gate_root.iterdir() if "cw-gate-" in path.name]
 
 
-@pytest.mark.parametrize("name", ["setup", "gate3", "monolith"])
+@pytest.mark.parametrize("name", ["impl", "monolith"])
 def test_zero_length_helper_is_treated_as_a_miss(
     tmp_path: Path,
     make_git_repo_with_origin: Callable[..., tuple[Path, Path]],

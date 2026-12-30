@@ -16,10 +16,11 @@ from cw.dev_queue import save_dev_queue
 from cw.models import (
     AGENT_SPAWN_STAMP_KEY,
     HOOK_CONTEXT_RELATIVE_PATH,
+    STAGED_EMIT_RESULT_KEY,
     DevQueueStore,
+    LastResultSource,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     Stage,
     TicketTask,
 )
@@ -116,16 +117,13 @@ def _write_hook_context_file(
 ) -> None:
     """Materialize ``<worktree>/.claude/cw-context.json`` via the real writer.
 
-    Hoisted from ``test_cli_guard.py``'s private ``_write_context`` (#1646) so
-    the guard hook tests and the agent-spawn-stamp hook tests share one
-    materializer. Using the real ``_write_hook_context`` (rather than a
+    Shared (#1646) so the retired-guard tests and the agent-spawn-stamp hook
+    tests use one materializer. Using the real ``_write_hook_context`` (rather than a
     hand-written JSON literal) is deliberate: it keeps every hook test reading
     the exact context shape production writes, including new schema fields.
 
-    *lane* (#1946) forwards to the real writer's new ``lane`` parameter so
-    ``cw guard-busy-wait``'s per-lane config tests read the same ``"lane"``
-    key production stamps — an ad hoc parallel JSON writer in the test file
-    is exactly the fixture drift this helper's hoist exists to prevent.
+    *lane* (#1946) forwards to the real writer's ``lane`` parameter, so a test
+    reads the same ``"lane"`` key production stamps.
 
     *stamp* (#2229) overrides the seeded ``agent_spawn_stamp`` after the real
     writer runs: ``_STAMP_ABSENT`` deletes the key, any other non-default
@@ -156,7 +154,6 @@ def _write_hook_context_file(
         client=client,
         purpose="impl",
         ticket_id=ticket_id,
-        origin=SessionOrigin.DAEMON,
         headless=headless,
         task=task,
         workspace_path=workspace_path,
@@ -210,14 +207,35 @@ def _seed_running_row(
     )
 
 
+def _stage_emitted_result(session: Session, worktree: Path) -> None:
+    """Persist a routable ``cw result emit`` stage_complete on *session*.
+
+    Also sets the staged flag in *worktree*'s context, as the real emit does.
+    Hoisted from ``tests/test_cli_stop_hook_usage_prepare.py`` (#4597).
+    """
+    # Imported here: tests._reconcile_helpers imports this module.
+    from tests._reconcile_helpers import _stage_complete_payload
+
+    context = _read_context(worktree)
+    state = load_state()
+    target = next(s for s in state.sessions if s.id == session.id)
+    target.last_result = {
+        **_stage_complete_payload(),
+        "ticket_id": context["ticket_id"],
+    }
+    target.last_result_source = LastResultSource.EMIT_CLI
+    save_state(state)
+    context[STAGED_EMIT_RESULT_KEY] = True
+    (worktree / HOOK_CONTEXT_RELATIVE_PATH).write_text(
+        json.dumps(context), encoding="utf-8"
+    )
+
+
 def _headless_worktree(tmp_path: Path, name: str = "wt") -> Path:
     """A worktree whose context marks it a headless dispatch worker (#2211).
 
-    The precondition for every ``cw agent-spawn-pre`` spawn-shape test, since
-    the policy applies to headless workers and nowhere else. Lives here rather
-    than in either test file because both ``test_cli_agent_spawn_stamp.py``
-    and ``test_cli_subagent_policy.py`` need it, and they had grown identical
-    private copies.
+    Used by ``test_cli_agent_spawn_stamp.py`` to show each spawn shape is
+    counted in a dispatched worker.
     """
     worktree = tmp_path / name
     worktree.mkdir()
@@ -289,8 +307,7 @@ def _write_global_toggle(tmp_config_dir: Path, toggle: str, value: str) -> None:
 
     The global half of a per-lane guard override (a lane mapping such as
     ``{"name": "fast", toggle: False}`` written with
-    :func:`tests._clients_yaml.write_clients_yaml`): the shared guard-toggle
-    resolver's tests and both guards' kill-switch tests need it.
+    :func:`tests._clients_yaml.write_clients_yaml`).
     """
     orchestrator_path = tmp_config_dir / ".claude-workspace" / "orchestrator.yaml"
     orchestrator_path.parent.mkdir(parents=True, exist_ok=True)

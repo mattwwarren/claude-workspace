@@ -245,16 +245,17 @@ class TestRelayUpstream:
             send_out, recv_out = anyio.create_memory_object_stream[Any](
                 max_buffer_size=5
             )
-            await send_in.send(msg)
-            await send_in.aclose()
+            with send_in, recv_in, send_out, recv_out:
+                await send_in.send(msg)
+                await send_in.aclose()
 
-            await _relay_upstream(recv_in, send_out)
-            await send_out.aclose()
+                await _relay_upstream(recv_in, send_out)
+                await send_out.aclose()
 
-            try:
-                return cast("SessionMessage", await recv_out.receive())
-            except anyio.EndOfStream:
-                return None
+                try:
+                    return cast("SessionMessage", await recv_out.receive())
+                except anyio.EndOfStream:
+                    return None
 
         result = anyio.run(_run)
         assert result is not None
@@ -275,16 +276,17 @@ class TestRelayUpstream:
             send_out, recv_out = anyio.create_memory_object_stream[Any](
                 max_buffer_size=5
             )
-            await send_in.send(exc)
-            await send_in.aclose()
+            with send_in, recv_in, send_out, recv_out:
+                await send_in.send(exc)
+                await send_in.aclose()
 
-            await _relay_upstream(recv_in, send_out)
-            await send_out.aclose()
+                await _relay_upstream(recv_in, send_out)
+                await send_out.aclose()
 
-            count = 0
-            async for _ in recv_out:
-                count += 1
-            return count
+                count = 0
+                async for _ in recv_out:
+                    count += 1
+                return count
 
         count = anyio.run(_run)
         assert count == 0
@@ -304,16 +306,17 @@ class TestRelayUpstream:
             send_out, recv_out = anyio.create_memory_object_stream[Any](
                 max_buffer_size=5
             )
-            await send_in.send(msg)
-            await send_in.aclose()
+            with send_in, recv_in, send_out, recv_out:
+                await send_in.send(msg)
+                await send_in.aclose()
 
-            await _relay_upstream(recv_in, send_out)
-            await send_out.aclose()
+                await _relay_upstream(recv_in, send_out)
+                await send_out.aclose()
 
-            count = 0
-            async for _ in recv_out:
-                count += 1
-            return count
+                count = 0
+                async for _ in recv_out:
+                    count += 1
+                return count
 
         count = anyio.run(_run)
         assert count == 0
@@ -336,14 +339,17 @@ async def _drain_pr(
 
     send_in, recv_in = anyio.create_memory_object_stream[Any](max_buffer_size=10)
     send_out, recv_out = anyio.create_memory_object_stream[Any](max_buffer_size=10)
-    for m in messages:
-        await send_in.send(m)
-    await send_in.aclose()
+    with send_in, recv_in, send_out, recv_out:
+        for m in messages:
+            await send_in.send(m)
+        await send_in.aclose()
 
-    await _relay_upstream(recv_in, send_out, client_id, repo=repo, block_all=block_all)
-    await send_out.aclose()
+        await _relay_upstream(
+            recv_in, send_out, client_id, repo=repo, block_all=block_all
+        )
+        await send_out.aclose()
 
-    return [item async for item in recv_out]
+        return [item async for item in recv_out]
 
 
 class TestRelayUpstreamRepoFilter:

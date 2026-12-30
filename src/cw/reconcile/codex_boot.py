@@ -139,7 +139,6 @@ from cw.models import (
     QueueItemStatus,
     ReapPolicy,
     ReapReason,
-    SessionOrigin,
     SessionStatus,
     Stage,
     resolve_feature_branch,
@@ -819,11 +818,11 @@ def stale_snapshot_reason(
 
     Still the same session (found by id, and the same incarnation: a ``cw
     resume`` keeps the id but moves ``surface_ref`` and stamps
-    ``resumed_at``), still live, and still bound to the task row.
+    ``surface_bound_at``), still live, and still bound to the task row.
     """
-    if (session.surface_ref, session.resumed_at) != (
+    if (session.surface_ref, session.surface_bound_at) != (
         snapshot.surface_ref,
-        snapshot.resumed_at,
+        snapshot.surface_bound_at,
     ):
         return "it was resumed since the snapshot"
     if session.status not in _LIVE_STATUSES:
@@ -992,7 +991,6 @@ def reap_orphaned_codex_sessions_at_boot() -> int:
     for session in state.sessions:
         if (
             session.status not in _LIVE_STATUSES
-            or session.origin is not SessionOrigin.DAEMON
             or not _is_headless(session)
             # RFC 0014 A2 (#2388): a session carrying a liveness handle is a
             # detached ``cw codex run`` job that outlives serve. It is not an

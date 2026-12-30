@@ -10,26 +10,17 @@ the normal state while the worker is still running -- exited 5 with
 from __future__ import annotations
 
 import json
-import os
 import re
-import shutil
 import subprocess
-
-import pytest
 
 from cw.models.enums import OrchestratorEventType
 from cw.models.events import OrchestratorEvent
+from tests._shared.skip_markers import requires_jq
 from tests._shared.workflow_text import _REPO_ROOT
 
 _SKILL = _REPO_ROOT / ".claude" / "skills" / "cw-smoke-test" / "SKILL.md"
 _WORKER_ID = "probe-session"
 _JQ_FILTER = re.compile(r"jq -r '(?P<filter>[^']*<WORKER_ID>[^']*)'")
-
-# Skip only off CI: a CI runner without jq must fail, not silently pass unrun.
-requires_jq = pytest.mark.skipif(
-    shutil.which("jq") is None and not os.environ.get("CI"),
-    reason="jq not installed",
-)
 
 
 def _poll_filter() -> str:

@@ -11,6 +11,8 @@ so the module imports without the ``[mcp]`` extra.
 - ``run_with_client``: runs a proxy with an in-memory stdio client beside it,
   and fails if the proxy exits before the client script finishes.
 - ``ProxyClient``: the stdio client end (handshake, next message, close stdin).
+- ``_rpc``, ``_call_tool``: one JSON-RPC request, or one tool call, from the
+  client end, returning its own reply.
 - ``scripted_sse``: a fake ``sse_client`` driven by a list of steps.
 - ``capture_sse_url``: records the URL the proxy connects to.
 - ``record_sleeps``: records ``anyio.sleep`` delays without real waiting.
@@ -19,11 +21,15 @@ so the module imports without the ``[mcp]`` extra.
   sending a new connection only what is published after it connects (live only,
   #3972).
 - ``find_mount_app``, ``drive_sse_route``: drive one channel server's real SSE
-  route (the ASGI app of its ``/sse`` ``Mount``) and return the body it sent.
+  route (the ASGI app of its ``/sse`` ``Mount``) and return the body it sent;
+  ``disconnect=True`` has the client go at once and waits for the route to end.
+- ``LiveAsgiServer``: a real uvicorn server for a Starlette app on an
+  ephemeral port, for the registry client and end-to-end proxy tests (#3979).
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -31,11 +37,11 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast, override
+from typing import TYPE_CHECKING, Any, Self, cast, override
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from types import ModuleType
+    from types import ModuleType, TracebackType
 
     import pytest
 
@@ -52,6 +58,15 @@ _CLIENT_FRAMES = (
 _CLIENT_TIMEOUT_SECONDS = 5.0
 # How long a script may run on after the proxy returned (a final close_stdin).
 _SCRIPT_GRACE_SECONDS = 1.0
+# The whole of an SSE route drive: client script, disconnect, route return.
+_ROUTE_DEADLINE_SECONDS = 10.0
+# The client script's own budget inside an SSE route drive: shorter than the
+# route deadline, so a hung client fails first and the route still disconnects.
+_CLIENT_BUDGET_SECONDS = 5.0
+# How long the broadcast marker may take to reach the route's body.
+_DELIVERY_TIMEOUT_SECONDS = 5.0
+# Ids for `_rpc` requests, clear of the ids in the captured handshake frames.
+_REQUEST_IDS = itertools.count(10)
 
 
 def _noop_build_meta(_data: dict[str, Any]) -> dict[str, str]:
@@ -155,6 +170,41 @@ def _client_frame(index: int) -> Any:
     return SessionMessage(message=types.jsonrpc_message_adapter.validate_json(line))
 
 
+async def _rpc(
+    client: ProxyClient, method: str, params: dict[str, Any], skipped: list[Any] | None
+) -> Any:
+    """Send one JSON-RPC request; return its reply, setting notifications aside."""
+    from mcp import types
+    from mcp.shared.message import SessionMessage
+
+    request_id = next(_REQUEST_IDS)
+    await client.send(
+        SessionMessage(
+            message=types.JSONRPCRequest(
+                jsonrpc="2.0", id=request_id, method=method, params=params
+            )
+        )
+    )
+    while True:
+        message = await client.next_message()
+        if getattr(message, "id", None) == request_id:
+            return message
+        if skipped is not None:
+            skipped.append(message)
+
+
+async def _call_tool(
+    client: ProxyClient, name: str, arguments: dict[str, Any]
+) -> tuple[dict[str, Any], bool]:
+    """Call a tool; return its parsed JSON text and its ``isError`` flag."""
+    reply = await _rpc(
+        client, "tools/call", {"name": name, "arguments": arguments}, skipped=None
+    )
+    result = reply.result
+    parsed: dict[str, Any] = json.loads(result["content"][0]["text"])
+    return parsed, bool(result.get("isError"))
+
+
 def run_with_client(
     monkeypatch: pytest.MonkeyPatch,
     run: Callable[[], None],
@@ -178,24 +228,25 @@ def run_with_client(
     async def _fake_stdio_server() -> AsyncIterator[Any]:
         to_proxy, proxy_read = anyio.create_memory_object_stream[Any](1000)
         proxy_write, from_proxy = anyio.create_memory_object_stream[Any](1000)
-        client = ProxyClient(to_proxy, from_proxy)
-        done = anyio.Event()
+        with to_proxy, proxy_read, proxy_write, from_proxy:
+            client = ProxyClient(to_proxy, from_proxy)
+            done = anyio.Event()
 
-        async def _run_script() -> None:
-            nonlocal finished
-            await script(client)
-            finished = True
-            done.set()
+            async def _run_script() -> None:
+                nonlocal finished
+                await script(client)
+                finished = True
+                done.set()
 
-        async with anyio.create_task_group() as tg:
-            tg.start_soon(_run_script)
-            try:
-                with anyio.fail_after(deadline):
-                    yield proxy_read, proxy_write
-                    with anyio.move_on_after(_SCRIPT_GRACE_SECONDS):
-                        await done.wait()
-            finally:
-                tg.cancel_scope.cancel()
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(_run_script)
+                try:
+                    with anyio.fail_after(deadline):
+                        yield proxy_read, proxy_write
+                        with anyio.move_on_after(_SCRIPT_GRACE_SECONDS):
+                            await done.wait()
+                finally:
+                    tg.cancel_scope.cancel()
 
     monkeypatch.setattr(stdio_mod, "stdio_server", _fake_stdio_server)
     run()
@@ -398,6 +449,8 @@ class LocalSseServer:
             self._server.server_close()
         if self._thread is not None:
             self._thread.join(timeout=5)
+            # A hung server thread would otherwise pass the test silently (#4350).
+            assert not self._thread.is_alive()
         self._server = None
         self._thread = None
 
@@ -433,6 +486,60 @@ class LocalSseServer:
             self._cond.notify_all()
 
 
+class LiveAsgiServer:
+    """A real uvicorn server for an ASGI *app* on an ephemeral 127.0.0.1 port.
+
+    Runs in a daemon thread (uvicorn installs no signal handlers off the main
+    thread). Use as a context manager; ``base_url`` is valid inside it (#3979).
+    """
+
+    def __init__(self, app: Any, *, log_level: str = "warning") -> None:
+        self._app = app
+        self._log_level = log_level
+        self._server: Any = None
+        self._thread: threading.Thread | None = None
+        self.port = 0
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def __enter__(self) -> Self:
+        import socket
+        import time
+
+        import uvicorn
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        self.port = sock.getsockname()[1]
+        # ws="none": these servers speak HTTP/SSE only. The default "auto" imports
+        # websockets.legacy, which warns, and -W error (#4350) then kills the
+        # server thread before it starts.
+        config = uvicorn.Config(
+            self._app, log_level=self._log_level, lifespan="off", ws="none"
+        )
+        self._server = uvicorn.Server(config)
+        self._thread = threading.Thread(
+            target=self._server.run, kwargs={"sockets": [sock]}, daemon=True
+        )
+        self._thread.start()
+        deadline = time.monotonic() + _CLIENT_TIMEOUT_SECONDS
+        while not self._server.started:
+            if time.monotonic() > deadline:
+                msg = "uvicorn did not start"
+                raise AssertionError(msg)
+            time.sleep(0.01)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._server.should_exit = True
+        if self._thread is not None:
+            self._thread.join(_CLIENT_TIMEOUT_SECONDS)
+            # A hung server thread would otherwise pass the test silently (#4350).
+            assert not self._thread.is_alive()
+
+
 def find_mount_app(routes: Sequence[Any], path: str) -> Callable[..., Awaitable[None]]:
     """Return the ASGI app of the ``Mount`` at *path*, narrowed by ``isinstance``."""
     from starlette.routing import Mount
@@ -444,6 +551,73 @@ def find_mount_app(routes: Sequence[Any], path: str) -> Callable[..., Awaitable[
     raise AssertionError(msg)
 
 
+class _CapturedFailure:
+    """Hold an ``Exception`` raised in the block so it can be re-raised later.
+
+    Cancellation (a ``BaseException``) and exit signals pass through untouched.
+    """
+
+    def __init__(self) -> None:
+        self.exc: Exception | None = None
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> bool:
+        if isinstance(exc, Exception):
+            self.exc = exc
+            return True
+        return False
+
+
+async def run_sse_route(
+    route_app: Callable[..., Awaitable[None]],
+    scope: dict[str, Any],
+    send: Callable[[dict[str, Any]], Awaitable[None]],
+    client: Callable[[], Awaitable[None]],
+    *,
+    deadline: float = _ROUTE_DEADLINE_SECONDS,
+) -> None:
+    """Run a real SSE route beside *client*, then end it by ``http.disconnect``.
+
+    The route is never cancelled: cancelling its task group leaks the two memory
+    streams mcp's ``connect_sse`` owns, which only close when the route returns
+    by itself (#4350). So a client failure (a failed assertion, a delivery
+    timeout) is captured inside the task group, the disconnect is signalled
+    anyway, the route is given the *deadline* to finish, and the original
+    exception is re-raised once the group has exited, so the test reports the
+    real failure and no stream warning follows it into a later test.
+    """
+    import anyio
+
+    finished = anyio.Event()
+    captured = _CapturedFailure()
+
+    async def _receive() -> dict[str, Any]:
+        await finished.wait()
+        return {"type": "http.disconnect"}
+
+    # The client gets its own budget, shorter than the route's, so a hung client
+    # fails inside the group and the disconnect still ends the route (#4350).
+    with anyio.move_on_after(deadline) as budget:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(route_app, scope, _receive, send)
+            async with captured:
+                with anyio.fail_after(_CLIENT_BUDGET_SECONDS):
+                    await client()
+            finished.set()
+    if captured.exc is not None:
+        raise captured.exc
+    if budget.cancelled_caught:
+        msg = f"the SSE route did not finish within {deadline}s"
+        raise TimeoutError(msg)
+
+
 def drive_sse_route(
     route_app: Callable[..., Awaitable[None]],
     *,
@@ -452,8 +626,13 @@ def drive_sse_route(
     patch_subscribe: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     path: str = "/sse/",
+    disconnect: bool = False,
 ) -> bytes:
     """Connect to a real SSE route, broadcast once subscribed, return the body.
+
+    With *disconnect*, ``receive`` reports ``http.disconnect`` at once and the
+    helper only waits for the route to return by itself: nothing is broadcast
+    and no marker is awaited (#3979, the disconnect teardown).
 
     ``route_app`` is the ASGI app of the server's ``/sse`` ``Mount`` (the real
     ``_sse_asgi``, through ``connect_sse``). ``patch_subscribe`` is the server
@@ -462,7 +641,10 @@ def drive_sse_route(
     replaying (which calls the bus's own subscribe) still reaches the caller's
     history assertion instead of timing out. ``broadcast_after_subscribe``
     broadcasts one event and returns a marker the body must contain; the helper
-    waits for it, then cancels the route.
+    waits for it, then ends the route with ``http.disconnect``, also when the
+    broadcast raises or the marker never arrives (``run_sse_route``): the route
+    is never cancelled, because that leaks the two memory streams mcp's
+    ``connect_sse`` owns (#4350).
     """
     import queue
 
@@ -492,9 +674,8 @@ def drive_sse_route(
         "headers": [],
     }
 
-    async def _receive() -> dict[str, Any]:
-        await anyio.sleep_forever()
-        raise AssertionError  # unreachable
+    async def _disconnected() -> dict[str, Any]:
+        return {"type": "http.disconnect"}
 
     async def _send(message: dict[str, Any]) -> None:
         chunk = message.get("body")
@@ -503,14 +684,20 @@ def drive_sse_route(
             if marker and marker[0] in chunk:
                 delivered.set()
 
+    async def _client() -> None:
+        await subscribed.wait()
+        marker.append(broadcast_after_subscribe())
+        with anyio.fail_after(_DELIVERY_TIMEOUT_SECONDS):
+            await delivered.wait()
+
     async def _run() -> None:
-        with anyio.fail_after(10):
-            async with anyio.create_task_group() as tg:
-                tg.start_soon(route_app, scope, _receive, _send)
-                await subscribed.wait()
-                marker.append(broadcast_after_subscribe())
-                await delivered.wait()
-                tg.cancel_scope.cancel()
+        if disconnect:
+            # Ending the route by disconnect (not by cancelling its task group)
+            # lets mcp close the streams it owns; a cancel leaked two (#4350).
+            with anyio.fail_after(_ROUTE_DEADLINE_SECONDS):
+                await route_app(scope, _disconnected, _send)
+            return
+        await run_sse_route(route_app, scope, _send, _client)
 
     anyio.run(_run)
     return b"".join(body)

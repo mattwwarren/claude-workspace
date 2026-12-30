@@ -20,10 +20,10 @@ from typing import Final
 
 from cw.auto_dev_result import (
     AWAITING_CI_EVIDENCE_BLOCKER_REASON,
+    GATE_NOT_RUN_BLOCKER_REASON,
     GATE_TIMEOUT_BLOCKER_REASON,
     OPERATOR_UNAVAILABLE_BLOCKER_REASONS,
     PAUSED_FOR_USER_INPUT_STATUSES,
-    REVIEW_ENGINE_MODIFIED_BLOCKER_REASON,
     REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON,
     STAGE_FAILURE_STATUSES,
     STAGE_SUCCESS_STATUSES,
@@ -58,14 +58,11 @@ SIGNOFF_GATE_DISPOSITION = "signoff_gate"
 # an ordinary charged `blocked` row. Its `retry_eligible: true` is advice;
 # dispatch never reads it.
 AWAITING_OPERATOR_DISPOSITION = "awaiting_operator"
-# #3039: a row parked by the Claude-native review stage because the branch touched
-# the repo review engine skill. Not a HOLD_DISPOSITIONS member: it waits on an
-# operator `cw review engine allow`, not on operator availability.
-REVIEW_ENGINE_MODIFIED_DISPOSITION: Final = "review_engine_modified"
 # #3216: a REVIEW row refused because its lane cannot run the configured repo
 # review engine (opencode/local, or a codex lane whose default-branch skill has
-# no usable cw-engine.json). Not a hold either: it waits on a config or
-# manifest fix, then a requeue.
+# an invalid cw-engine.json or one that does not declare codex; a skill with no
+# manifest runs the one-turn round, #4332). Not a hold either: it waits on a
+# config or manifest fix, then a requeue.
 REVIEW_ENGINE_UNSUPPORTED_DISPOSITION: Final = (
     REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON
 )
@@ -76,6 +73,13 @@ REVIEW_ENGINE_UNSUPPORTED_DISPOSITION: Final = (
 # releases it by running the gate by hand, `prep_pr_state.py gate-pass record`
 # (only for a gate `detect-gates` names, #4049) and `cw dev-queue requeue`.
 GATE_TIMEOUT_DISPOSITION: Final = "gate_timeout"
+# An IMPL, REVIEW or FINALIZE row parked because a gate job was not run: lost
+# three times, its calls errored three times in a row, or (on a host without
+# the job runner) a gate call was cut off. Nothing passed or failed. An
+# operator-gated park routed like GATE_TIMEOUT_DISPOSITION: not a HOLD, not a DRAIN, not
+# escalation-eligible and not reap-eligible. Released by `cw dev-queue requeue`
+# once the operator has fixed what stopped the run.
+GATE_NOT_RUN_DISPOSITION: Final = "gate_not_run"
 # #3618: a FINALIZE row parked because mapped CI checks
 # (`quality_gates.ci_evidence`) have not all finished green at the PR head; cw
 # did not arm auto-merge. An operator-gated park like GATE_TIMEOUT_DISPOSITION:
@@ -398,6 +402,33 @@ REVIEW_CAPABILITY_RELANE_GENERIC: Final = REVIEW_CAPABILITY_RELANE_STEPS.format(
     resume="cw lane resume <lane> -c <C>",
 )
 
+# Disposition stamped when a client's ``worktree_setup`` command fails before the
+# worker spawns (#4445). No agent ran, so there is no sentinel and no
+# ``blocked_reason``; the breadcrumbs name the command and its log. Uncharged.
+# Released by ``cw dev-queue requeue``, which runs the setup again. Like
+# REVIEW_CAPABILITY_UNMET_DISPOSITION, not a HOLD_DISPOSITIONS member and not
+# exported from ``cw.dev_queue``.
+WORKTREE_SETUP_FAILED_DISPOSITION: Final = "worktree_setup_failed"
+
+# Disposition stamped when cw could not write its copy of a readable
+# ``.cw/plan.md`` (#4600): the ticket is held at PLAN instead of advancing.
+# ``blocked_reason`` names the path and the error. Uncharged. Released by
+# ``cw dev-queue requeue``, which retries. Like WORKTREE_SETUP_FAILED_DISPOSITION,
+# not a HOLD_DISPOSITIONS member and not exported from ``cw.dev_queue``.
+PLAN_COPY_WRITE_FAILED_DISPOSITION: Final = "plan_copy_write_failed"
+
+# An operator stop before implementation or review (``impl_gate`` /
+# ``review_gate``, #4420) holds the row at the stage before it. Released one
+# ticket at a time by ``cw dev-queue approve``. Not a HOLD_DISPOSITIONS member:
+# its page goes out at once instead of into the digest, and ``drain --held``
+# never selects it.
+STAGE_STOP_HELD_DISPOSITION: Final = "stage_stop_held"
+
+# The claim screen's refusal of such a stop when the lane's pipeline lacks the
+# stage it names, or starts with it. Uncharged; released by fixing the config
+# and ``cw dev-queue requeue``.
+STAGE_STOP_UNENFORCEABLE_DISPOSITION: Final = "stage_stop_unenforceable"
+
 # Textually identical to cw.reconcile._shared._NEEDS_SALVAGE_REASON
 # ("needs_salvage") but a SEPARATE constant, not an import of it: _shared
 # imports FROM cw.dev_queue (dev_queue -> reconcile is the only cycle-safe
@@ -449,6 +480,17 @@ def _derive_disposition(status: str | None) -> str | None:
     return "abandoned"
 
 
+# blocker.reason -> its own operator-gated (not hold) park disposition.
+_OPERATOR_GATED_REASON_DISPOSITIONS: Final[dict[str, str]] = {
+    REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON: (
+        REVIEW_ENGINE_UNSUPPORTED_DISPOSITION
+    ),
+    GATE_TIMEOUT_BLOCKER_REASON: GATE_TIMEOUT_DISPOSITION,
+    GATE_NOT_RUN_BLOCKER_REASON: GATE_NOT_RUN_DISPOSITION,
+    AWAITING_CI_EVIDENCE_BLOCKER_REASON: AWAITING_CI_EVIDENCE_DISPOSITION,
+}
+
+
 def _hold_aware_disposition(
     status: str | None, blocker_reason: str | None
 ) -> str | None:
@@ -465,20 +507,16 @@ def _hold_aware_disposition(
     read), while ``disposition`` / ``HOLD_DISPOSITIONS`` is the *selection*
     contract consumers match on to find every hold-class park at once.
 
-    Two reasons get their own operator-gated (not hold) disposition:
-    ``review_engine_modified`` (#3039) and ``gate_timeout`` (#3372 reuse
-    path, #3380 create path).
+    The reasons in ``_OPERATOR_GATED_REASON_DISPOSITIONS`` get their own
+    operator-gated (not hold) disposition, among them ``gate_timeout`` (#3372
+    reuse path, #3380 create path) and ``gate_not_run``.
     """
     if blocker_reason in OPERATOR_UNAVAILABLE_BLOCKER_REASONS:
         return AWAITING_OPERATOR_DISPOSITION
-    if blocker_reason == REVIEW_ENGINE_MODIFIED_BLOCKER_REASON:
-        return REVIEW_ENGINE_MODIFIED_DISPOSITION
-    if blocker_reason == REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON:
-        return REVIEW_ENGINE_UNSUPPORTED_DISPOSITION
-    if blocker_reason == GATE_TIMEOUT_BLOCKER_REASON:
-        return GATE_TIMEOUT_DISPOSITION
-    if blocker_reason == AWAITING_CI_EVIDENCE_BLOCKER_REASON:
-        return AWAITING_CI_EVIDENCE_DISPOSITION
+    if blocker_reason is not None:
+        gated = _OPERATOR_GATED_REASON_DISPOSITIONS.get(blocker_reason)
+        if gated is not None:
+            return gated
     return _derive_disposition(status)
 
 

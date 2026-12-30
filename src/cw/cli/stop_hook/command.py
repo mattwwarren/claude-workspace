@@ -4,10 +4,14 @@
 "signal-stop")``): it handles the ``background_tasks`` deferral and the
 ``agent_spawn_stamp`` writes, delegates the ``sessions_lock`` window to
 ``locked._resolve_stop_under_lock``, and then -- after the lock releases --
-emits ``SESSION_COMPLETED``, pages ``sentinel_unroutable`` and stops the
-native daemon worker. Both ``get_native_daemon_client().stop(...)`` calls live
-here, outside the lock. Imports ``_constants``, ``payload``, ``agent_stamp``,
-``staged_emit`` and ``locked``; never ``sessions_lock`` or ``load_state``.
+looks up reported comment ids (#4598), records ticket submissions the session
+left (#4599), emits ``SESSION_COMPLETED``, pages
+``sentinel_unroutable`` and stops the native daemon worker. Both
+``get_native_daemon_client().stop(...)`` calls live here, outside the lock.
+Every early return is recorded through ``early_return`` (#4034). Imports
+``_constants``, ``payload``, ``agent_stamp``, ``staged_emit``,
+``early_return``, ``gate_wait``, ``idle_teammates`` and ``locked``; never
+``sessions_lock`` or ``load_state``.
 Split out of the flat ``cli/stop_hook.py`` (#2496).
 """
 
@@ -19,7 +23,11 @@ from typing import TYPE_CHECKING
 from cw._hook_context import _write_cw_context_locked
 from cw.cli._base import handle_errors, main
 from cw.cli._hook_io import _context_str
-from cw.cli.stop_hook._constants import _LOGGER_NAME, _SENTINEL_UNROUTABLE_REASON
+from cw.cli.stop_hook._constants import (
+    _LOGGER_NAME,
+    _SENTINEL_UNROUTABLE_REASON,
+    StopEarlyReturn,
+)
 from cw.cli.stop_hook.agent_stamp import (
     _agent_spawn_stamp_is_clear,
     _clear_agent_spawn_stamp,
@@ -27,13 +35,30 @@ from cw.cli.stop_hook.agent_stamp import (
     _summarize_background_tasks,
 )
 from cw.cli.stop_hook.continuation import maybe_continue_headless_turn
-from cw.cli.stop_hook.locked import _resolve_stop_under_lock
+from cw.cli.stop_hook.early_return import (
+    StopIdentity,
+    build_stop_identity,
+    record_stop_early_return,
+)
+from cw.cli.stop_hook.gate_wait import block_for_live_gate_job
+from cw.cli.stop_hook.idle_teammates import idle_teammates_only
+from cw.cli.stop_hook.locked import (
+    _is_foreign_hook,
+    _peek_session_for_stop,
+    _resolve_stop_under_lock,
+    _StopSkipped,
+)
 from cw.cli.stop_hook.payload import _resolve_signal_stop_context
 from cw.cli.stop_hook.staged_emit import _peek_staged_emit_result
+from cw.dev_queue import load_dev_queue
 from cw.events import record_event
-from cw.models import OrchestratorEventType, SessionOrigin
+from cw.exceptions import CwError
+from cw.models import OrchestratorEventType
 from cw.native_daemon import get_native_daemon_client
+from cw.posted_comments import look_up_pending_claims
 from cw.reconcile import holds_staged_emit_result
+from cw.spawn_hooks import remove_main_checkout_hook_files
+from cw.ticket_snapshot import ingest_for_session
 
 if TYPE_CHECKING:
     from cw.cli.stop_hook.headless import _HeadlessResolution
@@ -76,6 +101,24 @@ def signal_stop() -> None:
     stop) is deferred until ``background_tasks`` drains or the idle-sweep
     backstop acts. The one exception is a BlockedResult that lands the task
     terminal-FAILED, which stops the provably-leaked daemon worker at once.
+
+    A named subagent is an in-process teammate that never leaves
+    ``background_tasks``. Once the session's result is staged or routed and
+    every remaining entry is a teammate the harness's job state shows finished,
+    those entries count as drained, so the session completes on this Stop
+    (:mod:`cw.cli.stop_hook.idle_teammates`, #4597).
+
+    Blocks the turn end (the ``block`` decision on stdout) while a gate job
+    is live in a headless session's worktree and nothing is staged, whatever
+    ``background_tasks`` holds (#4267): a gate job has no time limit and is
+    collected only by polling, so the worker must keep waiting on it. The
+    ``agent_spawn_stamp`` writes still run first. Recorded as
+    ``gate_job_running``; uncapped.
+
+    A Stop fired by a Claude process other than the session's own worker (a
+    ``claude -p`` reviewer, or any Claude hook in a worktree a local-executor
+    session owns) writes no stamp, is never blocked and completes nothing
+    (#4595). Recorded as ``stale_claude_session``.
     """
     resolved_context = _resolve_signal_stop_context()
     if resolved_context is None:
@@ -84,7 +127,151 @@ def signal_stop() -> None:
 
     bg_tasks = hook_payload.get("background_tasks")
     bg_count = len(bg_tasks) if isinstance(bg_tasks, list) else 0
-    if bg_count:
+    identity = build_stop_identity(
+        hook_payload, context, cwd_value, cw_session_id, bg_count
+    )
+    snapshot = _peek_session_for_stop(cw_session_id)
+    # #4597: what still holds the session open. *bg_count* stays the raw count
+    # for the audit identity and the landed_terminal log.
+    blocking_count = (
+        0 if idle_teammates_only(hook_payload, context, snapshot) else bg_count
+    )
+    skip = _pre_resolve_skip(
+        hook_payload, context, cwd_value, blocking_count, snapshot=snapshot
+    )
+    if skip is not None:
+        record_stop_early_return(skip, identity, snapshot)
+        return
+
+    # #2458: that "another Stop hook will fire" is not guaranteed (#1889:
+    # the upstream async-completion wakeup can be dropped), so a result
+    # the worker already emitted must not wait on it. Fast path: one
+    # lock-free state read; with nothing staged the session is left
+    # untouched exactly as before. Backstops if no further Stop ever
+    # fires: the idle sweep routes a staged emit_cli result; the phantom
+    # sweep handles a daemon that has exited.
+    if blocking_count and not _peek_staged_emit_result(context):
+        # #4034: the likeliest stranding site, so it is recorded. The
+        # lockless snapshot keeps unknown sessions log-only.
+        record_stop_early_return(
+            StopEarlyReturn.BACKGROUND_TASKS_PENDING, identity, snapshot
+        )
+        return
+
+    locked = _resolve_stop_under_lock(
+        hook_payload,
+        context,
+        cwd_value=cwd_value,
+        cw_session_id=cw_session_id,
+        complete_session=not blocking_count,
+    )
+    if isinstance(locked, _StopSkipped):
+        record_stop_early_return(locked.reason, identity, locked.session)
+        return
+    session, claude_session_id, resolution = locked
+    _look_up_claimed_comments(session, context)
+    if stopped_ticket := _context_str(context, "ticket_id"):
+        # ``sessions_lock`` is released, so a GitHub ticket may be fetched. Also
+        # retries what the routing step above could not record (#4599).
+        ingest_for_session(session, stopped_ticket, allow_fetch=True)
+
+    if resolution.rescued is None:
+        _record_unrouted_early_return(identity, session, resolution)
+        _handle_unrouted_stop(session, context, resolution, bg_count)
+        if resolution.continuation_candidate and not blocking_count:
+            maybe_continue_headless_turn(
+                session, context, hook_payload, cwd_value, claude_session_id
+            )
+        return
+
+    if blocking_count:
+        # #2458: the staged result has routed the task; the session stays
+        # live (and its daemon running) for the background work still in
+        # flight. A later Stop with background_tasks drained completes it.
+        # If none ever fires, reconcile completes a session only idle teammates
+        # hold (#4597); for any other, its stranded-routed-result sweep pages
+        # the operator once (#2524) and the operator closes it (cw doctor
+        # --reap or cw spawn close). The idle sweep no longer routes it.
+        record_stop_early_return(
+            StopEarlyReturn.ROUTED_BACKGROUND_TASKS_PENDING, identity, session
+        )
+        return
+
+    payload = _build_completed_payload(
+        session,
+        context,
+        claude_session_id,
+        hook_payload,
+        rescued=resolution.rescued,
+        task_already_terminal=resolution.task_already_terminal,
+    )
+    record_event(OrchestratorEventType.SESSION_COMPLETED, payload)
+
+    # #3967: a session homed on the main checkout (a `cw orchestrate start`
+    # binding) must not leave cw's files there once it is complete. Dispatch
+    # workers live in their own worktree and never match.
+    remove_main_checkout_hook_files(session)
+
+    # Native bg workers stay registered with the Claude daemon as
+    # ``idle`` after their turn ends; without an explicit stop they
+    # accumulate in roster.json across dispatches (the very failure
+    # mode that motivated GitHub issue #150 in the first place). The
+    # stop call is best-effort: native_daemon.stop logs and swallows
+    # missing-binary / timeout errors rather than failing the hook.
+    if session.surface_ref is not None:
+        get_native_daemon_client().stop(session.surface_ref)
+
+
+def _look_up_claimed_comments(session: Session, context: dict[str, object]) -> None:
+    """Look up the comment ids this session's result reported (#4598).
+
+    ``sessions_lock`` is released, so ``gh`` may run. Runs whatever the route
+    decided: the ids are stored either way. Never fails the hook; the dispatch
+    tick retries what is left.
+    """
+    ticket_id = _context_str(context, "ticket_id")
+    if not ticket_id:
+        return
+    try:
+        rows = load_dev_queue().tasks
+    except (OSError, ValueError, CwError) as exc:
+        # Why INFO: the row lookup under the lock already warned about the queue.
+        logger.info("claimed comment lookup: queue unread: %s", type(exc).__name__)
+        return
+    try:
+        look_up_pending_claims(rows, session.client, ticket_id)
+    except (OSError, ValueError, CwError) as exc:
+        logger.warning(
+            "claimed comment lookup skipped at session stop ticket_id=%s error=%s",
+            ticket_id,
+            type(exc).__name__,
+        )
+
+
+def _pre_resolve_skip(
+    hook_payload: dict[str, object],
+    context: dict[str, object],
+    cwd_value: str,
+    blocking_count: int,
+    *,
+    snapshot: Session | None,
+) -> StopEarlyReturn | None:
+    """Run the pre-lock effects; return why this Stop ends here, or ``None``.
+
+    In order: the foreign-hook check, the ``agent_spawn_stamp`` write and the
+    live-gate-job block. A missing or unreadable session (*snapshot* ``None``)
+    is not foreign, so its stamp is still written. *blocking_count* is the
+    background work that still holds the session: 0 also when only idle
+    teammates remain (#4597), which clears the stamp.
+    """
+    # #4595: another Claude process (a `claude -p` reviewer, a stale worker)
+    # must not touch the owner's stamp or be held on the owner's gate job.
+    if snapshot is not None and _is_foreign_hook(
+        snapshot, hook_payload.get("session_id")
+    ):
+        return StopEarlyReturn.STALE_CLAUDE_SESSION
+
+    if blocking_count:
         # Turn boundary with pending background work — leave the session
         # in its current status; another Stop hook will fire when the bg
         # work drains (the contract `claude --bg + run_in_background: true`
@@ -108,26 +295,19 @@ def signal_stop() -> None:
         # value types, allow-listed scalars; never free text). Computed once,
         # here, outside the lambda: a raise inside the mutate function would
         # be swallowed and silently drop the count snapshot too.
-        entries = _summarize_background_tasks(bg_tasks)
+        entries = _summarize_background_tasks(hook_payload.get("background_tasks"))
         _write_cw_context_locked(
             cwd_value,
-            lambda ctx: _snapshot_agent_spawn_stamp(ctx, bg_count, entries=entries),
+            lambda ctx: _snapshot_agent_spawn_stamp(
+                ctx, blocking_count, entries=entries
+            ),
         )
-        # #2458: that "another Stop hook will fire" is not guaranteed (#1889:
-        # the upstream async-completion wakeup can be dropped), so a result
-        # the worker already emitted must not wait on it. Fast path: one
-        # lock-free state read; with nothing staged the session is left
-        # untouched exactly as before. Backstops if no further Stop ever
-        # fires: the idle sweep routes a staged emit_cli result; the phantom
-        # sweep handles a daemon that has exited.
-        if not _peek_staged_emit_result(context):
-            return
     elif not _agent_spawn_stamp_is_clear(context):
-        # #1947: this Stop has background_tasks empty/absent -- clear any
+        # #1947: nothing in this Stop's background_tasks blocks -- clear any
         # stale agent_spawn_stamp snapshot a prior deferred turn left behind.
-        # Runs here (before the session lookup) so it fires even when no
-        # session in state.sessions matches this hook's session_id; fails
-        # open silently, same contract as the snapshot write above.
+        # Fires even when no session in state.sessions matches the context's
+        # session id (an unknown session is not foreign); fails open silently,
+        # same contract as the snapshot write above.
         #
         # #2229: skipped when the stamp is already the resolved shape -- no
         # lock, no rewrite. Safe because (a) ``last_stamped_at`` is unread at
@@ -139,52 +319,42 @@ def signal_stop() -> None:
         # and must never be handed ``context``.
         _write_cw_context_locked(cwd_value, _clear_agent_spawn_stamp)
 
-    locked = _resolve_stop_under_lock(
-        hook_payload,
-        context,
-        cwd_value=cwd_value,
-        cw_session_id=cw_session_id,
-        complete_session=not bg_count,
-    )
-    if locked is None:
-        return
-    session, claude_session_id, resolution = locked
+    # #4267: a live gate job holds a headless turn open whatever
+    # background_tasks holds, after the stamp writes above so they still run.
+    # Uncapped: the block lifts when the job ends.
+    if block_for_live_gate_job(context, cwd_value):
+        return StopEarlyReturn.GATE_JOB_RUNNING
+    return None
 
-    if resolution.rescued is None:
-        _handle_unrouted_stop(session, context, resolution, bg_count)
-        if resolution.continuation_candidate and not bg_count:
-            maybe_continue_headless_turn(
-                session, context, hook_payload, cwd_value, claude_session_id
-            )
-        return
 
-    if bg_count:
-        # #2458: the staged result has routed the task; the session stays
-        # live (and its daemon running) for the background work still in
-        # flight. A later Stop with background_tasks drained completes it.
-        # If none ever fires, reconcile's stranded-routed-result sweep pages
-        # the operator once (#2524) and the operator closes it (cw doctor
-        # --reap or cw spawn close); the idle sweep no longer routes it.
-        return
+def _unrouted_reason(
+    session: Session, resolution: _HeadlessResolution
+) -> StopEarlyReturn:
+    """Name a ``rescued is None`` bail for the #4034 audit record.
 
-    payload = _build_completed_payload(
-        session,
-        context,
-        claude_session_id,
-        hook_payload,
-        rescued=resolution.rescued,
-        task_already_terminal=resolution.task_already_terminal,
-    )
-    record_event(OrchestratorEventType.SESSION_COMPLETED, payload)
+    Same precedence as :func:`_handle_unrouted_stop`'s own signals: a
+    terminal landing, a #1031 route refusal and the #2135 park each have
+    their own; an unroutable staged result is paged (or was already); what
+    remains is the headless no-sentinel deferral.
+    """
+    if resolution.landed_terminal:
+        return StopEarlyReturn.LANDED_TERMINAL
+    if resolution.stage_mismatch_refused:
+        return StopEarlyReturn.STAGE_MISMATCH_REFUSED
+    if resolution.parked_abandoned:
+        return StopEarlyReturn.PARKED_ABANDONED
+    if resolution.sentinel_unroutable_already_paged or _sentinel_unroutable(
+        session, resolution
+    ):
+        return StopEarlyReturn.SENTINEL_UNROUTABLE
+    return StopEarlyReturn.NO_SENTINEL_DEFERRED
 
-    # Native bg workers stay registered with the Claude daemon as
-    # ``idle`` after their turn ends; without an explicit stop they
-    # accumulate in roster.json across dispatches (the very failure
-    # mode that motivated GitHub issue #150 in the first place). The
-    # stop call is best-effort: native_daemon.stop logs and swallows
-    # missing-binary / timeout errors rather than failing the hook.
-    if session.origin is SessionOrigin.DAEMON and session.surface_ref is not None:
-        get_native_daemon_client().stop(session.surface_ref)
+
+def _record_unrouted_early_return(
+    identity: StopIdentity, session: Session, resolution: _HeadlessResolution
+) -> None:
+    """Record a ``rescued is None`` bail; never raises (#4034)."""
+    record_stop_early_return(_unrouted_reason(session, resolution), identity, session)
 
 
 def _handle_unrouted_stop(
@@ -220,11 +390,7 @@ def _handle_unrouted_stop(
     # leaves landed_terminal False, so a still-legitimate worker is left
     # alone. Done after the lock releases, matching the
     # network-call-outside-lock convention in signal_stop.
-    if (
-        resolution.landed_terminal
-        and session.origin is SessionOrigin.DAEMON
-        and session.surface_ref is not None
-    ):
+    if resolution.landed_terminal and session.surface_ref is not None:
         logger.info(
             "landed_terminal daemon stop: session=%s surface_ref=%s "
             "pending_background_tasks=%d",

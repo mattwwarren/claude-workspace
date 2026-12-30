@@ -1,6 +1,6 @@
 # Voided-finding suppression is content-anchored, never positional
 
-**Status:** Accepted
+**Status:** Superseded by [RFC 0028](../rfcs/0028-the-session-owns-ticket-io.md) D-19 (2026-12-29, #4654). cw reads and writes no void in a ticket comment. A settled finding is recorded on the dev-queue row (`cw review settle`, `cw review converge operator-settle`), and both review lanes read it there under [ADR-0016](0016-ledger-claim-matching-is-gated-and-measured.md)'s rules.
 **Driven by:** #1814 (building on #1730, #1805)
 
 ## Decision

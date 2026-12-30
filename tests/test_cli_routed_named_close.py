@@ -48,7 +48,6 @@ from cw.models import (
     ReapPolicy,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
 )
@@ -352,11 +351,6 @@ def test_unknown_id_refused(
 
 
 _INELIGIBLE: list[tuple[MarkerRejection, dict[str, object], str]] = [
-    (
-        MarkerRejection.NOT_DAEMON,
-        {"origin": SessionOrigin.USER},
-        "it is a user-origin session, not a daemon worker",
-    ),
     (
         MarkerRejection.NOT_LIVE,
         {"status": SessionStatus.COMPLETED},
@@ -1046,7 +1040,7 @@ def cli_daemon(monkeypatch: pytest.MonkeyPatch) -> FakeNativeDaemonClient:
     def _run_doctor(**_kwargs: object) -> DoctorReport:
         return report
 
-    monkeypatch.setattr("cw.cli.maintenance.run_doctor", _run_doctor)
+    monkeypatch.setattr("cw.cli.maintenance._doctor.run_doctor", _run_doctor)
     monkeypatch.setattr(
         "cw.cli.routed_named_close.get_native_daemon_client", lambda: daemon
     )

@@ -53,6 +53,7 @@ from tests._codex_review_helpers import (
     _autofix_outcomes,
     _drive_loop,
     _FakeRunner,
+    _is_fix_argv,
     assert_clean_after_refusal,
     rewrite_hook_body,
 )
@@ -168,7 +169,10 @@ def _run(
     *,
     touched: frozenset[str] = frozenset(),
     hook_rewrite: gate_autofix.HookRewritePolicy = gate_autofix.HookRewritePolicy.PARK,
+    autofix_first: bool | None = None,
 ) -> GateFailure | None:
+    # ``None`` omits the keyword, so the default path is exercised as callers use it.
+    extra = {} if autofix_first is None else {"autofix_first": autofix_first}
     return run_cycle_gates(
         plan,
         worktree=repo,
@@ -177,6 +181,7 @@ def _run(
         tokens=tokens if tokens is not None else [],
         touched=touched,
         hook_rewrite=hook_rewrite,
+        **extra,
     )
 
 
@@ -1192,6 +1197,18 @@ class TestSlowGate:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         _forbid_kill(monkeypatch)
+        # Collect the children so the test can wait on them: an unwaited Popen
+        # warns at garbage collection (#4350). wait() sends no signal, so the
+        # claim this test makes still holds.
+        real_popen = subprocess.Popen
+        children: list[Any] = []
+
+        def _spy(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+            proc = real_popen(argv, *args, **kwargs)
+            children.append(proc)
+            return proc
+
+        monkeypatch.setattr(subprocess, "Popen", _spy)
         hold = Hold(state)
         marker = state / "survivor"
         cmd = hold.shell(f"echo alive > {shlex.quote(str(marker))}")
@@ -1217,6 +1234,8 @@ class TestSlowGate:
             assert wait_for_path(marker)
         finally:
             hold.release.touch()
+            for child in children:
+                child.wait(timeout=90)
         assert marker.exists()
 
 
@@ -1788,6 +1807,139 @@ class TestAutofix:
 
 
 # ---------------------------------------------------------------------------
+# autofix_first: the declared autofix runs before the gate (#3729)
+# ---------------------------------------------------------------------------
+
+
+class TestAutofixFirst:
+    def test_the_autofix_runs_before_the_gate(self, repo: Path, tmp_path: Path) -> None:
+        log = tmp_path / "order.log"
+        plan = _plan_of(
+            PlannedGate(
+                "fmt",
+                _log_cmd(log, "gate", _FMT_CHECK),
+                _CEILING,
+                _log_cmd(log, "autofix", _FMT_FIX),
+            )
+        )
+        _cycle_edit(repo)
+
+        failure = _run(plan, repo, touched=_TRACKED_TOUCHED, autofix_first=True)
+
+        assert failure is None
+        assert log.read_text(encoding="utf-8").split() == ["autofix", "gate"]
+
+    def test_a_green_gate_keeps_the_applied_autofix(
+        self, repo: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        plan = _plan_of(PlannedGate("fmt", "true", _CEILING, _FMT_FIX))
+        tokens: list[str] = []
+
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            for _ in range(2):
+                _cycle_edit(repo)
+                failure = _run(
+                    plan, repo, tokens, touched=_TRACKED_TOUCHED, autofix_first=True
+                )
+                assert failure is None
+
+        assert _tracked(repo) == "x = 1\n"
+        assert tokens == [_AUTOFIXED_FRICTION]
+        assert _autofix_outcomes(caplog) == ["applied", "applied"]
+
+    def test_out_of_scope_output_is_reverted_and_the_gate_runs_as_today(
+        self, repo: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        commit_tracked_file(repo, "other.py", "y = 1\n")
+        _cycle_edit(repo)
+        before = staged_cycle_tree(repo, frozenset())
+        fix = f"{_FMT_FIX}; printf 'y = 2\\n' > other.py"
+        plan = _plan_of(PlannedGate("fmt", "true", _CEILING, fix))
+        tokens: list[str] = []
+
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            failure = _run(
+                plan, repo, tokens, touched=_TRACKED_TOUCHED, autofix_first=True
+            )
+
+        assert failure is None
+        assert (repo / "other.py").read_text(encoding="utf-8") == "y = 1\n"
+        assert _tracked(repo) == "x   =   1\n"
+        assert staged_cycle_tree(repo, frozenset()) == before
+        assert tokens == []
+        assert _autofix_outcomes(caplog) == ["reverted_scope"]
+
+    @pytest.mark.parametrize(
+        ("fix", "outcome"),
+        [
+            pytest.param("true", "unchanged", id="unchanged"),
+            pytest.param(f"{_FMT_FIX}; exit 3", "reverted_failed", id="failing"),
+        ],
+    )
+    def test_a_no_op_or_failing_autofix_leaves_the_gate_as_today(
+        self, repo: Path, caplog: pytest.LogCaptureFixture, fix: str, outcome: str
+    ) -> None:
+        _cycle_edit(repo)
+        plan = _plan_of(PlannedGate("fmt", "true", _CEILING, fix))
+        tokens: list[str] = []
+
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            failure = _run(
+                plan, repo, tokens, touched=_TRACKED_TOUCHED, autofix_first=True
+            )
+
+        assert failure is None
+        assert _tracked(repo) == "x   =   1\n"
+        assert tokens == []
+        assert _autofix_outcomes(caplog) == [outcome]
+
+    def test_red_after_an_applied_pre_pass_is_returned_unreverted(
+        self, repo: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _cycle_edit(repo)
+        plan = _plan_of(
+            PlannedGate("fmt", "echo STILL-RED; exit 1", _CEILING, _FMT_FIX)
+        )
+
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            failure = _run(plan, repo, touched=_TRACKED_TOUCHED, autofix_first=True)
+
+        assert failure is not None
+        assert (failure.kind, failure.exit_code, failure.output) == (
+            "red",
+            1,
+            "STILL-RED",
+        )
+        assert _tracked(repo) == "x = 1\n"
+        assert _autofix_outcomes(caplog) == ["applied", "unchanged"]
+
+    def test_the_default_never_runs_a_green_gates_autofix(
+        self, repo: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _cycle_edit(repo)
+        plan = _plan_of(PlannedGate("fmt", "true", _CEILING, _FMT_FIX))
+
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            failure = _run(plan, repo, touched=_TRACKED_TOUCHED)
+
+        assert failure is None
+        assert _tracked(repo) == "x   =   1\n"
+        assert _autofix_outcomes(caplog) == []
+
+    def test_a_gate_without_an_autofix_runs_as_today(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        log = tmp_path / "order.log"
+        plan = _plan_of(PlannedGate("fmt", _log_cmd(log, "gate"), _CEILING))
+        _cycle_edit(repo)
+
+        failure = _run(plan, repo, touched=_TRACKED_TOUCHED, autofix_first=True)
+
+        assert failure is None
+        assert log.read_text(encoding="utf-8").split() == ["gate"]
+
+
+# ---------------------------------------------------------------------------
 # Wiring through the real loop
 # ---------------------------------------------------------------------------
 
@@ -2021,7 +2173,10 @@ class TestWiring:
         assert result.blocker is not None
         assert result.blocker.reason == CODEX_FIX_GATE_FAILED
         ref = assert_clean_after_refusal(loop_repo, start)
-        assert git_in(loop_repo, "show", f"{ref}:fix_cycle_1.py") == "cycle = 1"
+        # #3729: the fix loop runs the autofix before the gate too, and a gate
+        # still red after that applied pre-pass parks with the autofixed tree
+        # pinned (nothing reverted), as for any red gate that rewrote files.
+        assert git_in(loop_repo, "show", f"{ref}:fix_cycle_1.py") == "cycle=1"
         assert _origin_tip(loop_repo) == origin
         assert fake.calls == 0
 
@@ -2190,7 +2345,7 @@ class _PinRunner:
         *,
         stdin: str | None = None,
     ) -> CodexRunResult:
-        if "workspace-write" in argv:
+        if _is_fix_argv(argv):
             self.fix_calls += 1
             with self._order.open("a", encoding="utf-8") as handle:
                 handle.write("fix\n")

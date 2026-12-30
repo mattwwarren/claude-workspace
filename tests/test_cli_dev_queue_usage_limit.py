@@ -14,6 +14,7 @@ from click.testing import CliRunner, Result
 
 import cw.dispatch_state
 from cw.cli import main
+from cw.codex_limit_window import load_codex_usage_limited_until
 from cw.dev_queue import list_tickets
 from cw.dispatch import dispatch_tick
 from cw.dispatch_state import load_usage_limited_until
@@ -25,11 +26,13 @@ from cw.native_daemon import FakeNativeDaemonClient
 from cw.usage_limit_probe import ProbeResult, ProbeVerdict
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._shared.dispatch_fixtures import (
+    seed_codex_usage_limit_window,
     seed_stamped_row,
     seed_usage_limit_window,
     write_client_with_operator,
 )
 from tests._shared.lock_helpers import spy_no_locks_held
+from tests._shared.sidecar_failures import fail_state_writes
 
 _CLIENT = "test-client"
 _PROBE = "cw.cli.dev_queue.usage_limit.probe_account_usage_limit"
@@ -91,9 +94,7 @@ class TestHelp:
         result = _invoke("--help")
 
         assert result.exit_code == 0
-        assert "Inspect and clear per-client usage-limit back-off windows." in (
-            result.output
-        )
+        assert "Inspect and clear usage-limit back-off windows." in result.output
 
     def test_clear_help(self) -> None:
         result = _invoke("clear", "--help")
@@ -357,3 +358,94 @@ def test_acceptance_cleared_row_dispatches(
 
     assert result.spawned == 1
     assert len(daemon.spawn_calls) == 1
+
+
+class TestClearCodex:
+    """#4171: ``clear-codex`` lifts the host-wide codex hold."""
+
+    def test_help(self) -> None:
+        result = _invoke("clear-codex", "--help")
+
+        assert result.exit_code == 0
+        output = " ".join(result.output.split())
+        assert (
+            "Lift the host-wide codex usage-limit hold early, after the codex limit"
+            " was reset." in output
+        )
+        assert "Print what would be cleared; change nothing." in output
+
+    @pytest.mark.parametrize("extra", [(), ("--dry-run",)])
+    def test_nothing_to_clear(self, extra: tuple[str, ...]) -> None:
+        result = _invoke("clear-codex", *extra)
+
+        assert result.exit_code == 0, result.output
+        assert result.output == "nothing to clear: no active codex usage-limit hold\n"
+        assert _cleared_events() == []
+
+    def test_dry_run_changes_nothing(self) -> None:
+        seed_codex_usage_limit_window(_UNTIL)
+        before = _sidecar_bytes()
+
+        result = _invoke("clear-codex", "--dry-run")
+
+        assert result.exit_code == 0, result.output
+        assert result.output == (
+            "dry run: would clear the codex usage-limit hold"
+            f" (until {iso_z(_UNTIL)})\n"
+            "dry run: no changes made\n"
+        )
+        assert _sidecar_bytes() == before
+        assert _cleared_events() == []
+
+    def test_clear_removes_the_hold_and_records_the_event(self) -> None:
+        seed_codex_usage_limit_window(_UNTIL)
+        seed_usage_limit_window(_CLIENT, _UNTIL)
+
+        result = _invoke("clear-codex")
+
+        assert result.exit_code == 0, result.output
+        assert result.output == (
+            f"cleared the codex usage-limit hold (was until {iso_z(_UNTIL)})\n"
+            "a running dispatch loop re-reads the hold on its next tick;"
+            " no restart needed\n"
+        )
+        assert load_codex_usage_limited_until() is None
+        assert load_usage_limited_until() == {_CLIENT: _UNTIL}
+        (event,) = _cleared_events()
+        assert event["backend"] == "codex"
+        assert event["old_until"] == _UNTIL.isoformat()
+
+    def test_a_failed_write_exits_non_zero(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seed_codex_usage_limit_window(_UNTIL)
+        fail_state_writes(monkeypatch)
+
+        result = _invoke("clear-codex")
+
+        assert result.exit_code != 0
+        assert "could not clear the codex usage-limit hold: disk full" in result.output
+        assert load_codex_usage_limited_until() == _UNTIL
+        assert _cleared_events() == []
+
+    def test_a_failed_event_exits_non_zero_after_the_clear(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seed_codex_usage_limit_window(_UNTIL)
+
+        def _boom(*_args: object, **_kwargs: object) -> None:
+            msg = "event log full"
+            raise OSError(msg)
+
+        monkeypatch.setattr("cw.codex_limit_window.record_event", _boom)
+
+        result = _invoke("clear-codex")
+
+        assert result.exit_code != 0
+        output = " ".join(result.output.split())
+        assert (
+            f"the codex usage-limit hold was cleared (was until {iso_z(_UNTIL)})"
+            " but the dispatch.usage_limit_cleared audit event could not be"
+            " recorded: event log full" in output
+        )
+        assert load_codex_usage_limited_until() is None

@@ -125,19 +125,19 @@ jobs:
           # mid-title (e.g. "wip: feat(cli) rework") is not a conventional
           # commit subject and must not be gated. The trailing `\(` also keeps
           # unscoped `feat: ...` titles out.
-          if ! printf '%s' "$PR_TITLE" | grep -qE '^(feat|fix)\('; then
+          if ! grep -qE '^(feat|fix)\(' <<<"$PR_TITLE"; then
             echo "changelog-gate: title is not a scoped feat(/fix( change — nothing to gate."
             exit 0
           fi
 
           # Anchored at `^src/` so a vendored or documented path such as
           # `docs/src/cw/example.py` does not count as a source change.
-          if ! printf '%s\n' "$CHANGED_FILES" | grep -q '^src/'; then
+          if ! grep -q '^src/' <<<"$CHANGED_FILES"; then
             echo "changelog-gate: no src/ changes in this PR — nothing to gate."
             exit 0
           fi
 
-          if printf '%s\n' "$CHANGED_FILES" | grep -qFx 'CHANGELOG.md'; then
+          if grep -qFx 'CHANGELOG.md' <<<"$CHANGED_FILES"; then
             echo "changelog-gate: CHANGELOG.md was updated."
             exit 0
           fi

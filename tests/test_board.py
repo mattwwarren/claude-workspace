@@ -29,6 +29,7 @@ from cw.models import (
 )
 from cw.orchestrate import SessionSummary, TicketSummary
 from cw.pr_hydrate import PrAttentionState
+from tests._shared.default_paths import default_path
 
 
 def _render(
@@ -206,7 +207,7 @@ class TestRenderBoardLaneHeader:
         lane = LaneConfig(name="default", max_parallel=max_parallel, paused=paused)
         client_cfg = ClientConfig(
             name="acme",
-            workspace_path=Path("/tmp/acme"),
+            workspace_path=default_path("acme"),
             lanes=[lane],
         )
         tasks = [
@@ -308,7 +309,7 @@ class TestRenderBoardLaneHeader:
 
         lane = LaneConfig(name="default", max_parallel=3)
         client_cfg = ClientConfig(
-            name="acme", workspace_path=Path("/tmp/acme"), lanes=[lane]
+            name="acme", workspace_path=default_path("acme"), lanes=[lane]
         )
         task = TicketTask(
             ticket_id="MW-3774",
@@ -399,7 +400,7 @@ class TestRenderBoardMultiLane:
 
         client_cfg = ClientConfig(
             name="acme",
-            workspace_path=Path("/tmp/acme"),
+            workspace_path=default_path("acme"),
             lanes=[
                 LaneConfig(name="default"),
                 LaneConfig(name="fast"),

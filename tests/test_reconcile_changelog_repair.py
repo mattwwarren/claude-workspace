@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from cw.declared_command import NO_WATCH, CommandOutcome, CommandWatch
 from cw.dev_queue import load_dev_queue, precheck_requeue, save_dev_queue
 from cw.events import read_events
 from cw.exceptions import CwError, RequeueStageError
@@ -92,6 +93,7 @@ from tests._changelog_repair_helpers import (
 from tests._changelog_repair_helpers import failed as _failed
 from tests._changelog_repair_helpers import taken as _taken
 from tests._clients_yaml import ClientSpec, write_clients_yaml
+from tests._doctor_helpers import write_orchestrator_yaml
 from tests._review_convergence_helpers import confirmed_ledger, write_ledger
 from tests._shared.git_repos import init_repo_with_remote
 from tests.test_pr_hydrate import _pr_state
@@ -358,6 +360,8 @@ def wired(tmp_config_dir: Path, repair_workspace: Path) -> None:
         )
     )
     task = repair_task(review_recipes={RECIPE_REPAIR_CHANGELOG_CONFLICT: True})
+    # The detached job re-reads the master switch from disk (#4269).
+    write_orchestrator_yaml("review_recipes_enabled: true\n")
     save_dev_queue(DevQueueStore(tasks=[task]))
 
 
@@ -391,7 +395,7 @@ def test_crashing_job_becomes_pr_action_failed(
         msg = "boom"
         raise RuntimeError(msg)
 
-    monkeypatch.setattr("cw.reconcile.review_recipes.core.dispatch_repair", _boom)
+    monkeypatch.setattr("cw.reconcile.review_recipes.core.launch_repair_job", _boom)
     config = _config()
     jobs = DeferredReconcileJobs(review=DeferredReviewDispatch())
     run_review_recipes(
@@ -1472,16 +1476,40 @@ def test_unavailable_range_diff_is_noted(
 
 
 @pytest.mark.usefixtures("head", "arm")
-def test_gate_timeout_fails(
+def test_a_slow_gate_passes_with_no_time_limit(
     git: ScriptedGit, client: ClientConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(git_mod, "_T_GATE", 0.2)
-    _plant_gate(client, "import time\ntime.sleep(5)\n")
+    seen: list[tuple[float | None, CommandWatch]] = []
+    real = git_mod.run_declared_command
+
+    def _record(argv: list[str], **kwargs: Any) -> CommandOutcome:
+        seen.append((kwargs["timeout"], kwargs["watch"]))
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(git_mod, "run_declared_command", _record)
+    _plant_gate(client, "import time\ntime.sleep(1.5)\n")
+
+    assert _dispatch(client) == TICKET
+
+    assert seen == [(None, NO_WATCH)]
+    assert _failed() == []
+
+
+@pytest.mark.usefixtures("head", "arm")
+def test_a_gate_that_cannot_launch_fails(
+    git: ScriptedGit, client: ClientConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _cannot(_argv: list[str], **_kwargs: Any) -> CommandOutcome:
+        msg = "no interpreter"
+        raise OSError(msg)
+
+    monkeypatch.setattr(git_mod, "run_declared_command", _cannot)
+    _plant_gate(client, "import sys\nsys.exit(0)\n")
 
     _dispatch(client)
 
     failed = _only_failure(D.GATE_FAILED)
-    assert "did not run" in failed["error"]
+    assert "freeze gate did not run: no interpreter" in failed["error"]
 
 
 @pytest.mark.usefixtures("head")
@@ -1714,7 +1742,7 @@ def test_crlf_blobs_reach_the_rebuild_unchanged(
 # --- wiring: the real act-built job through the post-lock sink --------------
 
 
-@pytest.mark.usefixtures("wired", "git", "head")
+@pytest.mark.usefixtures("wired", "git", "head", "inline_repair_worker")
 def test_act_built_job_runs_through_the_post_lock_sink(repair_workspace: Path) -> None:
     FakeArmScript(repair_workspace)
     config = _config()

@@ -1,9 +1,8 @@
 """The MCP-allowlisted ``codex exec`` argv for the tracker-IO turn (#3057).
 
-One launch site, built through the shared sandbox and approval seam
-(:func:`cw.codex_review._exec_policy_argv`) with a hard-coded
-``SandboxMode.READ_ONLY``: the turn writes nothing to disk, so no knob widens
-it. Every other choice is fixed too:
+Codex selects the approval policy. cw passes no ``--sandbox``
+(#4253): the turn runs in the sandbox the developer's codex configuration
+selects. Every other choice is fixed:
 
 * ``--skip-git-repo-check``: the turn runs in a scratch directory, not a repo.
 * ``--ephemeral``: no resumable session file under ``~/.codex/sessions``.
@@ -14,9 +13,9 @@ it. Every other choice is fixed too:
 * ``-c mcp_servers.<other>.enabled=false`` for every other server the
   user and system layers declare.
 
-``--ignore-user-config`` is deliberately absent: the MCP server definition
-(command, url, auth) lives in ``~/.codex/config.toml`` and cw must not learn
-how to start a tracker's server (ADR-0013).
+cw never ignores user config: the MCP server definition (command, url, auth)
+lives in ``~/.codex/config.toml`` and cw must not learn how to start a
+tracker's server (ADR-0013).
 """
 
 from __future__ import annotations
@@ -27,14 +26,13 @@ import re
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from cw.backend_mcp_config import codex_tool_restriction, is_codex_app
 from cw.codex_review import (
     _AUDIT_ARGV_FLAGS,
-    _exec_policy_argv,
     _reasoning_effort_argv,
 )
 from cw.models.bindings import TicketOp
 from cw.models.capabilities import ToolNarrowing
-from cw.models.enums import SandboxMode
 from cw.models.orchestrator_config.constants import CODEX_BACKEND
 from cw.tracker import TRACKER_LINEAR
 from cw.tracker_io._verify import TrackerIoReason
@@ -92,6 +90,9 @@ def resolve_ticket_tool(
         named = tickets.tool_name(backend, op)
         if named is not None:
             return named
+        if backend == CODEX_BACKEND and is_codex_app(tickets.mcp_server(backend) or ""):
+            msg = f"Codex app binding needs an explicit tools.{op.value} name"
+            raise TrackerIoConfigError(TrackerIoReason.TRACKER_UNSUPPORTED, msg)
     return default
 
 
@@ -207,6 +208,33 @@ def narrowing_for(server: str, declared: Sequence[str]) -> ToolNarrowing:
     return ToolNarrowing.PER_TOOL if server in declared else ToolNarrowing.PER_SERVER
 
 
+def check_tool_access(
+    server: str, tools: Sequence[str], root: Path, *, app: bool
+) -> None:
+    reason = codex_tool_restriction(server, tools, root, app=app)
+    if reason:
+        raise TrackerIoConfigError(TrackerIoReason.TRACKER_MCP_NOT_ENABLED, reason)
+
+
+def app_tool_args(server: str, tools: Sequence[str]) -> list[str]:
+    """Translate namespace_tool to namespace.tool and quote it as one TOML key."""
+    # Codex exposes namespace_tool to the model but keys permissions by namespace.tool.
+    # The unqualified MCP defaults (get_issue, create_comment) are not app tool IDs.
+    entries = ",".join(
+        json.dumps(tool.replace("_", ".", 1)) + "={enabled=true}" for tool in tools
+    )
+    return [
+        "-c",
+        "apps._default.enabled=false",
+        "-c",
+        f"apps.{server}.enabled=true",
+        "-c",
+        f"apps.{server}.default_tools_enabled=false",
+        "-c",
+        f"apps.{server}.tools={{{entries}}}",
+    ]
+
+
 def build_tracker_io_argv(
     *,
     server: str,
@@ -218,28 +246,29 @@ def build_tracker_io_argv(
 ) -> list[str]:
     """Return the tracker-IO turn's ``codex exec`` argv (prompt goes on stdin).
 
-    *tools* is the allowlist for this turn (see :func:`turn_tools`). Under
+    Built-in app IDs use per-tool app overrides for every turn.
+    For other bindings, *tools* is the allowlist (see :func:`turn_tools`). Under
     ``PER_TOOL`` it becomes ``mcp_servers.<server>.enabled_tools``. Under
-    ``PER_SERVER`` or ``NONE`` (a plugin app, #3695) the server is addressed as
-    ``apps.<server>.default_tools_enabled=true`` and *tools* is ignored: the
-    app's full surface is what the snapshot delta then checks (R5, R19).
-    The ``=true`` key is an unverified premise until run on a plugin-app Linear
-    host (R23). Raises :class:`TrackerIoConfigError` for a *server* name that is
-    not a plain identifier.
+    ``PER_SERVER`` or ``NONE``, leave plugin permissions to Codex. Snapshot
+    verification still checks the delta for these turns.
     """
     validate_server_name(server)
-    if narrowing is ToolNarrowing.PER_TOOL:
+    builtin = is_codex_app(server) and server not in other_servers
+    if builtin or narrowing is ToolNarrowing.PER_TOOL:
+        check_tool_access(server, tools, schema_path.parent, app=builtin)
+    if builtin:
+        scoped = app_tool_args(server, tools)
+    elif narrowing is ToolNarrowing.PER_TOOL:
         allowlist = json.dumps(list(tools), separators=(",", ":"))
         scoped = [
             "-c",
             f"mcp_servers.{server}.enabled_tools={allowlist}",
         ]
     else:
-        scoped = ["-c", f"apps.{server}.default_tools_enabled=true"]
+        scoped = []
     return [
         "codex",
         "exec",
-        *_exec_policy_argv(SandboxMode.READ_ONLY),
         "--skip-git-repo-check",
         *_AUDIT_ARGV_FLAGS,
         *_reasoning_effort_argv(TURN_REASONING_EFFORT),

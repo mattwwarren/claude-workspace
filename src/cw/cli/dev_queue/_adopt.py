@@ -17,6 +17,7 @@ import click
 
 from cw._git import run_git
 from cw.adopt_pr import build_adopted_task, read_adopted_pr, verify_ticket_exists
+from cw.cli._worker_guard import in_dispatch_worker
 from cw.config import get_client
 from cw.dev_queue import add_ticket
 from cw.dev_queue.adoption import ADOPT_PR_PARK_DISPOSITIONS, AdoptedPrSnapshot
@@ -165,7 +166,7 @@ def run_adopt(
     task.scope_hint = scope_hint
     task.signoff = signoff
     task.hold_finalize = hold_finalize
-    if not add_ticket(task, bounded=True):
+    if not add_ticket(task, bounded=True, operator_release=not in_dispatch_worker()):
         msg = f"Refusing to adopt PR #{pr_number}: '{ticket_id}' already has a row."
         raise AdoptionRefusedError(msg)
     snapshot = intake.snapshot

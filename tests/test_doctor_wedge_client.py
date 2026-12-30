@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 import cw.doctor
-from cw.config import load_state
+from cw.config import load_state, save_state
 from cw.dev_queue import load_dev_queue
 from cw.dev_queue.dispositions import FINALIZE_GATE_HELD_DISPOSITION
 from cw.doctor.wedge import (
@@ -325,6 +325,28 @@ class TestSessionClasses:
             _sid(ACME, "stale"): ACME,
             _sid(OTHER, "stale"): OTHER,
         }
+
+    def test_class_8_skips_a_registered_orchestrator(
+        self, tmp_path: Path, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A quiet orchestrator is idle by design, so --reap must not complete it."""
+        daemon = stub_daemon_roster(tmp_path, monkeypatch)
+        worktree = tmp_path / "wt-orchestrator"
+        ref = daemon.seed_live_worker(worktree)
+        _stamp_transcript_age(
+            Path.home(), worktree, stale_minutes=_STALE_MINUTES, surface_ref=ref
+        )
+        session = _session(ACME, _sid(ACME, "orch"), surface_ref=ref)
+        session.worktree_path = worktree
+        control = _check_wedge_active_daemon_stale_no_sentinel
+        seed_queue([], [session])
+        assert control(load_state(), load_dev_queue())
+
+        state = load_state()
+        state.sessions[0].is_orchestrator = True
+        save_state(state)
+
+        assert control(load_state(), load_dev_queue()) == []
 
     def test_leaked_worker_with_a_session_names_the_session_client(
         self, tmp_path: Path, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch

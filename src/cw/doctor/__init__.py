@@ -51,10 +51,14 @@ re-exports. Submodules:
 - ``versions`` — claude/cw version + dependency checks, bypass disclaimer,
   daemon reachability.
 - ``skills_drift`` — repo-tracked ``.claude/skills``/``.claude/commands`` vs
-  ``~/.claude`` drift detection; a git or registry install instead checks the
-  wheel's packaged command docs and any linked checkout's version (#3579).
+  ``~/.claude`` drift detection; a git or registry install instead checks
+  every file of the wheel's packaged skills bundle, any linked checkout's
+  version and stale receipt files, and names ``cw skills install`` (#4111).
 - ``agent_spec_drift`` — per-client reviewer agent-spec resolution (repo /
   global fallback / absent) drift detection.
+- ``codex_capability`` — codex CLI presence and version via the shared probe
+  (#1238); a missing binary FAILs only when a configured lane routes to codex
+  (#4566).
 - ``codex_fix_loop`` — per-lane effective codex fix-loop state and its source
   (lane vs global default) for lanes with a codex review executor (#2542).
 - ``capabilities`` — per-(client, lane, backend) declared capabilities and
@@ -66,6 +70,8 @@ re-exports. Submodules:
   convergence ledger (#2797); WARN for an all-codex lane whose confirm round
   defaults to ``claude -p`` (moved from the retired ``all_codex_lane`` check,
   RFC 0018 D1 #3064, #3744).
+- ``outbox_undelivered`` — one advisory row per comment still undelivered in
+  the outbox, and per unreadable record or directory (#4607).
 - ``merge_gate`` — clients with ``merge_gate_enabled: false`` (the Stage 4a
   merge gate switched off) listed as advisory warnings (#2851).
 - ``bindings`` — per-client ``bindings/<client>``: ``bindings.tickets.system``
@@ -108,6 +114,7 @@ from cw.doctor._shared import CheckResult, DoctorReport, ReapScope, WedgeFinding
 from cw.doctor.agent_spec_drift import _check_agent_spec_drift
 from cw.doctor.bindings import _check_bindings
 from cw.doctor.capabilities import _check_base_backend, _check_harness_capabilities
+from cw.doctor.codex_capability import _check_codex_capability
 from cw.doctor.codex_fix_loop import _check_codex_fix_loop
 from cw.doctor.commit_hook import _check_commit_hook, _check_hook_install_python
 from cw.doctor.config_checks import (
@@ -142,6 +149,7 @@ from cw.doctor.loop_health import (
     _reap_session_by_selector,
 )
 from cw.doctor.merge_gate import _check_merge_gate_disabled
+from cw.doctor.outbox_undelivered import _check_outbox_undelivered
 from cw.doctor.repo_bare import _check_repo_bare
 from cw.doctor.report import format_report, format_report_json
 from cw.doctor.review_convergence import _check_review_convergence
@@ -159,7 +167,6 @@ from cw.doctor.versions import (
     _CW_REINSTALL_CMD,
     _CW_VERSION_CHECK_NAME,
     _check_claude_version,
-    _check_codex_capability,
     _check_cw_deps,
     _check_cw_deps_drift,
     _check_cw_version,
@@ -212,6 +219,7 @@ __all__ = [
     "_check_loop_liveness",
     "_check_merge_gate_disabled",
     "_check_orchestrator_config",
+    "_check_outbox_undelivered",
     "_check_project_configs",
     "_check_repo_bare",
     "_check_review_convergence",

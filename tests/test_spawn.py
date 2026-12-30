@@ -38,7 +38,6 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -47,20 +46,27 @@ from cw.models import (
 from cw.models.operator_resolution import OPERATOR_RESOLUTIONS_KEY, OperatorResolution
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.spawn import (
-    _stop_hook_command,
     build_disallowed_tools_arg,
     emit_spawn_post_launch_attention,
     spawn_create_impl,
 )
+from cw.spawn_hooks import _stop_hook_command
 from tests._clients_yaml import ClientSpec, pipeline_stages_extra, write_clients_yaml
 from tests._reconcile_helpers import LockProbeDaemon
+from tests._review_history_helpers import client_config
 from tests._shared.daemon_fakes import post_launch_attention_payload
+from tests._shared.default_paths import default_path
 from tests._shared.lock_helpers import _FakeClock
 from tests._shared.operator_direction_builders import (
     at,
     make_impl_row,
     make_operator_constraint,
     make_resolution,
+)
+from tests._shared.plan_ledger_builders import (
+    PLAN_A,
+    make_reviewed_finding,
+    record_plan_round,
 )
 from tests._shared.session_seeding import (
     _make_daemon_session,
@@ -69,6 +75,7 @@ from tests._shared.session_seeding import (
     _seed_daemon_session,
 )
 from tests._shared.workflow_text import _SRC_ROOT
+from tests._ticket_view_helpers import make_task, queue_row, seed_queue
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -198,7 +205,6 @@ class TestSpawnCreate:
         assert sess.name == "test-client/my-task"
         assert sess.client == "test-client"
         assert sess.purpose == SessionPurpose.IMPL
-        assert sess.origin == SessionOrigin.DAEMON
         assert sess.worktree_path == worktree
         assert sess.workspace_path == client.workspace_path
         assert sess.surface_ref is not None
@@ -664,7 +670,6 @@ class TestSpawnCreateImplWorkerEffort:
             "claude-opus-5-5",
             WORKER_EFFORT_FLAG,
             "medium",
-            "--disallowed-tools=EnterWorktree",
         ]
 
     def test_opus_55_pin_with_inherit_emits_no_effort_flag(
@@ -684,7 +689,6 @@ class TestSpawnCreateImplWorkerEffort:
         assert self._spawn(client, make_git_repo, "wt-effort-inherit") == [
             "--model",
             "claude-opus-5-5",
-            "--disallowed-tools=EnterWorktree",
         ]
 
     def test_explicit_high_on_sonnet_forwards(
@@ -707,7 +711,6 @@ class TestSpawnCreateImplWorkerEffort:
             "claude-sonnet-5-5",
             WORKER_EFFORT_FLAG,
             "high",
-            "--disallowed-tools=EnterWorktree",
         ]
 
     def test_unpinned_unset_effort_emits_no_args(
@@ -717,9 +720,7 @@ class TestSpawnCreateImplWorkerEffort:
         make_git_repo: Callable[[str], Path],
     ) -> None:
         client = ClientConfig(name="acme", workspace_path=tmp_path)
-        assert self._spawn(client, make_git_repo, "wt-effort-unpinned") == [
-            "--disallowed-tools=EnterWorktree"
-        ]
+        assert self._spawn(client, make_git_repo, "wt-effort-unpinned") is None
 
     def test_effort_orders_after_model_before_disallow_and_caller_extras(
         self,
@@ -788,7 +789,6 @@ class TestSpawnCreateImplWorkerModel:
         assert daemon.spawn_extra_args[0] == [
             "--model",
             "claude-sonnet-4-6-20251015",
-            "--disallowed-tools=EnterWorktree",
         ]
 
     def test_spawn_create_impl_no_worker_model_omits_model_flag(
@@ -812,7 +812,7 @@ class TestSpawnCreateImplWorkerModel:
             native_daemon=daemon,
         )
 
-        assert daemon.spawn_extra_args[0] == ["--disallowed-tools=EnterWorktree"]
+        assert daemon.spawn_extra_args[0] is None
 
     def test_spawn_create_impl_worker_model_haiku_passes_through_opaque(
         self,
@@ -845,7 +845,6 @@ class TestSpawnCreateImplWorkerModel:
         assert daemon.spawn_extra_args[0] == [
             "--model",
             "claude-haiku-4-5-20251001",
-            "--disallowed-tools=EnterWorktree",
         ]
 
 
@@ -875,7 +874,6 @@ class TestSpawnCreateImplExtraArgsPermissionMode:
         )
 
         assert daemon.spawn_extra_args[0] == [
-            "--disallowed-tools=EnterWorktree",
             "--resume",
             "abc12345",
         ]
@@ -912,7 +910,6 @@ class TestSpawnCreateImplExtraArgsPermissionMode:
         assert daemon.spawn_extra_args[0] == [
             "--model",
             "claude-sonnet-4-6-20251015",
-            "--disallowed-tools=EnterWorktree",
             "--resume",
             "abc12345",
         ]
@@ -947,7 +944,7 @@ class TestSpawnCreateImplExtraArgsPermissionMode:
         tmp_path: Path,
         make_git_repo: Callable[[str], Path],
     ) -> None:
-        """permission_mode defaults to None (spawn_bg uses _DEFAULT_PERMISSION_MODE)."""
+        """Omitting permission_mode leaves the choice to Claude."""
         from cw.spawn import spawn_create_impl
 
         client = _make_client(tmp_path)
@@ -1241,9 +1238,9 @@ def _entry_hooks(entry: dict[str, object]) -> list[dict[str, object]]:
 class TestHookSettingsTemplate:
     """The settings.local.json template wires both hooks (#940 R5 + #147)."""
 
-    def test_template_has_pretooluse_guard_and_preserves_stop(self) -> None:
-        """PreToolUse/Bash/cw guard-cwd is present; Stop/cw signal-stop preserved."""
-        from cw.spawn import _build_hook_settings
+    def test_template_has_stop_hook(self) -> None:
+        """Stop/cw signal-stop is present."""
+        from cw.spawn_hooks import _build_hook_settings
 
         built = _build_hook_settings(_FAKE_CONTEXT_PATH)
 
@@ -1253,91 +1250,22 @@ class TestHookSettingsTemplate:
             for entry in stop_entries
         )
 
-        pretooluse_entries = _hook_entries(built, "PreToolUse")
-        assert any(
-            entry.get("matcher") == "Bash"
-            and _entry_hooks(entry)[0]["command"] == "cw guard-cwd"
-            for entry in pretooluse_entries
-        )
+    def test_only_pretooluse_hook_is_the_subagent_stamp(self) -> None:
+        """#4596: no refusing Bash or Monitor hook is written for a worker.
 
-    def test_template_includes_busy_wait_guard_pretooluse(self) -> None:
-        """#1946: guard-busy-wait rides the SAME Bash entry as guard-cwd.
-
-        Encodes the shape directly: exactly one "Bash"-matched PreToolUse
-        entry exists, and both commands sit in that one entry's hooks list.
-        A second top-level "Bash" entry would be a different (unverified)
-        dispatch question about how Claude Code handles duplicate matchers.
+        ``cw agent-spawn-pre`` keeps the counter the Stop hook reads. The bare
+        literal also pins that #2226's shell guard covers the Stop hook only.
         """
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _AGENT_TOOL_MATCHER, _build_hook_settings
 
         entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
-        bash_entries = [e for e in entries if e.get("matcher") == "Bash"]
-        assert len(bash_entries) == 1
 
-        commands = [hook["command"] for hook in _entry_hooks(bash_entries[0])]
-        assert commands == [
-            "cw guard-cwd",
-            "cw guard-busy-wait",
-            "cw background-tool-guard-pre",
-            "cw guard-hook-install",
-            "cw guard-git-stash",
+        assert entries == [
+            {
+                "matcher": _AGENT_TOOL_MATCHER,
+                "hooks": [{"type": "command", "command": "cw agent-spawn-pre"}],
+            }
         ]
-
-    def test_pretooluse_commands_stay_unguarded_literals(self) -> None:
-        """#2226 guarded the Stop hook ONLY — PreToolUse commands are untouched.
-
-        The PreToolUse commands still pay an interpreter start per
-        invocation; wrapping them is a separate (unfiled) question. Pinning
-        the bare literals here makes any future guard an explicit decision
-        rather than a copy-paste side effect.
-        """
-        from cw.spawn import _build_hook_settings
-
-        entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
-        commands = [
-            hook["command"] for entry in entries for hook in _entry_hooks(entry)
-        ]
-        assert commands == [
-            "cw guard-cwd",
-            "cw guard-busy-wait",
-            "cw background-tool-guard-pre",
-            "cw guard-hook-install",
-            "cw guard-git-stash",
-            "cw agent-spawn-pre",
-            "cw background-tool-guard-pre",
-        ]
-
-    def test_hook_settings_template_includes_agent_spawn_pretooluse(self) -> None:
-        """#1646: a subagent-tool PreToolUse entry sits alongside the Bash guard."""
-        from cw.spawn import _AGENT_TOOL_MATCHER, _build_hook_settings
-
-        entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
-        assert any(
-            entry.get("matcher") == _AGENT_TOOL_MATCHER
-            and _entry_hooks(entry)[0]["command"] == "cw agent-spawn-pre"
-            for entry in entries
-        )
-        # Must not regress the pre-existing Bash guard entry.
-        assert any(entry.get("matcher") == "Bash" for entry in entries)
-
-    def test_hook_settings_template_includes_monitor_pretooluse(self) -> None:
-        """#2303: a Monitor-matched entry runs the background-tool guard.
-
-        Written into the same worktree-level PreToolUse block as the Bash and
-        Agent/Task entries, which is the settings surface every headless
-        worker (and its subagents, which share the worktree cwd) loads.
-        """
-        from cw.spawn import _AGENT_TOOL_MATCHER, _build_hook_settings
-
-        entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
-        monitor_entries = [e for e in entries if e.get("matcher") == "Monitor"]
-        assert len(monitor_entries) == 1
-        assert _entry_hooks(monitor_entries[0]) == [
-            {"type": "command", "command": "cw background-tool-guard-pre"}
-        ]
-        # Alongside, not replacing, the pre-existing entries.
-        assert any(entry.get("matcher") == "Bash" for entry in entries)
-        assert any(entry.get("matcher") == _AGENT_TOOL_MATCHER for entry in entries)
 
     def test_hook_settings_template_has_no_posttooluse_agent_spawn_entry(self) -> None:
         """#1947: the PostToolUse:Agent decrement wiring is removed.
@@ -1350,7 +1278,7 @@ class TestHookSettingsTemplate:
         (``tests/test_cli_stop_hook.py``). No ``PostToolUse`` key should
         exist in the template at all -- it was the only entry in it.
         """
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         assert "PostToolUse" not in _build_hook_settings(_FAKE_CONTEXT_PATH)["hooks"]
 
@@ -1366,7 +1294,7 @@ class TestHookSettingsTemplate:
         leaving ``Bash`` alone. The anchor is load-bearing — unanchored
         ``Task`` would also match unrelated tool names such as ``TaskStop``.
         """
-        from cw.spawn import _AGENT_TOOL_MATCHER
+        from cw.spawn_hooks import _AGENT_TOOL_MATCHER
 
         pattern = re.compile(_AGENT_TOOL_MATCHER)
         assert pattern.search("Agent")
@@ -1375,6 +1303,109 @@ class TestHookSettingsTemplate:
         assert not pattern.search("Bash")
         assert not pattern.search("TaskStop")
         assert not pattern.search("AgentOutputStyle")
+
+
+class TestWorkerSkillNarrowingWiring:
+    """The RFC 0022 P4 (#4107) narrowing keys reach ``settings.local.json``."""
+
+    _NARROWING_KEYS = frozenset(
+        {
+            "disableBundledSkills",
+            "syncClaudeAiSkills",
+            "syncClaudeAiPlugins",
+            "skillOverrides",
+            "enabledPlugins",
+        }
+    )
+
+    def _linked(
+        self, make_git_repo: Callable[[str], Path], tmp_path: Path
+    ) -> tuple[Path, Path]:
+        from tests._shared.git_repos import git_in
+
+        main = make_git_repo("main-repo")
+        worktree = tmp_path / "linked"
+        git_in(main, "worktree", "add", "-b", "linked-branch", str(worktree))
+        return main, worktree
+
+    def _spawn(self, client: ClientConfig, worktree: Path) -> dict[str, object]:
+        from cw.spawn import spawn_create_impl
+
+        spawn_create_impl(
+            client=client,
+            worktree=worktree,
+            prompt="/auto-dev 137 --headless",
+            label="auto-dev/137",
+            native_daemon=FakeNativeDaemonClient(),
+            ticket_id="137",
+        )
+        loaded = json.loads((worktree / ".claude" / "settings.local.json").read_text())
+        assert isinstance(loaded, dict)
+        return loaded
+
+    def test_spawn_writes_narrowing_for_profiled_client(
+        self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        from cw.models.worker_profile import WorkerProfile
+        from cw.worker_skill_settings import BUILTIN_PLUGIN_ID
+        from tests._doctor_helpers import make_client
+
+        main, worktree = self._linked(make_git_repo, tmp_path)
+        client = make_client(workspace_path=main, profile=WorkerProfile())
+
+        settings = self._spawn(client, worktree)
+
+        assert set(settings) >= self._NARROWING_KEYS
+        assert settings["enabledPlugins"] == {BUILTIN_PLUGIN_ID: False}
+        assert "hooks" in settings  # cw's own Stop hook stays
+
+    def test_spawn_without_profile_writes_todays_bytes(
+        self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        """No profile: the file is byte-identical to the pre-#4107 dump."""
+        from cw.native_daemon import daemon_worker_tmpdir_env
+        from cw.spawn_hooks import _build_hook_settings
+        from tests._doctor_helpers import make_client
+
+        main, worktree = self._linked(make_git_repo, tmp_path)
+
+        self._spawn(make_client(workspace_path=main), worktree)
+
+        expected = {
+            **_build_hook_settings((worktree / HOOK_CONTEXT_RELATIVE_PATH).resolve()),
+            "env": daemon_worker_tmpdir_env(worktree.resolve()),
+        }
+        written = (worktree / ".claude" / "settings.local.json").read_text()
+        assert written == json.dumps(expected, indent=2) + "\n"
+
+    def test_planner_shaped_spawn_on_workspace_path_writes_no_keys(
+        self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        from cw.models.worker_profile import WorkerProfile
+        from tests._doctor_helpers import make_client
+
+        main = make_git_repo("primary")
+        client = make_client(workspace_path=main, profile=WorkerProfile())
+
+        settings = self._spawn(client, main)
+
+        assert not (self._NARROWING_KEYS & set(settings))
+
+    def test_respawn_after_opt_out_removes_keys(
+        self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        from cw.models.worker_profile import WorkerProfile
+        from tests._doctor_helpers import make_client
+
+        main, worktree = self._linked(make_git_repo, tmp_path)
+        self._spawn(make_client(workspace_path=main, profile=WorkerProfile()), worktree)
+        # The first spawn's context names a session; clear it so the respawn
+        # is not a live-session conflict.
+        (worktree / ".claude" / "cw-context.json").unlink()
+
+        settings = self._spawn(make_client(workspace_path=main), worktree)
+
+        assert not (self._NARROWING_KEYS & set(settings))
 
 
 class TestHookContextInjection:
@@ -1511,19 +1542,12 @@ class TestHookContextInjection:
 
 
 class TestWriteHookContext:
-    """Tests for _write_hook_context's origin-aware settings.local.json behavior.
-
-    Phase B of multiplexer-removal (issue #165): the function must keep its
-    existing blind-overwrite behavior for DAEMON-origin (fresh cw-owned
-    worktree) but refuse to clobber an existing settings.local.json in a
-    USER-origin worktree (the user owns that file).
-    """
+    """Worker settings are refreshed on each write to the worktree."""
 
     def _call(
         self,
         worktree: Path,
         *,
-        origin: SessionOrigin,
         session_id: str = "sess-write-hook",
         session_name: str = "test-client/auto-dev/137",
         client: str = "test-client",
@@ -1539,69 +1563,54 @@ class TestWriteHookContext:
             client=client,
             purpose=purpose,
             ticket_id=ticket_id,
-            origin=origin,
         )
 
-    def test_write_hook_context_daemon_origin_clobbers(
+    def test_write_hook_context_refreshes_worker_template(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        """DAEMON-origin: pre-existing settings.local.json gets overwritten.
-
-        The worktree was freshly created by cw, so any content there is from
-        a prior (now defunct) cw spawn — safe to clobber with the current
-        hook template.
-        """
         worktree = tmp_path / "worktree"
-        claude_dir = worktree / ".claude"
-        claude_dir.mkdir(parents=True)
-        settings_path = claude_dir / "settings.local.json"
-        prior = {"hooks": {"Stop": [{"matcher": "", "hooks": [{"x": "y"}]}]}}
-        settings_path.write_text(json.dumps(prior))
-
-        self._call(worktree, origin=SessionOrigin.DAEMON)
-
-        rewritten = json.loads(settings_path.read_text())
-        stop_hooks = rewritten["hooks"]["Stop"]
-        assert any(
-            entry["hooks"][0]["command"]
-            == _stop_hook_command((claude_dir / "cw-context.json").resolve())
-            for entry in stop_hooks
+        self._call(worktree)
+        path = worktree / ".claude" / "settings.local.json"
+        original = path.read_bytes()
+        self._call(worktree)
+        assert path.read_bytes() == original
+        command = json.loads(original)["hooks"]["Stop"][0]["hooks"][0]["command"]
+        assert command == _stop_hook_command(
+            (worktree / HOOK_CONTEXT_RELATIVE_PATH).resolve()
         )
-        # The guard bakes in the absolute context path of THIS worktree (#2226):
-        # no env var, no relative path, no cwd dependence.
-        command = stop_hooks[0]["hooks"][0]["command"]
-        assert str((worktree / HOOK_CONTEXT_RELATIVE_PATH).resolve()) in command
         assert "$" not in command
-        # Prior unrelated content is gone — confirms blind overwrite.
-        assert rewritten != prior
 
-    def test_write_hook_context_user_origin_raises_on_existing_settings(
-        self, tmp_config_dir: Path, tmp_path: Path
+    @pytest.mark.parametrize(
+        "prior",
+        [
+            '{"permissions": {"allow": ["Bash(ls)"]}}',
+            '{"hooks": {"Stop": [{"hooks": [{"command": "custom"}]}]}}',
+            '{"env": {"TMPDIR": "/custom"}}',
+            "{",
+        ],
+    )
+    def test_write_hook_context_preserves_operator_settings(
+        self, tmp_config_dir: Path, tmp_path: Path, prior: str
     ) -> None:
-        """USER-origin: existing settings.local.json → HookContextConflictError."""
         from cw.exceptions import HookContextConflictError
 
         worktree = tmp_path / "worktree"
-        claude_dir = worktree / ".claude"
-        claude_dir.mkdir(parents=True)
-        settings_path = claude_dir / "settings.local.json"
-        prior_text = json.dumps({"permissions": {"allow": ["Bash(ls)"]}})
-        settings_path.write_text(prior_text)
+        path = worktree / ".claude" / "settings.local.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(prior)
+        with pytest.raises(HookContextConflictError, match="Cannot replace"):
+            self._call(worktree)
+        assert path.read_text() == prior
+        assert not (worktree / HOOK_CONTEXT_RELATIVE_PATH).exists()
 
-        with pytest.raises(HookContextConflictError):
-            self._call(worktree, origin=SessionOrigin.USER)
-
-        # File untouched.
-        assert settings_path.read_text() == prior_text
-
-    def test_write_hook_context_user_origin_writes_when_no_settings(
+    def test_write_hook_context_worker_writes_when_no_settings(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        """USER-origin + no existing file → writes hook template successfully."""
+        """Worker + no existing file → writes hook template successfully."""
         worktree = tmp_path / "worktree"
         worktree.mkdir(parents=True)
 
-        self._call(worktree, origin=SessionOrigin.USER)
+        self._call(worktree)
 
         settings_path = worktree / ".claude" / "settings.local.json"
         assert settings_path.exists()
@@ -1639,7 +1648,6 @@ class TestWriteHookContext:
             client="test-client",
             purpose="impl",
             ticket_id="137",
-            origin=SessionOrigin.DAEMON,
             write_stop_hook=False,
         )
 
@@ -1668,7 +1676,6 @@ class TestWriteHookContext:
             client="test-client",
             purpose="impl",
             ticket_id="137",
-            origin=SessionOrigin.DAEMON,
         )
         without_param = settings_path.read_text()
 
@@ -1679,7 +1686,6 @@ class TestWriteHookContext:
             client="test-client",
             purpose="impl",
             ticket_id="137",
-            origin=SessionOrigin.DAEMON,
             write_stop_hook=True,
         )
         with_param = settings_path.read_text()
@@ -1702,7 +1708,7 @@ class TestWriteHookContext:
         worktree = tmp_path / "worktree"
         worktree.mkdir(parents=True)
 
-        self._call(worktree, origin=SessionOrigin.DAEMON)
+        self._call(worktree)
 
         settings = json.loads(
             (worktree / ".claude" / "settings.local.json").read_text()
@@ -1722,18 +1728,18 @@ class TestWriteHookContext:
             json.dumps({"env": {"TMPDIR": sibling, "TMP": sibling, "TEMP": sibling}})
         )
 
-        self._call(worktree, origin=SessionOrigin.DAEMON)
+        self._call(worktree)
 
         settings = json.loads((claude_dir / "settings.local.json").read_text())
         assert settings["env"] == self._expected_tmpdir_env(worktree)
 
-    def test_user_origin_without_prior_settings_gets_env_block(
+    def test_worker_without_prior_settings_gets_env_block(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
         worktree = tmp_path / "worktree"
         worktree.mkdir(parents=True)
 
-        self._call(worktree, origin=SessionOrigin.USER)
+        self._call(worktree)
 
         settings = json.loads(
             (worktree / ".claude" / "settings.local.json").read_text()
@@ -1756,7 +1762,6 @@ class TestWriteHookContext:
             client="test-client",
             purpose="impl",
             ticket_id="137",
-            origin=SessionOrigin.DAEMON,
             write_stop_hook=False,
         )
 
@@ -1767,12 +1772,12 @@ class TestWriteHookContext:
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
         """The ``hooks`` key is exactly ``_build_hook_settings``'s output."""
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         worktree = tmp_path / "worktree"
         worktree.mkdir(parents=True)
 
-        self._call(worktree, origin=SessionOrigin.DAEMON)
+        self._call(worktree)
 
         settings = json.loads(
             (worktree / ".claude" / "settings.local.json").read_text()
@@ -1824,7 +1829,6 @@ class TestWriteHookContext:
             client="test-client",
             purpose="impl",
             ticket_id="838-C",
-            origin=SessionOrigin.DAEMON,
             task=task,
             write_stop_hook=False,
         )
@@ -1849,7 +1853,6 @@ class TestWriteHookContextAtomicAndLiveSession:
         self,
         worktree: Path,
         *,
-        origin: SessionOrigin,
         session_id: str = "sess-atomic-427",
         session_name: str = "test-client/auto-dev/427",
         client: str = "test-client",
@@ -1866,7 +1869,6 @@ class TestWriteHookContextAtomicAndLiveSession:
             client=client,
             purpose=purpose,
             ticket_id=ticket_id,
-            origin=origin,
             daemon=daemon,
         )
 
@@ -1892,7 +1894,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         worktree = tmp_path / "worktree-atomic-settings"
         worktree.mkdir(parents=True)
 
-        self._call(worktree, origin=SessionOrigin.DAEMON)
+        self._call(worktree)
 
         settings_path = worktree / ".claude" / "settings.local.json"
         assert any(p == settings_path for p, _ in calls), (
@@ -1921,7 +1923,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         worktree = tmp_path / "worktree-atomic-context"
         worktree.mkdir(parents=True)
 
-        self._call(worktree, origin=SessionOrigin.DAEMON)
+        self._call(worktree)
 
         context_path = worktree / ".claude" / "cw-context.json"
         assert any(p == context_path for p, _ in calls), (
@@ -1944,7 +1946,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         context_path.write_text("{ this is not valid json")
 
         # Must not raise despite the corrupt prior context.
-        self._call(worktree, origin=SessionOrigin.DAEMON)
+        self._call(worktree)
 
         # The corrupt content was replaced with a well-formed context.
         rewritten = json.loads(context_path.read_text())
@@ -1964,7 +1966,6 @@ class TestWriteHookContextAtomicAndLiveSession:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -1977,7 +1978,6 @@ class TestWriteHookContextAtomicAndLiveSession:
             name="test-client/auto-dev/LIVE-1",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=workspace,
         )
@@ -1998,7 +1998,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         (claude_dir / "cw-context.json").write_text(json.dumps(prior_context))
 
         with pytest.raises(HookContextConflictError, match="live"):
-            self._call(worktree, origin=SessionOrigin.DAEMON)
+            self._call(worktree)
 
         # cw-context.json must NOT have been overwritten.
         remaining = json.loads((claude_dir / "cw-context.json").read_text())
@@ -2019,7 +2019,6 @@ class TestWriteHookContextAtomicAndLiveSession:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -2031,7 +2030,6 @@ class TestWriteHookContextAtomicAndLiveSession:
             name="test-client/auto-dev/LIVE-1",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=workspace,
         )
@@ -2051,7 +2049,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         (claude_dir / "cw-context.json").write_text(json.dumps(prior_context))
 
         with pytest.raises(HookContextConflictError) as excinfo:
-            self._call(worktree, origin=SessionOrigin.DAEMON)
+            self._call(worktree)
 
         assert excinfo.value.conflicting_session_id == "live1234"
 
@@ -2081,7 +2079,6 @@ class TestWriteHookContextAtomicAndLiveSession:
             name="test-client/auto-dev/LIVE-2077",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=workspace,
             worktree_path=worktree if homed_on_worktree else None,
@@ -2109,9 +2106,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         worktree = self._seed_live_prior_context(tmp_path, homed_on_worktree=True)
 
         with pytest.raises(HookContextConflictError) as excinfo:
-            self._call(
-                worktree, origin=SessionOrigin.DAEMON, daemon=FakeNativeDaemonClient()
-            )
+            self._call(worktree, daemon=FakeNativeDaemonClient())
 
         assert excinfo.value.genuinely_live is True
         assert excinfo.value.conflicting_session_id == "live2077"
@@ -2130,9 +2125,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         worktree = self._seed_live_prior_context(tmp_path, homed_on_worktree=False)
 
         with pytest.raises(HookContextConflictError) as excinfo:
-            self._call(
-                worktree, origin=SessionOrigin.DAEMON, daemon=FakeNativeDaemonClient()
-            )
+            self._call(worktree, daemon=FakeNativeDaemonClient())
 
         assert excinfo.value.genuinely_live is False
         assert excinfo.value.conflicting_session_id == "live2077"
@@ -2150,7 +2143,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         worktree = self._seed_live_prior_context(tmp_path, homed_on_worktree=True)
 
         with pytest.raises(HookContextConflictError) as excinfo:
-            self._call(worktree, origin=SessionOrigin.DAEMON)
+            self._call(worktree)
 
         assert excinfo.value.genuinely_live is False
         assert "Complete or close that session" in str(excinfo.value)
@@ -2166,7 +2159,6 @@ class TestWriteHookContextAtomicAndLiveSession:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -2178,7 +2170,6 @@ class TestWriteHookContextAtomicAndLiveSession:
             name="test-client/auto-dev/DEAD-2",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.COMPLETED,
             workspace_path=workspace,
         )
@@ -2198,7 +2189,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         (claude_dir / "cw-context.json").write_text(json.dumps(prior_context))
 
         # Should NOT raise — COMPLETED session means safe to overwrite.
-        self._call(worktree, origin=SessionOrigin.DAEMON, session_id="new-sess-id")
+        self._call(worktree, session_id="new-sess-id")
 
         # cw-context.json updated with new session id.
         updated = json.loads((claude_dir / "cw-context.json").read_text())
@@ -2212,7 +2203,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         worktree.mkdir(parents=True)
 
         # No pre-existing cw-context.json — must succeed.
-        self._call(worktree, origin=SessionOrigin.DAEMON, session_id="brand-new")
+        self._call(worktree, session_id="brand-new")
 
         context_path = worktree / ".claude" / "cw-context.json"
         assert context_path.exists()
@@ -2245,7 +2236,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         )
 
         # Must not raise — ghost-id is not in state.
-        self._call(worktree, origin=SessionOrigin.DAEMON, session_id="replacement")
+        self._call(worktree, session_id="replacement")
 
         ctx = json.loads((claude_dir / "cw-context.json").read_text())
         assert ctx["session_id"] == "replacement"
@@ -2259,7 +2250,6 @@ class TestWriteHookContextAtomicAndLiveSession:
         from cw.models import (
             CwState,
             Session,
-            SessionOrigin,
             SessionPurpose,
             SessionStatus,
         )
@@ -2271,7 +2261,6 @@ class TestWriteHookContextAtomicAndLiveSession:
             name="test-client/auto-dev/IDLE-3",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.IDLE,
             workspace_path=workspace,
         )
@@ -2294,7 +2283,7 @@ class TestWriteHookContextAtomicAndLiveSession:
         )
 
         with pytest.raises(HookContextConflictError, match="live"):
-            self._call(worktree, origin=SessionOrigin.DAEMON)
+            self._call(worktree)
 
 
 class TestSpawnClose:
@@ -2341,10 +2330,8 @@ class TestSpawnClose:
 
         assert daemon.stop_calls == ["abc12345"]
 
-    def test_user_origin_legacy_surface_ref_skipped(
-        self, tmp_config_dir: Path, tmp_path: Path
-    ) -> None:
-        """USER-origin sessions with legacy surface_ref are logged and skipped."""
+    def test_worker_surface_stopped(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        """Closing a worker stops the recorded surface."""
         from cw.cli.spawn import _spawn_close_impl
 
         workspace = tmp_path / "workspace" / "test-client"
@@ -2354,7 +2341,6 @@ class TestSpawnClose:
             name="test-client/impl",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.USER,
             status=SessionStatus.ACTIVE,
             workspace_path=workspace,
             surface_ref="tmux-pane-7",
@@ -2364,8 +2350,7 @@ class TestSpawnClose:
 
         _spawn_close_impl(session_id="user0001", native_daemon=daemon)
 
-        # No native daemon stop (not a DAEMON session)
-        assert daemon.stop_calls == []
+        assert daemon.stop_calls == ["tmux-pane-7"]
         # Session still marked COMPLETED
         state = load_state()
         closed = state.find_by_name_or_id("user0001")
@@ -2405,7 +2390,6 @@ class TestSpawnClose:
             name="test-client/my-task",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.COMPLETED,
             workspace_path=workspace,
             surface_ref="deadbeef",
@@ -2434,7 +2418,6 @@ class TestSpawnClose:
             name="test-client/my-task",
             client="test-client",
             purpose=SessionPurpose.IMPL,
-            origin=SessionOrigin.DAEMON,
             status=SessionStatus.ACTIVE,
             workspace_path=workspace,
             surface_ref=None,
@@ -2619,7 +2602,7 @@ class TestSpawnClose:
         write_clients_yaml(
             ClientSpec(
                 "test-client",
-                "/tmp/ws-close-2458",
+                default_path("ws-close-2458"),
                 default_branch="main",
                 extra=pipeline_stages_extra("plan", "impl", "review", "finalize"),
             )
@@ -4525,6 +4508,44 @@ class TestWriteHookContextTaskFields:
             "text": "parked blocking finding",
         }
 
+    def test_finalize_regress_merge_conflict_reaches_impl(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        make_git_repo: Callable[..., Path],
+    ) -> None:
+        """#4145: the incident shape. FINALIZE regressed the row to IMPL after
+        its merge aborted, so the tree is clean and the regress flag is False;
+        the spawn still lists the conflicted files."""
+        from cw.models import Stage
+        from cw.spawn import spawn_create_impl
+        from tests._shared.git_repos import conflicting_default_repo
+
+        client = _make_client(tmp_path)
+        worktree = conflicting_default_repo(make_git_repo, "wt-4145")
+        task = _make_pending_task()
+        task.stage = Stage.IMPL
+        task.stage_high_water = Stage.FINALIZE
+        task.regressed_into_stage = Stage.IMPL
+        assert task.finalize_regress_merge_conflict_detected is False
+
+        spawn_create_impl(
+            client=client,
+            worktree=worktree,
+            prompt="/auto-dev-impl GEN-4145 --headless",
+            label="auto-dev/GEN-4145",
+            native_daemon=FakeNativeDaemonClient(),
+            ticket_id=task.ticket_id,
+            headless=True,
+            task=task,
+        )
+
+        context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
+        merge_conflict = context["queue_metadata"]["merge_conflict"]
+        assert merge_conflict["base"] == "main"
+        assert merge_conflict["conflicted_files"] == ["shared.txt"]
+        assert merge_conflict["omitted"] == 0
+
     def test_pending_operator_comment_threaded_into_queue_metadata(
         self,
         tmp_config_dir: Path,
@@ -5213,9 +5234,9 @@ class TestCwContextWorkspacePath:
     """Tests for the workspace_path field added to cw-context.json (#766).
 
     The field carries the operator's main checkout path — the FORBIDDEN
-    destination for any git mutation from a dispatch worker.  A guard script
-    or PreToolUse hook reads it to block git commit/push when the resolved
-    repo root matches this path.
+    destination for any git mutation from a dispatch worker.
+    ``check_not_main_checkout.py`` reads it and fails when the current repo
+    root matches this path.
     """
 
     def test_workspace_path_written_from_client(
@@ -5282,7 +5303,6 @@ class TestCwContextWorkspacePath:
         make_git_repo: Callable[[str], Path],
     ) -> None:
         """workspace_path is resolved (symlinks canonicalized) for guard comparison."""
-        from cw.models import SessionOrigin
         from cw.spawn import _write_hook_context
 
         real_ws = tmp_path / "real-workspace"
@@ -5299,7 +5319,6 @@ class TestCwContextWorkspacePath:
             client="cli",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.DAEMON,
             workspace_path=link_ws,
         )
 
@@ -5315,10 +5334,9 @@ class TestCwContextWorkspacePath:
     ) -> None:
         """workspace_path is null when not passed to _write_hook_context.
 
-        Backward-compat: USER-origin sessions that predate #766 may not carry
+        Backward-compat: Worker sessions that predate #766 may not carry
         this field.  The guard must handle null gracefully (skip the check).
         """
-        from cw.models import SessionOrigin
         from cw.spawn import _write_hook_context
 
         worktree = make_git_repo("wt-766-null-ws")
@@ -5330,7 +5348,6 @@ class TestCwContextWorkspacePath:
             client="cli",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.DAEMON,
             # workspace_path intentionally omitted
         )
 
@@ -5338,17 +5355,18 @@ class TestCwContextWorkspacePath:
         assert "workspace_path" in context
         assert context["workspace_path"] is None
 
-    def test_schema_version_is_24(
+    def test_schema_version_is_29(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         make_git_repo: Callable[[str], Path],
     ) -> None:
-        """cw-context.json schema_version is current (24 after the derived
-        ``queue_metadata.operator_directions`` key, #3761)."""
-        from cw.spawn import CW_CONTEXT_SCHEMA_VERSION, spawn_create_impl
+        """cw-context.json schema_version is current (29 after the
+        ``queue_metadata.gate_releases`` key, #4605)."""
+        from cw.context_schema import CW_CONTEXT_SCHEMA_VERSION
+        from cw.spawn import spawn_create_impl
 
-        assert CW_CONTEXT_SCHEMA_VERSION == 24
+        assert CW_CONTEXT_SCHEMA_VERSION == 29
 
         client = _make_client(tmp_path, name="schema-v2-client")
         daemon = FakeNativeDaemonClient()
@@ -5363,8 +5381,64 @@ class TestCwContextWorkspacePath:
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
-        assert context["schema_version"] == 24
+        assert context["schema_version"] == 29
         assert context["bindings_block"].count(BINDINGS_BEGIN) == 1
+
+
+class TestPlanObligationsTransport:
+    """A codex-recorded plan ledger reaches a claude-native IMPL worker (#4255)."""
+
+    def _spawn_impl_context(
+        self, tmp_path: Path, worktree: Path
+    ) -> tuple[str, dict[str, Any]]:
+        """Record one codex PLAN round, spawn the IMPL row; return id and context."""
+        seed_queue([make_task()])
+        client = client_config(tmp_path)
+        ledger = record_plan_round(client, PLAN_A, make_reviewed_finding("one"))
+        task = queue_row().model_copy(update={"stage": Stage.IMPL})
+
+        spawn_create_impl(
+            client=client,
+            worktree=worktree,
+            prompt="/auto-dev-impl ACM-1 --headless",
+            label="auto-dev/ACM-1",
+            native_daemon=FakeNativeDaemonClient(),
+            ticket_id="ACM-1",
+            headless=True,
+            task=task,
+        )
+
+        context: dict[str, Any] = json.loads(
+            (worktree / ".claude" / "cw-context.json").read_text()
+        )
+        return f"PF-{ledger.lineage_id[:8]}-1", context
+
+    def test_codex_plan_to_claude_impl(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        make_git_repo: Callable[[str], Path],
+    ) -> None:
+        worktree = make_git_repo("wt-plan-obligations")
+
+        finding_id, context = self._spawn_impl_context(tmp_path, worktree)
+
+        obligations = context["queue_metadata"]["plan_obligations"]
+        assert obligations["count"] == 1
+        assert finding_id in obligations["text"]
+
+    def test_a_fresh_checkout_still_carries_the_id(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        make_git_repo: Callable[[str], Path],
+    ) -> None:
+        worktree = make_git_repo("wt-fresh")
+        assert not (worktree / ".cw").exists()
+
+        finding_id, context = self._spawn_impl_context(tmp_path, worktree)
+
+        assert finding_id in context["queue_metadata"]["plan_obligations"]["text"]
 
 
 class TestCwContextMergeGateEnabledStamp:
@@ -5383,7 +5457,6 @@ class TestCwContextMergeGateEnabledStamp:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.USER,
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
@@ -5453,7 +5526,6 @@ class TestCwContextReviewStamp:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.USER,
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
@@ -5480,7 +5552,6 @@ class TestCwContextReviewStamp:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.DAEMON,
             review_config=ReviewConfig(
                 convergence="clean",
                 confirm_backend="none",
@@ -5545,7 +5616,6 @@ class TestCwContextMergeGateIgnorePaths:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.USER,
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
@@ -5565,7 +5635,6 @@ class TestCwContextMergeGateIgnorePaths:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.DAEMON,
             merge_gate_ignore_paths=["mypy-baseline.txt", "uv.lock"],
         )
 
@@ -5598,7 +5667,7 @@ class TestCwContextMergeGateIgnorePaths:
 
 
 class TestCwContextLaneStamp:
-    """_write_hook_context stamps the #1946 lane key the busy-wait guard reads."""
+    """_write_hook_context stamps the #1946 lane key the hooks read."""
 
     def test_write_hook_context_stamps_lane(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -5615,7 +5684,6 @@ class TestCwContextLaneStamp:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.DAEMON,
             lane="my-lane",
         )
 
@@ -5625,7 +5693,7 @@ class TestCwContextLaneStamp:
     def test_write_hook_context_lane_defaults_to_none(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        """The lane-less call shape (cw.session) still writes the key as null.
+        """The lane-less call shape still writes the key as null.
 
         The key is always present so a consumer never has to distinguish
         "no lane" from "context predates the schema-v6 addition".
@@ -5641,7 +5709,6 @@ class TestCwContextLaneStamp:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.USER,
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
@@ -5802,7 +5869,6 @@ class TestCwContextBaseBranch:
             client="acme",
             purpose="impl",
             ticket_id=None,
-            origin=SessionOrigin.USER,
             default_branch="x",
             base_branch=None,
         )
@@ -5814,20 +5880,11 @@ class TestCwContextBaseBranch:
 class TestAgentSpawnStampSeeding:
     """_write_hook_context seeds the #1646 unresolved-subagent-spawn stamp."""
 
-    @pytest.mark.parametrize("origin", [SessionOrigin.DAEMON, SessionOrigin.USER])
     def test_write_hook_context_seeds_unresolved_spawn_counter_at_zero(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
-        origin: SessionOrigin,
     ) -> None:
-        """Both origins get the stamp seeded to a resolved (zero) count.
-
-        Parametrized over origin rather than over purpose/stage: both existing
-        call sites (``spawn_create_impl``, ``session.resume_session``) flow
-        through this one writer and differ only in origin, so origin is the
-        axis that actually varies at the seam.
-        """
         from cw.models import (
             AGENT_SPAWN_LAST_STAMPED_AT_KEY,
             AGENT_SPAWN_STAMP_KEY,
@@ -5835,7 +5892,7 @@ class TestAgentSpawnStampSeeding:
         )
         from cw.spawn import _write_hook_context
 
-        worktree = tmp_path / f"wt-1646-{origin.value}"
+        worktree = tmp_path / "wt-1646"
         worktree.mkdir()
 
         _write_hook_context(
@@ -5845,7 +5902,6 @@ class TestAgentSpawnStampSeeding:
             client="client-a",
             purpose="impl",
             ticket_id="1646",
-            origin=origin,
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
@@ -5887,7 +5943,7 @@ class TestHookMechanismIsPurposeAndStageAgnostic:
 
     def test_hook_settings_template_has_no_purpose_or_stage_keys(self) -> None:
         """The settings template is a constant, not a per-purpose computation."""
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         rendered = json.dumps(_build_hook_settings(_FAKE_CONTEXT_PATH))
         assert "purpose" not in rendered
@@ -6011,7 +6067,7 @@ class TestDisallowedMcpTools:
         tmp_path: Path,
         make_git_repo: Callable[[str], Path],
     ) -> None:
-        """No operator patterns → only cw's EnterWorktree deny token (#3957)."""
+        """No operator patterns → no deny token at all (#4595)."""
         from cw.spawn import spawn_create_impl
 
         client = _make_client(tmp_path)
@@ -6026,7 +6082,7 @@ class TestDisallowedMcpTools:
             native_daemon=daemon,
         )
 
-        assert daemon.spawn_extra_args[0] == ["--disallowed-tools=EnterWorktree"]
+        assert daemon.spawn_extra_args[0] is None
 
     def test_single_pattern_injects_single_token(
         self,
@@ -6051,7 +6107,7 @@ class TestDisallowedMcpTools:
         )
 
         assert daemon.spawn_extra_args[0] == [
-            "--disallowed-tools=EnterWorktree,mcp__plugin_linear_linear__*"
+            "--disallowed-tools=mcp__plugin_linear_linear__*"
         ]
 
     def test_multiple_patterns_comma_joined_single_token(
@@ -6077,7 +6133,7 @@ class TestDisallowedMcpTools:
         )
 
         assert daemon.spawn_extra_args[0] == [
-            "--disallowed-tools=EnterWorktree,mcp__plugin_linear_linear__*,mcp__foo__*"
+            "--disallowed-tools=mcp__plugin_linear_linear__*,mcp__foo__*"
         ]
         # #733 guard: always one token, never split across multiple flags.
         assert len(daemon.spawn_extra_args[0]) == 1
@@ -6113,7 +6169,7 @@ class TestDisallowedMcpTools:
         assert daemon.spawn_extra_args[0] == [
             "--model",
             "claude-sonnet-4-6-20251015",
-            "--disallowed-tools=EnterWorktree,mcp__plugin_linear_linear__*",
+            "--disallowed-tools=mcp__plugin_linear_linear__*",
         ]
 
     def test_extra_args_appended_after_disallow(
@@ -6140,58 +6196,84 @@ class TestDisallowedMcpTools:
         )
 
         assert daemon.spawn_extra_args[0] == [
-            "--disallowed-tools=EnterWorktree,mcp__plugin_linear_linear__*",
+            "--disallowed-tools=mcp__plugin_linear_linear__*",
             "--resume",
             "abc12345",
         ]
 
 
 class TestWorkerDisallowedToolsArg:
-    """``worker_disallowed_tools_arg``: cw's EnterWorktree deny (#3957)."""
+    """``worker_disallowed_tools_arg``: the operator's patterns only (#4595)."""
 
-    def test_no_config_denies_enter_worktree_only(self, tmp_config_dir: Path) -> None:
+    def test_no_config_adds_no_token(self, tmp_config_dir: Path) -> None:
         from cw.spawn import worker_disallowed_tools_arg
 
-        assert worker_disallowed_tools_arg(orchestrator=False) == [
-            "--disallowed-tools=EnterWorktree"
-        ]
+        assert worker_disallowed_tools_arg() == []
 
-    def test_configured_patterns_join_the_same_token(
+    def test_configured_patterns_are_the_whole_token(
         self, tmp_config_dir: Path
     ) -> None:
         from cw.spawn import worker_disallowed_tools_arg
 
-        _write_orchestrator_disallow(["mcp__foo__*"])
-        assert worker_disallowed_tools_arg(orchestrator=False) == [
-            "--disallowed-tools=EnterWorktree,mcp__foo__*"
-        ]
-
-    def test_orchestrator_gets_no_enter_worktree_deny(
-        self, tmp_config_dir: Path
-    ) -> None:
-        from cw.spawn import worker_disallowed_tools_arg
-
-        assert worker_disallowed_tools_arg(orchestrator=True) == []
-
-    def test_orchestrator_keeps_operator_patterns(self, tmp_config_dir: Path) -> None:
-        from cw.spawn import worker_disallowed_tools_arg
-
-        _write_orchestrator_disallow(["mcp__foo__*"])
-        assert worker_disallowed_tools_arg(orchestrator=True) == [
-            "--disallowed-tools=mcp__foo__*"
-        ]
+        _write_orchestrator_disallow(["a", "b"])
+        assert worker_disallowed_tools_arg() == ["--disallowed-tools=a,b"]
 
 
-class TestSpawnCreateImplMainCheckoutEnterWorktreeDeny:
-    """The deny is an argv token only, never a key in the checkout (#3957)."""
+class TestSpawnShapesCarryOnlyOperatorPatterns:
+    """Every spawn shape gets the operator's patterns and nothing of cw's."""
 
-    def test_token_passed_and_no_permissions_key_written(
+    @pytest.mark.parametrize(
+        ("patterns", "expected"),
+        [([], None), (["a", "b"], ["--disallowed-tools=a,b"])],
+        ids=["no-config", "configured"],
+    )
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{}, {"purpose": SessionPurpose.FIX}, {"orchestrator": True}],
+        ids=["default", "fix", "orchestrator"],
+    )
+    def test_worktree_spawn(
         self,
         tmp_config_dir: Path,
+        tmp_path: Path,
         make_git_repo: Callable[[str], Path],
+        kwargs: dict[str, Any],
+        patterns: list[str],
+        expected: list[str] | None,
     ) -> None:
         from cw.spawn import spawn_create_impl
 
+        if patterns:
+            _write_orchestrator_disallow(patterns)
+        daemon = FakeNativeDaemonClient()
+
+        spawn_create_impl(
+            client=_make_client(tmp_path),
+            worktree=make_git_repo("wt-spawn-shape"),
+            prompt="Do the thing.",
+            label="shape",
+            native_daemon=daemon,
+            **kwargs,
+        )
+
+        assert daemon.spawn_extra_args[0] == expected
+
+    @pytest.mark.parametrize(
+        ("patterns", "expected"),
+        [([], None), (["a", "b"], ["--disallowed-tools=a,b"])],
+        ids=["no-config", "configured"],
+    )
+    def test_main_checkout_spawn_writes_no_permissions_key(
+        self,
+        tmp_config_dir: Path,
+        make_git_repo: Callable[[str], Path],
+        patterns: list[str],
+        expected: list[str] | None,
+    ) -> None:
+        from cw.spawn import spawn_create_impl
+
+        if patterns:
+            _write_orchestrator_disallow(patterns)
         workspace = make_git_repo("main-checkout")
         client = ClientConfig(name="main-checkout", workspace_path=workspace)
         daemon = FakeNativeDaemonClient()
@@ -6204,11 +6286,8 @@ class TestSpawnCreateImplMainCheckoutEnterWorktreeDeny:
             native_daemon=daemon,
         )
 
-        [session] = load_state().sessions
-        assert session.origin == SessionOrigin.DAEMON
-        extra_args = daemon.spawn_extra_args[0]
-        assert extra_args is not None
-        assert "--disallowed-tools=EnterWorktree" in extra_args
+        assert len(load_state().sessions) == 1
+        assert daemon.spawn_extra_args[0] == expected
         settings_path = workspace / ".claude" / "settings.local.json"
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
         assert "permissions" not in settings
@@ -6229,7 +6308,7 @@ class TestSpawnArgvPromptPositional:
     (``=``-joined single token) which binds exactly one value.
 
     These tests verify the fully-assembled argv has the prompt last, covering
-    both spawn chokepoints (spawn_create_impl and resume_session).
+    the spawn chokepoint (spawn_create_impl).
     """
 
     def test_spawn_create_impl_prompt_is_trailing_positional(
@@ -6245,7 +6324,7 @@ class TestSpawnArgvPromptPositional:
         the exact argv shape that triggered #733 when the disallow flag was in
         two-token form.
         """
-        from cw.native_daemon import _DEFAULT_PERMISSION_MODE, _build_spawn_argv
+        from cw.native_daemon import _build_spawn_argv
         from cw.spawn import spawn_create_impl
 
         workspace = tmp_path / "workspace" / "gh-argv-create"
@@ -6271,7 +6350,7 @@ class TestSpawnArgvPromptPositional:
         _, received_prompt = daemon.spawn_calls[0]
         extra_args = daemon.spawn_extra_args[0]
         full_argv = _build_spawn_argv(
-            mode=_DEFAULT_PERMISSION_MODE,
+            mode=None,
             extra_args=extra_args,
             prompt=received_prompt,
         )
@@ -6281,27 +6360,22 @@ class TestSpawnArgvPromptPositional:
         # Extra sanity: the prompt reached spawn_bg unmodified.
         assert received_prompt == prompt
 
-    def test_cw_disallow_token_alone_leaves_prompt_trailing(
+    def test_no_config_leaves_prompt_trailing_with_no_extra_args(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         make_git_repo: Callable[[str], Path],
     ) -> None:
-        """With only cw's own deny, the prompt is still the final argv token.
-
-        No operator disallow config and no ``worker_model``, so cw's
-        ``EnterWorktree`` token (#3957) sits directly before the prompt, where
-        a two-token form would consume it (#733).
-        """
-        from cw.native_daemon import _DEFAULT_PERMISSION_MODE, _build_spawn_argv
+        """No operator patterns and no ``worker_model``: cw adds nothing (#4595)."""
+        from cw.native_daemon import _build_spawn_argv
         from cw.spawn import spawn_create_impl
 
-        workspace = tmp_path / "workspace" / "gh-argv-own-deny"
+        workspace = tmp_path / "workspace" / "gh-argv-no-config"
         workspace.mkdir(parents=True)
-        client = ClientConfig(name="gh-argv-own-deny", workspace_path=workspace)
+        client = ClientConfig(name="gh-argv-no-config", workspace_path=workspace)
         prompt = "/auto-dev 3957 --headless"
         daemon = FakeNativeDaemonClient()
-        worktree = make_git_repo("wt-argv-own-deny")
+        worktree = make_git_repo("wt-argv-no-config")
 
         spawn_create_impl(
             client=client,
@@ -6313,9 +6387,9 @@ class TestSpawnArgvPromptPositional:
 
         _, received_prompt = daemon.spawn_calls[0]
         extra_args = daemon.spawn_extra_args[0]
-        assert extra_args == ["--disallowed-tools=EnterWorktree"]
+        assert extra_args is None
         full_argv = _build_spawn_argv(
-            mode=_DEFAULT_PERMISSION_MODE,
+            mode=None,
             extra_args=extra_args,
             prompt=received_prompt,
         )
@@ -7465,7 +7539,7 @@ class TestBindingsBlockWriterGuard:
     """
 
     _EXPECTED_FILES = frozenset(
-        {"spawn.py", "session.py", "executor/codex.py", "executor/opencode.py"}
+        {"spawn.py", "executor/codex.py", "executor/opencode.py"}
     )
 
     def test_each_production_writer_passes_a_block(self) -> None:
@@ -7531,51 +7605,6 @@ def test_spawn_create_impl_orchestrator_flag_stamps_is_orchestrator(
     assert sess is not None
     assert sess.is_orchestrator is True
     assert sess.purpose is SessionPurpose.IMPL
-
-
-def test_spawn_create_impl_orchestrator_gets_no_enter_worktree_deny(
-    tmp_config_dir: Path,
-    tmp_path: Path,
-    make_git_repo: Callable[[str], Path],
-) -> None:
-    """#3957: the call site passes the orchestrator flag to the deny helper."""
-    from cw.spawn import spawn_create_impl
-
-    daemon = FakeNativeDaemonClient()
-
-    spawn_create_impl(
-        client=_make_client(tmp_path),
-        worktree=make_git_repo("worktree-orchestrator-deny"),
-        prompt="You are the orchestrator session.",
-        label="orchestrator",
-        native_daemon=daemon,
-        orchestrator=True,
-    )
-
-    extra = daemon.spawn_extra_args[0] or []
-    assert not any("EnterWorktree" in arg for arg in extra)
-
-
-def test_spawn_create_impl_fix_purpose_carries_enter_worktree_deny(
-    tmp_config_dir: Path,
-    tmp_path: Path,
-    make_git_repo: Callable[[str], Path],
-) -> None:
-    """#3957: the fix session that hit the prompt gets the deny."""
-    from cw.spawn import spawn_create_impl
-
-    daemon = FakeNativeDaemonClient()
-
-    spawn_create_impl(
-        client=_make_client(tmp_path),
-        worktree=make_git_repo("worktree-fix-deny"),
-        prompt="fix the MUST_FIX items",
-        label="fix-GEN-1",
-        native_daemon=daemon,
-        purpose=SessionPurpose.FIX,
-    )
-
-    assert daemon.spawn_extra_args[0] == ["--disallowed-tools=EnterWorktree"]
 
 
 def test_spawn_create_impl_default_leaves_is_orchestrator_false(

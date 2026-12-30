@@ -194,7 +194,7 @@ def _track_open_findings(
 
     "Open" requires ``disposition == "fixed"`` as well as MUST_FIX severity
     (#1814): any other value means something upstream already decided the
-    finding's fate — notably ``apply_voided_suppression``'s ``"rejected"``,
+    finding's fate — notably ``suppress_adjudicated_findings``' ``"rejected"``,
     which handing to the fix agent would re-open the operator's own decision.
 
     *delta_diff* is ``CapturedDiff | None`` so both call sites share this

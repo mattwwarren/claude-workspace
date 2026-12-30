@@ -1,0 +1,1 @@
+{"protected":true,"protection":{"enabled":true,"required_status_checks":{"checks":[{"app_id":null,"context":"build (macos-latest)"},{"app_id":null,"context":"build (ubuntu-latest)"},{"app_id":null,"context":"build (windows-latest)"}],"contexts":["build (macos-latest)","build (ubuntu-latest)","build (windows-latest)"],"enforcement_level":"non_admins"}}}

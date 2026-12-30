@@ -918,3 +918,54 @@ def test_parse_opencode_transcript_stat_oserror(tmp_path: Path) -> None:
         result = queue_peek.parse_opencode_transcript(log_path, "T-1")
     assert result["last_sentinel_status"] is None
     assert result["last_asst_ts"] is None
+
+
+def _agent_use(tool_use_id: str) -> dict[str, Any]:
+    """An assistant record holding one Agent ``tool_use`` block."""
+    return {
+        "type": "assistant",
+        "timestamp": "2026-06-01T10:02:00Z",
+        "message": {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": tool_use_id, "name": "Agent", "input": {}}
+            ],
+        },
+    }
+
+
+class TestPendingTools:
+    """#4636: ``pending_tools`` names the tool calls with no result yet."""
+
+    def test_unresolved_calls_are_listed_in_order(self, tmp_path: Path) -> None:
+        p = tmp_path / "t.jsonl"
+        make_transcript(p, [bash_create_use("tu1", "sleep 900"), _agent_use("tu2")])
+        assert queue_peek.parse_transcript(p)["pending_tools"] == ["Bash", "Agent"]
+
+    def test_tool_result_clears_its_call(self, tmp_path: Path) -> None:
+        p = tmp_path / "t.jsonl"
+        make_transcript(
+            p,
+            [
+                bash_create_use("tu1", "ls"),
+                _agent_use("tu2"),
+                tool_result_record("ok", "tu1"),
+            ],
+        )
+        assert queue_peek.parse_transcript(p)["pending_tools"] == ["Agent"]
+
+    @pytest.mark.parametrize(
+        "message", ["text", {"content": "text"}, {"content": ["text"]}, None]
+    )
+    def test_other_record_shapes_are_ignored(
+        self, tmp_path: Path, message: object
+    ) -> None:
+        p = tmp_path / "t.jsonl"
+        make_transcript(p, [{"type": "user", "message": message}])
+        assert queue_peek.parse_transcript(p)["pending_tools"] == []
+
+    def test_opencode_log_reports_none(self, tmp_path: Path) -> None:
+        log = write_opencode_log(tmp_path, [text_event("working")])
+        for path in (log, tmp_path / "missing.log"):
+            parsed = queue_peek.parse_opencode_transcript(path, "T-1")
+            assert parsed["pending_tools"] == []

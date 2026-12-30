@@ -181,7 +181,7 @@ $ claude agents --json | jq '.[] | select(.kind=="background")'
 
 ### Row 3 — Identify (`cmux.identify` vs `--cwd` filter)
 
-**cw today (cmux.py:170-172):** Returns the *currently focused* cmux surface — single result, used by `cw status`/`cw bg` to figure out where the user is.
+**cw today (cmux.py:170-172):** Returns the *currently focused* cmux surface — single result, used by `cw status` and the former `bg` command to figure out where the user is.
 
 **Native (verified):**
 
@@ -194,7 +194,7 @@ $ claude agents --cwd /tmp --json
 ```
 
 - Semantic mismatch: cw asks "which surface am I in?"; native asks "which sessions live under this cwd?"
-- For cw's needs (route a `/session-done` to the right session), the cwd filter is *more useful* — you get a list scoped to your worktree rather than relying on terminal focus
+- For cw's needs (route a wrap-up request to the right session), the cwd filter is *more useful* — you get a list scoped to your worktree rather than relying on terminal focus
 - Drawback: no equivalent of "the focused pane" — but that concern goes away when there are no panes (NativeBackend has no multiplexer)
 
 **Verdict:** ✅ covered — actually better fit for the post-multiplexer model.
@@ -216,9 +216,9 @@ $ claude agents --json | grep 359cb085
                                         # empty — gone from live list
 ```
 
-`claude rm <id>` is the destructive variant: deletes the session record *and* its worktree. cw should use `stop` for normal completion (preserves history), and `rm` only when the user asks to fully wipe (analog to `cw done <id> --cleanup`).
+`claude rm <id>` is the destructive variant: deletes the session record *and* its worktree. cw should use `stop` for normal completion (preserves history), and `rm` only when the user asks to fully wipe (analog to the former `done <id> --cleanup` command).
 
-**Verdict:** ✅ covered. Mapping: `cmux.close → claude stop`; `cw done --cleanup → claude rm`.
+**Verdict:** ✅ covered. Mapping: `cmux.close → claude stop`; legacy cleanup → `claude rm`.
 
 ### Row 5 — ACTIVE → IDLE transition
 
@@ -286,7 +286,7 @@ Three new facts:
 
 ### Row 8 — Resume via session_id
 
-**cw today (session.py:75-76):** `session.claude_session_id` stores the Anthropic SDK session ID returned in the wrapper sentinel. `cw resume <name>` runs `claude --resume <claude_session_id>` from the same cwd.
+**cw today (session.py:75-76):** `session.claude_session_id` stores the Anthropic SDK session ID returned in the wrapper sentinel. The former `resume <name>` command ran `claude --resume <claude_session_id>` from the same cwd.
 
 **Native (verified — declarative):**
 
@@ -369,14 +369,14 @@ $ cat ~/.claude/daemon/roster.json | jq '.workers["31616ec2"].dispatch.env'
 2. **Resolve Row 10 before merging NativeBackend.** Pick workaround 1 (per-cwd settings.json) or 2 (per-session subagent) as Phase 1's env-injection strategy. Open ticket against upstream for `--env` flag.
 3. **Map state.state → cw SessionStatus** explicitly: `working+busy → ACTIVE`, `working+blocked → IDLE`, `done → COMPLETED`, `crashed → CRASHED`.
 4. **Retain `reconcile.py` only as a thin "supervisor down" detector.** Crash recovery itself moves to the supervisor; reconcile checks that the supervisor itself is alive (`claude daemon status`) and surfaces an error if not.
-5. **Map cw cleanup verbs to native:** `cmux.close` → `claude stop`; `cw done <id> --cleanup` → `claude rm`.
+5. **Map cw cleanup verbs to native:** `cmux.close` → `claude stop`; the former `done <id> --cleanup` command → `claude rm`.
 
 ## Open questions for Phase 1 (#108 NativeBackend)
 
 1. **Env injection commitment.** Which Row 10 workaround does Phase 1 commit to? (Recommended: per-cwd `.claude/settings.json` + an upstream request for `--env`.)
 2. **Polling cadence.** Settle on a default poll interval for state.json (suggest 1s for active sessions, 5s for stopped, with inotify upgrade path documented).
-3. **Spare-worker pool exposure.** Supervisor pre-spawns "bg spare" workers. Should cw surface that latency win to users (e.g., reduce `cw start` to ~0s)? Or treat it as a hidden optimization?
-4. **`respawnFlags` semantics.** What flags exist? Should NativeBackend disable auto-respawn for one-shot `/auto-dev` dispatches (where re-running is wasteful) and enable for long-lived `cw start` panels?
+3. **Spare-worker pool exposure.** Supervisor pre-spawns "bg spare" workers. Should cw surface that latency win to users (e.g., reduce interactive startup latency to ~0s)? Or treat it as a hidden optimization?
+4. **`respawnFlags` semantics.** What flags exist? Should NativeBackend disable auto-respawn for one-shot `/auto-dev` dispatches (where re-running is wasteful) and enable for long-lived interactive panels?
 5. **Migration story for cw 0.x state.** Existing `Session.surface_ref` (cmux pane ids) become meaningless. Schema migration in `state.json` (cw's, not Claude's): set `surface_ref` to `daemonShort`, fill in `claude_session_id` from `resumeSessionId`.
 6. **Backend selection.** Keep cmux backend as a fallback for users without 2.1.139+? Or hard-require native and deprecate cmux in 1.0? (Recommended: hard-require, since cw exists in part to bridge the 0.x→1.0 gap.)
 

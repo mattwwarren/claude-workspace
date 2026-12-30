@@ -70,6 +70,7 @@ from tests._shared.review_builders import (
     _make_finding,
     _make_gap_finding,
 )
+from tests._shared.source_scan import mentions_identifier
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -369,7 +370,10 @@ def _called_tracked_names(path: Path) -> frozenset[str]:
     (``review_convergence/__init__.py``) and a ``def`` are not call sites. Both
     ``name(...)`` and ``module.name(...)`` calls count.
     """
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    source = path.read_text(encoding="utf-8")
+    if not mentions_identifier(source, *_TRACKED):
+        return frozenset()
+    tree = ast.parse(source, filename=str(path))
     names: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):

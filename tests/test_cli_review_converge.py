@@ -31,6 +31,8 @@ from cw._git import run_git
 from cw.auto_dev_result import AutoDevResult
 from cw.cli import main
 from cw.cli.review.converge import ConvergenceConfig, converge_init, merge_tolerance
+from cw.cli.review.operator_settle import _unkeyable_reason
+from cw.codex_review import run_review
 from cw.dev_queue import find_ticket_row
 from cw.events import read_events
 from cw.merge_probe import PROBE_TIMEOUT_SECONDS
@@ -40,11 +42,12 @@ from cw.models import (
     HOOK_CONTEXT_RELATIVE_PATH,
     OPENCODE_BACKEND,
     QueueItemStatus,
-    SessionOrigin,
+    Stage,
 )
 from cw.models.client import ReviewConfig
 from cw.models.enums import OrchestratorEventType
 from cw.review_convergence import (
+    AUTOFIX_FILES_KEY,
     DELTA_CONFIRM_ELIGIBLE_KEY,
     LEDGER_RELATIVE_PATH,
     RESOLUTION_FILES_KEY,
@@ -52,6 +55,8 @@ from cw.review_convergence import (
     MergeTolerance,
     RoundFinding,
     load_ledger,
+    round_verdict_path,
+    save_round_verdict,
     tolerance_for_client,
 )
 from cw.review_findings import ShardRecord
@@ -65,6 +70,13 @@ from tests._cli_review_helpers import (
     _settle_entry,
     _settle_payload,
     _write_session_context,
+)
+from tests._clients_yaml import ClientSpec, write_clients_yaml
+from tests._codex_review_helpers import (
+    PrepPrStateStub,
+    _finding_payload,
+    _ok_result,
+    _SequencedRunner,
 )
 from tests._review_convergence_helpers import (
     FORK_POINT,
@@ -871,6 +883,79 @@ class TestStopRelease:
 
 
 class TestStatus:
+    @staticmethod
+    def _dirty_round_then_hand_resolved_base_merge(
+        runner: CliRunner,
+        wt: Path,
+        origin: Path,
+        tmp_path: Path,
+        *,
+        tolerance: object = _OMIT,
+    ) -> None:
+        """Leave a dirty round behind a pushed, hand-resolved merge of main."""
+        _tip_context(wt, tolerance=tolerance)
+        ctx = wt / HOOK_CONTEXT_RELATIVE_PATH
+        assert _init(runner, wt, ctx).exit_code == 0
+
+        # Make the feature side of an add/add conflict, then record the dirty
+        # review at that exact tip.
+        (wt / "fix-cycle-conflict.txt").write_text("feature side\n", encoding="utf-8")
+        git_in(wt, "add", "fix-cycle-conflict.txt")
+        git_in(wt, "commit", "-m", "feature side of conflict")
+        git_in(wt, "push", "origin", "feature")
+        head = _head(wt)
+        verdict = consolidated_verdict(
+            accepted=[("MUST_FIX", "Finding remains")], sha=head
+        )
+        recorded = _record_verdict(
+            runner, wt, verdict_round("loop", LOOP_BACKEND, head, verdict)
+        )
+        assert _out(recorded)["decision"] == "continue"
+
+        _push_main(origin, tmp_path, "fix-cycle-conflict.txt", "base side\n")
+        git_in(wt, "fetch", "origin")
+        with pytest.raises(subprocess.CalledProcessError):
+            git_in(wt, "merge", "--no-edit", "origin/main")
+        (wt / "fix-cycle-conflict.txt").write_text(
+            "resolved both sides\n", encoding="utf-8"
+        )
+        git_in(wt, "add", "fix-cycle-conflict.txt")
+        _conclude_merge(wt)
+
+        # init must retain the ledger's fork point after the merge changes
+        # git's live merge-base.
+        fork_point = _stored(wt).fork_point
+        resumed = _init(runner, wt, ctx, fork_point=fork_point)
+        assert resumed.exit_code == 0, resumed.output
+
+    def test_dirty_round_stays_fix_after_hand_resolved_base_merge(
+        self,
+        runner: CliRunner,
+        wt_origin: tuple[Path, Path],
+        tmp_path: Path,
+    ) -> None:
+        wt, origin = wt_origin
+        self._dirty_round_then_hand_resolved_base_merge(runner, wt, origin, tmp_path)
+
+        assert _out(_converge(runner, wt, "status"))["next_action"] == "fix"
+        commit_tracked_file(wt, "fix-agent-commit.py")
+        assert _out(_converge(runner, wt, "status"))["next_action"] == "loop_round"
+
+    def test_dirty_round_stays_fix_after_hand_resolved_merge_with_tolerance_disabled(
+        self,
+        runner: CliRunner,
+        wt_origin: tuple[Path, Path],
+        tmp_path: Path,
+    ) -> None:
+        wt, origin = wt_origin
+        self._dirty_round_then_hand_resolved_base_merge(
+            runner, wt, origin, tmp_path, tolerance=False
+        )
+
+        status = _out(_converge(runner, wt, "status"))
+        assert status["next_action"] == "fix"
+        assert status["next_fix_cycle"] == status["fix_cycles_used"]
+
     def test_recovers_state_across_a_session_boundary(
         self, runner: CliRunner, wt: Path, ctx: Path
     ) -> None:
@@ -2932,6 +3017,7 @@ def _assert_parks(
     if sub == "verify-tip":
         out.pop(DELTA_CONFIRM_ELIGIBLE_KEY, None)
         out.pop(RESOLUTION_FILES_KEY, None)
+        out.pop(AUTOFIX_FILES_KEY, None)
     assert out == _PARKED
     if detail is not None:
         assert str(detail).startswith(_REJECTION_PREFIX), detail
@@ -4065,7 +4151,6 @@ class TestToleranceContextProducer:
             client=_CLIENT,
             purpose="impl",
             ticket_id=TICKET_ID,
-            origin=SessionOrigin.DAEMON,
             task=_make_ticket_task(ticket_id=TICKET_ID, client=_CLIENT),
             default_branch="trunk",
             merge_gate_ignore_paths=["docs/generated.md"],
@@ -4259,6 +4344,18 @@ class TestOperatorSettle:
         assert len(out["settled"]) == 1
         assert out["unmatched"] == []
         assert out["releasable"] is True
+        assert out["row_dispositions"] == {
+            "recorded": [],
+            "not_applied": [],
+            "skipped": [
+                {
+                    "file": "N/A",
+                    "summary": "Operator must do X",
+                    "reason": "no file to key on",
+                }
+            ],
+        }
+        assert find_ticket_row(TICKET_ID, _CLIENT).finding_dispositions == {}
         events = _settle_events()
         assert len(events) == 1
         assert events[0].payload["file"] == "N/A"
@@ -4332,6 +4429,259 @@ class TestOperatorSettle:
         assert len(_out(result)["settled"]) == 1
         assert len([e for e in _stored(wt).settled if e.origin == "operator"]) == 1
         assert len(_settle_events()) == 1
+
+
+class TestOperatorSettleRowRecord:
+    """#4654: an operator reject is recorded on the dev-queue row too."""
+
+    _VERBATIM = "Recurring   defect"
+
+    @staticmethod
+    def _summaries() -> set[str]:
+        row = find_ticket_row(TICKET_ID, _CLIENT)
+        return {entry.summary for entry in row.finding_dispositions.values()}
+
+    @freeze_time("2026-10-27 12:00:00")
+    def test_a_reject_is_recorded_with_its_provenance(
+        self, runner: CliRunner, wt: Path
+    ) -> None:
+        _stage_oscillation(wt)
+
+        result = _operator_settle(runner, _targets(_RECURRING))
+
+        assert result.exit_code == 0, result.stdout + result.stderr
+        ((key, record),) = find_ticket_row(
+            TICKET_ID, _CLIENT
+        ).finding_dispositions.items()
+        assert record.model_dump() == {
+            "outcome": "REJECTED",
+            "rationale": _SETTLE_REASON,
+            "recorded_at": "2026-10-27T12:00:00Z",
+            "actor": _OPERATOR,
+            "reviewed_sha": _head(wt),
+            "summary": _RECURRING,
+        }
+        assert _out(result)["row_dispositions"] == {
+            "recorded": [key],
+            "not_applied": [],
+            "skipped": [],
+        }
+
+    def test_a_reject_still_applies_after_the_worktree_is_gone(
+        self, runner: CliRunner, wt: Path, tmp_path: Path
+    ) -> None:
+        """The ledger dies with the worktree; both lanes read the row."""
+        commit_tracked_file(wt, "src/cw/foo.py", "def broken():\n")
+        head = _head(wt)
+        _stage_oscillation(wt)
+        assert _operator_settle(runner, _targets(_RECURRING)).exit_code == 0
+        fresh = tmp_path / "fresh"
+        git_in(tmp_path, "clone", str(wt), str(fresh))
+        shutil.rmtree(wt)
+        write_clients_yaml(ClientSpec(_CLIENT, workspace_path=fresh))
+
+        voided = runner.invoke(
+            main,
+            ["review", "check-voided", "-", "-c", _CLIENT],
+            input=json.dumps(
+                {
+                    "verdict": consolidated_verdict(
+                        accepted=[("MUST_FIX", _RECURRING)], sha=head
+                    ).model_dump(mode="json"),
+                    "ticket_id": TICKET_ID,
+                }
+            ),
+        )
+        assert voided.exit_code == 0, voided.stderr
+        assert _out(voided)["verdict"]["blocking"] is False
+        assert len(_out(voided)["adjudications"]) == 1
+
+        finding = _finding_payload(
+            severity="MUST_FIX",
+            file="src/cw/foo.py",
+            line_start=1,
+            line_end=1,
+            summary=_RECURRING,
+            evidence="def broken():",
+        )
+        _, verdict = run_review(
+            runner=_SequencedRunner([_ok_result(findings=[finding])] * 20),
+            task=_make_ticket_task(
+                ticket_id=TICKET_ID,
+                client=_CLIENT,
+                stage=Stage.REVIEW,
+                scope_hint="small",
+            ),
+            worktree=fresh,
+            default_branch="main",
+            base_branch="main",
+            model=None,
+            reasoning_effort=None,
+            wall_clock_budget_seconds=None,
+            session_id="s-4654-fresh",
+            fix_loop_enabled=False,
+        )
+        assert verdict is not None
+        assert {a.disposition for a in verdict.accepted} == {"rejected"}
+        assert verdict.blocking is False
+
+    def test_the_reviewers_verbatim_wording_is_keyed(
+        self, runner: CliRunner, wt: Path
+    ) -> None:
+        """The ledger keeps normalized text; the row key digests the original."""
+        _stage_oscillation(wt)
+        finding = _make_finding(severity="MUST_FIX", summary=self._VERBATIM)
+        other = _make_finding(severity="MUST_FIX", summary="Not settled")
+        verdict = consolidated_verdict(accepted=[("MUST_FIX", "x")])
+        save_round_verdict(
+            _ledger_path(wt),
+            1,
+            verdict.model_copy(
+                update={
+                    "accepted": [
+                        verdict.accepted[0].model_copy(update={"finding": f})
+                        for f in (finding, other)
+                    ]
+                }
+            ),
+        )
+
+        result = _operator_settle(runner, _targets(_RECURRING))
+
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert self._summaries() == {_RECURRING, self._VERBATIM}
+
+    def test_the_payloads_wording_is_keyed(self, runner: CliRunner, wt: Path) -> None:
+        _stage_oscillation(wt)
+        result = _operator_settle(runner, _targets(self._VERBATIM))
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert self._summaries() == {_RECURRING, self._VERBATIM}
+
+    def test_a_defer_writes_no_row_record(self, runner: CliRunner, wt: Path) -> None:
+        """A defer does not say the finding is wrong, so the row is not told."""
+        _stage_engine_operator_action(wt)
+        result = _defer(runner, _engine_targets())
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert _out(result)["row_dispositions"] == {
+            "recorded": [],
+            "not_applied": [],
+            "skipped": [],
+        }
+        assert self._summaries() == set()
+
+    def test_a_corrupt_round_verdict_adds_nothing(
+        self, runner: CliRunner, wt: Path
+    ) -> None:
+        _stage_oscillation(wt)
+        path = round_verdict_path(_ledger_path(wt), 1)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json", encoding="utf-8")
+        result = _operator_settle(runner, _targets(_RECURRING))
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert self._summaries() == {_RECURRING}
+
+    def test_an_entry_with_no_reviewed_sha_cannot_be_keyed(
+        self, runner: CliRunner, wt: Path
+    ) -> None:
+        _stage_oscillation(wt)
+        assert _operator_settle(runner, _targets(_RECURRING)).exit_code == 0
+        entry = _stored(wt).settled[-1]
+        assert _unkeyable_reason(entry) is None
+        blank = entry.model_copy(update={"reviewed_sha": None})
+        assert _unkeyable_reason(blank) == "no reviewed sha"
+
+    def test_a_newer_row_record_is_reported_not_replaced(
+        self, runner: CliRunner, wt: Path
+    ) -> None:
+        _stage_oscillation(wt)
+        with freeze_time("2099-01-01T00:00:00Z"):
+            assert _operator_settle(runner, _targets(_RECURRING)).exit_code == 0
+        result = _operator_settle(runner, _targets(_RECURRING))
+        rows = _out(result)["row_dispositions"]
+        assert rows["recorded"] == []
+        assert len(rows["not_applied"]) == 1
+
+    def test_a_failed_row_write_prints_the_json_and_exits_1(
+        self, runner: CliRunner, wt: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _stage_oscillation(wt)
+        with monkeypatch.context() as outage:
+            outage.setattr(
+                "cw.dev_queue.review_records.save_dev_queue",
+                _raiser(OSError("No space left on device")),
+            )
+            failed = _operator_settle(runner, _targets(_RECURRING))
+
+        assert failed.exit_code == 1
+        assert "row_dispositions" not in _out(failed)
+        assert len(_out(failed)["settled"]) == 1
+        assert "recording it on the dev-queue row" in failed.stderr
+        assert "No space left on device" in failed.stderr
+        assert self._summaries() == set()
+        assert len(_stored(wt).settled) == 1
+
+        rerun = _operator_settle(runner, _targets(_RECURRING))
+        assert rerun.exit_code == 0, rerun.stdout + rerun.stderr
+        assert self._summaries() == {_RECURRING}
+
+    def test_the_next_clean_mode_pass_counts_the_reject_once(
+        self, runner: CliRunner, wt: Path, ctx: Path
+    ) -> None:
+        """Constraint 1: check-voided and converge suppress both reject it."""
+        write_clients_yaml(ClientSpec(_CLIENT, workspace_path=wt))
+        _stage_oscillation(wt)
+        assert _operator_settle(runner, _targets(_RECURRING)).exit_code == 0
+        assert _init(runner, wt, ctx).exit_code == 0
+        verdict = consolidated_verdict(
+            accepted=[("MUST_FIX", _RECURRING)], sha=_head(wt)
+        )
+
+        voided = runner.invoke(
+            main,
+            ["review", "check-voided", "-", "-c", _CLIENT],
+            input=json.dumps(
+                {
+                    "verdict": verdict.model_dump(mode="json"),
+                    "ticket_id": TICKET_ID,
+                }
+            ),
+        )
+        assert voided.exit_code == 0, voided.stderr
+        from_row = _out(voided)
+        suppressed = _out(
+            _converge(
+                runner, wt, "suppress", "-", payload={"verdict": from_row["verdict"]}
+            )
+        )
+        assert len(from_row["adjudications"]) == 1
+        assert len(suppressed["adjudications"]) == 1
+
+        adjudicated = runner.invoke(
+            main,
+            ["review", "adjudicate", "-", "--no-debt-filing"],
+            input=json.dumps(
+                {
+                    "verdict": suppressed["verdict"],
+                    "adjudications": [
+                        *from_row["adjudications"],
+                        *suppressed["adjudications"],
+                    ],
+                }
+            ),
+        )
+        assert adjudicated.exit_code == 0, adjudicated.stderr
+        final = _out(adjudicated)
+        assert final["unmatched_adjudication_count"] == 0
+        assert final["blocking"] is False
+        recorded = _converge(
+            runner,
+            wt,
+            "record-round",
+            "-",
+            payload=verdict_round("loop", LOOP_BACKEND, _head(wt), final),
+        )
+        assert recorded.exit_code == 0, recorded.stderr
+        assert _stored(wt).rounds[-1].clean is True
 
 
 class TestHeldGapRounds:
@@ -4866,9 +5216,7 @@ class TestConfigEngine:
         return _out(result)
 
     def _engine_ctx(self, tmp_path: Path, **overrides: Any) -> Path:
-        kwargs: dict[str, Any] = {
-            "engine": {"skill": "repo-review", "guarded_paths": ["scripts/*.py"]}
-        }
+        kwargs: dict[str, Any] = {"engine": {"skill": "repo-review"}}
         kwargs.update(overrides)
         return _context(tmp_path / "c.json", **kwargs)
 
@@ -4879,7 +5227,6 @@ class TestConfigEngine:
 
         assert report["engine"] == "repo-review"
         assert report["engine_error"] is None
-        assert "scripts" not in json.dumps(report)
 
     def test_codex_loop_backend_reports_the_engine(
         self, runner: CliRunner, tmp_path: Path
@@ -4892,9 +5239,8 @@ class TestConfigEngine:
         assert report["engine"] == "repo-review"
         assert report["engine_error"] is None
         assert report["convergence"] == "clean"
-        assert "scripts" not in json.dumps(report)
 
-    @pytest.mark.parametrize("backend", ["opencode", "local", "some-future-backend"])
+    @pytest.mark.parametrize("backend", ["opencode", "some-future-backend"])
     def test_other_loop_backends_report_null(
         self, runner: CliRunner, tmp_path: Path, backend: str
     ) -> None:
@@ -4936,7 +5282,7 @@ class TestConfigEngine:
         ("engine", "reason"),
         [
             ("repo-review", "not an object"),
-            ({"guarded_paths": []}, "skill is missing"),
+            ({}, "skill is missing"),
             ({"skill": ""}, "skill is missing"),
             ({"skill": 7}, "skill is missing"),
         ],
@@ -5304,3 +5650,132 @@ class TestOverrideConvergedTip:
         assert demoted.last_clean_sha == clean
         assert demoted.confirm_overrides == overridden.confirm_overrides
         assert demoted.settled == overridden.settled
+
+
+def _autofix_keys(out: dict[str, Any]) -> tuple[object, object, object]:
+    return (
+        out.get(DELTA_CONFIRM_ELIGIBLE_KEY),
+        out.get(AUTOFIX_FILES_KEY),
+        out.get(RESOLUTION_FILES_KEY),
+    )
+
+
+def _plain_commits_after_clean(wt: Path, *names: str) -> bytes:
+    """Converge at HEAD, then commit and push *names* as plain commits."""
+    before = _pushed_and_converged(wt)
+    for name in names:
+        commit_tracked_file(wt, name, f"{name} = 1\n")
+    git_in(wt, "push", "origin", "feature")
+    return before
+
+
+class TestAutofixEligibility:
+    """``verify-tip`` flags plain commits for ``delta-confirm``'s proof (#3729)."""
+
+    def test_plain_commits_are_eligible_with_their_sorted_paths(
+        self, runner: CliRunner, wt: Path
+    ) -> None:
+        _tip_context(wt)
+        before = _plain_commits_after_clean(wt, "b_late.py", "a_late.py")
+
+        result = _converge(runner, wt, "verify-tip")
+
+        assert result.exit_code == 1, result.stdout + result.stderr
+        out = _out(result)
+        assert out["reason"] == "commits_after_clean_round"
+        assert _autofix_keys(out) == (True, ["a_late.py", "b_late.py"], None)
+        assert out["detail"].startswith(_REJECTION_PREFIX)
+        assert _ledger_path(wt).read_bytes() == before
+
+    def test_the_detail_is_unchanged(
+        self, runner: CliRunner, wt: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _tip_context(wt)
+        _plain_commits_after_clean(wt, "late.py")
+        eligible = _out(_converge(runner, wt, "verify-tip"))
+        monkeypatch.setattr(
+            "cw.cli.review.converge_tip.autofix_files", lambda *_a, **_k: None
+        )
+
+        ineligible = _out(_converge(runner, wt, "verify-tip"))
+
+        assert eligible["detail"] == ineligible["detail"]
+        assert _autofix_keys(ineligible) == (None, None, None)
+
+    def test_a_merge_in_the_span_is_not_eligible(
+        self, runner: CliRunner, wt_origin: tuple[Path, Path], tmp_path: Path
+    ) -> None:
+        wt, origin = wt_origin
+        _tip_context(wt)
+        _pushed_and_converged(wt)
+        _sync_merge(wt, origin, tmp_path, "main-moved.py")
+        commit_tracked_file(wt, "late.py")
+        git_in(wt, "push", "origin", "feature")
+
+        out = _out(_converge(runner, wt, "verify-tip"))
+
+        assert _autofix_keys(out) == (None, None, None)
+
+    def test_a_head_tree_equal_to_the_clean_tree_is_not_eligible(
+        self, runner: CliRunner, wt: Path
+    ) -> None:
+        _tip_context(wt)
+        _plain_commits_after_clean(wt, "late.py")
+        git_in(wt, "rm", "-q", "late.py")
+        git_in(wt, "commit", "-m", "drop late.py")
+        git_in(wt, "push", "origin", "feature")
+
+        out = _out(_converge(runner, wt, "verify-tip"))
+
+        assert _autofix_keys(out) == (None, None, None)
+
+    def test_a_strict_context_still_reports_eligibility(
+        self, runner: CliRunner, wt: Path
+    ) -> None:
+        _tip_context(wt, tolerance=False)
+        _plain_commits_after_clean(wt, "late.py")
+
+        out = _out(_converge(runner, wt, "verify-tip"))
+
+        assert "detail" not in out
+        assert _autofix_keys(out) == (True, ["late.py"], None)
+
+    def test_finalize_never_adds_the_keys(self, runner: CliRunner, wt: Path) -> None:
+        _tip_context(wt)
+        _plain_commits_after_clean(wt, "late.py")
+
+        result = _converge(runner, wt, "finalize")
+
+        assert result.exit_code == 1, result.stdout + result.stderr
+        assert _autofix_keys(_out(result)) == (None, None, None)
+
+    def test_verify_tip_runs_no_command_and_adds_no_worktree(
+        self,
+        runner: CliRunner,
+        wt: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        root = tmp_path / "gate-root"
+        root.mkdir()
+        monkeypatch.setenv("CW_GATE_ROOT", str(root))
+        state = tmp_path / "stub-state"
+        state.mkdir()
+        stub = PrepPrStateStub(wt / ".claude" / "scripts", state)
+        stub.set(
+            gates=[{"name": "fmt", "command": "true", "autofix": "ruff format ."}],
+            ceilings={"fmt": 10},
+        )
+        git_in(wt, "add", ".claude/scripts/prep_pr_state.py")
+        git_in(wt, "commit", "-m", "detector")
+        git_in(wt, "push", "origin", "feature")
+        _tip_context(wt)
+        _plain_commits_after_clean(wt, "late.py")
+        worktrees = git_in(wt, "worktree", "list", "--porcelain")
+
+        out = _out(_converge(runner, wt, "verify-tip"))
+
+        assert _autofix_keys(out) == (True, ["late.py"], None)
+        assert stub.calls() == []
+        assert list(root.iterdir()) == []
+        assert git_in(wt, "worktree", "list", "--porcelain") == worktrees

@@ -1015,7 +1015,6 @@ def test_the_binding_stages_derive_from_stage_needs() -> None:
         *((CLAUDE_NATIVE_BACKEND, s, s in (Stage.PLAN, Stage.IMPL)) for s in STAGES),
         *((OPENCODE_BACKEND, s, gated(OPENCODE_BACKEND, s)) for s in STAGES),
         *((CODEX_BACKEND, s, gated(CODEX_BACKEND, s)) for s in STAGES),
-        *(("local", s, False) for s in STAGES),
         ("nope", Stage.PLAN, False),
     ],
 )

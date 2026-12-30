@@ -29,7 +29,6 @@ from cw.codex_review._context._default_branch_config import (
     resolve_review_config_source,
     review_config_status,
 )
-from cw.codex_runner import FakeCodexRunner
 from tests._codex_review_helpers import _seed_default_branch_config, _task
 from tests._shared.git_repos import git_in
 
@@ -558,8 +557,6 @@ def _prompts(
         _task(scope_hint=scope_hint),
         repo,
         "main",
-        runner=FakeCodexRunner(),
-        session_id="s-config",
         config_branch=config_branch,
         delta_from_sha=delta_from_sha,
     )
@@ -686,8 +683,6 @@ class TestPreparedPass:
             _task(),
             repo,
             "main",
-            runner=FakeCodexRunner(),
-            session_id="s-record",
             config_branch="main",
         )
 
@@ -706,8 +701,6 @@ class TestPreparedPass:
             _task(),
             repo,
             "main",
-            runner=FakeCodexRunner(),
-            session_id="s-record-clean",
             config_branch="main",
         )
 
@@ -730,8 +723,6 @@ class TestPreparedPass:
             _task(),
             repo,
             "main",
-            runner=FakeCodexRunner(),
-            session_id="s-delta",
             config_branch="main",
             delta_from_sha=delta_from,
         )
@@ -753,8 +744,6 @@ class TestPreparedPass:
             _task(),
             repo,
             "main",
-            runner=FakeCodexRunner(),
-            session_id="s-unresolved",
             config_branch=_MISSING,
         )
 
@@ -774,16 +763,12 @@ class TestPreparedPass:
             _task(),
             repo,
             pinned,
-            runner=FakeCodexRunner(),
-            session_id="s-claude-ok",
             config_branch="main",
         )
         sha_as_branch = _prepare_review_pass(
             _task(),
             repo,
             pinned,
-            runner=FakeCodexRunner(),
-            session_id="s-claude-sha",
             config_branch=pinned,
         )
 

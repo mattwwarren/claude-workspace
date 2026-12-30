@@ -35,11 +35,10 @@ asymmetry rules out `SendMessage`/agent-teams teammate messaging for reviewer
 dispatch, for a sharper reason than the raw-Bash case above: a teammate reply
 message has no completion-notification path that resumes a coordinator, so a
 coordinator that ends its turn expecting a second teammate message is never
-woken. Registration is a separate matter and makes it worse, not better: a
-named in-process teammate (an `Agent` spawn that set `name`) **does** keep the
-Stop hook's `background_tasks` non-empty after it goes idle, so the
-coordinator's session is never completed either (#2688; what that entry looks
-like is not yet captured). This is why
+woken. Registration does not help: a named in-process teammate (an `Agent`
+spawn that set `name`) stays in the Stop hook's `background_tasks` after it goes
+idle, so it holds the coordinator's session until its result is routed,
+and a coordinator that is never woken emits no result. This is why
 `.claude/commands/auto-dev-review.md`'s Step 3a dispatch-shape section states
 review stations are Agent-tool subagent spawns only, never a teammate.
 
@@ -59,11 +58,8 @@ that converges never reaches any of them.
 **Third trigger (#1817): the `plan_deviation` exit.** The same rule, header, and structured-finding source also cover Stage 3's `blocker.reason: "plan_deviation"` exit (the 4a Exit rule in the core doc). Delta vs. the two `review_blocked` sites above, which stay MUST_FIX-worded (#1714's guarantee is MUST_FIX-specific there): the `plan_deviation` trigger posts whatever NON_DEFERRABLE finding(s) caused the exit, **regardless of severity**, because 4a's NON_DEFERRABLE test is not severity-scoped.
 
 
-<!-- el: review.fourth-trigger-review-engine-modified-park -->
-**Fourth trigger (RFC 0017, #3039): the `review_engine_modified` park.** The same rule, header, `cw post-comment` seam, provenance marker and `cw signal-park` stamp also cover Stage 3's `blocker.reason: "review_engine_modified"` exit, taken when `cw review engine preflight` exits 3 in Step 3a.5. Delta vs. the other triggers: there are no reviewer findings, so the body is not per-finding sub-sections. Under the same fixed header, write one `### Repo Review Engine â engine files modified` sub-section that lists every path in the preflight JSON's `touched` array, one per line, and says the branch edits the engine skill or a path it guards, so the engine round was not run. Name the release: the operator inspects the head, runs `cw review engine allow --ticket <T> --head-sha <sha> --reason "<why>" -c <C>`, then `cw dev-queue requeue <T> -c <C>`; a later commit needs a new allow. Sentinel: append `blocking findings posted: review_engine_modified` to `friction_highlights`.
-
 <!-- el: review.fifth-trigger-review-confirm-must-fix-park -->
-**Fifth trigger (RFC 0017 I3, #3042): the `review_confirm_must_fix` park.** The same rule, header, `cw post-comment` seam, provenance marker and `cw signal-park` stamp also cover Stage 3's `blocker.reason: "review_confirm_must_fix"` exit, taken when `cw review converge record-round --kind confirm` decides `stop_confirm_must_fix` after a repo review engine pass. Delta vs. the other triggers: the round was never adjudicated, so there are no `ADJUDICATIONS` entries to source from. Write one `### <severity> — <file>` sub-section per `converge status` `stop.identities` entry, with its summary, and take `line_start`/`line_end`/`evidence`/`suggested_fix` from the accepted finding in `.cw/review-convergence/round-<n>-verdict.json` that matches it (severity, file and summary), when one does. A park can carry a never-deferrable `coverage.*`/`acceptance.*` SHOULD_FIX, so this trigger, like `plan_deviation`, is not MUST_FIX-scoped. Name both releases: `cw dev-queue approve <T> -c <C> --override-must-fix --reason "<why>"` then `cw dev-queue requeue <T> -c <C> --stage finalize` to ship past the findings (refused when the park has no MUST_FIX or carries a never-deferrable finding), or `cw dev-queue requeue <T> -c <C> --stage impl --regress` for a real defect. Sentinel: append `blocking findings posted: review_confirm_must_fix` to `friction_highlights`.
+**Fifth trigger (RFC 0017 I3): the `review_confirm_must_fix` park.** The same rule, header, `cw post-comment` seam, provenance marker and `cw signal-park` stamp also cover Stage 3's `blocker.reason: "review_confirm_must_fix"` exit, taken when `cw review converge record-round` (payload `kind: confirm`) decides `stop_confirm_must_fix` after a repo review engine pass. Delta vs. the other triggers: the round was never adjudicated, so there are no `ADJUDICATIONS` entries to read. Write one `### <severity> — <file>` sub-section per `converge status` `stop.identities` entry, with its summary; take `line_start`/`line_end`/`evidence`/`suggested_fix` from the accepted finding in `.cw/review-convergence/round-<n>-verdict.json` that matches it (severity, file and summary), when one does. A park can carry a never-deferrable `coverage.*`/`acceptance.*` SHOULD_FIX, so this trigger, like `plan_deviation`, is not MUST_FIX-scoped. Name both releases: `cw dev-queue approve <T> -c <C> --override-must-fix --reason "<why>"` then `cw dev-queue requeue <T> -c <C> --stage finalize` to ship past the findings (refused when the park has no MUST_FIX or carries a never-deferrable finding), or `cw dev-queue requeue <T> -c <C> --stage impl --regress` for a real defect. Sentinel: append `blocking findings posted: review_confirm_must_fix` to `friction_highlights`.
 <!-- el: review.informational-sub-section -->
 **Informational sub-section (#2008).** When N (the Sub-MUST_FIX rejections bullet in the core doc) is above 0 and a blocking-findings comment is being posted, append a `### Mechanically rejected below MUST_FIX (informational)` sub-section under the existing header, after the per-finding sub-sections. It lists the same capped entries as the core bullet (same order, `?` fallback and `rejected_below_must_fix: +<K> more not shown` overflow line), is rendered inside a `<details>` block when N is above 5, and is never a blocking finding. It follows the `Dismissed — session-transient state (#2087)` precedent: informational, under the one header, not a new comment.
 
@@ -219,7 +215,7 @@ Two consequences worth knowing:
     probes `origin/<default>` against the worktree or spawns: it raises the
     transient hook-context conflict and is retried on a later tick. Unsaved
     work alone is NOT this case and does not stop either.
-- **The row stays RUNNING for the whole handoff.** `dispatch/claim.py` only
+- **The row stays RUNNING for the whole handoff, unless the dispatch parks it (see the Fallback section).** `dispatch/claim.py` only
   claims PENDING rows, so nothing re-dispatches the ticket while the fix agent
   works. `fix_dispatch`'s completion phase reverts it to PENDING once the fix
   session goes terminal, and the fresh REVIEW session resumes at
@@ -238,13 +234,7 @@ sentinel: no session is running when an asynchronous dispatch fails, so there is
 nothing to carry a `blocker.reason`. Slower than delegation but guaranteed to
 work; it is a last resort, not a shortcut past the fix loop.
 
-One failure class does not reach this fallback. When no remote ref can be found
-whose tip matches the worktree's HEAD, the row is parked `BLOCKED_ON_USER` with
-`disposition: fix_dispatch_ref_unresolved` and a single `session.needs_attention`
-(no `stage.errored`, and no repeat per tick). `pending_fix_dispatch` is
-**retained**, so recovery is `cw dev-queue requeue`, which clears the handoff and
-re-runs review — there is nothing further to execute here, because the branch the
-fix would land on is exactly what could not be located (#2209).
+Two failure classes do not reach this fallback. Each parks the row `BLOCKED_ON_USER` on its first failure and **retains** `pending_fix_dispatch`. When no remote ref can be found whose tip matches the worktree's HEAD, the disposition is `fix_dispatch_ref_unresolved`, with a single `session.needs_attention` (no `stage.errored`, and no repeat per tick): there is nothing further to execute here, because the branch the fix would land on is exactly what could not be located. When merging `<base>` into the branch would conflict, the disposition and `paused_status` are `fix_dispatch_merge_conflict`; its `stage.errored` does not count as an observed cycle, and you do not run the fence below. Recovery for both is `cw dev-queue requeue`, which clears the handoff and re-runs review; for a conflict, first merge `<base>` in the worktree, commit and push.
 
 ```bash
 # From the main session's worktree
@@ -260,30 +250,39 @@ else
   echo "PROBE_RC=skipped PROBE_STATE=skipped"
   echo "git fetch origin <base> failed (exit $FETCH_RC): probe skipped, no merge"
 fi
-# apply edits via Read/Edit/Write tools
-# run quality gates
+```
+
+Apply edits via Read/Edit/Write tools, then run each quality gate as its own gate job (auto-dev.md Worker Execution Discipline rule 8). Do not run the commit or push until those jobs finish.
+
+```bash
 git add -- <changed files>
 git commit -m "..."
-git push origin HEAD:refs/heads/<branch-name>        # explicit refspec — robust if local branch was renamed
+```
+
+Run the push separately as a gate job: `python3 <GATE_JOB> run --name push --command 'git push origin HEAD:refs/heads/<branch-name>'`. Resolve `<GATE_JOB>` with the resolver fence in the core doc's Step 3b and substitute its printed path literally. Run the final fence only after the push job prints `CW_GATE_JOB_DONE` with `exit=0`.
+
+```bash
+# From the main session's worktree, after the push job reports DONE with exit=0
+git fetch origin <branch-name>
 test "$(git rev-parse origin/<branch-name>)" = "$(git rev-parse HEAD)"  # verify the push landed
 git checkout <original-branch>   # restore main session state
 ```
 
-The fetch comes first, in the same fence: the probe never fetches, and a stale `origin/<base>` makes it wrongly report `up_to_date` or `clean`. If the fetch fails, do NOT probe: the fence enforces this itself and prints `PROBE_RC=skipped PROBE_STATE=skipped`; log `merge_probe_unavailable` in friction and make no merge.
+Run every gate and the push with a Bash tool `timeout` of at least 200000, and read the `CW_GATE_JOB_DONE` line only. A gate or push that is not run parks `gate_not_run` as the core doc's Step 3b fix gate does. The first fence fetches before probing: the probe never fetches, and a stale `origin/<base>` makes it wrongly report `up_to_date` or `clean`. If the fetch fails, do NOT probe: the fence enforces this itself and prints `PROBE_RC=skipped PROBE_STATE=skipped`; log `merge_probe_unavailable` in friction and make no merge.
 
 The Pre-exit invariant in the core doc still applies after this path runs.
 
 <!-- el: review.clean-mode-convergence-ledger-rounds-and -->
 ## Clean-mode convergence: ledger, rounds, and stop conditions
 
-Reached from the Step 3a head of the core doc, and only when `cw review converge config` reports `clean` (a client configured `review.convergence: clean` in `clients.yaml`). A blocking-mode run never reads this section. Clean mode replaces "stop after N fix cycles" with "stop when a full review round returns no new accepted findings", then confirms that with one independent round.
+Reached from the Step 3a head of the core doc, and only when `cw review converge config` reports `clean` (a client configured `review.convergence: clean` in `clients.yaml`). A blocking-mode run never reads this section. Clean mode replaces "stop after N fix cycles" with "stop when a review round returns no new accepted findings", then confirms that with one independent round.
 
-**What is clean.** A round is clean when, after settled-suppression, it has zero NEW accepted findings. A finding is new-accepted when its adjudicated outcome is `fix` or `operator_action` and its identity (severity, file, whitespace-normalized summary) is not already settled. A new `reject` or `defer` is settled, is recorded and shown, and does not count. NIT, PRINCIPLE and DEBT never count. Every re-review round is a full diff from `$DIFF_BASE` with the full roster; the sparse-feedback skip never fires in clean mode.
+**What is clean.** A round is clean when, after settled-suppression, it has zero NEW accepted findings. A finding is new-accepted when its adjudicated outcome is `fix` or `operator_action` and its identity (severity, file, whitespace-normalized summary) is not already settled. A new `reject` or `defer` is settled, is recorded and shown, and does not count. NIT, PRINCIPLE and DEBT never count. A re-review is full or delta, per the core doc; the sparse-feedback skip never fires in clean mode.
 
 <!-- el: review.ledger -->
-**The ledger.** Round state lives in `<worktree>/.cw/review-convergence.json` (plus `.cw/review-convergence/round-<n>-verdict.json`), not in session memory, because the fix loop hands off across sessions. It is keyed by `(ticket_id, fork_point)`, and `converge init` reconciles it on every session start: a new fork point resets it, a requeue on the same tip reopens it, and `init` refreshes `max_cycles` from the current config. The fork point is only that identity key (#2800): the ledger's `diff_base`, pinned by `cw review converge diff-base` as the merge-base with the default branch, is the one diff base for loop rounds, `cw review consolidate --base` and `cw review confirm`. `converge status` reports `next_action` (`loop_round`, `confirm`, `fix`, `done`, `stopped`); a resumed session obeys it rather than assuming where it left off.
+**The ledger.** Round state lives in `<worktree>/.cw/review-convergence.json` (plus `.cw/review-convergence/round-<n>-verdict.json`), not in session memory, because the fix loop hands off across sessions. It is keyed by `(ticket_id, fork_point)`, and `converge init` reconciles it on every session start: a new fork point resets it, a requeue on the same tip reopens it, and `init` refreshes `max_cycles` from the current config. The fork point is only that identity key: the ledger's `diff_base`, pinned by `cw review converge diff-base` as the merge-base with the default branch, is the one diff base for loop rounds, `cw review consolidate --base` and `cw review confirm`. `converge status` reports `next_action` (`loop_round`, `confirm`, `fix`, `done`, `stopped`); a resumed session obeys it rather than assuming where it left off. A pending `fix` stays `fix` while HEAD moved only by merges of `<base>`, hand-resolved ones included.
 
-**Settled memory.** Findings the adjudication rejected or deferred, and findings an operator settled with `cw review converge operator-settle`, are suppressed on a re-raise: they count toward neither oscillation nor the new-accepted total. An operator-origin settle records the actor, the reason and the sha, is refused inside a headless worker, and can only name an identity the ledger already recorded (a mis-copied anchor exits 1 with the nearest recorded identity and the `stop.settle_payload` to copy). A voided finding reaches the loop through `check-voided`, which runs before `converge suppress`.
+**Settled memory.** Findings the adjudication rejected or deferred, and findings an operator settled with `cw review converge operator-settle`, are suppressed on a re-raise: they count toward neither oscillation nor the new-accepted total. An operator-origin settle records the actor, the reason and the sha, is refused inside a headless worker, and can only name an identity the ledger already recorded (a mis-copied anchor exits 1 with the nearest recorded identity and the `stop.settle_payload` to copy). An operator reject also goes on the row, which `check-voided` reads before `converge suppress`.
 
 **Confirm round.** After a clean loop round, `record-round` answers `confirm_required` and one independent full round runs through `cw review confirm` (default backend `codex`). `review.confirm_backend: none` is the only opt-out, and the sentinel records the choice. Start the round through `cw review converge confirm-job full` and poll it in bounded foreground calls by its durable job ID. The detached confirmation has no deadline (ADR-0014); a stall is a queue-peek signal. A confirm diff over the codex prompt limit is split into per-directory shards (roles x shards sequential calls); a sharded round makes `converge finalize` return a `confirm_round_sharded:` line in `friction_lines`, which the worker appends to `friction_highlights`. The full branch table is in the core doc's "Clean-mode confirm round and exits"; in brief:
 

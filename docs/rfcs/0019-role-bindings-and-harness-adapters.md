@@ -1,5 +1,7 @@
 # RFC 0019 — Role bindings and harness adapters: cw as a harness of harnesses
 
+> **Amended by [RFC 0028](0028-the-session-owns-ticket-io.md) (2026-12-27).** Sessions read and post to tickets themselves. D-B3, D-B5 to D-B8 and D-D2 are reversed, D-B4 is moot, and a stored snapshot is no longer the record of ticket text (D-D1). D-B1 stands. D-D3 (`operator_ids` binding) is reversed by the RFC 0028 amendment of 2026-12-28 (#4646).
+
 ## Summary
 
 ADR-0013 says portable ticket work is agent work. cw Python keeps one GitHub-only client for the few actions that run with no agent present. The code no longer holds that line cleanly. Python still renders and posts prose to trackers on its own. It launches a `codex exec` turn only to post a comment on Linear, and it refuses or skips the rest. Thirty-two `src/cw` modules branch on which tracker a client uses, and forty-seven branch on which backend runs a stage. The prompts tell each harness how to reach the tracker in that harness's own terms.

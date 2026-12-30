@@ -10,11 +10,18 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+import pytest
 
 from cw.context_queue_metadata import (
     BRANCH_KEY,
     OPERATOR_RESOLUTIONS_SOURCE_KEY,
+    PLAN_RETURN_KEY,
+    POSTED_COMMENT_HOLD_KEY,
+    POSTED_COMMENT_IDS_KEY,
     REVIEW_APPROVAL_KEY,
+    SCOPE_RETRY_KEY,
     base_branch_from_context,
     build_queue_metadata,
     operator_resolutions_source,
@@ -28,20 +35,34 @@ from cw.models import (
     MustFixOverride,
     Stage,
 )
+from cw.models.gate_release import GATE_RELEASES_KEY, GateRelease
 from cw.models.operator_resolution import OPERATOR_RESOLUTIONS_KEY, OperatorResolution
+from cw.models.posted_comment import ClaimedComment
 from cw.models.review_attestation import (
     REVIEW_ATTESTATION_KEY,
     AttestationCounts,
     ReviewAttestation,
 )
 from cw.models.review_feedback import REVIEW_FEEDBACK_KEY, ReviewFeedback
+from cw.models.scope_recovery import ReplacedAuthority
 from tests._shared.operator_direction_builders import (
     make_impl_row,
     make_operator_constraint,
     make_resolution,
 )
+from tests._shared.scope_park_builders import (
+    PARK_BASE,
+    PARK_HEAD,
+    make_plan_hold,
+    make_receipt,
+    make_retry_proof,
+)
 from tests._shared.session_seeding import _make_ticket_task
 from tests._ticket_view_helpers import make_resolutions
+
+if TYPE_CHECKING:
+    from cw.models import TicketTask
+    from cw.models.scope_recovery import ScopeRecoveryReceipt
 
 _APPROVED_AT = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 _RECORDED_AT = datetime(2026, 10, 2, 9, 30, tzinfo=UTC)
@@ -74,6 +95,9 @@ def test_key_set_is_the_old_one_plus_operator_resolutions() -> None:
         BRANCH_KEY,
         REVIEW_FEEDBACK_KEY,
         REVIEW_ATTESTATION_KEY,
+        PLAN_RETURN_KEY,
+        SCOPE_RETRY_KEY,
+        GATE_RELEASES_KEY,
     }
 
 
@@ -115,7 +139,42 @@ def test_populated_task_values_match_the_old_inline_dict() -> None:
         BRANCH_KEY: None,
         REVIEW_FEEDBACK_KEY: None,
         REVIEW_ATTESTATION_KEY: None,
+        PLAN_RETURN_KEY: None,
+        SCOPE_RETRY_KEY: None,
+        GATE_RELEASES_KEY: [],
     }
+
+
+def test_gate_releases_carry_every_recorded_release_in_order() -> None:
+    """v29 (#4605): the next stage reads what each gate recipe released."""
+    first = GateRelease(
+        recipe="auto_adopt_clean_plan",
+        from_stage=Stage.PLAN,
+        session_id="sess-1",
+        predicate_snapshot={"files": 3, "plan_reviewed": True},
+        released_at=_APPROVED_AT,
+    )
+    second = first.model_copy(
+        update={"recipe": "auto_approve_clean_review", "from_stage": Stage.REVIEW}
+    )
+
+    metadata = build_queue_metadata(_make_ticket_task(gate_releases=[first, second]))
+
+    plan_entry = {
+        "recipe": "auto_adopt_clean_plan",
+        "from_stage": "plan",
+        "session_id": "sess-1",
+        "predicate_snapshot": {"files": 3, "plan_reviewed": True},
+        "released_at": "2026-10-01T12:00:00Z",
+    }
+    assert metadata[GATE_RELEASES_KEY] == [
+        plan_entry,
+        {
+            **plan_entry,
+            "recipe": "auto_approve_clean_review",
+            "from_stage": "review",
+        },
+    ]
 
 
 def test_branch_projects_the_rows_recorded_branch() -> None:
@@ -148,7 +207,9 @@ def test_review_attestation_key_is_always_present_and_serialized() -> None:
     )
     metadata = build_queue_metadata(_make_ticket_task(review_attestation=att))
     assert metadata[REVIEW_ATTESTATION_KEY] == att.model_dump(mode="json")
-    assert metadata[REVIEW_ATTESTATION_KEY]["deferrals"] is None
+    projected = metadata[REVIEW_ATTESTATION_KEY]
+    assert isinstance(projected, dict)
+    assert projected["deferrals"] is None
 
 
 def test_review_feedback_is_serialized_into_queue_metadata() -> None:
@@ -236,6 +297,15 @@ def test_resolutions_are_a_list_of_dicts_in_round_order() -> None:
             "round": 2,
         },
     ]
+
+
+def test_the_parked_session_is_not_delivered() -> None:
+    entry = _resolution(1, "first").model_copy(update={"parked_session_id": "sess-1"})
+    task = _make_ticket_task(operator_resolutions=[entry])
+    entries = build_queue_metadata(task)[OPERATOR_RESOLUTIONS_KEY]
+    assert isinstance(entries, list)
+    (delivered,) = entries
+    assert set(delivered) == {"text", "recorded_at", "actor", "round"}
 
 
 def test_empty_resolutions_are_an_empty_list() -> None:
@@ -408,3 +478,160 @@ class TestBaseBranchFromContext:
 
     def test_missing_everything_returns_none(self) -> None:
         assert base_branch_from_context({}) is None
+
+
+def _returned_row(**overrides: object) -> TicketTask:
+    """A row holding a returned plan, with the replan receipt it came from."""
+    feedback = ReviewFeedback(
+        repo="acme/widgets",
+        pr_number=7,
+        reviewed_sha=PARK_HEAD,
+        captured_at=_APPROVED_AT,
+        report="Cover the widget.",
+    )
+    hold = make_plan_hold()
+    receipt = make_receipt(
+        action="replan",
+        proof=None,
+        to_stage="plan",
+        transition_id=hold.transition_id,
+        replaced=ReplacedAuthority(review_feedback=feedback),
+    )
+    fields: dict[str, object] = {
+        "stage": Stage.PLAN,
+        "adopted_head_sha": PARK_HEAD,
+        "branch": "topic/widgets",
+        "plan_hold": hold,
+        "scope_recoveries": [receipt],
+    }
+    fields.update(overrides)
+    return _make_ticket_task(**fields)
+
+
+class TestPlanReturn:
+    """#4042 (v25): what a planner is told about a returned plan."""
+
+    def test_pending_hold_describes_the_return_with_matching_feedback(self) -> None:
+        row = _returned_row()
+        [receipt] = row.scope_recoveries
+        assert receipt.replaced is not None
+        feedback = receipt.replaced.review_feedback
+        assert feedback is not None
+
+        metadata = build_queue_metadata(row)
+
+        assert metadata[PLAN_RETURN_KEY] == {
+            "transition_id": receipt.transition_id,
+            "returned_at": receipt.applied_at.isoformat(),
+            "head_sha": PARK_HEAD,
+            "park_extra_files": ["src/upstream.py"],
+            "historical_review_feedback": feedback.model_dump(mode="json"),
+        }
+        # Never active review authority.
+        assert metadata[REVIEW_FEEDBACK_KEY] is None
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            {"adopted_head_sha": "9" * 40},
+            {
+                "scope_recoveries": [
+                    make_receipt(action="replan", proof=None, transition_id="1" * 32)
+                ]
+            },
+        ],
+        ids=["moved-head", "nothing-replaced"],
+    )
+    def test_feedback_is_withheld(self, row: dict[str, object]) -> None:
+        metadata = build_queue_metadata(_returned_row(**row))
+
+        plan_return = metadata[PLAN_RETURN_KEY]
+        assert isinstance(plan_return, dict)
+        assert plan_return["historical_review_feedback"] is None
+        assert plan_return["head_sha"] == PARK_HEAD
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            {"plan_hold": None},
+            {"plan_hold": make_plan_hold(signed_at=_APPROVED_AT)},
+            {"scope_recoveries": []},
+        ],
+        ids=["no-hold", "signed", "no-receipt"],
+    )
+    def test_null_without_a_pending_hold(self, row: dict[str, object]) -> None:
+        assert build_queue_metadata(_returned_row(**row))[PLAN_RETURN_KEY] is None
+
+
+class TestScopeRetry:
+    """#4042 (v25): the boundary a retry worker rechecks before writing."""
+
+    def test_open_retry_at_impl(self) -> None:
+        receipt = make_receipt()
+        row = _make_ticket_task(stage=Stage.IMPL, scope_recoveries=[receipt])
+
+        assert build_queue_metadata(row)[SCOPE_RETRY_KEY] == {
+            "transition_id": receipt.transition_id,
+            "head_sha": PARK_HEAD,
+            "base_branch": "main",
+            "bound_base_oid": PARK_BASE,
+            "proof_base_oid": make_retry_proof().proof_base_oid,
+        }
+
+    @pytest.mark.parametrize(
+        ("stage", "receipt"),
+        [
+            (Stage.REVIEW, make_receipt()),
+            (Stage.IMPL, make_receipt(state="settled")),
+            (Stage.IMPL, make_receipt(state="invalidated")),
+            (Stage.IMPL, make_receipt(proof=None)),
+        ],
+        ids=["past-impl", "settled", "invalidated", "no-proof"],
+    )
+    def test_null_otherwise(self, stage: Stage, receipt: ScopeRecoveryReceipt) -> None:
+        row = _make_ticket_task(stage=stage, scope_recoveries=[receipt])
+
+        assert build_queue_metadata(row)[SCOPE_RETRY_KEY] is None
+
+
+def _claims(
+    *values: str, looked_up: bool = False, no_match: bool = False
+) -> list[ClaimedComment]:
+    return [
+        ClaimedComment(
+            comment_id=v,
+            session_id="s-0",
+            stage=Stage.PLAN,
+            looked_up=looked_up,
+            no_match=no_match,
+        )
+        for v in values
+    ]
+
+
+class TestPostedComments:
+    """v28 (#4598): each key is present only when it says something."""
+
+    def test_keys_are_absent_without_claims(self) -> None:
+        metadata = build_queue_metadata(_make_ticket_task())
+        assert POSTED_COMMENT_IDS_KEY not in metadata
+        assert POSTED_COMMENT_HOLD_KEY not in metadata
+
+    def test_ids_are_sorted_and_a_resolved_claim_holds_nothing(self) -> None:
+        metadata = build_queue_metadata(
+            _make_ticket_task(posted_comments=_claims("IC_b", "IC_a"))
+        )
+        assert metadata["posted_comment_ids"] == ["IC_a", "IC_b"]
+        assert "posted_comment_hold" not in metadata
+
+    def test_an_unresolved_claim_sets_the_hold(self) -> None:
+        task = _make_ticket_task(posted_comments=_claims("900"))
+        metadata = build_queue_metadata(task)
+        assert metadata["posted_comment_ids"] == ["900"]
+        assert metadata["posted_comment_hold"] is True
+
+    def test_a_released_claim_stays_listed_without_a_hold(self) -> None:
+        released = _claims("900", looked_up=True, no_match=True)
+        metadata = build_queue_metadata(_make_ticket_task(posted_comments=released))
+        assert metadata["posted_comment_ids"] == ["900"]
+        assert "posted_comment_hold" not in metadata

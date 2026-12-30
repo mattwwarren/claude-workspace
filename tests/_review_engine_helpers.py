@@ -24,8 +24,7 @@ from typing import TYPE_CHECKING
 from click.testing import CliRunner, Result
 
 from cw.cli import main
-from cw.dev_queue import add_ticket
-from cw.models import HOOK_CONTEXT_RELATIVE_PATH, QueueItemStatus, Stage, TicketTask
+from cw.models import HOOK_CONTEXT_RELATIVE_PATH
 from cw.models.review_engine_summary import REVIEW_ENGINE_SUMMARY_SCHEMA_VERSION
 from cw.review_engine.constants import ENGINE_ROLE
 from cw.review_engine.materialize import engine_paths
@@ -33,11 +32,11 @@ from cw.review_findings import consolidate_verdict
 from tests._cli_review_helpers import _seed_review_row
 from tests._shared.git_repos import add_bare_origin, commit_tracked_file, git_in
 from tests._shared.review_builders import _make_diff, _make_reviewer_doc
-from tests._shared.session_seeding import _make_ticket_task
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from cw.models import TicketTask
     from cw.review_findings import ReviewVerdict
 
 SHA = "a" * 40
@@ -171,7 +170,6 @@ def invoke(*args: str, input_text: str | None = None) -> Result:
 def engine_context_payload(
     *,
     skill: str | None,
-    guarded: tuple[str, ...] = (),
     default_branch: str = "main",
     ticket: str = ENGINE_TICKET,
     client: str = ENGINE_CLIENT,
@@ -179,7 +177,7 @@ def engine_context_payload(
     """The ``.claude/cw-context.json`` object a Claude-native clean lane gets."""
     review: dict[str, object] = {"convergence": "clean"}
     if skill is not None:
-        review["engine"] = {"skill": skill, "guarded_paths": list(guarded)}
+        review["engine"] = {"skill": skill}
     return {
         "schema_version": 19,
         "session_id": "abc",
@@ -280,7 +278,6 @@ def make_engine_repo(
     layout: str = ".claude/skills",
     skill: str = "repo-review",
     symlink_to: str | None = None,
-    guarded: tuple[str, ...] = (),
     default_branch: str = "main",
     name: str = "engine-repo",
     engine_files: Path | None = None,
@@ -323,10 +320,7 @@ def make_engine_repo(
     exclude.parent.mkdir(parents=True, exist_ok=True)
     exclude.write_text(".cw/\n.claude/cw-context.json\n", encoding="utf-8")
     write_engine_context(
-        repo,
-        engine_context_payload(
-            skill=skill, guarded=guarded, default_branch=default_branch
-        ),
+        repo, engine_context_payload(skill=skill, default_branch=default_branch)
     )
     return EngineRepo(
         worktree=repo,
@@ -393,20 +387,9 @@ class StubEngine:
         return path
 
 
-def seed_row(repo: EngineRepo, parked_reason: str | None = None) -> TicketTask:
-    """Enqueue the repo's ticket; parked ``BLOCKED_ON_USER`` when a reason is given."""
-    if parked_reason is None:
-        return _seed_review_row(repo.ticket, repo.client, worktree_path=repo.worktree)
-    task = _make_ticket_task(
-        ticket_id=repo.ticket,
-        client=repo.client,
-        stage=Stage.REVIEW,
-        status=QueueItemStatus.BLOCKED_ON_USER,
-        blocked_reason=parked_reason,
-        worktree_path=repo.worktree,
-    )
-    add_ticket(task)
-    return task
+def seed_row(repo: EngineRepo) -> TicketTask:
+    """Enqueue the repo's ticket as a REVIEW row."""
+    return _seed_review_row(repo.ticket, repo.client, worktree_path=repo.worktree)
 
 
 def engine_loop_verdict(sha: str, *, also: tuple[str, ...] = ()) -> ReviewVerdict:

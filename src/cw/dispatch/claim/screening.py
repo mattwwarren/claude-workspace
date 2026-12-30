@@ -47,8 +47,12 @@ from cw.dispatch.claim.events import (
     emit_adoption_attention_event,
 )
 from cw.dispatch.claim.merge_prerequisite import park_unmet_merge_prerequisite
-from cw.dispatch.claim.preflight_reach import BINDING_STAGES
+from cw.dispatch.claim.preflight_reach import (
+    BINDING_STAGES,
+    skip_for_codex_usage_limit,
+)
 from cw.dispatch.claim.review_capability import park_review_capability_unmet
+from cw.dispatch.claim.stage_stop import park_stage_stop_unenforceable
 from cw.dispatch.ticket_state_gate import TICKET_CLOSED_CANCEL_REASON
 from cw.dispatch_state_ticket_state import (
     mark_ticket_closed_cancelled,
@@ -399,7 +403,8 @@ def _park_if_pre_dispatch_gated(
     the large-tier review-approval gate (#2773; a deferral hold returns True
     with no write, like the settle-flag skip above, leaving the row PENDING),
     then the review-capability preflight
-    (#3790), the last gate before claim so its park stays uncharged. Grouped so
+    (#3790), then the unenforceable-stop preflight (#4420). Those two read only
+    config and run last before claim, so their parks stay uncharged. Grouped so
     :func:`_screen_and_claim` stays inside its PLR0911 return budget.
     """
     # The session-end settle may have been marked after the lock-free
@@ -435,7 +440,9 @@ def _park_if_pre_dispatch_gated(
         if not approval.defer:
             _park_review_approval_hold(task, client_name, lane, store, approval)
         return True
-    return park_review_capability_unmet(task, client, client_name, lane, store)
+    return park_review_capability_unmet(
+        task, client, client_name, lane, store
+    ) or park_stage_stop_unenforceable(task, client, client_name, lane, store)
 
 
 def resolve_occupied_ticket_ids(
@@ -508,6 +515,7 @@ def _screen_and_claim(
     closed_ticket_hits: Mapping[str, ClosedTicketHit],
     store: DevQueueStore,
     now: datetime,
+    codex_usage_limited_until: datetime | None = None,
 ) -> str:
     """Run one PENDING candidate through the claim gauntlet; report the outcome.
 
@@ -515,7 +523,8 @@ def _screen_and_claim(
     plain) run per candidate, extracted (#2075) so the fix-dispatch hold could
     be added without pushing ``_claim_next_pending`` past its PLR0912 branch
     budget. Screens in precedence order — worktree occupancy (#2077),
-    spawn-error backoff, fix-dispatch hold, stale-PR gate, tracker-MCP gate
+    spawn-error backoff, fix-dispatch hold and the codex usage-limit hold
+    (#4171), stale-PR gate, tracker-MCP gate
     (#2442), attempt ceiling — then claims. Parking paths save the store
     themselves (``_park_if_pre_dispatch_gated`` and the ceiling park below),
     as does the successful claim; a screened-out candidate writes nothing.
@@ -548,7 +557,13 @@ def _screen_and_claim(
             save_dev_queue(store)
         else:
             return _CLAIM_BACKOFF
-    if _is_fix_dispatch_held(task):
+    if _is_fix_dispatch_held(task) or skip_for_codex_usage_limit(
+        task,
+        client=client,
+        client_name=client_name,
+        until=codex_usage_limited_until,
+        now=now,
+    ):
         return _CLAIM_SKIPPED
     if _park_if_pre_dispatch_gated(
         task,
@@ -602,6 +617,7 @@ def _claim_next_pending(
     adopted_head_drifts: Mapping[str, AdoptedHeadDrift] | None = None,
     review_approval_holds: Mapping[str, ReviewApprovalHold] | None = None,
     closed_ticket_hits: Mapping[str, ClosedTicketHit] | None = None,
+    codex_usage_limited_until: datetime | None = None,
 ) -> tuple[TicketTask | None, bool]:
     """Atomically claim the next PENDING task for a client in a specific lane.
 
@@ -703,6 +719,11 @@ def _claim_next_pending(
     stamps this claim did not cancel are cleared after ``dev_queue_lock`` is
     released. ``None`` (the default) screens nothing.
 
+    *codex_usage_limited_until* (GitHub #4171): the host-wide codex hold,
+    read once per client per tick by the caller. While it is live a PENDING
+    row whose stage resolves to the codex backend is left PENDING with no
+    write and no charge; other rows claim as usual. ``None`` screens nothing.
+
     Returns a tuple (task, spawn_backoff_skipped) where spawn_backoff_skipped
     is True when at least one PENDING task was skipped due to active
     spawn_error backoff (next_eligible_at in the future). See GitHub #868.
@@ -734,7 +755,13 @@ def _claim_next_pending(
         config=config,
         priority_ticket_ids=priority_ticket_ids,
         screens=_ClaimScreens(
-            stale_prs, reasons, mcp_hits, drifts, approval_holds, closed_hits
+            stale_prs,
+            reasons,
+            mcp_hits,
+            drifts,
+            approval_holds,
+            closed_hits,
+            codex_usage_limited_until,
         ),
         now=now,
     )
@@ -749,6 +776,7 @@ class _ClaimScreens(NamedTuple):
     drifts: Mapping[str, AdoptedHeadDrift]
     approval_holds: Mapping[str, ReviewApprovalHold]
     closed_hits: Mapping[str, ClosedTicketHit]
+    codex_until: datetime | None
 
 
 def _claim_under_lock(
@@ -766,7 +794,9 @@ def _claim_under_lock(
     Split out (#1605) so the caller's ``finally`` can stamp guard-cancelled
     rows strictly after ``dev_queue_lock`` is released.
     """
-    stale_prs, reasons, mcp_hits, drifts, approval_holds, closed_hits = screens
+    stale_prs, reasons, mcp_hits, drifts, approval_holds, closed_hits, codex_until = (
+        screens
+    )
     with dev_queue_lock():
         store = load_dev_queue()
         spawn_backoff_skipped = False
@@ -793,6 +823,7 @@ def _claim_under_lock(
                             closed_ticket_hits=closed_hits,
                             store=store,
                             now=now,
+                            codex_usage_limited_until=codex_until,
                         )
                         if outcome == _CLAIM_CLAIMED:
                             return task, spawn_backoff_skipped
@@ -824,6 +855,7 @@ def _claim_under_lock(
                 closed_ticket_hits=closed_hits,
                 store=store,
                 now=now,
+                codex_usage_limited_until=codex_until,
             )
             if outcome == _CLAIM_CLAIMED:
                 return task, spawn_backoff_skipped

@@ -6,7 +6,7 @@ import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, ClassVar
 from unittest.mock import MagicMock
 
 import pytest
@@ -23,7 +23,6 @@ from cw.gh import (
     current_gh_login,
     disarm_pr_auto_merge,
     edit_pr_body,
-    fetch_approved_plan_comment,
     fetch_open_pr_heads,
     fetch_pr_changed_files,
     fetch_pr_head,
@@ -36,10 +35,14 @@ from cw.gh import (
     pr_state_is_fresh,
     resolve_merged_via_pr_state,
 )
+from cw.gh.issues import fetch_issue_author_association
 from cw.models import PrState
 from tests._shared.session_seeding import _make_ticket_task
-from tests._shared.ticket_context import observed_issue_envelope
+from tests._shared.ticket_context import issue_object_json, observed_issue_envelope
 from tests._tool_fakes import ARM_VIEW_ARMED, ARM_VIEW_OPEN
+
+if TYPE_CHECKING:
+    pass
 
 #: Captured ``gh`` auth-failure stderr (#3041), shared with the debt tests.
 _AUTH_STDERR = (
@@ -63,7 +66,9 @@ class TestGithubPrUrl:
         )
 
 
-def _make_run_result(returncode: int = 0, stdout: str = "", stderr: str = "") -> Any:
+def _make_run_result(
+    returncode: int = 0, stdout: str = "", stderr: str = ""
+) -> MagicMock:
     result = MagicMock()
     result.returncode = returncode
     result.stdout = stdout
@@ -1417,390 +1422,6 @@ class TestFetchIssueBody:
 
         monkeypatch.setattr("cw.gh._sp.run", _raise)
         assert gh.fetch_issue_body("2311", timeout=5) is None
-
-
-class TestFetchApprovedPlanComment:
-    """Tests for fetch_approved_plan_comment."""
-
-    def _make_comments_result(self, comments: list[dict[str, str]]) -> Any:
-        return _make_run_result(0, json.dumps({"comments": comments}))
-
-    def _make_dispatched_run(
-        self,
-        comments: list[dict[str, Any]],
-        identity: str | int | BaseException,
-        calls: list[list[str]] | None = None,
-        kwargs_by_call: list[dict[str, object]] | None = None,
-    ) -> Any:
-        """Fake ``_sp.run`` that routes by which gh subcommand was invoked.
-
-        The comments-fetch call (``"comments" in args``) returns *comments*.
-        The identity-fetch call (``args[:3] == ["gh", "api", "user"]``)
-        returns/raises *identity*:
-        - str: successful login (used as stdout)
-        - int: non-zero returncode (gh api user failed)
-        - BaseException instance: raised (FileNotFoundError, TimeoutExpired)
-
-        When *kwargs_by_call* is given, each call's keyword arguments are
-        appended to it in order, parallel to *calls*.
-        """
-
-        def _fake_run(args: list[str], **_kw: object) -> Any:
-            argv = list(args)
-            if calls is not None:
-                calls.append(argv)
-            if kwargs_by_call is not None:
-                kwargs_by_call.append(dict(_kw))
-            if "comments" in argv:
-                return self._make_comments_result(comments)
-            if argv[:3] == ["gh", "api", "user"]:
-                if isinstance(identity, BaseException):
-                    raise identity
-                if isinstance(identity, int):
-                    return _make_run_result(identity, "")
-                return _make_run_result(0, identity)
-            msg = f"unexpected _sp.run args: {argv}"
-            raise AssertionError(msg)
-
-        return _fake_run
-
-    def test_returns_latest_comment_with_marker(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Latest comment carrying <!-- plan-spec-reviewed is returned."""
-        plan_body = (
-            "## Implementation Plan\n\nDo the thing."
-            "\n<!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        )
-        comments = [
-            {"body": "First comment, no marker"},
-            {"body": plan_body, "author": {"login": "mattwwarren"}},
-        ]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, "mattwwarren"),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result == plan_body
-
-    def test_fetch_approved_plan_comment_still_works_after_rename(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """#1730: the internal call site was updated to the renamed public
-        helper — fetch_approved_plan_comment's own behavior is unchanged."""
-        plan_body = "Plan.\n<!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        comments = [{"body": plan_body, "author": {"login": "mattwwarren"}}]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, "mattwwarren"),
-        )
-        assert fetch_approved_plan_comment("896") == plan_body
-
-    def test_returns_latest_when_multiple_plan_comments(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Multiple plan comments — latest (last in list) wins."""
-        old_plan = "old plan <!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        new_plan = "new plan <!-- plan-spec-reviewed: 2026-01-02 v2 -->"
-        comments = [
-            {"body": old_plan, "author": {"login": "mattwwarren"}},
-            {"body": new_plan, "author": {"login": "mattwwarren"}},
-        ]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, "mattwwarren"),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result == new_plan
-
-    def test_queued_but_undelivered_newer_round_leaves_the_reader_on_the_previous_round(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """RFC 0019 R7: round 2 is queued in the outbox, so the thread still
-        holds only round 1 and the reader returns it until the drain delivers."""
-        round_one = "plan round 1\n<!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        comments = [
-            {"body": "unrelated chatter", "author": {"login": "someone-else"}},
-            {"body": round_one, "author": {"login": "mattwwarren"}},
-        ]
-        calls: list[list[str]] = []
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, "mattwwarren", calls),
-        )
-
-        result = fetch_approved_plan_comment("896")
-
-        assert result == round_one
-        assert "round 2" not in (result or "")
-        assert any("comments" in argv for argv in calls)
-
-    def test_no_marker_comment_yet_returns_none_so_callers_use_the_plan_file(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Round 1 itself still queued: nothing on the thread, reader says None."""
-        comments = [{"body": "chatter", "author": {"login": "mattwwarren"}}]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, "mattwwarren"),
-        )
-
-        assert fetch_approved_plan_comment("896") is None
-
-    def test_no_matching_comments_returns_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Comments with no plan marker → None."""
-        comments = [{"body": "just a regular comment"}]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            lambda *_a, **_kw: self._make_comments_result(comments),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-
-    def test_comment_missing_body_key_returns_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A comment dict with no 'body' key at all is skipped, not a crash."""
-        comments: list[dict[str, Any]] = [{"id": "no-body-field"}]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            lambda *_a, **_kw: self._make_comments_result(comments),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-
-    def test_empty_comments_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Issue with no comments → None."""
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            lambda *_a, **_kw: self._make_comments_result([]),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-
-    def test_gh_nonzero_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """gh exits non-zero → None."""
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            lambda *_a, **_kw: _make_run_result(1, ""),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-
-    def test_gh_not_found_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """FileNotFoundError (gh absent) → None."""
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            lambda *_a, **_kw: (_ for _ in ()).throw(FileNotFoundError("gh")),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-
-    def test_timeout_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """TimeoutExpired → None."""
-
-        def _raise(*_a: object, **_kw: object) -> None:
-            raise subprocess.TimeoutExpired(["gh"], 30)
-
-        monkeypatch.setattr("cw.gh._sp.run", _raise)
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-
-    def test_malformed_json_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Unparseable JSON response → None."""
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            lambda *_a, **_kw: _make_run_result(0, "not json"),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-
-    def test_passes_ticket_id_to_gh(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """ticket_id is forwarded as the issue number arg to gh."""
-        captured: list[list[str]] = []
-
-        def _fake_run(args: list[str], **_kw: object) -> Any:
-            captured.append(list(args))
-            return self._make_comments_result([])
-
-        monkeypatch.setattr("cw.gh._sp.run", _fake_run)
-        fetch_approved_plan_comment("42")
-        assert len(captured) == 1
-        assert "42" in captured[0]
-
-    def test_author_match_returns_body(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Marker comment authored by the trusted identity is returned."""
-        plan_body = "plan <!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        comments = [{"body": plan_body, "author": {"login": "mattwwarren"}}]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, "mattwwarren"),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result == plan_body
-
-    def test_author_mismatch_returns_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Marker comment authored by someone else is never trusted."""
-        plan_body = "plan <!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        comments = [{"body": plan_body, "author": {"login": "attacker"}}]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, "mattwwarren"),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-
-    def test_author_mismatch_falls_through_to_older_trusted_comment(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """An untrusted marker comment is skipped, not scan-terminating."""
-        old_trusted = "old plan <!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        new_untrusted = "new plan <!-- plan-spec-reviewed: 2026-01-02 v2 -->"
-        comments = [
-            {"body": old_trusted, "author": {"login": "mattwwarren"}},
-            {"body": new_untrusted, "author": {"login": "attacker"}},
-        ]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, "mattwwarren"),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result == old_trusted
-
-    def test_identity_fetch_failure_returns_none_when_marker_present(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Identity resolution failing (non-zero exit) fails closed."""
-        plan_body = "plan <!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        comments = [{"body": plan_body, "author": {"login": "mattwwarren"}}]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, 1),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-
-    def test_identity_fetch_not_called_when_no_marker_present(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """No marker-bearing comment → identity lookup is never issued."""
-        comments = [{"body": "just a regular comment"}]
-        calls: list[list[str]] = []
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, "mattwwarren", calls),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-        assert len(calls) == 1
-
-    def test_author_field_missing_treated_as_untrusted(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Marker comment with no author key at all is skipped, not trusted."""
-        plan_body = "plan <!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        comments = [{"body": plan_body}]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, "mattwwarren"),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-
-    def test_author_field_non_dict_treated_as_untrusted(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Malformed (non-dict) author field is skipped, not a crash."""
-        plan_body = "plan <!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        comments = [{"body": plan_body, "author": "mattwwarren"}]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, "mattwwarren"),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-
-    def test_identity_gh_not_found_returns_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """gh binary vanishing during the identity call fails closed."""
-        plan_body = "plan <!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        comments = [{"body": plan_body, "author": {"login": "mattwwarren"}}]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, FileNotFoundError("gh")),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-
-    def test_identity_timeout_returns_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Identity call timing out fails closed."""
-        plan_body = "plan <!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        comments = [{"body": plan_body, "author": {"login": "mattwwarren"}}]
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, subprocess.TimeoutExpired(["gh"], 30)),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result is None
-
-    def test_cwd_scopes_comments_fetch_only(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """cwd reaches the comments fetch; the per-user identity call stays unscoped."""
-        plan_body = "plan <!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        comments = [{"body": plan_body, "author": {"login": "mattwwarren"}}]
-        calls: list[list[str]] = []
-        kwargs_by_call: list[dict[str, object]] = []
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, "mattwwarren", calls, kwargs_by_call),
-        )
-        result = fetch_approved_plan_comment("896", cwd=tmp_path)
-        assert result == plan_body
-        assert [c[:3] for c in calls] == [
-            ["gh", "issue", "view"],
-            ["gh", "api", "user"],
-        ]
-        assert kwargs_by_call[0]["cwd"] == tmp_path
-        # gh api user is per-user, not per-repo (GitHub #1269 R3).
-        assert kwargs_by_call[1].get("cwd") is None
-
-    def test_default_cwd_is_ambient_and_argv_unchanged(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """No cwd → ambient CWD (single-client behavior) and unchanged argv."""
-        plan_body = "plan <!-- plan-spec-reviewed: 2026-01-01 v1 -->"
-        comments = [{"body": plan_body, "author": {"login": "mattwwarren"}}]
-        calls: list[list[str]] = []
-        kwargs_by_call: list[dict[str, object]] = []
-        monkeypatch.setattr(
-            "cw.gh._sp.run",
-            self._make_dispatched_run(comments, "mattwwarren", calls, kwargs_by_call),
-        )
-        result = fetch_approved_plan_comment("896")
-        assert result == plan_body
-        assert calls[0] == ["gh", "issue", "view", "896", "--json", "comments"]
-        assert calls[1][:3] == ["gh", "api", "user"]
-        assert kwargs_by_call[0].get("cwd") is None
-        assert kwargs_by_call[1].get("cwd") is None
-
-    def test_missing_cwd_dir_returns_none(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """A client repo path that no longer exists fails closed to None."""
-
-        def _raise(args: list[str], **_kw: object) -> Any:
-            raise FileNotFoundError(2, "No such file or directory", str(_kw.get("cwd")))
-
-        monkeypatch.setattr("cw.gh._sp.run", _raise)
-        assert fetch_approved_plan_comment("896", cwd=tmp_path / "gone") is None
 
 
 class TestCurrentGhLogin:
@@ -3487,6 +3108,80 @@ class TestFetchRequiredFailingChecks:
         ):
             assert name in gh.__all__
 
+    def _names(self, checks: list[gh.RequiredCheck] | None) -> list[str]:
+        assert checks is not None
+        return [check.name for check in checks]
+
+    @pytest.mark.parametrize(
+        ("result", "none_reported"),
+        [
+            (_make_run_result(1, "", "no checks reported on the 'dev/9' branch"), True),
+            (
+                _make_run_result(4, "", "no checks reported on the 'dev/9' branch"),
+                False,
+            ),
+            (_make_run_result(1, "", "HTTP 502"), False),
+            (_make_run_result(0, "not json"), False),
+            (_make_run_result(0, '[{"name": "x"}]'), False),
+            (FileNotFoundError("gh"), False),
+        ],
+    )
+    def test_read_tells_no_checks_reported_from_unreadable(
+        self, monkeypatch: pytest.MonkeyPatch, result: Any, none_reported: bool
+    ) -> None:
+        self._stub(monkeypatch, result)
+
+        assert gh.read_required_checks(self._PR_URL) == (
+            None,
+            None,
+            None,
+            none_reported,
+        )
+
+    def test_read_of_a_pr_with_none_required_is_three_empty_lists(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cap = json.loads(self._capture("gh_pr_checks_required_none.json"))
+        self._stub(
+            monkeypatch,
+            _make_run_result(cap["returncode"], cap["stdout"], cap["stderr"]),
+        )
+
+        assert gh.read_required_checks(self._PR_URL) == ([], [], [], False)
+
+    @pytest.mark.parametrize(
+        ("buckets", "failing", "pending", "cancelled"),
+        [
+            (("pass", "pass", "pass"), [], [], []),
+            (("skipping", "pass", "pass"), [], [], []),
+            (("fail", "pass", "pass"), [0], [], []),
+            (("pass", "pending", "pending"), [], [1, 2], []),
+            (("pass", "pass", "cancel"), [], [], [2]),
+            (("cancel", "pending", "fail"), [2], [1], [0]),
+        ],
+    )
+    def test_read_groups_checks_by_state_in_one_call(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        buckets: tuple[str, ...],
+        failing: list[int],
+        pending: list[int],
+        cancelled: list[int],
+    ) -> None:
+        rows = json.loads(self._capture("gh_pr_checks_required_2986_green.json"))
+        for row, bucket in zip(rows, buckets, strict=True):
+            row["bucket"] = bucket
+        calls = self._stub(monkeypatch, _make_run_result(8, json.dumps(rows)))
+
+        read = gh.read_required_checks(self._PR_URL)
+
+        names = [row["name"] for row in rows]
+        assert self._names(read.failing) == [names[i] for i in failing]
+        assert self._names(read.pending) == [names[i] for i in pending]
+        assert self._names(read.cancelled) == [names[i] for i in cancelled]
+        assert read.none_reported is False
+        assert len(calls) == 1
+
 
 class TestFetchIssueSnapshot:
     """Tests for fetch_issue_snapshot (RFC 0019 R17): one gh call for the envelope."""
@@ -3555,3 +3250,56 @@ class TestFetchIssueSnapshot:
 
         monkeypatch.setattr("cw.gh._sp.run", _raise)
         assert gh.fetch_issue_snapshot("2633", timeout=5) is None
+
+
+class TestFetchIssueAuthorAssociation:
+    """fetch_issue_author_association: one ``gh api`` read, retried once."""
+
+    _ARGV: ClassVar[list[str]] = ["gh", "api", "repos/{owner}/{repo}/issues/2633"]
+
+    def _run(
+        self, monkeypatch: pytest.MonkeyPatch, *outcomes: str | int | BaseException
+    ) -> tuple[str | None, list[tuple[list[str], object, object]]]:
+        """The result and calls when each launch in turn gives one of *outcomes*."""
+        calls: list[tuple[list[str], object, object]] = []
+        pending = list(outcomes)
+
+        def _fake_run(args: list[str], **kwargs: object) -> Any:
+            calls.append((list(args), kwargs["cwd"], kwargs["timeout"]))
+            outcome = pending.pop(0)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            if isinstance(outcome, int):
+                return _make_run_result(outcome, "")
+            return _make_run_result(0, outcome)
+
+        monkeypatch.setattr("cw.gh._sp.run", _fake_run)
+        value = fetch_issue_author_association("2633", 5, cwd=Path("/repo"))
+        return value, calls
+
+    def test_success_is_one_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        value, calls = self._run(monkeypatch, issue_object_json("MEMBER"))
+        assert value == "MEMBER"
+        assert calls == [(self._ARGV, Path("/repo"), 5)]
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            1,
+            "not json{{",
+            "[]",
+            issue_object_json(None),
+            json.dumps({"author_association": 3}),
+            FileNotFoundError("gh"),
+            OSError("boom"),
+            subprocess.TimeoutExpired(cmd="gh", timeout=5),
+        ],
+        ids=["exit", "json", "list", "absent", "type", "missing", "oserror", "timeout"],
+    )
+    def test_a_failure_is_retried_once(
+        self, monkeypatch: pytest.MonkeyPatch, failure: str | int | BaseException
+    ) -> None:
+        value, calls = self._run(monkeypatch, failure, issue_object_json("OWNER"))
+        assert (value, len(calls)) == ("OWNER", 2)
+        value, calls = self._run(monkeypatch, failure, failure, issue_object_json())
+        assert (value, len(calls)) == (None, 2)

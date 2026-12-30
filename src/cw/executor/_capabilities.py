@@ -11,6 +11,8 @@ predicates. No availability probe here: no ``shutil.which``, no
 
 from __future__ import annotations
 
+from typing import Final, Literal
+
 from cw.models.bindings import Harness
 from cw.models.capabilities import (
     BindingProbeKind,
@@ -20,7 +22,7 @@ from cw.models.capabilities import (
     ToolNarrowing,
     UsageSource,
 )
-from cw.models.enums import SandboxMode, Stage
+from cw.models.enums import Stage
 
 # Ground: claude-native runs the full pipeline through the Skill tool, Agent
 # subagents and hooks (the `.claude/commands/auto-dev-*.md` files). Its
@@ -34,7 +36,6 @@ CLAUDE_NATIVE_CAPABILITIES = HarnessCapabilities(
     skills=True,
     subagents=True,
     binding_probe=BindingProbeKind.ENABLED_PLUGINS_BRANCH,
-    sandbox_modes=frozenset(),
     clean_mode_review=True,
     review_engine=True,
     repair_entry=RepairEntry.SUPPORTED,
@@ -47,29 +48,30 @@ CLAUDE_NATIVE_CAPABILITIES = HarnessCapabilities(
 )
 
 # Ground: `CODEX_SUPPORTED_STAGES` (codex.py:47-49). Codex IMPL consumes
-# `review_feedback` itself (codex_impl/_run.py:196-199, 343, 420, via
-# `verify_review_feedback`) and tolerates an adopted no-plan row
-# (stage_verification/impl_gates.py:99-100), so its repair entry is
-# `supported`. HARDEN is not declared, so the stage pre-flight parks it as
-# `stage_unsupported` (formerly `codex_review_only`). Sandbox is the two
-# `SandboxMode` values codex accepts. Narrowing is per tool
+# `review_feedback` itself (codex_impl/_run.py::_Run.repair, and
+# codex_impl/_pre_turn.py::_guards via `verify_entry_bindings`) and tolerates
+# an adopted no-plan row (stage_verification/impl_gates.py:99-100), so its
+# repair entry is `supported`. HARDEN is not declared, so the stage pre-flight
+# parks it as `stage_unsupported` (formerly `codex_review_only`). Tool narrowing
+# is what the tracker courier can apply: per tool
 # (`-c mcp_servers.<server>.enabled_tools`); app-addressed bindings are
-# per server, which O2 handles. Usage comes from the `--json` events.
+# per server, which O2 handles. No stage turn narrows tools (#4594). Usage
+# comes from the `--json` events.
 CODEX_CAPABILITIES = HarnessCapabilities(
     harness=Harness.CODEX,
     stages=frozenset({Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE}),
-    skills=False,
-    subagents=False,
+    skills=True,
+    subagents=True,
     binding_probe=BindingProbeKind.BACKEND_MCP_CONFIG,
-    sandbox_modes=frozenset({SandboxMode.READ_ONLY, SandboxMode.WORKSPACE_WRITE}),
     clean_mode_review=True,
     review_engine=True,
     repair_entry=RepairEntry.SUPPORTED,
     tool_narrowing=ToolNarrowing.PER_TOOL,
-    # RFC 0022 P2 (#4105): MCP is INHERENT, since `_disable_others`
-    # (tracker_io/_argv.py:120) already disables every non-target server on each
-    # codex argv. Skills are NONE: codex has no skill loader to restrict.
-    mcp_context_narrowing=ContextNarrowing.INHERENT,
+    # Every stage turn loads the developer's MCP servers (#4594); only the
+    # tracker courier narrows its own. Skills are NONE: cw passes no
+    # skill-narrowing flag. `skills` and `subagents` are True because the engine
+    # turn runs a skill that may spawn sub-agents (RFC 0025 D-1).
+    mcp_context_narrowing=ContextNarrowing.NONE,
     skill_context_narrowing=ContextNarrowing.NONE,
     usage_source=UsageSource.CODEX_JSON_EVENTS,
 )
@@ -87,34 +89,11 @@ OPENCODE_CAPABILITIES = HarnessCapabilities(
     skills=False,
     subagents=False,
     binding_probe=BindingProbeKind.BACKEND_MCP_CONFIG,
-    sandbox_modes=frozenset(),
     clean_mode_review=True,
     review_engine=False,
     repair_entry=RepairEntry.BLOCKS_ANY_FEEDBACK,
     tool_narrowing=ToolNarrowing.NONE,
     # RFC 0022 P2 (#4105): no per-session MCP or skill restriction is declared.
-    mcp_context_narrowing=ContextNarrowing.NONE,
-    skill_context_narrowing=ContextNarrowing.NONE,
-    usage_source=UsageSource.UNAVAILABLE,
-)
-
-# Ground: aider runs the IMPL task message only, so local declares IMPL and
-# the stage pre-flight parks every other stage as `stage_unsupported` (#3219).
-# `repair_entry` is `blocks_adopted`: an adopted repair row parks, a plain
-# feedback row without an adoption branch runs (#2944). Local has no MCP, so
-# no binding read and no tool narrowing.
-LOCAL_CAPABILITIES = HarnessCapabilities(
-    harness=Harness.LOCAL,
-    stages=frozenset({Stage.IMPL}),
-    skills=False,
-    subagents=False,
-    binding_probe=BindingProbeKind.NONE,
-    sandbox_modes=frozenset(),
-    clean_mode_review=False,
-    review_engine=False,
-    repair_entry=RepairEntry.BLOCKS_ADOPTED,
-    tool_narrowing=ToolNarrowing.NONE,
-    # RFC 0022 P2 (#4105): local has no MCP and no skill loader.
     mcp_context_narrowing=ContextNarrowing.NONE,
     skill_context_narrowing=ContextNarrowing.NONE,
     usage_source=UsageSource.UNAVAILABLE,
@@ -126,7 +105,6 @@ _BY_BACKEND: dict[str, HarnessCapabilities] = {
         CLAUDE_NATIVE_CAPABILITIES,
         CODEX_CAPABILITIES,
         OPENCODE_CAPABILITIES,
-        LOCAL_CAPABILITIES,
     )
 }
 
@@ -134,3 +112,23 @@ _BY_BACKEND: dict[str, HarnessCapabilities] = {
 def declared_capabilities(backend: str) -> HarnessCapabilities | None:
     """Return the declaration for *backend*, or ``None`` if unrecognized."""
     return _BY_BACKEND.get(backend)
+
+
+type PlanStationEvidence = Literal["harness_records", "cw_stations"]
+
+# Ground (#4042): what proves that both plan review stations ran for a PLAN
+# run. claude-native runs the stations as Agent subagents, so the harness's own
+# subagent records are the evidence (`cw.dev_queue.plan_station_evidence`);
+# the worker writes the signoff markers itself. Codex PLAN is driven by cw,
+# which runs both stations and stamps the markers only after both are clean
+# (`codex_plan/_exits._complete`). opencode runs no station, so it is not
+# listed.
+_PLAN_STATION_EVIDENCE: Final[dict[str, PlanStationEvidence]] = {
+    CLAUDE_NATIVE_CAPABILITIES.harness.value: "harness_records",
+    CODEX_CAPABILITIES.harness.value: "cw_stations",
+}
+
+
+def plan_station_evidence(backend: str) -> PlanStationEvidence | None:
+    """Return how *backend* proves its PLAN stations ran, or ``None``."""
+    return _PLAN_STATION_EVIDENCE.get(backend)

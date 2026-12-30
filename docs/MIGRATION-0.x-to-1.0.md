@@ -42,9 +42,8 @@ user action. Highlights:
 
 ### `cw daemon`
 
-`cw daemon` is a **deprecated shim** — it emits a deprecation notice and
-exits. The PR-dispatch/watch role it once held has been replaced by the
-channel-based orchestrator, which subscribes to the `cw-operator` channel. Use `cw orchestrator-start` instead.
+`cw daemon` was removed. Use `cw dev-queue serve`, or `cw orchestrator-start`
+for the operator session.
 
 ### Worktree paths
 

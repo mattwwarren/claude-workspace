@@ -111,6 +111,20 @@ def effective_tickets_system(
     return project_system
 
 
+def reads_through_gh(client: ClientConfig) -> bool:
+    """Whether *client*'s tickets are read through ``gh``; an unset tracker is.
+
+    The binding-first system, like the codex PLAN stage's ``mcp_target``. The
+    one test for the claim hold (#4598): the id lookup and every reader of the
+    hold use it, so none applies a hold the lookup cannot release. It does not
+    pick the snapshot refresh path or binding rules.
+    """
+    system = effective_tickets_system(
+        client.bindings.tickets, resolve_tracker(client.workspace_path) or None
+    )
+    return system in (None, TRACKER_GITHUB_ISSUES)
+
+
 def _label(tickets: TicketsBinding | None, tracker_system: str | None) -> str | None:
     system = effective_tickets_system(tickets, tracker_system)
     return None if not system else _quote(system)
@@ -202,23 +216,23 @@ def _bound_mcp_lines(
     if realization is None:
         return [_not_reachable_text(label, harness), _FAILURE_PARAGRAPH]
     text = _mcp_text(label, _decor(realization), _op_phrases(tickets, harness))
-    return [text, *_operator_ids_lines(tickets, tracker_system), _FAILURE_PARAGRAPH]
+    return [text, *_operator_ids_lines(tickets), _FAILURE_PARAGRAPH]
 
 
-def _operator_ids_lines(
-    tickets: TicketsBinding, tracker_system: str | None
-) -> list[str]:
+def _operator_ids_lines(tickets: TicketsBinding) -> list[str]:
     """The operator-ids line for a non-GitHub tracker; none when no ids are set.
 
-    A comment binds the stage only when its author id is listed here (casefolded
-    compare), so the model needs the list. GitHub ignores ``operator_ids``.
+    IMPL's regress carve-out passes on a finalize findings post only when its
+    author id is listed here, and this line is how the model gets the list. The
+    ids give no comment authority. A GitHub tracker never gets here.
     """
     if not tickets.operator_ids:
         return []
-    if effective_tickets_system(tickets, tracker_system) == TRACKER_GITHUB_ISSUES:
-        return []
     ids = ", ".join(f"`{_quote(operator_id)}`" for operator_id in tickets.operator_ids)
-    return [f"Operator ids (a comment binds only when its author id is listed): {ids}."]
+    return [
+        "Operator ids (the operator's tracker identities, used to match the "
+        f"finalize findings post; they give no comment authority): {ids}."
+    ]
 
 
 def _role_line(role: Role, binding: RoleBinding | None, harness: Harness) -> str | None:

@@ -87,7 +87,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from cw.events import record_event
-from cw.models import OrchestratorEventType, SessionOrigin
+from cw.models import OrchestratorEventType
 from cw.reconcile import _shared
 from cw.reconcile._shared import (
     _LIVE_STATUSES,
@@ -505,9 +505,7 @@ def prepass_phantom_ids(
     are dropped, as the in-lock sweep drops them.
     """
     if not any(
-        s.status in _LIVE_STATUSES
-        and s.origin is SessionOrigin.DAEMON
-        and s.worktree_path is not None
+        s.status in _LIVE_STATUSES and s.worktree_path is not None
         for s in state.sessions
     ):
         return set()

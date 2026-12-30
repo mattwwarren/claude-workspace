@@ -14,11 +14,12 @@ unconfirmed post is an event, never a row hold, and ``.cw/plan.md`` (or
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from cw.auto_dev_result import SCOPE_TIER_LARGE
-from cw.codex_plan._approval import APPROVAL_LINE
 from cw.codex_stage_post import post_stage_comment
+from cw.plan_review import decision_park_heading
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -28,8 +29,10 @@ if TYPE_CHECKING:
     from cw.models import ClientConfig, TicketTask
 
 __all__ = [
+    "ASSOCIATION_UNKNOWN_HINT",
     "PARK_HEADER",
     "PLAN_COMMENT_KIND",
+    "CommentNotes",
     "PlanCommentKind",
     "post_plan_comment",
     "render_park_comment",
@@ -39,6 +42,12 @@ __all__ = [
 PLAN_COMMENT_KIND: Final = "plan"
 
 PARK_HEADER: Final = "## Pending Verification Scan"
+
+#: Why a resolutions comment or body with no recorded author association failed.
+ASSOCIATION_UNKNOWN_HINT: Final = (
+    "no author association recorded: the lookup may have failed, or check that "
+    "tracking.primary.system is github-issues"
+)
 
 
 def _item_lines(number: int, item: dict[str, Any], lead_keys: Sequence[str]) -> str:
@@ -67,14 +76,32 @@ def _scan_items(result: AutoDevResult) -> str:
     return "\n".join(items) if items else "No open ambiguities or premises."
 
 
-def _how_to_answer(ticket_id: str, client_name: str) -> str:
-    return (
+@dataclass(frozen=True)
+class CommentNotes:
+    """What the park text says about the ticket's own resolutions.
+
+    *body_association_unknown* is true when the ticket body's
+    resolutions section did not bind because its author's association is unknown.
+    """
+
+    body_association_unknown: bool = False
+
+
+_DEFAULT_NOTES: Final = CommentNotes()
+
+
+def _how_to_answer(ticket_id: str, client_name: str, *, notes: CommentNotes) -> str:
+    text = (
         "### How to answer\n\n"
         f"Run `cw dev-queue resolve {ticket_id} -c {client_name}` to answer each "
-        "numbered item above on the dev-queue row (no tracker comment needed). "
-        "An operator Pre-flight Resolutions comment or ticket-body section is "
-        "also read as a resolutions source, but the dev-queue row outranks both."
+        "numbered item above on the dev-queue row (no tracker comment needed)."
     )
+    if notes.body_association_unknown:
+        text += (
+            "\n\nThe ticket body's Pre-flight Resolutions section did not bind: "
+            f"{ASSOCIATION_UNKNOWN_HINT}."
+        )
+    return text
 
 
 def _approval_requested(
@@ -98,14 +125,7 @@ def _approval_requested(
         "`plan_approved_at` and `plan_approved_fingerprint` on the dev-queue "
         "row. The row approval is bound to this draft: if the draft changes "
         "before the next dispatch it no longer matches and the plan parks "
-        "again, unless no operator-authority comment is newer than the approval "
-        "and the ticket body is unchanged, in which case the approval still "
-        "stands (the operator-authority alternate). A comment approval counts "
-        "only when its author is in `bindings.tickets.operator_ids` (empty "
-        f"means row evidence only), it carries the token line `{APPROVAL_LINE}` "
-        "as its own line directly after this park, and the draft is unchanged "
-        "since this park; a changed plan consumes it and the plan parks "
-        "again.\n\n"
+        "again. No ticket comment approves a plan.\n\n"
         f"- current draft fingerprint: `{current or 'none'}`\n"
         f"- approved fingerprint: `{approved or 'none'}`"
     )
@@ -121,26 +141,51 @@ def render_park_comment(
     advisory_findings: Sequence[str],
     mismatch: bool = False,
     note: str | None = None,
+    open_findings: Sequence[str] = (),
+    decision_ordinal: int | None = None,
+    advisory_failures: Sequence[str] = (),
+    comments: CommentNotes = _DEFAULT_NOTES,
 ) -> str:
     """The consolidated park comment for a park exit.
 
-    Sections, in order: the numbered open items, *note* (a capped or
+    Sections, in order: the numbered open items, the decision park line
+    (when *decision_ordinal* is given, #4256), *note* (a capped or
     stub-blocked round's ``### Round blocked`` explanation, #3464), ``### How
     to answer`` (when an item is open), the advisory station findings (when
-    any), ``### Approval requested`` (Large tier) and the draft. It never
-    prints the pre-flight resolutions marker literal.
+    any), the findings still open on the plan findings ledger (when any,
+    #4254), what failed during the advisory run without blocking it (when
+    anything did, #4397), ``### Approval requested`` (Large tier, never on a
+    decision park) and the draft. It never prints the pre-flight resolutions
+    marker literal. *comments* adds why the body's resolutions did not bind.
     """
     sections = [PARK_HEADER, _scan_items(result)]
+    if decision_ordinal is not None:
+        sections.append(
+            f"{decision_park_heading(decision_ordinal)}\n\n"
+            "The numbered items above are open decisions from plan review."
+        )
     if note is not None:
         sections.append(f"### Round blocked\n\n{note}")
     if result.ambiguities or result.premises:
-        sections.append(_how_to_answer(ticket_id, client_name))
+        sections.append(
+            _how_to_answer(
+                ticket_id,
+                client_name,
+                notes=comments,
+            )
+        )
     if advisory_findings:
         sections.append(
             "### Advisory plan-review findings (address in the same round)\n\n"
             + "\n".join(advisory_findings)
         )
-    if result.scope.tier == SCOPE_TIER_LARGE:
+    if open_findings:
+        sections.append(
+            "### Findings still open on the ledger\n\n" + "\n".join(open_findings)
+        )
+    if advisory_failures:
+        sections.append("### Advisory run failures\n\n" + "\n".join(advisory_failures))
+    if decision_ordinal is None and result.scope.tier == SCOPE_TIER_LARGE:
         sections.append(
             _approval_requested(
                 ticket_id,

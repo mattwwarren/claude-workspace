@@ -20,20 +20,17 @@ from __future__ import annotations
 #     via a deliberate backward stage move, not a fresh dispatch or an ordinary
 #     forward advance).
 # v4: added `queue_metadata.pending_operator_comment` (#1730 — per-arrival
-#     signal to the REVIEW stage that this entry followed a regress and may
-#     carry an operator send-back comment to treat as a binding adjudication
-#     input rather than background context).
+#     signal to the REVIEW stage that this entry is a re-entry after a
+#     regress; comments stay context either way).
 # v5: added `agent_spawn_stamp` (#1646 — unresolved-subagent-spawn counter
 #     maintained by the `cw agent-spawn-pre` / `cw agent-spawn-post` hook pair
 #     and read by the phantom sweep, so a worker that died with a sub-agent
 #     spawn still in flight parks under its own disposition instead of the
 #     generic phantom_surface).
-# v6: added `lane` (#1946 — the dispatch lane this worker's task sits in, so
-#     the `cw guard-busy-wait` PreToolUse hook can resolve its per-lane config
-#     override from inside the hook subprocess. The hook has no cw session or
-#     queue row in hand, only this file; without the key every worker would
-#     resolve the global default and the per-lane knob would be unreachable.
-#     Null for USER-origin sessions, which have no lane.)
+# v6: added `lane` (#1946 — the dispatch lane this worker's task sits in. A
+#     hook subprocess has no cw session or queue row in hand, only this file.
+#     The per-lane spawn guard it was added for was removed by #4597. Null for
+#     legacy sessions with no lane.)
 # v7: added `queue_metadata.plan_approved_at` (dev-queue schema v35 — the
 #     tracker-neutral record that `cw dev-queue approve` released this row's
 #     PLAN-stage approval gate, as an ISO-8601 timestamp or null. Read by
@@ -140,7 +137,42 @@ from __future__ import annotations
 #     or null. Derived at spawn by cw.stage_verification.impl_operator_directions,
 #     never persisted on the row; the key is always present. A context below 24
 #     reads as no directions.
-CW_CONTEXT_SCHEMA_VERSION = 24
+# v25: added `queue_metadata.plan_return` and `queue_metadata.scope_retry`
+#     (#4042). `plan_return` is `{transition_id, returned_at, head_sha,
+#     park_extra_files, historical_review_feedback}` while a returned plan waits
+#     for its signature, else null; the feedback is the record the replan
+#     removed, set only while it reviewed the adopted head. `scope_retry` is
+#     `{transition_id, head_sha, base_branch, bound_base_oid, proof_base_oid}`
+#     for an open scope drift retry at IMPL, else null. Both keys are always
+#     present; a context below 25 reads as neither.
+# v26: added `queue_metadata.merge_conflict` (#4145) — for an IMPL row whose
+#     branch HEAD conflicts with origin/<base>, `{base, base_sha,
+#     conflicted_files, omitted}` (at most 50 redacted paths, `omitted` counts
+#     the rest), or null. Derived at spawn from a live, non-fetching merge
+#     probe by cw.stage_verification.impl_merge_conflict, never persisted on the
+#     row; the key is always present. A context below 26 reads as no conflict.
+# v27: added `queue_metadata.plan_obligations` (#4255) — for an IMPL or REVIEW
+#     row, the plan findings still open on the ticket: `{text, count}`, or null
+#     when the row has no plan ledger or nothing is open, or `{error}` when the
+#     ledger could not be read (`error` is `missing`, `mismatch`, `invalid` or
+#     `too_new`), so unknown differs from none. Derived at spawn by
+#     cw.plan_ledger from the row's ledger digest, never persisted on the row;
+#     the key is always present, null on a PLAN or FINALIZE row. A context
+#     below 27 reads as no obligations.
+# v28: added `queue_metadata.posted_comment_ids` and
+#     `queue_metadata.posted_comment_hold` (#4598). The first is the sorted list
+#     of comment ids sessions of this ticket reported posting; the second is true
+#     while one of them cannot be matched to a comment yet. A listed comment, and
+#     on GitHub every comment under a hold, grants nothing. Each key is present
+#     only when it says something. A context below 28 reads as neither.
+# v29: added `queue_metadata.gate_releases` (#4605) — the approval gates a gate
+#     recipe released on this row, oldest first: `{recipe, from_stage,
+#     session_id, predicate_snapshot, released_at}`. The key is always present,
+#     `[]` when none. Informational: a worker names the release in its own
+#     comment and decides nothing from it. A context below 29 reads as none.
+# #4331 (no version bump): `review.engine` is `{skill}`; a stale
+#     `guarded_paths` key is ignored.
+CW_CONTEXT_SCHEMA_VERSION = 29
 
 # Schema version for ``.cw/context.json`` (the ticket context file, not the
 # ``.claude/cw-context.json`` above). History:

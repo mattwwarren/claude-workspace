@@ -209,7 +209,7 @@ def test_changelog_entry_exists() -> None:
     assert "Closes #2905" in changelog
 
 
-def test_readme_table_has_the_command_row() -> None:
-    lines = _read("README.md").splitlines()
+def test_command_reference_has_the_command_row() -> None:
+    lines = _read("docs/command-reference.md").splitlines()
 
     assert any(line.startswith("| `cw dev-queue recover-red-pr ") for line in lines)

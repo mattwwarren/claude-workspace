@@ -326,10 +326,10 @@ def _should_gate_for_review_staleness(
     sweep's deferral line and the verdict-miss warning are not gate pass/fail.
     The gate is a pure predicate that routing evaluates per consumed completion
     event for a REVIEW row (via ``apply_staged_decision`` in
-    ``dispatch/loop.py``, under ``dev_queue_lock``, a state lock rather than
-    ``sessions_lock``, so ADR-0019 is not engaged) and at the scope-gated router
-    sites in ``routing``; a tolerated pass changes no disposition, so it is as
-    silent as the existing ``reviewed_sha == HEAD`` pass. The decision is
+    ``dispatch/loop.py``, under ``dev_queue_lock``) and at the scope-gated router
+    sites in ``routing``, whose Stop-hook, ``cw spawn`` and reconcile callers hold
+    ``sessions_lock``: the tip git there is a ticketed ADR-0019 exception. A
+    tolerated pass is as silent as ``reviewed_sha == HEAD``. The decision is
     reproducible from the ledger plus git, and the ``default_merge_tolerated``
     key on the ``converge init`` / ``status`` / ``verify-tip`` / ``finalize``
     JSON is the only signal. The gate does not fetch ``origin/<default>``: a
@@ -341,9 +341,9 @@ def _should_gate_for_review_staleness(
     ``review_tip_sweep`` (#2994, ADR-0022 invariant 3), for a row whose
     ``reviewed_sha`` is not HEAD and whose client and ledger already qualify.
     That sweep bounds the tip checks per tick, not the gate's other reads: the
-    locked gate still plans every row it evaluates (a local ``git rev-parse
-    HEAD``, a ``git branch --show-current`` for an unstamped row, a ledger
-    read). It applies a verdict only on an exact key match; on a miss under an
+    locked gate still plans every row it evaluates (file reads of HEAD and, for
+    an unstamped row, the branch, plus the ledger; git only in a reftable
+    repository). It applies a verdict only on an exact key match; on a miss under an
     active scope, or with no scope installed (a single-row caller, or an
     unreadable sweep), it runs the tip check inline and uncapped, and a miss
     under a scope logs a WARNING (the normal path has none).
@@ -434,12 +434,13 @@ def _should_gate_for_review_health(last_result: dict[str, object] | None) -> boo
     that self-reported "I could not vouch for this" still shipped unattended.
 
     Callers MUST scope this to ``task.stage == Stage.REVIEW``. It is
-    deliberately NOT stage-agnostic: ``local_runner.synthesize_git_result``
-    hardcodes ``EXIT_FOR_HUMAN_REVIEW`` on its only success path (#1580) as an
-    honest "I have no reviewer, so I cannot claim this is vetted" default, not
-    a derived review signal. Gating on that at IMPL stage would misread the
-    default as a real degraded-review verdict and permanently park every
-    LOCAL-backend IMPL completion, silently disabling the documented unattended
+    deliberately NOT stage-agnostic: the removed local executor's
+    ``synthesize_git_result`` (#3995) hardcoded ``EXIT_FOR_HUMAN_REVIEW`` on its
+    only success path (#1580) as an honest "I have no reviewer, so I cannot
+    claim this is vetted" default, not a derived review signal. Gating on that
+    at IMPL stage would misread the default as a real degraded-review verdict
+    and permanently park every former LOCAL-backend IMPL completion, silently
+    disabling the documented unattended
     ``IMPL -> REVIEW`` auto-advance (config/CONFIG_REFERENCE.md).
 
     Anything other than the degraded literal -- ``"PROCEED"``, a missing or
@@ -589,10 +590,12 @@ def _should_gate_for_branch_staleness(
     reads its verdict through ``branch_freshness.has_conflicting_branch``, so it
     does no I/O and fails open wherever no verdict was installed.
 
-    Callers MUST scope this to ``task.stage == Stage.REVIEW``, mirroring all
-    four sibling gates: staleness only invalidates a *review* verdict, and
-    gating earlier stages would park every ticket whose branch drifted mid-IMPL
-    rather than letting it finish and be re-reviewed.
+    Callers MUST scope this to ``task.stage in BRANCH_CONFLICT_GATED_STAGES``
+    (IMPL and REVIEW). #1823 scoped it to REVIEW so a branch that merely
+    drifted mid-IMPL could finish and be re-reviewed; since #2979 the predicate
+    fires only on a conflict, which IMPL must resolve before it reports
+    complete, so #4145 gates the IMPL completion too (ADR-0022 amendment). The
+    other REVIEW gates stay REVIEW-scoped.
 
     Fails open on an unresolvable client -- without a ``ClientConfig`` there is
     no authoritative ``default_branch``, and guessing ``"main"`` would park
@@ -818,9 +821,11 @@ def _park_review_health_gate(task: TicketTask) -> None:
 
 
 def _park_branch_staleness_gate(task: TicketTask) -> None:
-    """Park *task* BLOCKED_ON_USER for a stale ticket branch (#1823).
+    """Park *task* BLOCKED_ON_USER for a conflicting ticket branch (#1823).
 
-    Shared by all three REVIEW-scoped park-decision sites in ``routing.py``.
+    Shared by the three park-decision sites in ``routing.py``; two of them
+    (the staged advance and the stage walk) also park an IMPL row (#4145), at
+    stage IMPL, whose release is IMPL-specific (``park_guidance``).
     Field-for-field mirror of ``_park_review_health_gate`` above, including its
     emit-before-transition ordering.
 

@@ -30,7 +30,7 @@ spin work off, background it, and resume it later with full fidelity.
 If a task is too significant for the current context (or a single context), it
 should be trivially easy to:
 
-- **Background it** (`cw bg`) — generate a handoff, free the context.
+- **Pause it** — generate a handoff, free the context.
 - **Delegate it** — a new session with fresh context and focused scope.
 - **Fork it** — implementation discovers a review concern? Spin up a review
   session on the same branch.
@@ -41,7 +41,7 @@ The cost of starting a new session must approach zero.
 
 Claude Code's experience is the product. `cw` is scaffolding around it, never a
 replacement. Every worker runs real `claude`. Every handoff uses the existing
-`/session-done` pipeline. No wrappers, no proxies, no reimplemented UIs.
+handoff format. No wrappers, no proxies, no reimplemented UIs.
 
 ### Intra- vs Inter-Session Delegation
 

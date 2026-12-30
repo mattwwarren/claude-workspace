@@ -1,10 +1,9 @@
 """Version, dependency, disclaimer, and daemon-reachability checks for cw doctor.
 
 Split out of ``cw.doctor.core`` (#1314, part 2). Holds the bypass-permissions
-disclaimer check, the claude-binary version check, the codex-capability probe
-mapping, the installed-vs-source cw version + dependency drift checks, and the
-native-daemon roster reachability check. Leaf module — no cross-``doctor``
-dependencies.
+disclaimer check, the claude-binary version check, the installed-vs-source cw
+version + dependency drift checks, and the native-daemon roster reachability
+check. Leaf module — no cross-``doctor`` dependencies.
 """
 
 from __future__ import annotations
@@ -20,13 +19,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from cw.doctor._shared import CheckResult, SettingsReadFailure, _read_settings
-from cw.executor import (
-    CODEX_NOT_FOUND,
-    CODEX_VERSION_PROBE_TIMEOUT,
-    CODEX_VERSION_UNKNOWN,
-    codex_capability_diagnosis,
-)
+from cw.claude_settings import SettingsReadFailure, read_settings
+from cw.doctor._shared import CheckResult
 from cw.native_daemon import _ROSTER_PATH
 from cw.ssh import check_ssh_key_available
 
@@ -57,9 +51,6 @@ _CW_REINSTALL_CMD = "uv tool install --reinstall claude-workspace"
 # Package name used for importlib.metadata lookups.
 _CW_PACKAGE_NAME = "claude-workspace"
 
-# Public clone URL for cw; remediation text falls back to it (#3579).
-_CW_REPO_URL = "https://github.com/mattwwarren/claude-workspace.git"
-
 # Separator characters that terminate a PEP 508 dependency name (extras
 # bracket, version specifiers, environment markers, whitespace) — mirrors
 # _parse_version's lightweight, no-`packaging`-dependency parsing style.
@@ -69,27 +60,26 @@ _DEP_NAME_SEPARATORS = "[<>=!~; "
 def _check_bypass_disclaimer() -> CheckResult:
     """Check whether the user has accepted the bypass-permissions disclaimer.
 
-    Reads through :func:`cw.doctor._shared._read_settings`, so an unreadable
+    Reads through :func:`cw.claude_settings.read_settings`, so an unreadable
     or unparseable settings file is a WARN naming the file and the failure
     class rather than an exception out of ``run_doctor`` (#2226).
     """
-    data = _read_settings(_CLAUDE_SETTINGS_PATH)
+    data = read_settings(_CLAUDE_SETTINGS_PATH)
     if isinstance(data, SettingsReadFailure):
         if data.missing:
             detail = f"settings.json not found at {_CLAUDE_SETTINGS_PATH}"
         else:
             detail = f"could not read/parse {_CLAUDE_SETTINGS_PATH} ({data.reason})"
-        return CheckResult("bypass-disclaimer", ok=True, warn=True, detail=detail)
+        return CheckResult(
+            "bypass-disclaimer", ok=True, warn=not data.missing, detail=detail
+        )
     if data.get("skipDangerousModePermissionPrompt"):
         return CheckResult("bypass-disclaimer", ok=True, warn=False, detail="accepted")
     return CheckResult(
         "bypass-disclaimer",
         ok=True,
-        warn=True,
-        detail=(
-            "skipDangerousModePermissionPrompt not set"
-            " — run `claude --dangerously-skip-permissions` once interactively"
-        ),
+        warn=False,
+        detail="Not accepted. Normal launches do not require bypass permissions.",
     )
 
 
@@ -181,48 +171,6 @@ def _check_claude_version() -> CheckResult:
     return CheckResult("claude-version", ok=True, detail=version_line)
 
 
-def _check_codex_capability() -> CheckResult:
-    """Report codex CLI capability via the shared probe (#1238).
-
-    Thin mapping over ``cw.executor.codex_capability_diagnosis`` — no subprocess
-    logic here. Binary absent → FAIL with an install hint; ``--version`` timed
-    out → WARN naming a slow/hung binary and the requeue recovery (#2908);
-    present but ``--version`` otherwise unconfirmed → WARN with a remediation
-    hint (these diagnoses also drive dispatch's pre-spawn capability gate to
-    park codex-backed tasks, so the WARN needs an actionable next step, not
-    just the raw failure detail); capable → OK with the version line as the diagnostics
-    record (the ``detail`` field itself is the persisted diagnostic).
-    """
-    probe = codex_capability_diagnosis()
-    if probe.diagnosis == CODEX_NOT_FOUND:
-        return CheckResult(
-            "codex-capability",
-            ok=False,
-            detail=f"{probe.detail} — install via npm install -g @openai/codex",
-        )
-    if probe.diagnosis == CODEX_VERSION_PROBE_TIMEOUT:
-        return CheckResult(
-            "codex-capability",
-            ok=True,
-            warn=True,
-            detail=(
-                f"{probe.detail} — `codex --version` is slow or hung "
-                "(shell wrapper? load?); time it manually, then "
-                "`cw dev-queue requeue` any ticket parked as "
-                f"{CODEX_VERSION_PROBE_TIMEOUT}"
-            ),
-        )
-    if probe.diagnosis == CODEX_VERSION_UNKNOWN:
-        return CheckResult(
-            "codex-capability",
-            ok=True,
-            warn=True,
-            detail=f"{probe.detail} — re-run `codex --version` to diagnose"
-            " (PATH, permissions, network)",
-        )
-    return CheckResult("codex-capability", ok=True, warn=False, detail=probe.detail)
-
-
 class _InstallKind(StrEnum):
     """How the installed cw distribution was installed, from ``direct_url.json``."""
 
@@ -278,7 +226,7 @@ def _install_from_payload(direct_url: dict[str, object]) -> CwInstall:
     url = direct_url.get("url")
     if not isinstance(url, str):
         return _REGISTRY_INSTALL
-    if url.startswith("file://"):
+    if url.startswith("file://") and "archive_info" not in direct_url:
         return CwInstall(
             kind=_InstallKind.LOCAL,
             source_path=Path(urllib.parse.urlparse(url).path),
@@ -295,9 +243,12 @@ def _install_from_payload(direct_url: dict[str, object]) -> CwInstall:
 def _classify_cw_install() -> CwInstall:
     """Classify the installed cw as local, git, registry or malformed.
 
-    ``file://`` URLs are checked first (LOCAL). Otherwise a ``vcs_info`` dict
-    marks a GIT install. Missing metadata, a missing ``url``, a non-str
-    ``url`` or a non-VCS URL is REGISTRY. Unparseable JSON or a non-object
+    ``file://`` URLs are checked first (LOCAL), except a PEP 610
+    ``archive_info`` payload: ``uv tool install dist/*.whl`` records the
+    wheel file's ``file://`` URL, which is not a checkout. Otherwise a
+    ``vcs_info`` dict marks a GIT install. Missing metadata, a missing
+    ``url``, a non-str ``url``, a non-VCS URL or a ``file://`` archive is
+    REGISTRY. Unparseable JSON or a non-object
     payload is MALFORMED.
     """
     try:
@@ -533,7 +484,7 @@ def _load_toml(path: Path) -> dict[str, object] | str:
 
     Reasons are class labels, never raw exception text. ``UnicodeDecodeError``
     (a ``ValueError``) is caught explicitly: ``tomllib.load`` raises it on
-    non-UTF-8 bytes (precedent: ``_shared._read_settings``, #2226).
+    non-UTF-8 bytes (precedent: ``claude_settings.read_settings``, #2226).
     """
     try:
         with path.open("rb") as fh:

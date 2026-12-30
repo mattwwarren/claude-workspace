@@ -32,7 +32,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from cw.models import QueueItemStatus, SessionOrigin, SessionStatus
+from cw.models import QueueItemStatus, SessionStatus
 
 if TYPE_CHECKING:
     from cw.models import CwState, DevQueueStore, OrchestratorConfig
@@ -75,8 +75,7 @@ def resolve_host_capacity(
     host_running = sum(
         1
         for session in state.sessions
-        if session.origin == SessionOrigin.DAEMON
-        and session.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
+        if session.status in (SessionStatus.ACTIVE, SessionStatus.IDLE)
         and session.id not in parked_session_ids
     )
     return host_running, config.host_session_budget

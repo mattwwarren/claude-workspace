@@ -23,8 +23,10 @@ class BasisFullReason(StrEnum):
     """Why a round's basis is a full review (RFC 0022 R6).
 
     The closed vocabulary the built-in roster's ``cw review converge basis``
-    emits. ``EngineRoundBasis.full_reason`` stays ``str | None``, so ledgers
-    carrying other strings still load.
+    emits, plus two the codex lane records in-process (#4114) that the CLI
+    never emits: ``LOOP_REENTRY`` and ``LOOP_BASELINE_MISMATCH``.
+    ``EngineRoundBasis.full_reason`` stays ``str | None``, so ledgers carrying
+    other strings still load.
     """
 
     FIRST_ROUND = "first_round"
@@ -39,6 +41,8 @@ class BasisFullReason(StrEnum):
     BACKEND_CHANGED = "backend_changed"
     ENGINE_CHANGED = "engine_changed"
     NOT_A_LOOP_ROUND = "not_a_loop_round"
+    LOOP_REENTRY = "loop_reentry"
+    LOOP_BASELINE_MISMATCH = "loop_baseline_mismatch"
 
 
 class EngineRoundBasis(BaseModel):

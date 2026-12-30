@@ -1,14 +1,14 @@
 """Import boundary for ``cw.stage_verification`` (RFC 0019 H3, #3710).
 
 The stage-verification package is harness-neutral: no module in it may import a
-codex runner, driver, lane config, usage, argv/prompt builder or profile module.
+codex runner, driver, lane config, usage, argv or prompt builder.
 That is enforced here as a DIRECT-import scan at any nesting depth (module
 scope, function scope and ``TYPE_CHECKING`` bodies), with a shrink-only
 allowlist (one-name growth for #3686, removed with #3718) for the codex coupling
 that remains.
 
 Caveat: the rule is direct, not transitive. ``cw.codex_review.__init__`` pulls
-``_roles`` and ``core`` (which reach ``codex_runner`` and ``_profile``), and
+``_roles`` and ``core`` (which reach ``codex_runner``), and
 ``cw.codex_review_persist`` imports ``codex_runner``. A transitive purity test
 is unreachable without moving ``codex_review`` constants. Remaining coupling is
 recorded in ``_ALLOWED`` and tracked by follow-up #3718 for
@@ -56,7 +56,10 @@ _EXPECTED_MODULES = frozenset(
         "impl_feedback",
         "impl_gates",
         "impl_merge_adopt",
+        "impl_merge_conflict",
+        "impl_merge_scope",
         "impl_operator_directions",
+        "impl_plan_pin",
         "impl_regress_findings",
         "impl_regress_ledger",
         "impl_resume",
@@ -65,6 +68,7 @@ _EXPECTED_MODULES = frozenset(
         "plan_gates",
         "posted_text",
         "push",
+        "spawn_queue_metadata",
     }
 )
 
@@ -88,12 +92,16 @@ _OLD_PATHS = (
 
 #: Codex packages whose surviving submodule sets are pinned.
 _REMAINING_CODEX_MODULES = {
-    "cw.codex_finalize": {"__init__", "_argv", "_post", "_prompt", "_run"},
+    "cw.codex_finalize": {"__init__", "_argv", "_post", "_prompt", "_run", "_ship"},
     "cw.codex_impl": {
         "__init__",
         "_argv",
+        "_gate_repair",
         "_post",
+        "_post_turn",
+        "_pre_turn",
         "_prompt",
+        "_reapply",
         "_result",
         "_resume",
         "_run",
@@ -101,18 +109,25 @@ _REMAINING_CODEX_MODULES = {
     },
     "cw.codex_plan": {
         "__init__",
-        "_approval",
         "_argv",
+        "_decisions",
         "_exits",
+        "_ledger_review",
+        "_plan_record",
         "_post",
         "_preflight",
         "_prompt",
+        "_reemit",
         "_result",
         "_resume",
         "_revise",
+        "_rounds",
         "_run",
         "_settle",
+        "_soundness_schema",
+        "_soundness_waiver",
         "_stations",
+        "_text_turn",
         "_tracker",
     },
 }
@@ -124,7 +139,6 @@ _FORBIDDEN_EXACT = frozenset(
         "cw.codex_lane_config",
         "cw.codex_usage",
         "cw.executor.codex",
-        "cw.codex_review._profile",
         "cw.codex_review._roles",
         "cw.codex_review._shard_run",
     }
@@ -218,7 +232,7 @@ def _package_modules() -> list[Path]:
 def test_module_set_is_pinned() -> None:
     names = {_short_name(p, _PACKAGE) for p in _package_modules()}
     assert names == _EXPECTED_MODULES
-    assert len(names) == 29
+    assert len(names) == 33
 
 
 @pytest.mark.parametrize("path", _package_modules(), ids=lambda p: p.stem)
@@ -260,14 +274,14 @@ def test_checker_flags_forbidden_shapes() -> None:
         "    from cw.codex_review import _roles\n"
         "from typing import TYPE_CHECKING\n"
         "if TYPE_CHECKING:\n"
-        "    from cw.codex_review._profile import P\n"
+        "    from cw.codex_review._shard_run import P\n"
     )
     targets = _scan_source(source, f"{_PACKAGE}.synthetic")
     flagged = [t for t in targets if _is_forbidden(t)]
     assert "cw.codex_runner" in flagged
     assert "cw.codex_finalize._argv" in flagged
     assert "cw.codex_review._roles" in flagged
-    assert "cw.codex_review._profile" in flagged
+    assert "cw.codex_review._shard_run" in flagged
 
 
 def test_checker_passes_clean_source_and_resolves_symbols() -> None:

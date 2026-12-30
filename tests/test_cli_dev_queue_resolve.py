@@ -8,7 +8,6 @@ itself run inside a headless dispatch worker.
 
 from __future__ import annotations
 
-import hashlib
 import sys
 from typing import TYPE_CHECKING
 
@@ -16,23 +15,20 @@ import click
 import pytest
 
 from cw.cli.dev_queue._settle import SettleOutcome
-from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER, select_constraint_comment
+from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
+from cw.config import dev_queue_file
 from cw.dev_queue import load_dev_queue
 from cw.dev_queue.operator_resolutions import MAX_RESOLUTION_BYTES
 from cw.events import read_events
 from cw.exceptions import CwError
-from cw.gh import AGENT_COMMENT_MARKER, agent_marked_body
-from cw.models import DEFAULT_LANE, OrchestratorEventType, QueueItemStatus, Stage
-from cw.outbox import MAX_PART_CHARS
-from cw.outbox_drain import part_marker_line
-from cw.outbox_producer import SKIP_BODY_TOO_LONG, SKIP_ENQUEUE_FAILED, EnqueueOutcome
+from cw.gh import AGENT_COMMENT_MARKER, agent_marked_body, is_agent_authored
+from cw.models import OrchestratorEventType, QueueItemStatus, Stage
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.ticket_snapshot import Purpose, SnapshotContext, bound_comments
 from tests._cli_review_helpers import (
-    _OPERATOR,
     _enter_operator_machine,
     _write_session_context,
 )
-from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._loop_identity_helpers import (
     COMMIT_A,
     COMMIT_B,
@@ -41,6 +37,7 @@ from tests._loop_identity_helpers import (
 )
 from tests._shared.cli_preflight import _write_project_config_yaml
 from tests._shared.outbox_builders import entries_for
+from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._ticket_view_helpers import (
     ACME,
     ACME_TICKET,
@@ -61,7 +58,6 @@ if TYPE_CHECKING:
     from click.testing import Result
 
     from cw.models import OrchestratorEvent, TicketTask
-    from tests._shared.outbox_builders import ProducedEntry
 
 _FINGERPRINT = "b" * 64
 _GATE: dict[str, object] = {
@@ -71,7 +67,6 @@ _GATE: dict[str, object] = {
 _AMBIGUITIES: dict[str, object] = {"status": "ambiguities_pending_resolution"}
 _DECISIONS = "1. Use the row as the source of truth.\n2. Keep the lane."
 _LINEAR_CONFIG = "tracking:\n  primary:\n    system: linear\n"
-_GITHUB_CONFIG = "tracking:\n  primary:\n    system: github-issues\n"
 _STILL_PARKED = "The row is still parked"
 _APPROVAL_STILL_PARKED = "the approval is stamped and the row is still parked"
 # The bound session's daemon surface: listing it in the roster makes the
@@ -83,9 +78,6 @@ _SURFACE = "abcd1234"
 def _operator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_acme_client(tmp_path, monkeypatch)
     _enter_operator_machine(monkeypatch, tmp_path)
-    monkeypatch.setattr(
-        "cw.dev_queue.lifecycle.fetch_approved_plan_comment", lambda *_a, **_k: None
-    )
     monkeypatch.setattr(
         "cw.dev_queue.approval.fetch_issue_body", lambda *_a, **_k: None
     )
@@ -162,20 +154,28 @@ def _no_gh(*_a: object, **_k: object) -> None:
     raise AssertionError(msg)
 
 
-def _relay_part(round_: int = 1, text: str = _DECISIONS) -> str:
-    """The queued relay body, spelled out independently of ``_relay_body``."""
+def _bound_ids(body: str) -> list[object]:
+    """The ids an owner's comment *body* binds under, for resolutions then rules."""
+    comment = make_comment("relay", body=body, agent_authored=is_agent_authored(body))
+    return [
+        row["id"]
+        for purpose in (Purpose.PREFLIGHT_RESOLUTIONS, Purpose.CONSTRAINTS)
+        for row in bound_comments(
+            make_snapshot_from([comment]),
+            SnapshotContext(github=True),
+            purpose,
+            claimed_ids=frozenset(),
+            claim_hold=False,
+        )
+    ]
+
+
+def _relay_body(round_: int = 1, text: str = _DECISIONS) -> str:
+    """The relay body, spelled out independently of the command's builder."""
     return (
         f"### Operator resolutions (round {round_}, recorded via cw)\n\n"
         f"{text}\n\n{RESOLUTIONS_MARKER}"
     )
-
-
-def _relay_marker(part: str, round_: int = 1) -> str:
-    return f"resolve-r{round_}-{hashlib.sha256(part.encode()).hexdigest()[:16]}"
-
-
-def _queued() -> list[ProducedEntry]:
-    return entries_for(ACME, ticket=ACME_TICKET, producer="resolve-post")
 
 
 class TestHappyPath:
@@ -265,9 +265,7 @@ class TestWorkerRefusal:
 
 
 class TestLinear:
-    @pytest.mark.parametrize(
-        "extra", [(), ("--post",), ("--approve",), ("--approve", "--post")]
-    )
+    @pytest.mark.parametrize("extra", [(), ("--approve",)])
     def test_linear_never_calls_gh(
         self,
         tmp_path: Path,
@@ -279,9 +277,6 @@ class TestLinear:
         _seed(_GATE)
         gh = FakeGhCli().install(monkeypatch)
         monkeypatch.setattr("cw.gh.fetch_issue_comments", _no_gh)
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment", _no_gh
-        )
         monkeypatch.setattr("cw.dev_queue.approval.fetch_issue_body", _no_gh)
         result = _resolve(decisions, *extra)
         assert result.exit_code == 0, result.output
@@ -289,175 +284,49 @@ class TestLinear:
         assert row.status == QueueItemStatus.PENDING
         assert [e.text for e in row.operator_resolutions] == [_DECISIONS]
         assert gh.records == []
-        assert len(_queued()) == ("--post" in extra)
+        assert entries_for(ACME) == []
         assert "not GitHub" not in result.output
 
 
-class TestPost:
-    @pytest.mark.parametrize(
-        "config",
-        [None, _GITHUB_CONFIG, _LINEAR_CONFIG],
-        ids=["unresolved", "github", "linear"],
-    )
-    def test_post_enqueues_resolve_entry(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        decisions: Path,
-        config: str | None,
-    ) -> None:
-        if config is not None:
-            _write_project_config_yaml(tmp_path / "ws", config)
-        _seed()
-        gh = FakeGhCli().install(monkeypatch)
-        result = _resolve(decisions, "--post")
-        assert result.exit_code == 0, result.output
-        part = _relay_part()
-        (produced,) = _queued()
-        entry = produced.entry
-        assert entry.producer == "resolve-post"
-        assert entry.marker == _relay_marker(part)
-        assert entry.operator_authored is False
-        assert entry.redacted is False
-        assert produced.parts == [part]
-        assert AGENT_COMMENT_MARKER not in produced.parts[0]
-        assert (
-            f"--post: queued the relay block for {ACME_TICKET} ({ACME})"
-            f" (outbox entry {entry.id}).\n"
-        ) in result.stdout
-        assert "--post:" not in result.stderr
-        assert gh.records == []
-
-    @pytest.mark.parametrize("failure", ["enqueue", "marker"])
-    def test_failed_enqueue_warns_and_exits_zero(
-        self, monkeypatch: pytest.MonkeyPatch, decisions: Path, failure: str
-    ) -> None:
-        _seed()
-        if failure == "enqueue":
-            monkeypatch.setattr(
-                "cw.cli.dev_queue.resolve.enqueue_prose",
-                lambda *_a, **_k: EnqueueOutcome(None, False, SKIP_ENQUEUE_FAILED),
-            )
-        else:
-            monkeypatch.setattr(
-                "cw.cli.dev_queue.resolve.try_content_marker", lambda *_a, **_k: None
-            )
-        result = _resolve(decisions, "--post")
-        assert result.exit_code == 0, result.output
-        assert (
-            f"--post: could not queue the relay block for {ACME_TICKET} ({ACME})"
-            " (outbox_enqueue_failed); the resolution is recorded on the row"
-            " regardless.\n"
-        ) in result.stderr
-        assert "--post:" not in result.stdout
-        assert len(_row().operator_resolutions) == 1
-        assert _queued() == []
-
-    def test_over_cap_relay_block_warns_and_exits_zero(self, tmp_path: Path) -> None:
-        _seed()
-        path = tmp_path / "big.md"
-        path.write_text("x" * (MAX_PART_CHARS + 1), encoding="utf-8")
-        result = _resolve(path, "--post")
-        assert result.exit_code == 0, result.output
-        assert (
-            f"--post: could not queue the relay block for {ACME_TICKET} ({ACME})"
-            f" ({SKIP_BODY_TOO_LONG}); the resolution is recorded on the row"
-            " regardless.\n"
-        ) in result.stderr
-        assert _queued() == []
-        assert len(_row().operator_resolutions) == 1
-
-    def test_duplicate_rerun_echoes_the_entry(
+class TestRelayBlock:
+    def test_block_is_printed_last_and_nothing_is_queued(
         self, monkeypatch: pytest.MonkeyPatch, decisions: Path
     ) -> None:
         _seed()
-        patch_roster(monkeypatch, {_SURFACE})
-        first = _resolve(decisions, "--post")
-        assert first.exit_code != 0
-        (produced,) = _queued()
-        patch_roster(monkeypatch, set())
-        second = _resolve(decisions, "--post")
-        assert second.exit_code == 0, second.output
-        assert len(_queued()) == 1
-        assert (
-            f"--post: the relay block for {ACME_TICKET} ({ACME}) is already queued"
-            f" (entry {produced.entry.id}, state pending) — no duplicate queued.\n"
-        ) in second.stdout
-        assert "Skipped --post" not in second.output
-        assert "--post: queued" not in second.stdout
+        gh = FakeGhCli().install(monkeypatch)
 
-    def test_second_round_is_a_new_entry(self, tmp_path: Path, decisions: Path) -> None:
-        _seed()
-        assert _resolve(decisions, "--post").exit_code == 0
-        reparked = _row()
-        reparked.status = QueueItemStatus.BLOCKED_ON_USER
-        reparked.session_id = "sess-1"
-        seed_queue([reparked])
-        second = tmp_path / "second.md"
-        second.write_text("3. A new answer.\n", encoding="utf-8")
-        assert _resolve(second, "--post").exit_code == 0
-        assert [p.entry.marker for p in _queued()] == [
-            _relay_marker(_relay_part()),
-            _relay_marker(_relay_part(2, "3. A new answer."), 2),
-        ]
-
-    def test_no_post_flag_enqueues_nothing(self, decisions: Path) -> None:
-        _seed()
         result = _resolve(decisions)
+
         assert result.exit_code == 0, result.output
+        assert result.stdout.endswith(f"\n{agent_marked_body(_relay_body())}\n")
         assert entries_for(ACME) == []
-        assert "--post:" not in result.output
+        assert gh.records == []
 
-    def test_outbox_disabled_still_enqueues(
-        self, tmp_path: Path, decisions: Path
-    ) -> None:
-        write_clients_yaml(
-            ClientSpec(
-                ACME,
-                tmp_path / "ws",
-                lanes=[{"name": DEFAULT_LANE}, {"name": "fast"}],
-                extra={"outbox": {"enabled": False}},
-            ),
-            ensure_workspaces=True,
-        )
-        _seed()
-        result = _resolve(decisions, "--post")
-        assert result.exit_code == 0, result.output
-        (produced,) = _queued()
-        assert produced.parts == [_relay_part()]
-
-    def test_queued_resolutions_comment_is_never_a_binding_constraint(
+    def test_removed_post_flag_names_the_new_behaviour_and_writes_nothing(
         self, decisions: Path
     ) -> None:
-        """R7: the delivered mirror carries the agent marker, so it never binds."""
         _seed()
-        assert _resolve(decisions, "--post").exit_code == 0
-        (produced,) = _queued()
-        (part,) = produced.parts
-        assert RESOLUTIONS_MARKER in part
-        delivered = agent_marked_body(
-            f"{part}\n\n{part_marker_line(produced.entry.marker, 1, 1)}"
-        )
-        comment: dict[str, object] = {
-            "body": delivered,
-            "author": {"login": _OPERATOR},
-            "createdAt": "2026-11-19T00:00:00Z",
-        }
-        assert (
-            select_constraint_comment(
-                [comment], operator_login=_OPERATOR, ticket_text=None
-            )
-            is None
-        )
+        before = dev_queue_file().read_bytes()
+
+        result = _resolve(decisions, "--post")
+
+        assert result.exit_code == click.UsageError.exit_code
+        assert "--post was removed" in result.stderr
+        assert "prints the relay block" in result.stderr
+        assert dev_queue_file().read_bytes() == before
+        assert _resolution_events() == []
+        assert entries_for(ACME) == []
+
+    def test_removed_post_flag_is_absent_from_help(self) -> None:
+        assert "--post" not in invoke_dev_queue("resolve", "--help").output
+
+    def test_posted_block_is_never_a_binding_constraint(self) -> None:
+        """R7: the mirror carries the agent marker, so it binds for no purpose."""
+        relayed = agent_marked_body(_relay_body())
+        assert _bound_ids(relayed) == []
         # Control: the same text without the agent marker (an operator-authored
-        # comment) is what binds, so the None above comes from the marker.
-        operator_comment = {**comment, "body": part}
-        assert (
-            select_constraint_comment(
-                [operator_comment], operator_login=_OPERATOR, ticket_text=None
-            )
-            == operator_comment
-        )
+        # comment) is what binds, so the empty list comes from the marker.
+        assert _bound_ids(_relay_body()) == ["relay", "relay"]
 
 
 class TestFileErrors:

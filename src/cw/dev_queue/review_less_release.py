@@ -70,7 +70,8 @@ def is_review_less_release(
 def _row_head(task: TicketTask, client_cfg: ClientConfig) -> str | None:
     """*task*'s worktree HEAD, or None when it cannot be read.
 
-    The only git read of the release, and the test seam.
+    The only HEAD read of the release, and the test seam. A filesystem read
+    except in a reftable repository, where it runs git.
     """
     return current_head_sha(resolve_task_worktree(task, client_cfg))
 

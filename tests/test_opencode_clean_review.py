@@ -39,6 +39,7 @@ from cw.codex_review import (
     CODEX_MUST_FIX_MECHANICALLY_REJECTED,
 )
 from cw.models import OPENCODE_BACKEND
+from cw.models.gate_job_rule import GATE_JOB_RULE
 from cw.opencode_clean_review import (
     CLEAN_REVIEW_SENTINEL_TEMPLATE,
     CONFIRM_RECORD_JQ,
@@ -63,17 +64,12 @@ from tests._review_convergence_helpers import (
     verdict_round,
     write_ledger,
 )
+from tests._shared.skip_markers import requires_jq
 
 if TYPE_CHECKING:
     from cw.review_convergence import ConfirmBackend
 
 pytestmark = pytest.mark.platform_sensitive
-
-# Skip only off CI: a CI runner without jq must fail, not silently pass unrun.
-requires_jq = pytest.mark.skipif(
-    shutil.which("jq") is None and not os.environ.get("CI"),
-    reason="jq not installed",
-)
 
 TICKET = "T-1"
 _SHA = "a" * 40
@@ -953,7 +949,7 @@ class TestEngineContextLeavesOpencodeUntouched:
                         "convergence": "clean",
                         "max_cycles": None,
                         "confirm_backend": None,
-                        "engine": {"skill": "repo-review", "guarded_paths": []},
+                        "engine": {"skill": "repo-review"},
                     },
                 }
             ),
@@ -996,3 +992,9 @@ class TestEngineContextLeavesOpencodeUntouched:
         )
 
         assert again == prompt
+
+
+def test_the_clean_review_body_carries_the_gate_job_rule_once(prompt: str) -> None:
+    """#4268: a clean-mode REVIEW runs its gates and pushes as gate jobs."""
+    assert clean_review_body(TICKET).count(GATE_JOB_RULE) == 1
+    assert prompt.count(GATE_JOB_RULE) == 1

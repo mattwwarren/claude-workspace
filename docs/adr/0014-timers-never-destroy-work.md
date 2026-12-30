@@ -132,7 +132,7 @@ ARCHITECTURE §8 #13, already permits the kill. The conditions are:
   `git push`. `_run_git` refuses a timeout on any verb other than `fetch`
   and `ls-remote`.
 - The tick fetch gate does not apply outside a dispatch tick (interactive
-  `cw start`, operator commands, a worker's `cw review converge verify-tip`).
+  the former `start` command, operator commands, a worker's `cw review converge verify-tip`).
 - Two older, separate timer mechanisms exist and are not part of this
   clarification: the changelog-repair recipe
   (`cw.reconcile.review_recipes.repair_git`) runs `git fetch`, `git ls-remote`,
@@ -191,6 +191,144 @@ reasons:
   killed run loses no operator evidence and no worker work.
 - **(d)** The bound is declared in the manifest, capped at 900 seconds, and
   kills only that process group.
+
+## Clarification (#4034): the finished fix-session completion
+
+The finished fix-session sweep (`cw.reconcile.fix_session_finished`)
+completes a live FIX-purpose DAEMON session and queues its surface stop.
+Among its gates is a transcript-age comparison, so read literally it gates a
+status mutation and a daemon stop on elapsed time. This section records it as
+an exception class. It rests on the #4034 ticket's Expected bullet 1 ("a fix
+session whose turn has ended gets completed, or a reconcile backstop
+completes it, without an operator") for automatic action, and on the
+operator's R1 resolution on #4034 for the evidence shape. Choosing a
+clarification over a signal-first sweep or an observation latch was the plan
+author's technical call, recorded as such, not an operator ruling. It is not a
+general license.
+
+- **The trigger is evidence (invariant 2).** The harness's own roster entry
+  for the session reports `state == "done"` (the shape confirmed from a real
+  capture, R1: `state: "done"`, `status: "busy"`), with no truthy
+  `waitingFor`, for a FIX-purpose DAEMON session that a RUNNING dispatch row
+  names in `fix_dispatch_session_id`. No `status` value is read or required.
+- **The ages only delay; the evidence triggers** (the #2715 wording, not
+  #3256's). Here the age is not evidence. The transcript quiet time
+  (`sentinel_unrouted_check_seconds`) and the `agent_spawn_stamp` drain check
+  are settle delays, necessary and never sufficient. A session failing the
+  roster test is spared at any age. Without roster `done`, no clock acts.
+- **Fail closed on every unevidenced case.** A missing or unknown transcript
+  age, no roster entry, a missing `state` or `sessionId`, a `waitingFor`
+  value, or a session that may be newer than the roster capture
+  (`session_may_postdate_roster`) all spare the session. The
+  `_background_work_still_draining` veto is fail-open by design: no readable
+  stamp means "do not suppress", which matters because the stamp observed on
+  #4034 was in the cleared shape. It can only delay and never evidences
+  anything, so it is not one of the fail-closed gates.
+- **Scope.** FIX-purpose DAEMON sessions with an outstanding RUNNING dispatch
+  row, and no other purpose or origin.
+- **Recoverable.** The sweep writes no queue row. The existing fix-dispatch
+  completions phase then moves the row from RUNNING to PENDING on the same
+  tick, the routine per-cycle unpark (`unproductive=False`, #2075), and a
+  fresh REVIEW round runs. Nothing removes a worktree or reverts a row into a
+  worse state. The only stop is of a worker the harness reports finished, the
+  same stop the Stop hook issues at a normal completion, queued post-lock.
+- **Residual risks, named.** A session between tool calls reports a harness
+  `state` other than `done`, so it is spared. A session waiting on a
+  background task is protected by `_background_work_still_draining`, which
+  sees only `agent_spawn_stamp` snapshots (written by the Agent pre-hook and
+  by Stop-hook `background_tasks` snapshots). A background Bash or Monitor
+  wait that no Stop has snapshotted is not seen; for it the sweep relies on
+  harness `done` plus the settle delay.
+- **Latency.** If the cause is the `background_tasks` return in
+  `cw signal-stop`, the stamp holds the sweep off until it is older than
+  `fix_loop_await_deadline_minutes` (30 min), so a release about 31 minutes
+  after the last deferring Stop is expected, not a miss. With the stamp in
+  the cleared shape, the release comes after the 300 s settle delay.
+- **What stays forbidden.** This does not authorize idle-timeout disposition
+  of any other purpose, any worktree removal, or any `status`-based trigger.
+  Any other age-gated disposition still needs a new ADR (invariant 3).
+
+## Clarification (#4268): a quality gate job has no time limit
+
+Every quality gate and every `git push` a worker runs at the impl, review, PR
+and finalize sites runs as a gate job (`.claude/scripts/gate_job.py`): a
+detached process the worker starts, then polls. No path ends a gate job because
+time passed. One cut-off outside gate jobs remains: the fallback call on a host
+without the job runner (`gate_not_run`, never a failed gate). cw's Python
+repair-path deadlines on repo hooks and checks are gone (#4269; see below).
+
+- **Poll waits bound a wait for evidence only.** A poll call waits up to 160s
+  for a gate job, and a `confirm-job` status poll up to 20s, then returns and
+  says what to run next. Neither ends the job, and neither is a verdict.
+- **A lost job is evidence, not a timer.** The runner reports a job lost when
+  its process is dead with no result; three lost jobs for one gate park
+  `gate_not_run`. Nothing passed or failed, so nothing is regressed or charged.
+- **Not on gates.** These bounds remain and are not gate clocks:
+  `completion_check.timeout_seconds` (#3885), network and non-hook `git`/`gh`
+  calls, and CI `timeout-minutes`.
+- **Agents.** No agent spawn has a wall-clock limit either: a spawn that
+  returns an error or no result is `agent_block`, and a hang is surfaced by
+  liveness signals, never ended by elapsed time.
+
+## Clarification (#4269): a repair-path command has no time limit
+
+The conflict-repair recipes run as a detached repair job, one per repository,
+started after the lock and harvested on a later tick. The repair and verify
+commands, the CHANGELOG freeze gate, and `cw worktree changelog-sync`'s hooked
+merges and commit run with no deadline.
+
+- **Slow is a signal.** A job older than the sum of
+  `repair_timeout_seconds` and `verify_timeout_seconds` (600 s for the
+  CHANGELOG recipe), or one whose command group outlived it, pages
+  `session.needs_attention` (`paused_status: repair_job_slow`) once. Nothing is
+  killed; the operator decides (`kill -INT <pid>` cancels it).
+- **A lost job is evidence, not a timer.** A job whose process ended without a
+  result is `repair_job_lost` before its push step and `push_outcome_unknown`
+  after it.
+- **What stays bounded.** Network `git`/`gh` calls and local plumbing keep
+  their deadlines; none runs a repo hook.
+
+## Clarification (#4539): the finalize CI-evidence wait's bound
+
+Headless claude finalize waits for a mapped CI check that is pending or missing
+and not proven required on the base branch (`auto-dev-finalize.md` Step 4d item
+2c). The bound on that wait rests on an operator ruling of 2026-12-23. This ADR's
+text did not already permit it.
+
+- **The bound.** 30 minutes in all, in foreground `gh event listen` slices of at
+  most 240 seconds.
+- **What expiry does.** Expiry of the wait ends only the wait and reaches the same `awaiting_ci_evidence` park the run takes today; it destroys nothing and charges no attempt.
+- **What arms.** Neither an event nor the clock arms auto-merge. Only the state
+  read does, and evidence that permits arming auto-merge is bound to the exact
+  SHA passed to the arm; any head move invalidates it.
+- **What stays forbidden.** This authorizes no other timer. Codex FINALIZE and
+  every Python path still have no wait.
+
+## Clarification (#4597): sessions only idle teammates hold open
+
+An idle teammate stays in `background_tasks`, so a worker whose result is staged
+or routed never completes. Two paths now complete it, the Stop hook and a
+reconcile backstop. Both act on observed state plus a recorded result, never on
+elapsed time.
+
+- **Evidence, Stop hook.** This session's own headless Stop, a staged or routed
+  result, only teammate entries in the payload, and a job state in which every
+  agent and shell has finished.
+- **Evidence, backstop.** A routed result, a roster entry with
+  `status == "idle"` and nothing awaited, and a job state read on that tick that
+  shows a teammate in flight, `tempo == "idle"`, and at least one agent, all
+  finished. The fresh `tempo` spares a lead woken after the roster capture.
+- **The 2 s second read can only delay.** It must agree with the first read, so
+  it can withhold a completion and never causes one. The backstop reads no clock
+  and no transcript age. Its roster-age check only spares a session the roster
+  capture may be too old to describe.
+- **Fails closed.** A missing or unexpected field, file or roster entry leaves
+  the session as it was.
+- **Authority.** The backstop is an automatic disposition. It rests on the
+  operator's two resolutions on #4597 (2026-12-28): the first directs the
+  backstop and its evidence, the second adds the `tempo` check and limits it to
+  sessions stranded by a teammate. Every other consumed result stays page-only.
+- **What stays forbidden.** This authorizes no timer and no other disposition.
 
 ## Alternatives considered
 

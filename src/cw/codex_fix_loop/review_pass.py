@@ -32,7 +32,7 @@ from cw.codex_review._engine_round import (
     EngineRoundSpec,
     run_engine_pass,
 )
-from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
+from cw.read_only_guard import TurnOwner
 from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT
 
 if TYPE_CHECKING:
@@ -72,9 +72,9 @@ def _rereview(
     disposition_drift_check_enabled: bool = True,
     settled_suppression: Callable[[ReviewVerdict], ReviewVerdict] | None = None,
     max_prompt_chars: int | None = None,
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
     engine: EngineRoundSpec | None = None,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
+    tolerated: frozenset[str] = frozenset(),
 ) -> tuple[AutoDevResult, ReviewVerdict | None, _ReviewPassInputs | None]:
     """Run a per-role review pass over the delta since the last cycle (#1837).
 
@@ -102,11 +102,10 @@ def _rereview(
     ``disposition_drift_check_enabled`` (#2232) rides the same hop on the same
     terms and for the same reason, as does ``settled_suppression`` (#2816,
     the clean-mode ledger's seam; ``None`` in blocking mode).
-    ``reviewer_sandbox_mode`` (#1767) reaches this cycle's probe and roles,
-    the same mode cycle 0 ran under.
-
     ``engine`` (#3216) runs an engine pass instead; the prepared
     inputs are ``None`` only when that pass stopped before its prepare.
+
+    ``tolerated`` (#3693) reaches every role's read-only guard (#4249).
     """
     if engine is not None:
         return _run_engine_pass(
@@ -129,8 +128,8 @@ def _rereview(
                 disposition_drift_check_enabled=disposition_drift_check_enabled,
                 settled_suppression=settled_suppression,
                 max_prompt_chars=max_prompt_chars,
-                reviewer_sandbox_mode=reviewer_sandbox_mode,
                 snapshots=snapshots,
+                tolerated=tolerated,
             ),
             cycle=cycle,
         )
@@ -139,11 +138,8 @@ def _rereview(
         worktree,
         base_branch,
         config_branch=default_branch,
-        runner=runner,
-        session_id=session_id,
         delta_from_sha=previous_reviewed_sha,
         prior_open_findings=prior_open_findings,
-        reviewer_sandbox_mode=reviewer_sandbox_mode,
         snapshots=snapshots,
     )
     try:
@@ -156,7 +152,7 @@ def _rereview(
             wall_clock_budget_seconds=_budget_seconds(remaining),
             session_id=session_id,
             max_prompt_chars=max_prompt_chars,
-            reviewer_sandbox_mode=reviewer_sandbox_mode,
+            owner=TurnOwner.for_task(task, tolerated=tolerated),
         )
     except ReviewInputTooLargeError as exc:
         _log_input_too_large(task, exc, cycle=cycle)
@@ -176,21 +172,12 @@ def _rereview(
         # already-entered fix loop (run_review_with_fix_loop's for-loop).
         fix_loop_enabled=True,
         metrics_by_role=run.metrics_by_role,
-        capability=prepared.capability,
         agent_spec_status=prepared.agent_spec_status,
         review_config=prepared.review_config,
-        # #1814: re-fetched and re-applied every cycle, not carried over from
-        # cycle 0 — an operator can void a finding mid-loop, and a fix cycle
-        # can rewrite the code out from under a void's content anchor.
-        voided_findings=prepared.voided_findings,
-        # #1838: the ledger `_prepare_review_pass` merged for THIS cycle — the
-        # running task's durable record plus any marker the operator posted
-        # mid-loop. Re-merged every cycle for the same reason the voids are
-        # re-fetched: an operator can settle a finding while the loop runs.
+        # #1838: the ledger `_prepare_review_pass` re-read from the dev-queue
+        # row for THIS cycle: an operator can settle a finding while the loop
+        # runs.
         finding_dispositions=prepared.finding_dispositions,
-        # #2210 round 3: marker records refused at parse time; not in the
-        # ledger above, so they ride beside it to reach the verdict.
-        refused_dispositions=prepared.refused_dispositions,
         # #2210: the lane-resolved claim-tier gate, forwarded unchanged.
         claim_tier_enabled=claim_tier_enabled,
         # #2232: the lane-resolved drift-check gate, likewise unchanged.
@@ -294,9 +281,9 @@ def _review_cycle_zero(
     disposition_drift_check_enabled: bool,
     settled_suppression: Callable[[ReviewVerdict], ReviewVerdict] | None,
     max_prompt_chars: int | None,
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
     engine: EngineRoundSpec | None = None,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
+    tolerated: frozenset[str] = frozenset(),
 ) -> tuple[AutoDevResult, ReviewVerdict | None]:
     """Cycle 0's ``run_review`` under the lane's prompt limit (#2867).
 
@@ -304,7 +291,8 @@ def _review_cycle_zero(
     fit alone, or prompt overhead over the limit) becomes the named
     ``agent_block`` park with no verdict, the shape the no-documents path
     already returns. A sharded pass logs its shard coverage. ``engine``
-    (#3216) runs cycle 0 as a repo review engine pass instead.
+    (#3216) runs cycle 0 as a repo review engine pass instead. ``tolerated``
+    (#3693) reaches every role's read-only guard (#4249).
     """
     if engine is not None:
         outcome = _run_engine_pass(
@@ -327,8 +315,8 @@ def _review_cycle_zero(
                 disposition_drift_check_enabled=disposition_drift_check_enabled,
                 settled_suppression=settled_suppression,
                 max_prompt_chars=max_prompt_chars,
-                reviewer_sandbox_mode=reviewer_sandbox_mode,
                 snapshots=snapshots,
+                tolerated=tolerated,
             ),
             cycle=0,
         )
@@ -349,8 +337,8 @@ def _review_cycle_zero(
             disposition_drift_check_enabled=disposition_drift_check_enabled,
             settled_suppression=settled_suppression,
             max_prompt_chars=max_prompt_chars,
-            reviewer_sandbox_mode=reviewer_sandbox_mode,
             snapshots=snapshots,
+            tolerated=tolerated,
         )
     except ReviewInputTooLargeError as exc:
         _log_input_too_large(task, exc, cycle=0)

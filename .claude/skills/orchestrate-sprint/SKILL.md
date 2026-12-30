@@ -167,7 +167,11 @@ gates listed under *The human decides* stay excluded.
   scope (`cw dev-queue approve`). A ticket's size is not a scope question:
   the gate recipes already release most such parks without a page. This does
   not cover the human-kept gates listed below (`AWAITING_OPERATOR_SIGNOFF`,
-  `finalize_gate_held`, `scope_hint: large`) — notify the human instead.
+  `finalize_gate_held`, `stage_stop_held`, `scope_hint: large`) — notify the
+  human instead. Check `cw config stops -c <client>` before approving a plan
+  `approval_gate` park: if a stop on the stage after plan applies (`impl_gate`,
+  or `review_gate` on a pipeline without impl), that approve also releases the
+  human's stop, so notify the human.
 - Adjudicating codex MUST_FIX findings against the ticket's sources of truth
   (`/cw-followup`): settle an out-of-scope, already-decided or
   non-reproducible finding with `cw review settle <file> --reason <why>
@@ -175,13 +179,23 @@ gates listed under *The human decides* stay excluded.
   dev-queue row on every tracker; then mirror the printed marker onto the
   ticket with your own tool), and requeue a real in-scope defect into the fix
   loop.
-- Recording a binding send-back for the codex lane (`/cw-followup`): save the
+- Recording a binding send-back for any lane (`/cw-followup`): save the
   constraint text with the Write tool to a scratch file, run
-  `cw review constrain <ID> -c <CLIENT> --file constraints.md` first, then
-  mirror its stdout to the ticket with your own tool. The row carries the
-  authority on every tracker; the mirror carries none. Constraints are
-  append-only (retraction is tracked in #2968); verify with
-  `cw dev-queue tasks --json -c <CLIENT>`.
+  `cw review constrain <ID> -c <CLIENT> --file constraints.md` first. The mirror
+  it prints may be posted to the ticket with your own tool when the operator
+  wants the ticket to show it; posting it is optional, not a step that is
+  always taken. The row carries the
+  authority on every lane and every tracker (IMPL reads it as operator
+  directions on the claude and codex lanes; opencode IMPL receives no
+  operator directions); the mirror carries no authority. Release
+  the row with a plain
+  `cw dev-queue requeue <ID> -c <CLIENT> --stage impl --regress`;
+  `--review-feedback-file` takes only the JSON PR-review payload. Constraints
+  are append-only, with no retraction yet; verify with
+  `cw dev-queue tasks --json -c <CLIENT>`. A ticket comment the provenance rule
+  reads as agent analysis (for example one carrying
+  `<!-- cw-agent-authored -->`) carries no authority, even with a pre-flight
+  resolutions marker, and is not a send-back.
 
 **The human decides (product/scope forks and opted-in gates only):**
 
@@ -200,7 +214,8 @@ gates listed under *The human decides* stay excluded.
 - Changes to sprint direction or composition.
 - Gates the human opted into: `signoff: operator` lanes/tickets
   (`AWAITING_OPERATOR_SIGNOFF`), finalize force-holds (`hold_finalize`,
-  `finalize_gate: manual`, `finalize_gate_held`), and `scope_hint: large`
+  `finalize_gate: manual`, `finalize_gate_held`), stage stops (`impl_gate`,
+  `review_gate`, `stage_stop_held`), and `scope_hint: large`
   (the operator's own "gate this ticket" flag). You never approve or release
   these; notify the human. A large-by-size gate *without* `scope_hint: large`
   is not one of these — you adjudicate it.
@@ -280,14 +295,24 @@ you'll just starve yourself of attention bandwidth.
 
 ### Phase 4 — Monitor (steady state)
 
-**Started via `cw orchestrator-start`.** That session is subscribed to the
-client-scoped `cw-operator` channel through a per-session `--mcp-config` file,
-so attention events arrive as `<channel source="cw-operator">` pushes: skip
-the Monitor below and triage each push as it lands. Pushes are live only, so
-read `cw dev-queue tasks -c <C>` once at start for anything already parked. If `cw orchestrator-start`
+**Existing attention watch.** With the cw-attention plugin or an external
+Codex or OpenCode watch targeting this session, skip the Monitor below.
+Check the scope and current tasks once. Triage incoming attention against
+current ticket state and report a missing or stopped watch.
+
+**Started via `cw orchestrator-start`.** By default that session is subscribed to the
+client-scoped `cw-operator` channel through a per-session `--mcp-config` file.
+It launches with `claude --bg`, and push delivery in that mode is
+unconfirmed: do not rely on its pushes alone; read
+`cw dev-queue tasks -c <C>`, or arm the Monitor below. Once
+`<channel source="cw-operator">` pushes arrive, skip the Monitor and triage
+each push as it lands. Pushes are live only, so read the tasks once at start
+for anything already parked. If `cw orchestrator-start`
 warned at launch that the channel server was not reachable, no pushes come
-until the server is up (the proxy keeps retrying); arm the Monitor below instead. On a terminal, `cw orchestrator-start` attaches your terminal to the session by default (`--detach` opts out); an agent running it from a Bash tool call is non-TTY, so it never attaches and gets the printed `claude attach` command. Every other start (an interactive
-session, `/orchestrate-sprint` in a plain terminal) uses the Monitor.
+until the server is up (the proxy keeps retrying); arm the Monitor below instead. On a terminal, `cw orchestrator-start` attaches your terminal to the session by default (`--detach` opts out); an agent running it from a Bash tool call is non-TTY, so it never attaches and gets the printed `claude attach` command. A session attached to the channel by
+hand (the command is under *Watching* in `/cw-orchestration`) skips the Monitor
+the same way. Every other start (an interactive session, `/orchestrate-sprint`
+in a plain terminal) uses the Monitor.
 
 Arm **one** `Monitor` on the attention stream, once per sprint:
 
@@ -451,12 +476,12 @@ be read in light of that arithmetic — it is not evidence of "N real failures."
   (#1653).** A ticket parked on `ambiguities_pending_resolution` /
   `premises_pending_verification` / `plan_pending_approval` /
   `review_pending_approval` may be re-dispatched ONLY after its tracker state
-  has changed since the park — a new operator comment, a body edit, or an
-  approval reply. A retry without a state delta feeds a timer-driven loop:
+  has changed since the park — a body edit or a row command (`cw dev-queue
+  resolve`, `cw dev-queue approve`). A retry without a state delta feeds a timer-driven loop:
   it burns an attempt, re-derives the identical park, and pages you again to
   learn nothing (observed: 10 mechanical retries on a fixed ~2h39m cadence,
   ~20.5h, ending in manual queue removal). Your job as orchestrator is to
-  supply the delta (answer/harden/approve on the ticket) and THEN release —
+  supply the delta (answer or approve on the row) and THEN release —
   via `cw dev-queue requeue`/`approve`, never by `cw dev-queue add` (a
   re-add against a parked row is refused and would otherwise mint a
   duplicate row that later surfaces as `terminal_sibling` noise). For a
@@ -482,9 +507,8 @@ be read in light of that arithmetic — it is not evidence of "N real failures."
   yourself.)
 - **Long review stage on a clean-mode client** (`review.convergence: clean`,
   #2787) → a long review stage with a falling new-finding count is healthy:
-  `/cw-queue-peek`'s clean-mode convergence exemption stops the age rules from
-  flagging a live session, so do not stop it for age alone. A stalled or idle
-  one is still a peek signal. A clean-mode ticket must be dispatched through
+  `/cw-queue-peek` never flags a session for its age, so do not stop it for age
+  either. A stalled or idle one is still a peek signal. A clean-mode ticket must be dispatched through
   `cw dev-queue` (`cw dev-queue add <T> -c <C> --lane <lane>`): an interactive
   `/auto-dev` or `/auto-dev-review` on that client refuses. The parks it can
   land on each have a release command in the `cw-orchestration` skill's state
@@ -747,9 +771,9 @@ are in `docs/dispatch-runbook.md`, "Open and land an epic".
   `age_m` (Phase 4).
 - **Polling on top of the stream.** The event bus is push; trust the silence
   once the scope line matches the work you dispatched (Phase 4).
-- **Arming a Monitor in a `cw orchestrator-start` session that gets pushes.**
-  The `cw-operator` channel already delivers the attention events; a Monitor
-  on top doubles every line (Phase 4).
+- **Arming a Monitor in a session that gets pushes.** Once
+  `<channel source="cw-operator">` pushes arrive, a Monitor on top doubles
+  every line (Phase 4).
 - **Running `cw dev-queue wait` in the foreground.** It now waits up to 6
   hours; run it as a background task (Phase 4).
 - **Dribbling decisions.** Five one-question round-trips for what could've been

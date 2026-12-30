@@ -1,21 +1,31 @@
 # Session Disposition Contract
 
-How to read a `cw` session's outcome correctly. The four gotchas in this
-document each caused a wrong disposition: the first three during the
-2026-06-10/11 sprint, the fourth while triaging a fix-loop park (#1729).
+How to read a `cw` session's outcome correctly. Read the recorded result first
+(§1). The four gotchas in §2 apply when no result was recorded and you have to
+read the transcript yourself. Each one has caused a wrong disposition before.
 
 ---
 
 ## 1. Authoritative source of truth
 
-The terminal `AUTO_DEV_RESULT` sentinel in the session transcript is the
-authoritative outcome. Do not rely on:
+`session.last_result` is the authoritative outcome. A worker's result is
+validated before it is written there, and cw's own consumers read that field
+([ARCHITECTURE.md §5](../ARCHITECTURE.md#5-result-publishing--events)). Read it
+with either command:
 
-- `Session.last_result` — lags reconcile.
-- Queue task status — lags reconcile.
-- Daemon roster presence — cannot distinguish finished from stalled.
+```bash
+cw session result <session>
+cw dev-queue wait <TICKET-ID> -c <client> --timeout 30
+```
 
-Read the sentinel via `_parse_sentinel_from_transcript`
+Do not rely on:
+
+- Queue task status. It can lag the recorded result until a dispatch tick routes it.
+- Daemon roster presence. It cannot distinguish finished from stalled.
+
+**When no result is recorded**, the terminal `AUTO_DEV_RESULT` sentinel in the
+session transcript is the salvage source. The rest of this section and §2 are
+about reading it. Read it via `_parse_sentinel_from_transcript`
 (`src/cw/cli/_sentinels.py`), which uses `extract_block` + `parse_stdout`
 from `cw.auto_dev_result`. Never apply a raw-text regex to the transcript
 file.
@@ -34,6 +44,8 @@ different session's transcript in a reused worktree.
 ---
 
 ## 2. The four gotchas
+
+These apply when no result is recorded (transcript salvage).
 
 ### Gotcha 1 — Fixture/example blocks ≠ the terminal emit
 
@@ -133,18 +145,18 @@ escalated to only for a genuine product/scope fork or a gate they opted into (`s
 
 | Status | Action |
 |---|---|
-| `shipped` | Done. PR live with auto-merge enabled. |
+| `shipped` | Done. PR live, with auto-merge armed only where the repository permits it. |
 | `stage_complete` | No action — one pipeline stage (HARDEN/PLAN/IMPL/REVIEW) finished cleanly; dispatch auto-advances to the next stage. Not a terminal outcome. |
 | `no_op` | Done. Ticket already satisfied; the orchestrator closes it as completed, citing the merged PR/commit that satisfies it. |
-| `ambiguities_pending_resolution` | The orchestrator resolves the ambiguities posted on the issue from the ticket's sources of truth (a genuine product/scope fork goes to the human), then re-dispatches. |
-| `premises_pending_verification` | The orchestrator verifies the flagged premises, records the results on the issue, and re-dispatches. |
-| `plan_pending_approval` | Usually released automatically by the `auto_adopt_clean_plan` gate recipe (on by default) unless it touches a forbidden area or carries `scope_hint: large`. If it stays parked: parks only for **large** (or unresolved) scope tier — small-tier plans advance unattended. For a forbidden-area or recipes-disabled park, the orchestrator reads the plan comment, then runs `cw dev-queue approve` (records `plan_approved_at` and the approved draft's fingerprint on the row — tracker-neutral; `--post-marker` additionally posts an audit-only `<!-- auto-dev-plan-approved: <sha> -->` comment on GitHub — a changed draft gets a fresh marker, the same draft does not duplicate, and nothing reads it back as approval evidence). Advances to impl only once quality-reviewed, else re-queues at plan stage (#968). A `scope_hint: large` park is the operator's own opted-in human gate: the orchestrator notifies the human and does not approve it. |
-| `review_pending_approval` | Usually released automatically by the `auto_approve_clean_review` gate recipe (on by default) unless health is degraded, a forbidden area is touched, or it carries `scope_hint: large`. If it stays parked: parks only for large (or unresolved) tier, except the finalize park (`stage_reached: "stage4a_merge_gate"`), which parks at any tier: a finalize Step 4.0b stale-tip park carries the ticket's real tier and is released with `cw dev-queue requeue --stage review`, which an agent may run unless the row carries `scope_hint: large` (#2911). On a lane without a review stage `cw dev-queue show` names the release that lane accepts (#2779). For a degraded-health or forbidden-area park, the orchestrator reviews the pushed branch diff, runs gates, then runs `cw dev-queue approve` (advances to FINALIZE, which ships) — or ships directly (PR + auto-merge). A `scope_hint: large` park is the operator's own opted-in human gate: the orchestrator notifies the human and neither approves nor ships it. With signoff configured (a gate the human opted into), `approve` re-routes to `AWAITING_OPERATOR_SIGNOFF`; approve again to clear. |
-| `merge_pending` | PR created, CI/merge gate not yet cleared (#899). Not a failure — monitor/merge the PR (`pr_url` is preserved on the task); do not re-dispatch. |
-| `merge_gate_blocked` | Prior pipeline PR still open; the orchestrator merges or closes it, then re-dispatches. A client with `merge_gate_enabled: false` (#2851, set by the operator in `clients.yaml`) never produces this status: its sentinel instead carries `merge gate disabled by client config` in `friction_highlights`, and a conflicting sibling PR then needs a manual rebase by whichever merges second. |
+| `ambiguities_pending_resolution` | The orchestrator answers the ambiguities from the ticket's sources of truth (a genuine product/scope fork goes to the human) and records the answers with `cw dev-queue resolve <T> -c <C> --file <decisions.md>`, which requeues the row itself. An answer on the ticket settles nothing. |
+| `premises_pending_verification` | The orchestrator verifies the flagged premises and records the results with `cw dev-queue resolve <T> -c <C> --file <decisions.md>`, which requeues the row itself. A result on the ticket settles nothing. |
+| `plan_pending_approval` | Usually released automatically by the `auto_adopt_clean_plan` gate recipe (on by default) unless it touches a forbidden area or carries `scope_hint: large`. If it stays parked: parks only for **large** (or unresolved) scope tier — small-tier plans advance unattended. For a forbidden-area or recipes-disabled park, the orchestrator reads the plan comment, then runs `cw dev-queue approve` (records `plan_approved_at` and the approved draft's fingerprint on the row — tracker-neutral; it also prints an audit-only `<!-- auto-dev-plan-approved: <sha> -->` comment for the orchestrator to post with its tracker's own tool; nothing reads it back as approval evidence). Advances to impl only once quality-reviewed, else re-queues at plan stage (#968). A `scope_hint: large` park is the operator's own opted-in human gate: the orchestrator notifies the human and does not approve it. |
+| `review_pending_approval` | Usually released automatically by the `auto_approve_clean_review` gate recipe (on by default) unless health is degraded, a forbidden area is touched, or it carries `scope_hint: large`. If it stays parked: parks only for large (or unresolved) tier, except the finalize park (`stage_reached: "stage4a_merge_gate"`), which parks at any tier: a finalize Step 4.0b stale-tip park carries the ticket's real tier and is released with `cw dev-queue requeue --stage review`, which an agent may run unless the row carries `scope_hint: large` (#2911). On a lane without a review stage `cw dev-queue show` names the release that lane accepts (#2779). For a degraded-health or forbidden-area park, the orchestrator reviews the pushed branch diff, runs gates, then runs `cw dev-queue approve` (advances to FINALIZE, which ships) — or ships directly (opens the PR, then arms or merges it under this rule). Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`. Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml` in your current directory. A `scope_hint: large` park is the operator's own opted-in human gate: the orchestrator notifies the human and neither approves nor ships it. With signoff configured (a gate the human opted into), `approve` re-routes to `AWAITING_OPERATOR_SIGNOFF`; approve again to clear. |
+| `merge_pending` | PR created, CI/merge gate not yet cleared (#899). Not a failure — monitor the PR (`pr_url` is preserved on the task); do not re-dispatch. Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`. Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml` in your current directory. |
+| `merge_gate_blocked` | Prior pipeline PR still open; the orchestrator merges or closes it, then re-dispatches. Arm only with `prep_pr_finalize.py arm-automerge`, never `gh pr merge --auto`. Before any direct `gh pr merge`, run `~/.claude/scripts/prep_pr_finalize.py check-merge-allowed --repo-path <PR repo checkout> --pr <PR number>`. Merge only if it prints `true` and exits 0. Otherwise leave the PR for a human. Do not decide from the `.claude/project-config.yaml` in your current directory. A client with `merge_gate_enabled: false` (#2851, set by the operator in `clients.yaml`) never produces this status: its sentinel instead carries `merge gate disabled by client config` in `friction_highlights`, and a conflicting sibling PR then needs a manual rebase by whichever merges second. |
 | `scope_exceeded` | Scope rejection; the orchestrator relaxes the constraint, or closes the ticket only when its acceptance criteria are verified satisfied (cite the merged PR/commit in the close comment) or it is verified duplicate/obsolete (cite the superseding ticket). |
 | `forbidden_area` | Forbidden-area rejection; the orchestrator updates constraints or reroutes. |
-| `blocked` | Triage `blocker.reason`, `blocker.retry_eligible`, `blocker.recovery_hint`. At FINALIZE, `blocker.reason: "agent_block"` auto-regresses the ticket to IMPL for self-heal (up to 2 times, #770). A codex PLAN block (#3060) carries `stage_reached: "stage1_plan"` and `next_actions: ["user_resolve_codex_plan_failure"]`; its own reasons are `codex_plan_artifact_missing` (no plan to write) and `codex_plan_gate_failed` (a gate-set-B check, named in `details`), and it otherwise reuses `plan_unreviewable`, `plan_unsound`, `plan_missing_context`, `tracker_mcp_unavailable_pre_dispatch`, `codex_error`, `no_result_emitted` and `validation_failed`. Only `codex_model_capacity` is retry-eligible. A codex IMPL block (#3061) carries `stage_reached: "stage2_impl"` and `next_actions: ["user_resolve_codex_impl_failure"]`; it reuses `impl_failed` (`details` name `merge_in_progress`, `resume_turn_made_no_change`, `merge_conflict_with_default_branch`, `review_feedback_stale`, `repair_turn_made_no_change`, the failing gate, or `Step 2.5 gate 4 failed:` for a ruff, mypy or `tests.prepare` failure, #3531), `plan_missing`, `plan_scope_drift`, `impl_not_pushed`, `codex_fix_scope_drift`, `codex_fix_dirty_start`, `codex_fix_hook_failed` and `empty_diff_blocked`/`empty_diff_no_commits`, and a refused turn's edits are pinned under `refs/cw/refused-cycles/<ticket>/cycle-0-<reason>-<stamp>` with the tree reset. A codex FINALIZE block (#3062) carries `next_actions: ["user_resolve_codex_finalize_failure"]` at `stage4a_merge_gate`, `stage4b_pr_create` or `stage5_post_create`; its own reasons are `pr_already_terminal`, `merge_conflict_post_push` and `scope_tier_unresolvable`, and it otherwise reuses `agent_block`, `external_state_block`, `impl_not_pushed`, `push_auth_failed`, `automerge_not_armed`, `operator_unavailable`, `codex_must_fix_findings` and `review_debt_unfiled`. Fix the cause in `details`, then `cw dev-queue requeue <T> -c <C>`. |
+| `blocked` | Triage `blocker.reason`, `blocker.retry_eligible`, `blocker.recovery_hint`. At FINALIZE, `blocker.reason: "agent_block"` auto-regresses the ticket to IMPL for self-heal (up to 2 times, #770). A codex PLAN block (#3060) carries `stage_reached: "stage1_plan"` and `next_actions: ["user_resolve_codex_plan_failure"]`; its own reasons are `codex_plan_artifact_missing` (no plan to write), `codex_plan_gate_failed` (a gate-set-B check, named in `details`), `plan_review_unconverged` (an open blocking finding after the third revision, #4254) and `plan_review_deadlock` (an unchanged section or a held dispute, #4254; both not retry-eligible; a claude-native PLAN run reports both too, from `cw dev-queue plan-ledger record`), and it otherwise reuses `plan_unreviewable`, `plan_unsound`, `plan_missing_context`, `tracker_mcp_unavailable_pre_dispatch`, `codex_error`, `no_result_emitted` and `validation_failed`. Only `codex_model_capacity` and `codex_usage_limit` are retry-eligible; dispatch requeues a `codex_usage_limit` block at its own stage behind the host-wide codex hold (#4171, see `docs/dispatch-runbook.md`). A codex IMPL block (#3061) carries `stage_reached: "stage2_impl"` and `next_actions: ["user_resolve_codex_impl_failure"]`; it reuses `impl_failed` (`details` name `merge_in_progress`, `resume_turn_made_no_change`, `review_feedback_stale`, `repair_turn_made_no_change`, the failing gate, or `Step 2.5 gate 4 failed:` for a ruff, mypy or `tests.prepare` failure, #3531), `plan_missing`, `plan_scope_drift`, `impl_not_pushed`, `codex_fix_scope_drift`, `codex_fix_dirty_start`, `codex_fix_hook_failed` and `empty_diff_blocked`/`empty_diff_no_commits`, and a refused turn's edits are pinned under `refs/cw/refused-cycles/<ticket>/cycle-0-<reason>-<stamp>` with the tree reset. A codex FINALIZE block (#3062) carries `next_actions: ["user_resolve_codex_finalize_failure"]` at `stage4a_merge_gate`, `stage4b_pr_create` or `stage5_post_create`; its own reasons are `pr_already_terminal`, `merge_conflict_post_push` and `scope_tier_unresolvable`, and it otherwise reuses `agent_block`, `external_state_block`, `impl_not_pushed`, `push_auth_failed`, `automerge_not_armed`, `operator_unavailable`, `codex_must_fix_findings` and `review_debt_unfiled`. Fix the cause in `details`, then `cw dev-queue requeue <T> -c <C>`. |
 | `stale_dispatch` | This ticket already has an open, unmerged PR from an earlier dispatch — the session found it and refused rather than duplicating work already in review (#1862). `blocker.details` names the PR. The orchestrator lands or closes that PR, then runs `cw dev-queue requeue <T> -c <client>`. Do **not** re-dispatch first: it will just get the same refusal. |
 
 Since #1927 the `stale_dispatch` park carries its own PR-state source, so the
@@ -194,6 +206,25 @@ capability the client's `review.engine` requires. The park is pre-claim and
 uncharged (no attempt or unproductive attempt is spent; the stage stays
 REVIEW), and no session ran, so there is no sentinel and no bound session.
 Its `blocked_reason` is `review_capability_unmet_pre_dispatch`.
+
+`worktree_setup_failed` (#4445) is not a sentinel status either: a command in
+the client's `worktree_setup` failed or could not run after dispatch provisioned
+the worktree, so no worker started. There is no sentinel, no bound session and no
+`blocked_reason`, and no unproductive attempt is charged. The
+`session.needs_attention` breadcrumbs name the command, its exit code and the
+log, `.cw/worktree-setup.log` in the ticket's worktree. Fix the command or the
+environment, then `cw dev-queue requeue <T> -c <C>`.
+
+`plan_copy_write_failed` (#4600) is not a sentinel status either: cw could not
+write its copy of a readable `.cw/plan.md`, so it held the row at PLAN instead of
+advancing it. A bound session's own sentinel still reads as a finished plan. No
+unproductive attempt is charged. `blocked_reason` names the path and the error.
+Fix the cw state directory, then `cw dev-queue requeue <T> -c <C>`.
+
+`plan_missing` can also be stamped with no session (#4600): an IMPL row's
+`.cw/plan.md` was gone and cw's copy failed the check named in `blocked_reason`
+(`plan_missing: <check>`). Run planning again with
+`cw dev-queue requeue <T> -c <C> --stage plan --regress`.
 
 `review_approval_gate` is not a sentinel status either: dispatch refused to
 claim a PENDING FINALIZE row whose tier is `large` on the row because the
@@ -308,11 +339,11 @@ an unlocatable/unparseable transcript.
 
 **Verify true state:**
 
-1. Read the transcript sentinel directly (§1 above).
+1. Read the recorded result, or the transcript sentinel when none is recorded
+   (§1 above).
 2. Check the PR or issue for completion evidence.
 3. If the work is already done, the orchestrator cleans up:
    ```bash
-   cw done <session-name>
    cw dev-queue remove <TICKET-ID> --client <client> --all
    ```
 
@@ -397,7 +428,8 @@ where one already existed:
 | terminal-sibling park (`tasks.py`) | `ReapReason.TERMINAL_SIBLING` |
 | unknown client / invalid pipeline stage (`dispatch.py`) | `"unknown_client"` / `"invalid_stage_config"` (deliberately excluded from concierge/escalation eligibility — config errors, not recoverable states) |
 | mechanically-rejected MUST_FIX park (`dispatch/routing/stage_failure.py`, #1714) | `REVIEW_MUST_FIX_MECHANICALLY_REJECTED_DISPOSITION` ("codex_must_fix_mechanically_rejected") — stamped directly by `_park_must_fix_mechanically_rejected`, Rule 5's only reason-keyed override, rather than derived via `_hold_aware_disposition`. Escalation-eligible and drain-eligible; deliberately excluded from `HOLD_DISPOSITIONS` and from concierge's false-park requeue |
-| fix-dispatch unresolvable-remote-ref park (`fix_dispatch.py`, #2209) | `_FIX_DISPATCH_REF_UNRESOLVED_REASON` ("fix_dispatch_ref_unresolved") — stamped by `_park_for_unresolved_ref` when no candidate in the reported/upstream/templated remote-ref ladder has a tip matching worktree HEAD. Escalation-eligible; excluded from `HOLD_DISPOSITIONS`, `DRAIN_DISPOSITIONS`, and concierge's false-park requeue — and, unlike every other row in this table, does NOT clear `pending_fix_dispatch` on park, retaining the REVIEW round's action list as evidence for the operator. That retention is not a resume point: `cw dev-queue requeue` sets the row PENDING, the retained handoff is then dropped by the #2142 stale-handoff sweep, and the ticket is claimed into a **fresh REVIEW session** (#2265 decides whether requeue should resume the handoff instead) |
+| fix-dispatch unresolvable-remote-ref park (`fix_dispatch_park.py`, #2209) | `_FIX_DISPATCH_REF_UNRESOLVED_REASON` ("fix_dispatch_ref_unresolved") — stamped by `park_for_unresolved_ref` when no candidate in the reported/upstream/templated remote-ref ladder has a tip matching worktree HEAD. Escalation-eligible; excluded from `HOLD_DISPOSITIONS`, `DRAIN_DISPOSITIONS`, and concierge's false-park requeue — and, like the merge-conflict park and unlike every other row in this table, does NOT clear `pending_fix_dispatch` on park, retaining the REVIEW round's action list as evidence for the operator. That retention is not a resume point: `cw dev-queue requeue` sets the row PENDING, the retained handoff is then dropped by the #2142 stale-handoff sweep, and the ticket is claimed into a **fresh REVIEW session** (#2265 decides whether requeue should resume the handoff instead) |
+| fix-dispatch base-merge-conflict park (`fix_dispatch_park.py`) | `_FIX_DISPATCH_MERGE_CONFLICT_REASON` ("fix_dispatch_merge_conflict") — stamped by `park_for_merge_conflict` when merging `origin/<base>` into the fix branch would conflict (`BaseMergeConflictError`). Escalation-eligible; excluded from `HOLD_DISPOSITIONS` and `DRAIN_DISPOSITIONS`. Retains `pending_fix_dispatch` as evidence, like the unresolved-ref park. Also emits `stage.errored` (`fix_dispatch_failed`); release is merge, commit, push, then `cw dev-queue requeue` |
 | lost-session park (`cw.reconcile.lost_session_rows`, #2715) | `_SESSION_LOST_REASON` ("running_row_session_lost") — a RUNNING row bound to a `session_id` with no Session record (a `sessions.json` write that failed after launch). Parked BLOCKED_ON_USER keeping `session_id` and `pr_url`, with no unproductive charge. Escalation-eligible; excluded from `HOLD_DISPOSITIONS`, `DRAIN_DISPOSITIONS`, and concierge's false-park requeue (a requeue could re-run over a live unrecorded worker). `cw dev-queue requeue` releases it once the worktree is checked |
 | unowned-running park (`cw.reconcile.unowned_running_acts`, #3328) | `ReapReason.UNOWNED_RUNNING_ROW` ("unowned_running_row") — an unbound RUNNING row whose claiming process is provably gone, with a readable roster homing no worker on its worktree and no tying `cw-context.json`. Parked BLOCKED_ON_USER under `signal_only` with `session_id` still unset, `pr_url` kept and no unproductive charge (under `auto` it is reverted PENDING instead). Excluded from `_ELIGIBLE_DISPOSITIONS`, `HOLD_DISPOSITIONS`, `DRAIN_DISPOSITIONS` and concierge's false-park requeue; `cw dev-queue requeue` or `cw doctor --reap` (class 5) releases it. ADR-0001 note: there is no Session, so ADR-0001's "the session resolves" invariant cannot hold for this park, as for `terminal_sibling` and the lost-session park; the statuses ADR-0001 names no longer exist, and an ADR-0001 refresh is a follow-up |
 
@@ -465,27 +497,31 @@ into the worktree's `.claude/cw-context.json` (schema v5):
 "agent_spawn_stamp": { "unresolved_count": 0, "last_stamped_at": null }
 ```
 
-A `PreToolUse` hook (`cw agent-spawn-pre`) increments `unresolved_count` before
-a sub-agent spawn starts; a `PostToolUse` hook (`cw agent-spawn-post`)
-decrements it when the spawn returns. Both are matched on
-`spawn._AGENT_TOOL_MATCHER`. If the worker dies between the two, the count stays
-above zero **on disk, in its own worktree** — durable state, not an inference.
+A `PreToolUse` hook (`cw agent-spawn-pre`, matched on
+`spawn_hooks._AGENT_TOOL_MATCHER`) increments `unresolved_count` before a
+sub-agent spawn starts. At the end of each turn the Stop hook (`cw signal-stop`)
+sets the count to the number of entries in its payload's `background_tasks`
+list, which is Claude Code's own record of what is still running, and sets it to
+zero when that list is empty or only finished teammates hold the session (§6i)
+(`src/cw/cli/stop_hook/agent_stamp.py`). If the
+worker dies before a Stop with nothing running, the count stays above zero
+**on disk, in its own worktree** — durable state, not an inference.
 The phantom sweep reads it via `reconcile._shared._read_unresolved_subagent_spawn`
 during candidate classification and stamps
 `_UNRESOLVED_SUBAGENT_SPAWN_REASON` instead of `PHANTOM_SURFACE` /
 `dirty_worktree`.
 
 It is a **counter, not a flag**: Claude Code can dispatch several sub-agent
-`tool_use` blocks in one assistant turn, so two Pre hooks can fire before either
-Post does, and a boolean would lose the second spawn. Decrements floor at zero,
-so a Post with no matching Pre (a reused worktree, a hook wired mid-flight)
-cannot swallow the next real crash.
+`tool_use` blocks in one assistant turn, so two Pre hooks can fire before the
+turn ends, and a boolean would lose the second spawn. The Stop hook sets the
+count rather than subtracting from it, so a missed Pre (a reused worktree, a
+hook wired mid-flight) cannot drive it below zero and hide the next real crash.
 
 **Matcher name.** The subagent tool reports `tool_name: "Agent"` — captured
 empirically from a live hook payload, *not* taken from the prose, which calls it
 the `Task` tool. The matcher is an anchored alternation over both names: the
 alternation is version robustness, and the anchor keeps unrelated names like
-`TaskStop` from pairing a spurious increment with a spurious decrement.
+`TaskStop` from adding a spurious increment.
 
 **Fail-open, in one direction only.** A missing worktree, a missing or pre-v5
 context, malformed JSON, a non-dict payload, a wrong-typed count, or any other
@@ -620,8 +656,7 @@ follows from that:
   pre-#2135 behavior.
 - **Stale markers do not count.** `cw.spawn` rewrites `cw-context.json`
   wholesale on every dispatch, which is the *only* staleness guard — the
-  session-id and ticket-id checks compare that file with itself. A `cw bg`
-  followed by `cw resume` of the same daemon session re-enters under the same
+  session-id and ticket-id checks compare that file with itself. A resume of the same daemon session re-enters under the same
   session id **without** rewriting the file, so a marker stamped earlier in the
   session can still cover the row. That path is a documented limit, not closed
   in code.
@@ -650,10 +685,18 @@ authorities can route that staged result to the dev-queue row:
 - **The Stop hook.** `signal_stop` routes a staged emit_cli result on the next
   Stop, **including one whose `background_tasks` is still non-empty**. A
   lock-free peek at the session decides whether anything is staged. With
-  nothing staged, the hook defers exactly as it always has (issue #151). With
+  nothing staged, a running gate job blocks first (#4267): when the headless
+  session's worktree has a live gate job (`.claude/scripts/gate_job.py`),
+  the hook prints a `{"decision": "block"}` naming the oldest job's poll
+  command, whatever `background_tasks` holds, and records the early return
+  `gate_job_running`. With no live job, the deferral decision is unchanged
+  (issue #151), but it now
+  leaves an audit record: a log line, plus a `session.stop_hook_early_return`
+  event for a DAEMON session (ADR-0003, Amendment (#4034)). With
   a staged result, the task is routed immediately, but the session's own
   completion (`SESSION_COMPLETED`, daemon stop) waits until the background work
-  drains. The one exception is a `BlockedResult` that lands the row
+  drains. Teammates that have finished count as drained (§6i). The one
+  exception is a `BlockedResult` that lands the row
   terminal-`FAILED` (#1273). That worker is provably leaked, so its daemon is
   stopped at once.
 - **The idle sweep (backstop).** A live DAEMON session holding a staged
@@ -682,14 +725,16 @@ the event inbox is unwritable the append is skipped and only the logged
   staged result while `background_tasks` was still non-empty, it merges a
   `sentinel_partial_route_consumed` marker into `last_result`. From then on
   neither the idle sweep (the result is no longer "staged and routable") nor
-  the stalled sweep (which skips emit_cli results) completes the session; only
-  a later Stop does. If that Stop never fires, the session stays ACTIVE,
+  the stalled sweep (which skips emit_cli results) completes the session. A
+  later Stop does, or the idle-teammate completion when only finished teammates
+  hold it (§6i). Otherwise the session stays ACTIVE,
   holding a ceiling slot and its worktree. Reconcile pages it **once**
   (`session.needs_attention`, `paused_status=routed_result_session_stranded`)
   when its worker is still in the roster, no RUNNING/BLOCKED_ON_USER/
   AWAITING_OPERATOR_SIGNOFF row is bound to it, its transcript sits in the
-  30m/45m liveness bucket and no background work is still draining. Nothing
-  closes it automatically, under any `reap_policy`. `cw doctor` reports it as
+  30m/45m liveness bucket and no background work is still draining. Apart from
+  §6i and the shipped release (#2715), nothing closes it automatically, under
+  any `reap_policy`. `cw doctor` reports it as
   `wedge/active-routed-result-stranded`; close it with
   `cw spawn close --confirmed-dead <id>` (this one session) or
   `cw doctor --reap` (every session of the class; in a non-TTY session use
@@ -856,6 +901,82 @@ the work is abandoned. The sweep never approves, stops, parks or requeues a
 session, and a session that leaves the wait clears the latch so a later block
 pages again.
 
+### 6h. Finished fix-session completion (#4034)
+
+A fix session (`purpose: fix`, spawned `headless=False`) emits no sentinel, so
+only its own Stop hook completes it. If that Stop returns early, the session
+stays ACTIVE and its review row stays RUNNING with `fix_dispatch_session_id`
+set. The reconcile sweep `cw.reconcile.fix_session_finished` is the backstop.
+It completes the session (COMPLETED/NORMAL, `session.completed` with `reason:
+"fix_turn_ended"`) and queues its surface stop when all of these hold:
+
+- the harness roster entry for the session reports `state == "done"` with no
+  `waitingFor` (the roster `status` is not read; a real finished job reads
+  `status: "busy"`);
+- a RUNNING row names the session in `fix_dispatch_session_id`;
+- no `agent_spawn_stamp` is still draining (an outstanding stamp younger than
+  `fix_loop_await_deadline_minutes`);
+- the transcript has been quiet for `sentinel_unrouted_check_seconds` (300 s);
+- the session is not newer than the roster capture.
+
+Anything unevidenced (no roster entry, missing `state`, unknown transcript
+age) spares the session. The existing fix-dispatch completions phase then
+moves the row to PENDING on the same tick and a fresh REVIEW round runs. The
+authority is ADR-0014 `Clarification (#4034)`.
+
+**Expected latency.** If the Stop hook deferred on `background_tasks`, its
+stamp holds the sweep off until the stamp is older than
+`fix_loop_await_deadline_minutes` (30 min): a release about 31 minutes after
+the last deferring Stop is expected, not a miss. With the stamp in the cleared
+shape, the release comes after the 300 s settle delay.
+
+**Why did the Stop hook not complete it?** Every early return of
+`cw signal-stop` now leaves a `session.stop_hook_early_return` event for a
+DAEMON session (`reason` names the branch: `gate_job_running`, `background_tasks_pending`,
+`no_sentinel_deferred`, `session_settled` and so on) and a line on the
+`cw.cli.stop_hook` logger. Read them with
+`cw event tail --type session.stop_hook_early_return --json` (filter on the
+`session_id`). The full reason list is in
+[`docs/events.md`](events.md#sessionstop_hook_early_return).
+
+### 6i. Sessions only idle teammates hold open (#4597)
+
+A subagent spawned with `name` is an in-process teammate. It goes idle instead
+of returning and stays in the Stop payload's `background_tasks` while the
+session lives. An idle and a working teammate look the same there, so cw reads
+the harness's job state (`~/.claude/jobs/<short id>/state.json`), where an
+agent's entry has `doneAt` once its turn has ended.
+
+**The Stop hook.** With the session's result staged or already routed, a Stop
+counts as drained when `background_tasks` holds only teammates and the job state
+shows every agent and every background shell finished, on two reads 2 s apart.
+The session completes and its daemon worker is stopped on that Stop. A gate job
+still blocks as before.
+
+**The backstop.** `cw.reconcile.idle_teammate_completion` covers a session no
+further Stop will finish. It completes the session (COMPLETED/NORMAL,
+`session.completed` with `reason: "idle_teammates"`) and queues its surface stop
+when all of these hold:
+
+- its result is already routed (§6d), and it is not an orchestrator or a
+  local-executor session;
+- the harness roster entry reads `status == "idle"` with no `waitingFor`, and
+  the session is not newer than the roster capture;
+- the job state, read on that tick, shows a teammate in flight, `tempo` `idle`,
+  and at least one agent, all of them finished.
+
+It covers only sessions a teammate strands. Any other routed session is still
+paged once, or closed by the shipped release. It writes no queue row and is not
+gated by `reap_policy`. The authority is ADR-0014 `Clarification (#4597)`.
+
+**When it does not fire.** Anything missing or unexpected leaves the session
+running. On the `cw.cli.stop_hook` logger, `idle_teammate_rule
+job_state_unexpected` (WARNING) means the job state could not be read or does
+not list a teammate, which is what a harness change would look like.
+`idle_teammate_rule waiting` (DEBUG) means something is still working. For the
+backstop, `idle_teammate_completion spared` (DEBUG) names the reason. The job
+state file holds a credential: do not paste it into a ticket.
+
 ## 7. Cross-references
 
 - [`docs/dispatch-runbook.md`](dispatch-runbook.md) — full end-to-end dispatch procedure.
@@ -867,6 +988,8 @@ pages again.
 - `src/cw/cli/signal_park.py` — `cw signal-park`, the §6c park-marker writer.
 - `src/cw/cli/stop_hook/command.py:_page_sentinel_unroutable` — the §6d page; `src/cw/cli/stop_hook/staged_emit.py:_peek_staged_emit_result` — the lock-free staged-result peek on the `background_tasks` path.
 - `src/cw/reconcile/idle/_detect.py:_staged_emit_candidate` — the §6d idle-sweep backstop producer.
+- `src/cw/reconcile/fix_session_finished.py:sweep_finished_fix_sessions` — the §6h finished fix-session completion; `src/cw/cli/stop_hook/early_return.py:record_stop_early_return` — the §6h Stop-hook early-return trail.
+- `src/cw/cli/stop_hook/idle_teammates.py:idle_teammates_only`, `src/cw/reconcile/idle_teammate_completion.py:sweep_idle_teammate_sessions` — the §6i rule and its backstop.
 - `src/cw/reconcile/emitted_result.py:route_emitted_result` — the shared staged-result router (#2704); `src/cw/cli/spawn.py:_route_staged_emit_result` is `cw spawn close`'s caller of it.
 - `src/cw/models/park_comment_marker.py` — the marker model and its reader.
 - `src/cw/reconcile/_shared/_transcripts.py:_locate_session_transcript` — transcript path resolver.

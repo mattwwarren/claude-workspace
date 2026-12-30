@@ -9,7 +9,7 @@ conservative fallback). Also resolves the effective scope tier and the
 operator-signoff policy, and accumulates per-session cost onto the task.
 
 Package split (#1728, #2719). The historical flat ``routing.py`` was 1345 lines,
-~35% over CLAUDE.md's ~1000-line ceiling. Five separable concerns now live in
+~35% over CLAUDE.md's ~1000-line ceiling. Six separable concerns now live in
 submodules, re-exported below so no ``from cw.dispatch.routing import X`` call
 site changed:
 
@@ -21,6 +21,8 @@ site changed:
   - ``pr_refs``       -- the #1713 blocker-``details`` PR cross-reference
     literals and extractor.
   - ``cost``          -- ``_accumulate_task_cost``.
+  - ``returned_plan`` -- the returned-plan signature hold ahead of the rule
+    table and the containment of a missed stage mover (#4042).
   - ``stage_failure`` -- Rule 5 (``_route_stage_failure``,
     ``_park_must_fix_mechanically_rejected``, ``_breadcrumb_for_reason``) and
     the paused-status constants it writes (#2719).
@@ -73,10 +75,13 @@ from cw.dev_queue.gate_backoff import (
 )
 from cw.dev_queue.gates import is_finalize_park
 from cw.dev_queue.review_attestation import attest_review_exit
+from cw.dev_queue.stage_entry import PlanSignatureHoldError
+from cw.dispatch.branch_freshness import BRANCH_CONFLICT_GATED_STAGES
 from cw.dispatch.impl_gates import (
     _park_unconcluded_finalize_regress_merge_gate,
     _should_gate_for_unconcluded_finalize_regress_merge,
 )
+from cw.dispatch.plan_copy_gate import park_plan_copy_write_failed
 from cw.dispatch.productivity import extract_claim_evidence, is_unproductive
 from cw.dispatch.regress_repeat import (
     _consume_finalize_regress_repeat,
@@ -112,6 +117,10 @@ from cw.dispatch.routing.pr_refs import (
     _BLOCKING_PR_NUMBER_RE,
     _extract_blocked_on_pr,
 )
+from cw.dispatch.routing.returned_plan import (
+    _contain_missed_mover,
+    _intercept_returned_plan,
+)
 from cw.dispatch.routing.scope_tier import (
     _extract_scope_tier,
     _persist_carried_context,
@@ -131,6 +140,8 @@ from cw.dispatch.routing.stage_walk import (
     _StagePosition,
     _walk_stage_pointer_forward,
 )
+from cw.dispatch.scope_retry import end_streak_on_worker_result
+from cw.dispatch.stage_stop_gate import park_stage_stop
 from cw.events import record_event
 from cw.executor import resolve_pipeline_stages
 from cw.models import (
@@ -139,10 +150,12 @@ from cw.models import (
     Stage,
 )
 from cw.models.enums import stage_position
+from cw.plan_copy import PlanCopyWriteError
 from cw.queue_rows import (
     _AUTOMERGE_NOT_ARMED_REASON,
     _PRIOR_PIPELINE_PR_OPEN_REASON,
 )
+from cw.stage_stops import StageStopHeldError
 
 if TYPE_CHECKING:
     from cw.models import (
@@ -288,6 +301,9 @@ def _stage_advance_unchecked(
     A REVIEW advance attests the clean exit first (#3040): every REVIEW gate
     has already passed by here, and the git-free builder re-checks its own
     clean conditions on *last_result*.
+
+    An operator stop before the next stage (#4420) parks the row at its current
+    stage instead; both callers record their routing decision afterwards.
     """
     client_cfg = clients.get(task.client)
     if client_cfg is None:
@@ -355,7 +371,10 @@ def _stage_advance_unchecked(
             unproductive=False,
         )
     else:
-        _advance_task_pointer(task, stages)
+        try:
+            _advance_task_pointer(task, stages, client=client_cfg)
+        except StageStopHeldError as stop:
+            park_stage_stop(task, stop)
 
 
 def apply_staged_decision(
@@ -637,14 +656,17 @@ def _route_stage_success(
         # enough to need approval. A branch with zero commits ahead of
         # origin/<default> answers all three vacuously (#1870).
         _park_empty_diff_gate(task)
-    elif task.stage == Stage.REVIEW and _should_gate_for_branch_staleness(
-        task, clients
+    elif task.stage in BRANCH_CONFLICT_GATED_STAGES and (
+        _should_gate_for_branch_staleness(task, clients)
     ):
         # Why here: the gates below ask "may this ship?" and "is there
         # anything shippable here?" -- both about a sentinel produced against
         # this branch's tree. A tree that conflicts with origin/<default> makes
         # those answers describe something other than what would actually ship,
         # so it is answered first (#1823; a conflict, not mere lag, #2979).
+        # IMPL is gated too (#4145): an IMPL completion over a conflicting
+        # branch must not advance to REVIEW. It reaches this rung only after
+        # the #2421 rung above, which keeps precedence.
         _park_branch_staleness_gate(task)
     elif task.stage == Stage.REVIEW and _should_gate_for_review_staleness(
         task, last_result, clients
@@ -683,6 +705,31 @@ def _route_stage_success(
 
 
 def _route_staged_decision(
+    task: TicketTask,
+    status: str | None,
+    last_result: dict[str, object] | None,
+    clients: dict[str, ClientConfig],
+) -> bool:
+    """Route one sentinel, containing a missed returned-plan hold per row.
+
+    The single entry point of every sentinel consumer; see
+    :func:`_decide_staged_route` for the decision itself. Should any path try
+    to move a row holding an unsigned returned plan past PLAN (#4042), the
+    refusal is logged and that row alone is parked, so a batch still saves and
+    its event cursor advances. A plan cw could not copy (#4600) is contained the
+    same way: the row parks at PLAN.
+    """
+    try:
+        return _decide_staged_route(task, status, last_result, clients)
+    except PlanSignatureHoldError as exc:
+        _contain_missed_mover(task, last_result, clients, exc)
+        return True
+    except PlanCopyWriteError as exc:
+        park_plan_copy_write_failed(task, exc)
+        return True
+
+
+def _decide_staged_route(
     task: TicketTask,
     status: str | None,
     last_result: dict[str, object] | None,
@@ -743,6 +790,9 @@ def _route_staged_decision(
             correlation_id=task.ticket_id,
         )
         return False
+    # #4042: an accepted result from an open retry's worker ends its unverified
+    # streak, unless it is that worker's own unreadable boundary report.
+    end_streak_on_worker_result(task, status, last_result)
     _persist_carried_context(task, last_result)
     if walk_outcome == "parked":
         # A later-stage sentinel that stopped at a REVIEW gate: the task is
@@ -769,6 +819,10 @@ def _route_staged_decision(
     # GitHub #2717: any routed outcome that is not a gate-block ends the
     # consecutive gate-block run, ahead of every rule branch below.
     reset_gate_block_unless_gate(task, status, blocker_reason)
+    if _intercept_returned_plan(
+        task, status, last_result, clients, claim_unproductive=claim_unproductive
+    ):
+        return True
     if status in SCOPE_GATED_APPROVAL_STATUSES:
         # Rule 1: scope-gated approval; small tier auto-advances, large blocks.
         # Must fire before Rule 2 (SCOPE_GATED ⊂ PAUSED_FOR_USER_INPUT).

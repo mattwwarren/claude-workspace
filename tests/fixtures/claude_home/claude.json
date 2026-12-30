@@ -1,0 +1,24 @@
+{
+  "numStartups": 0,
+  "mcpServers": {
+    "user-server": {
+      "command": "example-command",
+      "args": [
+        "--example"
+      ]
+    }
+  },
+  "projects": {
+    "<PROJECT_ROOT>": {
+      "allowedTools": [],
+      "mcpContextUris": [],
+      "mcpServers": {},
+      "enabledMcpjsonServers": [],
+      "disabledMcpjsonServers": [],
+      "disabledMcpServers": [
+        "plugin:chrome-devtools-mcp:example"
+      ],
+      "hasTrustDialogAccepted": true
+    }
+  }
+}

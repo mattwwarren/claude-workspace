@@ -1,4 +1,4 @@
-"""Four-executor conformance matrix for harness capability declarations (#3708).
+"""Three-executor conformance matrix for harness capability declarations (#3708).
 
 The stage pre-flight (``cw.stage_preflight``, RFC 0019 H2) reads these
 declarations. These tests pin each declaration to the existing predicates and
@@ -17,21 +17,17 @@ from types import ModuleType
 import pytest
 
 import cw.models as models_pkg
-from cw.codex_impl._argv import build_impl_argv
 from cw.executor import codex as codex_mod
 from cw.executor import core as core_mod
-from cw.executor import local as local_mod
 from cw.executor import opencode as opencode_mod
 from cw.executor._capabilities import (
     CLAUDE_NATIVE_CAPABILITIES,
     CODEX_CAPABILITIES,
-    LOCAL_CAPABILITIES,
     OPENCODE_CAPABILITIES,
     declared_capabilities,
 )
 from cw.executor.codex import CODEX_SUPPORTED_STAGES, CodexExecutor
 from cw.executor.core import ClaudeNativeExecutor, StageExecutor
-from cw.executor.local import LocalExecutor
 from cw.executor.opencode import OpencodeExecutor
 from cw.models import StageExecutorConfig
 from cw.models.bindings import Harness
@@ -42,11 +38,10 @@ from cw.models.capabilities import (
     ToolNarrowing,
     UsageSource,
 )
-from cw.models.enums import SandboxMode, Stage
+from cw.models.enums import Stage
 from cw.models.orchestrator_config.constants import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
 )
 from cw.opencode_runner import SUPPORTED_STAGES
@@ -64,7 +59,6 @@ _EXECUTORS = {
     CLAUDE_NATIVE_BACKEND: (ClaudeNativeExecutor, CLAUDE_NATIVE_CAPABILITIES),
     CODEX_BACKEND: (CodexExecutor, CODEX_CAPABILITIES),
     OPENCODE_BACKEND: (OpencodeExecutor, OPENCODE_CAPABILITIES),
-    LOCAL_BACKEND: (LocalExecutor, LOCAL_CAPABILITIES),
 }
 
 # The R7 matrix, reproduced cell by cell with its grounds in the executor
@@ -75,7 +69,6 @@ _MATRIX: dict[str, dict[str, object]] = {
         "skills": True,
         "subagents": True,
         "binding_probe": BindingProbeKind.ENABLED_PLUGINS_BRANCH,
-        "sandbox_modes": frozenset(),
         "clean_mode_review": True,
         "review_engine": True,
         "repair_entry": RepairEntry.SUPPORTED,
@@ -86,17 +79,14 @@ _MATRIX: dict[str, dict[str, object]] = {
     },
     CODEX_BACKEND: {
         "stages": frozenset({Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE}),
-        "skills": False,
-        "subagents": False,
+        "skills": True,
+        "subagents": True,
         "binding_probe": BindingProbeKind.BACKEND_MCP_CONFIG,
-        "sandbox_modes": frozenset(
-            {SandboxMode.READ_ONLY, SandboxMode.WORKSPACE_WRITE}
-        ),
         "clean_mode_review": True,
         "review_engine": True,
         "repair_entry": RepairEntry.SUPPORTED,
         "tool_narrowing": ToolNarrowing.PER_TOOL,
-        "mcp_context_narrowing": ContextNarrowing.INHERENT,
+        "mcp_context_narrowing": ContextNarrowing.NONE,
         "skill_context_narrowing": ContextNarrowing.NONE,
         "usage_source": UsageSource.CODEX_JSON_EVENTS,
     },
@@ -105,24 +95,9 @@ _MATRIX: dict[str, dict[str, object]] = {
         "skills": False,
         "subagents": False,
         "binding_probe": BindingProbeKind.BACKEND_MCP_CONFIG,
-        "sandbox_modes": frozenset(),
         "clean_mode_review": True,
         "review_engine": False,
         "repair_entry": RepairEntry.BLOCKS_ANY_FEEDBACK,
-        "tool_narrowing": ToolNarrowing.NONE,
-        "mcp_context_narrowing": ContextNarrowing.NONE,
-        "skill_context_narrowing": ContextNarrowing.NONE,
-        "usage_source": UsageSource.UNAVAILABLE,
-    },
-    LOCAL_BACKEND: {
-        "stages": frozenset({Stage.IMPL}),
-        "skills": False,
-        "subagents": False,
-        "binding_probe": BindingProbeKind.NONE,
-        "sandbox_modes": frozenset(),
-        "clean_mode_review": False,
-        "review_engine": False,
-        "repair_entry": RepairEntry.BLOCKS_ADOPTED,
         "tool_narrowing": ToolNarrowing.NONE,
         "mcp_context_narrowing": ContextNarrowing.NONE,
         "skill_context_narrowing": ContextNarrowing.NONE,
@@ -182,10 +157,6 @@ def test_only_claude_native_and_codex_declare_finalize() -> None:
     )
 
 
-def test_local_declares_impl_only() -> None:
-    assert LOCAL_CAPABILITIES.stages == frozenset({Stage.IMPL})
-
-
 @pytest.mark.parametrize("backend", sorted(_EXECUTORS))
 def test_executor_capabilities_is_the_declared_constant(backend: str) -> None:
     cls, constant = _EXECUTORS[backend]
@@ -223,11 +194,10 @@ def test_clean_mode_and_engine_match_existing_predicates(backend: str) -> None:
 @pytest.mark.parametrize(
     ("module", "constant"),
     [
-        (local_mod, "LOCAL_CAPABILITIES"),
         (opencode_mod, "OPENCODE_CAPABILITIES"),
         (codex_mod, "CODEX_CAPABILITIES"),
     ],
-    ids=["local", "opencode", "codex"],
+    ids=["opencode", "codex"],
 )
 def test_each_preflight_reads_its_own_declaration(
     module: ModuleType, constant: str
@@ -243,11 +213,15 @@ def test_claude_native_is_not_wired_to_the_preflight() -> None:
 
 
 def test_codex_impl_consumes_review_feedback_directly() -> None:
+    import cw.codex_impl._pre_turn as pre_turn_mod
     import cw.codex_impl._run as run_mod
+    from cw.stage_verification.impl_feedback import verify_entry_bindings
 
-    source = inspect.getsource(run_mod)
-    assert "review_feedback" in source
-    assert "verify_review_feedback" in source
+    assert "review_feedback" in inspect.getsource(run_mod)
+    assert "verify_entry_bindings" in inspect.getsource(pre_turn_mod)
+    shared = inspect.getsource(verify_entry_bindings)
+    assert "verify_scope_retry" in shared
+    assert "verify_review_feedback" in shared
 
 
 @pytest.mark.parametrize(
@@ -271,7 +245,6 @@ def test_declarations_never_probe_the_host(path: str) -> None:
     tree = ast.parse((_REPO_ROOT / path).read_text(encoding="utf-8"))
     forbidden = {
         "which",
-        "aider_available",
         "opencode_available",
         "codex_capability_diagnosis",
         "build_argv",
@@ -296,15 +269,23 @@ def test_declarations_identical_whether_binaries_present_or_absent(
         assert declared_capabilities(backend) == snapshot[backend]
 
 
-def test_codex_mcp_inherent_matches_argv_disablement(tmp_path: Path) -> None:
-    """RFC 0022 P2 (#4105): codex MCP is INHERENT (other servers disabled)."""
-    assert CODEX_CAPABILITIES.mcp_context_narrowing is ContextNarrowing.INHERENT
-    argv = build_impl_argv(
-        schema_path=tmp_path / "s.json",
-        output_path=tmp_path / "o.json",
-        model=None,
-        reasoning_effort=None,
-        sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-        other_servers=("notion",),
-    )
-    assert "mcp_servers.notion.enabled=false" in argv
+@pytest.mark.parametrize(
+    ("backend", "expected"),
+    [
+        ("claude-native", "harness_records"),
+        ("codex", "cw_stations"),
+        ("opencode", None),
+        ("unknown", None),
+    ],
+)
+def test_plan_station_evidence_names_who_proves_the_stations_ran(
+    backend: str, expected: str | None
+) -> None:
+    from cw.executor._capabilities import plan_station_evidence
+
+    assert plan_station_evidence(backend) == expected
+
+
+def test_codex_declares_no_mcp_narrowing() -> None:
+    """Every codex stage turn loads the developer's own MCP servers (#4594)."""
+    assert CODEX_CAPABILITIES.mcp_context_narrowing is ContextNarrowing.NONE

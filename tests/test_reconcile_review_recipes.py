@@ -43,6 +43,7 @@ from cw.dev_queue.dispositions import (
 )
 from cw.events import read_events, record_event
 from cw.exceptions import (
+    BaseMergeConflictError,
     CwError,
     CwLockReentrancyError,
     GitTimeoutError,
@@ -118,15 +119,21 @@ from cw.worktree import (
     create_worktree,
     worktree_path_for,
 )
+from cw.worktree._git import _run_git
 from tests import _git_sandbox
 from tests._changelog_repair_helpers import config as _config
 from tests._changelog_repair_helpers import enabling_clients_for
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._reconcile_helpers import (
+    ADDRESS_REVIEW_PROMPT_42,
+    HOST_KILL_SENTENCE,
+    WORKTREE_ISOLATION_SENTENCE,
     act_then_dispatch,
     capture_repo_slugs,
     interrupting_spawn,
 )
+from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
+from tests._shared.claude_home_files import clear_host_mcp_overrides
 from tests._shared.git_repos import (
     git_in,
     init_bare_origin,
@@ -156,7 +163,7 @@ _SKILL_PATH = (
 )
 
 
-def _cr_task(**kwargs: Any) -> Any:
+def _cr_task(**kwargs: Any) -> TicketTask:
     """A changes_requested candidate task: pr_url + non-terminal PR state."""
     kwargs.setdefault("pr_url", "https://github.com/acme/widgets/pull/42")
     kwargs.setdefault(
@@ -393,7 +400,7 @@ def test_run_review_recipes_loads_from_dev_queue(
 
     # P2 now acts: run_review_recipes returns the acted ticket_ids.
     assert acted == [task.ticket_id]
-    assert stub_spawn.calls[0]["prompt"] == "/address-review 42"
+    assert stub_spawn.calls[0]["prompt"] == ADDRESS_REVIEW_PROMPT_42
     taken = read_events(event_types=[OrchestratorEventType.PR_ACTION_TAKEN])
     assert any(e.correlation_id == task.ticket_id for e in taken)
     # GitHub #1206 / #2507: the row's address_review_fired_at latch is
@@ -463,7 +470,7 @@ def test_act_phases_return_jobs_and_dispatch_nothing(
 
     # Executing the jobs is what spawns, in address_review -> auto_fix_ci order.
     assert dispatch_deferred_review_jobs(deferred) == ["GEN-1", "GEN-2"]
-    assert [c["prompt"] for c in stub_spawn.calls] == ["/address-review 42"]
+    assert [c["prompt"] for c in stub_spawn.calls] == [ADDRESS_REVIEW_PROMPT_42]
     assert ticks == []
     tasks = {t.ticket_id: t for t in load_dev_queue().tasks}
     assert tasks["GEN-1"].address_review_fired_at is not None
@@ -577,7 +584,7 @@ def test_dispatch_deferred_review_jobs_isolates_a_failing_job(
     )
 
     def _fail_first(**kwargs: Any) -> None:
-        if kwargs["prompt"].endswith(" 41"):
+        if kwargs["prompt"].splitlines()[0].endswith(" 41"):
             msg = "spawn refused"
             raise CwError(msg)
 
@@ -864,6 +871,29 @@ def _candidate_for(task: TicketTask) -> ReviewRecipeCandidate:
     )
 
 
+def test_address_review_prompt_carries_the_host_kill_rule(
+    tmp_config_dir: Path,
+    make_git_repo: Any,
+    stub_spawn: _SpawnRecorder,
+) -> None:
+    """#4062: the worker gets this rule from nowhere but its prompt.
+
+    The command stays the first line, so the PR number is still its argument.
+    """
+    write_clients_yaml(ClientSpec("acme", tmp_config_dir, default_branch="main"))
+    task = _cr_task(
+        review_recipes={RECIPE_ADDRESS_REVIEW: True},
+        worktree_path=make_git_repo("address-review-host-kill"),
+    )
+    save_dev_queue(DevQueueStore(tasks=[task]))
+
+    _run_review_recipes_and_dispatch(config=_config())
+
+    prompt = stub_spawn.calls[0]["prompt"]
+    assert prompt.splitlines()[:2] == ["/address-review 42", ""]
+    assert HOST_KILL_SENTENCE in prompt
+
+
 def test_pr_action_taken_emitted_before_mutation(
     tmp_config_dir: Path,
     make_git_repo: Any,
@@ -904,7 +934,7 @@ def test_pr_action_taken_emitted_before_mutation(
     assert acted == [task.ticket_id]
     assert len(stub_spawn.calls) == 1
     call = stub_spawn.calls[0]
-    assert call["prompt"] == "/address-review 42"
+    assert call["prompt"] == ADDRESS_REVIEW_PROMPT_42
     # Why: /address-review emits no AUTO_DEV_RESULT sentinel, and since ADR-0014 a
     # headless session without one defers forever in the Stop hook (never
     # COMPLETED, worktree pinned SKIP_LIVE). Mirrors fix_agent.dispatch_fix_agent
@@ -935,6 +965,77 @@ def test_pr_action_taken_emitted_before_mutation(
     after_task = load_dev_queue().tasks[0]
     assert after_task.address_review_fired_at is not None
     assert after_task.model_copy(update={"address_review_fired_at": None}) == task
+
+
+@pytest.fixture(autouse=True)
+def _no_host_mcp_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the host's managed MCP config and CLAUDE_CONFIG_DIR out (#4106)."""
+    clear_host_mcp_overrides(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("bindings", "narrowed"),
+    [
+        (bindings_github_cli(), True),
+        (bindings_linear_mcp(harnesses=("claude-native",)), False),
+    ],
+    ids=["extra-name-unresolved", "tickets-unresolved"],
+)
+def test_unresolved_profile_name_leaves_address_review_latch_untouched(
+    tmp_config_dir: Path,
+    make_git_repo: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    bindings: Any,
+    narrowed: bool,
+) -> None:
+    """An unresolved profile name never fails the address-review action (#4106).
+
+    The real ``spawn_create_impl`` runs (only the daemon is faked): the worker
+    spawns, no PR_ACTION_FAILED is emitted, the ticket is reported acted and the
+    ``address_review_fired_at`` latch is committed, as for a resolved profile.
+    """
+    from cw.native_daemon import FakeNativeDaemonClient
+
+    daemon = FakeNativeDaemonClient()
+    monkeypatch.setattr("cw.spawn.get_native_daemon_client", lambda: daemon)
+    profile = {"extra_mcp_servers": ["not-defined-anywhere"]}
+    write_clients_yaml(
+        ClientSpec(
+            "acme",
+            tmp_config_dir,
+            default_branch="main",
+            extra={
+                "worker_profile": profile,
+                "bindings": bindings.model_dump(mode="json", exclude_none=True),
+            },
+        )
+    )
+    worktree = make_git_repo("profile-unresolved")
+    task = _cr_task(
+        worktree_path=worktree,
+        pr_state=_pr_state(
+            state="OPEN",
+            attention_state="changes_requested",
+            review_decision="CHANGES_REQUESTED",
+        ),
+    )
+    save_dev_queue(DevQueueStore(tasks=[task]))
+
+    acted = act_then_dispatch(
+        _act_address_review,
+        _dispatch_address_review_jobs,
+        [_candidate_for(task)],
+        clients=load_effective_clients(),
+    )
+
+    assert acted == [task.ticket_id]
+    assert len(daemon.spawn_calls) == 1
+    assert read_events(event_types=[OrchestratorEventType.PR_ACTION_FAILED]) == []
+    after_task = load_dev_queue().tasks[0]
+    assert after_task.address_review_fired_at is not None
+    assert after_task.model_copy(update={"address_review_fired_at": None}) == task
+    argv = daemon.spawn_extra_args[0] or []
+    assert ("--strict-mcp-config" in argv) is narrowed
 
 
 def test_lane_in_needs_attention_payload_matches_task_lane(
@@ -1822,7 +1923,12 @@ def test_act_auto_fix_ci_stale_row_silent_skip(
     )
     save_dev_queue(DevQueueStore(tasks=[task]))
     called: list[Any] = []
-    monkeypatch.setattr("cw.dev_queue.add_ticket", lambda t: called.append(t) or True)
+
+    def _add_ticket(ticket: object) -> bool:
+        called.append(ticket)
+        return True
+
+    monkeypatch.setattr("cw.dev_queue.add_ticket", _add_ticket)
 
     acted = act_then_dispatch(
         _act_auto_fix_ci,
@@ -2552,14 +2658,13 @@ class TestCommitFiredLatch:
         )
         jobs = _act(RECIPE_ADDRESS_REVIEW, [c1, c2])
 
-        real_load = _shared.load_dev_queue
         monkeypatch.setattr(_shared, "load_dev_queue", _undecodable_queue)
 
         assert _dispatch(RECIPE_ADDRESS_REVIEW, jobs) == ["GEN-1", "GEN-2"]
 
         assert len(stub_spawn.calls) == 2
         assert _events(OrchestratorEventType.PR_ACTION_FAILED) == []
-        monkeypatch.setattr(_shared, "load_dev_queue", real_load)
+        monkeypatch.setattr(_shared, "load_dev_queue", load_dev_queue)
         assert _latch(RECIPE_ADDRESS_REVIEW, "GEN-1") is None
         assert _latch(RECIPE_ADDRESS_REVIEW, "GEN-2") is None
 
@@ -2849,7 +2954,7 @@ def _acme_workspace_repo(make_git_repo: Any, remote_url: str) -> Path:
     auto_fix_ci guard resolves the client's ``workspace_path`` origin remote,
     so it needs a real repo with a settable origin. Returns the repo path.
     """
-    repo = make_git_repo("acme-ws")
+    repo: Path = make_git_repo("acme-ws")
     _set_origin(repo, remote_url)
     write_clients_yaml(ClientSpec("acme", repo, default_branch="main"))
     return repo
@@ -4481,7 +4586,8 @@ class TestRecordPrActionTaken:
             "42",
             RECIPE_ADDRESS_REVIEW,
             config=cfg,
-            repeat_fire_counts=counts,
+            # The 2-tuple key is the illegal shape under test.
+            repeat_fire_counts=typing.cast("dict[tuple[str, str, str], int]", counts),
             lane="default",
         )
         # Tenant A's own count (absent from the ("acme", "42", recipe) key)
@@ -4540,7 +4646,7 @@ class TestRecipeFiredAtGetters:
     )
     def test_getters_read_the_correct_field(self, recipe: str, field: str) -> None:
         stamp = datetime(2026, 7, 17, tzinfo=UTC)
-        task = _make_task(**{field: stamp})
+        task = _make_task().model_copy(update={field: stamp})
         assert RECIPE_FIRED_AT_GETTERS[recipe](task) == stamp
         # A row with no latch set reads None (catches a copy-paste field mixup).
         assert RECIPE_FIRED_AT_GETTERS[recipe](_make_task()) is None
@@ -4940,18 +5046,43 @@ def _expected_fix_prompt(
 ) -> str:
     """Expected fix prompt: the worktree preamble wording, then ``rest`` (#3957).
 
-    The preamble is spelled out literally here so the test pins its wording.
+    The rule is spelled out literally in ``_reconcile_helpers`` so the test pins
+    its wording.
     """
     wt = worktree_path_for(client, branch)
-    preamble = (
-        "You are already isolated: cw started this session inside its own git "
-        f"worktree, `{wt}`. The background-session instruction to call "
-        "`EnterWorktree` before editing does not apply here, even though this path "
-        "is not under `.claude/worktrees/`. Edit, commit and push in this directory. "
-        "`EnterWorktree` is denied for cw workers; do not call it or create another "
-        "worktree."
+    preamble = f"{WORKTREE_ISOLATION_SENTENCE} The worktree is `{wt}`."
+    return f"{preamble}\n\n{HOST_KILL_SENTENCE}\n\n{rest}"
+
+
+def test_fix_agent_prompt_carries_the_host_kill_rule(
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    stub_spawn: _SpawnRecorder,
+) -> None:
+    """#4062: the fix agent gets this rule from nowhere but its prompt.
+
+    The rule rides the outermost preamble, so the caller's prompt (which ends
+    with the Health Check block) still ends the built prompt.
+    """
+    from cw.reconcile.review_recipes.fix_agent import dispatch_fix_agent
+
+    client = _make_fix_client(make_git_repo, tmp_path)
+    _seed_origin(client, "dev/2017")
+    _seed_fix_parent_session(client, "parent-session")
+
+    dispatch_fix_agent(
+        client=client,
+        branch="dev/2017",
+        prompt=_FIX_PROMPT_TEXT,
+        label="fix-2017",
+        ticket_id="2017",
+        lane="default",
+        parent="parent-session",
     )
-    return f"{preamble}\n\n{rest}"
+
+    prompt = stub_spawn.calls[0]["prompt"]
+    assert HOST_KILL_SENTENCE in prompt
+    assert prompt.endswith(_FIX_PROMPT_TEXT)
 
 
 def _seed_fix_parent_session(client: ClientConfig, session_id: str) -> None:
@@ -5401,12 +5532,11 @@ def _merge_argv_recorder(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...
     """Record every ``_run_git`` argv the fix agent issues (real git still runs)."""
     from cw.reconcile.review_recipes import fix_agent as fix_agent_mod
 
-    real_run_git = fix_agent_mod._run_git
     calls: list[tuple[str, ...]] = []
 
     def _record(*args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(args)
-        return real_run_git(*args, **kwargs)
+        return _run_git(*args, **kwargs)
 
     monkeypatch.setattr(fix_agent_mod, "_run_git", _record)
     return calls
@@ -5432,7 +5562,7 @@ def test_dispatch_fix_agent_merge_conflict_blocks(
     _advance_origin_main(client, "shared.txt", "main side\n")
     calls = _merge_argv_recorder(monkeypatch)
 
-    with pytest.raises(CwError) as excinfo:
+    with pytest.raises(BaseMergeConflictError) as excinfo:
         dispatch_fix_agent(
             client=client,
             branch=branch,
@@ -5641,7 +5771,7 @@ def _seed_live_session_context(client: ClientConfig, branch: str) -> Path:
     naming it.
     """
     from cw.config import save_state
-    from cw.models import CwState, Session, SessionOrigin, SessionStatus
+    from cw.models import CwState, Session, SessionStatus
     from cw.worktree import create_worktree
 
     save_state(
@@ -5652,7 +5782,6 @@ def _seed_live_session_context(client: ClientConfig, branch: str) -> Path:
                     name=f"{client.name}/auto-dev/2017",
                     client=client.name,
                     purpose=SessionPurpose.IMPL,
-                    origin=SessionOrigin.DAEMON,
                     status=SessionStatus.ACTIVE,
                     workspace_path=client.workspace_path,
                 )
@@ -5749,7 +5878,7 @@ def test_dispatch_fix_agent_pre_check_lets_a_free_worktree_through(
     each tolerance branch is pinned rather than left to the guard's own reading.
     """
     from cw.config import save_state
-    from cw.models import CwState, Session, SessionOrigin
+    from cw.models import CwState, Session
     from cw.reconcile.review_recipes.fix_agent import dispatch_fix_agent
     from cw.worktree import create_worktree
 
@@ -5765,7 +5894,6 @@ def test_dispatch_fix_agent_pre_check_lets_a_free_worktree_through(
                 name=f"{client.name}/auto-dev/2017",
                 client=client.name,
                 purpose=SessionPurpose.IMPL,
-                origin=SessionOrigin.DAEMON,
                 status=session_status,
                 workspace_path=client.workspace_path,
             )
@@ -5841,7 +5969,6 @@ def _stub_fix_fetch(
     """
     import cw.worktree._tick_fetch as tick_fetch_mod
 
-    real = tick_fetch_mod._run_git
     timeouts: list[object] = []
 
     def _fake(
@@ -5851,7 +5978,7 @@ def _stub_fix_fetch(
             timeouts.append(timeout)
             if outcome is not None:
                 raise outcome
-        return real(*args, cwd=cwd, check=check, timeout=timeout)
+        return _run_git(*args, cwd=cwd, check=check, timeout=timeout)
 
     monkeypatch.setattr(tick_fetch_mod, "_run_git", _fake)
     return timeouts

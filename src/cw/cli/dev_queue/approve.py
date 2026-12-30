@@ -1,10 +1,10 @@
 """Dev-queue ``approve`` command: plan/review/operator-signoff gate clearing,
-the ``--post-marker`` audit comment, the ``--scope-drift`` grant (#2337), and
+the printed plan-approved comment, the ``--scope-drift`` grant (#2337), and
 the ``--override-must-fix`` codex MUST_FIX override (#2205), which also
 releases a ``review_confirm_must_fix`` park (#3042).
 
 Split out of ``crud`` (#2337) so the approve surface -- which carries its own
-tracker-comment machinery -- lives apart from the plain queue mutations.
+printed-comment text -- lives apart from the plain queue mutations.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import yaml
 
 from cw._git import FULL_COMMIT_ID_RE
 from cw.cli._base import handle_errors
+from cw.cli._caller_comment import echo_comment_for_caller, removed_option
 from cw.cli._worker_guard import refuse_inside_dispatch_worker
 from cw.cli.routed_orphan_close import close_routed_result_sessions_for_ticket
 from cw.config import get_client, load_orchestrator_config
@@ -32,11 +33,14 @@ from cw.dev_queue import (
 )
 from cw.dev_queue.approval import (
     AUDIT_EVENT_RECORDED_KEY,
+    RETURNED_PLAN_UNSIGNED_KEY,
     REVIEW_APPROVED_SHA_KEY,
     REVIEW_APPROVER_KIND_KEY,
     REVIEW_LESS_RELEASE_KEY,
 )
 from cw.dev_queue.next_commands import human_gate_settled_notice, is_human_kept_gate
+from cw.dev_queue.plan_ledger_gate import PLAN_LEDGER_PENDING_KEY
+from cw.dev_queue.plan_signing import resolve_plan_signer
 from cw.dev_queue.scope_drift_guard import (
     PARK_CHANGED,
     ScopeGrantExpectation,
@@ -49,11 +53,6 @@ from cw.models import (
     PLAN_PROMOTED_KEY,
     OrchestratorEventType,
 )
-from cw.outbox_producer import (
-    SKIP_ALREADY_POSTED,
-    enqueue_prose,
-    entry_state_label,
-)
 from cw.plan_fingerprint import is_plan_draft_fingerprint
 from cw.pr_hydrate import _resolve_repo_slug
 from cw.ticket_view import ViewSources, lock_scope_grant_park
@@ -61,10 +60,7 @@ from cw.worktree import _git_dir
 
 from ._group import dev_queue
 from ._loop_warning import warn_if_dispatch_loop_stale
-from ._plan_marker import (
-    _plan_approved_marker,
-    _plan_approved_outbox_marker,
-)
+from ._plan_marker import _plan_approved_marker
 from ._settle import SettleOutcome, settle_lagging_row
 from .show import echo_resulting_row
 
@@ -110,6 +106,35 @@ _APPROVE_IN_WORKER_MSG = (
 _HEAD_SHA_DISPLAY_LEN = 12
 
 
+def _plan_requeue_note(
+    ticket_id: str, resolved: str, result: dict[str, str | bool | None]
+) -> str | None:
+    """The echo for a PLAN requeue that is not the plain unreviewed-plan one.
+
+    Two causes, each with its own recovery: a returned plan nothing could sign
+    (#4042), and a plan findings ledger that holds the row (#4254). None for
+    every other result.
+    """
+    if result.get(RETURNED_PLAN_UNSIGNED_KEY):
+        return (
+            f"Re-queued {ticket_id} ({resolved}) at the plan stage: no reviewed"
+            " returned plan to sign, so nothing was signed or approved. Run"
+            " `approve` again once planning parks a reviewed plan."
+        )
+    if result.get(PLAN_LEDGER_PENDING_KEY):
+        return (
+            f"Re-queued {ticket_id} ({resolved}) at the plan stage: the plan"
+            " findings ledger holds an open blocking finding or decision, or"
+            " could not be read, so the plan does not advance. The approval is"
+            " recorded on the dev-queue row; it does not clear the ledger."
+            " Dispatch to review the plan again; if that run parks on an open"
+            " decision, answer it with"
+            f" `cw dev-queue resolve {ticket_id} -c {resolved}"
+            " --file <decisions.md>`."
+        )
+    return None
+
+
 def _bound_fingerprint(result: dict[str, str | bool | None]) -> str | None:
     """The approval's plan-draft fingerprint, or None when there is none.
 
@@ -124,64 +149,22 @@ def _bound_fingerprint(result: dict[str, str | bool | None]) -> str | None:
     return raw if isinstance(raw, str) and is_plan_draft_fingerprint(raw) else None
 
 
-def _post_plan_approved_marker(
-    ticket_id: str, resolved: str, result: dict[str, str | bool | None]
-) -> bool:
-    """Queue the plan-approved marker for ``--post-marker`` on the outbox.
+def _emit_plan_approved_comment(result: dict[str, str | bool | None]) -> None:
+    """Print the plan-approved comment for the caller to post (#4605).
 
-    PLAN-stage only -- warns and returns False on any other stage. Returns
-    True iff an entry for the marker exists after this call (just queued, or
-    already queued); False on the warn and enqueue-failure paths. The marker
-    is queued, never posted here: the outbox drain delivers it on any tracker
-    (RFC 0019 O3b). See GitHub #1419.
-
-    The marker is bound to the approval's draft fingerprint when the recorded
-    fingerprint is well formed (#2194), and dedups on that entry marker: re-
-    approving a changed draft queues a second entry, the same draft does not.
-    The marker is audit-only: nothing reads it back as approval evidence.
+    Printed for a PLAN-stage approval only, and not when nothing was signed or
+    approved (an unsigned returned plan). The marker is bound to the approval's
+    draft fingerprint when that is well formed (#2194). It is audit-only:
+    nothing reads it back as approval evidence, which lives on the row.
     """
-    if result["from_stage"] != "plan":
-        click.echo(
-            f"--post-marker is PLAN-stage-only; ticket is at"
-            f" {result['from_stage']!r} — marker not posted.",
-            err=True,
-        )
-        return False
-
-    fingerprint = _bound_fingerprint(result)
-    draft = f" for draft {fingerprint[:12]}" if fingerprint else ""
-    # operator_authored=True (#2097): this marker records the operator's own
-    # `cw dev-queue approve --post-marker` invocation, so it must NOT carry the
-    # agent-authored provenance marker every pipeline-written comment gets.
-    outcome = enqueue_prose(
-        resolved,
-        ticket_id,
-        "approve-post-marker",
-        _plan_approved_outbox_marker(fingerprint),
-        (_plan_approved_marker(fingerprint),),
-        operator_authored=True,
+    if result["from_stage"] != "plan" or result.get(RETURNED_PLAN_UNSIGNED_KEY):
+        return
+    echo_comment_for_caller(
+        _plan_approved_marker(_bound_fingerprint(result)),
+        heading=(
+            "Plan-approved comment (audit-only; post it with your tracker's own tool):"
+        ),
     )
-    if outcome.created:
-        click.echo(
-            f"--post-marker: queued the plan-approved marker comment for"
-            f" {ticket_id} ({resolved}){draft} (outbox entry {outcome.entry_id})."
-        )
-        return True
-    if outcome.skipped_reason == SKIP_ALREADY_POSTED:
-        state = entry_state_label(resolved, outcome.entry_id or "")
-        click.echo(
-            f"--post-marker: the plan-approved marker comment for {ticket_id}"
-            f" ({resolved}){draft} is already queued (entry {outcome.entry_id},"
-            f" state {state}) — no duplicate queued."
-        )
-        return True
-    click.echo(
-        f"--post-marker: could not queue the plan-approved marker comment for"
-        f" {ticket_id} ({resolved}){draft} ({outcome.skipped_reason}); the"
-        " approval is recorded on the row regardless.",
-        err=True,
-    )
-    return False
 
 
 def _close_orphans_after_approve(
@@ -198,7 +181,7 @@ def _close_orphans_after_approve(
     )
 
 
-def _grant_repo_slug(client_name: str) -> str | None:
+def client_repo_slug(client_name: str) -> str | None:
     """The origin ``owner/repo`` a scope-drift grant binds to, resolved here.
 
     Resolved in the CLI, before the queue lock: ``cw.dev_queue`` cannot import
@@ -250,7 +233,7 @@ def _approve_scope_drift(
             resolved,
             extra_files,
             bounded=True,
-            repo=_grant_repo_slug(resolved),
+            repo=client_repo_slug(resolved),
             expected=expected,
         )
     except ScopeGrantNotAppliedError as exc:
@@ -373,17 +356,11 @@ def _approve_must_fix_override(ticket_id: str, resolved: str, reason: str) -> No
 
 
 def _raise_on_exclusive_flags(
-    *, post_marker: bool, scope_drift: str | None, override_must_fix: bool
+    *, scope_drift: str | None, override_must_fix: bool
 ) -> None:
     """Refuse the mutually exclusive approve flags (PLR0912 extraction)."""
-    if scope_drift is not None and post_marker:
-        msg = "--scope-drift and --post-marker are mutually exclusive"
-        raise click.UsageError(msg)
-    if override_must_fix and (post_marker or scope_drift is not None):
-        msg = (
-            "--override-must-fix is mutually exclusive with --post-marker and"
-            " --scope-drift"
-        )
+    if override_must_fix and scope_drift is not None:
+        msg = "--override-must-fix is mutually exclusive with --scope-drift"
         raise click.UsageError(msg)
 
 
@@ -427,25 +404,11 @@ def _scope_grant_expectation(
 @dev_queue.command(name="approve")
 @click.argument("ticket_id")
 @click.option("--client", "-c", default=None, help="Client name.")
-@click.option(
+@removed_option(
     "--post-marker",
-    "post_marker",
-    is_flag=True,
-    default=False,
-    help=(
-        "Queue an audit-only plan-approved marker comment on the ticket through"
-        " the outbox (any tracker; the drain posts it), binding it to the"
-        " approved draft's fingerprint:"
-        " <!-- auto-dev-plan-approved: <sha> --> (the unbound"
-        " <!-- auto-dev-plan-approved --> when no valid fingerprint is"
-        " recorded). PLAN-stage only (warns and skips on other stages)."
-        " Approving a changed draft posts a fresh marker; re-approving the"
-        " same draft does not duplicate it. Nothing reads the marker back"
-        " as approval evidence. Distinct from `add --signoff`, which"
-        " requires operator signoff before a ticket ships, and from this"
-        " command's own REVIEW-stage operator-signoff gate (see docstring"
-        " above) — this flag only queues an audit-trail comment."
-    ),
+    "--post-marker was removed: `cw dev-queue approve` posts and queues nothing."
+    " It prints the plan-approved comment for a PLAN-stage approval; post that"
+    " text with your tracker's own tool.",
 )
 @click.option(
     "--scope-drift",
@@ -458,7 +421,7 @@ def _scope_grant_expectation(
         " Recorded on the row as a grant bound to the branch head, repository,"
         " review policy and plan of record. A later repair dispatch re-uses"
         " the grant while it still verifies, and only new paths are"
-        " re-presented. Mutually exclusive with --post-marker."
+        " re-presented."
     ),
 )
 @click.option(
@@ -489,7 +452,7 @@ def _scope_grant_expectation(
         " `cw dev-queue requeue --stage finalize` afterward. A later"
         " review round or a moved HEAD invalidates it; FINALIZE"
         " re-checks both before shipping. Requires --reason. Mutually"
-        " exclusive with --post-marker and --scope-drift."
+        " exclusive with --scope-drift."
     ),
 )
 @click.option(
@@ -507,7 +470,6 @@ def _scope_grant_expectation(
 def dev_queue_approve(
     ticket_id: str,
     client: str | None,
-    post_marker: bool,
     scope_drift: str | None,
     expected_head: str | None,
     expected_park: str | None,
@@ -554,13 +516,13 @@ def dev_queue_approve(
     for its own run (#2776). `revoke-plan-approval` stays callable by the
     plan-stage worker.
 
-    Pass --post-marker to also queue the plan-approved audit marker on a
-    PLAN-stage ticket through the outbox, for any tracker (unrelated to the
-    operator-signoff gate above or to `add --signoff`). The marker embeds the
-    approved draft's fingerprint (<!-- auto-dev-plan-approved: <sha> -->) and
-    is audit-only: nothing reads it back as approval evidence, which lives on
-    the dev-queue row. Approving a changed draft queues a fresh marker;
-    re-approving the same draft does not.
+    A PLAN-stage approval also prints a short comment for the ticket: the
+    plan-approved marker, bound to the approved draft's fingerprint when one is
+    recorded (<!-- auto-dev-plan-approved: <sha> -->), and the
+    <!-- cw-agent-authored --> provenance marker. This command posts and
+    queues nothing; post the printed text with your tracker's own tool. The
+    comment is audit-only: nothing reads it back as approval evidence, which
+    lives on the dev-queue row.
 
     A PLAN-stage approve warns on stderr when the GitHub ticket body changed
     after the plan stage last evaluated it. The warning is advisory and never
@@ -592,7 +554,6 @@ def dev_queue_approve(
     """
     refuse_inside_dispatch_worker(_APPROVE_IN_WORKER_MSG)
     _raise_on_exclusive_flags(
-        post_marker=post_marker,
         scope_drift=scope_drift,
         override_must_fix=override_must_fix,
     )
@@ -621,7 +582,13 @@ def dev_queue_approve(
     # routing the dispatch loop would apply); a timeout here leaves the row
     # parked where the loop would have put it, a clean retry. The routed-orphan
     # close (#2517) runs after the transition.
-    result = approve_ticket(ticket_id, resolved, bounded=True)
+    # #4042: the signer of an adopted plan is resolved before the queue lock.
+    result = approve_ticket(
+        ticket_id,
+        resolved,
+        bounded=True,
+        signer=resolve_plan_signer(ticket_id, resolved),
+    )
     if result.get(REVIEW_LESS_RELEASE_KEY):
         _echo_review_less_release(ticket_id, resolved, result)
         return
@@ -641,17 +608,14 @@ def dev_queue_approve(
             "plan_requeued": result["plan_requeued"],
         },
     )
-    marker_queued = False
-    if post_marker:
-        marker_queued = _post_plan_approved_marker(
-            ticket_id=ticket_id, resolved=resolved, result=result
-        )
     if result["awaiting_signoff"]:
         click.echo(
             f"Approved {ticket_id} ({resolved}): parked at"
             f" {result['from_stage']} awaiting operator signoff before it ships."
             " Run 'approve' again to clear the gate."
         )
+    elif (requeue_note := _plan_requeue_note(ticket_id, resolved, result)) is not None:
+        click.echo(requeue_note)
     elif result["plan_requeued"]:
         click.echo(
             f"Approved {ticket_id} ({resolved}): plan not yet quality-reviewed"
@@ -659,17 +623,10 @@ def dev_queue_approve(
             " Re-run auto-dev-plan (or dispatch) to proceed. The approval"
             " is recorded on the dev-queue row (plan_approved_at +"
             " plan_approved_fingerprint), bound to the draft as it stands now;"
-            " the re-dispatched plan stage accepts it while that draft is"
-            " unchanged, or while no operator comment postdates the approval."
-            " A changed draft with a newer operator comment re-parks"
+            " the re-dispatched plan stage accepts it only while that draft's"
+            " fingerprint is unchanged. A changed draft re-parks"
             " plan_pending_approval, quoting both fingerprints."
         )
-        if not marker_queued:
-            click.echo(
-                "Pass --post-marker to also queue the plan-approved audit"
-                " marker comment on this ticket. The marker is audit-only;"
-                " nothing reads it back as approval evidence."
-            )
     else:
         promoted_note = (
             " (promoted the approved .cw/plan-draft.md to .cw/plan.md)"
@@ -687,7 +644,12 @@ def dev_queue_approve(
             " event was not written (see the log); the approval stands.",
             err=True,
         )
-    # After the whole confirmation chain (incl. the --post-marker tip) and
-    # before the orphan close, so a close failure still shows the row.
+    # After the whole confirmation chain and before the orphan close, so a
+    # close failure still shows the row. The comment prints after the close,
+    # which echoes to stdout and must not follow the agent marker; ``finally``
+    # keeps the comment on a failed close.
     echo_resulting_row(ticket_id, resolved)
-    _close_orphans_after_approve(ticket_id, resolved, config, command="approve")
+    try:
+        _close_orphans_after_approve(ticket_id, resolved, config, command="approve")
+    finally:
+        _emit_plan_approved_comment(result)

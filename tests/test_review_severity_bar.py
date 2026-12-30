@@ -88,11 +88,8 @@ def test_schema_rules_splice_the_bar_after_a_whole_sentence() -> None:
         assert "case above. Severity bar (#3996)" in rules
 
 
-@pytest.mark.parametrize("capable", [True, False])
 @pytest.mark.parametrize("role", sorted(_REVIEWER_ROLE_AGENT_FILES))
-def test_every_reviewer_prompt_carries_both_constants(
-    *, role: str, capable: bool
-) -> None:
+def test_every_reviewer_prompt_carries_both_constants(*, role: str) -> None:
     prompt = _build_reviewer_prompt(
         role,
         agent_spec_text="SPEC",
@@ -103,7 +100,6 @@ def test_every_reviewer_prompt_carries_both_constants(
         project_rubrics=None,
         repo_policy_section=None,
         sensitive_hits=[],
-        capable=capable,
     )
     assert REVIEW_SEVERITY_BAR in prompt
     assert REVIEW_TRIGGER_IN_CONSEQUENCE in prompt
@@ -134,9 +130,7 @@ def _passage(start: str, end: str) -> str:
 
 
 def test_4c_should_fix_bar() -> None:
-    section = _passage(
-        "- **(4c) SHOULD_FIX bar (#3996).**", "- **(4d) Plan-scope precedence"
-    )
+    section = _passage("- **(4c) SHOULD_FIX bar.**", "- **(4d) Plan-scope precedence")
     for needle in (
         "**DEFER** only a concrete wrong behavior with its trigger that you "
         "judge non-blocking",
@@ -144,8 +138,8 @@ def test_4c_should_fix_bar() -> None:
         "with a one-line `rationale` and files nothing",
         "Repo review engine findings are outside this bar: never `reject` one, "
         "and `defer` stays allowed whatever its scenario.",
-        "An operator-settled outcome (accept, reject or defer, from the "
-        "operator send-back cross-check) wins over this bar.",
+        "An operator-settled outcome (accept, reject or defer, from the row "
+        "record step 3.5 reads) wins over this bar.",
         "(4f) is the one named exception",
     ):
         assert needle in section, needle
@@ -153,7 +147,7 @@ def test_4c_should_fix_bar() -> None:
 
 def test_4d_follows_the_bar() -> None:
     section = _passage(
-        "- **(4d) Plan-scope precedence", "- **(4c) Operator send-back cross-check"
+        "- **(4d) Plan-scope precedence", "- **(4e) Decided-constraint contest"
     )
     for needle in (
         "A SHOULD_FIX below the (4c) SHOULD_FIX bar is REJECT instead",

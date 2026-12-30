@@ -34,10 +34,17 @@ _COMPLETION_HELP_LIMIT = 45
 # Click's ``Group.format_commands`` spacing allowance: limit = width - 6 - name.
 _HELP_COLUMN_ALLOWANCE = 6
 
-GUARD_HOOK_INSTALL_NAME: Final = "guard-hook-install"
-GUARD_HOOK_INSTALL_COMMAND: Final = f"cw {GUARD_HOOK_INSTALL_NAME}"
-GUARD_GIT_STASH_NAME: Final = "guard-git-stash"
-GUARD_GIT_STASH_COMMAND: Final = f"cw {GUARD_GIT_STASH_NAME}"
+# Worker guard hooks removed by #4596 (RFC 0028 G1). Settings files written by an
+# older cw still name them, so each stays a hidden no-op command
+# (``cw.cli.retired_guards``), and ``cw.spawn_hooks`` still counts them as cw's.
+RETIRED_GUARD_NAMES: Final = (
+    "background-tool-guard-pre",
+    "guard-busy-wait",
+    "guard-cwd",
+    "guard-git-stash",
+    "guard-hook-install",
+    "guard-host-kill",
+)
 
 
 def truncate_short_help(text: str, limit: int) -> str:
@@ -61,13 +68,15 @@ class LazyCommand(NamedTuple):
     """``cmd.get_short_help_str(10**6)``: first sentence, untruncated."""
     also_import: tuple[str, ...] = ()
     """Modules that register sub-commands onto this command from outside it."""
+    hidden: bool = False
+    """The command's own ``hidden``: left out of ``--help`` and completion."""
 
 
 LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
     "agent-spawn-pre": LazyCommand(
         "cw.cli.agent_spawn_stamp",
         "agent_spawn_pre",
-        "Apply the spawn-shape policy, then mark the spawn unresolved.",
+        "Mark a sub-agent spawn unresolved.",
     ),
     "agent-spawn-verify": LazyCommand(
         "cw.cli.agent_spawn_verify",
@@ -75,14 +84,10 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "Verify an async subagent spawn actually produced a transcript.",
     ),
     "background-tool-guard-pre": LazyCommand(
-        "cw.cli.background_tool_guard_pre",
+        "cw.cli.retired_guards",
         "background_tool_guard_pre",
-        "Refuse a backgrounded Bash call or a Monitor call in a headless worker.",
-    ),
-    "bg": LazyCommand(
-        "cw.cli.sessions",
-        "bg",
-        "Background the current session (auto-handoff).",
+        "Retired (#4596): does nothing and exits 0.",
+        hidden=True,
     ),
     "board": LazyCommand(
         "cw.cli.maintenance",
@@ -112,12 +117,7 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "cw.cli.config_cmds",
         "config_group",
         "Show or manage configuration.",
-        also_import=("cw.cli.lane_set",),
-    ),
-    "daemon": LazyCommand(
-        "cw.cli.sessions",
-        "daemon",
-        "Deprecated no-op — emits a notice and exits.",
+        also_import=("cw.cli.lane_set", "cw.cli.config_stops"),
     ),
     "dev-queue": LazyCommand(
         "cw.cli.dev_queue._group",
@@ -128,11 +128,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "cw.cli.maintenance",
         "doctor",
         "Run environment preflight checks and print a health report.",
-    ),
-    "done": LazyCommand(
-        "cw.cli.sessions",
-        "done",
-        "Mark a session as completed (not resumable).",
     ),
     "event": LazyCommand(
         "cw.cli.queues",
@@ -145,30 +140,45 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "Set or show what this session is working on.",
     ),
     "guard-busy-wait": LazyCommand(
-        "cw.cli.guard_busy_wait",
+        "cw.cli.retired_guards",
         "guard_busy_wait",
-        "Block a Bash tool call that is busy-waiting rather than doing work.",
+        "Retired (#4596): does nothing and exits 0.",
+        hidden=True,
     ),
     "guard-cwd": LazyCommand(
-        "cw.cli.guard",
+        "cw.cli.retired_guards",
         "guard_cwd",
-        "Block a Bash tool call when the worker cwd is the operator main checkout.",
+        "Retired (#4596): does nothing and exits 0.",
+        hidden=True,
     ),
-    GUARD_GIT_STASH_NAME: LazyCommand(
-        "cw.cli.guard_git_stash",
+    "guard-git-stash": LazyCommand(
+        "cw.cli.retired_guards",
         "guard_git_stash",
-        "Refuse bare git stash, stash pop and other shared-stack stash use from a "
-        "headless worker's Bash call.",
+        "Retired (#4596): does nothing and exits 0.",
+        hidden=True,
     ),
-    GUARD_HOOK_INSTALL_NAME: LazyCommand(
-        "cw.cli.guard_hook_install",
+    "guard-hook-install": LazyCommand(
+        "cw.cli.retired_guards",
         "guard_hook_install",
-        "Refuse pre-commit install or uninstall from a headless worker's Bash call.",
+        "Retired (#4596): does nothing and exits 0.",
+        hidden=True,
+    ),
+    "guard-host-kill": LazyCommand(
+        "cw.cli.retired_guards",
+        "guard_host_kill",
+        "Retired (#4596): does nothing and exits 0.",
+        hidden=True,
     ),
     "guide": LazyCommand(
         "cw.cli.sessions",
         "guide",
         "Print the cw operator guide (how to drive a sprint with cw).",
+    ),
+    "guided": LazyCommand(
+        "cw.cli.guided",
+        "guided",
+        "Resume and dedupe helpers for the /guided-issue skill.",
+        also_import=("cw.cli.guided_offer",),
     ),
     "init": LazyCommand(
         "cw.cli.maintenance",
@@ -186,6 +196,11 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "list_sessions",
         "List all sessions across clients.",
     ),
+    "migrate-sessions": LazyCommand(
+        "cw.cli.sessions",
+        "migrate_sessions",
+        "Preview or confirm retirement of legacy interactive sessions.",
+    ),
     "operator-channel": LazyCommand(
         "cw.cli.channels",
         "operator_channel",
@@ -199,10 +214,7 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
     "orchestrator-start": LazyCommand(
         "cw.cli.orchestrate",
         "orchestrator_start",
-        (
-            "Spawn a long-running cw orchestrator session driven by the"
-            " cw-operator channel."
-        ),
+        "Spawn a cw orchestrator with channel or plugin monitor delivery.",
     ),
     "outbox": LazyCommand(
         "cw.cli.outbox",
@@ -256,11 +268,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "result",
         "Validate AutoDevResult sentinels, and emit them onto a session.",
     ),
-    "resume": LazyCommand(
-        "cw.cli.sessions",
-        "resume",
-        "Resume a backgrounded session.",
-    ),
     "review": LazyCommand(
         "cw.cli.review._group",
         "review",
@@ -277,6 +284,11 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "Inspect cw session state.",
         also_import=("cw.cli.session_prune", "cw.cli.session_send"),
     ),
+    "session-channel": LazyCommand(
+        "cw.cli.channels",
+        "session_channel",
+        "Session channel: the calling session's inbox over MCP.",
+    ),
     "signal-park": LazyCommand(
         "cw.cli.signal_park",
         "signal_park",
@@ -287,6 +299,11 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "signal_stop",
         "Emit SESSION_COMPLETED on a Stop hook fire.",
     ),
+    "skills": LazyCommand(
+        "cw.cli.skills",
+        "skills_group",
+        "Install cw's bundled skills into ~/.claude.",
+    ),
     "spawn": LazyCommand(
         "cw.cli.spawn",
         "spawn",
@@ -296,11 +313,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "cw.cli.sprint",
         "sprint",
         "RFC -> GitHub sprint block: plan, then apply.",
-    ),
-    "start": LazyCommand(
-        "cw.cli.sessions",
-        "start",
-        "Start or resume a Claude Code session for a client.",
     ),
     "status": LazyCommand(
         "cw.cli.sessions",
@@ -325,6 +337,11 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "ticket_group",
         "Snapshot a ticket into the digest-keyed store.",
     ),
+    "up": LazyCommand(
+        "cw.cli.up",
+        "up",
+        "Run the dispatch loop and both channel servers in the foreground.",
+    ),
     "upgrade-workers": LazyCommand(
         "cw.cli.maintenance",
         "upgrade_workers",
@@ -334,11 +351,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "cw.cli.usage_report",
         "usage_report",
         "Report token spend by model and by stage over recorded usage.",
-    ),
-    "watch": LazyCommand(
-        "cw.cli.sessions",
-        "watch",
-        "Live flat-table work board (sessions + dev-queue tickets).",
     ),
     "watchdog": LazyCommand(
         "cw.cli.watchdog",
@@ -399,12 +411,12 @@ class LazyGroup(click.Group):
         self._resolved.add(cmd_name)
 
     def _listed_names(self, ctx: click.Context) -> list[str]:
-        """Names shown in help and completion: mapped, or eager and visible."""
-        return [
-            name
-            for name in self.list_commands(ctx)
-            if name in self.lazy_commands or not self.commands[name].hidden
-        ]
+        """Visible names for help and completion, read without an import."""
+        return [name for name in self.list_commands(ctx) if not self._is_hidden(name)]
+
+    def _is_hidden(self, name: str) -> bool:
+        spec = self.lazy_commands.get(name)
+        return spec.hidden if spec is not None else self.commands[name].hidden
 
     def _summary(self, name: str, limit: int) -> str:
         spec = self.lazy_commands.get(name)

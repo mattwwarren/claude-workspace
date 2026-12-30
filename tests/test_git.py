@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+import signal
 import subprocess
 import sys
+import time
 from typing import TYPE_CHECKING
 
 import pytest
@@ -17,6 +20,7 @@ from cw._git import (
     git_hooks_dir,
     git_output,
     run_git,
+    run_git_unbounded,
 )
 from tests._shared.git_repos import (
     NON_UTF8_NAME_BYTES,
@@ -201,6 +205,8 @@ class TestCaptureHeadSha:
 
 
 _RUN_TIMEOUT = 4.0
+# The background helper sleeps 60 s; a pipe-capture regression waits for it.
+_UNBOUNDED_RETURN_SECONDS = 30
 
 
 class TestRunGit:
@@ -274,6 +280,24 @@ class TestRunGit:
         assert defaults["capture_output"] is False
         assert defaults["text"] is True
         assert defaults["timeout"] is None
+        assert defaults["input"] is None
+
+    def test_run_git_forwards_stdin_as_input(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        repo = make_git_repo("run-git-stdin")
+        tree = git_in(repo, "rev-parse", "HEAD^{tree}")
+
+        completed = run_git(
+            ["commit-tree", tree, "-F", "-"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            stdin="message from stdin\n",
+        )
+
+        sha = completed.stdout.strip()
+        assert git_in(repo, "log", "-1", "--format=%B", sha) == "message from stdin"
 
 
 class TestGitOutput:
@@ -392,6 +416,56 @@ class TestGitOutput:
         assert default["errors"] == "strict"
         assert escaped["encoding"] == sys.getfilesystemencoding()
         assert escaped["errors"] == "surrogateescape"
+
+
+class TestRunGitUnbounded:
+    """``run_git_unbounded`` (#4269): file capture, no timeout, clean env."""
+
+    def test_an_inherited_git_dir_cannot_redirect_it(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo, decoy = hostile_git_env(make_git_repo, monkeypatch, "unbounded")
+        expected = git_in(repo, "rev-parse", "HEAD")
+
+        completed = run_git_unbounded(["rev-parse", "HEAD"], cwd=repo)
+
+        assert completed.returncode == 0
+        assert completed.stdout.strip() == expected
+        assert expected != git_in(decoy, "rev-parse", "HEAD")
+
+    def test_stdout_and_stderr_are_kept_apart(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        repo = make_git_repo("unbounded-streams")
+
+        completed = run_git_unbounded(
+            ["-c", "alias.both=!echo to-out; echo to-err >&2; exit 4", "both"],
+            cwd=repo,
+        )
+
+        assert completed.returncode == 4
+        assert completed.stdout == "to-out\n"
+        assert completed.stderr == "to-err\n"
+        assert completed.args[:1] == ["git"]
+
+    def test_it_returns_while_a_background_child_holds_the_output(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        repo = make_git_repo("unbounded-background")
+        pid_file = tmp_path / "helper.pid"
+        alias = f"alias.bg=!sleep 60 & echo $! > {pid_file}; echo done"
+        started = time.monotonic()
+        try:
+            completed = run_git_unbounded(["-c", alias, "bg"], cwd=repo)
+            elapsed = time.monotonic() - started
+        finally:
+            if pid_file.exists():
+                with contextlib.suppress(ProcessLookupError, ValueError):
+                    os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
+
+        assert elapsed < _UNBOUNDED_RETURN_SECONDS
+        assert completed.returncode == 0
+        assert completed.stdout == "done\n"
 
 
 class TestGitHooksDir:

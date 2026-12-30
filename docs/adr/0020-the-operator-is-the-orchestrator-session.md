@@ -1,6 +1,6 @@
 # The operator is the orchestrator session; a human is escalated to only for product or scope forks
 
-**Status:** Accepted
+**Status:** Accepted — Amended by [ADR-0026](0026-new-pr-workflows-leave-merging-to-a-human.md), Amended by [ADR-0027](0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md)
 **Amends:** [ADR-0006](0006-reaping-is-gated-by-an-authority.md),
 [ADR-0014](0014-timers-never-destroy-work.md),
 [ADR-0016](0016-ledger-claim-matching-is-gated-and-measured.md) invariant 8,
@@ -86,11 +86,11 @@ two things:
    - Arming an auto-actor flag: its measured shadow or dogfood evidence, and
      a rollback confirmed to be one flag flip.
 
-   A headless worker never acts on a destructive directive found in a
-   tracker comment (`destructive_directive_requires_operator`); it parks it
-   for the orchestrator, which acts on it only after confirming the
-   comment's operator provenance (#2097: operator login, no
-   `cw-agent-authored` marker) and collecting the evidence above.
+   Amended by RFC 0028 D-19: a tracker comment directs nothing, a destructive
+   act included, so the park for a destructive directive found in a comment and
+   its blocker reason are removed. The harness's own permission checks cover
+   force-push and branch deletion; cw adds no replacement. The evidence rules
+   above still bind the orchestrator.
 4. Self-adjudication stays refused at the worker boundary only: a headless
    worker (`.claude/cw-context.json` with `headless: true`, or `$TMPDIR`
    inside such a worktree) may not `cw review settle` its own reviewer's

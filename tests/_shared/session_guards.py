@@ -75,13 +75,17 @@ def _guard_no_real_claude_projects_writes() -> Iterator[None]:
     suspect = {name for name in leaked if "tmp-pytest" in name or "pytest-of" in name}
     other = leaked - suspect
     if other:
-        warnings.warn(
-            f"New entries appeared under the real {real_projects} during the "
-            f"test session that don't match the known GH #1736 leak "
-            f"signature: {sorted(other)}. Not failing the suite on these since "
-            "concurrent Claude Code activity routinely writes here.",
-            stacklevel=2,
-        )
+        # Advisory by design: keep it a plain warning even under a suite-wide
+        # ``error`` filter, since a concurrent session's write is not a failure (#4350).
+        with warnings.catch_warnings():
+            warnings.simplefilter("default")
+            warnings.warn(
+                f"New entries appeared under the real {real_projects} during the "
+                f"test session that don't match the known GH #1736 leak "
+                f"signature: {sorted(other)}. Not failing the suite on these since "
+                "concurrent Claude Code activity routinely writes here.",
+                stacklevel=2,
+            )
     assert not suspect, (
         f"Test suite leaked directories into the REAL {real_projects} "
         f"(GH #1736): {sorted(suspect)}. A test reached the real home "

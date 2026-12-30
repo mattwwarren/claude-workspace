@@ -25,7 +25,7 @@ released through ``_approve_ticket_locked``'s #968 same-stage requeue: the
 row-path approval stamped there lets the re-dispatched plan stage pass
 Checkpoint 1 and run Plan Quality Review (the ambiguity scan already ran in
 the round that parked), which can still park the plan. A reviewed plan advances
-to IMPL directly, as before. The plan-of-record read (``gh``/``git``) runs in
+to IMPL directly, as before. The plan-of-record read (files, sometimes ``git``) runs in
 a lockless pre-pass, never under ``sessions_lock`` (#2545; see
 :mod:`cw.reconcile.gate_plan_probes`).
 
@@ -80,15 +80,22 @@ from cw.dev_queue import (
     _marker_version,
     _newest_by_created_at,
     _plan_body_signoff_ok,
-    _tracker_allows_github_fetch,
     dev_queue_lock,
     load_dev_queue,
     save_dev_queue,
 )
+from cw.dev_queue.approval import STAGE_STOP_HELD_KEY, next_stage_stopped
+from cw.dev_queue.plan_ledger_gate import (
+    PLAN_LEDGER_PENDING_KEY,
+    plan_lane_clears_ledger,
+    plan_ledger_holds,
+    plan_ledger_pending,
+)
 from cw.events import record_event
-from cw.exceptions import CwError
-from cw.gh import fetch_approved_plan_comment
+from cw.exceptions import ApproveGateError, CwError
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
+from cw.models.gate_release import GateRelease
+from cw.plan_copy import read_plan_copy
 from cw.queue_rows import resolve_hold_finalize
 from cw.reconcile.gate_plan_probes import PlanProbeUnavailableError, lookup_plan_probe
 from cw.reconcile.gate_predicates import (
@@ -105,12 +112,6 @@ from cw.reconcile.gate_predicates import (
     _review_tier_verified,
     _row_eligible,
 )
-from cw.reconcile.gate_recipe_comments import (
-    defer_gate_recipe_comment_jobs,
-    post_auto_adopt_comment,
-    post_auto_approve_comment,
-)
-from cw.worktree import _git_dir
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -123,7 +124,6 @@ if TYPE_CHECKING:
         Session,
         TicketTask,
     )
-    from cw.reconcile.deferred import DeferredReconcileJobs
     from cw.reconcile.gate_plan_probes import PlanBodySource, PlanProbes
 
 _log = logging.getLogger(__name__)
@@ -260,6 +260,17 @@ def _finalize_hold_armed(
     return resolve_hold_finalize(task, clients, config) is not None
 
 
+def _ledger_strands(task: TicketTask, clients: dict[str, ClientConfig]) -> bool:
+    """True iff the ledger holds *task* on a lane that cannot clear it.
+
+    Such a row is skipped by the act phase, so routing must page for it.
+    """
+    if not plan_ledger_pending(task):
+        return False
+    client = clients.get(task.client)
+    return client is None or not plan_lane_clears_ledger(task, client)
+
+
 def gate_recipe_will_release(
     task: TicketTask,
     last_result: dict[str, object] | None,
@@ -297,6 +308,8 @@ def gate_recipe_will_release(
             and _row_eligible(task, Stage.PLAN)
             and _plan_predicate_holds(plan_snapshot, task)
             and _recipe_gate_open(config, task, clients, RECIPE_AUTO_ADOPT_PLAN)
+            and not _ledger_strands(task, clients)
+            and not next_stage_stopped(task, clients.get(task.client))
         )
     return False
 
@@ -304,31 +317,19 @@ def gate_recipe_will_release(
 def _plan_of_record_body(
     task: TicketTask, client_cfg: ClientConfig | None
 ) -> str | None:
-    """Return the plan-of-record body, tracker-first with a `.cw/plan.md` fallback.
+    """The plan-of-record body: the worktree's ``.cw/plan.md``, then cw's copy.
 
-    Why tracker-first (opposite of local_runner.build_task_message's
-    .cw-first order): that function fills a local cache for Stage-2 task
-    prompts; this gate checks *current* approval freshness, for which the
-    tracker is the authoritative, freshest source. The GitHub-only tracker
-    read is skipped when ``_tracker_allows_github_fetch`` says the client's
-    tracker is positively non-GitHub (a ``gh`` call against a Linear id can
-    only fail, and every reconcile tick would pay for it, #1906). Falls back
-    to the worktree's ``.cw/plan.md`` via ``_local_plan_body`` -- which
-    resolves the real branch-derived worktree for dispatch-driven rows whose
-    ``worktree_path`` is never stamped -- only when the tracker read returns
-    None. Every miss or read failure degrades to None rather than
-    propagating: an unhandled exception here would abort the entire
-    reconcile tick, including the unrelated auto_approve_clean_review recipe
-    processed in the same run_gate_recipes() call. Runs gh/git, so it is
-    called only from the lockless :func:`capture_plan_probes` (#2545).
+    The copy is read when the file is missing or not signed off, so this agrees
+    with ``lifecycle._plan_is_reviewed``. A ticket comment is never read (#4654).
+    Every miss degrades to None rather than raising, which would abort the
+    whole reconcile tick. The worktree lookup can run git, so this is called only
+    from the lockless :func:`capture_plan_probes` (#2545).
     """
-    if _tracker_allows_github_fetch(client_cfg):
-        # No client -> ambient CWD, same fail-open polarity as the tracker check.
-        cwd = _git_dir(client_cfg) if client_cfg is not None else None
-        body = fetch_approved_plan_comment(task.ticket_id, cwd=cwd)
-        if body is not None:
-            return body
-    return _local_plan_body(task, client_cfg)
+    body = _local_plan_body(task, client_cfg)
+    if body is not None and _plan_body_signoff_ok(body):
+        return body
+    copy = read_plan_copy(task)
+    return body if copy is None else copy
 
 
 def _adoptable_plan_snapshot(
@@ -352,9 +353,9 @@ def _clean_plan_snapshot(
     advances to IMPL, and any other plan goes back to PLAN through the #968
     same-stage requeue for Plan Quality Review. Both markers are read from
     the SAME body (R2 — there is exactly one ``body`` variable in scope, so
-    same-source is structural); a union across tracker + `.cw/plan.md` is
+    same-source is structural); a union across `.cw/plan.md` + cw's copy is
     impossible by construction. The raw plan body is never placed in the
-    snapshot, the event payload, or the audit comment.
+    snapshot, the event payload, or the row's release record.
     """
     reviewed = body is not None and _plan_body_signoff_ok(body)
     snapshot[_SNAPSHOT_KEY_REVIEWED] = reviewed
@@ -478,7 +479,9 @@ def _detect_auto_adopt_plan(
             continue
         if task.gate_recipe_failed_at is not None:
             continue
-        if not _row_eligible(task, Stage.PLAN):
+        if not _row_eligible(task, Stage.PLAN) or next_stage_stopped(
+            task, clients.get(task.client)
+        ):
             continue
         if task.session_id is None:
             continue
@@ -521,7 +524,7 @@ def capture_plan_probes(
 
     Re-runs the plan detect with *probes*' capture as the body source, so the
     live read happens only for a row the detect would act on, by construction.
-    The candidates are discarded; *probes* keeps the bodies. Runs gh/git:
+    The candidates are discarded; *probes* keeps the bodies. Can run git:
     never call it with ``sessions_lock`` held.
     """
     live = partial(
@@ -635,12 +638,31 @@ def _handle_gate_recipe_approve_failure(
     _stamp_gate_recipe_failure(task.ticket_id, task.client, now=now)
 
 
+def _emit_approve_held(task: TicketTask, session: Session, recipe: str) -> None:
+    """Correct an already-durable GATE_AUTO_APPROVED an operator hold declined.
+
+    Nothing was mutated and nothing is broken, so no failure latch is stamped.
+    """
+    _log.info(
+        "gate_recipe_approve_held ticket=%s client=%s", task.ticket_id, task.client
+    )
+    record_event(
+        OrchestratorEventType.GATE_AUTO_APPROVE_HELD,
+        {
+            "ticket_id": task.ticket_id,
+            "client": task.client,
+            "lane": task.lane,
+            "session_id": session.id,
+            "recipe": recipe,
+        },
+        correlation_id=task.ticket_id,
+    )
+
+
 def _act_auto_approve_review(
     candidates: list[GateRecipeCandidate],
     *,
     now: datetime,
-    clients: dict[str, ClientConfig] | None = None,
-    deferred: DeferredReconcileJobs,
 ) -> list[str]:
     """Act phase: re-validate under lock, emit, then approve via the primitive.
 
@@ -653,10 +675,9 @@ def _act_auto_approve_review(
     mutation, then the lock-free :func:`_approve_ticket_locked` advances the
     gate exactly as a human ``approve_ticket`` call would. Event payload
     sources come from the re-loaded row/session, never the (possibly stale)
-    detect-time candidate. The audit comment is queued on *deferred*, the
-    caller's post-lock sink, and posted after ``reconcile()`` releases
-    ``sessions_lock`` (#1232), best-effort — a comment-write failure never
-    undoes the approve.
+    detect-time candidate. The approval's own save records the same values on
+    the row as a :class:`GateRelease` (#4605). Nothing is posted: the ticket's
+    next session mentions the release.
 
     A third outcome exists alongside "approved" and "raised" (RFC 0011 A3,
     #1160): the row may carry an armed proactive finalize hold, in which case
@@ -665,7 +686,7 @@ def _act_auto_approve_review(
     ``finalize_held=True``. That is not a failure, so it does not stamp the
     ``gate_recipe_failed_at`` latch; but ``GATE_AUTO_APPROVED`` is already
     durable by then, so a ``GATE_AUTO_APPROVE_HELD`` correction is emitted and
-    the ticket is neither reported approved nor commented on.
+    the ticket is not reported approved and the row records no release.
 
     Only a hold armed inside the detect→act race reaches this branch: detect
     skips a row whose hold is already armed (:func:`_finalize_hold_armed`).
@@ -678,12 +699,6 @@ def _act_auto_approve_review(
     # that happen to share a ticket_id collide and silently drop one.
     by_key = {(c.ticket_id, c.client): c for c in candidates}
     approved: list[str] = []
-    # (ticket_id, client, snapshot): client name is carried across the
-    # dev_queue_lock boundary so the R7 dangling check runs against this
-    # tick's `clients` snapshot when the comment is queued rather than the
-    # detect-time candidate, matching how every other field here is
-    # re-validated rather than taken from detect-time state (GitHub #1279).
-    comment_jobs: list[tuple[str, str, dict[str, object], str]] = []
     with dev_queue_lock():
         # Loaded once: dev_queue_lock() is the exclusive writer lock for this
         # file, so no concurrent process can change it mid-loop, and every
@@ -726,7 +741,16 @@ def _act_auto_approve_review(
                 # newer AWAITING_OPERATOR_SIGNOFF duplicate and clear a signoff
                 # gate this recipe never checked.
                 result = _approve_ticket_locked(
-                    task.ticket_id, task.client, resolved_task=task
+                    task.ticket_id,
+                    task.client,
+                    resolved_task=task,
+                    release=GateRelease(
+                        recipe=RECIPE_AUTO_APPROVE_REVIEW,
+                        from_stage=Stage.REVIEW,
+                        session_id=session.id,
+                        predicate_snapshot=snapshot,
+                        released_at=now,
+                    ),
                 )
             except CwError as exc:
                 _handle_gate_recipe_approve_failure(
@@ -739,33 +763,42 @@ def _act_auto_approve_review(
                 # nothing is broken, so no failure latch is stamped -- but the
                 # already-durable GATE_AUTO_APPROVED needs a correction, or it
                 # stands alone on the operator channel as a false "approved".
-                _log.info(
-                    "gate_recipe_approve_held ticket=%s client=%s",
-                    task.ticket_id,
-                    task.client,
-                )
-                record_event(
-                    OrchestratorEventType.GATE_AUTO_APPROVE_HELD,
-                    {
-                        "ticket_id": task.ticket_id,
-                        "client": task.client,
-                        "lane": task.lane,
-                        "session_id": session.id,
-                        "recipe": RECIPE_AUTO_APPROVE_REVIEW,
-                    },
-                    correlation_id=task.ticket_id,
-                )
+                _emit_approve_held(task, session, RECIPE_AUTO_APPROVE_REVIEW)
                 continue
             approved.append(task.ticket_id)
-            comment_jobs.append((task.ticket_id, task.client, snapshot, session.id))
-    defer_gate_recipe_comment_jobs(
-        comment_jobs,
-        clients,
-        post_auto_approve_comment,
-        recipe=RECIPE_AUTO_APPROVE_REVIEW,
-        deferred=deferred,
-    )
     return approved
+
+
+def _ledger_snapshot(
+    task: TicketTask,
+    clients: dict[str, ClientConfig] | None,
+    snapshot: dict[str, object],
+) -> dict[str, object] | None:
+    """*snapshot*, marked when the ledger holds the row; None when it is stranded.
+
+    ``plan_reviewed`` keeps its value: ``_approve_ticket_locked`` consults the
+    ledger itself and requeues PLAN. A stranded row (reviewed plan, lane that
+    cannot clear the ledger) gets no event, mutation or failure latch.
+    """
+    client = clients.get(task.client) if clients else None
+    try:
+        held = (
+            plan_ledger_holds(
+                task,
+                client,
+                reviewed=lambda: snapshot.get(_SNAPSHOT_KEY_REVIEWED) is True,
+            )
+            if client is not None
+            else plan_ledger_pending(task)
+        )
+    except ApproveGateError:
+        _log.warning(
+            "gate_recipe_plan_ledger_stranded ticket_id=%s client=%s",
+            task.ticket_id,
+            task.client,
+        )
+        return None
+    return {**snapshot, PLAN_LEDGER_PENDING_KEY: True} if held else snapshot
 
 
 def _act_auto_adopt_plan(
@@ -773,7 +806,6 @@ def _act_auto_adopt_plan(
     *,
     now: datetime,
     clients: dict[str, ClientConfig] | None = None,
-    deferred: DeferredReconcileJobs,
 ) -> list[str]:
     """Act phase for auto_adopt_clean_plan: in-memory re-check, emit, approve.
 
@@ -788,19 +820,14 @@ def _act_auto_adopt_plan(
     comment can change between capture and act; that window is bounded by
     the 120 s probe age plus the lock wait, and a later change is picked up
     on the next tick. ``candidate.evidence`` (the detect-time
-    snapshot) is reused directly as the event's ``predicate_snapshot`` and
-    the audit-comment source, and its ``plan_reviewed`` value selects the
-    release path: advance to IMPL, or the #968 requeue back to PLAN. As
-    there, the audit comment is queued on *deferred* and posted after the
-    lock releases (#1232).
+    snapshot) is reused directly as the ``predicate_snapshot`` of the event and
+    of the row's release record, and its ``plan_reviewed`` value selects the
+    release path: advance to IMPL, or the #968 requeue back to PLAN.
     """
     if not candidates:
         return []
     by_key = {(c.ticket_id, c.client): c for c in candidates}
     approved: list[str] = []
-    # (ticket_id, client, snapshot): see _act_auto_approve_review for why the
-    # client name is deferred across the lock boundary (GitHub #1279 R7).
-    comment_jobs: list[tuple[str, str, dict[str, object], str]] = []
     with dev_queue_lock():
         # Both loaded once, unlike the sibling _act_auto_approve_review (which
         # reloads state per candidate): that function re-derives a fresh
@@ -826,7 +853,9 @@ def _act_auto_adopt_plan(
             gate_snapshot = _plan_gate_snapshot(session.last_result)
             if gate_snapshot is None or not _plan_predicate_holds(gate_snapshot, task):
                 continue
-            snapshot = candidate.evidence
+            snapshot = _ledger_snapshot(task, clients, candidate.evidence)
+            if snapshot is None:
+                continue
             record_event(
                 OrchestratorEventType.GATE_AUTO_APPROVED,
                 {
@@ -851,26 +880,29 @@ def _act_auto_adopt_plan(
                 # trigger a second live _plan_is_reviewed() fetch. True
                 # advances a reviewed plan to IMPL; False sends an unreviewed
                 # one back to PLAN for Plan Quality Review.
-                _approve_ticket_locked(
+                result = _approve_ticket_locked(
                     task.ticket_id,
                     task.client,
                     resolved_task=task,
                     plan_reviewed=snapshot.get(_SNAPSHOT_KEY_REVIEWED) is True,
+                    release=GateRelease(
+                        recipe=RECIPE_AUTO_ADOPT_PLAN,
+                        from_stage=Stage.PLAN,
+                        session_id=session.id,
+                        predicate_snapshot=snapshot,
+                        released_at=now,
+                    ),
                 )
             except CwError as exc:
                 _handle_gate_recipe_approve_failure(
                     task, session, RECIPE_AUTO_ADOPT_PLAN, exc, now=now
                 )
                 continue
+            if result.get(STAGE_STOP_HELD_KEY):
+                # #4420: a stop added since detect declined the approve.
+                _emit_approve_held(task, session, RECIPE_AUTO_ADOPT_PLAN)
+                continue
             approved.append(task.ticket_id)
-            comment_jobs.append((task.ticket_id, task.client, snapshot, session.id))
-    defer_gate_recipe_comment_jobs(
-        comment_jobs,
-        clients,
-        post_auto_adopt_comment,
-        recipe=RECIPE_AUTO_ADOPT_PLAN,
-        deferred=deferred,
-    )
     return approved
 
 
@@ -878,7 +910,6 @@ def run_gate_recipes(
     *,
     now: datetime,
     config: OrchestratorConfig,
-    deferred: DeferredReconcileJobs,
     plan_probes: PlanProbes | None,
 ) -> list[str]:
     """Run all enabled gate recipes for one reconcile tick.
@@ -891,8 +922,7 @@ def run_gate_recipes(
     ``run_concierge_recoveries``). Safe to call while the caller already holds
     ``sessions_lock`` — this function only acquires ``dev_queue_lock`` per act
     phase, never ``sessions_lock`` itself. It runs no subprocess under that
-    lock: each released ticket's audit comment is queued on *deferred*, the
-    caller's post-lock sink, and posted after the lock releases (#1232), and
+    lock: a release is recorded on the row and posts nothing (#4605), and
     plan bodies come from *plan_probes*, captured before the lock (#2545).
     It has no default, so no caller falls back to a live read by omission;
     ``None`` skips every plan candidate this tick (review is unaffected).
@@ -915,8 +945,6 @@ def run_gate_recipes(
     approved = _act_auto_approve_review(
         _detect_auto_approve_review(state, tasks, clients=clients, config=config),
         now=now,
-        clients=clients,
-        deferred=deferred,
     )
     approved += _act_auto_adopt_plan(
         _detect_auto_adopt_plan(
@@ -928,6 +956,5 @@ def run_gate_recipes(
         ),
         now=now,
         clients=clients,
-        deferred=deferred,
     )
     return approved

@@ -6,13 +6,11 @@ capture, role selection, prompts), the reviewer document parser, consolidation
 and :func:`synthesize_codex_review_result`. Only the role runner is Claude's
 own (:mod:`cw.claude_review._roles`).
 
-Three things differ from a codex pass:
+Two things differ from a codex pass:
 
 - The diff base is ``base_ref`` when given (the convergence ledger's pinned
   ``diff_base``, the merge-base with the default branch, #2800), while
   ``default_branch`` still feeds scope measurement.
-- No codex capability probe runs: Claude's ``Read``/``Grep``/``Glob`` reach the
-  worktree by construction, so a fixed capable verdict is supplied.
 - Every blocker's ``details`` starts ``backend=claude; `` and a rendered
   verdict is titled ``## Claude Review Verdict``, so a Claude failure is never
   read as a codex one.
@@ -27,14 +25,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 
 from cw.claude_review._roles import run_claude_roles
-from cw.codex_review._capability import _CodexFilesystemCapability, _CodexFingerprint
-from cw.codex_review._const import (
-    BACKEND_DOWN_REASONS,
-    CODEX_REVIEW_WORKTREE_MUTATED,
-)
+from cw.codex_review._const import BACKEND_DOWN_REASONS
 from cw.codex_review._context import _prepare_review_pass
 from cw.codex_review._shard import ReviewInputTooLargeError
 from cw.codex_review._verdict import make_codex_blocked, synthesize_codex_review_result
+from cw.read_only_guard import SNAPSHOT_FAILED, TurnOwner
 from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT
 
 if TYPE_CHECKING:
@@ -60,20 +55,6 @@ CLAUDE_BACKEND_DETAILS_PREFIX = "backend=claude; "
 #: (``cw review confirm`` and the codex-lane gate both build ``<prefix><sid>``).
 CONFIRM_SESSION_ID_PREFIX = "confirm-"
 
-# Recorded on the verdict the same way a probed codex verdict is. Built from
-# the real fields; the fingerprint names the backend so it never matches a
-# cached codex verdict.
-_CLAUDE_CAPABILITY = _CodexFilesystemCapability(
-    capable=True,
-    reason=None,
-    fingerprint=_CodexFingerprint(
-        cli_version=None,
-        platform="claude",
-        install_type="claude",
-        sandbox_mode="claude-tools",
-    ),
-)
-
 
 class ClaudeReviewRound(NamedTuple):
     """One Claude pass: the result, its verdict, and whether the backend was down."""
@@ -90,12 +71,17 @@ def _backend_down(
 
     A timeout or a ``budget_exhausted`` skip is not an outage: the backend
     may be healthy and merely slow, and neither counts toward the
-    consecutive-outage cap.
+    consecutive-outage cap. Nor is a role the read-only guard did not launch
+    because its before-snapshot failed (#4249): its ``codex_error`` names a
+    local git read, not the backend.
     """
     return (
         not documents
         and bool(failures)
-        and all(failure.reason in BACKEND_DOWN_REASONS for failure in failures)
+        and all(
+            failure.reason in BACKEND_DOWN_REASONS and failure.detail != SNAPSHOT_FAILED
+            for failure in failures
+        )
     )
 
 
@@ -138,6 +124,7 @@ def run_claude_review(
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
     tolerated: frozenset[str] = frozenset(),
     base_branch: str,
+    recovery_refs: list[str] | None = None,
 ) -> ClaudeReviewRound:
     """Run one full Claude review pass (no fix loop) and synthesize the result.
 
@@ -145,17 +132,22 @@ def run_claude_review(
     it (``config_branch``). *base_branch* is the merge target the diff and scope
     measurement use (the row's base, RFC 0020 S3b).
 
-    *tolerated* (#3693) is forwarded to the per-role mutation check; an empty
-    set changes nothing.
+    *tolerated* (#3693) is forwarded to the per-role read-only guard; an empty
+    set changes nothing. *recovery_refs*, when given, receives every ref the
+    guard pins while restoring a role's write (#4249).
 
     *settled_suppression* is forwarded to
     :func:`synthesize_codex_review_result`: the codex-lane gate passes the
     convergence ledger's ``suppress_settled`` so the round's result and verdict
     agree with the ledger's settled findings. ``None`` changes nothing.
 
-    A role that mutated the worktree (G4) short-circuits synthesis: the round
-    is a ``CODEX_REVIEW_WORKTREE_MUTATED`` block with ``retry_eligible=False``,
-    no verdict, and ``backend_down=False``. The worktree is left as found.
+    A role the read-only guard refused (G4, #4249) short-circuits synthesis:
+    the round is a block with that refusal's reason
+    (``CODEX_REVIEW_WORKTREE_MUTATED`` for an observed change,
+    ``read_only_role_wrote`` for an unverifiable after-state),
+    ``retry_eligible=False``, no verdict, and ``backend_down=False``. An
+    attributable write was pinned under ``refs/cw/read-only-role-writes/`` and
+    reset; anything else is left as found.
 
     *resolution* (#2980) makes the pass a conflict-resolution round over that
     spec. The resolution diff plus the branch's hunks in the files it touches
@@ -172,9 +164,6 @@ def run_claude_review(
         worktree,
         base_ref or base_branch,
         config_branch=default_branch,
-        runner=None,
-        session_id=session_id,
-        capability=_CLAUDE_CAPABILITY,
         backend="claude",
         resolution=resolution,
         snapshots=snapshots,
@@ -188,13 +177,15 @@ def run_claude_review(
         model=model,
         wall_clock_budget_seconds=wall_clock_budget_seconds,
         session_id=session_id,
-        tolerated=tolerated,
+        owner=TurnOwner.for_task(
+            task, tolerated=tolerated, recovery_refs=recovery_refs
+        ),
     )
     if outcome.mutation is not None:
         blocked = make_codex_blocked(
             ticket_id=task.ticket_id,
             worktree=worktree,
-            reason=CODEX_REVIEW_WORKTREE_MUTATED,
+            reason=outcome.mutation.reason,
             retry_eligible=False,
             details=(
                 f"{CLAUDE_BACKEND_DETAILS_PREFIX}role={outcome.mutation.role}; "
@@ -214,12 +205,9 @@ def run_claude_review(
         default_branch=base_branch,
         fix_loop_enabled=False,
         metrics_by_role=outcome.metrics_by_role,
-        capability=prepared.capability,
         agent_spec_status=prepared.agent_spec_status,
         review_config=prepared.review_config,
-        voided_findings=prepared.voided_findings,
         finding_dispositions=prepared.finding_dispositions,
-        refused_dispositions=prepared.refused_dispositions,
         pre_validation_rejected=outcome.pre_validation_rejected,
         reviewer_label=CLAUDE_REVIEWER_LABEL,
         settled_suppression=settled_suppression,

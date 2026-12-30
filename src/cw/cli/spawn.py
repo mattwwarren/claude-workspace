@@ -38,16 +38,18 @@ from cw.models import (
     OrchestratorEvent,
     OrchestratorEventType,
     QueueItemStatus,
-    SessionOrigin,
     SessionStatus,
+    Stage,
 )
 from cw.native_daemon import NativeDaemonClient, get_native_daemon_client
-from cw.orchestrator_session import remove_orchestrator_mcp_config
+from cw.orchestrator_session import remove_orchestrator_config
 from cw.reconcile import ticket_id_for_session
 from cw.reconcile.emitted_result import route_emitted_result
 from cw.reconcile.session_close import record_operator_close
 from cw.session_event_vocabulary import OPERATOR_CLOSE_DETAIL
 from cw.spawn import spawn_create_impl
+from cw.spawn_hooks import remove_main_checkout_hook_files
+from cw.stage_stops import STOP_KEYS, resolve_stage_gate
 
 if TYPE_CHECKING:
     from cw.models import ReapReason, Session
@@ -55,6 +57,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _SPAWN_CLOSE_COMMAND = "cw spawn close"
+_MONOLITH_COMMAND = "/auto-dev"
+_STOP_BOUNDARY_NAMES = {Stage.IMPL: "implementation", Stage.REVIEW: "review"}
 
 
 def _spawn_create_impl(
@@ -83,6 +87,38 @@ def _spawn_create_impl(
         headless=headless,
         native_daemon=native_daemon,
     )
+
+
+def _refuse_monolith_past_stops(client: ClientConfig, prompt_file: Path) -> None:
+    """Refuse an ``/auto-dev`` monolith prompt when a lane has a stage stop (#4420).
+
+    The monolith runs every stage in one session, so there is no hand-over at
+    which cw could hold it. Only the prompt's first word counts, and only
+    ``impl_gate`` and ``review_gate``: the older finalize gates never refuse.
+    """
+    configured = [
+        f"lane '{lane.name}' stops before {_STOP_BOUNDARY_NAMES[stage]}"
+        f" ({key}: manual, from {gate.source})"
+        for lane in client.effective_lanes
+        for stage, key in STOP_KEYS.items()
+        if (gate := resolve_stage_gate(client, lane.name, stage)).value is not None
+    ]
+    if not configured:
+        return
+    words = prompt_file.read_text(encoding="utf-8").split(maxsplit=1)
+    if not words or words[0] != _MONOLITH_COMMAND:
+        return
+    msg = (
+        f"Refusing to spawn the {_MONOLITH_COMMAND} monolith for client"
+        f" '{client.name}': it runs every stage in one session, so cw cannot hold"
+        f" it at a stop. Configured: {'; '.join(configured)}. To run one stage, put"
+        " `/auto-dev-plan <ticket> --headless` in the prompt file. Or run"
+        f" `cw dev-queue add <ticket> -c {client.name} --lane <lane>` and release"
+        f" each stop with `cw dev-queue approve <ticket> -c {client.name}`, or"
+        " remove the stop from the configuration. Interactive /auto-dev is outside"
+        " cw's control; these stops do not apply to it."
+    )
+    raise CwError(msg)
 
 
 def _staged_route_ticket_id(sess: Session) -> str | None:
@@ -150,10 +186,7 @@ def _spawn_close_impl(
 ) -> None:
     """Close a daemon-spawned session.
 
-    DAEMON-origin sessions are stopped via the native daemon client.
-    USER-origin sessions with a legacy ``surface_ref`` are logged and
-    skipped — the multiplexer adapter has been removed. Separated from
-    the Click command so tests can inject the daemon client directly.
+    Stop the worker through the native daemon client. Tests can inject a client.
 
     ``surface_already_stopped`` (#2517): the caller already stopped the
     worker and confirmed it left the roster (or proved there is none), so the
@@ -171,8 +204,10 @@ def _spawn_close_impl(
     close keeps ``reap_reason=routed_result_stranded``; ``None`` leaves the
     recorded value unchanged.
 
-    The session's per-session orchestrator MCP config (#3170), if any, is
-    removed after the lock releases.
+    The session's per-session orchestrator delivery config, if any, is
+    removed after the lock releases, and so are cw's own hook and context files
+    (#3967) when the session is homed on the client's main checkout and the
+    context file still names it. A dispatch worker's worktree is left alone.
     """
     surface_to_stop: str | None = None
     closed: tuple[Session, SessionStatus] | None = None
@@ -197,18 +232,11 @@ def _spawn_close_impl(
             # swallows a missing/already-gone surface) instead of refusing the
             # close outright, so a second `cw spawn close` genuinely clears the
             # leak rather than erroring on the very case it exists to fix.
-            if sess.surface_ref is not None and sess.origin is SessionOrigin.DAEMON:
+            if sess.surface_ref is not None:
                 surface_to_stop = sess.surface_ref
         else:
             if sess.surface_ref is not None:
-                if sess.origin is SessionOrigin.DAEMON:
-                    surface_to_stop = sess.surface_ref
-                else:
-                    logging.getLogger(__name__).warning(
-                        "Session %s has legacy surface_ref %r; skipping surface close",
-                        sess.id,
-                        sess.surface_ref,
-                    )
+                surface_to_stop = sess.surface_ref
 
             # For DAEMON sessions, a staged `cw result emit` result is routed
             # first through the shared route_emitted_result primitive (#2458,
@@ -225,9 +253,7 @@ def _spawn_close_impl(
             # session (#317) so revert_completed_silent_tasks cannot revert it to
             # PENDING and the dispatcher cannot re-spawn the ticket in the same
             # tick.
-            if sess.origin is SessionOrigin.DAEMON and not _route_staged_emit_result(
-                sess
-            ):
+            if not _route_staged_emit_result(sess):
                 cancel_task_for_session(sess.id)
 
             closed = (sess, sess.status)
@@ -237,10 +263,13 @@ def _spawn_close_impl(
             sess.reap_reason = reap_reason or sess.reap_reason
             save_state(state)
 
-    # #3170: an orchestrator-start session's per-session cw-operator MCP config
+    # #3170: an orchestrator-start session's per-session delivery config
     # is keyed on its cw id. Removed on every close, re-close included; a no-op
     # for any other session, and a failure is logged, never raised.
-    remove_orchestrator_mcp_config(resolved_id)
+    remove_orchestrator_config(resolved_id)
+    # #3967: a legacy session homed on the main checkout left cw's files there, and
+    # its Stop hook runs for every session in that checkout. Runs on re-close too.
+    remove_main_checkout_hook_files(sess)
 
     # daemon.stop is best-effort and slow (up to 10s), so it runs after the lock
     # releases (#2547, mirrors signal_stop / done_session). A raise leaves the
@@ -400,6 +429,7 @@ def spawn(
     # At this point client/worktree/prompt_file are guaranteed non-None
     # (the `if missing` guard above raised CwError if any were absent).
     client_config = get_client(cast("str", client))
+    _refuse_monolith_past_stops(client_config, Path(cast("str", prompt_file)))
     session_id = _spawn_create_impl(
         client=client_config,
         worktree=Path(cast("str", worktree)),
@@ -586,7 +616,7 @@ def _spawn_complete_impl(
             advance_cursor(_DISPATCH_CONSUMER, event.id)
 
     # daemon.stop outside lock — best-effort, slow (up to 10s timeout)
-    if sess.surface_ref is not None and sess.origin is SessionOrigin.DAEMON:
+    if sess.surface_ref is not None:
         (native_daemon or get_native_daemon_client()).stop(sess.surface_ref)
 
 

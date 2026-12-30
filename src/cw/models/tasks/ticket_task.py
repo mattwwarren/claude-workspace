@@ -27,9 +27,11 @@ from cw._git import FULL_COMMIT_ID_RE
 from cw.models.enums import QueueItemStatus, Stage
 from cw.models.events import PrState, ShippedRedEpisode
 from cw.models.gate_block import GateBlockBackoff
+from cw.models.gate_release import GateRelease
 from cw.models.merge_prerequisite import MergePrerequisite
 from cw.models.operator_constraint import OperatorConstraint
 from cw.models.operator_resolution import OperatorResolution
+from cw.models.posted_comment import ClaimedComment
 from cw.models.pr_ref import (
     BLOCKED_ON_PR_JSON_SCHEMA,
     PrRef,
@@ -41,12 +43,16 @@ from cw.models.review_debt_record import ReviewDebtRecord
 from cw.models.review_engine_settlement import ReviewEngineSettlement
 from cw.models.review_feedback import ReviewFeedback
 from cw.models.scope_grant import ScopeGrant
+from cw.models.scope_recovery import (
+    PlanSignature,
+    PlanSignatureHold,
+    ScopeRecoveryReceipt,
+)
 from cw.models.tasks.records import (
     LaunchedFixWorker,
     LaunchMarker,
     MustFixOverride,
     PendingFixDispatch,
-    ReviewEngineAllow,
     UsageLimitAct,
 )
 from cw.models.tasks.schema import DEFAULT_LANE, DEFAULT_STAGE, ReviewApproverKind
@@ -235,9 +241,8 @@ class TicketTask(BaseModel):
     finalize_regress_merge_conflict_detected: bool = False
     # Per-arrival marker: raised to True by _stage_regress alongside
     # regressed_into_stage above (same stamp point, same unconditional style),
-    # signalling that this re-entry followed a backward move and may therefore
-    # be carrying an operator send-back comment the reviewer must treat as a
-    # BINDING adjudication input rather than background context (GitHub #1730).
+    # signalling that this is a re-entry after a regress (GitHub #1730). It
+    # gives no ticket comment any authority.
     #
     # Consumption timing deliberately DIVERGES from regressed_into_stage, which
     # dispatch/claim.py clears at the very next spawn regardless of stage: this
@@ -252,7 +257,7 @@ class TicketTask(BaseModel):
     # carry a value forward for later comparison -- this marker carries no
     # comparison data of its own. The comment *content* is delivered separately
     # and unconditionally by the review stage's own live-fetch (both backends);
-    # this field only says "treat what you are about to read as elevated".
+    # this field only says that the entry followed a regress.
     pending_operator_comment: bool = False
     # Tracker-neutral record that the PLAN-stage approval gate was released
     # (v35). Stamped by dev_queue/approval.py's _approve_ticket_locked whenever
@@ -261,10 +266,10 @@ class TicketTask(BaseModel):
     # into the worker's cw-context.json queue_metadata at spawn (spawn.py).
     # auto-dev-plan.md's Checkpoint 1 reads it as operator approval evidence
     # alongside an approving tracker reply, so a Linear-tracked ticket (whose
-    # tracker the GitHub-only `--post-marker` comment cannot reach) no longer
-    # re-parks at plan_pending_approval on every re-dispatch. Cleared only by
+    # comments cw's GitHub fetches cannot reach) no longer re-parks at
+    # plan_pending_approval on every re-dispatch. Cleared only by
     # _stage_regress into Stage.PLAN (a re-plan revokes it, #2102); otherwise
-    # durable, like the GitHub marker comment it stands in for.
+    # durable.
     plan_approved_at: datetime | None = None
     # The fingerprint of the draft plan_approved_at above was given for (v36,
     # #2102) — read from the approving session's sentinel
@@ -282,6 +287,13 @@ class TicketTask(BaseModel):
     # fingerprint, or no draft existed at approval time. Checkpoint 1 treats
     # that as absent evidence, not as a wildcard match.
     plan_approved_fingerprint: str | None = None
+    # The fingerprint of the plan cw released past PLAN (v69, #4600), whether an
+    # operator approved it or cw auto-advanced it: the text of cw's own copy
+    # (cw.plan_copy), which restores a missing .cw/plan.md. Set by the forward
+    # movers in dev_queue/lifecycle.py, or cleared there when no plan was
+    # readable; also cleared by a regress into HARDEN or PLAN, a same-stage PLAN
+    # requeue and a salvage from either stage. None = no copy is bound.
+    plan_copy_fingerprint: str | None = None
     # The operator's plan_scope_drift grant (v40, #2337): the sorted, deduped
     # repo-relative paths `cw dev-queue approve --scope-drift` allowed beyond
     # the plan's Files Modified. Stamped by dev_queue/scope_drift.py's
@@ -297,7 +309,8 @@ class TicketTask(BaseModel):
     # REVIEW-to-IMPL repair redispatch still carries the approved paths.
     # None = no transport for this spawn.
     scope_drift_approved_extra_files: list[str] | None = None
-    # The branch's origin HEAD SHA when the grant above was given — its binding,
+    # The branch's origin HEAD SHA when the grant above was given (the stage
+    # base when the branch was not yet on origin, #4442) — its binding,
     # in the role plan_approved_fingerprint plays for plan_approved_at. Gate 2
     # honors the grant only while this SHA is an ancestor of origin/<branch>
     # (more commits on top are fine; a force-push or rewrite voids it). Same
@@ -326,10 +339,6 @@ class TicketTask(BaseModel):
     # FINALIZE's check_must_fix_override.py. Cleared only by _stage_regress
     # into Stage.REVIEW: a re-review supersedes the verdict it was bound to.
     must_fix_override: MustFixOverride | None = None
-    # #3039: operator allows of an engine round on specific HEADs, appended by
-    # `cw review engine allow` on a row parked review_engine_modified. Additive
-    # list (v55); a pre-v55 row loads with [].
-    review_engine_allows: list[ReviewEngineAllow] = Field(default_factory=list)
     # The REVIEW-stage approval record (v48, #2767), stamped through
     # dev_queue/lifecycle.py's _record_review_approval: by `approve` (or the
     # auto_approve_clean_review recipe) releasing a review gate, and (#2779,
@@ -492,10 +501,10 @@ class TicketTask(BaseModel):
     # ``cw dev-queue add --signoff operator``. See GitHub #990.
     signoff: Literal["operator"] | None = None
     # Ticket-level proactive finalize-hold override (RFC 0011 A3). Takes
-    # precedence over LaneConfig.finalize_gate and
+    # precedence over LaneConfig.finalize_gate, ClientConfig.finalize_gate and
     # OrchestratorConfig.default_finalize_gate in resolve_hold_finalize's
-    # 3-tier resolution. None means "no ticket-level override -- fall through
-    # to lane/global". Set via ``cw dev-queue add --hold-finalize``.
+    # 4-tier resolution. None means "no ticket-level override -- fall through
+    # to lane/client/global". Set via ``cw dev-queue add --hold-finalize``.
     #
     # Sibling to `signoff` above, not a duplicate of it: signoff parks the row
     # AWAITING_OPERATOR_SIGNOFF (an authorization state a second `approve`
@@ -744,6 +753,24 @@ class TicketTask(BaseModel):
     # the store is read through cw.ticket_snapshot, which checks the digest.
     snapshot_digest: str | None = None
     snapshot_fetched_at: datetime | None = None
+    # GitHub #4245 (RFC 0024 P1) — the sha256 of the row's codex Plan Reviewer
+    # findings ledger (cw.plan_ledger). Durable: no clear site, survives
+    # requeue and regress. Written only by cw.plan_ledger under dev_queue_lock
+    # (a compare-and-set); read only through cw.plan_ledger.read_ledger, which
+    # checks the file's bytes against it.
+    plan_ledger_digest: str | None = None
+    # GitHub #4598 (RFC 0028 H2) — the tracker comments sessions of this ticket
+    # reported posting. A listed comment never approves, resolves or waives
+    # anything (cw.posted_comments). Durable: no clear site, survives requeue
+    # and regress, and add_ticket carries it into a new row of the same ticket.
+    # Written only under dev_queue_lock.
+    posted_comments: list[ClaimedComment] = Field(default_factory=list)
+    # GitHub #4605 (RFC 0028 P5) — the approval gates a gate recipe released on
+    # this row, oldest first, each with the predicate values that licensed it.
+    # Append-only, no clear site: survives requeue and regress, like the
+    # gate.auto_approved events it mirrors. Written only by
+    # cw.dev_queue.approval_audit, in the same save as the approval.
+    gate_releases: list[GateRelease] = Field(default_factory=list)
     # GitHub #1713 — durable detection latch for
     # cw.reconcile.tasks.release_stale_gated_tasks: stamped when a
     # BLOCKED_ON_USER row's gate condition is observed to have cleared (its
@@ -799,6 +826,32 @@ class TicketTask(BaseModel):
     # GitHub #2324 — the mid-turn usage-limit act's write-ahead intent; see
     # UsageLimitAct. Only ever set on a RUNNING row.
     usage_limit_act: UsageLimitAct | None = None
+    # v67 (GitHub #4042): the plan scope drift recovery records of an adopted
+    # row (cw.models.scope_recovery). Writers run only on rows with
+    # adopted_pr_url. All four are left out of the dump while unset or empty, so
+    # an unrelated row's persisted JSON and `tasks --json` key set do not change.
+    #
+    # plan_signature: the approval record of the reviewed plan. Cleared by a
+    # new adopted PLAN approval stamp, a regress into PLAN and a plan approval
+    # revocation.
+    plan_signature: PlanSignature | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # plan_hold: a returned plan awaiting an operator signature. A regress into
+    # PLAN drops only a signed hold; a pending one survives cancel and requeue.
+    plan_hold: PlanSignatureHold | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # scope_recoveries: one receipt per applied recovery. Durable and uncapped,
+    # with no clear site: a replayed command is answered from it.
+    scope_recoveries: list[ScopeRecoveryReceipt] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    # park_blocker_digest: the digest of the blocker behind the current adopted
+    # IMPL plan_scope_drift park. Cleared by every transition.
+    park_blocker_digest: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("blocked_on_pr", mode="before")
     @classmethod

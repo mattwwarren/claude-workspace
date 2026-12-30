@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
 from unittest.mock import patch
 
 import pytest
 
-from cw.reconcile.review_recipes.repair_git import ArmOutcome
+from cw.reconcile.review_recipes.repair_git import ArmOutcome, _tail
 from cw.stage_verification.finalize_arm import (
     _VERIFIED_STATES,
     DRAFT_FLIPPED_FRICTION,
@@ -32,9 +33,27 @@ from cw.stage_verification.finalize_arm import (
 )
 from cw.stage_verification.finalize_pr import PR_MERGED, PR_OPEN
 from cw.stage_verification.finalize_result import FinalizeBlock
-from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
-from tests._tool_fakes import FakeGhCli, ScriptStub, stub_prep_pr_finalize
+from cw.stage_verification.posted_text import WITHHELD
+from tests._shared.cli_preflight import _write_project_config_yaml
+from tests._shared.git_repos import add_bare_origin, git_in
+from tests._shared.secret_cut_cases import (
+    CUT_LEAK_MARKER,
+    CUT_SECRET_CASES,
+    NEXT_LINE_SECRET_CASES,
+    NEXT_LINE_VALUE,
+)
+from tests._tool_fakes import (
+    ARM_VIEW_ARMED,
+    FakeGhCli,
+    ScriptStub,
+    gh_calls,
+    stub_gh_arm,
+    stub_prep_pr_finalize,
+)
 
+_REAL_SCRIPT = (
+    Path(__file__).resolve().parents[1] / ".claude" / "scripts" / "prep_pr_finalize.py"
+)
 _URL = "https://github.com/o/r/pull/7"
 _HEAD = "a" * 40
 _PR_INFO: dict[str, object] = {"number": 7, "url": _URL}
@@ -121,6 +140,32 @@ class TestCheckAutomergeAllowed:
             block = _blocked(check_automerge_allowed(repo, _PR_INFO))
         assert block.reason == "operator_unavailable"
         assert block.retry_eligible is True
+
+
+class TestRealScriptBaseRefVeto:
+    """The committed copy on the PR's base reaches codex finalize (ADR-0026)."""
+
+    def test_base_ref_false_with_branch_true_is_disallowed(
+        self,
+        make_git_repo: Callable[..., Path],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        main = make_git_repo("main-checkout")
+        _write_project_config_yaml(main, "pr:\n  auto_merge: false\n")
+        git_in(main, "add", ".claude")
+        git_in(main, "commit", "-m", "human merge")
+        add_bare_origin(main)
+        git_in(main, "checkout", "-b", "feature")
+        _write_project_config_yaml(main, "pr:\n  auto_merge: true\n")
+        script = main / ".claude" / "scripts" / "prep_pr_finalize.py"
+        script.parent.mkdir(parents=True)
+        script.symlink_to(_REAL_SCRIPT)
+        fake_bin = stub_gh_arm(tmp_path, [(0, "", ARM_VIEW_ARMED)])
+        monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
+
+        assert check_automerge_allowed(main, _PR_INFO) is False
+        assert [c[:2] for c in gh_calls(fake_bin)] == [["pr", "view"]]
 
 
 # --- arm-automerge ------------------------------------------------------------
@@ -572,3 +617,159 @@ class TestArmGhStderr:
         assert result.gh_stderr == ""
         assert result.block is not None
         assert "changelog-sync" in result.block.details
+
+
+@pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+def test_refusal_posts_withheld_or_redacted_text(secret: str, marker: str) -> None:
+    block = _refusal(secret, "", {})
+    assert CUT_LEAK_MARKER not in block.details
+    assert marker in block.details
+
+
+class TestArmRefusalRedaction:
+    """The exit-1 refusal posts redacted text; classification reads the raw text."""
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_secret_in_the_json_gh_stderr_never_reaches_the_details(
+        self, repo: Path, secret: str, marker: str
+    ) -> None:
+        # Only the ``_refusal`` fix turns this green: the stub's JSON ``gh_stderr``
+        # is posted verbatim today and ``_tail`` is not on this path.
+        _stub(arm_exit=1, arm_stdout=json.dumps({"gh_stderr": secret}))
+        block = _arm(repo).block
+        assert block is not None
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
+
+    @pytest.mark.parametrize(
+        ("prefix", "hint"),
+        [
+            pytest.param(
+                FREEZE_PREFIX, "cw worktree changelog-sync", id="changelog-freeze"
+            ),
+            pytest.param(
+                PR_CONFLICTING_PREFIX,
+                "GitHub reports the PR conflicting",
+                id="pr-conflicting",
+            ),
+        ],
+    )
+    def test_classification_keeps_its_hint_while_gh_stderr_stays_raw(
+        self, repo: Path, prefix: str, hint: str
+    ) -> None:
+        # The marker shares its line with a secret assignment, so the posted copy
+        # withholds that line: the hint can only come from the raw classification.
+        text = f"{prefix} refused: password = synthetic-pw\nsecond line"
+        _stub(arm_exit=1, arm_stdout=json.dumps({"gh_stderr": text}))
+        result = _arm(repo)
+        assert result.block is not None
+        assert hint in result.block.details
+        assert "synthetic-pw" not in result.block.details
+        assert result.gh_stderr == text
+
+    def test_fallback_stderr_keeps_the_freeze_hint_when_its_line_holds_a_secret(
+        self, repo: Path
+    ) -> None:
+        # Exit 1 with no JSON: the posted tail withholds the whole line, which holds
+        # the freeze marker. The hint must still come from the raw stderr (#4043).
+        line = f"{FREEZE_PREFIX} refused: password = synthetic-pw"
+        _stub(arm_exit=1, arm_stdout="not json", arm_stderr=line)
+        block = _arm(repo).block
+        assert block is not None
+        assert "cw worktree changelog-sync" in block.details
+        assert "synthetic-pw" not in block.details
+        assert WITHHELD in block.details
+
+    def test_a_tail_fallback_secret_is_withheld(self) -> None:
+        block = _refusal("", "token:\nsynthetic-pw", {})
+        assert "synthetic-pw" not in block.details
+        assert WITHHELD in block.details
+
+    def test_a_500_character_secret_free_gh_stderr_posts_byte_identically(
+        self,
+    ) -> None:
+        # Pins ``max_line_chars=POSTED_TEXT_MAX_CHARS``: the 120-character default
+        # per-line cap would cut this refusal.
+        text = "g" * 500
+        block = _refusal(text, "", {})
+        assert block.details == f"arm-automerge failed; gh_stderr: {text}"
+
+
+class TestArmTailSeams:
+    """The ``repair_git._tail`` seams in ``arm()``: only the ``_tail`` fix is green."""
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_an_invocation_error_stderr_secret_is_redacted(
+        self, repo: Path, secret: str, marker: str
+    ) -> None:
+        _stub(arm_exit=2, arm_stdout="not json", arm_stderr=secret)
+        block = _arm(repo).block
+        assert block is not None
+        assert "invocation error" in block.details
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_did_not_finish_exception_secret_is_redacted(
+        self, repo: Path, secret: str, marker: str
+    ) -> None:
+        _stub()
+        error = OSError("cannot run: " + secret)
+        with patch(
+            "cw.reconcile.review_recipes.repair_git.subprocess.run", side_effect=error
+        ):
+            block = _arm(repo).block
+        assert block is not None
+        assert "did not finish" in block.details
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
+
+    @pytest.mark.parametrize("secret", NEXT_LINE_SECRET_CASES)
+    def test_the_check_path_withholds_a_next_line_value(
+        self, repo: Path, secret: str
+    ) -> None:
+        _stub(check_exit=2, check_stderr=secret)
+        block = _blocked(check_automerge_allowed(repo, _PR_INFO))
+        assert NEXT_LINE_VALUE not in block.details
+
+
+class TestRepairGitTail:
+    """``repair_git._tail`` withholds, redacts, collapses, then cuts (#4043)."""
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_secret_straddling_the_cut_is_withheld_or_redacted(
+        self, secret: str, marker: str
+    ) -> None:
+        out = _tail(secret)
+        assert CUT_LEAK_MARKER not in out
+        assert marker in out
+
+    @pytest.mark.parametrize("text", NEXT_LINE_SECRET_CASES)
+    def test_a_next_line_value_is_withheld(self, text: str) -> None:
+        out = _tail(text)
+        assert NEXT_LINE_VALUE not in out
+        assert WITHHELD in out
+
+    def test_a_spaced_assignment_is_withheld(self) -> None:
+        # ``redact`` alone misses ``password = value``: only withholding catches it.
+        out = _tail("password = synthetic-pw")
+        assert NEXT_LINE_VALUE not in out
+        assert out == WITHHELD
+
+    def test_withholding_runs_before_the_whitespace_collapse(self) -> None:
+        # Collapsed first, the blank line and newlines between ``token:`` and the
+        # value would be gone and no per-line check could see the value as a line.
+        out = _tail("ok\ntoken:\n\nsynthetic-pw\nnext")
+        assert NEXT_LINE_VALUE not in out
+        assert out.endswith("next")
+
+    def test_a_long_benign_input_is_cut_to_the_tail_cap(self) -> None:
+        out = _tail("x " * 1000 + "\npassword = y")
+        assert len(out) <= 300
+        assert "password = y" not in out
+        assert WITHHELD in out
+
+    def test_a_long_line_ending_in_a_secret_is_withheld_whole(self) -> None:
+        out = _tail("x " * 1000 + "password = y")
+        assert len(out) <= 300
+        assert "password" not in out

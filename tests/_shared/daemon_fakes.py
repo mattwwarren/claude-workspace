@@ -74,13 +74,12 @@ def sample_state(sample_client: ClientConfig) -> CwState:
             ),
             Session(
                 id="sess0002",
-                name="test-client/idea",
+                name="test-client/fix",
                 client="test-client",
-                purpose=SessionPurpose.IDEA,
+                purpose=SessionPurpose.FIX,
                 status=SessionStatus.BACKGROUNDED,
                 workspace_path=sample_client.workspace_path,
                 started_at=datetime(2025, 1, 15, 9, 0, 0, tzinfo=UTC),
-                backgrounded_at=datetime(2025, 1, 15, 11, 0, 0, tzinfo=UTC),
             ),
             Session(
                 id="sess0003",
@@ -221,7 +220,7 @@ def fire_and_forget_breadcrumb(sid: str, backend: str, pid: int, cause: str) -> 
     *cause* is the full cause text (``"OSError: disk full"``); nothing is
     truncated, so callers pass short causes.
     """
-    if backend in ("aider", "opencode"):
+    if backend == "opencode":
         return (
             f"worker live (session {sid}): {backend} pid {pid} is still running"
             " and its liveness handle was not recorded. Recovery: stop that"

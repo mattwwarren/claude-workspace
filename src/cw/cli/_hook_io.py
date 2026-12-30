@@ -1,11 +1,11 @@
 """Shared stdin/file JSON helpers for Claude Code hook handlers (#940).
 
 Both the Stop hook (``cw signal-stop``, ``cli/stop_hook/``) and the
-PreToolUse guard (``cw guard-cwd``, ``cli/guard.py``) read a JSON hook
-payload from stdin, and both may then load ``.claude/cw-context.json`` from
-a ``cwd`` the payload names. Extracted here so a fix to either read path
-(a new stdin/JSON edge case, a cw-context.json shape change) can't drift
-between the two — previously each hook reimplemented this independently.
+PreToolUse hook (``cw agent-spawn-pre``, ``cli/agent_spawn_stamp.py``) read a
+JSON hook payload from stdin, and both may then load ``.claude/cw-context.json``
+from a ``cwd`` the payload names. Shared here so a fix to either read path (a
+new stdin/JSON edge case, a cw-context.json shape change) can't drift between
+the two.
 
 The context file's own locked read/write primitives (``_read_cw_context``,
 ``_context_lock``, ``_write_cw_context_locked``, #1947) lived here until
@@ -13,56 +13,23 @@ The context file's own locked read/write primitives (``_read_cw_context``,
 them without importing upward into ``cw.cli``.
 
 ``_context_str`` (#2211) is here for the same reason one level down: the
-readers return ``dict[str, object]``, so every guard that pulls a scalar
-(``client``, ``lane``, ``session_id``) out of a context needs the identical
-narrowing. ``cw guard-busy-wait`` and ``cw agent-spawn-pre`` had independently
-grown byte-identical copies of it before this module took ownership.
-
-``active_headless_context``/``enforce`` (#2303) followed once a second
-PreToolUse guard (``cw background-tool-guard-pre``) needed the same
-"headless workers only" scoping and exit-code contract ``cw agent-spawn-pre``
-already had, and ``_extract_bash_command`` came with them from
-``cw guard-busy-wait`` — taking a ``warn`` callback so each guard's fail-open
-warning keeps its own attribution.
-
-``resolve_guard_enabled``/``find_lane_config`` (#2303 round 2) are the kill
-switch every default-on PreToolUse guard shares: a global default in
-``orchestrator.yaml`` with a bidirectional per-lane override in
-``clients.yaml``. ``cw agent-spawn-pre`` and ``cw background-tool-guard-pre``
-had grown structurally identical resolvers against two field names, and
-``cw guard-busy-wait`` a third copy of the same lane scan inside its
-three-knob ``_resolve_settings``.
+readers return ``dict[str, object]``, so every caller that pulls a scalar
+(``client``, ``session_id``) out of a context needs the identical
+narrowing.
 """
 
 from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NamedTuple
-
-import click
+from typing import TYPE_CHECKING, NamedTuple
 
 from cw._hook_context import _read_cw_context
-from cw.config import load_clients, load_orchestrator_config
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH
 from cw.models.client import CLIENT_CONTEXT_KEY
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from cw.models import LaneConfig
-
-# The default-on guard toggles resolved by resolve_guard_enabled. Each names a
-# field declared on BOTH OrchestratorConfig (the global default) and
-# LaneConfig (the ``None``-means-inherit lane override); the Literal keeps a
-# misspelt toggle a type error rather than an AttributeError inside a hook
-# that fails open and so would never surface it.
-GuardToggle = Literal["subagent_spawn_guard_enabled", "background_tool_guard_enabled"]
-
-# PreToolUse contract: exit 2 blocks the tool call and feeds stderr back to
-# the agent. Same convention as cw guard-cwd and cw guard-busy-wait.
-_PRETOOLUSE_BLOCK_EXIT = 2
+    from pathlib import Path
 
 
 def _read_hook_stdin_json() -> dict[str, object] | None:
@@ -90,10 +57,9 @@ def _context_str(context: dict[str, object], key: str) -> str | None:
 
     The context readers hand back ``dict[str, object]`` because the file is
     only known to be a JSON object, so every guard that wants a scalar out of
-    it — ``client``, ``lane``, ``session_id`` — needs the same
+    it — ``client``, ``session_id`` — needs the same
     isinstance-and-non-empty narrowing. Collapsing the empty string to None
-    matters: an empty ``client`` must not resolve a lane override, and it is
-    the shape a partially-written context actually produces.
+    matters: it is the shape a partially-written context actually produces.
     """
     value = context.get(key)
     return value if isinstance(value, str) and value else None
@@ -166,108 +132,3 @@ def context_identity(start: Path) -> ContextIdentity:
         ticket_id=_context_str(context, "ticket_id"),
         client=_context_str(context, CLIENT_CONTEXT_KEY),
     )
-
-
-def active_headless_context(payload: dict[str, object]) -> dict[str, object] | None:
-    """Return the cw context iff this spawn is inside a headless worker.
-
-    Scoped deliberately: an operator's interactive session may fork a
-    subagent for whatever they like, and a caller outside any cw worktree
-    (``orchestrate-phase.md``, a detached gate worktree) is structurally
-    exempt because no ancestor carries a context file.
-
-    Uses the upward-walking :func:`~cw.cli._hook_io.find_cw_context` rather
-    than an exact-path read so a worker whose cwd has moved into a
-    subdirectory is still covered — the same reason #2210 introduced it.
-    """
-    cwd_value = payload.get("cwd")
-    if not isinstance(cwd_value, str) or not cwd_value:
-        return None
-    context = find_cw_context(Path(cwd_value))
-    if context is None:
-        return None
-    return context if context.get("headless") is True else None
-
-
-def enforce(reason: str | None) -> None:
-    """Apply *reason* to the PreToolUse exit-code contract.
-
-    Exits 2 when there is a reason — the spawn never runs, and the agent reads
-    the reason back from stderr, which is how it learns what to retry with.
-    Does nothing at all for None.
-    """
-    if reason is None:
-        return
-    click.echo(reason, err=True)
-    sys.exit(_PRETOOLUSE_BLOCK_EXIT)
-
-
-def _extract_bash_command(
-    payload: dict[str, object], warn: Callable[[str], None]
-) -> tuple[str | None, bool]:
-    """Return ``(command, run_in_background)`` from a Bash PreToolUse payload.
-
-    Defensive by design: every read is ``.get()``-based and type-checked, and
-    a missing or wrong-type ``command`` is the routine "cannot classify this
-    call, allow it" case, never a crash. Every anomalous shape is reported
-    through *warn*, the calling guard's own attributed fail-open warning.
-    """
-    tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        warn(f"tool_input is {type(tool_input).__name__}, expected dict")
-        return None, False
-    run_in_background_raw = tool_input.get("run_in_background", False)
-    if isinstance(run_in_background_raw, bool):
-        run_in_background = run_in_background_raw
-    else:
-        warn(
-            f"tool_input.run_in_background is "
-            f"{type(run_in_background_raw).__name__}, expected bool"
-        )
-        run_in_background = False
-    command = tool_input.get("command")
-    if not isinstance(command, str):
-        warn(f"tool_input.command is {type(command).__name__}, expected str")
-        return None, run_in_background
-    return command, run_in_background
-
-
-def find_lane_config(client: str | None, lane: str | None) -> LaneConfig | None:
-    """Return *client*'s declared *lane* from ``clients.yaml``, or None.
-
-    None when either name is missing or empty, the client is not in
-    ``clients.yaml``, or it declares no lane of that name — every one of which
-    means "no lane override", so a caller falls through to the global default.
-    Reloaded from disk on every call: each hook invocation is its own
-    subprocess, so an operator's edit takes effect on the next tool call.
-    """
-    if not client or not lane:
-        return None
-    client_cfg = load_clients().get(client)
-    if client_cfg is None:
-        return None
-    for lane_cfg in client_cfg.effective_lanes:
-        if lane_cfg.name == lane:
-            return lane_cfg
-    return None
-
-
-def resolve_guard_enabled(
-    client: str | None, lane: str | None, toggle: GuardToggle
-) -> bool:
-    """Resolve a default-on guard's kill switch for *client*/*lane*.
-
-    A non-None lane-level override wins in either direction, else the global
-    default in ``orchestrator.yaml`` — the precedence
-    :func:`cw.cli.guard_busy_wait._resolve_settings` established (#1946). A
-    client absent from ``clients.yaml``, or a lane it does not declare, falls
-    through to the global value. Re-read from disk on every invocation, so the
-    kill switch needs no worker restart — the point of having one on a guard
-    that can refuse work.
-    """
-    enabled: bool = getattr(load_orchestrator_config(), toggle)
-    lane_cfg = find_lane_config(client, lane)
-    if lane_cfg is None:
-        return enabled
-    override: bool | None = getattr(lane_cfg, toggle)
-    return enabled if override is None else override

@@ -22,7 +22,7 @@ from pydantic import (
 )
 
 from cw.models.bindings import BindingPreflight, Bindings
-from cw.models.enums import SessionPurpose
+from cw.models.large_tier_release import LargeTierRelease
 from cw.models.orchestrator_config import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
@@ -40,12 +40,6 @@ from cw.models.worker_profile import WorkerProfile
 # not import the outbox package.
 OUTBOX_MAX_ENTRIES_PER_RUN_CEILING: Final = 100
 OUTBOX_MAX_ENTRIES_PER_RUN_DEFAULT: Final = 20
-
-DEFAULT_AUTO_PURPOSES: list[SessionPurpose] = [
-    SessionPurpose.IDEA,
-    SessionPurpose.IMPL,
-    SessionPurpose.DEBT,
-]
 
 
 class TrackerMcpGateConfig(BaseModel):
@@ -100,8 +94,8 @@ class TrackerMcpGateConfig(BaseModel):
         return self
 
 
-# Bounds of the #2917 mechanical repair/verify command timeouts. The post-lock
-# drain runs repair jobs serially, so each declared command is capped.
+# Bounds of the #2917 repair/verify timeout keys. Neither bounds a command
+# (#4269); their sum is the age of the slow-job signal.
 MIN_REPAIR_COMMAND_TIMEOUT_SECONDS = 1
 MAX_REPAIR_COMMAND_TIMEOUT_SECONDS = 600
 DEFAULT_REPAIR_TIMEOUT_SECONDS = 300
@@ -182,7 +176,10 @@ class MechanicalConflictRepairConfig(BaseModel):
     Commands are argv lists run without a shell. A relative ``argv[0]`` that
     contains ``/`` resolves against the client workspace, never the branch
     under repair; arguments and the working directory are the scratch tree
-    (branch content). Each command is bounded by its timeout (1-600 s).
+    (branch content). The two timeout keys are still accepted (1-600 s) but
+    bound nothing: no command is stopped by a clock, and their sum is only the
+    age at which a running repair job is signalled, once, as
+    ``repair_job_slow``.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -239,6 +236,12 @@ _TICKETS_KEY: Final = "tickets"
 #: The warning's client label when the input carries no string ``name``.
 _UNNAMED_CLIENT: Final = "<unnamed>"
 
+#: Client names already warned about the retired ``auto_purposes`` key (#2130,
+#: RFC 0013 A2), so a reload or a multi-client load warns once per client.
+_WARNED_RETIRED_AUTO_PURPOSES: set[str] = set()
+#: The client key retired with the ``cw start`` session surface (#2130).
+_RETIRED_AUTO_PURPOSES_KEY: Final = "auto_purposes"
+
 
 def _legacy_tickets_binding(gate: TrackerMcpGateConfig) -> dict[str, object]:
     """The ``bindings.tickets`` mapping of a validated legacy gate.
@@ -285,7 +288,6 @@ def _warn_legacy_tracker_gate(name: str) -> None:
 #: ``plugin:skill`` form and no path. Matched with ``re.fullmatch`` (a bare ``$``
 #: would admit a trailing newline); ``..`` is rejected separately.
 ENGINE_SKILL_NAME_RE = r"^[A-Za-z0-9][A-Za-z0-9_.-]*$"
-MAX_ENGINE_GUARDED_PATHS = 32
 
 
 class ReviewEngineConfig(BaseModel):
@@ -301,12 +303,6 @@ class ReviewEngineConfig(BaseModel):
     such a lane (I1, #3039), and the engine reaches ``.claude/cw-context.json``
     only for the Claude-native review stage.
 
-    ``guarded_paths`` are repo-relative globs for files outside the skill
-    directory that the engine depends on, such as validator scripts; I1's
-    D-13 check treats a diff touching them like a diff touching the skill.
-    Each entry follows the ``MechanicalConflictRepairConfig.paths`` rules, and
-    at most ``MAX_ENGINE_GUARDED_PATHS`` entries are allowed.
-
     The engine requires ``review.convergence: clean``; ``ReviewConfig``
     enforces that rule, since it spans both keys.
 
@@ -321,7 +317,6 @@ class ReviewEngineConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     skill: str
-    guarded_paths: list[str] = Field(default_factory=list)
     requires_runtime_capabilities: list[str] = Field(default_factory=list)
 
     @field_validator("skill")
@@ -335,19 +330,6 @@ class ReviewEngineConfig(BaseModel):
             )
             raise ValueError(msg)
         return value
-
-    @field_validator("guarded_paths")
-    @classmethod
-    def _check_guarded_paths(cls, value: list[str]) -> list[str]:
-        if len(value) > MAX_ENGINE_GUARDED_PATHS:
-            msg = (
-                f"guarded_paths has {len(value)} entries; the cap is "
-                f"{MAX_ENGINE_GUARDED_PATHS} (first excess entry: index "
-                f"{MAX_ENGINE_GUARDED_PATHS}, "
-                f"{value[MAX_ENGINE_GUARDED_PATHS]!r})"
-            )
-            raise ValueError(msg)
-        return [_validate_repo_glob(entry, field="guarded_paths") for entry in value]
 
     @field_validator("requires_runtime_capabilities")
     @classmethod
@@ -605,12 +587,7 @@ class ReviewConfig(BaseModel):
             "max_cycles": self.effective_max_cycles if clean else None,
             "confirm_backend": self.confirm_backend,
             "default_merge_tolerance": self.default_merge_tolerance,
-            "engine": None
-            if self.engine is None
-            else {
-                "skill": self.engine.skill,
-                "guarded_paths": list(self.engine.guarded_paths),
-            },
+            "engine": None if self.engine is None else {"skill": self.engine.skill},
         }
 
 
@@ -645,26 +622,24 @@ class ClientConfig(BaseModel):
     # TicketTask.branch takes precedence over this default (#2948).
     feature_branch_prefix: str = "dev"
     worktree_base: Path | None = None
-    auto_purposes: list[SessionPurpose] = Field(
-        default_factory=lambda: list(DEFAULT_AUTO_PURPOSES),
-    )
     purpose_prompts: dict[str, str] = Field(default_factory=dict)
     # When set, ``cw`` passes ``--model <worker_model>`` to ``claude --bg``
-    # for DAEMON-origin spawns (auto-dev workers, including resume re-spawns
-    # in :func:`cw.session.resume_session`). Opaque string — no validation;
+    # for DAEMON-origin spawns (auto-dev workers), forwarded at the single
+    # chokepoint :func:`cw.spawn.spawn_create_impl`. Opaque string — no validation;
     # user is responsible for matching Anthropic's published model ids.
     # Default ``None`` inherits the user's logged-in default model.
     # See issue #248.
     worker_model: str | None = None
     # Effort level forwarded as ``--effort <level>`` to ``claude --bg`` for
-    # DAEMON-origin spawns only (USER-origin ignores it). An explicit level is
+    # worker spawns. An explicit level is
     # always forwarded; ``inherit`` emits no flag. ``None`` means cw applies
     # ``medium`` only when the resolved worker model is a full ``claude-opus-5-5*``
     # id, and omits the flag otherwise. See :mod:`cw.worker_effort` and #2350.
     worker_effort: WorkerEffort | None = None
     # Per-client override for the gate command(s) named in the impl/debt session
     # prompts (default: "ruff check, mypy, pytest"). Opaque, unvalidated string,
-    # consumed only by get_purpose_prompt(). None = inherit the default triad;
+    # currently unread: its only consumer (``cw.prompts``) was removed in
+    # RFC 0013 A1. None = inherit the default triad;
     # "" = omit the gate sentence entirely.
     #
     # There are three unrelated "quality gates" concepts in this codebase —
@@ -750,6 +725,12 @@ class ClientConfig(BaseModel):
     # (the default) means the recipe never fires for this client; the entry
     # also carries the globs and commands. See MechanicalConflictRepairConfig.
     mechanical_conflict_repair: MechanicalConflictRepairConfig | None = None
+    # #4445, #4389: argv commands (no shell) that prepare a worktree. Dispatch runs
+    # them in a ticket's worktree before its first worker spawns; an isolation
+    # reviewer runs them in its own through `cw worktree setup`. Operator-only:
+    # read from clients.yaml, never from the repo. Empty (the default) runs
+    # nothing. See cw.worktree_setup.
+    worktree_setup: list[list[str]] = Field(default_factory=list)
     # #2787 converge-to-clean review mode; the default block is blocking mode,
     # byte-identical to pre-#2787 behavior. Delivered to headless workers via
     # `.claude/cw-context.json` (schema v15), never read from clients.yaml
@@ -759,8 +740,29 @@ class ClientConfig(BaseModel):
     auto_background_threshold: int | None = None
     notifications: bool = False
     lanes: list[LaneConfig] = Field(default_factory=list)
+    # Client-level default of the large-tier release setting (#4209); a lane's
+    # own `large_tier_release` wins. None means "approval": only a recorded
+    # review approval clears finalize's Step 4.0 for a `large` ticket. Read from
+    # the LIVE config by `cw review check-approval`, the dispatch claim gate and
+    # the repair fence; never stamped into the worker-writable context.
+    large_tier_release: LargeTierRelease | None = None
+    # Client-level operator stops before implementation and before review
+    # (#4420, ADR-0027). They apply to every lane; a lane's own key wins but can
+    # only add a stop. None means no stop, and there is no global default. Read
+    # from the live config by cw.stage_stops, never stamped on the row.
+    impl_gate: Literal["manual"] | None = None
+    review_gate: Literal["manual"] | None = None
+    # Client-level stop before finalize (#4424). A lane's own key wins but can
+    # only add a stop. None defers to OrchestratorConfig.default_finalize_gate.
+    # Resolved by cw.queue_rows.resolve_hold_finalize.
+    finalize_gate: Literal["manual"] | None = None
     # RFC 0005 A1 — dormant pipeline config; no dispatch wiring yet (#612).
     pipeline: StagePipelineConfig = Field(default_factory=StagePipelineConfig)
+
+    @field_validator("worktree_setup")
+    @classmethod
+    def _check_worktree_setup(cls, value: list[list[str]]) -> list[list[str]]:
+        return [_validate_argv(argv) for argv in value]
 
     @property
     def effective_lanes(self) -> list[LaneConfig]:
@@ -829,6 +831,30 @@ class ClientConfig(BaseModel):
         name = data.get("name")
         _warn_legacy_tracker_gate(name if isinstance(name, str) else _UNNAMED_CLIENT)
         return migrated
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_auto_purposes(cls, data: object) -> object:
+        """Drop the retired ``auto_purposes`` key with one notice (#2130).
+
+        The key's value is discarded unvalidated, so even a bogus value loads.
+        Warns once per client name per process. Returns a copy; never mutates
+        the input, and never rewrites ``clients.yaml``.
+        """
+        if not isinstance(data, dict) or _RETIRED_AUTO_PURPOSES_KEY not in data:
+            return data
+        kept = {k: v for k, v in data.items() if k != _RETIRED_AUTO_PURPOSES_KEY}
+        name = data.get("name")
+        label = name if isinstance(name, str) else _UNNAMED_CLIENT
+        if label not in _WARNED_RETIRED_AUTO_PURPOSES:
+            _WARNED_RETIRED_AUTO_PURPOSES.add(label)
+            _log.warning(
+                "client %s: ignoring retired setting %s -- the cw start session "
+                "surface was removed (RFC 0013); delete it from clients.yaml",
+                label,
+                _RETIRED_AUTO_PURPOSES_KEY,
+            )
+        return kept
 
     @model_validator(mode="after")
     def _validate_path_config(self) -> ClientConfig:

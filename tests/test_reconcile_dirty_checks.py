@@ -38,7 +38,6 @@ from cw.models import (
     QueueItemStatus,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionStatus,
     TicketTask,
     UsageLimitAct,
@@ -1521,7 +1520,7 @@ class TestPhantomCapture:
         home = Path.home()
         crash = _phantom("crash", tmp_path)
         not_phantom = _phantom("not-phantom", tmp_path)
-        user = _phantom("user", tmp_path, origin=SessionOrigin.USER)
+        user = _phantom("user", tmp_path)
         no_worktree = _phantom("no-wt", tmp_path, worktree_path=None)
         routed = _phantom(
             "routed", tmp_path, last_result=_shipped_salvage_payload("routed")
@@ -1557,7 +1556,7 @@ class TestPhantomCapture:
             checks=checks,
         )
 
-        assert calls == ["crash"]
+        assert calls == ["crash", "user"]
 
     def test_capture_forwards_warned_blocks_to_every_classification(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1600,7 +1599,7 @@ class TestPhantomCapture:
     ) -> None:
         """Drift guard: capture and detect share one predicate, so every
         session the detect dirty-checks was captured."""
-        state, phantoms, by_id = self._mixed_state(tmp_path)
+        state, phantoms, _by_id = self._mixed_state(tmp_path)
         _live(monkeypatch)
         checks = DirtyChecks()
         capture_phantom_dirty_checks(
@@ -1627,7 +1626,6 @@ class TestPhantomCapture:
             "routed": ProposedAction.ROUTE_EMITTED_SENTINEL,
             "salvage": ProposedAction.SALVAGE_COMPLETION,
         }
-        assert by_id["user"].origin is SessionOrigin.USER
 
     def test_running_row_phantoms_are_captured_before_parked_ones(
         self,
@@ -1675,7 +1673,7 @@ class TestBackstopTargets:
         running = _backstop_session("running", tmp_path)
         pending = _backstop_session("pending", tmp_path)
         exempt = _backstop_session("exempt", tmp_path)
-        user = _backstop_session("user", tmp_path, origin=SessionOrigin.USER)
+        user = _backstop_session("user", tmp_path)
         now = _now()
         act = UsageLimitAct(
             session_id="exempt",
@@ -1694,8 +1692,8 @@ class TestBackstopTargets:
 
         targets, running_ids = backstop_targets(state, rows, SessionStatus.TIMED_OUT)
 
-        assert [s.id for s in targets] == ["running", "pending", "exempt"]
-        assert running_ids == {"running"}
+        assert [s.id for s in targets] == ["running", "pending", "exempt", "user"]
+        assert running_ids == {"running", "user"}
 
     def test_lookahead_captures_a_session_about_to_leave_the_grace(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1776,7 +1774,7 @@ class TestPrepassPhantomIds:
     ) -> None:
         state = CwState(
             sessions=[
-                _live_daemon("user", tmp_path, origin=SessionOrigin.USER),
+                _live_daemon("inactive", tmp_path, status=SessionStatus.COMPLETED),
                 _live_daemon("bare", tmp_path, worktree_path=None),
                 _live_daemon("done", tmp_path, status=SessionStatus.TIMED_OUT),
             ]

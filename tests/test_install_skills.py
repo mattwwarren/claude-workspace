@@ -14,64 +14,17 @@ from pathlib import Path
 
 import pytest
 
+from tests._skills_bundle_helpers import _run, _scaffold_fake_install
+
 pytestmark = pytest.mark.platform_sensitive
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-_REAL_SCRIPT = Path(__file__).parent.parent / "scripts" / "install-skills.sh"
-_REAL_EXCLUDED_COMMANDS_FILE = (
-    Path(__file__).parent.parent / "scripts" / "excluded-commands.txt"
-)
-_REAL_EXCLUDED_SCRIPTS_FILE = (
-    Path(__file__).parent.parent / "scripts" / "excluded-scripts.txt"
-)
+_SCOPED = "---\nproject-scope: true\n---\n"
 
 
-def _scaffold_fake_install(tmp_path: Path, fake_repo: Path) -> Path:
-    """Mirror the scripts/ directory layout expected by install-skills.sh.
-
-    install-skills.sh derives PROJECT_DIR as dirname(dirname(BASH_SOURCE[0])).
-    We place a copy of the script at <fake_repo>/scripts/install-skills.sh so
-    that PROJECT_DIR resolves to <fake_repo>, which already has .claude/ set up
-    by the fake_repo fixture. The real excluded-commands.txt is copied
-    alongside it so EXCLUDED_COMMANDS reads the same data the real installer
-    would — without this, every fixture run installs ship-it.md (the array
-    reads empty) and TestProjectScopedCommandsExcluded breaks.
-
-    Returns the path to the executable script copy.
-    """
-    if not _REAL_SCRIPT.exists():
-        pytest.fail(f"install-skills.sh not found at {_REAL_SCRIPT}")
-    scripts_dir = fake_repo / "scripts"
-    scripts_dir.mkdir(parents=True, exist_ok=True)
-    script_copy = scripts_dir / "install-skills.sh"
-    shutil.copy2(str(_REAL_SCRIPT), str(script_copy))
-    script_copy.chmod(0o755)
-    if _REAL_EXCLUDED_COMMANDS_FILE.exists():
-        shutil.copy2(
-            str(_REAL_EXCLUDED_COMMANDS_FILE),
-            str(scripts_dir / "excluded-commands.txt"),
-        )
-    if _REAL_EXCLUDED_SCRIPTS_FILE.exists():
-        shutil.copy2(
-            str(_REAL_EXCLUDED_SCRIPTS_FILE),
-            str(scripts_dir / "excluded-scripts.txt"),
-        )
-    return script_copy
-
-
-def _run(
-    script: Path, fake_home: Path, *extra_args: str
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["bash", str(script), *extra_args],
-        capture_output=True,
-        text=True,
-        env={**os.environ, "HOME": str(fake_home)},
-        check=False,
-    )
+def _backed_up(fake_home: Path, relpath: str) -> list[bytes]:
+    """Bytes of every saved copy of *relpath* under ``.cw-skills-backups``."""
+    root = fake_home / ".claude" / ".cw-skills-backups"
+    return [path.read_bytes() for path in sorted(root.glob(f"*/{relpath}"))]
 
 
 # ---------------------------------------------------------------------------
@@ -91,7 +44,7 @@ def fake_repo(tmp_path: Path) -> Path:
     commands.mkdir(parents=True)
     (commands / "auto-dev.md").write_text("# auto-dev\n")
     (commands / "review.md").write_text("# review\n")
-    (commands / "ship-it.md").write_text("# ship-it (project-scoped)\n")
+    (commands / "ship-it.md").write_text(f"{_SCOPED}# ship-it (project-scoped)\n")
 
     skill_dir = repo / ".claude" / "skills" / "cw-fanout"
     skill_dir.mkdir(parents=True)
@@ -124,7 +77,7 @@ def fake_repo_with_agents(fake_repo: Path) -> Path:
     agents = fake_repo / ".claude" / "agents"
     agents.mkdir(parents=True)
     (agents / "code-quality-reviewer.md").write_text("# code quality reviewer\n")
-    (agents / "spike-isolated.md").write_text("# spike (excluded)\n")
+    (agents / "spike-isolated.md").write_text(f"{_SCOPED}# spike (excluded)\n")
     return fake_repo
 
 
@@ -254,6 +207,10 @@ class TestInstallSkillsSymlinkMigration:
         src = script.parent.parent / ".claude" / "commands" / "auto-dev.md"
         assert installed.readlink() == src.resolve()
         assert installed.read_text() == "# auto-dev\n"
+        assert _backed_up(fake_home, "commands/auto-dev.md") == [
+            b"# stale copy content\n"
+        ]
+        assert "WARNING: kept a copy of commands/auto-dev.md" in result.stderr
 
     def test_skill_dir_migrated_from_copy_to_symlink(
         self, script: Path, fake_home: Path
@@ -272,6 +229,26 @@ class TestInstallSkillsSymlinkMigration:
         src = script.parent.parent / ".claude" / "skills" / "cw-fanout"
         assert installed.readlink() == src.resolve()
         assert (installed / "SKILL.md").read_text() == "# cw-fanout skill\n"
+        assert _backed_up(fake_home, "skills/cw-fanout/SKILL.md") == [
+            b"# stale skill content\n"
+        ]
+
+    def test_identical_copies_replaced_without_backup(
+        self, script: Path, fake_home: Path
+    ) -> None:
+        claude = fake_home / ".claude"
+        (claude / "commands").mkdir(parents=True, exist_ok=True)
+        (claude / "commands" / "auto-dev.md").write_text("# auto-dev\n")
+        (claude / "skills" / "cw-fanout").mkdir(parents=True)
+        (claude / "skills" / "cw-fanout" / "SKILL.md").write_text("# cw-fanout skill\n")
+
+        result = _run(script, fake_home)
+
+        assert result.returncode == 0, result.stderr
+        assert (claude / "commands" / "auto-dev.md").is_symlink()
+        assert (claude / "skills" / "cw-fanout").is_symlink()
+        assert not (claude / ".cw-skills-backups").exists()
+        assert "kept a copy" not in result.stderr
 
     def test_skill_dir_in_symlinked_skills_root_handed_over(
         self, script: Path, fake_home: Path, tmp_path: Path
@@ -869,34 +846,108 @@ class TestProjectScopedCommandsExcluded:
         # refactor would silently lose the foreign-file safety invariant).
         assert "orphans pruned  : 1" in result.stdout
         assert "commands/ship-it.md" not in manifest.read_text().splitlines()
+        assert _backed_up(fake_home, "commands/ship-it.md") == [
+            b"# stale global ship-it\n"
+        ]
+
+    def test_pruned_symlink_is_not_backed_up(
+        self, script: Path, fake_home: Path, tmp_path: Path
+    ) -> None:
+        target = tmp_path / "old-ship-it.md"
+        target.write_text("# old\n")
+        commands_dst = fake_home / ".claude" / "commands"
+        commands_dst.mkdir(parents=True, exist_ok=True)
+        (commands_dst / "ship-it.md").symlink_to(target)
+        (fake_home / ".claude" / ".cw-skills-manifest").write_text(
+            "commands/ship-it.md\n"
+        )
+
+        result = _run(script, fake_home)
+
+        assert result.returncode == 0, result.stderr
+        assert not (commands_dst / "ship-it.md").is_symlink()
+        assert target.exists()
+        assert not (fake_home / ".claude" / ".cw-skills-backups").exists()
 
 
-class TestInstallSkillsExclusionFile:
-    """The installer's project-scoped exclusion list is data, not code — a
-    hardcoded EXCLUDED_COMMANDS array would pass TestProjectScopedCommandsExcluded
-    but fail this test, since it only ever excludes ship-it.md regardless of
-    what the data file says.
-    """
+class TestReleaseReceipt:
+    """Links supersede a `cw skills install` receipt once a run completes."""
 
-    def test_installer_reads_exclusion_file_not_hardcoded(
+    def test_successful_run_removes_receipt(
         self, script: Path, fake_home: Path
     ) -> None:
-        exclusion_file = script.parent / "excluded-commands.txt"
-        exclusion_file.write_text("review.md\n")
+        receipt = fake_home / ".claude" / ".cw-skills-receipt.json"
+        receipt.write_text("{}\n")
+
+        result = _run(script, fake_home)
+
+        assert result.returncode == 0, result.stderr
+        assert not receipt.exists()
+
+    def test_agent_conflict_abort_leaves_receipt(
+        self, script: Path, fake_repo_with_agents: Path, fake_home: Path
+    ) -> None:
+        receipt = fake_home / ".claude" / ".cw-skills-receipt.json"
+        receipt.write_text("{}\n")
+        agents_dst = fake_home / ".claude" / "agents"
+        agents_dst.mkdir(parents=True)
+        (agents_dst / "code-quality-reviewer.md").write_text("# hand edit\n")
+
+        result = _run(script, fake_home)
+
+        assert result.returncode == 1
+        assert receipt.exists()
+
+
+class TestProjectScopeFromFrontmatter:
+    """Project scope is read from each file's frontmatter, not a name list.
+
+    A hardcoded name list would pass TestProjectScopedCommandsExcluded but fail
+    here: marking review.md scoped must exclude it, and an unmarked ship-it.md
+    must install.
+    """
+
+    def test_marked_command_excluded_and_unmarked_ship_it_installed(
+        self, script: Path, fake_repo: Path, fake_home: Path
+    ) -> None:
+        commands = fake_repo / ".claude" / "commands"
+        (commands / "review.md").write_text(f"{_SCOPED}# review\n")
+        (commands / "ship-it.md").write_text("# ship-it, unmarked\n")
 
         result = _run(script, fake_home)
         assert result.returncode == 0, result.stderr
 
         commands_dst = fake_home / ".claude" / "commands"
-        assert not (commands_dst / "review.md").exists(), (
-            "review.md was listed in the fixture's excluded-commands.txt and "
-            "must not be installed"
+        assert not (commands_dst / "review.md").exists()
+        assert (commands_dst / "ship-it.md").exists()
+        assert "commands skipped: 1 (project-scoped)" in result.stdout
+
+    def test_marked_agent_excluded_and_unmarked_spike_installed(
+        self, script: Path, fake_repo_with_agents: Path, fake_home: Path
+    ) -> None:
+        agents = fake_repo_with_agents / ".claude" / "agents"
+        (agents / "code-quality-reviewer.md").write_text(f"{_SCOPED}# cqr\n")
+        (agents / "spike-isolated.md").write_text("# spike, unmarked\n")
+
+        result = _run(script, fake_home)
+        assert result.returncode == 0, result.stderr
+
+        agents_dst = fake_home / ".claude" / "agents"
+        assert not (agents_dst / "code-quality-reviewer.md").exists()
+        assert (agents_dst / "spike-isolated.md").exists()
+        assert "agents skipped  : 1 (experiment-scoped)" in result.stdout
+
+    def test_key_outside_frontmatter_does_not_scope(
+        self, script: Path, fake_repo: Path, fake_home: Path
+    ) -> None:
+        commands = fake_repo / ".claude" / "commands"
+        (commands / "review.md").write_text(
+            "---\ndescription: x\n---\nproject-scope: true\n"
         )
-        assert (commands_dst / "ship-it.md").exists(), (
-            "ship-it.md is only excluded via the data file; overwriting the "
-            "fixture's excluded-commands.txt to list review.md instead proves "
-            "the installer reads the file rather than a hardcoded array"
-        )
+
+        result = _run(script, fake_home)
+        assert result.returncode == 0, result.stderr
+        assert (fake_home / ".claude" / "commands" / "review.md").exists()
 
 
 class TestScriptsInstalled:

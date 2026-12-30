@@ -195,9 +195,9 @@ Start by [fresh approach suggestion].
 
 ## Integration Points
 
-### Complements /session-done
+### When to hand off
 
-`/session-done` is for normal endings (work complete or stopping point reached).
+For completed work, update the ticket or plan.
 `/handoff` is for abnormal endings (forced stop due to constraints). See
 `.claude/commands/handoff.md`'s own "When to Use" table for the full
 situation → command mapping — not restated here.
@@ -234,4 +234,4 @@ Or if workspace has `.handoffs/` directory:
 
 ---
 
-This agent handles session transitions. For normal session wrap-up, use `/session-done`. For debugging workflow, see `/debug-start` and `/debug-end`.
+This agent handles session transitions. For debugging workflow, see `/debug-start` and `/debug-end`.

@@ -24,7 +24,6 @@ from cw.models import (
     OrchestratorConfig,
     QueueItemStatus,
     Session,
-    SessionOrigin,
     SessionStatus,
 )
 from cw.reconcile._shared import new_scope_probes
@@ -373,7 +372,7 @@ def test_salvage_scope_captures_only_measurable_auto_dev_results(
         _scope_session("no-sentinel", tmp_path),
         _scope_session("pre-impl", tmp_path),
         _scope_session("done", tmp_path, status=SessionStatus.COMPLETED),
-        _scope_session("user", tmp_path, origin=SessionOrigin.USER),
+        _scope_session("user", tmp_path, status=SessionStatus.COMPLETED),
         _scope_session("no-wt", tmp_path, worktree_path=None),
     ]
     save_state(CwState(sessions=sessions))

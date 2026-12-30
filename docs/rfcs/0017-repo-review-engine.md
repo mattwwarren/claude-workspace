@@ -54,7 +54,7 @@ These are firm leans, decided to unblock the breakout. Each one can be reversed 
 - **D-10 — Existing extension files stay where they are.** `review-extras.md`, `review-policy.md` and `sensitive-files.yml` are not moved to a new directory in this RFC. D-2 applies to them at their current paths.
 - **D-11 — The client names the engine.** `clients.yaml` names the engine skill (operator opt-in, ADR-0020). The repo provides the skill files. Nothing probes for an engine implicitly.
 - **D-12 — The engine summary is a cw-owned, versioned schema.** cw passes the engine an output path. The engine writes a JSON summary there: verdict, coverage status, counts, findings with stable fingerprints, acceptance rows, risk, gate signals and `head_sha`. cw validates it strictly and fails closed. cw never parses an engine's markdown report.
-- **D-13 — A branch that edits its own engine parks.** When the reviewed diff touches the engine skill's files, the round parks for the operator instead of running either copy.
+- **D-13 — A branch that edits its own engine parks.** When the reviewed diff touches the engine skill's files, the round parks for the operator instead of running either copy. (Withdrawn by RFC 0025 D-4; see the amendment below.)
 
 ## Tickets
 
@@ -288,3 +288,15 @@ Operator decision, 2026-11-30. This relaxes the rule that every deferral is tick
 - **D-9.** The confirm reviewer's severity definition carries the bar, so a below-bar finding is NIT. In a confirm round after an engine pass, cw still defers every SHOULD_FIX automatically.
 - **Limit (D-1).** The bar does not apply to repo review engine findings; their severity belongs to the engine's repo.
 - **Unchanged.** MUST_FIX, never-deferrable engine `coverage.*` and `acceptance.*` findings, and the rule against deferring plan deviations.
+
+## Amendment (RFC 0025 D-4): no engine-change park
+
+D-13 is withdrawn. A branch that edits its own engine skill no longer parks: cw
+reviews it with the default-branch copy of the skill, as it reviews every other
+branch. `review_engine_modified`, `cw review engine preflight`,
+`cw review engine allow`, `guarded_paths` and the `review.engine_allowed` event
+are removed. D-2 stands: the engine is still read from the default branch, never
+from the reviewed head. A file the engine reads or runs outside the skill
+directory runs as the ticket branch has it. The risk that a repository's own
+skill development weakens its review belongs to that repository (RFC 0025 D-5),
+not to cw product code.

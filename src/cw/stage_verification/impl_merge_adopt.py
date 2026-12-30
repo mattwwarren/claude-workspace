@@ -7,8 +7,9 @@ reads the merge as the same shape cw's own repair-row merge produces
 (:class:`~cw.stage_verification.impl_feedback.MergeOutcome`) and the baseline
 tolerates exactly it (``capture_cycle_baseline(..., merge_files=...)``).
 
-cw, not the turn, concludes the merge: the codex turn runs ``workspace-write``
-and cannot write the linked worktree's index, so ``git ls-files -u`` lists
+cw, not the turn, concludes the merge: the codex turn is told not to stage
+(codex's configured sandbox may or may not prevent a write to the linked
+worktree's index, #4253, #4335), so ``git ls-files -u`` lists
 every conflicted path before and after the turn, and cw's ``git add -A`` would
 silently mark an untouched binary or modify/delete conflict resolved. Two
 checks therefore run before anything is staged:
@@ -155,8 +156,9 @@ def conflict_fingerprints(worktree: Path, conflicted: Iterable[str]) -> dict[str
 def untouched_conflicts(worktree: Path, before: dict[str, str]) -> tuple[str, ...]:
     """The *before* paths still unmerged (``git ls-files -u``), content unchanged.
 
-    The turn cannot write the index, so a path it resolved leaves ``ls-files
-    -u`` only after cw stages; the content comparison is what tells a resolved
+    The turn is told not to stage (codex's configured sandbox may or may not
+    prevent it, #4253), so a path it resolved leaves ``ls-files -u`` only after
+    cw stages; the content comparison is what tells a resolved
     path from a never-touched one. Call it before anything is staged.
     """
     still = set(unmerged_paths(worktree))

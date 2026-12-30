@@ -7,7 +7,7 @@ code path anywhere in ``src/cw/`` that injects a message, re-resumes a
 session, or delivers any notification *into* a running ``claude --bg``
 process." :class:`~cw.native_daemon.NativeDaemonClient` has no inject/queue
 method, and none is invented here. What this module does is compose the
-mechanism ``resume_session``'s dead-surface branch already uses for exactly
+mechanism the dead-surface respawn in the deleted ``cw.session`` used for exactly
 this kind of recovery: ``_resolve_resume_cwd`` -> ``_resume_spawn_args`` ->
 ``spawn_bg(extra_args=["--resume", ...])`` -> ``_verify_roster_registration``
 -> ``mutate_state`` -> ``record_event``.
@@ -19,19 +19,21 @@ waiting on an operator answer resumes; a mechanical park (dirty worktree,
 merge gate, attempt cap, ...) is refused with a reason naming the
 disposition, because respawning it only wastes a run -- the message stays
 queued. ``SessionStatus.IDLE`` does not override a row's park; it gates
-only a session no ``BLOCKED_ON_USER`` row owns. Delivering to a genuinely
-live session is deferred to **#2255**, and
-:func:`ResumeTriggerAdapter.trigger` returns before touching the daemon at
-all in either refusal case. The restriction is not polish deferred for
-later: ``SessionStatus`` carries no signal finer than ACTIVE/IDLE, so nothing
+only a session no ``BLOCKED_ON_USER`` row owns. A genuinely live session is
+never interrupted or respawned here: it reads its own mailbox through the
+session inbox MCP server when the user loads it (:mod:`cw.session_inbox_mcp`,
+#4606). :func:`ResumeTriggerAdapter.trigger` returns before touching the
+daemon at all in either refusal case. The restriction is not polish deferred
+for later: ``SessionStatus`` carries no signal finer than ACTIVE/IDLE, so nothing
 today distinguishes "mid-tool-call" from "paused, safe to interrupt," and
 this module does not invent one. See ``docs/adr/0017-session-inbox-and-
 resume-trigger.md`` for the decision record.
 
 ``daemon.stop()`` is never called. ``grep -n "\\.stop(" src/cw/session.py``
-returns nothing -- the branch this module copies has never needed it either,
-for any session it has ever respawned -- and the gate is what makes that
-safe: by definition the session is not concurrently mid-task.
+returned nothing (module deleted) -- the branch this module copies
+has never needed it either, for any session it has ever respawned -- and the
+gate is what makes that safe: by definition the session is not concurrently
+mid-task.
 """
 
 from __future__ import annotations
@@ -51,28 +53,31 @@ from cw.models import (
     TERMINAL_SESSION_STATUSES,
     CwState,
     QueueItemStatus,
+    SessionPurpose,
     SessionStatus,
 )
-from cw.native_daemon import get_native_daemon_client
-from cw.session import _resolve_resume_cwd, _resume_spawn_args
-from cw.session_inbox import advance_cursor, read_unconsumed, session_inbox_dir
+from cw.native_daemon import get_native_daemon_client, resolve_permission_mode
+from cw.session_inbox import acknowledge, read_unconsumed, session_inbox_dir
 from cw.spawn import (
     _ROSTER_POLL_INTERVAL_SECS,
     _ROSTER_POLL_TIMEOUT_SECS,
     _verify_roster_registration,
+    worker_disallowed_tools_arg,
 )
+from cw.worker_effort import resolve_worker_effort_args
+from cw.worker_profile_launch import worker_profile_args
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-    from cw.models import Session, SessionInboxMessage, TicketTask
+    from cw.models import ClientConfig, Session, SessionInboxMessage, TicketTask
     from cw.native_daemon import NativeDaemonClient
 
 logger = logging.getLogger(__name__)
 
 DEFERRED_LIVE_DELIVERY_REASON = (
-    "session is live and mid-task; live-session delivery is deferred to #2255"
+    "session is live and mid-task; cw does not interrupt or respawn it"
 )
 _NO_TRANSCRIPT_REASON = (
     "session has no claude_session_id, so there is no transcript to resume"
@@ -89,6 +94,72 @@ _PARK_NOT_RESOLVABLE_REASON = (
     " clear; the session was not respawned and the message stays queued"
     " (inspect with `cw dev-queue show {ticket_id} -c {client}`)"
 )
+
+# Purposes that receive worktree cwd (impl works on the feature branch).
+# Moved verbatim from the deleted ``cw.session`` (RFC 0013 D-S4, #2129) with
+# the resume helpers below. ``idea`` left this set with #2130 (RFC 0013 A2).
+WORKTREE_PURPOSES: frozenset[str] = frozenset({SessionPurpose.IMPL.value})
+
+
+def _resolve_resume_cwd(session: Session, _client: ClientConfig) -> Path:
+    """Resolve the respawn cwd for a dead resume surface, guarding #940.
+
+    Implements the R2 decision table so a re-spawned worker never lands on the
+    operator's main checkout (the #925/#766 isolation breach):
+
+    - (i)  DAEMON-origin with ``worktree_path is None`` — corrupted state; raise
+           rather than silently respawn into the main checkout.
+    """
+    if session.worktree_path is None:
+        msg = (
+            f"Refusing to resume DAEMON session {session.name}: worktree_path is"
+            " unset (corrupted state). A daemon worker must never respawn into"
+            " the operator main checkout."
+        )
+        raise CwError(msg)
+    return session.worktree_path
+
+
+def _resume_spawn_args(
+    session: Session, client: ClientConfig
+) -> tuple[list[str], str | None]:
+    """Compute (extra_args, permission_mode) for a dead-surface respawn.
+
+    Mirrors the ``spawn_create_impl`` chokepoint. ``--resume <uuid>`` re-enters
+    the Claude transcript when available. Forward
+    ``--model`` from ``client.worker_model`` (#248), forward ``--effort``
+    from ``client.worker_effort`` (#2350), forward the operator's
+    ``OrchestratorConfig.disallowed_mcp_tools`` through
+    ``worker_disallowed_tools_arg`` (cw adds no deny of its own, #4595),
+    forward the worker profile's MCP narrowing for the session's lane (RFC
+    0022 P3, #4106; none for an orchestrator or an ``ORCHESTRATE`` purpose).
+    Claude selects the permission mode.
+    """
+    extra_args: list[str] = []
+    if session.claude_session_id:
+        extra_args = ["--resume", session.claude_session_id]
+
+    if client.worker_model:
+        extra_args = [*extra_args, "--model", client.worker_model]
+    extra_args = [
+        *extra_args,
+        *resolve_worker_effort_args(client.worker_model, client.worker_effort),
+    ]
+    extra_args = [
+        *extra_args,
+        *worker_disallowed_tools_arg(),
+        *worker_profile_args(
+            client,
+            lane=session.lane,
+            cwd=session.worktree_path or session.workspace_path,
+            purpose=session.purpose,
+            orchestrator=session.is_orchestrator,
+        ),
+    ]
+
+    permission_mode = resolve_permission_mode(client.worker_model)
+    return extra_args, permission_mode
+
 
 # Dispositions an operator message can resolve (#2287): the four parks that
 # wait on an operator answer, plus the abandoned-exit park -- the worker posted
@@ -194,8 +265,8 @@ def _gate_refusal(session: Session) -> str | None:
       :func:`_park_is_message_resolvable`; otherwise the refusal names the
       disposition.
     - No row, or a row in another status: IDLE is eligible (an ad hoc
-      USER-origin session has no row at all); anything else is live and
-      deferred to #2255.
+      session has no row at all); anything else is live, and cw does not
+      interrupt or respawn it.
     """
     task = _owning_task(session)
     if task is not None and task.status is QueueItemStatus.BLOCKED_ON_USER:
@@ -356,13 +427,22 @@ class NativeDaemonResumeTriggerAdapter:
             # (#2212 review finding 1). Falls back to the triggering
             # message itself only if the inbox somehow shows nothing
             # unconsumed (e.g. a caller that never durably queued it).
-            unconsumed = read_unconsumed(fresh.id) or [message]
+            unconsumed = read_unconsumed(fresh.id)
 
             new_short_id = self._spawn_and_verify(
-                daemon, session.id, session_cwd, unconsumed, extra_args, permission_mode
+                daemon,
+                session.id,
+                session_cwd,
+                unconsumed or [message],
+                extra_args,
+                permission_mode,
             )
             self._commit_resume(daemon, session, fresh, new_short_id)
-            return self._finalize_post_commit(session, fresh, unconsumed, new_short_id)
+            # The fallback message is not in the inbox, so nothing acknowledges it.
+            last_read_id = unconsumed[-1].id if unconsumed else None
+            return self._finalize_post_commit(
+                session, fresh, last_read_id, new_short_id
+            )
 
     def _recheck_gate(
         self, session_id: str, daemon: NativeDaemonClient
@@ -505,7 +585,7 @@ class NativeDaemonResumeTriggerAdapter:
                 raise CwError(msg)
             live.surface_ref = new_short_id
             live.status = SessionStatus.ACTIVE
-            live.resumed_at = datetime.now(UTC)
+            live.surface_bound_at = datetime.now(UTC)
 
         try:
             mutate_state(_update)
@@ -522,12 +602,16 @@ class NativeDaemonResumeTriggerAdapter:
         self,
         session: Session,
         fresh: Session,
-        unconsumed: list[SessionInboxMessage],
+        last_read_id: str | None,
         new_short_id: str,
     ) -> ResumeTriggerResult:
-        """Record the history event and advance the cursor after a commit.
+        """Record the history event and acknowledge the messages after a commit.
 
-        Past this point state IS committed: surface_ref/status/resumed_at
+        *last_read_id* is the last inbox message the resume prompt carried, or
+        None when it carried none. The acknowledgement never rewinds past one
+        the session's own MCP server made meanwhile (#4606).
+
+        Past this point state IS committed: surface_ref/status/surface_bound_at
         point at the new, genuinely-live process. A failure in the history
         event or the mailbox cursor below must NOT stop the surface (#2212
         review round 2, finding 3, post-commit half) -- that would leave
@@ -539,9 +623,10 @@ class NativeDaemonResumeTriggerAdapter:
         and reconcile's safety net instead: log loudly and surface it in
         the returned reason, but the session did genuinely resume.
         """
+        failure: str | None = None
         try:
             # The history-bus SESSION_RESUMED record every daemon respawn
-            # already emits (session.py:530-539). Distinct from
+            # already emits (the deleted cw.session respawn). Distinct from
             # cw.events.record_event, which the CLI layer emits for the
             # inbox append -- same name, different module, different
             # signature, neither substituting for the other.
@@ -555,28 +640,33 @@ class NativeDaemonResumeTriggerAdapter:
                     purpose=session.purpose,
                 ),
             )
-            advance_cursor(fresh.id, unconsumed[-1].id)
-        except OSError as exc:
-            logger.exception(
-                "session %s resumed (surface %s) but the post-commit"
-                " history event or mailbox cursor write failed -- state is"
-                " authoritative and the surface is genuinely live, so it"
-                " was not stopped; the cursor may replay this message on a"
-                " future resume (at-least-once)",
-                session.id,
-                new_short_id,
-            )
+            if last_read_id is not None:
+                acknowledge(fresh.id, last_read_id)
+        except (OSError, CwError, ValueError) as exc:
+            # The type only: a pydantic error's text quotes the message body.
+            failure = type(exc).__name__
+        if failure is None:
             return ResumeTriggerResult(
-                delivered=True,
-                reason=(
-                    f"{_DELIVERED_REASON}; post-commit event/cursor write"
-                    f" failed, see logs: {exc}"
-                ),
-                surface_ref=new_short_id,
+                delivered=True, reason=_DELIVERED_REASON, surface_ref=new_short_id
             )
 
+        logger.error(
+            "session %s resumed (surface %s) but the post-commit history event or"
+            " the acknowledgement of message %s failed (%s) -- state is"
+            " authoritative and the surface is genuinely live, so it was not"
+            " stopped; the message may be delivered again (at-least-once)",
+            session.id,
+            new_short_id,
+            last_read_id,
+            failure,
+        )
         return ResumeTriggerResult(
-            delivered=True, reason=_DELIVERED_REASON, surface_ref=new_short_id
+            delivered=True,
+            reason=(
+                f"{_DELIVERED_REASON}; post-commit event/cursor write"
+                f" failed, see logs: {failure}"
+            ),
+            surface_ref=new_short_id,
         )
 
 

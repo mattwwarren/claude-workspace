@@ -39,6 +39,7 @@ from cw.models import CODEX_BACKEND
 from cw.models.bindings import Harness
 from cw.review_adjudication import DEFERRED_FINDINGS_RELATIVE_PATH
 from tests._shared.bindings_builders import bindings_github_cli
+from tests._skills_bundle_helpers import wheel_force_include
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _COMMANDS_ROOT = _REPO_ROOT / ".claude" / "commands"
@@ -281,10 +282,14 @@ class TestDocsRootAndShipIt:
         assert command_docs_root(FINALIZE_DOCS) is None
 
     def test_the_wheel_path_renders_the_ship_it_fallback(self, tmp_path: Path) -> None:
+        """The wheel root holds every packaged command doc, never ship-it.md."""
         wheel = tmp_path / "commands"
         wheel.mkdir()
-        for name in FINALIZE_DOCS:
-            shutil.copy(_COMMANDS_ROOT / name, wheel / name)
+        prefix = "cw/data/commands/"
+        for source, target in wheel_force_include().items():
+            if target.startswith(prefix):
+                shutil.copy(_REPO_ROOT / source, wheel / target[len(prefix) :])
+        assert (wheel / "auto-dev-finalize.md").exists()
         assert not (wheel / "ship-it.md").exists()
         text = _render(_worktree(tmp_path), docs_root=wheel)
         assert _SHIP_IT_FALLBACK in text

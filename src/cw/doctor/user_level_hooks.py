@@ -24,7 +24,8 @@ import json
 import re
 from pathlib import Path
 
-from cw.doctor._shared import CheckResult, SettingsReadFailure, _read_settings
+from cw.claude_settings import SettingsReadFailure, read_settings
+from cw.doctor._shared import CheckResult
 
 # Home-tree root scanned for a user-level Stop hook — a module-level
 # Path.home()-derived constant, patched in tests via
@@ -42,7 +43,7 @@ _USER_SETTINGS_FILENAMES = ("settings.json", "settings.local.json")
 # Matches every spelling of the injected command: the legacy bare
 # ``cw signal-stop``, the #2226 shell-guarded form, and an absolute-path
 # invocation such as ``/opt/bin/cw signal-stop``. Deliberately narrow — sibling
-# user-level cw hooks (``cw guard-cwd``, ``cw orchestrate status``) are
+# user-level cw hooks (``cw agent-spawn-pre``, ``cw orchestrate status``) are
 # legitimate config and must not match.
 _STOP_HOOK_PATTERN = re.compile(r"\bcw\s+signal-stop\b")
 
@@ -117,13 +118,13 @@ def _scan_settings_file(path: Path) -> tuple[list[str], str | None]:
     ``([], <failure class>)`` so the caller can WARN naming the file — a check
     whose whole purpose is to diagnose a broken install must not crash on a
     malformed one, and must not silently pass it either. The read goes through
-    the shared :func:`cw.doctor._shared._read_settings`, whose failure class is
+    the shared :func:`cw.claude_settings.read_settings`, whose failure class is
     a short label (``invalid UTF-8``, ``malformed JSON``, ``not a JSON
     object``, ``unreadable: <ExcName>``), never exception text, which can echo
     file contents. Valid JSON *object* of the wrong shape below the top level
     is not a read/parse failure: it simply has no Stop hook to find.
     """
-    data = _read_settings(path)
+    data = read_settings(path)
     if isinstance(data, SettingsReadFailure):
         return ([], None if data.missing else data.reason)
 

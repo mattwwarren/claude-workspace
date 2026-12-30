@@ -52,13 +52,20 @@ if TYPE_CHECKING:
 _RECOGNIZED_TRACKERS: frozenset[str] = frozenset({"github-issues", "linear"})
 _SESSIONS_SIZE_CHECK_NAME = "sessions-size"
 # Appended to the tracker detail of every client whose tracker is not
-# github-issues (#2701): the codex review pass reads no marker comment there,
-# so a settle has to be recorded through the CLI onto the dev-queue row.
+# github-issues (#2701): a settle is recorded through the CLI onto the dev-queue
+# row, never read from a ticket comment.
 CW_STORE_SETTLE_NOTE = (
     "Review settles for this client are recorded in the cw store (`cw review "
     "settle <payload> --reason '<why>' --ticket <ID> -c <client>`), not read "
     "from the tracker: post the printed marker with your own tracker tool as a "
     "human-readable mirror."
+)
+
+
+_NO_TRACKER_DETAIL = (
+    "no tracker configured in {}; headless workers fall back to the legacy Linear"
+    " MCP default and can stall on OAuth — pin tracking.primary.system"
+    " (github-issues or linear)"
 )
 
 
@@ -109,7 +116,8 @@ def _check_project_configs(clients: dict[str, ClientConfig]) -> list[CheckResult
     Per client, resolves the repo root (``repo_path`` when worktree-based, else
     ``workspace_path``), reads ``.claude/project-config.yaml``, and checks that
     ``tracking.primary.system`` is a recognized tracker whose prerequisites are
-    present. An absent file warns (github-issues is the documented default);
+    present. An absent file warns (github-issues is the documented default), and
+    so does one that holds only the ``pr`` block ``cw init`` writes;
     an unrecognized system or a parse failure is a hard failure.
     """
     results: list[CheckResult] = []
@@ -136,6 +144,15 @@ def _check_project_configs(clients: dict[str, ClientConfig]) -> list[CheckResult
             raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError) as exc:
             results.append(CheckResult(name, ok=False, detail=f"parse failed: {exc}"))
+            continue
+        if isinstance(raw, dict) and set(raw) == {"pr"}:
+            # What `cw init` writes for a new repository: no tracker chosen yet,
+            # so workers behave as with no file.
+            results.append(
+                CheckResult(
+                    name, ok=True, warn=True, detail=_NO_TRACKER_DETAIL.format(path)
+                )
+            )
             continue
         system = _tracker_system(raw)
         if system not in _RECOGNIZED_TRACKERS:

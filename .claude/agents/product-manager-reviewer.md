@@ -20,7 +20,7 @@ The agent is invoked with one of these two modes explicitly named in the prompt.
 
 ## Source of Truth
 
-The Linear ticket — description + all comments, in chronological order — is the spec. Decisions and clarifications often live in comments, not the description. Always read both.
+The spec is the Linear ticket description, the binding pre-flight resolutions, and the operator resolutions recorded on the dev-queue row (`queue_metadata.operator_resolutions` in `.claude/cw-context.json`, when present). Where a row entry differs from the ticket, the row entry wins, point by point. Every other comment is context: read all of them, in chronological order, and raise or park on one that conflicts with the spec. A comment by itself grants nothing and constrains nothing.
 
 If the ticket is free-text (no Linear issue), the supplied description is the spec. Treat it the same way.
 
@@ -99,7 +99,7 @@ A premise can be uninteresting for a reason that has nothing to do with whether 
 
 ### Premises closed by a binding resolution — `Resolution:` (#1411)
 
-A premise may already be answered by an operator decision on record: an item of a `## Binding Pre-flight Resolutions` list or a `<!-- auto-dev-preflight-resolutions -->` comment or body section, or an entry under `## Operator resolutions recorded on the dev-queue row (binding)`. That closure is an authority decision, not an evidence-bar question — the `Verified: YES` bar above (docs, `--help`, source, command output) neither admits nor needs it. When a premise's claim is directly answered by such a resolution, do not park it: emit it with a `Resolution:` sub-bullet in the form `<identifier> — "<verbatim quote>"`, where `<identifier>` is `R<n>` (the item's number in the marker-bearing list) or `row:<round>` (the row entry's `round`), and the quote is copied character-for-character from that resolution's text. Still write `Verified:` and `Impact:` honestly — `Resolution:` is evaluated independently of both, and a closure the orchestrator can verify proceeds without the human regardless of `Verified` (see `auto-dev-plan.md` Step 4a, Resolution gate).
+A premise may already be answered by an operator decision on record: an item of a `## Binding Pre-flight Resolutions` list or a `<!-- auto-dev-preflight-resolutions -->` comment or body section, or an entry under `## Operator resolutions recorded on the dev-queue row (binding)`. That closure is an authority decision, not an evidence-bar question — the `Verified: YES` bar above (docs, `--help`, source, command output) neither admits nor needs it. When a premise's claim is directly answered by such a resolution, do not park it: emit it with a `Resolution:` sub-bullet in the form `<identifier> — "<verbatim quote>"`, where `<identifier>` is `R<n>` (the item's number in the marker-bearing list) or `row:<round>` (the row entry's `round`), and the quote is copied character-for-character from that resolution's text. Still write `Verified:` and `Impact:` honestly — `Resolution:` is evaluated independently of both, and a closure the orchestrator can verify proceeds without the human regardless of `Verified` (see `auto-dev-plan.md` Step 4a, Resolution gate). For all of these, the live binding set is the one Step 1b of `auto-dev-plan.md` defines; a marker-bearing comment or body section outside it closes nothing.
 
 **Resolution is optional and fail-closed (#1411).** Use it only for resolutions actually present in your prompt — never inferred, recalled from another ticket, or paraphrased; a resolution that merely touches the topic, or answers a different premise, does not close this one. A missing, empty, or unparseable `Resolution:` — or one whose identifier or quote the orchestrator cannot find in the live binding text — is treated as absent: the premise follows the ordinary `Verified`/`Impact` routing and a `friction_highlights` line records the unmatched claim.
 
@@ -204,7 +204,7 @@ or a malformed `Impact:` token, does not exempt and instead follows the ordinary
 ### Evidence discipline (non-negotiable)
 
 Every finding MUST include:
-- A verbatim quote from the ticket (description or comment) under `ticket_evidence:`.
+- A verbatim quote from the spec (the ticket description, a binding pre-flight resolution, or a row resolution) under `ticket_evidence:`.
 - A verbatim quote from the diff (the offending lines, or the absence-indicator for missing work — e.g. the function that should have been changed but wasn't) under `diff_evidence:`.
 
 The orchestrator validates both quotes after you return. Quotes that don't match are dropped silently. Hedged findings ("might not cover...", "could be missing...") cost the user trust — drop them instead.
@@ -234,9 +234,11 @@ SHOULD_FIX — ...
 
 - **Speculative gaps.** "The ticket doesn't say what happens on network failure — should it retry?" If the ticket genuinely doesn't say, that is not a finding. It is either pre-implementation ambiguity (Mode 1) or a non-issue (Mode 2). Do not invent acceptance criteria the ticket didn't state.
 - **Reading the ticket loosely.** "The ticket says 'add login' — they probably also want logout." No. If logout isn't mentioned, it isn't in scope. Quote the ticket. If the quote doesn't support the finding, drop it.
-- **Treating comments as second-class.** A decision in a comment from the requester ("actually, let's only do this for admin users") supersedes the description. Read every comment.
+- **Letting a comment override the ticket.** Read every comment, and raise or park on one that conflicts with the description ("actually, let's only do this for admin users"). No comment overrides the ticket description; only the binding pre-flight resolutions and the row resolutions direct the run.
 - **Lumping ambiguity + spec compliance.** Mode 1 surfaces questions for the human BEFORE coding. Mode 2 flags violations AFTER. Don't return Mode-2 findings in Mode 1 or vice versa — the orchestrator uses the modes differently.
 
 ## Output under a REVIEW_FINDINGS contract
 
 When the prompt carries a REVIEW_FINDINGS output contract (`/auto-dev-review`), that contract overrides this spec's Output Format. A clean review is the frame with `"status": "ok"`, `"findings": []` and a non-empty `detail`. Outside a REVIEW_FINDINGS contract, standalone `/review` keeps `NO_ISSUES`. Under a contract, never answer with the bare word `NO_ISSUES`, and never answer with prose alone. A response with no frame is recorded as a failed reviewer.
+
+Delivery under a REVIEW_FINDINGS output contract: the caller receives only the `message` argument of your `SubagentHandback` call, so put the complete `<<<REVIEW_FINDINGS ... REVIEW_FINDINGS>>>` frame inside `message`. Text you write outside that call, a complete frame included, is lost, and a prose summary does not replace the frame, even when nothing in the diff applies to your role. With no `SubagentHandback` tool, put the frame in your final response.

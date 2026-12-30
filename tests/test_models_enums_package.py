@@ -4,7 +4,7 @@ The flat ``cw/models/enums.py`` passed CLAUDE.md's ~1000-line module ceiling.
 #3739 moves its code verbatim into concern submodules behind a re-exporting
 ``__init__``. The behavioral suite cannot see what the move must keep true:
 
-1. The surface survives: all 27 names resolve on ``cw.models.enums`` and are
+1. The surface survives: all 28 names resolve on ``cw.models.enums`` and are
    listed in ``__all__``, and the names ``cw.models`` re-exports are the same
    objects.
 2. Each name is defined in its owning submodule, and ``__module__`` reports it.
@@ -37,11 +37,9 @@ _PKG_DIR = _package_root(_PKG)
 # Owning submodule for every name on the package surface.
 _OWNER: dict[str, str] = {
     "SessionPurpose": "session",
-    "WORKER_PURPOSES": "session",
     "SessionStatus": "session",
     "TERMINAL_SESSION_STATUSES": "session",
     "CompletionReason": "session",
-    "SessionOrigin": "session",
     "LastResultSource": "session",
     "LivenessBucket": "session",
     "QueueItemStatus": "queue_status",
@@ -57,12 +55,10 @@ _OWNER: dict[str, str] = {
     "StageIdentifier": "pipeline",
     "STAGE_IDENTIFIERS": "pipeline",
     "OrchestratorEventType": "event_types",
+    "WATCHED_TYPES": "event_types",
     "DispatchSkipReason": "dispatch",
     "CodexHarvestOutcome": "codex",
     "ReasoningEffort": "codex",
-    "SandboxMode": "codex",
-    "DEFAULT_REVIEWER_SANDBOX_MODE": "codex",
-    "DEFAULT_FIX_SANDBOX_MODE": "codex",
 }
 
 # The names ``cw.models`` re-exports from ``cw.models.enums`` (its __init__).
@@ -70,7 +66,6 @@ _CW_MODELS_NAMES = (
     "OCCUPIED_LANE_STATUSES",
     "TERMINAL_QUEUE_STATUSES",
     "TERMINAL_SESSION_STATUSES",
-    "WORKER_PURPOSES",
     "CodexHarvestOutcome",
     "CompletionReason",
     "DispatchSkipReason",
@@ -81,8 +76,6 @@ _CW_MODELS_NAMES = (
     "ReapPolicy",
     "ReapReason",
     "ReasoningEffort",
-    "SandboxMode",
-    "SessionOrigin",
     "SessionPurpose",
     "SessionStatus",
     "Stage",
@@ -102,7 +95,7 @@ def importlib_import(dotted: str) -> object:
     return importlib.import_module(dotted)
 
 
-def test_surface_is_exactly_the_27_owned_names() -> None:
+def test_surface_is_exactly_the_28_owned_names() -> None:
     assert set(cw.models.enums.__all__) == set(_OWNER)
     for name in _OWNER:
         assert hasattr(cw.models.enums, name), name

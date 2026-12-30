@@ -12,7 +12,8 @@ comment URL ``gh`` prints.
 Pure helpers: :func:`strip_trailing_marker`,
 :func:`wrap_part`, :func:`split_text`, :func:`plan_parts`,
 :func:`normalize_for_compare`, :func:`readback_matches`,
-:func:`parse_comment_url` and :func:`find_comment_body`. Orchestration:
+:func:`parse_comment_url`, :func:`find_comment` and
+:func:`find_comment_body`. Orchestration:
 :func:`post_parts`. The visibility check, the body file and the result JSON
 live in :mod:`cw.cli.post_comment`.
 """
@@ -21,7 +22,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -47,6 +48,8 @@ __all__ = [
     "PostResult",
     "PostStatus",
     "PostedPart",
+    "fetch_thread",
+    "find_comment",
     "find_comment_body",
     "normalize_for_compare",
     "parse_comment_url",
@@ -101,10 +104,15 @@ class PostReason(StrEnum):
 
 @dataclass(frozen=True)
 class PostedPart:
-    """One part whose ``gh issue comment`` returned a comment URL (1-based)."""
+    """One part whose ``gh issue comment`` returned a comment URL (1-based).
+
+    *id* is the comment's node id as the read-back reported it, None when the
+    read-back never found the comment.
+    """
 
     index: int
     url: str
+    id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -348,37 +356,56 @@ def parse_comment_url(stdout: str | bytes) -> str | None:
     return match.group(0) if match else None
 
 
-def find_comment_body(comments: Sequence[dict[str, object]], url: str) -> str | None:
-    """The body of the comment whose ``url`` is *url*, or None.
+def find_comment(
+    comments: Sequence[dict[str, object]], url: str
+) -> dict[str, object] | None:
+    """The comment whose ``url`` is *url* and whose body is text, or None.
 
     Matched by URL, never by header, so an older comment with the same header
     cannot stand in for the one just posted.
     """
     for comment in comments:
-        body = comment.get("body")
-        if comment.get("url") == url and isinstance(body, str):
-            return body
+        if comment.get("url") == url and isinstance(comment.get("body"), str):
+            return comment
     return None
+
+
+def find_comment_body(comments: Sequence[dict[str, object]], url: str) -> str | None:
+    """The body of the comment :func:`find_comment` finds, or None."""
+    found = find_comment(comments, url)
+    body = found.get("body") if found is not None else None
+    return body if isinstance(body, str) else None
+
+
+def fetch_thread(ticket_id: str, *, cwd: Path | None) -> list[dict[str, object]] | None:
+    """The comments of *ticket_id*, to dedupe a post against; None if unreadable.
+
+    For a poster deciding whether its comment is already there, never for
+    reading the ticket as stage input (that is ``cw.ticket_snapshot``).
+    """
+    return fetch_issue_comments(ticket_id, FETCH_COMMENTS_TIMEOUT, cwd=cwd)
 
 
 def _read_back(
     ticket_id: str, url: str, sent: str, *, cwd: Path | None
-) -> PostReason | None:
-    """Fetch the comment at *url* and compare it with *sent*.
+) -> tuple[PostReason | None, str | None]:
+    """Fetch the comment at *url*, compare it with *sent*; ``(fault, comment id)``.
 
-    None when it matches; ``READBACK_MISMATCH`` on a difference (not retried);
-    ``READBACK_MISSING`` when it is still absent after every attempt.
+    The fault is None when it matches; ``READBACK_MISMATCH`` on a difference
+    (not retried); ``READBACK_MISSING`` when it is still absent after every
+    attempt, the one case with no id.
     """
     for attempt in range(_READBACK_ATTEMPTS):
         if attempt:
             time.sleep(_READBACK_DELAY_SECONDS)
         comments = fetch_issue_comments(ticket_id, FETCH_COMMENTS_TIMEOUT, cwd=cwd)
-        fetched = find_comment_body(comments or [], url)
-        if fetched is not None:
-            if readback_matches(sent, fetched):
-                return None
-            return PostReason.READBACK_MISMATCH
-    return PostReason.READBACK_MISSING
+        found = find_comment(comments or [], url)
+        if found is not None:
+            raw_id = found.get("id")
+            comment_id = raw_id if isinstance(raw_id, str) and raw_id else None
+            matches = readback_matches(sent, str(found["body"]))
+            return None if matches else PostReason.READBACK_MISMATCH, comment_id
+    return PostReason.READBACK_MISSING, None
 
 
 def post_parts(ticket: str, bodies: Sequence[str], *, cwd: Path | None) -> PostResult:
@@ -409,7 +436,8 @@ def post_parts(ticket: str, bodies: Sequence[str], *, cwd: Path | None) -> PostR
         if url is None:
             return _stop(PostStatus.PARTIAL, PostReason.URL_MISSING)
         posted.append(PostedPart(index=index, url=url))
-        fault = _read_back(ticket_id, url, agent_marked_body(body), cwd=cwd)
+        fault, comment_id = _read_back(ticket_id, url, agent_marked_body(body), cwd=cwd)
+        posted[-1] = replace(posted[-1], id=comment_id)
         if fault is not None:
             return _stop(PostStatus.PARTIAL, fault)
     return PostResult(PostStatus.POSTED, None, tuple(posted), total)

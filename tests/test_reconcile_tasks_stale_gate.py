@@ -13,12 +13,13 @@ from typing import Literal
 import freezegun
 import pytest
 
-from cw.auto_dev_result import GATE_TIMEOUT_BLOCKER_REASON
+from cw.auto_dev_result import GATE_NOT_RUN_BLOCKER_REASON, GATE_TIMEOUT_BLOCKER_REASON
 from cw.config import (
     save_state,
 )
 from cw.dev_queue import (
     DEPENDENCY_HOLD_DISPOSITION,
+    GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
     load_dev_queue,
     save_dev_queue,
@@ -282,6 +283,140 @@ def test_release_stale_gated_tasks_create_path_gate_timeout_never_released(
     assert reloaded.stale_gate_detected_at is None
     assert reloaded.pr_url is None
     assert _closed_pr_numbers_by_client(load_dev_queue()) == {}
+
+
+def _gate_not_run_parked_task(
+    ticket_id: str, pr_url: str | None = "https://github.com/foo/bar/pull/71"
+) -> TicketTask:
+    """A gate_not_run park (a gate job that was not run), as routing stamps it."""
+    return _make_ticket_task(
+        ticket_id=ticket_id,
+        client="client-a",
+        status=QueueItemStatus.BLOCKED_ON_USER,
+        stage=Stage.FINALIZE,
+        disposition=GATE_NOT_RUN_DISPOSITION,
+        blocked_reason=GATE_NOT_RUN_BLOCKER_REASON,
+        pr_url=pr_url,
+        session_id=f"sess-{ticket_id}",
+    )
+
+
+def test_release_stale_gated_tasks_gate_not_run_signal_only_stamps(
+    tmp_config_dir: Path,
+) -> None:
+    """A reuse-path gate_not_run park whose PR merged on its own is a
+    Variant A release; signal_only stamps, no mutation."""
+    task = _gate_not_run_parked_task("SG-NR1")
+    save_dev_queue(DevQueueStore(tasks=[task]))
+    save_state(CwState(sessions=[]))
+    _emit_pr_merged(client="client-a", ticket_id="SG-NR1", repo="foo/bar", pr_number=71)
+
+    released = release_stale_gated_tasks()
+
+    assert released == ["SG-NR1"]
+    reloaded = next(t for t in load_dev_queue().tasks if t.ticket_id == "SG-NR1")
+    assert reloaded.stale_gate_detected_at is not None
+    assert reloaded.status == QueueItemStatus.BLOCKED_ON_USER
+    assert reloaded.disposition == GATE_NOT_RUN_DISPOSITION
+
+
+def test_release_stale_gated_tasks_gate_not_run_auto_policy_completes(
+    tmp_config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under reap_policy=auto a merged gate_not_run park ships."""
+    task = _gate_not_run_parked_task("SG-NR2")
+    save_dev_queue(DevQueueStore(tasks=[task]))
+    save_state(CwState(sessions=[]))
+    monkeypatch.setattr(
+        "cw.reconcile.tasks.stale_gate.load_orchestrator_config",
+        lambda: OrchestratorConfig(reap_policy=ReapPolicy.AUTO),
+    )
+    _emit_pr_merged(client="client-a", ticket_id="SG-NR2", repo="foo/bar", pr_number=71)
+
+    released = release_stale_gated_tasks()
+
+    assert released == ["SG-NR2"]
+    reloaded = next(t for t in load_dev_queue().tasks if t.ticket_id == "SG-NR2")
+    assert reloaded.status == QueueItemStatus.COMPLETED
+    assert reloaded.disposition == "shipped"
+    assert reloaded.session_id is None
+
+
+@pytest.mark.parametrize(
+    ("status", "disposition", "blocked_reason"),
+    [
+        pytest.param(
+            QueueItemStatus.PENDING,
+            GATE_NOT_RUN_DISPOSITION,
+            GATE_NOT_RUN_BLOCKER_REASON,
+            id="wrong-status",
+        ),
+        pytest.param(
+            QueueItemStatus.BLOCKED_ON_USER,
+            GATE_NOT_RUN_DISPOSITION,
+            "agent_block",
+            id="gate-not-run-disposition-other-reason",
+        ),
+        pytest.param(
+            QueueItemStatus.BLOCKED_ON_USER,
+            "blocked",
+            GATE_NOT_RUN_BLOCKER_REASON,
+            id="blocked-disposition-gate-not-run-reason",
+        ),
+        pytest.param(
+            QueueItemStatus.BLOCKED_ON_USER,
+            GATE_TIMEOUT_DISPOSITION,
+            GATE_NOT_RUN_BLOCKER_REASON,
+            id="crossed-pair-timeout-disposition",
+        ),
+        pytest.param(
+            QueueItemStatus.BLOCKED_ON_USER,
+            GATE_NOT_RUN_DISPOSITION,
+            GATE_TIMEOUT_BLOCKER_REASON,
+            id="crossed-pair-not-run-disposition",
+        ),
+    ],
+)
+def test_is_variant_a_gate_task_rejects_partial_gate_not_run_pair(
+    status: QueueItemStatus, disposition: str, blocked_reason: str
+) -> None:
+    """The gate_not_run arm keys on its own stamped (disposition, reason) pair
+    on a BLOCKED_ON_USER row, never on either half alone or a crossed pair."""
+    task = _make_ticket_task(
+        ticket_id="SG-NR-NEG",
+        status=status,
+        disposition=disposition,
+        blocked_reason=blocked_reason,
+        pr_url="https://github.com/foo/bar/pull/72",
+    )
+    assert _is_variant_a_gate_task(task) is False
+
+
+def test_is_variant_a_gate_task_accepts_gate_not_run_pair() -> None:
+    assert _is_variant_a_gate_task(_gate_not_run_parked_task("SG-NR3")) is True
+
+
+def test_release_stale_gated_tasks_create_path_gate_not_run_never_released(
+    tmp_config_dir: Path,
+) -> None:
+    """A create-path gate_not_run park (no pr_url) is not released or stamped
+    by an unrelated PR_MERGED event."""
+    task = _gate_not_run_parked_task("SG-NR4", pr_url=None)
+    save_dev_queue(DevQueueStore(tasks=[task]))
+    save_state(CwState(sessions=[]))
+    _emit_pr_merged(
+        client="client-a", ticket_id="SG-OTHER", repo="foo/bar", pr_number=73
+    )
+
+    released = release_stale_gated_tasks()
+
+    assert released == []
+    reloaded = next(t for t in load_dev_queue().tasks if t.ticket_id == "SG-NR4")
+    assert reloaded.status == QueueItemStatus.BLOCKED_ON_USER
+    assert reloaded.disposition == GATE_NOT_RUN_DISPOSITION
+    assert reloaded.stale_gate_detected_at is None
+    assert reloaded.pr_url is None
 
 
 def test_release_stale_gated_tasks_auto_policy_completes_variant_a(

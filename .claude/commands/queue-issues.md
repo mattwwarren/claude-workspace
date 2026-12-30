@@ -9,7 +9,7 @@ allowed-tools: ["Bash", "Read", "Grep", "AskUserQuestion"]
 Reads `.claude/project-config.yaml` to discover which tracking system the project uses
 (GitHub Issues, Linear, Notion, or local), lists open tickets, lets the user select
 some, and enqueues the selected IDs on the **cw orchestrator dev-queue**
-(`cw dev-queue`) so the daemon can dispatch them as parallel `/auto-dev` sessions —
+(`cw dev-queue`) so the dispatch loop can run them as parallel `/auto-dev` sessions —
 one worktree per ticket, up to the per-client concurrency cap in
 `~/.claude-workspace/orchestrator.yaml`.
 
@@ -145,8 +145,8 @@ For each selected ticket, run `cw dev-queue tasks <ID> --json -c "$CLIENT"` and 
    - Tickets: `<count>` — list the IDs
    - Priority: `<N>` if set, else "(default)"
    - Base: `<branch>` or the client default. For a base, also run `git ls-remote --exit-code --heads origin refs/heads/<base>` and stop if it exits non-zero: an epic base must exist on origin before its children are enqueued. This skill has no `--base` argument (a plan non-goal). The orchestrator supplies the base: the epic branch it opened (`/orchestrate-sprint`, "Open an epic"), handed over with the ticket list. If none was handed over, ask the operator; never guess one.
-   - Concurrency cap: `yq -r '.per_client_max_parallel.<client> // .per_client_max_parallel.default' ~/.claude-workspace/orchestrator.yaml`
-   - Daemon running? `pgrep -f "cw daemon" >/dev/null && echo "yes" || echo "NO — start it (\`cw daemon\` or \`systemctl --user start cw-daemon\`) so items actually dispatch"`
+   - Concurrency cap: `cw config concurrency get -c <client>`
+   - Nothing dispatches by itself: a running `cw dev-queue serve` loop picks items up, otherwise run `cw dev-queue run --once -c <client>`.
 
 2. **If `--dry-run`**: stop here, print the `cw dev-queue add` command that would run.
 
@@ -163,7 +163,7 @@ cw dev-queue add --client "$CLIENT" --base <epic-branch> ${PRIORITY:+--priority 
 ```
 
 `$IDS` is the space-separated list of ticket identifiers. `cw dev-queue add`
-writes them to the orchestrator queue; the daemon's dispatch loop claims them
+writes them to the orchestrator queue; the dispatch loop claims them
 subject to the concurrency cap and spawns `/auto-dev <id>` sessions.
 
 ## Step 8: Confirm and Next Steps
@@ -172,7 +172,7 @@ Report:
 - N tickets enqueued for `<client>`
 - Current dev-queue status: `cw dev-queue status`
 - Dispatch:
-  - If the daemon is running, dispatch is automatic.
+  - If a dispatch loop is running, dispatch is automatic.
   - Otherwise, run `cw dev-queue run --once` now to dispatch a single tick (or
     `cw dev-queue run` for a continuous loop) — do not leave it as a to-do.
   - Use `cw dev-queue plan` first if you want an orchestrator-agent-produced

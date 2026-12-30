@@ -27,7 +27,6 @@ from cw.models import (
     OrchestratorConfig,
     OrchestratorEventType,
     QueueItemStatus,
-    SessionOrigin,
     SessionStatus,
     TicketTask,
 )
@@ -110,22 +109,18 @@ class TestResolveHostCapacity:
         assert host_running == 2
         assert host_budget == 5
 
-    def test_excludes_user_origin_sessions(self) -> None:
+    def test_counts_both_active_workers(self) -> None:
         state = CwState(
             sessions=[
-                _make_daemon_session(
-                    id="s1", origin=SessionOrigin.DAEMON, status=SessionStatus.ACTIVE
-                ),
-                _make_daemon_session(
-                    id="s2", origin=SessionOrigin.USER, status=SessionStatus.ACTIVE
-                ),
+                _make_daemon_session(id="s1", status=SessionStatus.ACTIVE),
+                _make_daemon_session(id="s2", status=SessionStatus.ACTIVE),
             ]
         )
         config = OrchestratorConfig(host_session_budget=5)
 
         host_running, _ = resolve_host_capacity(state, DevQueueStore(), config)
 
-        assert host_running == 1
+        assert host_running == 2
 
     def test_excludes_completed_backgrounded_timed_out_sessions(self) -> None:
         state = CwState(

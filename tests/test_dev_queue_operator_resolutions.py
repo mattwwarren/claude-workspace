@@ -67,11 +67,7 @@ def acme_daemon(
 ) -> FakeNativeDaemonClient:
     fake = install_acme_client(tmp_path, monkeypatch)
     monkeypatch.setattr("cw.operator_identity.cached_gh_login", lambda: _LOGIN)
-    # No live gh in a unit test: the #968 tracker fetch and the #2311 body
-    # fetch both degrade to "nothing found".
-    monkeypatch.setattr(
-        "cw.dev_queue.lifecycle.fetch_approved_plan_comment", lambda *_a, **_k: None
-    )
+    # No live gh in a unit test: the #2311 body fetch degrades to "nothing found".
     monkeypatch.setattr(
         "cw.dev_queue.approval.fetch_issue_body", lambda *_a, **_k: None
     )
@@ -152,6 +148,13 @@ class TestAppend:
             (1, "first"),
             (2, "second"),
         ]
+
+    @pytest.mark.parametrize("session_id", ["sess-7", None])
+    def test_the_entry_names_the_parked_session(self, session_id: str | None) -> None:
+        _seed(last_result=_AMBIGUITIES, session_id=session_id)
+        _record()
+        (entry,) = _row().operator_resolutions
+        assert entry.parked_session_id == session_id
 
     def test_append_records_one_event_without_the_text(self) -> None:
         _seed(last_result=_AMBIGUITIES)
@@ -591,9 +594,6 @@ class TestApproveAtGate:
 
         monkeypatch.setattr(
             "cw.dev_queue.approval._read_persisted_body_sha", lambda *_a: _SHA_A
-        )
-        monkeypatch.setattr(
-            "cw.dev_queue.lifecycle.fetch_approved_plan_comment", _no_gh
         )
         monkeypatch.setattr("cw.dev_queue.approval.fetch_issue_body", _no_gh)
         result = _approve()

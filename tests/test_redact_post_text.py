@@ -425,7 +425,9 @@ def test_secret_patterns_are_a_superset_of_cw_text() -> None:
     Order between the two groups is behaviour, not pinned here: the tail-leak
     tests below fail if a narrow cw._text shape runs before a wider extra one.
     """
-    assert _mod._CW_TEXT_SECRET_PATTERNS is _text._SECRET_PATTERNS
+    # vars(): the alias is an import, not an export, and only identity is checked.
+    alias: object = vars(_mod)["_CW_TEXT_SECRET_PATTERNS"]
+    assert alias is _text._SECRET_PATTERNS
     upstream = [p.pattern for p in _text._SECRET_PATTERNS]
     extras = [p.pattern for p in _mod._EXTRA_SECRET_PATTERNS]
     local = [p.pattern for p in _mod._SECRET_PATTERNS]
@@ -1323,3 +1325,58 @@ class TestRedactionAnchors:
 
         monkeypatch.setattr("cw.redact_post_text.run_git", _no_git)
         assert _mod.git_toplevel() is None
+
+
+class TestJwtScanIsLinear:
+    """A long URL-safe run with no dots is scanned once (#4043 review, MUST_FIX)."""
+
+    def test_long_dotless_run_of_jwt_prefixes_is_scanned_in_budget(self) -> None:
+        run = "eyJ" * 32000  # 96 KB, no dot: each `eyJ` used to rescan the run.
+        # CPU time, not wall clock (#4045, #4462).
+        out = run_within_cpu_budget(
+            lambda: _mod.redact_post_text(run, home="/nonexistent-home", worktrees=[]),
+            ceiling_s=0.5,
+        )
+        assert out == run  # no JWT shape: nothing to redact
+
+    def test_a_real_jwt_at_the_start_of_a_run_is_still_redacted(self) -> None:
+        jwt = (
+            "eyJ" + "hbGciOiJIUzI1" + ".eyJ" + "zdWIiOiIxMjM0" + ".sig" + "nature12345"
+        )
+        out = _mod.redact_post_text(
+            f"token seen: {jwt} end", home="/nonexistent-home", worktrees=[]
+        )
+        assert jwt not in out
+        assert "<redacted>" in out
+
+    @pytest.mark.parametrize(
+        "glued",
+        ["\\n", "id-", "session_", "cookie%3D", "\x1b[32m"],
+        ids=["escaped-newline", "dash", "underscore", "url-encoded", "ansi"],
+    )
+    def test_a_jwt_glued_to_preceding_run_characters_is_redacted(
+        self, glued: str
+    ) -> None:
+        parts = [
+            "eyJ" + "hbGciOiJIUzI1",
+            "eyJ" + "zdWIiOiIxMjM0",
+            "sig" + "nature12345",
+        ]
+        out = _mod.redact_secrets(f"seen {glued}{'.'.join(parts)} end")
+        for part in parts:
+            assert part not in out
+        assert "<redacted>" in out
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "eyJ" * 32000 + ".abcdefgh.x",
+            "-eyJ" * 24000 + ".abcdefgh",
+            ("eyJ" * 20 + ".") * 1600,
+        ],
+        ids=["short-third-segment", "short-second-dot", "many-dotted-runs"],
+    )
+    def test_many_jwt_prefixes_with_dots_are_scanned_in_budget(self, text: str) -> None:
+        run_within_cpu_budget(
+            lambda: _mod.redact_secrets(text), ceiling_s=LONG_RUN_MAX_CPU_SECONDS
+        )

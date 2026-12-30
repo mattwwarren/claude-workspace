@@ -358,7 +358,12 @@ USAGE_LIMIT_SOURCE_FLAT_BACKOFF = "flat_backoff"
 
 
 def record_usage_limit_armed(
-    client: str, *, until: datetime, reset_at: datetime | None
+    client: str | None,
+    *,
+    until: datetime,
+    reset_at: datetime | None,
+    backend: str | None = None,
+    ticket_id: str | None = None,
 ) -> str:
     """Audit one client's usage-limit window arm; return its provenance label.
 
@@ -372,16 +377,26 @@ def record_usage_limit_armed(
     (``_lockout_covers`` skips re-arming once the window lands). The dispatch
     loop's arm persists FIRST, reads back, then audits, so an armed event never
     names a window the write lost (#2276). See ``docs/events.md`` for the
-    rationale.
+    rationale. The host-wide codex arm (#4171) passes ``client=None`` with
+    *backend* and *ticket_id*; any None key is left out of the payload.
     """
     source = (
         USAGE_LIMIT_SOURCE_PARSED_RESET
         if until == reset_at
         else USAGE_LIMIT_SOURCE_FLAT_BACKOFF
     )
+    payload: dict[str, object] = {
+        "client": client,
+        "backend": backend,
+        "ticket_id": ticket_id,
+        "until": until.isoformat(),
+        "source": source,
+    }
+    # #4171: the host-wide codex arm has no client; a None key is omitted, so
+    # a Claude client arm's payload is unchanged.
     record_event(
         OrchestratorEventType.USAGE_LIMIT_ARMED,
-        {"client": client, "until": until.isoformat(), "source": source},
+        {key: value for key, value in payload.items() if value is not None},
     )
     return source
 

@@ -18,11 +18,11 @@ module is now a package of focused submodules:
 * ``crud`` — operator-facing queue mutations (add/remove/cancel/move/clear/
   prune) and the ticket-resolution helpers (resolve/list/find).
 * ``approval`` — the plan/review approval + operator-signoff-clearing gates.
+* ``approval_audit`` — saves an approved row and records its gate-release
+  audit event, split out of ``approval`` (#4420). Not re-exported.
 * ``scope_drift`` — the operator's grant of a ``plan_scope_drift`` park
   (``approve_scope_drift_ticket``), split out of ``approval`` (#2719).
 * ``must_fix_override`` — the operator's override of a codex MUST_FIX park.
-* ``review_engine_allow`` — the operator's allow of a repo review engine round
-  on one HEAD after a ``review_engine_modified`` park (#3039).
 * ``review_less_release`` — the operator's ``approve`` of a finalize Step 4.0
   park on a lane with no review stage, bound to the branch head (#2779). Not
   re-exported.
@@ -121,16 +121,18 @@ from cw.dev_queue.dispositions import (
     DEPENDENCY_HOLD_DISPOSITION,
     EMPTY_DIFF_GATE_DISPOSITION,
     FINALIZE_GATE_HELD_DISPOSITION,
+    GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
     HOLD_DISPOSITIONS,
     LEGACY_ADOPT_PR_NOT_GREEN_DISPOSITION,
     REVIEW_APPROVAL_GATE_DISPOSITION,
-    REVIEW_ENGINE_MODIFIED_DISPOSITION,
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
     REVIEW_HEALTH_GATE_DISPOSITION,
     REVIEW_MUST_FIX_MECHANICALLY_REJECTED_DISPOSITION,
     REVIEW_STALENESS_GATE_DISPOSITION,
     SIGNOFF_GATE_DISPOSITION,
+    STAGE_STOP_HELD_DISPOSITION,
+    STAGE_STOP_UNENFORCEABLE_DISPOSITION,
     STALE_DISPATCH_DISPOSITION,
     STALE_DISPATCH_GATE_DISPOSITION,
     TRACKER_MCP_GATE_DISPOSITION,
@@ -174,10 +176,6 @@ from cw.dev_queue.requeue import (
     requeue_ticket,
     unblock_ticket,
 )
-from cw.dev_queue.review_engine_allow import (
-    record_review_engine_allow,
-    review_engine_head_allowed,
-)
 from cw.dev_queue.review_records import (
     TERMINAL_ROW_STATUSES,
     RecordedDispositions,
@@ -213,16 +211,18 @@ __all__ = [
     "DRAIN_DISPOSITIONS",
     "EMPTY_DIFF_GATE_DISPOSITION",
     "FINALIZE_GATE_HELD_DISPOSITION",
+    "GATE_NOT_RUN_DISPOSITION",
     "GATE_TIMEOUT_DISPOSITION",
     "HOLD_DISPOSITIONS",
     "LEGACY_ADOPT_PR_NOT_GREEN_DISPOSITION",
     "REVIEW_APPROVAL_GATE_DISPOSITION",
-    "REVIEW_ENGINE_MODIFIED_DISPOSITION",
     "REVIEW_ENGINE_UNSUPPORTED_DISPOSITION",
     "REVIEW_HEALTH_GATE_DISPOSITION",
     "REVIEW_MUST_FIX_MECHANICALLY_REJECTED_DISPOSITION",
     "REVIEW_STALENESS_GATE_DISPOSITION",
     "SIGNOFF_GATE_DISPOSITION",
+    "STAGE_STOP_HELD_DISPOSITION",
+    "STAGE_STOP_UNENFORCEABLE_DISPOSITION",
     "STALE_DISPATCH_DISPOSITION",
     "STALE_DISPATCH_GATE_DISPOSITION",
     "TERMINAL_ROW_STATUSES",
@@ -282,12 +282,10 @@ __all__ = [
     "prune_tickets",
     "record_finding_dispositions",
     "record_operator_resolution",
-    "record_review_engine_allow",
     "register_watched_pr",
     "remove_ticket",
     "requeue_ticket",
     "resolve_client",
-    "review_engine_head_allowed",
     "revoke_plan_approval",
     "running_task_for_session",
     "save_dev_queue",

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
@@ -18,9 +19,13 @@ import pytest
 from freezegun import freeze_time
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_plan_stage
+from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
+from cw.codex_plan._prompt import COMMENTS_GRANT_NOTHING_RULE, TICKET_TEXT_MAX_CHARS
 from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH
 from cw.codex_plan._revise import REVISION_HEADER
+from cw.codex_plan._settle import DEFERRED_STUB
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_review import _CODEX_PLAN_BLOCKED_NEXT_ACTIONS
 from cw.codex_runner import CodexRunResult
@@ -29,9 +34,8 @@ from cw.contract_manifest import RenderError
 from cw.dev_queue import load_dev_queue
 from cw.dev_queue.lifecycle import _plan_body_signoff_ok
 from cw.events import read_events
-from cw.exceptions import CwError
+from cw.exceptions import CwError, LockTimeoutError
 from cw.gh import AGENT_COMMENT_MARKER
-from cw.local_runner import UNEXPECTED_ERROR
 from cw.models import (
     ClientConfig,
     OrchestratorEventType,
@@ -40,23 +44,47 @@ from cw.models import (
     StageExecutorConfig,
 )
 from cw.models.bindings import Bindings
+from cw.models.operator_resolution import OperatorResolution
 from cw.models.orchestrator_config.stage import ModelPrice
+from cw.models.posted_comment import ClaimedComment
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
+from cw.plan_ledger import PlanLedger, read_ledger
+from cw.plan_review import (
+    ADVISORY_UNUSABLE_PREFIX,
+    PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX,
+    PLAN_LEDGER_NOT_RECORDED_PREFIX,
+    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_STATION_WRITE_RESTORED_PREFIX,
+)
+from cw.plan_review._plan_rules import PLAN_RULE_LIST_VERSION
+from cw.stage_verification.posted_text import WITHHELD
 from cw.tracker import TRACKER_GITHUB_ISSUES, TRACKER_LINEAR
 from tests._backend_mcp_helpers import (
     McpStage,
     codex_tracker_client,
     stage_mcp_config,
 )
-from tests._codex_review_helpers import exclude_cw_dir, seed_codex_stage_run
+from tests._codex_review_helpers import (
+    exclude_cw_dir,
+    seed_codex_stage_run,
+    switch_branch_write,
+)
 from tests._shared.bindings_builders import LINEAR_RENAMED_TOOLS, bindings_linear_mcp
 from tests._shared.cli_preflight import (
     _write_project_config_yaml,
     _write_tracker_config,
 )
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.outbox_builders import entries_for
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
+from tests._shared.ticket_context import (
+    issue_api_args,
+    issue_envelope_json,
+    issue_object_json,
+)
 from tests._tool_fakes import (
+    CodexReply,
     FakeGhCli,
     ScriptedCodexRunner,
     codex_usage_stdout,
@@ -71,6 +99,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
+    from cw.models import TicketTask
     from tests._shared.outbox_builders import ProducedEntry
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
@@ -90,6 +119,12 @@ SMALL_PLAN = (
     "## Adopted Assumptions\n\n1. **Widgets are blue.** Adopted.\n"
 )
 LARGE_PLAN = SMALL_PLAN.replace("small", "large")
+# The widget plans list the implementation file without its matching test.
+MISSING_TEST_RULE = {
+    "check": "2",
+    "rule_id": "C2.1",
+    "rule_evidence": "Files Modified lists src/cw/widget.py without a test file.",
+}
 
 _STAGE_EVENTS = [
     OrchestratorEventType.STAGE_ENTERED,
@@ -199,8 +234,8 @@ def _failed_revision(runner: ScriptedCodexRunner) -> ScriptedCodexRunner:
 def add_stations(
     runner: ScriptedCodexRunner,
     *,
-    reviewer: CodexRunResult | None = None,
-    soundness: CodexRunResult | None = None,
+    reviewer: CodexReply | None = None,
+    soundness: CodexReply | None = None,
 ) -> ScriptedCodexRunner:
     runner.add(
         stdin_contains(f"You are the {PLAN_SOUNDNESS_REVIEWER}"),
@@ -332,7 +367,9 @@ def test_the_turn_is_read_only_with_no_timeout(
     (call,) = h.plan_calls
     argv = call["argv"]
     assert isinstance(argv, list)
-    assert argv[2:6] == ["--sandbox", "read-only", "-c", "approval_policy=never"]
+    assert not any(a.startswith("approval_policy=") for a in argv)
+    assert "--sandbox" not in argv
+    assert not any(a.startswith("approval_policy=") for a in argv)
     assert call["timeout"] is None
     assert call["cwd"] == h.worktree
     scratch = state_dir() / "codex-review" / fixed.hex
@@ -417,6 +454,58 @@ def test_pending_approval_park_also_gets_the_park_prefix(
     assert "### Approval requested" in "".join(produced.parts)
 
 
+def _spec_roles(result: AutoDevResult) -> list[str]:
+    """The role of each ``plan spec:`` friction token, in order (#4246)."""
+    return [
+        token.removeprefix(PLAN_SPEC_FRICTION_PREFIX).split(" source=")[0]
+        for token in result.friction_highlights
+        if token.startswith(PLAN_SPEC_FRICTION_PREFIX)
+    ]
+
+
+def test_a_park_exit_records_specs_and_downgrades(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(
+            h.runner,
+            status="ambiguities_pending_resolution",
+            ambiguities=[{"question": "Blue or red?"}],
+            next_actions=["user_resolve_ambiguities"],
+        ),
+        reviewer=station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+    )
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    assert _spec_roles(result) == [PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER]
+    downgrades = [
+        t
+        for t in result.friction_highlights
+        if t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX)
+    ]
+    assert downgrades == [
+        f"{PLAN_RULE_DOWNGRADE_FRICTION_PREFIX}Plan Reviewer finding=0 check=none "
+        "rule=none reason=missing MUST_FIX->SHOULD_FIX"
+    ]
+
+
+@freeze_time(NOW)
+def test_a_completing_exit_records_each_station_spec(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(add_turn(h.runner))
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert _spec_roles(result) == [PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER]
+    assert not [
+        t
+        for t in result.friction_highlights
+        if t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX)
+    ]
+
+
 def test_park_completes_with_null_fingerprint_when_draft_write_fails(
     harness: Callable[..., Harness],
 ) -> None:
@@ -499,7 +588,9 @@ def test_a_station_block_leaves_an_existing_plan_untouched(
     plan_md_path = _seed_plan_md(h, _OLD_PLAN.encode())
     add_stations(
         add_turn(h.runner),
-        reviewer=station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+        reviewer=station_findings_doc(
+            PLAN_REVIEWER, severity="MUST_FIX", plan_fields=MISSING_TEST_RULE
+        ),
     )
     _failed_revision(h.runner)
 
@@ -652,7 +743,9 @@ def test_a_blocking_station_parks_and_keeps_the_draft(
     h = harness()
     add_stations(
         add_turn(h.runner),
-        reviewer=station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+        reviewer=station_findings_doc(
+            PLAN_REVIEWER, severity="MUST_FIX", plan_fields=MISSING_TEST_RULE
+        ),
     )
     _failed_revision(h.runner)
     result = h.run()
@@ -684,7 +777,9 @@ def test_a_station_block_fingerprint_is_the_on_disk_draft(
     h.draft_path().write_text(leading + "old body\n", encoding="utf-8")
     add_stations(
         add_turn(h.runner),
-        reviewer=station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+        reviewer=station_findings_doc(
+            PLAN_REVIEWER, severity="MUST_FIX", plan_fields=MISSING_TEST_RULE
+        ),
     )
     _failed_revision(h.runner)
 
@@ -882,6 +977,7 @@ def test_prefetch_failure_is_plan_missing_context(
     result = h.run()
     assert result.blocker is not None
     assert result.blocker.reason == "plan_missing_context"
+    assert result.blocker.retry_eligible is True
     assert h.runner.calls == []
 
 
@@ -948,6 +1044,58 @@ def test_a_nonzero_turn_is_codex_error(harness: Callable[..., Harness]) -> None:
     assert (first[0], first[1]["stage"]) == ("stage.errored", "s1_plan_generated")
 
 
+def test_a_usage_limit_turn_is_retryable_with_its_message(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: the PLAN turn's usage limit blocks as such, with codex's message."""
+    h = harness()
+    h.runner.add(stdin_contains(PLAN_TURN), usage_limit_result())
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_usage_limit"
+    assert result.blocker.retry_eligible is True
+    assert result.blocker.details.startswith(
+        f"the PLAN turn hit a codex usage limit: {USAGE_LIMIT_MESSAGE}"
+    )
+
+
+def test_a_secret_on_the_plan_turn_stderr_is_redacted(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: the PLAN stderr tail is redacted like the other stages'."""
+    h = harness()
+    stderr = "password = hunter2hunter2"
+    h.runner.add(stdin_contains(PLAN_TURN), CodexRunResult(2, "", stderr))
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert "hunter2" not in result.blocker.details
+
+
+@pytest.mark.parametrize(
+    ("secret", "marker"),
+    [
+        pytest.param("password = synthetic-pw", WITHHELD, id="spaced-assignment"),
+        *CUT_SECRET_CASES,
+    ],
+)
+def test_a_nonzero_turn_redacts_secrets_in_the_blocker_details(
+    harness: Callable[..., Harness], secret: str, marker: str
+) -> None:
+    # The fake runner leaves stderr raw, exercising the shared turn classifier.
+    h = harness()
+    h.runner.add(
+        stdin_contains(PLAN_TURN),
+        CodexRunResult(returncode=2, stdout="", stderr=secret),
+    )
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert "synthetic-pw" not in result.blocker.details
+    assert CUT_LEAK_MARKER not in result.blocker.details
+    assert marker in result.blocker.details
+
+
 # --- tracker paths -----------------------------------------------------------
 
 
@@ -972,7 +1120,6 @@ def _other_tracker(
         (None, TRACKER_LINEAR, "enabled"),
         ({"opencode": "linear"}, TRACKER_LINEAR, "enabled"),
         ({"codex": "bad.name"}, TRACKER_LINEAR, "enabled"),
-        ({"codex": "linear"}, "jira", "enabled"),
         ({"codex": "linear"}, TRACKER_LINEAR, "absent"),
         ({"codex": "linear"}, TRACKER_LINEAR, "disabled"),
     ],
@@ -980,7 +1127,6 @@ def _other_tracker(
         "gate-unset",
         "codex-absent",
         "invalid-name",
-        "no-allowlist",
         "mcp-absent",
         "mcp-disabled",
     ],
@@ -1002,7 +1148,34 @@ def test_non_github_tracker_backstop_blocks(
     assert h.runner.calls == []
 
 
-def test_unknown_mcp_state_fails_open_with_the_read_allowlist(
+def _assert_no_mcp_override(call: dict[str, object]) -> None:
+    """The turn loads the developer's own MCP servers and tools (#4594)."""
+    argv = call["argv"]
+    assert isinstance(argv, list)
+    assert not any("mcp_servers" in a or a.startswith("apps.") for a in argv)
+
+
+def test_a_tracker_cw_lists_no_tools_for_still_launches(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4594: a configured server is enough; cw needs no tool names for it."""
+    h = harness()
+    _other_tracker(
+        h, tmp_path, monkeypatch, servers={"codex": "linear"}, tracker="jira"
+    )
+    add_stations(add_turn(h.runner))
+    h.runner.add(
+        lambda argv, _stdin: "--skip-git-repo-check" in argv,
+        CodexRunResult(returncode=1, stdout="", stderr="post refused"),
+    )
+    h.run()
+    (call,) = h.plan_calls
+    _assert_no_mcp_override(call)
+
+
+def test_unknown_mcp_state_fails_open(
     harness: Callable[..., Harness],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1017,22 +1190,20 @@ def test_unknown_mcp_state_fails_open_with_the_read_allowlist(
     result = h.run()
     assert result.status == "stage_complete"
     (call,) = h.plan_calls
-    raw_argv = call["argv"]
-    assert isinstance(raw_argv, list)
-    argv = [str(a) for a in raw_argv]
-    assert any("mcp_servers.linear.enabled_tools=" in a for a in argv)
+    _assert_no_mcp_override(call)
     assert "=== BEGIN CW-INJECTED: Ticket ===" not in str(call["stdin"])
     assert not [r for r in h.gh.records if "view" in r.argv]
 
 
-def test_bound_renamed_tools_reach_the_plan_launch_allowlist(
+def test_bound_renamed_tools_reach_the_plan_prompt_not_the_argv(
     harness: Callable[..., Harness],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#3703: a tickets binding's tool names, not the Linear defaults, reach argv."""
+    """#3703: the turn is told a tickets binding's tool names in its prompt."""
     h = harness()
     _other_tracker(h, tmp_path, monkeypatch, servers={"codex": "linear"})
+    assert h.client is not None
     h.client = h.client.model_copy(
         update={"bindings": bindings_linear_mcp(tools=LINEAR_RENAMED_TOOLS)}
     )
@@ -1043,14 +1214,11 @@ def test_bound_renamed_tools_reach_the_plan_launch_allowlist(
     )
     h.run()
     (call,) = h.plan_calls
-    raw_argv = call["argv"]
-    assert isinstance(raw_argv, list)
-    argv = [str(a) for a in raw_argv]
-    assert (
-        'mcp_servers.linear.enabled_tools=["linear_get_issue","linear_list_comments"]'
-        in argv
-    )
-    assert 'mcp_servers.linear.enabled_tools=["get_issue"' not in " ".join(argv)
+    _assert_no_mcp_override(call)
+    prompt = str(call["stdin"])
+    assert "(tool `linear_get_issue`)" in prompt
+    assert "(tool `linear_list_comments`)" in prompt
+    assert "(tool `get_issue`)" not in prompt
 
 
 def test_github_tracker_with_codex_mcp_binding_uses_the_gh_path(
@@ -1066,6 +1234,7 @@ def test_github_tracker_with_codex_mcp_binding_uses_the_gh_path(
         servers={"codex": "linear"},
         tracker=TRACKER_GITHUB_ISSUES,
     )
+    assert h.client is not None
     h.client = h.client.model_copy(
         update={
             "bindings": Bindings.model_validate(
@@ -1132,10 +1301,40 @@ def test_legacy_gate_on_linear_tracker_targets_codex_mcp(
     )
     h.run()
     (call,) = h.plan_calls
-    argv = call["argv"]
-    assert isinstance(argv, list)
-    assert 'mcp_servers.linear.enabled_tools=["get_issue","list_comments"]' in argv
+    _assert_no_mcp_override(call)
     assert not [r for r in h.gh.records if r.argv[-1] == "body"]
+
+
+_CLAIMED_ID = "8c5f2c1e-4b0a-4b7a-9a3e-2f1d6c0e9b11"
+
+
+@pytest.mark.parametrize("claimed", [(_CLAIMED_ID,), ()], ids=["claimed", "none"])
+def test_linear_plan_prompt_names_the_claimed_comment_ids(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    claimed: tuple[str, ...],
+) -> None:
+    """Off GitHub the turn reads comments itself, so cw lists the claims (#4598)."""
+    claims = [
+        ClaimedComment(comment_id=i, session_id="sess-poster", stage=Stage.PLAN)
+        for i in claimed
+    ]
+    h = harness(task_updates={"posted_comments": claims})
+    _other_tracker(h, tmp_path, monkeypatch, servers={"codex": "linear"})
+    add_stations(add_turn(h.runner))
+    h.runner.add(
+        lambda argv, _stdin: "--skip-git-repo-check" in argv,
+        CodexRunResult(returncode=1, stdout="", stderr="post refused"),
+    )
+    h.run()
+    (call,) = h.plan_calls
+    prompt = str(call["stdin"])
+    present = bool(claimed)
+    assert ("=== BEGIN CW-INJECTED: Reported comment ids ===" in prompt) is present
+    assert (f'- "{_CLAIMED_ID}"' in prompt) is present
+    assert ("counts as agent analysis for grants" in prompt) is present
+    assert ("cannot resolve or answer an item, or approve" in prompt) is present
 
 
 @pytest.mark.parametrize("tracker", [TRACKER_GITHUB_ISSUES, None, ""])
@@ -1178,20 +1377,128 @@ def test_row_delivered_resolutions_are_read_from_cw_context(
     assert ".claude/cw-context.json" in str(call["stdin"])
 
 
+_HARDENING = f"## Pre-flight Resolutions\n\n1. Use blue.\n\n{OPERATOR_MARKER}"
+_ROW = OperatorResolution(
+    text="use red", recorded_at=datetime(2026, 11, 9, tzinfo=UTC), actor="o", round=1
+)
+_UNREAD_LINE = (
+    "preflight-resolutions-unread: no ticket snapshot; no ticket comment or body "
+    "section binds this turn"
+)
+
+
+def _resolutions_section(h: Harness) -> str:
+    """What binds, from the one scan prompt's section, which a fixed rule ends."""
+    (call,) = h.plan_calls
+    name = "CW-INJECTED: Binding pre-flight resolutions ==="
+    section = str(call["stdin"]).split(f"=== BEGIN {name}\n", 1)[1]
+    text = section.split(f"\n=== END {name}", 1)[0]
+    rule = f"\n\n{COMMENTS_GRANT_NOTHING_RULE}"
+    assert text.endswith(rule)
+    return text.removesuffix(rule)
+
+
+def _hardened(
+    h: Harness,
+    *,
+    comment: str | None = _HARDENING,
+    body: str = "BODY",
+    comment_association: str = "OWNER",
+    recorded: bool = True,
+) -> Harness:
+    """A GitHub ticket whose snapshot and prefetch carry *comment* and *body*."""
+    envelope = json.loads(
+        issue_envelope_json(
+            [("IC_A", comment, "2026-11-10T00:00:00Z")] if comment else [], body=body
+        )
+    )
+    for entry in envelope["comments"]:
+        entry["authorAssociation"] = comment_association
+    view = ("issue", "view", TICKET, "--json")
+    h.gh.reply(*view, "body", stdout=json.dumps({"body": body}))
+    comments = json.dumps({"comments": envelope["comments"]})
+    h.gh.reply(*view, "comments", stdout=comments)
+    if recorded:
+        h.gh.reply(*view, "title,body,url,comments", stdout=json.dumps(envelope))
+        h.gh.reply(*issue_api_args(TICKET), stdout=issue_object_json())
+    return h
+
+
+@pytest.mark.parametrize("rows", [[], [_ROW]], ids=["alone", "with-a-row"])
 def test_comment_channel_resolutions_reach_the_prompt(
-    harness: Callable[..., Harness],
+    harness: Callable[..., Harness], rows: list[OperatorResolution]
 ) -> None:
-    comment = {
-        "author": {"login": "operator"},
-        "body": f"## Pre-flight Resolutions\n\n1. Use blue.\n\n{OPERATOR_MARKER}",
-        "createdAt": "2026-11-10T00:00:00Z",
-    }
-    h = harness(comments=[comment])
+    h = _hardened(harness(task_updates={"operator_resolutions": rows}))
     add_stations(add_turn(h.runner))
     result = h.run()
     assert result.status == "stage_complete"
-    (call,) = h.plan_calls
-    assert OPERATOR_MARKER in str(call["stdin"])
+    section = _resolutions_section(h)
+    assert section.startswith(_HARDENING)
+    assert ("- Round 1: use red" in section) is bool(rows)
+    assert ("win point by point" in section) is bool(rows)
+
+
+def test_a_trusted_body_section_reaches_the_prompt(
+    harness: Callable[..., Harness],
+) -> None:
+    h = _hardened(harness(), body=f"# T\n\n{_HARDENING}\n\ntail")
+    add_stations(add_turn(h.runner))
+    h.run()
+    assert _resolutions_section(h) == _HARDENING
+
+
+def test_an_untrusted_author_binds_nothing_and_says_so(
+    harness: Callable[..., Harness],
+) -> None:
+    h = _hardened(harness(), comment_association="NONE")
+    add_stations(add_turn(h.runner))
+    result = h.run()
+    assert _resolutions_section(h) == "None: no pre-flight resolution binds this turn."
+    assert (
+        "preflight-resolutions-unbound: IC_A reason=author_untrusted"
+        in result.friction_highlights
+    )
+
+
+@pytest.mark.parametrize("rows", [[], [_ROW]], ids=["alone", "with-a-row"])
+def test_an_unread_snapshot_without_a_marker_scans_and_says_nothing_was_read(
+    harness: Callable[..., Harness], rows: list[OperatorResolution]
+) -> None:
+    h = harness(task_updates={"operator_resolutions": rows})
+    add_stations(add_turn(h.runner))
+    result = h.run()
+    assert result.status == "stage_complete"
+    unread = (
+        "cw could not read a ticket snapshot: no ticket comment or body section binds "
+        "this turn."
+    )
+    expected = f"- Round 1: use red\n\n{unread}" if rows else unread
+    assert _resolutions_section(h) == expected
+    assert _UNREAD_LINE in result.friction_highlights
+
+
+@pytest.mark.parametrize("rows", [[], [_ROW]], ids=["alone", "with-a-row"])
+@pytest.mark.parametrize("where", ["comment", "body", "dropped-comment"])
+def test_an_unrecorded_snapshot_of_a_marked_ticket_parks(
+    harness: Callable[..., Harness], where: str, rows: list[OperatorResolution]
+) -> None:
+    """The marker counts wherever it is, a comment the size cap drops included."""
+    h = harness(task_updates={"operator_resolutions": rows})
+    if where == "body":
+        _hardened(h, comment=None, body=_HARDENING, recorded=False)
+    else:
+        size = TICKET_TEXT_MAX_CHARS if where == "dropped-comment" else 0
+        _hardened(h, comment=_HARDENING + "x" * size, recorded=False)
+    result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "plan_missing_context"
+    assert result.blocker.retry_eligible is True
+    assert "could not record a ticket snapshot" in result.blocker.details
+    assert "ticket snapshot not recorded" in result.blocker.details
+    assert h.runner.calls == []
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+    assert not h.draft_path().exists()
 
 
 _PRICE = ModelPrice(
@@ -1283,3 +1590,469 @@ def test_a_turn_without_usage_is_unavailable_with_a_friction_token(
     assert session.usage.unavailable_reason is UsageUnavailableReason.NO_OUTPUT
     assert [m for m in caplog.messages if "role=plan " in m]
     assert any(f.startswith("usage_unavailable: ") for f in result.friction_highlights)
+
+
+# --- the read-only turn guard (#4249) ----------------------------------------
+
+
+def _writing(repo: Path, reply: CodexRunResult) -> Callable[..., CodexRunResult]:
+    def _reply(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+        (repo / "stray.txt").write_text("wrote\n", encoding="utf-8")
+        return reply
+
+    return _reply
+
+
+def _refusal_events() -> list[tuple[dict[str, Any], str | None]]:
+    return [
+        (e.payload, e.correlation_id)
+        for e in read_events(event_types=[OrchestratorEventType.READ_ONLY_ROLE_REFUSED])
+    ]
+
+
+def test_a_plan_turn_that_writes_blocks_and_is_restored(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    reply = plan_turn_result(SMALL_PLAN, plan_sentinel(tier="small", ticket_id=TICKET))
+    h.runner.add(stdin_contains(PLAN_TURN), _writing(h.worktree, reply))
+
+    result = h.run()
+
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "read_only_role_wrote"
+    assert result.blocker.retry_eligible is False
+    assert "stray.txt" in result.blocker.details
+    assert not (h.worktree / "stray.txt").exists()
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+    [(payload, correlation)] = _refusal_events()
+    assert correlation == TICKET
+    assert payload["role"] == "codex-plan"
+
+
+_PARK_TURN: dict[str, Any] = {
+    "status": "ambiguities_pending_resolution",
+    "ambiguities": [{"question": "Blue or red?"}],
+    "next_actions": ["user_resolve_ambiguities"],
+}
+_FAILURES_HEADER = "### Advisory run failures\n\n"
+_RESTORED_TOKEN = f"{PLAN_STATION_WRITE_RESTORED_PREFIX}{PLAN_REVIEWER}"
+
+
+def _switching(repo: Path, reply: CodexRunResult) -> Callable[..., CodexRunResult]:
+    """A station whose write the guard cannot restore."""
+
+    def _reply(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+        switch_branch_write(repo)
+        return reply
+
+    return _reply
+
+
+def park_text(h: Harness) -> str:
+    """The one park comment the run enqueued."""
+    (entry,) = h.entries()
+    assert entry.entry.marker.startswith("park-")
+    return "".join(entry.parts)
+
+
+def failure_lines(text: str) -> list[str]:
+    """The ``### Advisory run failures`` lines of a park comment."""
+    return text.split(_FAILURES_HEADER, 1)[1].split("\n\n", 1)[0].splitlines()
+
+
+def test_an_advisory_station_write_that_is_restored_keeps_the_park(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4397 R7: restored, so the park posts and records the reverted write."""
+    h = harness()
+    add_stations(
+        add_turn(h.runner, **_PARK_TURN),
+        reviewer=_writing(h.worktree, station_findings_doc(PLAN_REVIEWER)),
+    )
+
+    result = h.run()
+
+    assert result.status == "ambiguities_pending_resolution"
+    assert result.friction_highlights.count(_RESTORED_TOKEN) == 1
+    text = park_text(h)
+    (line,) = failure_lines(text)
+    assert line.startswith(f"- {_RESTORED_TOKEN}")
+    assert "`cw event tail --type read_only_role.refused`" in line
+    assert "stray.txt" in text
+    assert not (h.worktree / "stray.txt").exists()
+    [(payload, correlation)] = _refusal_events()
+    assert correlation == TICKET
+    assert payload["role"] == PLAN_REVIEWER
+
+
+def test_an_advisory_station_write_that_is_not_restored_blocks_the_park(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner, **_PARK_TURN),
+        reviewer=_switching(h.worktree, station_findings_doc(PLAN_REVIEWER)),
+    )
+
+    result = h.run()
+
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "read_only_role_wrote"
+    assert result.blocker.retry_eligible is False
+    assert _RESTORED_TOKEN not in result.friction_highlights
+    assert h.entries() == []
+    [(payload, correlation)] = _refusal_events()
+    assert correlation == TICKET
+    assert payload["role"] == PLAN_REVIEWER
+
+
+def test_a_restored_write_is_still_recorded_when_soundness_then_blocks(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner, **_PARK_TURN),
+        reviewer=_writing(h.worktree, station_findings_doc(PLAN_REVIEWER)),
+        soundness=_switching(h.worktree, station_findings_doc(PLAN_SOUNDNESS_REVIEWER)),
+    )
+
+    result = h.run()
+
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "read_only_role_wrote"
+    assert result.friction_highlights.count(_RESTORED_TOKEN) == 1
+    assert h.entries() == []
+
+
+# --- findings ledger (#4245) -------------------------------------------------
+
+_UNTRUSTED_DIGEST = "a" * 64
+_STUB_PLAN = SMALL_PLAN + f"\n## Deferred Premises\n\n- X holds — {DEFERRED_STUB}\n"
+
+
+def _ledger_row() -> TicketTask:
+    (task,) = [t for t in load_dev_queue().tasks if t.ticket_id == TICKET]
+    return task
+
+
+def _ledger() -> PlanLedger:
+    ledger = read_ledger(_ledger_row())
+    assert ledger is not None
+    return ledger
+
+
+def _not_recorded(result: AutoDevResult) -> list[str]:
+    return [
+        t
+        for t in result.friction_highlights
+        if t.startswith(PLAN_LEDGER_NOT_RECORDED_PREFIX)
+    ]
+
+
+def _write_fails(*_args: object, **_kwargs: object) -> str:
+    msg = "disk full"
+    raise OSError(msg)
+
+
+def _lock_times_out(*_args: object, **_kwargs: object) -> None:
+    msg = "dev_queue lock timed out"
+    raise LockTimeoutError(
+        msg, lock_name="dev_queue", lock_path=state_dir() / "q.lock", waited_s=1.0
+    )
+
+
+@freeze_time(NOW)
+def test_a_completing_run_records_and_completes_the_ledger(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner),
+        reviewer=station_findings_doc(PLAN_REVIEWER, severity="SHOULD_FIX"),
+    )
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert _ledger_row().plan_ledger_digest is not None
+    ledger = _ledger()
+    assert ledger.completed
+    assert ledger.reviewed
+    (finding,) = ledger.findings
+    assert finding.station == PLAN_REVIEWER
+    assert not _not_recorded(result)
+
+
+def test_a_park_records_the_reviewer_findings(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner, **_PARK_TURN),
+        reviewer=station_findings_doc(PLAN_REVIEWER, severity="SHOULD_FIX"),
+        soundness=station_findings_doc(PLAN_SOUNDNESS_REVIEWER, severity="NIT"),
+    )
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    assert result.plan_draft_fingerprint is not None
+    ledger = _ledger()
+    assert ledger.covers(result.plan_draft_fingerprint)
+    assert not ledger.completed
+    assert [f.station for f in ledger.findings] == [PLAN_REVIEWER]
+
+
+def test_a_failed_reviewer_turn_writes_no_ledger(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner, **_PARK_TURN),
+        reviewer=CodexRunResult(returncode=2, stdout="", stderr="boom"),
+    )
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    assert _ledger_row().plan_ledger_digest is None
+    assert not _not_recorded(result)
+
+
+def test_a_park_records_the_p2_classification(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner, **_PARK_TURN),
+        reviewer=station_findings_doc(
+            PLAN_REVIEWER, severity="MUST_FIX", plan_fields={"kind": "decision"}
+        ),
+    )
+    h.run()
+    (finding,) = _ledger().findings
+    assert finding.kind == "decision"
+    assert finding.original_severity == "MUST_FIX"
+    assert finding.effective_severity == "SHOULD_FIX"
+    assert finding.rule_list_version == PLAN_RULE_LIST_VERSION
+
+
+def test_a_binding_must_fix_run_records_its_findings(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner),
+        reviewer=station_findings_doc(
+            PLAN_REVIEWER, severity="MUST_FIX", plan_fields=MISSING_TEST_RULE
+        ),
+    )
+    _failed_revision(h.runner)
+    result = h.run()
+    assert result.blocker is not None
+    ledger = _ledger()
+    (finding,) = ledger.findings
+    assert finding.original_severity == "MUST_FIX"
+    assert not ledger.completed
+
+
+@pytest.mark.parametrize(
+    ("turn", "status", "reason"),
+    [
+        (_PARK_TURN, "ambiguities_pending_resolution", None),
+        ({"plan": _STUB_PLAN}, "blocked", "deferred_stub_unresolved"),
+    ],
+    ids=["park", "stub-blocked"],
+)
+def test_an_untrusted_ledger_keeps_an_advisory_park(
+    harness: Callable[..., Harness],
+    turn: dict[str, Any],
+    status: str,
+    reason: str | None,
+) -> None:
+    """#4397 R1, R2: noted in the park comment and in the friction."""
+    h = harness(task_updates={"plan_ledger_digest": _UNTRUSTED_DIGEST})
+    add_stations(add_turn(h.runner, **turn))
+    result = h.run()
+    assert result.status == status
+    assert (result.blocker.reason if result.blocker else None) == reason
+    tokens = [
+        f"{PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX}LedgerUntrustedError",
+        f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}LedgerUntrustedError",
+    ]
+    assert [t for t in result.friction_highlights if t in tokens] == tokens
+    assert failure_lines(park_text(h)) == [f"- {token}" for token in tokens]
+    assert _ledger_row().plan_ledger_digest == _UNTRUSTED_DIGEST
+
+
+def test_an_untrusted_ledger_blocks_a_completing_run(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates={"plan_ledger_digest": _UNTRUSTED_DIGEST})
+    add_stations(add_turn(h.runner))
+    result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert result.blocker.retry_eligible is False
+    assert result.blocker.details == "plan ledger untrusted: missing"
+    assert _ledger_row().plan_ledger_digest == _UNTRUSTED_DIGEST
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+    errored = [p for t, p, _ in stage_events() if t == "stage.errored"]
+    assert len(errored) == 1
+    assert h.entries() == []
+
+
+@freeze_time(NOW)
+def test_a_binding_ledger_over_a_cap_is_not_recorded_and_blocks(
+    harness: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A binding review the ledger refuses fails the stage (#4254 R7)."""
+    monkeypatch.setattr("cw.plan_ledger._models.MAX_LEDGER_FINDINGS", 0)
+    h = harness()
+    add_stations(
+        add_turn(h.runner),
+        reviewer=station_findings_doc(PLAN_REVIEWER, severity="SHOULD_FIX"),
+    )
+    result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert result.blocker.retry_eligible is False
+    assert result.blocker.details == "plan ledger not recorded: LedgerRefusedError"
+    assert _not_recorded(result) == [
+        f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}LedgerRefusedError"
+    ]
+    assert _ledger_row().plan_ledger_digest is None
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+
+
+@freeze_time(NOW)
+@pytest.mark.parametrize(
+    ("target", "fault", "name"),
+    [
+        ("cw.plan_ledger._record.write_ledger", _write_fails, "OSError"),
+        ("cw.plan_ledger._record.dev_queue_lock", _lock_times_out, "LockTimeoutError"),
+    ],
+    ids=["write", "lock"],
+)
+def test_a_failed_binding_ledger_write_blocks_codex_error(
+    harness: Callable[..., Harness],
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+    fault: Callable[..., object],
+    name: str,
+) -> None:
+    monkeypatch.setattr(target, fault)
+    h = harness()
+    add_stations(add_turn(h.runner))
+    result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert result.blocker.retry_eligible is False
+    assert _not_recorded(result) == [f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}{name}"]
+    assert _ledger_row().plan_ledger_digest is None
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+
+
+@freeze_time(NOW)
+def test_a_failed_advisory_ledger_write_is_a_friction_token(
+    harness: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("cw.plan_ledger._record.write_ledger", _write_fails)
+    h = harness()
+    add_stations(add_turn(h.runner, **_PARK_TURN))
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    token = f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}OSError"
+    assert _not_recorded(result) == [token]
+    assert failure_lines(park_text(h)) == [f"- {token}"]
+
+
+_UNPARSEABLE = CodexRunResult(
+    returncode=0, stdout="", stderr="", output_file_content="prose"
+)
+
+
+def test_an_unusable_advisory_review_is_recorded_like_the_claude_lane(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4397 R4."""
+    h = harness()
+    add_stations(add_turn(h.runner, **_PARK_TURN), reviewer=_UNPARSEABLE)
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    token = f"{ADVISORY_UNUSABLE_PREFIX}reviewer_output_unparseable"
+    assert result.friction_highlights.count(token) == 1
+    assert failure_lines(park_text(h)) == [f"- {token}"]
+
+
+def test_an_unusable_binding_review_has_no_advisory_token(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(add_turn(h.runner), reviewer=_UNPARSEABLE)
+    result = h.run()
+    assert result.status == "blocked"
+    assert not [
+        t for t in result.friction_highlights if t.startswith(ADVISORY_UNUSABLE_PREFIX)
+    ]
+
+
+def test_a_park_with_no_failure_has_no_failures_section(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(add_turn(h.runner, **_PARK_TURN))
+    h.run()
+    assert "Advisory run failures" not in park_text(h)
+
+
+@freeze_time(NOW)
+def test_a_failed_lineage_close_still_publishes(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(add_turn(h.runner))
+    with patch(f"{_EXITS}.complete_lineage", side_effect=OSError("disk full")):
+        result = h.run()
+    assert result.status == "stage_complete"
+    assert _plan_body_signoff_ok(h.plan_md())
+    assert _not_recorded(result) == [f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}OSError"]
+    assert not _ledger().completed
+
+
+def test_a_stale_approval_is_not_covered(harness: Callable[..., Harness]) -> None:
+    h = harness(task_updates={"plan_approved_fingerprint": "b" * 64})
+    add_stations(
+        add_turn(
+            h.runner,
+            plan=LARGE_PLAN,
+            tier="large",
+            status="plan_pending_approval",
+            next_actions=["user_decide_plan_approval"],
+        )
+    )
+    result = h.run()
+    assert result.status == "plan_pending_approval"
+    row = _ledger_row()
+    assert row.plan_approved_fingerprint is not None
+    ledger = _ledger()
+    assert ledger.reviewed
+    assert not ledger.covers(row.plan_approved_fingerprint)
+
+
+def test_a_nonzero_turn_keeps_a_long_single_line_cause(
+    harness: Callable[..., Harness],
+) -> None:
+    # The PLAN blocker keeps the 500-character tail; the 120-character posted-text
+    # line cap used to cut this cause to its first 120 characters (#4043).
+    cause = "cause-" + "q" * 300 + "-end"
+    h = harness()
+    h.runner.add(
+        stdin_contains(PLAN_TURN),
+        CodexRunResult(returncode=2, stdout="", stderr=cause),
+    )
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert cause in result.blocker.details

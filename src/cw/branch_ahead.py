@@ -5,7 +5,11 @@ Answers one question: **how many commits does this worktree's HEAD carry that
 nothing — there is no diff to review, nothing to ship, and no scope decision an
 operator could meaningfully approve. Two sibling measurements share the module
 and its contracts: ``current_head_sha`` (#2123) and ``merge_in_progress``
-(#2421, whether ``MERGE_HEAD`` is still set in the worktree).
+(#2421, whether ``MERGE_HEAD`` is still set in the worktree). Those two read the
+worktree's git directory and run no subprocess, so a gate may call them under
+``sessions_lock`` (#4053, #4230); ``current_head_sha`` runs git only in a
+reftable repository. ``commits_ahead_of_default`` needs the object graph and is
+the one ``git``-backed measurement here.
 
 Two hard contracts, the ones ``dispatch/branch_freshness`` also documents:
 
@@ -37,8 +41,11 @@ CLAUDE.md's ~1000-line module ceiling.
 
 from __future__ import annotations
 
+import stat
 from typing import TYPE_CHECKING
 
+from cw.git_head import read_head_sha
+from cw.installed_resolve import gitdir_of
 from cw.worktree import _run_git
 
 if TYPE_CHECKING:
@@ -88,8 +95,10 @@ def current_head_sha(worktree_path: Path | None) -> str | None:
 
     Same fail-open-never-raise contract as ``commits_ahead_of_default`` above,
     and the same three-valued discipline: every unresolvable state (no
-    worktree, git missing, a non-zero git exit, an empty stdout) resolves to
-    ``None``, never to a partial or guessed sha. Single-arg -- HEAD needs no
+    worktree, no repository, an unborn branch, an unreadable or malformed HEAD
+    or ref) resolves to ``None``, never to a partial or guessed sha. The sha is
+    read from files by :func:`cw.git_head.read_head_sha` (#4230), which asks git
+    only in a reftable repository. Single-arg -- HEAD needs no
     ``default_branch`` and reads no remote ref, so unlike its sibling this
     cannot fail on an unfetched ``origin/<default>``.
 
@@ -102,37 +111,51 @@ def current_head_sha(worktree_path: Path | None) -> str | None:
     """
     if worktree_path is None or not worktree_path.exists():
         return None
-    try:
-        result = _run_git("rev-parse", "HEAD", cwd=worktree_path, check=False)
-    except OSError:
-        return None
-    if result.returncode != 0:
-        return None
-    # An empty string would compare unequal to every real sentinel sha and read
-    # as a *mismatch* downstream rather than as "unmeasurable". Both park, but
-    # conflating them would hide which one actually happened.
-    return result.stdout.strip() or None
+    return read_head_sha(worktree_path)
 
 
 def merge_in_progress(worktree_path: Path | None) -> bool | None:
     """Return whether *worktree_path* is mid-merge, or ``None`` if unmeasurable (#2421).
 
-    ``True`` means ``MERGE_HEAD`` resolves: a merge was started and never
-    concluded by a commit. Staging a resolution with ``git add`` is not enough
-    -- only the merge commit clears it. Same fail-open-never-raise contract as
-    the two siblings above; ``dispatch.impl_gates`` supplies the fail-closed
-    policy for ``None``.
+    ``True`` means ``MERGE_HEAD`` exists in the worktree's own git directory: a
+    merge was started and never concluded by a commit. Staging a resolution with
+    ``git add`` is not enough -- only the merge commit clears it. Same
+    fail-open-never-raise contract as the two siblings above;
+    ``dispatch.impl_gates`` supplies the fail-closed policy for ``None``.
+
+    #4053: a filesystem read, no subprocess, so it is safe under
+    ``sessions_lock`` (ADR-0019). ``MERGE_HEAD`` is a per-worktree pseudo-ref,
+    and git's own in-progress check (``wt_status``) is file existence, so this
+    matches ``git rev-parse --verify -q MERGE_HEAD`` for a worktree root. It
+    diverges in three corners, all on purpose: no walk-up from a subdirectory,
+    no object validation of the SHA, and a ``.git`` pointer that names a
+    missing git directory is unmeasurable (``None``), not ``False``.
     """
-    if worktree_path is None or not worktree_path.exists():
+    if worktree_path is None:
         return None
+    # The whole resolution is guarded: on Python 3.13 ``exists``/``is_dir``/
+    # ``is_file`` propagate ``PermissionError``, and ``gitdir_of`` guards only
+    # its read. Python 3.14 swallows the error in those predicates instead, so
+    # the MERGE_HEAD probe uses an explicit ``stat()``: ``is_file`` would
+    # report an unreadable git directory as a measured "no merge".
     try:
-        result = _run_git(
-            "rev-parse", "--verify", "-q", "MERGE_HEAD", cwd=worktree_path, check=False
-        )
+        if not worktree_path.exists():
+            return None
+        git_dir = gitdir_of(worktree_path / ".git")
+        if git_dir is None or not git_dir.is_dir():
+            return None
+        return _is_regular_file(git_dir / "MERGE_HEAD")
     except OSError:
         return None
-    if result.returncode == 0:
-        return True
-    if result.returncode == 1:
+
+
+def _is_regular_file(path: Path) -> bool:
+    """``Path.is_file`` that raises when *path* cannot be read.
+
+    Only a missing file is ``False``; every other ``OSError`` propagates.
+    """
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
         return False
-    return None
+    return stat.S_ISREG(mode)

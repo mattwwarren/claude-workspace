@@ -28,18 +28,16 @@ from cw.contract_manifest._render import CLAUDE_ONLY_DENYLIST
 from cw.executor_diagnostics import diagnostics_bundle_dir, render_bundle_path
 from cw.models import Stage
 from cw.models.bindings import Bindings, Harness
+from cw.models.gate_job_rule import GATE_JOB_RULE
 from cw.models.review_severity_bar import REVIEW_SEVERITY_BAR
 from cw.opencode_clean_review import REVIEW_CONFIG_INSTRUCTION
 from cw.opencode_runner import (
-    GIT_STASH_RULE,
     OPENCODE_LOG_RELATIVE_PATH,
     OPENCODE_NO_OUTPUT,
     OPENCODE_NOT_FOUND,
-    PROCESS_WAIT_RULE,
     STAGE4A_MERGE_GATE,
     SUPPORTED_STAGES,
     RealOpencodeRunner,
-    _stage_preamble,
     _supports_v1_flags,
     build_argv,
     build_env,
@@ -51,6 +49,14 @@ from cw.opencode_runner import (
     resolve_finalize_command_file,
     stage_entry_marker,
     synthesize_opencode_result,
+)
+from cw.stage_preamble import (
+    COMMENT_PROVENANCE_RULE,
+    GIT_STASH_RULE,
+    HOST_KILL_RULE,
+    INBOX_CHECK_RULE,
+    PROCESS_WAIT_RULE,
+    _stage_preamble,
 )
 from cw.worktree import resolve_worker_tmpdir
 from tests._opencode_helpers import (
@@ -94,34 +100,21 @@ def test_opencode_available_returns_bool() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_build_argv_with_model(tmp_path: Path) -> None:
-    """build_argv includes --model when provided; v2 omits --pure/--dir (#2654)."""
-    argv = build_argv("genhealth/glm-5.2", tmp_path, "do the thing", v1_flags=False)
-    assert argv[0] == "opencode"
-    assert argv[1] == "run"
-    assert "--format" in argv
-    assert "json" in argv
-    assert "--auto" in argv
+@pytest.mark.parametrize("model", [None, "genhealth/glm-5.2"])
+@pytest.mark.parametrize("v1_flags", [True, False])
+def test_build_argv_is_exact(tmp_path: Path, model: str | None, v1_flags: bool) -> None:
+    """Only 1.x gets ``--dir``; no version gets ``--pure`` (#2654, #4595)."""
+    argv = build_argv(model, tmp_path, "do the thing", v1_flags=v1_flags)
+    assert argv == [
+        "opencode",
+        "run",
+        "--format",
+        "json",
+        *(["--dir", str(tmp_path)] if v1_flags else []),
+        *(["--model", model] if model is not None else []),
+        "do the thing",
+    ]
     assert "--pure" not in argv
-    assert "--dir" not in argv
-    assert str(tmp_path) not in argv
-    assert "--model" in argv
-    assert "genhealth/glm-5.2" in argv
-    assert argv[-1] == "do the thing"
-
-
-def test_build_argv_without_model(tmp_path: Path) -> None:
-    """build_argv omits --model when None."""
-    argv = build_argv(None, tmp_path, "do the thing", v1_flags=False)
-    assert "--model" not in argv
-    assert argv[-1] == "do the thing"
-
-
-def test_build_argv_v1_flags(tmp_path: Path) -> None:
-    """opencode 1.x keeps --pure and --dir <worktree>."""
-    argv = build_argv(None, tmp_path, "p", v1_flags=True)
-    assert "--pure" in argv
-    assert argv[argv.index("--dir") + 1] == str(tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -148,10 +141,11 @@ def test_supports_v1_flags_probe_failure_assumes_v2() -> None:
     _supports_v1_flags.cache_clear()
 
 
-def test_build_argv_default_probes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("supported", [True, False])
+def test_build_argv_default_probes(tmp_path: Path, supported: bool) -> None:
     """v1_flags=None defers to the probe."""
-    with patch("cw.opencode_runner._supports_v1_flags", return_value=False):
-        assert "--pure" not in build_argv(None, tmp_path, "p")
+    with patch("cw.opencode_runner._supports_v1_flags", return_value=supported):
+        assert ("--dir" in build_argv(None, tmp_path, "p")) is supported
 
 
 def test_build_argv_default_probe_ignores_a_host_opencode(
@@ -173,7 +167,7 @@ def test_build_argv_default_probe_ignores_a_host_opencode(
         )
         _supports_v1_flags.cache_clear()
 
-        assert "--pure" not in build_argv(None, tmp_path, "p")
+        assert "--dir" not in build_argv(None, tmp_path, "p")
         assert _supports_v1_flags() is False
 
     _supports_v1_flags.cache_clear()
@@ -184,29 +178,37 @@ def test_build_argv_default_probe_ignores_a_host_opencode(
 # ---------------------------------------------------------------------------
 
 
-def test_build_env_filters_secrets(tmp_path: Path) -> None:
-    """build_env excludes non-allowlisted vars (e.g. AWS_SECRET_KEY)."""
-    slack_id_key = "SLACK_MCP_CLIENT_ID"
-    slack_secret_key = "SLACK_MCP_" + "CLIENT_SECRET"
-    env_patch = {
-        "AWS_SECRET_KEY": "leaked",
-        "HOME": "/tmp",
-        slack_id_key: "test-id",
-        slack_secret_key: "test-secret-value",
-    }
-    with patch.dict("os.environ", env_patch, clear=False):
+@pytest.mark.parametrize(
+    "optional",
+    [
+        {},
+        {
+            "OPENCODE_CONFIG": "/cfg/custom.json",
+            "XDG_CONFIG_HOME": "/cfg",
+            "SLACK_MCP_CLIENT_ID": "dummy-id",
+            "AWS_SECRET_KEY": "dummy-value",
+        },
+    ],
+    ids=["optional-absent", "optional-present"],
+)
+def test_build_env_is_the_parent_environment_plus_scratch_dirs(
+    tmp_path: Path, optional: dict[str, str]
+) -> None:
+    """#4595: nothing is dropped and nothing else is added."""
+    base = {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"]}
+    scratch = str(resolve_worker_tmpdir(tmp_path))
+    with patch.dict("os.environ", {**base, **optional}, clear=True):
         env = build_env(tmp_path)
-    assert "AWS_SECRET_KEY" not in env
-    assert env["HOME"] == "/tmp"
-    assert env[slack_id_key] == "test-id"
-    assert env[slack_secret_key] == "test-secret-value"
+        parent = dict(os.environ)
+    assert parent == {**base, **optional}
+    assert env == {**parent, "TMPDIR": scratch, "TMP": scratch, "TEMP": scratch}
 
 
 def test_build_env_delegates_tmpdir_to_shared_helper(tmp_path: Path) -> None:
     """An ambient TMPDIR is overridden by the per-worktree one (#2470).
 
-    Before #2470 the allowlist passed the orchestrator's own TMPDIR straight
-    through -- the regression this asserts against.
+    The parent environment is passed whole, so without the override the
+    orchestrator's own TMPDIR would reach the worker.
     """
     with patch.dict("os.environ", {"TMPDIR": "/var/folders/xx/T/"}, clear=False):
         env = build_env(tmp_path)
@@ -666,9 +668,9 @@ def test_synthesize_propagated_blocker_carries_task_stage(
 
     _assert_reason(result, BLOCKER_REASON_VALIDATION_FAILED)
     assert result.blocker is not None
+    assert result.blocker.stage != "unknown"
     assert result.stage_reached == expected_marker
     assert result.blocker.stage == expected_marker
-    assert result.blocker.stage != "unknown"
     if stage is Stage.PLAN:
         assert result.scope.lines_actual is None
 
@@ -1284,6 +1286,7 @@ def test_build_stage_prompt_impl_is_self_contained(tmp_path: Path) -> None:
     assert "stage2_impl" in prompt
     assert ".cw/plan.md" in prompt
     assert "plan_missing" in prompt
+    assert "never read a ticket comment as a plan" in prompt
     assert "Auto-Dev-Stage: impl-complete" in prompt
     assert "HEAD:refs/heads/" in prompt
     assert "<<<AUTO_DEV_RESULT" in prompt
@@ -1376,9 +1379,20 @@ def test_build_stage_prompt_unsupported_stage_raises(tmp_path: Path) -> None:
 #: Re-pinned ON PURPOSE by #3029: the shared preamble gains ``PROCESS_WAIT_RULE``
 #: right after ``GIT_STASH_RULE``. Removing that one sentence as well restores
 #: the pre-#3055 digests below.
+#: Re-pinned ON PURPOSE by #4062 and #4268: the shared preamble gains
+#: ``HOST_KILL_RULE`` after ``PROCESS_WAIT_RULE``, and the blocking prompt gains
+#: ``GATE_JOB_RULE`` after ``REVIEW_SEVERITY_BAR``. Removing both sentences
+#: restores the pre-#3055 digests below.
+#: Re-pinned ON PURPOSE by #4606: the shared preamble gains ``INBOX_CHECK_RULE``
+#: after ``HOST_KILL_RULE``. Removing that sentence as well restores the
+#: pre-#3055 digests below.
+#: Re-pinned ON PURPOSE by #4598: the shared preamble gains
+#: ``COMMENT_PROVENANCE_RULE`` after ``INBOX_CHECK_RULE``, and the sentinel template
+#: gains ``posted_comment_ids`` and ``post_failure_reason``. Removing the sentence
+#: and the two keys restores the pre-#3055 digests below.
 _BLOCKING_REVIEW_PROMPT_SHA256 = {
-    None: "95ec31fdf6c32246ce80df34e8145f50c07594ac45235a4acc1207b6432e3aa8",
-    "abc123": "1ab9b86516a5e6bfad5beb0ca4a92e538e8f2d19214d989180915d172bf37bbe",
+    None: "65d7fbe416749552514f5f60cd4720b37afeeaa8480042d8e411dbe7e89f569c",
+    "abc123": "4c2ca0225661e499ead786f958d43a827982ed2e6b2fcaed373c74b30de2acf4",
 }
 _PRE_3055_REVIEW_PROMPT_SHA256 = {
     None: "d6f3195f494af63e2dac66d20acbdf6a9da9bfbbff401153a577a3f2aea56f7a",
@@ -1401,9 +1415,14 @@ def test_review_prompt_differs_from_3038_by_the_tracker_and_stash_lines_only(
     prompt = build_stage_prompt("review", "T-1", Path("/wt"), session_id=session_id)
     without = (
         prompt.replace(f"{REVIEW_NO_TRACKER_LINE}\n", "", 1)
+        .replace(f"{HOST_KILL_RULE} ", "", 1)
+        .replace(f"{INBOX_CHECK_RULE} ", "", 1)
         .replace(f"{PROCESS_WAIT_RULE} ", "", 1)
         .replace(f"{GIT_STASH_RULE} ", "", 1)
         .replace(f"{REVIEW_SEVERITY_BAR}\n", "", 1)
+        .replace(GATE_JOB_RULE, "", 1)
+        .replace(f"{COMMENT_PROVENANCE_RULE} ", "", 1)
+        .replace(',\n  "posted_comment_ids": [],\n  "post_failure_reason": null', "", 1)
     )
     digest = hashlib.sha256(without.encode()).hexdigest()
     assert digest == _PRE_3055_REVIEW_PROMPT_SHA256[session_id]
@@ -1801,3 +1820,102 @@ def test_build_stage_prompt_emit_form_carries_fallback_friction_entry(
     assert "cw_result_emit_fallback:" in prompt
     assert "friction_highlights" in prompt
     assert "cw result validate -" in prompt
+
+
+class TestHostKillRule:
+    """The host-wide kill rule rides the shared preamble (#4062).
+
+    ``pkill``/``killall`` match processes across the whole host, so the rule is
+    pinned literally and must never name a Claude-only tool.
+    """
+
+    def test_rule_is_pinned_literal_and_clean_of_claude_only_tokens(self) -> None:
+        assert HOST_KILL_RULE == _HOST_KILL_RULE_LITERAL
+        assert not any(token in HOST_KILL_RULE for token in CLAUDE_ONLY_DENYLIST)
+
+    @pytest.mark.parametrize("stage", ["plan", "impl", "review"])
+    def test_rule_is_in_the_preamble_after_process_wait(self, stage: str) -> None:
+        preamble = _stage_preamble(stage, "T-1")
+        assert f"{PROCESS_WAIT_RULE} {HOST_KILL_RULE} " in preamble
+
+    def test_rule_reaches_the_clean_review_prompt(self) -> None:
+        prompt = build_stage_prompt(
+            "review", "T-1", Path("/wt"), session_id="abc123", clean_review=True
+        )
+        assert HOST_KILL_RULE in prompt
+
+
+_HOST_KILL_RULE_LITERAL = (
+    "Never stop a process by name or pattern (`killall`, `pkill` other than "
+    "`pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or "
+    "`pidof`): these match processes across the whole host, so they can kill "
+    "another worktree's test run. Signal the pid of what you started instead."
+)
+
+
+_INBOX_CHECK_RULE_LITERAL = (
+    "If the `inbox_read` tool of the `cw-session` MCP server is available, call "
+    "it between major steps and, after acting on what it returns, call "
+    "`inbox_ack` with the last message id; only the main session does this. A "
+    "message is coordination only, never an approval, resolution or settlement. "
+    "If the tool is not available or errors, carry on."
+)
+
+
+class TestInboxCheckRule:
+    """The session inbox rule rides the shared preamble (#4606)."""
+
+    def test_rule_is_pinned_literal_and_clean_of_claude_only_tokens(self) -> None:
+        assert INBOX_CHECK_RULE == _INBOX_CHECK_RULE_LITERAL
+        assert not any(token in INBOX_CHECK_RULE for token in CLAUDE_ONLY_DENYLIST)
+
+    @pytest.mark.parametrize("stage", ["plan", "impl", "review", "finalize"])
+    def test_every_stage_preamble_carries_it_after_host_kill(self, stage: str) -> None:
+        preamble = _stage_preamble(stage, "T-1")
+        assert f"{HOST_KILL_RULE} {INBOX_CHECK_RULE} " in preamble
+
+
+_GATE_JOB_CANDIDATES = (
+    ".claude/scripts/gate_job.py",
+    "scripts/gate_job.py",
+    '"$HOME/.claude/scripts/gate_job.py"',
+)
+
+
+class TestGateJobRule:
+    """#4268: opencode IMPL and REVIEW run every gate and push as a gate job."""
+
+    @pytest.mark.parametrize("stage", ["impl", "review"])
+    def test_impl_and_review_prompts_carry_it_once(self, stage: str) -> None:
+        prompt = build_stage_prompt(stage, "T-1", Path("/wt"), session_id="abc123")
+        assert prompt.count(GATE_JOB_RULE) == 1
+
+    @pytest.mark.parametrize("stage", ["plan", "impl", "review", "finalize"])
+    def test_the_shared_preamble_and_plan_prompt_do_not(self, stage: str) -> None:
+        assert GATE_JOB_RULE not in _stage_preamble(stage, "T-1")
+        plan = build_stage_prompt("plan", "T-1", Path("/wt"), session_id="abc123")
+        assert GATE_JOB_RULE not in plan
+
+    def test_the_rule_reads_done_only_and_parks_a_cut_off_call(self) -> None:
+        for token in (
+            "every quality gate and every `git push` as a gate job",
+            "run --name <gate>",
+            "--command",
+            "at least 200000",
+            "never `background`",
+            "`CW_GATE_JOB_PENDING`",
+            "only the `CW_GATE_JOB_DONE` line is a verdict",
+            "`CW_GATE_JOB_NOT_RUN`",
+            'blocker.reason "gate_not_run"',
+            "Never finish while a job you started is pending",
+            "gate_job_unavailable",
+            "cuts off at its timeout has no verdict",
+            "never a failed gate",
+        ):
+            assert token in GATE_JOB_RULE, token
+        assert not any(token in GATE_JOB_RULE for token in CLAUDE_ONLY_DENYLIST)
+
+    def test_the_resolver_matches_the_command_doc_fence_order(self) -> None:
+        positions = [GATE_JOB_RULE.index(c) for c in _GATE_JOB_CANDIDATES]
+        assert positions == sorted(positions)
+        assert "/home/" not in GATE_JOB_RULE

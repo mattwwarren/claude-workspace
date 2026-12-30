@@ -6,19 +6,22 @@ the cycle before codex runs, and the commit carries only the measured paths.
 
 from __future__ import annotations
 
+import shlex
 import subprocess
+import sys
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
 from cw._git import git_output as _real_git_output
-from cw.codex_fix_loop import _build_fix_prompt, _commit_fix_cycle, commit
+from cw.codex_fix_loop import _build_fix_prompt, _commit_fix_cycle, commit, gates
 from cw.codex_fix_loop.commit import (
     _FIX_SCOPE_RULES,
     _build_repair_prompt,
     _repair_standing_sections,
 )
+from cw.codex_fix_loop.gates import GatePlan, PlannedGate
 from cw.codex_review import (
     CODEX_FIX_DIRTY_START,
     CODEX_FIX_HOOK_FAILED,
@@ -29,13 +32,19 @@ from cw.codex_review import (
 )
 from cw.codex_runner import CodexRunResult
 from cw.executor_diagnostics import diagnostics_bundle_dir
+from cw.stage_preamble import CW_POSTS_RULE
 from cw.stage_verification import fence
-from cw.stage_verification.baseline import CycleBaseline, DirtyStart
+from cw.stage_verification.baseline import (
+    CycleBaseline,
+    DirtyStart,
+    capture_cycle_baseline,
+)
 from cw.stage_verification.fence import (
     StagedSetMismatchError,
     scope_violation_breach,
 )
 from cw.stage_verification.growth import LoopGrowthBudget
+from cw.stage_verification.impl_block import RefusalKind
 from tests._codex_review_helpers import (
     _install_pre_commit_hook,
     _measured_from_head,
@@ -43,7 +52,15 @@ from tests._codex_review_helpers import (
     _stage_merge_from_other_branch,
     _write,
     assert_clean_after_refusal,
+    refused_provenance,
 )
+from tests._shared.autofix_repo import (
+    AUTOFIXED_SOURCE,
+    RUFF_PYPROJECT,
+    UNSORTED_SOURCE,
+    ruff_is_clean,
+)
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.git_repos import git_in
 from tests._shared.review_builders import _make_finding
 from tests.test_codex_fix_loop import (
@@ -183,7 +200,7 @@ class TestCleanStartInvariant:
     ) -> None:
         worktree = _worktree(make_git_repo, "wt-invariant")
         seen: list[CycleBaseline | DirtyStart] = []
-        real = commit.capture_cycle_baseline
+        real = capture_cycle_baseline
 
         def _spy(
             path: Path, *, tolerated: frozenset[str]
@@ -424,7 +441,7 @@ class TestToleratedPaths:
     ) -> None:
         worktree = self._tolerated_worktree(make_git_repo, "wt-tol-begin")
         seen: list[frozenset[str]] = []
-        real = commit.capture_cycle_baseline
+        real = capture_cycle_baseline
 
         def _spy(
             path: Path, *, tolerated: frozenset[str]
@@ -478,21 +495,28 @@ class TestToleratedPaths:
         assert "left uncommitted edits" not in out.blocker.details
 
 
+def _then_staging_race_py[**P, R](
+    real: Callable[P, R], worktree: Path
+) -> Callable[P, R]:
+    """*real*, which stages an unmeasured ``race.py`` right after it returns."""
+
+    def _racing(*args: P.args, **kwargs: P.kwargs) -> R:
+        result = real(*args, **kwargs)
+        _write(worktree / "race.py", "r = 1\n")
+        git_in(worktree, "add", "race.py")
+        return result
+
+    return _racing
+
+
 class TestStagedSetGuard:
     def test_extra_staged_path_parks_uncommitted(
         self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         worktree = _worktree(make_git_repo, "wt-staged-extra")
         head = git_in(worktree, "rev-parse", "HEAD")
-        real = commit._cycle_breach
-
-        def _racing(*args: object, **kwargs: object) -> object:
-            result = real(*args, **kwargs)
-            _write(worktree / "race.py", "r = 1\n")
-            git_in(worktree, "add", "race.py")
-            return result
-
-        monkeypatch.setattr(commit, "_cycle_breach", _racing)
+        racing = _then_staging_race_py(commit._cycle_breach, worktree)
+        monkeypatch.setattr(commit, "_cycle_breach", racing)
         runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[_editor()])
 
         out, _ = _run_loop(runner, worktree, session_id="s-staged-extra")
@@ -559,6 +583,29 @@ class TestScopeViolationUsesBaseline:
         assert out.blocker.recovery_hint is not None
         assert "git stash apply refs/cw/refused-cycles/" in out.blocker.recovery_hint
         assert git_in(worktree, "status", "--porcelain") == ""
+
+    def test_a_breach_park_records_fix_stage_provenance(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-sv-provenance", manifest=_SENSITIVE)
+        start = git_in(worktree, "rev-parse", "HEAD")
+        runner = _FixLoopRunner(
+            [_MF_DOC],
+            fix_behaviors=[_editor("pyproject.toml", '[project]\nname = "z"\n')],
+        )
+
+        out, _ = _run_loop(runner, worktree, session_id="s-sv-provenance")
+
+        assert _blocker_reason(out) == CODEX_FIX_SCOPE_VIOLATION
+        record = refused_provenance(worktree)
+        assert record.stage == "fix"
+        assert record.refusal.kind is RefusalKind.OTHER
+        assert record.refusal.reason == CODEX_FIX_SCOPE_VIOLATION
+        assert "pyproject.toml" in record.refusal.diagnostics
+        assert record.manifest == ("pyproject.toml",)
+        assert record.source_head == start
+        assert record.repair.attempted is False
+        assert record.first_refusal is None
 
 
 class TestCycleBreachOrder:
@@ -667,6 +714,85 @@ class TestInvocationFailure:
         assert "refs/cw/refused-cycles/" in out.blocker.details
         assert_clean_after_refusal(worktree, start)
 
+    @staticmethod
+    def _limited_after(write: bool) -> Callable[[Path, list[str]], CodexRunResult]:
+        def _behave(path: Path, _argv: list[str]) -> CodexRunResult:
+            if write:
+                _write(path / "half.py", "half = 1\n")
+            return usage_limit_result()
+
+        return _behave
+
+    def test_a_usage_limit_with_a_restored_tree_parks_as_such(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        """#4171: the reason, the ref and the provenance record say usage limit."""
+        worktree = _worktree(make_git_repo, "wt-usage-limit")
+        start = git_in(worktree, "rev-parse", "HEAD")
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[self._limited_after(True)])
+
+        out, _ = _run_loop(runner, worktree, session_id="s-usage-limit")
+
+        assert _blocker_reason(out) == "codex_usage_limit"
+        assert out.blocker is not None
+        assert out.blocker.retry_eligible is True
+        assert out.blocker.details.startswith(
+            "codex fix cycle 1 failed (codex_usage_limit): "
+            f"{USAGE_LIMIT_MESSAGE.rstrip('.')}. "
+        )
+        assert_clean_after_refusal(worktree, start)
+        assert refused_provenance(worktree).refusal.reason == "codex_usage_limit"
+
+    def test_a_usage_limit_that_left_edits_stays_codex_error(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#4171 (A8): an unrestored tree keeps the ``codex_error`` park."""
+        worktree = _worktree(make_git_repo, "wt-usage-limit-dirty")
+        monkeypatch.setattr(
+            "cw.codex_fix_loop.cycle_restore.git_output",
+            _git_output_failing_on("reset"),
+        )
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[self._limited_after(True)])
+
+        out, _ = _run_loop(runner, worktree, session_id="s-usage-limit-dirty")
+
+        assert _blocker_reason(out) == "codex_error"
+        assert out.blocker is not None
+        assert out.blocker.retry_eligible is None
+        assert USAGE_LIMIT_MESSAGE.rstrip(".") in out.blocker.details
+        assert "left uncommitted edits" in out.blocker.details
+
+    def test_a_failed_invocation_records_fix_stage_provenance(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-timeout-provenance")
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[self._timeout_after(True)])
+
+        out, _ = _run_loop(runner, worktree, session_id="s-timeout-provenance")
+
+        assert _blocker_reason(out) == CODEX_TIMEOUT
+        record = refused_provenance(worktree)
+        assert record.stage == "fix"
+        assert record.refusal.kind is RefusalKind.OTHER
+        assert record.refusal.reason == CODEX_TIMEOUT
+        assert record.manifest == ("half.py",)
+
+    def test_a_failed_invocation_records_its_stderr_as_diagnostics(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-stderr-provenance")
+
+        def _explode(path: Path, _argv: list[str]) -> CodexRunResult:
+            _write(path / "half.py", "half = 1\n")
+            return CodexRunResult(returncode=1, stdout="", stderr="codex exploded here")
+
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[_explode])
+
+        _run_loop(runner, worktree, session_id="s-stderr-provenance")
+
+        record = refused_provenance(worktree)
+        assert "codex exploded here" in record.refusal.diagnostics
+
     def test_timeout_with_partial_edits_and_failed_restore_is_not_retry_eligible(
         self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -703,7 +829,7 @@ class TestInvocationFailure:
         self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         worktree = _worktree(make_git_repo, "wt-timeout-probe-fail")
-        real = commit.capture_cycle_baseline
+        real = capture_cycle_baseline
         calls: list[Path] = []
 
         def _second_call_fails(
@@ -1051,3 +1177,135 @@ class TestScopeViolationsConfigSource:
 
         assert breach.reason == CODEX_FIX_SCOPE_VIOLATION
         assert "while the review configuration is unavailable" in breach.details
+
+
+_HOST_KILL_BULLET = (
+    "- Never stop a process by name or pattern (`killall`, `pkill` other than "
+    "`pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or "
+    "`pidof`): these match processes across the whole host, so they can kill "
+    "another worktree's test run. Signal the pid of what you started instead.\n"
+)
+
+
+class TestFixPromptHostKillRule:
+    """#4062: the host-kill rule rides the fix prompt and the repair prompt."""
+
+    def test_the_rule_sits_before_the_process_wait_bullet(self) -> None:
+        assert f"{_HOST_KILL_BULLET}{_PROCESS_WAIT_BULLET}" in _FIX_SCOPE_RULES
+
+    def test_fix_prompt_carries_it(self) -> None:
+        prompt = _build_fix_prompt(
+            [_make_finding(file="new.py", summary="MFA")],
+            plan_text=None,
+            ticket_text=None,
+            cycle=1,
+        )
+
+        assert _HOST_KILL_BULLET in prompt
+
+    def test_repair_prompt_carries_it(self) -> None:
+        prompt = _build_repair_prompt(
+            "hook said no",
+            cycle=1,
+            standing_sections=_repair_standing_sections(None, None),
+        )
+
+        assert _HOST_KILL_BULLET in prompt
+
+
+class TestFixPromptPostingRule:
+    """#4594: a fix turn has the user's tracker tools, so it is told cw posts."""
+
+    def test_fix_prompt_carries_it_once(self) -> None:
+        prompt = _build_fix_prompt(
+            [_make_finding(file="new.py", summary="MFA")],
+            plan_text=None,
+            ticket_text=None,
+            cycle=1,
+        )
+
+        assert prompt.count(CW_POSTS_RULE) == 1
+
+    def test_repair_prompt_carries_it_once_and_still_ends_with_the_output(
+        self,
+    ) -> None:
+        prompt = _build_repair_prompt(
+            "hook said no",
+            cycle=1,
+            standing_sections=_repair_standing_sections(None, None),
+        )
+
+        assert prompt.count(CW_POSTS_RULE) == 1
+        assert prompt.endswith("hook said no")
+
+
+def _ruff_gate_plan(*, autofix: bool) -> GatePlan:
+    """One gate whose check always passes; its declared autofix is real ruff."""
+    py = shlex.quote(sys.executable)
+    command = (
+        f"{py} -m ruff check --fix . && {py} -m ruff format ." if autofix else None
+    )
+    return GatePlan(
+        script=None,
+        gates=(PlannedGate("ruff", "true", 30.0, command),),
+        why_unavailable=None,
+    )
+
+
+class TestFixCommitsAreAutofixed:
+    """Acceptance (a), codex lane: a fix commit is lint and format clean (#3729)."""
+
+    def _run(
+        self,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+        *,
+        autofix: bool,
+    ) -> tuple[Path, list[dict[str, object]]]:
+        worktree = _worktree(
+            make_git_repo,
+            name,
+            feature_files={"new.py": _CONTENT, "pyproject.toml": RUFF_PYPROJECT},
+        )
+        monkeypatch.setattr(
+            commit,
+            "plan_cycle_gates",
+            lambda *_a, **_k: _ruff_gate_plan(autofix=autofix),
+        )
+        seen: list[dict[str, object]] = []
+
+        def _spy(*args: Any, **kwargs: Any) -> Any:
+            seen.append(dict(kwargs))
+            return gates.run_cycle_gates(*args, **kwargs)
+
+        monkeypatch.setattr(commit, "run_cycle_gates", _spy)
+        runner = _FixLoopRunner(
+            [_MF_DOC, _CLEAN_DOC], fix_behaviors=[_editor("fix.py", UNSORTED_SOURCE)]
+        )
+
+        out, _ = _run_loop(runner, worktree, session_id=f"s-{name}")
+
+        assert out.status != "blocked", out
+        return worktree, seen
+
+    def test_the_fix_commit_is_ruff_clean(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        worktree, seen = self._run(
+            make_git_repo, monkeypatch, "wt-autofix-first", autofix=True
+        )
+
+        assert [call["autofix_first"] for call in seen] == [True]
+        assert git_in(worktree, "show", "HEAD:fix.py") + "\n" == AUTOFIXED_SOURCE
+        assert ruff_is_clean(worktree)
+
+    def test_without_a_declared_autofix_the_commit_is_unchanged(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        worktree, _ = self._run(
+            make_git_repo, monkeypatch, "wt-autofix-none", autofix=False
+        )
+
+        assert git_in(worktree, "show", "HEAD:fix.py") + "\n" == UNSORTED_SOURCE
+        assert not ruff_is_clean(worktree)

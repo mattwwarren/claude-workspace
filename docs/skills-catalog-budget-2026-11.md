@@ -192,3 +192,90 @@ prints counts, chars and bucket names only.
   count so drift is visible.
 - Demand covers only the repo and the user home; bundled and plugin entries
   appear only in the delivered view.
+
+## Decision: narrow the listing through worker settings (#4107, closes #3410)
+
+RFC 0022 P4 narrows a profiled claude-native worker's skill listing with
+`settings.local.json` keys, not with `skillListingBudgetFraction`. The fraction
+truncates the listing and does not remove entries; a partial narrowing refilled
+to about 30,000 chars in observation. The keys written are:
+
+- `disableBundledSkills: true`; `syncClaudeAiSkills: false`;
+  `syncClaudeAiPlugins: false`.
+- `skillOverrides`: `off` for every user-level skill or command the repo does
+  not also own; `user-invocable-only` for the prompt-invoked names
+  (`auto-dev-plan`, `auto-dev-impl`, `auto-dev-review`, `auto-dev-finalize`,
+  `address-review`); `name-only` for the Skill-tool names (`prep-pr`, `review`,
+  `auto-dev-intake`). A repo-owned name is never overridden. An operator value
+  stricter than cw's floor is kept; cw never loosens it.
+- `enabledPlugins`: `false` for each installed or settings-listed plugin that
+  the resolved profile does not keep. Plugins the profile keeps are not
+  written. Hook-bearing plugins are disabled too.
+
+Measured with Claude Code 2.1.337 (`claude -p`, haiku), real operator home,
+`scripts/measure_skill_catalog.py` delivered view. Counts and chars only.
+
+- Target (a): client-shaped repo, one repo skill (`demo-skill`), one repo
+  command (`demo-cmd`), linked worktree. Settings from the real
+  `worker_skill_settings`, not by hand.
+  - Before: 153 entries, 29,989 chars.
+  - After: 5 entries, 234 chars (`prep-pr`, `review`, `auto-dev-intake` name-only,
+    plus the two repo entries).
+  - After, with `frontend-design@claude-plugins-official` in `extra_plugins`:
+    6 entries, 474 chars; `frontend-design` stays listed.
+- Target (b): `git clone --local` of this worktree, linked worktree from the
+  clone. Its repo-owned skills and commands are never overridden.
+  - Before: 152 entries, 29,973 chars.
+  - After: 37 entries, 9,840 chars (12 repo skills, 25 repo commands; no
+    user-level entries delivered).
+
+Invocability (live, Claude Code 2.1.337):
+
+- Prompt-invoked names as `/name` in target (a) (`user-invocable-only`, hidden
+  from the listing): `auto-dev-plan`, `auto-dev-impl`, `auto-dev-review`,
+  `auto-dev-finalize`, `address-review`. Each expanded: the first tool call was
+  the command's own `Bash` step, refused only by the disallowed-tools flag.
+- Skill-tool names (`name-only`) in target (a): `prep-pr`, `review`,
+  `auto-dev-intake`. Each returned `Launching skill: <name>`.
+- Skill-tool names in target (b): `ship-it` and `address-review` launched.
+
+Premise probes V1, V3, V4 and V5 (fix cycle 1; live, Claude Code 2.1.340,
+`claude -p --model haiku --output-format stream-json --verbose`; scratch
+targets of a main repo plus a linked worktree under `.cw/tmp/`, the real
+operator home, nothing written to `~/.claude`). The listing counted is the
+`init` event's `skills` and `slash_commands` arrays, not the transcript
+attachment the 2.1.337 measurements above use.
+
+- V1, key form: confirmed for repo-level files. Target: skill directory
+  `dirname-skill` whose frontmatter `name` is `fm-name-skill`, a nested command
+  `commands/nest/deep.md`, a flat command `flat`. Baseline listed
+  `dirname-skill`, `flat` and `nest:deep` (124 skills, 197 slash commands). With
+  `skillOverrides` keys of the wrong forms (`fm-name-skill`, `deep`,
+  `nest/deep`: off) all three stayed listed (124, 197). With `dirname-skill`
+  and `nest:deep` set to off, both left the listing and `flat` stayed (123,
+  195). So the key is the directory name, not the frontmatter name, and
+  `dir:stem` for a nested command. Not measured: a *user-level* nested
+  command. The operator home holds none, and the probe wrote nothing there,
+  so only the project-level form of the same key was exercised.
+- V3, synced directory: confirmed. The fragment came from the real
+  `worker_skill_settings` (`syncClaudeAiSkills` and `syncClaudeAiPlugins`
+  `false`, `disableBundledSkills` true). A `find -printf '%p %T@ %s'`
+  snapshot of `~/.claude/skills/synced/` (289 entries) before and after the
+  run was identical, mtimes included. There was no control run with the sync
+  keys on, so this shows no change under `false`, not that `true` would
+  change it.
+- V4, subagent under `disableBundledSkills`: confirmed. A `general-purpose`
+  Agent spawn ran (the type stayed in the `init` agents list), and that
+  subagent's Skill call for `prep-pr`, which the real fragment sets to
+  `name-only`, returned `Launching skill: prep-pr`.
+- V5, list-shaped project `enabledPlugins`: confirmed with a caveat. Project
+  `.claude/settings.json` held `["frontend-design@claude-plugins-official"]`.
+  Alone, `frontend-design:frontend-design` was listed (124 skills, 197 slash
+  commands). With `{"<same id>": false}` in `settings.local.json` it was not
+  (123, 196). The operator's own `~/.claude/settings.json` also enables that
+  plugin, so the control run does not isolate the project list; what the pair
+  shows is that the local `false` wins over both.
+
+The live probes wrote the fragment directly into a scratch
+`settings.local.json`; no `cw spawn` or dispatched worker ran, so the spawn
+wiring is covered by the unit tests only.

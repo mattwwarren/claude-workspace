@@ -23,6 +23,8 @@ resumes; else the start is "now", the newest inbox event. A first arm over an
 empty inbox saves ``cursor: null`` with ``armed_empty: true``, and the next
 arm resolves that to "now" again rather than replaying the inbox from the
 start (events appended while no watcher ran are skipped, as on a first arm).
+A session delivery target records an empty start explicitly and resumes from
+the beginning in this case, so a failed first delivery can be retried.
 A ``--since`` or any other start away from the saved cursor drops the saved
 latch (pages may repeat), as does a saved latch with a missing or different
 version marker.
@@ -45,7 +47,6 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TextIO
 
 from cw.attention_watch import (
-    WATCHED_TYPES,
     Latch,
     RowIndex,
     error_reason,
@@ -56,6 +57,7 @@ from cw.attention_watch import (
     render_event,
     render_scope_line,
     render_stuck,
+    row_in_scope,
     signal_reason,
     write_failed_reason,
 )
@@ -69,12 +71,13 @@ from cw.events_follow import (
     save_cursor_record,
 )
 from cw.models import QueueItemStatus
+from cw.models.enums import WATCHED_TYPES
 from cw.reconcile._shared import resolve_session_for_task
 from cw.stuck_pending import SECONDS_PER_MINUTE, PendingTracker, scan_pending
 from cw.ticket_view import ViewSources, next_command_facts
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Mapping
     from types import FrameType
 
     from cw.attention_watch import WatchScope
@@ -140,17 +143,84 @@ def _restored_latch(
     would hide that row's next park. Repeats are within the
     duplicates-never-loss contract.
     """
-    latch = extra.get("latch")
     if start != saved:
-        if latch:
+        if extra.get("latch"):
             logger.info(_OTHER_START_MSG, start, saved)
         return Latch()
+    return latch_from_extra(extra)
+
+
+def latch_from_extra(extra: Mapping[str, object]) -> Latch:
+    """The latch a cursor record's *extra* holds, or empty when untrusted.
+
+    A latch saved without the current :data:`LATCH_VERSION` marker is dropped
+    (pages may repeat). Shared by the watch and the operator channel bridge.
+    """
+    latch = extra.get("latch")
     version = extra.get(LATCH_VERSION_KEY)
     if version != LATCH_VERSION:
         if latch:
             logger.warning(_OLD_LATCH_MSG, LATCH_VERSION_KEY, version, LATCH_VERSION)
         return Latch()
     return Latch.from_dict(latch)
+
+
+def latch_at_anchor(latch: Latch, anchor: str | None) -> Latch:
+    """*latch*, unless the cursor *anchor* it was saved at left the inbox.
+
+    The latch is valid only at the position it was saved with: when that
+    event was pruned the clears that would resolve its keys may be gone (and
+    the inbox read replays from the start), so an empty latch is returned
+    (pages may repeat). Shared by the watch and the operator channel bridge.
+    """
+    if anchor is not None and not inbox_holds(anchor):
+        logger.warning(_LOST_CURSOR_MSG, anchor)
+        return Latch()
+    return latch
+
+
+def next_command_for_event(
+    event: OrchestratorEvent,
+    rows: RowIndex,
+    state: list[CwState],
+    sources: ViewSources,
+) -> str | None:
+    """The event row's first next command; *state* caches one state load.
+
+    *sources* shares the page's config reads; the human opt-in and the
+    pipeline position are resolved as ``show`` resolves them (#2760 R7).
+    """
+    ticket = event.payload.get("ticket_id")
+    row = rows.row(ticket) if isinstance(ticket, str) and ticket else None
+    if row is None:
+        return None
+    return next_command_for_row(row, state, sources)
+
+
+def next_command_for_row(
+    row: TicketTask,
+    state: list[CwState],
+    sources: ViewSources,
+) -> str | None:
+    """*row*'s first next command; *state* caches one state load.
+
+    The row half of :func:`next_command_for_event`, shared with the operator
+    channel's ``status`` (#3979).
+    """
+    if not state:
+        state.append(load_state())
+    probe = scan_pending([row], now=datetime.now(UTC))
+    block = probe[0].block if probe else None
+    facts = next_command_facts(row, sources)
+    return first_next_command(
+        row,
+        resolve_session_for_task(row, state[0]),
+        skip_reason=block.code if block is not None else None,
+        lane_resume_command=block.command if block is not None else None,
+        operator_opt_in=facts.operator_opt_in,
+        pipeline_position=facts.position,
+        finalize_in_pipeline=facts.finalize_in_pipeline,
+    )
 
 
 def _raise_stopped(signum: int, _frame: FrameType | None) -> None:
@@ -214,7 +284,9 @@ class AttentionStream:
         since: str | None,
         force: bool,
         pid: int | None = None,
+        deliver: Callable[[list[str]], None] | None = None,
     ) -> None:
+        self._deliver = deliver
         self._scope = scope
         self._since = since
         self._force = force
@@ -235,6 +307,11 @@ class AttentionStream:
         saved = record.get("cursor") if record is not None else None
         if isinstance(saved, str):
             return START_RESUME, saved
+        # A session target may have failed its very first batch. Preserve the
+        # empty starting position across restarts in that mode.
+        extra = record.get("extra") if record else None
+        if self._deliver and isinstance(extra, dict) and extra.get("delivery_empty"):
+            return START_RESUME, None
         return START_NOW, last_event_id()
 
     def _refusing_owner(self, extra: dict[str, object]) -> int | None:
@@ -254,6 +331,7 @@ class AttentionStream:
                 "owner_pid": self._pid,
                 "scope": self._scope.to_dict(),
                 "armed_empty": cursor is None,
+                "delivery_empty": cursor is None and self._deliver is not None,
             },
         )
 
@@ -275,9 +353,7 @@ class AttentionStream:
         if not events:
             return []
         self._unsaved = True
-        if anchor is not None and not inbox_holds(anchor):
-            logger.warning(_LOST_CURSOR_MSG, anchor)
-            self._latch = Latch()
+        self._latch = latch_at_anchor(self._latch, anchor)
         rows: RowIndex | None = None
         state: list[CwState] = []
         sources = ViewSources()
@@ -289,50 +365,16 @@ class AttentionStream:
                 rows = RowIndex(load_dev_queue(), self._scope.client)
             if in_scope(event, self._scope, rows) and self._latch.admit(event):
                 lines.append(
-                    render_event(event, self._command(event, rows, state, sources))
+                    render_event(
+                        event, next_command_for_event(event, rows, state, sources)
+                    )
                 )
         return lines
-
-    @staticmethod
-    def _command(
-        event: OrchestratorEvent,
-        rows: RowIndex,
-        state: list[CwState],
-        sources: ViewSources,
-    ) -> str | None:
-        """The event row's first next command; *state* caches one state load.
-
-        *sources* shares the page's config reads; the human opt-in and the
-        pipeline position are resolved as ``show`` resolves them (#2760 R7).
-        """
-        ticket = event.payload.get("ticket_id")
-        row = rows.row(ticket) if isinstance(ticket, str) and ticket else None
-        if row is None:
-            return None
-        if not state:
-            state.append(load_state())
-        probe = scan_pending([row], now=datetime.now(UTC))
-        block = probe[0].block if probe else None
-        facts = next_command_facts(row, sources)
-        return first_next_command(
-            row,
-            resolve_session_for_task(row, state[0]),
-            skip_reason=block.code if block is not None else None,
-            lane_resume_command=block.command if block is not None else None,
-            operator_opt_in=facts.operator_opt_in,
-            pipeline_position=facts.position,
-            finalize_in_pipeline=facts.finalize_in_pipeline,
-        )
 
     # --- the stuck scan -------------------------------------------------------
 
     def _row_in_scope(self, row: TicketTask) -> bool:
-        scope = self._scope
-        return (
-            scope.everything
-            or row.ticket_id in scope.tickets
-            or row.lane in scope.lanes
-        )
+        return row_in_scope(row, self._scope)
 
     def scan_stuck(self, at: float, now: datetime) -> list[str]:
         """STUCK lines for in-scope PENDING rows past the threshold (once each).
@@ -436,6 +478,8 @@ class AttentionStream:
                 next_scan = clock() + STUCK_SCAN_SECONDS
             if lines:
                 _emit(out, lines)
+                if self._deliver is not None:
+                    self._deliver(lines)
             if self._unsaved:
                 self._save(self._follower.cursor)
                 self._unsaved = False

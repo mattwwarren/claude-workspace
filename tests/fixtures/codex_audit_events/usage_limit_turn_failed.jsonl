@@ -1,0 +1,5 @@
+# HAND-AUTHORED from the usage-limit strings in the codex-cli 0.177.1 binary (#4171); shape copied from capacity_turn_failed.jsonl. Not a codex capture: replace with a real capture when one exists.
+{"type":"thread.started","thread_id":"<THREAD_ID>"}
+{"type":"turn.started"}
+{"type":"error","message":"You\u2019ve hit your usage limit. Try again at 3:05 PM."}
+{"type":"turn.failed","error":{"message":"You\u2019ve hit your usage limit. Try again at 3:05 PM."}}

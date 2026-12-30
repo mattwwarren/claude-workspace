@@ -20,6 +20,7 @@ import pytest
 from cw.codex_review import CODEX_FIX_DIRTY_START
 from cw.merge_probe import MergeTreeResult
 from cw.stage_verification import finalize_conflict_resolve as resolve
+from cw.stage_verification import impl_feedback
 from cw.stage_verification.finalize_ci_evidence import CiContext
 from cw.stage_verification.finalize_gates import (
     FinalizeGateRun,
@@ -506,20 +507,20 @@ def test_an_untracked_path_the_merge_would_overwrite_is_not_aborted(
     repo: Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The file appears after the guard looked, so git itself refuses the merge.
-    monkeypatch.setattr(resolve, "_untracked_clobbers", lambda *_a: [])
+    monkeypatch.setattr(resolve, "untracked_clobbers", lambda *_a: [])
     repo.base_adds("unrelated.py")
     (repo.side / "pkg").mkdir()
     repo.base_adds("pkg/mod.py")
     (repo.worktree / "pkg").write_text("a local file where base has a dir\n")
     pre = repo.head()
-    real_git = resolve._git
+    real_run_git = impl_feedback.run_git
     calls: list[list[str]] = []
 
-    def _spy(worktree: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-        calls.append(args)
-        return real_git(worktree, args)
+    def _spy(argv: list[str], **kwargs: Any) -> Any:
+        calls.append(argv)
+        return real_run_git(argv, **kwargs)
 
-    monkeypatch.setattr(resolve, "_git", _spy)
+    monkeypatch.setattr(impl_feedback, "run_git", _spy)
     outcome = _resolve(repo, run_gates=_never_gates)
     assert outcome.block is not None
     assert "git merge failed with no conflicted files" in outcome.block.details
@@ -533,14 +534,14 @@ def test_an_untracked_path_the_merge_would_overwrite_is_not_aborted(
 def test_a_failed_abort_is_named(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
     repo.base_adds("other.py")
     repo.hook("pre-merge-commit")
-    real_git = resolve._git
+    real_run_git = impl_feedback.run_git
 
-    def _no_abort(worktree: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-        if args == ["merge", "--abort"]:
-            return subprocess.CompletedProcess(args, 128, "", "fatal: cannot abort")
-        return real_git(worktree, args)
+    def _no_abort(argv: list[str], **kwargs: Any) -> Any:
+        if argv == ["merge", "--abort"]:
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: cannot abort")
+        return real_run_git(argv, **kwargs)
 
-    monkeypatch.setattr(resolve, "_git", _no_abort)
+    monkeypatch.setattr(impl_feedback, "run_git", _no_abort)
     outcome = _resolve(repo, run_gates=_never_gates)
     assert outcome.block is not None
     assert outcome.block.details.endswith(
@@ -1088,14 +1089,14 @@ def test_an_unlistable_base_diff_is_not_attempted(
     repo: Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo.base_adds("other.py")
-    real = resolve.git_output
+    real = impl_feedback.git_output
 
     def _no_diff(args: list[str], **kwargs: Any) -> str:
         if args[0] == "diff":
             raise subprocess.CalledProcessError(128, "git diff")
         return real(args, **kwargs)
 
-    monkeypatch.setattr(resolve, "git_output", _no_diff)
+    monkeypatch.setattr(impl_feedback, "git_output", _no_diff)
     outcome = _resolve(repo, run_gates=_never_gates)
     assert outcome.block is not None
     assert "not attempted: the paths origin/main changes could not be listed" in (
@@ -1227,6 +1228,7 @@ def test_a_git_call_that_raises_is_parked_not_raised(
         return real_run_git(argv, **kwargs)
 
     monkeypatch.setattr(resolve, "run_git", _broken)
+    monkeypatch.setattr(impl_feedback, "run_git", _broken)
     outcome = _resolve(repo, run_gates=_red)
     assert outcome.block is not None
     assert outcome.block.reason == MERGE_CONFLICT_POST_PUSH
@@ -1321,7 +1323,7 @@ def test_an_unpredictable_merge_result_is_not_attempted(
 ) -> None:
     repo.base_adds("other.py")
     monkeypatch.setattr(
-        resolve,
+        impl_feedback,
         "merge_tree",
         lambda *_a, **_k: MergeTreeResult("unavailable", None, (), "git vanished"),
     )

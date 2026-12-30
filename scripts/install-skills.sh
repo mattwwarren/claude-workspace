@@ -10,6 +10,16 @@
 #   touched.  This guarantees that foreign skills installed by other tools
 #   (peon-ping-*, wiki-*, superpowers/*, etc.) are never deleted by cw.
 #
+# NOTE ON RELEASE INSTALLS (`cw skills install`):
+#   The release path copies the same files into the same places and shares
+#   the manifest above (same entry granularity) and the agent baseline store
+#   below.  Its copies are real files and directories, possibly hand-edited,
+#   and may include orphans it refused to delete.  Before this script replaces
+#   a real command or skill directory that differs from the checkout's, or
+#   prunes a command, skill or script entry that is not a link, it saves it
+#   under ~/.claude/.cw-skills-backups/<stamp>/ and says so on stderr.  A
+#   completed run removes the release receipt (.cw-skills-receipt.json).
+#
 # NOTE ON AGENTS (~/.claude/agents):
 #   On a typical setup this path is a SYMLINK into the global-claude repo, so
 #   installing agents writes through it and leaves that repo with uncommitted
@@ -77,23 +87,30 @@ _read_exclusions() {
     done < "$1"
 }
 
-# Project-scoped commands that must NEVER be installed into ~/.claude/commands.
+# Project-scoped commands and agents that must NEVER be installed globally are
+# marked in their own frontmatter with `project-scope: true`.
 #
 # Why: /prep-pr resolves /ship-it against the *current project's*
 # .claude/commands/ship-it.md and treats its absence as a BLOCK (see
 # .claude/commands/auto-dev-finalize.md).  A global copy would make every other
 # repo look like it has one, then ship it with claude-workspace's conventions —
-# origin/main base, this repo's test plan, its finalize scripts.
+# origin/main base, this repo's test plan, its finalize scripts.  A throwaway
+# experiment agent (spike-isolated) would otherwise sit in every repo's agent
+# picker forever.
 #
-# scripts/excluded-commands.txt is the single source of truth for this list —
-# both this script and cw doctor's skills-commands-drift check (which must
-# not flag an excluded command as "missing" on the global side) read it. See
-# src/cw/doctor/skills_drift.py's _EXCLUSION_FILES (#1535).
-EXCLUDED_COMMANDS_FILE="$SCRIPT_DIR/excluded-commands.txt"
-EXCLUDED_COMMANDS=()
-while IFS= read -r excluded_name; do
-    EXCLUDED_COMMANDS+=("$excluded_name")
-done < <(_read_exclusions "$EXCLUDED_COMMANDS_FILE")
+# The same rule is read by cw doctor's skills-commands-drift check and by
+# `cw skills install` (src/cw/skills_bundle.py, is_project_scoped): the first
+# line is exactly `---`, and a line before the closing `---` is
+# `project-scope: true`.  Line-based on purpose: command frontmatter is not
+# always valid YAML.
+#
+# _is_project_scoped <file> — exit 0 when the file is project-scoped.
+_is_project_scoped() {
+    awk 'NR == 1 { if ($0 != "---") exit; next }
+         $0 == "---" { exit }
+         /^project-scope:[ \t]*true[ \t]*$/ { found = 1; exit }
+         END { exit !found }' "$1"
+}
 
 # Repo-scoped scripts that must NEVER be installed into ~/.claude/scripts.
 #
@@ -101,21 +118,14 @@ done < <(_read_exclusions "$EXCLUDED_COMMANDS_FILE")
 # repo-relative PYTHONPATH groups and means nothing outside this checkout.
 # Entries are paths relative to .claude/scripts/ (e.g. `utils/foo.py`).
 #
-# scripts/excluded-scripts.txt is the single source of truth, read by both
-# this script and cw doctor's skills-commands-drift check, exactly like
-# excluded-commands.txt above.
+# scripts/excluded-scripts.txt is the single source of truth, read by this
+# script, by cw doctor's skills-commands-drift check, and (packaged into the
+# wheel) by `cw skills install`.
 EXCLUDED_SCRIPTS_FILE="$SCRIPT_DIR/excluded-scripts.txt"
 EXCLUDED_SCRIPTS=()
 while IFS= read -r excluded_name; do
     EXCLUDED_SCRIPTS+=("$excluded_name")
 done < <(_read_exclusions "$EXCLUDED_SCRIPTS_FILE")
-
-# Throwaway / experiment-scoped agents that must NEVER be installed globally.
-#
-# Why: spike-isolated is a one-off probe tied to a single spike (#107).  A global
-# copy advertises it to every repo's agent picker forever, long after the spike
-# it was cut for is gone.
-EXCLUDED_AGENTS=("spike-isolated.md")
 
 # _is_excluded <candidate> [excluded...] — bash 3.2 safe (no namerefs).
 # Call as: _is_excluded "$name" "${LIST[@]+"${LIST[@]}"}"
@@ -227,6 +237,33 @@ _link_atomic() {
         return "$rc"
     fi
     return 0
+}
+
+# Real files and directories this run is about to replace with a link, or to
+# prune, are saved here first.  After a release install (`cw skills install`)
+# commands, skills and scripts are real copies that may carry hand edits or be
+# orphans the release installer refused to delete; switching to this checkout
+# install must not lose them.  The directory sits outside the loaded roots so
+# a saved skill is never loaded.
+BACKUP_ROOT="$CLAUDE_HOME/.cw-skills-backups"
+BACKUP_DIR=""
+
+# _backup_entry <entry> <cp|mv>: cp leaves the original for _link_atomic
+# to rename over; mv takes it out of the way.
+_backup_entry() {
+    local entry="$1" how="$2" saved
+    if [ -z "$BACKUP_DIR" ]; then
+        mkdir -p "$BACKUP_ROOT"
+        BACKUP_DIR="$(mktemp -d "$BACKUP_ROOT/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
+    fi
+    saved="$BACKUP_DIR/$entry"
+    mkdir -p "$(dirname "$saved")"
+    if [ "$how" = "cp" ]; then
+        cp -p "$CLAUDE_HOME/$entry" "$saved"
+    else
+        mv "$CLAUDE_HOME/$entry" "$saved"
+    fi
+    echo "WARNING: kept a copy of $entry (backup: $saved)." >&2
 }
 
 # _agent_conflict_reason <src_file> <dst_file> <baseline_file>
@@ -348,9 +385,15 @@ excluded_count=0
 for src_file in "$COMMANDS_SRC"/*.md; do
     [ -f "$src_file" ] || continue
     name="$(basename "$src_file")"
-    if _is_excluded "$name" "${EXCLUDED_COMMANDS[@]+"${EXCLUDED_COMMANDS[@]}"}"; then
+    if _is_project_scoped "$src_file"; then
         excluded_count=$((excluded_count + 1))
         continue
+    fi
+    # A real copy (a release install's, possibly hand-edited) is saved
+    # before the link is renamed over it; an identical one has nothing to keep.
+    if [ -f "$COMMANDS_DST/$name" ] && [ ! -L "$COMMANDS_DST/$name" ] \
+        && ! cmp -s "$src_file" "$COMMANDS_DST/$name"; then
+        _backup_entry "commands/$name" cp
     fi
     _link_atomic "$src_file" "$COMMANDS_DST/$name"
     new_entries+=("commands/$name")
@@ -364,7 +407,7 @@ if [ -d "$AGENTS_SRC" ]; then
     for src_file in "$AGENTS_SRC"/*.md; do
         [ -f "$src_file" ] || continue
         name="$(basename "$src_file")"
-        if _is_excluded "$name" "${EXCLUDED_AGENTS[@]+"${EXCLUDED_AGENTS[@]}"}"; then
+        if _is_project_scoped "$src_file"; then
             excluded_agent_count=$((excluded_agent_count + 1))
             continue
         fi
@@ -417,6 +460,14 @@ if [ -d "$SKILLS_SRC" ]; then
         # #3662: a wrong link (or a dangling one) is replaced by rename, so
         # the path is never absent mid-install. rm -rf stays only for a real
         # directory (the migration case) and for hosts with no safe rename.
+        #
+        # A real directory that differs from the checkout's (a release
+        # install's copy with hand edits or added files) is moved to the
+        # backup directory first, so the rm -rf below has nothing to lose.
+        if [ -e "$dst_dir" ] && [ ! -L "$dst_dir" ] \
+            && ! diff -r -x __pycache__ -x '*.pyc' "$src_dir_abs" "$dst_dir" >/dev/null 2>&1; then
+            _backup_entry "skills/$skill_name" mv
+        fi
         if [ -L "$dst_dir" ] && [ "$(readlink "$dst_dir")" = "$src_dir_abs" ]; then
             : # already correctly linked — nothing to do
         elif [ -n "$MV_NOFOLLOW" ] && { [ ! -d "$dst_dir" ] || [ -L "$dst_dir" ]; }; then
@@ -545,12 +596,21 @@ if [ -f "$MANIFEST" ]; then
             # every shape a prior install could have left behind.
             if [ -e "$target" ] || [ -L "$target" ]; then
                 skip_prune=0
-                # Agents (unlike skills/commands, which are symlinks with no
-                # hand-edit risk in this ticket's scope) are plain files that
-                # can be hand-edited directly. Mirror the install-time
-                # overwrite-safety check: refuse to delete on divergence from
-                # the recorded baseline, unless --force is passed.
+                # Agents are plain files that can be hand-edited directly.
+                # Mirror the install-time overwrite-safety check: refuse to
+                # delete on divergence from the recorded baseline, unless
+                # --force is passed.  A command, skill or script entry that is
+                # not a link was written by a release install (`cw skills
+                # install`) and may carry hand edits, so it is moved to the
+                # backup directory instead of deleted; it still counts as
+                # pruned.  Under `set -e` a failed save stops the run before
+                # anything is removed.
                 case "$old_entry" in
+                    commands/*|skills/*|scripts/*)
+                        if [ ! -L "$target" ]; then
+                            _backup_entry "$old_entry" mv
+                        fi
+                        ;;
                     agents/*)
                         if [ "$FORCE" -eq 0 ]; then
                             baseline_file="$AGENTS_BASELINE_DIR/${old_entry#agents/}"
@@ -600,6 +660,11 @@ if [ "${#agent_prune_conflicts[@]}" -gt 0 ]; then
     done
     exit 1
 fi
+
+# Links supersede a release install's receipt once the run has completed:
+# the copies it hashed are gone or saved.  Either deferred abort above leaves
+# it, because that run did not finish replacing them.
+rm -f "$CLAUDE_HOME/.cw-skills-receipt.json"
 
 # ---------------------------------------------------------------------------
 # 5. Summary

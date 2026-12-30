@@ -2,6 +2,7 @@
 
 Also holds ``CODEX_TIER_CLAIM_SUPPRESSION`` and the codex-review-tier key
 validator. Depends on ``cw.models.orchestrator_config.stage``,
+``cw.models.orchestrator_config.constants`` (the removed guard keys),
 ``cw.models.tasks`` (for the shared recipe-key validators),
 ``cw.models.enums`` and the ``cw.models.worker_profile`` leaf (for
 ``WorkerProfile``).
@@ -11,9 +12,14 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from cw.models.enums import ReapPolicy
+from cw.models.large_tier_release import LargeTierRelease
+from cw.models.orchestrator_config.constants import (
+    REMOVED_GUARD_KEYS,
+    reject_removed_keys,
+)
 from cw.models.orchestrator_config.stage import StagePipelineConfig
 from cw.models.tasks import (
     _validate_gate_recipe_keys,
@@ -55,48 +61,28 @@ class LaneConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_removed_guard_keys(cls, data: object) -> object:
+        reject_removed_keys(data, REMOVED_GUARD_KEYS)
+        return data
+
     name: str
     max_parallel: int = 1
     priority: int = 0
     paused: bool = False
     description: str = ""
     reap_policy: ReapPolicy | None = None
-    # Lane-level overrides for the `cw guard-busy-wait` PreToolUse guard
-    # (#1946). Shaped on reap_policy and codex_fix_loop_enabled below, not on
-    # the opt-in-only Literal[True] fields (signoff, finalize_gate): a lane must
-    # be able to turn the guard OFF against an enabled global (a lane whose
-    # workers legitimately poll) and ON against a disabled one, so the override
-    # is bidirectional. None on any
-    # of the three = inherit the OrchestratorConfig default. Resolved by
-    # cw.cli.guard_busy_wait._resolve_settings, which mirrors
-    # resolve_reap_policy's lane-then-global fallthrough rather than importing
-    # it (that function's signature is reconcile-specific -- it takes a
-    # ReapCandidate, which no hook subprocess ever has).
-    busy_wait_guard_enabled: bool | None = None
-    busy_wait_guard_repeat_threshold: int | None = Field(default=None, ge=2)
-    busy_wait_guard_window_seconds: int | None = Field(default=None, ge=1)
     # Lane-level override for the disposition ledger's drift check (#2232).
-    # Same bidirectional shape and reasoning as busy_wait_guard_enabled above:
-    # None = inherit the OrchestratorConfig default. Resolved by
-    # cw.codex_background._resolve_disposition_drift_check_enabled, which
-    # mirrors guard_busy_wait._resolve_settings' lane-then-global fallthrough
-    # rather than _resolve_claim_tier_enabled's master-switch-then-floor shape
-    # -- there is no kill switch and no floor for a check that defaults on.
-    # Turning it off for a lane REFUSES to arm that lane's claim tier; see
-    # cw.exceptions.ClaimTierArmingError.
+    # Bidirectional, like reap_policy above and codex_fix_loop_enabled below: a lane
+    # can turn the check off against an enabled global and on against a disabled
+    # one. None = inherit the OrchestratorConfig default. Resolved by
+    # cw.codex_background._resolve_disposition_drift_check_enabled, a
+    # lane-then-global fallthrough rather than _resolve_claim_tier_enabled's
+    # master-switch-then-floor shape -- there is no kill switch and no floor for a
+    # check that defaults on. Turning it off for a lane REFUSES to arm that lane's
+    # claim tier; see cw.exceptions.ClaimTierArmingError.
     disposition_drift_check_enabled: bool | None = None
-    # Lane-level override for the `cw agent-spawn-pre` spawn-shape policy
-    # (#2211). Same bidirectional shape and reasoning as
-    # busy_wait_guard_enabled above: None = inherit the OrchestratorConfig
-    # default. Resolved by cw.cli._hook_io.resolve_guard_enabled (a
-    # GuardToggle: renaming this field means renaming it there too).
-    subagent_spawn_guard_enabled: bool | None = None
-    # Lane-level override for the `cw background-tool-guard-pre` guard
-    # (#2303). Same bidirectional shape and reasoning as
-    # subagent_spawn_guard_enabled above: None = inherit the
-    # OrchestratorConfig default. Resolved by
-    # cw.cli._hook_io.resolve_guard_enabled (a GuardToggle, likewise).
-    background_tool_guard_enabled: bool | None = None
     pipeline: StagePipelineConfig | None = None
     # RFC 0022 P1 (#4104): replaces the client's worker_profile block wholesale;
     # no per-lane opt-out. A block opts the lane in even when the client has none.
@@ -105,18 +91,24 @@ class LaneConfig(BaseModel):
     # OrchestratorConfig.default_signoff. See GitHub #990.
     signoff: Literal["operator"] | None = None
     # Lane-level proactive finalize-hold override (RFC 0011 A3, #1160). None
-    # defers to OrchestratorConfig.default_finalize_gate. Overridden by
+    # defers to ClientConfig.finalize_gate (#4424), then to
+    # OrchestratorConfig.default_finalize_gate. Overridden by
     # TicketTask.hold_finalize -- see resolve_hold_finalize
     # (dispatch/review_gates.py, moved from dispatch/routing.py by #1823).
     finalize_gate: Literal["manual"] | None = None
+    # Lane-level operator stops before implementation and before review (#4420,
+    # ADR-0027). None defers to the ClientConfig key of the same name; there is
+    # no lane opt-out from a client-level stop. Resolved by cw.stage_stops.
+    impl_gate: Literal["manual"] | None = None
+    review_gate: Literal["manual"] | None = None
     # Lane-level override for the codex backend's autonomous MUST_FIX fix loop
     # (#1553, superseding the removed ClientConfig.codex_fix_loop_enabled from
     # #1465). None defers to OrchestratorConfig.default_codex_fix_loop_enabled.
     # Resolved by cw.codex_background._resolve_codex_fix_loop_enabled, mirroring
     # resolve_reap_policy's lane-then-global fallthrough shape. A plain bool
     # override (#2541): True opts the lane IN, False opts the lane OUT against a
-    # globally enabled default_codex_fix_loop_enabled (no workspace-write fix
-    # pass ever runs on that lane), and None defers to the global.
+    # globally enabled default_codex_fix_loop_enabled (no fix pass ever runs on
+    # that lane), and None defers to the global.
     codex_fix_loop_enabled: bool | None = None
     # Lane-level override for the fix loop's divergence stall count (#2633).
     # None defers to OrchestratorConfig.codex_fix_loop_stall_cycles (default
@@ -181,6 +173,11 @@ class LaneConfig(BaseModel):
     # defers to the hardcoded default-off. Recognised keys:
     # "claim_suppression". See ADR-0016.
     codex_review_tiers: dict[str, bool] | None = None
+    # Lane-level large-tier release setting (#4209): what clears finalize's
+    # Step 4.0 for a `large` ticket besides a recorded review approval. None
+    # defers to ClientConfig.large_tier_release, then to "approval" (today's
+    # behaviour). Resolved by cw.large_tier_release.resolve_large_tier_release.
+    large_tier_release: LargeTierRelease | None = None
 
     @field_validator("name")
     @classmethod

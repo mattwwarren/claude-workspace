@@ -232,7 +232,7 @@ def test_ship_it_step4_bash_case_separates_exit_1_from_invocation_error() -> Non
 
 # --- #2581: arm pinned to the verified head SHA; fail-closed exit 2 ---
 
-_UNDETERMINABLE = "cannot be determined (fail closed, #2581)"
+_UNDETERMINABLE = "cannot be determined (fail closed"
 
 
 def test_ship_it_step4_pins_arm_to_local_head() -> None:
@@ -320,7 +320,7 @@ _EXISTING_PATH = (
     "Denial Exit in `auto-dev.md`)"
 )
 _ORDER_OF_EVALUATION = (
-    "Order of evaluation (#2625): (1) the Unavailability classifier, (2) this "
+    "Order of evaluation: (1) the Unavailability classifier, (2) this "
     "denied-arm check, (3) the Base-branch-state classifier, (4) the "
     "`HEADLESS BLOCK` → `agent_block` collapse"
 )
@@ -340,7 +340,7 @@ def _variant_d() -> str:
 def _denied_arm_bullet() -> str:
     """The new Step 4c headless bullet, so older text cannot satisfy asserts."""
     section = _step4c_section()
-    start = section.index("- **Classifier-denied arm (#2625)")
+    start = section.index("- **Classifier-denied arm —")
     end = section.index("- **Self-heal arm (#2576)", start)
     return section[start:end]
 
@@ -429,7 +429,7 @@ def test_step4c_denial_clause_precedes_invocation_error_branch() -> None:
 
 def test_step4c_detection_gate_selects_variant_d_only_with_pr_and_arm_context() -> None:
     bullet = _denied_arm_bullet()
-    assert "Classifier-denied arm (#2625)" in bullet
+    assert "Classifier-denied arm — checked first" in bullet
     assert "inspect the `/prep-pr` subagent's returned text" in bullet
     assert _DENIAL_PHRASE in bullet
     assert _DENIED_ARM_MARKER in bullet
@@ -546,7 +546,7 @@ def test_tool_denied_reason_row_carries_the_arm_automerge_note() -> None:
 def test_step4c_denied_text_reaches_verify_gate_before_collapse() -> None:
     assert _VERIFY_FIRST in _denied_arm_bullet()
     section = _step4c_section()
-    assert section.index(_VERIFY_FIRST) < section.index("Order of evaluation (#2625)")
+    assert section.index(_VERIFY_FIRST) < section.index("Order of evaluation:")
 
 
 # --- merge-time CHANGELOG freeze refusal (#3190) ------------------------------
@@ -565,7 +565,7 @@ _SHIP_IT_REFUSAL = (
 _STEP4C_CROSS_REFERENCE = (
     "An exit 1 whose JSON `gh_stderr` begins with `changelog_merge_freeze:` is a"
     " refusal, not a failed arm: emit no sentinel, proceed to Step 4c.5, and let"
-    " Step 4d's arm apply its **Merge-freeze refusal (#3190)** paragraph."
+    " Step 4d's arm apply its **Merge-freeze refusal** paragraph."
 )
 _STEP4D_STATE_CLAUSES = (
     "`moved`: push plainly (never a force-push), re-run the Step 4.0 fence (and"
@@ -604,7 +604,7 @@ def test_step4c_disposition_cross_references_the_refusal() -> None:
 
 def test_step4d_merge_freeze_refusal_paragraph() -> None:
     section = _flat(_step4d_enable_automerge_section())
-    start = section.index("**Merge-freeze refusal (#3190).**")
+    start = section.index("**Merge-freeze refusal.**")
     paragraph = section[start : section.index("**Classifier-denied arm (#2625).**")]
 
     assert section.index("Carry its JSON into the sentinel.") < start
@@ -666,12 +666,12 @@ class TestConflictingPrRefusal3861:
     def test_step4c_self_heal_routes_non_default_pr_conflicting_to_4d(self) -> None:
         content = _cmd("auto-dev-finalize.md")
         assert "begins with `pr_conflicting:`" in content
-        assert "Conflicting-PR refusal (#3861)." in content
+        assert "Conflicting-PR refusal." in content
         assert "a default base keeps the generic sentinel" in content
 
     def test_step4d_conflicting_pr_refusal_paragraph_clauses(self) -> None:
         content = _cmd("auto-dev-finalize.md")
-        start = content.index("**Conflicting-PR refusal (#3861).**")
+        start = content.index("**Conflicting-PR refusal.**")
         end = content.index("**Classifier-denied arm (#2625).**", start)
         section = content[start:end]
         assert "`pr_conflicting:`" in section
@@ -689,7 +689,7 @@ class TestConflictingPrRefusal3861:
 
     def test_step4d_conflicting_pr_refusal_sits_after_merge_freeze(self) -> None:
         content = _cmd("auto-dev-finalize.md")
-        freeze = content.index("**Merge-freeze refusal (#3190).**")
-        conflict = content.index("**Conflicting-PR refusal (#3861).**", freeze)
+        freeze = content.index("**Merge-freeze refusal.**")
+        conflict = content.index("**Conflicting-PR refusal.**", freeze)
         classifier = content.index("**Classifier-denied arm (#2625).**", freeze)
         assert freeze < conflict < classifier

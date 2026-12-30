@@ -22,7 +22,6 @@ from cw.models import (
     LastResultSource,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -47,7 +46,6 @@ def _make_session(
     client: str = "test-client",
     purpose: SessionPurpose = SessionPurpose.IMPL,
     status: SessionStatus = SessionStatus.ACTIVE,
-    origin: SessionOrigin = SessionOrigin.USER,
     worktree_path: Path | None = None,
     branch: str | None = None,
     surface_ref: str | None = None,
@@ -65,7 +63,6 @@ def _make_session(
         "client": client,
         "purpose": purpose,
         "status": status,
-        "origin": origin,
         "workspace_path": workspace,
         "worktree_path": worktree_path,
         "branch": branch,
@@ -218,9 +215,8 @@ class TestSessionShow:
         test_show_worktree_path_serialized_as_str above."""
         session = _make_session(
             tmp_path,
-            purpose=SessionPurpose.DEBT,
+            purpose=SessionPurpose.FIX,
             status=SessionStatus.COMPLETED,
-            origin=SessionOrigin.DAEMON,
             completed_reason=CompletionReason.NORMAL,
         )
         _seed_sessions(session)
@@ -228,9 +224,9 @@ class TestSessionShow:
         result = runner.invoke(main, ["session", "show", "abcd1234", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
-        assert data["purpose"] == "debt"
+        assert data["purpose"] == "fix"
         assert data["status"] == "completed"
-        assert data["origin"] == "daemon"
+        assert "origin" not in data
         assert data["completed_reason"] == "normal"
 
     def test_show_human_output_surfaces_operator_relevant_fields(
@@ -532,11 +528,11 @@ class TestSessionList:
         impl = _make_session(
             tmp_path, session_id="sess0001", purpose=SessionPurpose.IMPL, name="c/impl"
         )
-        idea = _make_session(
-            tmp_path, session_id="sess0002", purpose=SessionPurpose.IDEA, name="c/idea"
+        fix = _make_session(
+            tmp_path, session_id="sess0002", purpose=SessionPurpose.FIX, name="c/fix"
         )
         _seed_sessions(impl)
-        _seed_sessions(idea)
+        _seed_sessions(fix)
         runner = CliRunner()
         result = runner.invoke(main, ["session", "list", "--purpose", "impl", "--json"])
         assert result.exit_code == 0

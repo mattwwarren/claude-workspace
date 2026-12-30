@@ -17,11 +17,6 @@ import pytest
 
 from cw import tracker_post as tp
 from cw.gh import AGENT_COMMENT_MARKER, agent_marked_body
-from cw.review_adjudication import (
-    parse_voided_findings_block,
-    render_voided_findings_block,
-)
-from cw.review_adjudication._models import VoidedFinding
 from cw.review_convergence import render_history_comment, settle_payload
 from tests._review_convergence_helpers import stopped_ledger
 
@@ -606,38 +601,8 @@ def test_post_reason_values_are_closed() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_voided_findings_block_does_not_survive_redaction() -> None:
-    """Why the voided-findings comment is allow-listed, not routed (#2810).
-
-    A representative block whose evidence quotes a home path, a 40-char hash
-    and a ``token:`` string must round-trip byte for byte and parse through the
-    real ``_voided.py`` parser to be routable. It does not: the path is
-    rewritten (the void's content fingerprint no longer matches) and the
-    ``token:`` shape eats the closing quote, so the JSON no longer parses and
-    the void is lost. If this test ever fails, re-evaluate routing that site.
-    """
-    entry = VoidedFinding(
-        severity="MUST_FIX",
-        file="src/cw/x.py",
-        summary="quoted credential",
-        evidence=(
-            "open('/home/alice/src/x') # 0123456789abcdef0123456789abcdef01234567"
-            " token: abc123"
-        ),
-        operator_comment_id="operator-login@2026-01-01T00:00:00Z",
-    )
-    block = render_voided_findings_block([entry])
-    assert parse_voided_findings_block([block]) == [entry]
-
-    plan = tp.plan_parts(block, home=HOME, worktrees=[], single=True)
-    posted = plan.bodies[0]
-
-    assert posted != block
-    assert parse_voided_findings_block([posted]) != [entry]
-
-
 def test_history_comment_shape_survives_when_it_carries_no_path_or_secret() -> None:
-    """The convergence history comment is routed (lesser stakes than voided).
+    """The convergence history comment is routed.
 
     Its ready-to-paste ``operator-settle`` payload is a convenience the
     operator can rebuild from the local ledger, and nothing in cw parses the
@@ -722,3 +687,37 @@ def test_unwrap_part_round_trips_a_crlf_split() -> None:
 )
 def test_unwrap_part_bad_label_is_none(body: str) -> None:
     assert tp.unwrap_part(body, 1, 2) is None
+
+
+# ---------------------------------------------------------------------------
+# The posted comment's id (#4598)
+# ---------------------------------------------------------------------------
+
+
+def test_posted_part_carries_the_comment_id(tracker: _FakeTracker) -> None:
+    result = tp.post_parts(TICKET, ("one",), cwd=None)
+    assert [p.id for p in result.posted] == [_observed_comments()[0]["id"]]
+
+
+def test_readback_failure_leaves_id_null(tracker: _FakeTracker) -> None:
+    tracker.hide_until_fetch = 1_000
+    result = tp.post_parts(TICKET, ("one",), cwd=None)
+    assert result.reason is tp.PostReason.READBACK_MISSING
+    assert [(p.url, p.id) for p in result.posted] == [(f"{URL_BASE}1", None)]
+
+
+def test_a_mismatched_readback_keeps_the_id(tracker: _FakeTracker) -> None:
+    """The comment exists, so the session can still report it."""
+    tracker.store = lambda body: body + " changed"
+    result = tp.post_parts(TICKET, ("one",), cwd=None)
+    assert result.reason is tp.PostReason.READBACK_MISMATCH
+    assert [p.id for p in result.posted] == [_observed_comments()[0]["id"]]
+
+
+def test_a_non_text_id_reads_as_none(tracker: _FakeTracker) -> None:
+    entry = {**_comment(f"{URL_BASE}1", agent_marked_body("one")), "id": 5}
+    tracker.results = [_proc(0, f"{URL_BASE}1\n")]
+    tracker.comments.append(entry)
+    result = tp.post_parts(TICKET, ("one",), cwd=None)
+    assert result.status is tp.PostStatus.POSTED
+    assert [p.id for p in result.posted] == [None]

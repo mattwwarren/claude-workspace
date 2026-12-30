@@ -21,7 +21,6 @@ from cw.models.bindings import Bindings
 from cw.models.orchestrator_config.constants import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
 )
 
@@ -158,6 +157,5 @@ def test_the_registry_names_every_harness_and_only_codex_has_a_source() -> None:
         CODEX_BACKEND,
         CLAUDE_NATIVE_BACKEND,
         OPENCODE_BACKEND,
-        LOCAL_BACKEND,
     }
     assert [b for b, s in TOOL_LIST_SOURCES.items() if s is not None] == [CODEX_BACKEND]

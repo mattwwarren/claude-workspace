@@ -5,18 +5,19 @@ and the fence, so a fix cycle could re-add a mechanism the operator had ruled
 out in the ``auto-dev-preflight-resolutions`` comment. This module is pure:
 the driver fetches the ticket's comments once per run and hands them here.
 
-Provenance (the trust anchor of ``gh.fetch_approved_plan_comment``): only a
-comment carrying :data:`RESOLUTIONS_MARKER`, written by the operator login,
-not agent-authored and not starting with a pipeline fixed header, is a
-constraint; the newest one wins. An unresolved login means no constraints
-(fail closed), and a ticket body carrying the marker defers to the ticket text
-the prompt already inlines.
+Provenance: the trust evaluator (:mod:`cw.ticket_snapshot._binding`) decides which
+comments may constrain, by one author rule on every tracker; this module reads no
+login and no operator id. The newest qualifying comment wins. The driver picks
+twice, once claim-blind and once without the ids a session reported posting, and
+:func:`merge_comment_constraints` joins the picks, so a claimed comment never
+removes a prohibition of an older one. A ticket body whose resolutions section
+binds defers to the ticket text the prompt already inlines.
 
 The row is a second, additive source (#2964): every ``cw review constrain``
 entry on the dev-queue row is parsed with the same rules (flagged
 ``from_row``) and merged after the comment's by :func:`with_row_constraints`.
-Its authority is where the command ran, so it applies on every tracker and
-even when the operator login is unresolved. Row entries are append-only and
+Its authority is where the command ran, so it applies on every tracker. Row
+entries are append-only and
 cannot be superseded yet (retraction is tracked in #2968); the breach label
 and recovery hint say which source a violated rule came from.
 
@@ -44,7 +45,7 @@ from cw.codex_review import (
     CODEX_FIX_LOOP_GROWTH_GUARD_KEY,
     _parse_unified_diff,
 )
-from cw.gh import PIPELINE_FIXED_HEADERS, is_agent_authored
+from cw.gh.issues import RESOLUTIONS_MARKER
 from cw.models.operator_constraint import (
     OPERATOR_CONSTRAIN_COMMAND,
     render_constraint_entries,
@@ -71,7 +72,6 @@ if TYPE_CHECKING:
     from cw.models.operator_constraint import OperatorConstraint
     from cw.stage_verification.baseline import CycleBaseline
 
-RESOLUTIONS_MARKER = "<!-- auto-dev-preflight-resolutions -->"
 SECTION_HEADING = "## Binding Operator Constraints"
 SECTION_MAX_CHARS = 8000
 _SECTION_TRUNCATED = "\n\n[truncated: read the full operator comment on the ticket]"
@@ -113,13 +113,16 @@ class ConstraintRule(NamedTuple):
 
     ``from_row`` marks a rule parsed from a ``cw review constrain`` entry on
     the dev-queue row (#2964) rather than from the resolutions comment; it
-    picks the breach label and recovery hint.
+    picks the breach label and recovery hint. ``dated`` and ``author`` name the
+    comment a comment rule came from (#4653).
     """
 
     sentence: str
     tokens: frozenset[str]
     kinds: frozenset[AdditionKind]
     from_row: bool = False
+    dated: str | None = None
+    author: str | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +135,8 @@ class OperatorConstraints:
     (#2964), or ``""`` when the row has none. ``rules`` holds the comment's
     rules followed by the operator row entries'. ``decided_body`` (#2984) is
     the rendered plan-derived row entries: prompt text only, never a rule.
+    ``extra_bodies`` (#4653) holds the bodies of further binding comments, whose
+    rules are in ``rules`` too.
     """
 
     body: str
@@ -141,6 +146,7 @@ class OperatorConstraints:
     rules: tuple[ConstraintRule, ...]
     row_body: str = ""
     decided_body: str = ""
+    extra_bodies: tuple[str, ...] = ()
 
     @property
     def forbidden_tokens(self) -> frozenset[str]:
@@ -159,54 +165,19 @@ def _author_login(comment: dict[str, object]) -> str | None:
     return login if isinstance(login, str) else None
 
 
-def _is_constraint_comment(
-    comment: dict[str, object], operator_login: str | None, *, prefiltered: bool
-) -> bool:
-    body = comment.get("body")
-    return (
-        isinstance(body, str)
-        and RESOLUTIONS_MARKER in body
-        and not is_agent_authored(body)
-        and not body.lstrip().startswith(PIPELINE_FIXED_HEADERS)
-        and (prefiltered or _author_login(comment) == operator_login)
-    )
-
-
-def _created_at(comment: dict[str, object]) -> str:
-    created = comment.get("createdAt")
-    return created if isinstance(created, str) else ""
-
-
 def select_constraint_comment(
-    comments: Iterable[dict[str, object]],
-    *,
-    operator_login: str | None,
-    ticket_text: str | None,
-    prefiltered: bool = False,
+    comments: Iterable[dict[str, object]], *, ticket_text: str | None
 ) -> dict[str, object] | None:
-    """Return the operator's newest marker-bearing comment, or ``None``.
+    """Return the newest of *comments*, or ``None``.
 
-    ``None`` when the login is unresolved (fail closed) or the ticket body
-    already carries the marker (the prompt inlines the body as
-    ``## Ticket Context``, which is authoritative).
-
-    ``prefiltered`` (#3712) says *comments* already passed the trust evaluator
-    (operator ids, oldest first): the login is then neither required nor
-    compared, and the newest comment is the last qualifying one in that order
-    rather than a string ``max`` over ``createdAt``.
+    *comments* already passed the trust evaluator, oldest first, so the newest is
+    the last one, never a string ``max`` over ``createdAt``. ``None`` when there
+    is none, or when *ticket_text* carries the marker: pass it only when the
+    ticket body binds, whose section the prompt inlines as ``## Ticket Context``.
     """
-    if operator_login is None and not prefiltered:
-        return None
     if ticket_text and RESOLUTIONS_MARKER in ticket_text:
         return None
-    candidates = [
-        c
-        for c in comments
-        if _is_constraint_comment(c, operator_login, prefiltered=prefiltered)
-    ]
-    if not candidates:
-        return None
-    return candidates[-1] if prefiltered else max(candidates, key=_created_at)
+    return next(reversed(list(comments)), None)
 
 
 def _clean_token(span: str) -> str | None:
@@ -297,12 +268,44 @@ def constraints_from_comment(comment: dict[str, object]) -> OperatorConstraints:
     body = comment.get("body")
     text = body if isinstance(body, str) else ""
     comment_id = comment.get("id")
+    created = comment.get("createdAt")
+    created_at = created if isinstance(created, str) and created else None
+    author = _author_login(comment)
     return OperatorConstraints(
         body=text,
-        author=_author_login(comment) or "",
-        created_at=_created_at(comment) or None,
+        author=author or "",
+        created_at=created_at,
         comment_id=comment_id if isinstance(comment_id, str) else None,
-        rules=constraint_rules(text),
+        rules=tuple(
+            rule._replace(dated=created_at, author=author)
+            for rule in constraint_rules(text)
+        ),
+    )
+
+
+def merge_comment_constraints(
+    picks: Iterable[dict[str, object] | None],
+) -> OperatorConstraints | None:
+    """Join the picked comments into one set of constraints, or ``None`` (#4653).
+
+    A missing pick and a repeat of the same comment id are dropped. The first
+    remaining pick supplies the comment fields, the others ``extra_bodies``; a
+    sentence two comments share gives one rule, the first pick's.
+    """
+    distinct: dict[object, OperatorConstraints] = {}
+    for pick in picks:
+        if pick is not None:
+            distinct.setdefault(pick.get("id"), constraints_from_comment(pick))
+    if not distinct:
+        return None
+    first, *others = distinct.values()
+    rules: dict[str, ConstraintRule] = {}
+    for rule in (rule for found in (first, *others) for rule in found.rules):
+        rules.setdefault(rule.sentence, rule)
+    return replace(
+        first,
+        rules=tuple(rules.values()),
+        extra_bodies=tuple(other.body for other in others),
     )
 
 
@@ -353,7 +356,7 @@ def _comment_block(body: str) -> str:
     if len(text) > SECTION_MAX_CHARS:
         text = text[:SECTION_MAX_CHARS] + _SECTION_TRUNCATED
     return (
-        "The operator's resolutions comment on this ticket is binding. Do not "
+        "The pre-flight resolutions comment on this ticket is binding. Do not "
         "introduce anything it rules out, even when a finding suggests it:\n\n"
         f"{text}"
     )
@@ -381,15 +384,16 @@ def _decided_block(decided_body: str) -> str:
 def render_section(constraints: OperatorConstraints | None) -> str | None:
     """Render the fix-prompt section for *constraints*, or ``None`` without any.
 
-    The comment block appears only when a comment was selected, the row block
-    only when the row has operator entries, and the decided block (#2984)
-    only when it has plan-derived ones, in that order.
+    A comment block appears for each selected comment, each capped on its own,
+    the row block only when the row has operator entries, and the decided block
+    (#2984) only when it has plan-derived ones, in that order.
     """
     if constraints is None:
         return None
     blocks: list[str] = []
     if constraints.body:
         blocks.append(_comment_block(constraints.body))
+    blocks.extend(_comment_block(body) for body in constraints.extra_bodies)
     if constraints.row_body:
         blocks.append(_row_block(constraints.row_body))
     if constraints.decided_body:
@@ -510,6 +514,15 @@ def _violation_line(violation: ConstraintViolation) -> str:
     )
 
 
+def _rule_origin(rule: ConstraintRule) -> str:
+    """Where *rule* came from, for its breach line."""
+    if rule.from_row:
+        return f"recorded on the cw row with `{OPERATOR_CONSTRAIN_COMMAND}`"
+    dated = f", dated {rule.dated}" if rule.dated else ""
+    author = rule.author or "an unknown author"
+    return f"from the auto-dev-preflight-resolutions comment by {author}{dated}"
+
+
 def constraint_breach(
     worktree: Path,
     baseline: CycleBaseline,
@@ -520,7 +533,6 @@ def constraint_breach(
     violations = find_violations(worktree, baseline, constraints)
     if not violations:
         return None
-    dated = f", dated {constraints.created_at}" if constraints.created_at else ""
     lines = [
         f"codex fix cycle {cycle} introduced something a binding operator "
         "constraint rules out; the cycle was not committed."
@@ -529,12 +541,7 @@ def constraint_breach(
         sentence = redact_and_cap(
             rule.sentence, max_line_chars=_CONSTRAINT_SENTENCE_MAX_CHARS
         )
-        origin = (
-            f"recorded on the cw row with `{OPERATOR_CONSTRAIN_COMMAND}`"
-            if rule.from_row
-            else f"from the operator's auto-dev-preflight-resolutions comment{dated}"
-        )
-        lines.append(f'Constraint ({origin}): "{sentence}"')
+        lines.append(f'Constraint ({_rule_origin(rule)}): "{sentence}"')
     lines += [_violation_line(v) for v in violations]
     guard_switch = (
         f"To disable this guard for a lane, set `{CODEX_FIX_LOOP_GROWTH_GUARD_KEY}: "
@@ -551,7 +558,7 @@ def constraint_breach(
         )
     else:
         hint = (
-            "The operator's resolutions comment rules this out. If the constraint "
+            "The resolutions comment rules this out. If the constraint "
             "is stale, post a newer `auto-dev-preflight-resolutions` comment that "
             "supersedes it and requeue REVIEW; otherwise settle the finding that "
             f"asked for the mechanism ({SETTLE_FINDING_HINT}). {guard_switch}"

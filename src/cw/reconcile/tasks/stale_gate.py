@@ -14,12 +14,14 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from cw.auto_dev_result import (
+    GATE_NOT_RUN_BLOCKER_REASON,
     GATE_TIMEOUT_BLOCKER_REASON,
     STALE_DISPATCH_BLOCKER_REASON,
 )
 from cw.config import load_clients, load_orchestrator_config
 from cw.dev_queue import (
     DEPENDENCY_HOLD_DISPOSITION,
+    GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
     STALE_DISPATCH_DISPOSITION,
     dev_queue_lock,
@@ -79,7 +81,10 @@ _STALE_GATE_CONSUMER = "dev_queue_stale_gate"
 # stamped from pr_info, so a PR that merges on its own releases the row. A
 # #3380 create-path gate_timeout row has no PR and no pr_url, so no merge
 # event ever matches it and it is never Variant A released: only the
-# operator's requeue releases it.
+# operator's requeue releases it. GATE_NOT_RUN_DISPOSITION/
+# GATE_NOT_RUN_BLOCKER_REASON (a gate job that was not run) is routed the same
+# way: a reuse-path row carries its PR and is released when that PR merges; a
+# create-path row has no PR and waits for the operator's requeue.
 #
 # The "automerge_not_armed" / "prior_pipeline_pr_open" reason literals
 # themselves are NOT re-declared here -- _is_variant_a_gate_task and
@@ -119,9 +124,10 @@ def _is_variant_a_gate_task(task: TicketTask) -> bool:
         return False
     if task.disposition == _VARIANT_A_MERGE_PENDING_DISPOSITION:
         return True
-    if (
-        task.disposition == GATE_TIMEOUT_DISPOSITION
-        and task.blocked_reason == GATE_TIMEOUT_BLOCKER_REASON
+    # The operator-gated gate parks a merged own PR releases.
+    if (task.disposition, task.blocked_reason) in (
+        (GATE_TIMEOUT_DISPOSITION, GATE_TIMEOUT_BLOCKER_REASON),
+        (GATE_NOT_RUN_DISPOSITION, GATE_NOT_RUN_BLOCKER_REASON),
     ):
         return True
     return (
@@ -409,7 +415,8 @@ def release_stale_gated_tasks() -> list[str]:
 
     * Variant A -- the row is blocked behind ITS OWN PR (disposition
       "merge_pending", "blocked"/blocked_reason="automerge_not_armed", or
-      "gate_timeout"/blocked_reason="gate_timeout", #3372).
+      "gate_timeout"/blocked_reason="gate_timeout", #3372, or
+      "gate_not_run"/blocked_reason="gate_not_run").
       Detected by consuming ``PR_MERGED`` events off a dedicated consumer
       cursor (``_STALE_GATE_CONSUMER``) and matching each event's
       ``(client, ticket_id)`` against the current Variant A candidate set.

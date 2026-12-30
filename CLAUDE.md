@@ -4,6 +4,24 @@ Multi-session workspace orchestrator for Claude Code.
 
 **For Python coding standards, see [PYTHON-PATTERNS.md](PYTHON-PATTERNS.md)**
 
+## Respect the user's operating choices
+
+When reviewing a change, ask **what new obligation, permission or restriction
+would a user take on simply by using cw, and where did they choose it?**
+
+Preserve the behavior the user already gets from the selected workflow, their
+configuration and the underlying tool. An omitted setting leaves the decision
+with its owner. Running unattended alone does not authorize cw to approve or
+deny requests, change persistent settings, or introduce a new prerequisite.
+Apply this in both directions, including changes intended to make work safer
+or more convenient.
+
+If a change needs a new commitment, identify the user decision or existing
+contract that requires it. Otherwise keep it out of the default path. Describe
+any concrete incompatibility and its scope in review. Test observable behavior,
+such as the arguments cw passes when a setting is omitted and when one is
+explicitly supplied. Reviewers decide whether the change is justified.
+
 ## Project Structure
 
 - `src/cw/` - Main package
@@ -13,9 +31,8 @@ Multi-session workspace orchestrator for Claude Code.
   - `handoff.py` - Handoff document parsing
   - `history.py` - Event history tracking
   - `models.py` - Pydantic models (Session, Client, State)
-  - `prompts.py` - Prompt generation for Claude sessions
   - `queue.py` - Task queue for inter-session messaging
-  - `session.py` - Session lifecycle (start, bg, resume)
+  - `cli/sessions.py` - Session inspection
   - `worktree.py` - Git worktree management for parallel work
   - `native_daemon.py` - Native `claude --bg` daemon client and protocol
 - `config/` - Example configuration files
@@ -82,7 +99,7 @@ uv run python .claude/scripts/check_imports.py                   # 6. Smoke-impo
 uv run python .claude/scripts/check_changelog_frozen.py          # 7. Freeze released CHANGELOG sections
 uv run pre-commit run actionlint --all-files                     # 8. Lint workflows (actionlint)
 uv run pre-commit run --all-files                                # 9. Hooks
-uv run --extra mcp pytest tests/ -n auto -m 'not integration' \
+uv run --extra mcp pytest tests/ -n logical -m 'not integration' \
   --cov=cw --cov=.claude/scripts --cov-report=xml && uv run coverage report --include='src/cw/*' --fail-under=88 && uv run coverage report --include='.claude/scripts/*' --fail-under=84  # 10. Unit + per-tree cov (src/cw ≥88%, .claude/scripts ≥84%)
 uv run pytest tests/ -m integration                              # 11. Integration
 uv run diff-cover coverage.xml --compare-branch=origin/main \
@@ -91,11 +108,16 @@ uv run diff-cover coverage.xml --compare-branch=origin/main \
 
 (CI additionally runs a separate `package-smoke` job — wheel build +
 `cw --version` / `cw guide` / a local-clone `scripts/install.sh` smoke test —
-that has no local equivalent in this list. Every gate above runs on Linux only;
-a `test-macos` job runs just the tests marked `platform_sensitive` plus the
-integration tests. Mark a test file `platform_sensitive` when it exercises real
-OS behaviour that can differ on macOS — flock, fork, the process table, BSD
-shell userland — not a mocked `platform.system()`.)
+that has no local equivalent in this list. CI runs gates 1 to 9 in the
+`test-gates` job, gate 10 in four `test-unit` shards that split the suite by
+node id (#4327, #4540), and gate 11 on shard 1. The `test (ubuntu-latest, 3.13)`
+job combines the shard coverage, applies the floors and gate 12, and fails
+unless `test-gates` and every shard succeeded. Every gate above runs on Linux only;
+the weekly `macOS Weekly` workflow runs a serial smoke suite, and pull requests
+run no macOS job. Mark real OS tests `platform_sensitive`. Add an individual
+pytest node ID to `tests/macos-smoke.txt` only for a distinct portability risk
+such as flock, fork, the process table or BSD shell behaviour. Keep edge-case
+matrices on Linux.)
 
 Gate 1 must run **standalone and first**, exactly as in CI. `uv run` locks-and-
 syncs implicitly, so any later gate silently repairs a stale `uv.lock` on disk —
@@ -143,7 +165,7 @@ for interactive contributors only: install it separately with
 `uv run pre-commit install --hook-type pre-push`. With no hook installed,
 `git commit` runs no checks at all and the first failure is in CI; a codex
 fix-cycle commit once shipped unformatted code that way.
-A dispatched worker must not run `pre-commit install` or `pre-commit uninstall`, and never from inside a ticket worktree: hooks are installed only from the main checkout (the shared clone), by the operator, with `uv run pre-commit install --hook-type pre-commit`. `cw guard-hook-install` enforces this for Claude-hosted workers. Codex and opencode workers write no `settings.local.json`, so for them there is no preventive guard; enforcement is the post-hoc `hook-install-python/<client>` check in `cw doctor`, which reports a missing or worker-venv interpreter after the fact.
+A dispatched worker must not run `pre-commit install` or `pre-commit uninstall`, and never from inside a ticket worktree: hooks are installed only from the main checkout (the shared clone), by the operator, with `uv run pre-commit install --hook-type pre-commit`. cw does not refuse the command. The `hook-install-python/<client>` check in `cw doctor` reports a missing or worker-venv interpreter after the fact.
 Both commands rewrite the `.git/hooks` every worktree shares and pin
 `INSTALL_PYTHON` to the venv of the checkout that ran them. `pre-commit install`
 refuses while `core.hooksPath` is set, so unset it first
@@ -164,9 +186,10 @@ Fix a stale local checkout with `git fetch --tags`.
 Gate 8 runs `actionlint` over `.github/workflows/` (#1626). Its version is
 pinned once, as the `rhysd/actionlint` hook in `.pre-commit-config.yaml`; CI
 runs that hook through its existing pre-commit step, so there is no dedicated
-CI step to mirror. Its shellcheck pass over `run:` blocks only fires when
-`shellcheck` is installed. It is a `language: golang` hook, so the first run
-bootstraps Go and needs network.
+CI step to mirror. shellcheck, which checks the `run:` blocks, is pinned in
+that hook's `additional_dependencies`, so host and CI run the same version
+whatever is installed on the host. It is a `language: golang` hook, so the first
+run bootstraps Go and needs network.
 
 Gate 9 also runs the `hook-pins` hook (#2961): `.claude/scripts/check_hook_pins.py`
 fails when any mirrors-mypy `additional_dependencies` entry is not an exact `==`
@@ -177,11 +200,14 @@ packages, the check prints the exact replacement lines to paste into
 `.pre-commit-config.yaml`. It does not pin transitive dependencies. It fires
 when `.pre-commit-config.yaml` or `uv.lock` is staged, and on `--all-files`.
 
-Gate 10 runs pytest under xdist (`-n auto`, as CI does) (#3070). A serial run
-outgrew the 600s foreground Bash cap that clamps every gate, and headless gates
-cannot be backgrounded, so raising `quality_gates.timeouts` cannot help.
+Gate 10 runs pytest under xdist (`-n logical`, as CI does) (#3070), for speed.
+Headless workers run every gate as a gate job (`.claude/scripts/gate_job.py`),
+which has no time limit, so `quality_gates.timeouts` is a slow-gate signal
+only, never a budget.
 pytest-cov combines worker data, so both per-tree floors and gate 12 still
-compute from one `.coverage` / `coverage.xml`.
+compute from one `.coverage` / `coverage.xml` locally. In CI each shard writes
+its own `.coverage`, and the `test` job combines them into that one file before
+the floors and gate 12 read it.
 
 Gate 10 measures both worker-loaded source trees, `src/cw` and
 `.claude/scripts`, and holds each to its own floor (#2249): one blended figure
@@ -303,23 +329,14 @@ _CW_COMPLETE=fish_source cw | source
 Run `cw completion <shell>` to see the activation snippet.
 
 Completions provide:
-- Client names for `start`
-- Session names for `resume` (filters out completed sessions)
+- Client names for client options
+- Session names for `peek` (filters out completed sessions)
 
 ## Common Workflows
 
-### Full session lifecycle
+### Inspect sessions
 
 ```bash
-# Start a new session (spawns Claude daemon workers for impl/idea/debt)
-cw start my-client
-
-# Background when done (triggers /session-done, waits for handoff)
-cw bg
-
-# Resume later with handoff context injected
-cw resume my-client/impl
-
 # Check what's running
 cw status
 ```
@@ -327,20 +344,15 @@ cw status
 ### Multi-client workflow
 
 ```bash
-# Start sessions for different projects
-cw start client-a
-cw start client-b
-
 # List all active sessions
 cw list
 ```
 
 ## Architecture Decisions
 
-- **Keystroke injection**: `cw bg` injects `/session-done` into active Claude sessions. Fragile but zero-coupling to Claude Code internals.
 - **Flat JSON state**: Simple, human-readable. Single-user tool.
 - **Native daemon backend**: Workers are spawned via `claude --bg` and tracked by short hex session id in `~/.claude/daemon/roster.json`. No multiplexer required.
-- **On-demand reconciliation**: `cw start`, `cw doctor --reap`, and each `dispatch_tick` call `reconcile()` to detect phantoms (sessions in state but absent from the daemon roster). By default (`reap_policy: signal_only`, per ADR-0006) detection emits `SESSION_REAP_PROPOSED` and routes the task to `BLOCKED_ON_USER` — no destructive mutation. Destructive act (the phantom sweep's RUNNING→PENDING revert, the mid-turn usage-limit daemon stop) requires `reap_policy: auto` for the lane, or an explicit `cw doctor --reap` (the orchestrator session runs it, per [ADR-0020](docs/adr/0020-the-operator-is-the-orchestrator-session.md)). No reconcile act removes a worktree; the ungated daemon stops (including the merged-PR, routed-sentinel and foreign-result completions and the leaked-worker sweep) act on workers whose owning session is terminal or absent. One exception, the shipped release (#2715, ADR-0006 amendment), stops a session that was live at detect time once its recorded `shipped` result has its own OPEN/MERGED PR; it fails closed on an absent, unreadable or foreign drain stamp. No background daemon needed. `cw status` and `cw list` are pure reads and never reconcile (#2938).
+- **On-demand reconciliation**: `cw doctor --reap`, and each `dispatch_tick` call `reconcile()` to detect phantoms (sessions in state but absent from the daemon roster). By default (`reap_policy: signal_only`, per ADR-0006) detection emits `SESSION_REAP_PROPOSED` and routes the task to `BLOCKED_ON_USER` — no destructive mutation. Destructive act (the phantom sweep's RUNNING→PENDING revert, the mid-turn usage-limit daemon stop) requires `reap_policy: auto` for the lane, or an explicit `cw doctor --reap` (the orchestrator session runs it, per [ADR-0020](docs/adr/0020-the-operator-is-the-orchestrator-session.md)). No reconcile act removes a worktree; the ungated daemon stops (including the merged-PR, routed-sentinel and foreign-result completions and the leaked-worker sweep) act on workers whose owning session is terminal or absent. Three exceptions stop a session that was live at detect time: the shipped release (#2715, ADR-0006 amendment), once its recorded `shipped` result has its own OPEN/MERGED PR (it fails closed on an absent, unreadable or foreign drain stamp), the finished fix-session completion (#4034, ADR-0014 clarification), once the harness roster reports the FIX session's `state` as `done` while a RUNNING row still names it, and the idle-teammate completion (#4597, ADR-0014 clarification), once a routed session's roster entry and job state show only idle teammates left. No background daemon needed. `cw status` and `cw list` are pure reads and never reconcile (#2938).
 - **File-based locking**: Prevents concurrent state corruption from parallel session operations. Locks are ranked and re-entry raises instead of hanging; no subprocess runs under `sessions_lock` outside a ticketed allowlist ([ADR-0019](docs/adr/0019-lock-hierarchy-and-no-subprocess-under-sessions-lock.md)).
 - **Event history**: Audit trail for session lifecycle transitions.
 
@@ -362,16 +374,7 @@ cw list
 
 Each client can pin the model used by autonomous workers (auto-dev,
 dispatch) via the `worker_model` field in `clients.yaml`. When set, `cw`
-forwards `--model <worker_model>` to `claude --bg` from two chokepoints:
-
-- `src/cw/spawn.py:spawn_create_impl` — initial DAEMON spawn (auto-dev
-  worker creation).
-- `src/cw/session.py:resume_session` — DAEMON-origin resume of a dead
-  surface (re-spawn path).
-
-USER-origin sessions (interactive `cw start` / `cw resume`) always inherit
-the operator's logged-in default model and ignore `worker_model`. See
-`config/CONFIG_REFERENCE.md` for the cost-control example.
+forwards `--model <worker_model>` to `claude --bg` at worker creation in `src/cw/spawn.py`.
 
 ## Agent Spawning Decision Tree
 
@@ -702,11 +705,23 @@ stash you never recover silently loses yours.
 - If a stash is unavoidable: `git stash push -u -m "<unique-tag>"`, capture your
   entry's SHA with `git stash list --format='%H %gs'`, restore with
   `git stash apply <sha>` (never `pop`), then re-find the entry by tag and drop it.
-- `cw guard-git-stash` enforces this for Claude-hosted headless workers by
-  refusing the unsafe forms in their Bash calls. Codex and opencode workers
-  write no `settings.local.json`, so for them the rule is prompt-only (the
-  shared stage preamble and the codex fix-prompt scope rules). See
-  [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md#shared-stash-guard-1418).
+- cw does not refuse these forms; workers get the rule from the shared stage
+  preamble and the codex fix-prompt scope rules. See
+  [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md#shared-git-stash-1418).
+
+### Host-wide kills reach other worktrees (#4062)
+
+`pkill` and `killall` match processes by name or pattern across the whole
+host, not this worktree. A `pkill -f pytest` from one worker kills another
+worktree's test run, and nothing in that worker's session reports it.
+
+- Stop a process you started by its own pid: record `$!` in a file under
+  `$(git rev-parse --show-toplevel)/.cw/` (`mkdir -p` it first) and `kill` that
+  pid. Do not keep that file under `$TMPDIR`, which workers can share (#4154).
+  `pkill -P <pid>` signals that process's children.
+- cw does not refuse these commands; workers get the rule from the shared stage
+  preamble and the codex fix-prompt scope rules. See
+  [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md#host-wide-kills-4062).
 
 ---
 
@@ -729,7 +744,7 @@ Managing context effectively prevents session exhaustion and maintains quality w
 ### At 80% Context Usage
 
 Options:
-1. **Wrap up current work** - Complete immediate task, use `/session-done`
+1. **Wrap up current work** - Complete immediate task, record any remaining work
 2. **Generate handoff** - Use `/handoff --reason context` if work incomplete
 3. **Checkpoint and continue** - Summarize progress, continue carefully
 

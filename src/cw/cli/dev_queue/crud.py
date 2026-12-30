@@ -4,14 +4,16 @@ clear, prune. See ``approve.py`` for the ``approve`` command."""
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import click
 from pydantic import ValidationError
 
 from cw.cli._base import handle_errors
+from cw.cli._worker_guard import in_dispatch_worker
+from cw.cli.config_stops import fewer_stops_warning
 from cw.cli.routed_orphan_close import close_routed_result_sessions_for_ticket
-from cw.config import load_orchestrator_config, load_state
+from cw.config import get_client, load_orchestrator_config, load_state
 from cw.dev_queue import (
     add_ticket,
     cancel_ticket,
@@ -26,6 +28,7 @@ from cw.dev_queue import (
     unblock_ticket,
 )
 from cw.dev_queue.crud import build_queued_task, emit_ticket_enqueued
+from cw.dev_queue.refusal import removal_loss_summary
 from cw.events import record_event
 from cw.exceptions import LockTimeoutError, RequeueLiveSessionError
 from cw.models import (
@@ -33,9 +36,9 @@ from cw.models import (
     DEFAULT_STAGE,
     OrchestratorEventType,
     QueueItemStatus,
-    SessionOrigin,
     Stage,
 )
+from cw.models.operator_constraint import OPERATOR_CONSTRAIN_COMMAND
 from cw.models.review_feedback import ReviewFeedback
 from cw.native_daemon import get_native_daemon_client
 from cw.ticket_view import ViewSources
@@ -49,6 +52,9 @@ from ._settle import (
     settle_lagging_row,
 )
 from .show import echo_resulting_row
+
+if TYPE_CHECKING:
+    from cw.models import TicketTask
 
 # Stage vocabulary shared by `dev-queue add --stage` and `dev-queue requeue
 # --stage` (GitHub #1682) -- HARDEN is excluded, matching requeue's original
@@ -148,7 +154,8 @@ def _report_partial_progress(
         "Stage to enqueue this ticket at (default: plan). Shares the same"
         " stage vocabulary as `cw dev-queue requeue --stage` — see"
         " docs/dispatch-runbook.md for the recovery scenario this covers"
-        " (GitHub #1682)."
+        " (GitHub #1682). A stop before the named stage refuses the command; in a"
+        " dispatch worker a stop at the named stage refuses it too (ADR-0027)."
     ),
 )
 @click.option(
@@ -158,7 +165,9 @@ def _report_partial_progress(
         "Adopt open PR N as the one TICKET, pinned to its head (RFC 0016). A green"
         " PR enters at review; a PR with a merge conflict or failing CI enters at"
         " impl with synthesized repair feedback. To supply the feedback yourself,"
-        " add --stage impl and --review-feedback-file."
+        " add --stage impl and --review-feedback-file. A stop before the entry"
+        " stage refuses the adoption; in a dispatch worker a stop at the entry"
+        " stage refuses it too (ADR-0027)."
     ),
 )
 @click.option(
@@ -218,8 +227,8 @@ def dev_queue_add(
 
     config = load_orchestrator_config()
     # The flag has exactly one "on" value, so it is a boolean switch at the CLI
-    # (the --post-marker shape) rather than a click.Choice like --signoff;
-    # translate it to the model's Literal here, at the single call site.
+    # rather than a click.Choice like --signoff; translate it to the model's
+    # Literal here, at the single call site.
     hold_finalize_value: Literal["manual"] | None = "manual" if hold_finalize else None
     # Computed once outside the per-ticket loop, matching hold_finalize_value's
     # existing pattern. Only reachable with a value already validated by
@@ -267,7 +276,9 @@ def dev_queue_add(
         try:
             # bounded=True (#2501): operator command; only read-only client
             # resolution and model validation precede the dev-queue lock.
-            inserted = add_ticket(task, bounded=True)
+            inserted = add_ticket(
+                task, bounded=True, operator_release=not in_dispatch_worker()
+            )
         except LockTimeoutError:
             _report_partial_progress(
                 list(tickets[:index]),
@@ -362,6 +373,16 @@ def dev_queue_move(
             f"Reprioritized {ticket_id} ({client}):"
             f" {result['from_priority']} -> {result['to_priority']}"
         )
+    # After both records: nothing here may cost the move its audit events.
+    if result["to_lane"] is not None:
+        warning = fewer_stops_warning(
+            get_client(client),
+            ticket_id,
+            from_lane=str(result["from_lane"]),
+            to_lane=str(result["to_lane"]),
+        )
+        if warning is not None:
+            click.echo(warning, err=True)
     echo_resulting_row(ticket_id, client)
 
 
@@ -376,7 +397,12 @@ def dev_queue_move(
     help=(
         "Stage to requeue at (default: current stage). A later stage advances"
         " the ticket; an earlier stage on a parked ticket is a regress"
-        " (inferred, and announced on stdout)."
+        " (inferred, and announced on stdout). A PENDING row changes stage in"
+        " place, either direction, keeping its constraints, resolutions,"
+        " priority, attempts and unproductive attempts; a forward move zeroes"
+        " regress attempts, a backward one adds to them. A forward move cannot"
+        " jump an earlier stop, and a dispatch worker cannot cross any stop"
+        " (ADR-0027)."
     ),
 )
 @click.option(
@@ -389,7 +415,13 @@ def dev_queue_move(
         path_type=Path,
     ),
     default=None,
-    help=("Attach one bounded review report while requeueing explicitly at impl."),
+    help=(
+        "Attach one bounded review report while requeueing explicitly at impl."
+        " The file must be the JSON PR-review payload (repo, pr_number,"
+        " reviewed_sha, captured_at, report), not Markdown; to send change text"
+        f" back with no PR, record it with `{OPERATOR_CONSTRAIN_COMMAND}` and"
+        " requeue with plain `--stage impl --regress`."
+    ),
 )
 @click.option(
     "--regress",
@@ -485,11 +517,21 @@ def dev_queue_requeue(
     a COMPLETED ticket (forward/same-stage only). Use --reset-attempts to
     clear an attempt_cap_blocked park.
 
+    A forward --stage releases only the stop before the named stage. An
+    earlier unreleased stop refuses the command and names the stage to requeue
+    at. In a dispatch worker every entered stop refuses, the named stage's
+    included (ADR-0027).
+
     A ticket that is already PENDING (with no --stage, or its own stage) is
     an idempotent no-op: it exits 0, stops nothing and records no event, and
-    names any daemon-live session for the ticket on stderr. A RUNNING row
-    whose session already recorded its result is first routed the way the
-    dispatch loop would (bounded wait), so the requeue sees the real state.
+    names any daemon-live session for the ticket on stderr. A PENDING ticket
+    given another --stage changes stage in place (forward or backward),
+    keeping its operator constraints, resolutions, priority, attempts and
+    unproductive attempts (--reset-attempts still zeroes the latter). A forward
+    move zeroes regress attempts; a backward move counts as a regress. A
+    RUNNING row whose session already recorded its result is first routed the
+    way the dispatch loop would (bounded wait), so the requeue sees the real
+    state.
 
     Before requeueing, a leftover routed-result session for the ticket (its
     result already routed, never completed) is closed once its worker is
@@ -528,6 +570,7 @@ def dev_queue_requeue(
         )
         return
     recheck = adopt_requeue_recheck(row, repin_adopted_head=repin_adopted_head)
+    operator_release = not in_dispatch_worker()
 
     def _precheck(will_close: frozenset[str]) -> None:
         precheck_requeue(
@@ -544,6 +587,7 @@ def dev_queue_requeue(
             infer_regress=True,
             repin_adopted_head=repin_adopted_head,
             adopt_recheck=recheck,
+            operator_release=operator_release,
         )
 
     try:
@@ -579,6 +623,7 @@ def dev_queue_requeue(
             repin_adopted_head=repin_adopted_head,
             adopt_recheck=recheck,
             review_feedback=review_feedback,
+            operator_release=operator_release,
         )
     except RequeueLiveSessionError as exc:
         _reason_tag, message = classify_requeue_live_session_error(exc)
@@ -694,6 +739,22 @@ def dev_queue_unblock(ticket_id: str, client: str | None) -> None:
     click.echo(f"Unblocked {ticket_id} ({resolved}): cleared park markers, PENDING")
 
 
+def _warn_removed_state(ticket: str, client: str, removed: list[TicketTask]) -> None:
+    """Name, on stderr, what a removal discarded from rows holding constraints (#4051).
+
+    Printed after the rows are gone, from the rows ``remove_ticket`` deleted;
+    never blocks. A row without operator constraints prints nothing.
+    """
+    for row in removed:
+        if row.operator_constraints:
+            click.echo(
+                f"warning: removal of {ticket} ({client}) discarded"
+                f" {removal_loss_summary(row)}. Operator constraints cannot be"
+                " re-entered as recorded (each carries an actor, round and kind).",
+                err=True,
+            )
+
+
 @dev_queue.command(name="remove")
 @click.argument("tickets", nargs=-1, required=True)
 @click.option("--client", "-c", "client", required=True, help="Client name")
@@ -739,7 +800,7 @@ def dev_queue_remove(
     for index, ticket in enumerate(tickets):
         try:
             # bounded=True (#2501): operator command; nothing precedes the lock.
-            remove_ticket(
+            removed = remove_ticket(
                 ticket,
                 client,
                 remove_all=remove_all,
@@ -761,6 +822,7 @@ def dev_queue_remove(
             )
             raise
         click.echo(f"Removed {ticket} from {client} dev-queue.")
+        _warn_removed_state(ticket, client, removed)
 
 
 @dev_queue.command(name="cancel")
@@ -792,11 +854,7 @@ def dev_queue_cancel(tickets: tuple[str, ...], client: str) -> None:
         for old_session_id in cleared_session_ids:
             if old_session_id is not None:
                 sess = state.find_by_name_or_id(old_session_id)
-                if (
-                    sess is not None
-                    and sess.surface_ref is not None
-                    and sess.origin is SessionOrigin.DAEMON
-                ):
+                if sess is not None and sess.surface_ref is not None:
                     daemon.stop(sess.surface_ref)
         click.echo(f"Cancelled {ticket} in {client} dev-queue.")
         echo_resulting_row(ticket, client, sources=sources)

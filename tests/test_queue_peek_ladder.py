@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from cw import queue_peek
 from cw.models import Stage
 
@@ -12,13 +14,12 @@ from cw.models import Stage
 
 class TestRecommend:
     def test_no_transcript_returns_peek(self) -> None:
-        rec, reason = queue_peek.recommend(None, None, None, None, 1)
+        rec, reason = queue_peek.recommend(None, None, None, 1, has_timestamps=False)
         assert rec == "PEEK"
         assert "no transcript" in reason
 
     def test_merged_pr_idle_returns_stop(self) -> None:
         rec, reason = queue_peek.recommend(
-            age_min=10.0,
             idle_min=queue_peek.IDLE_POST_PR_MIN + 1.0,
             pr_state="MERGED",
             sentinel_status=None,
@@ -30,7 +31,6 @@ class TestRecommend:
     def test_merged_pr_not_idle_returns_wait(self) -> None:
         """PR merged but worker still active → falls through to stall check."""
         rec, _ = queue_peek.recommend(
-            age_min=10.0,
             idle_min=0.0,
             pr_state="MERGED",
             sentinel_status=None,
@@ -41,7 +41,6 @@ class TestRecommend:
 
     def test_shipped_open_pr_healthy_returns_wait(self) -> None:
         rec, reason = queue_peek.recommend(
-            age_min=10.0,
             idle_min=2.0,
             pr_state="OPEN",
             sentinel_status="shipped",
@@ -52,7 +51,6 @@ class TestRecommend:
 
     def test_shipped_open_pr_stalled_returns_peek(self) -> None:
         rec, reason = queue_peek.recommend(
-            age_min=20.0,
             idle_min=queue_peek.IDLE_STALL_MIN + 1.0,
             pr_state="OPEN",
             sentinel_status="shipped",
@@ -61,71 +59,12 @@ class TestRecommend:
         assert rec == "PEEK"
         assert "CI" in reason
 
-    def test_age_above_stop_threshold_returns_stop(self) -> None:
-        # idle_min load-bearing for the liveness gate (#2044) — must be
-        # stale, not "demonstrably writing".
-        rec, reason = queue_peek.recommend(
-            age_min=queue_peek.STOP_AGE_MIN + 1.0,
-            idle_min=queue_peek.IDLE_STALL_MIN + 1.0,
-            pr_state=None,
-            sentinel_status=None,
-            unproductive_attempts=1,
-        )
-        assert rec == "STOP"
-        assert "timeout" in reason
-        assert "approaches" in reason
-
-    def test_age_exceeds_ceiling_returns_stop_with_exceeded_wording(self) -> None:
-        rec, reason = queue_peek.recommend(
-            age_min=128.7,
-            idle_min=queue_peek.IDLE_STALL_MIN + 1.0,
-            pr_state=None,
-            sentinel_status=None,
-            unproductive_attempts=1,
-        )
-        assert rec == "STOP"
-        assert "exceeded" in reason
-        assert "approaches" not in reason
-
-    def test_age_exactly_at_ceiling_returns_exceeded_wording(self) -> None:
-        rec, reason = queue_peek.recommend(
-            age_min=60.0,
-            idle_min=queue_peek.IDLE_STALL_MIN + 1.0,
-            pr_state=None,
-            sentinel_status=None,
-            unproductive_attempts=1,
-        )
-        assert rec == "STOP"
-        assert "exceeded" in reason
-
-    def test_age_just_below_ceiling_returns_approaching_wording(self) -> None:
-        rec, reason = queue_peek.recommend(
-            age_min=59.9,
-            idle_min=queue_peek.IDLE_STALL_MIN + 1.0,
-            pr_state=None,
-            sentinel_status=None,
-            unproductive_attempts=1,
-        )
-        assert rec == "STOP"
-        assert "approaches" in reason
-
-    def test_long_idle_no_pr_stays_stop_not_suppressed_by_wording_fix(self) -> None:
-        rec, _ = queue_peek.recommend(
-            age_min=128.7,
-            idle_min=128.7,
-            pr_state=None,
-            sentinel_status=None,
-            unproductive_attempts=1,
-        )
-        assert rec == "STOP"
-
     def test_high_raw_attempts_low_unproductive_attempts_does_not_stop(self) -> None:
         """#1727 shape: a ticket can accumulate many raw claims (attempts)
         while making real progress on each one — the ladder's STOP-by-
         attempt-count branch must key off unproductive_attempts, not raw
         attempts, so an all-productive run is never advised STOP here."""
         rec, reason = queue_peek.recommend(
-            age_min=10.0,
             idle_min=0.0,
             pr_state=None,
             sentinel_status=None,
@@ -138,7 +77,6 @@ class TestRecommend:
         # idle_min load-bearing for the liveness gate (#2044) — must be
         # stale, not "demonstrably writing".
         rec, reason = queue_peek.recommend(
-            age_min=10.0,
             idle_min=queue_peek.IDLE_STALL_MIN + 1.0,
             pr_state=None,
             sentinel_status=None,
@@ -149,7 +87,6 @@ class TestRecommend:
 
     def test_long_idle_no_pr_returns_stop_or_peek(self) -> None:
         rec, _ = queue_peek.recommend(
-            age_min=10.0,
             idle_min=queue_peek.IDLE_STALL_MIN + 1.0,
             pr_state=None,
             sentinel_status=None,
@@ -159,7 +96,6 @@ class TestRecommend:
 
     def test_moderate_idle_no_pr_returns_peek(self) -> None:
         rec, _ = queue_peek.recommend(
-            age_min=10.0,
             idle_min=queue_peek.IDLE_PEEK_MIN + 1.0,
             pr_state=None,
             sentinel_status=None,
@@ -167,40 +103,8 @@ class TestRecommend:
         )
         assert rec == "PEEK"
 
-    def test_mature_age_returns_peek(self) -> None:
-        rec, _ = queue_peek.recommend(
-            age_min=queue_peek.PEEK_AGE_MIN + 1.0,
-            idle_min=0.0,
-            pr_state=None,
-            sentinel_status=None,
-            unproductive_attempts=1,
-        )
-        assert rec == "PEEK"
-
-    def test_moderate_age_returns_wait(self) -> None:
-        rec, _ = queue_peek.recommend(
-            age_min=queue_peek.WAIT_AGE_MIN + 1.0,
-            idle_min=0.0,
-            pr_state=None,
-            sentinel_status=None,
-            unproductive_attempts=1,
-        )
-        assert rec == "WAIT"
-
-    def test_early_age_returns_wait(self) -> None:
-        rec, reason = queue_peek.recommend(
-            age_min=5.0,
-            idle_min=None,
-            pr_state=None,
-            sentinel_status=None,
-            unproductive_attempts=1,
-        )
-        assert rec == "WAIT"
-        assert "early" in reason
-
     def test_high_attempts_with_usage_limit_signal_does_not_stop(self) -> None:
         rec, reason = queue_peek.recommend(
-            age_min=10.0,
             idle_min=0.0,
             pr_state=None,
             sentinel_status=None,
@@ -215,7 +119,6 @@ class TestRecommend:
         omitting/False usage_limit_detected preserves the existing STOP
         behavior. idle_min load-bearing for the liveness gate (#2044)."""
         rec, reason = queue_peek.recommend(
-            age_min=10.0,
             idle_min=queue_peek.IDLE_STALL_MIN + 1.0,
             pr_state=None,
             sentinel_status=None,
@@ -232,7 +135,6 @@ class TestRecommend:
         consulted child activity. child_active=True must suppress it and
         fall through to _stall_check instead."""
         rec, reason = queue_peek.recommend(
-            age_min=5.1,
             idle_min=1.3,
             pr_state=None,
             sentinel_status=None,
@@ -246,7 +148,6 @@ class TestRecommend:
         """#2028 comment 4, Instance 3 (session 7176f757): age_m 14.2,
         idle_m 9.0, unproductive attempt 4 — same arm, same gap."""
         rec, reason = queue_peek.recommend(
-            age_min=14.2,
             idle_min=9.0,
             pr_state=None,
             sentinel_status=None,
@@ -262,7 +163,6 @@ class TestRecommend:
         with no active child must still be flagged. idle_min load-bearing
         for the liveness gate (#2044)."""
         rec, reason = queue_peek.recommend(
-            age_min=10.0,
             idle_min=queue_peek.IDLE_STALL_MIN + 1.0,
             pr_state=None,
             sentinel_status=None,
@@ -318,7 +218,6 @@ class TestScoreSessionStageHighWater:
 
     def test_high_attempts_with_deep_high_water_falls_through_not_stop(self) -> None:
         rec, reason = queue_peek.recommend(
-            age_min=10.0,
             idle_min=0.0,
             pr_state=None,
             sentinel_status=None,
@@ -331,7 +230,6 @@ class TestScoreSessionStageHighWater:
     def test_high_attempts_with_shallow_high_water_still_stops(self) -> None:
         # idle_min load-bearing for the liveness gate (#2044).
         rec, reason = queue_peek.recommend(
-            age_min=10.0,
             idle_min=queue_peek.IDLE_STALL_MIN + 1.0,
             pr_state=None,
             sentinel_status=None,
@@ -344,7 +242,6 @@ class TestScoreSessionStageHighWater:
     def test_high_attempts_with_none_high_water_still_stops(self) -> None:
         # idle_min load-bearing for the liveness gate (#2044).
         rec, reason = queue_peek.recommend(
-            age_min=10.0,
             idle_min=queue_peek.IDLE_STALL_MIN + 1.0,
             pr_state=None,
             sentinel_status=None,
@@ -356,7 +253,6 @@ class TestScoreSessionStageHighWater:
 
     def test_merged_pr_stuck_stops_even_with_finalize_high_water(self) -> None:
         rec, reason = queue_peek.recommend(
-            age_min=10.0,
             idle_min=queue_peek.IDLE_POST_PR_MIN + 1.0,
             pr_state="MERGED",
             sentinel_status=None,
@@ -366,22 +262,8 @@ class TestScoreSessionStageHighWater:
         assert rec == "STOP"
         assert "merged" in reason.lower()
 
-    def test_age_timeout_stops_even_with_finalize_high_water(self) -> None:
-        # idle_min load-bearing for the liveness gate (#2044).
-        rec, reason = queue_peek.recommend(
-            age_min=queue_peek.STOP_AGE_MIN + 1.0,
-            idle_min=queue_peek.IDLE_STALL_MIN + 1.0,
-            pr_state=None,
-            sentinel_status=None,
-            unproductive_attempts=1,
-            stage_high_water=Stage.FINALIZE,
-        )
-        assert rec == "STOP"
-        assert "timeout" in reason
-
     def test_grinding_but_idle_stalled_falls_through_to_nonwait(self) -> None:
         rec, _ = queue_peek.recommend(
-            age_min=10.0,
             idle_min=queue_peek.IDLE_STALL_MIN + 1.0,
             pr_state=None,
             sentinel_status=None,
@@ -394,7 +276,6 @@ class TestScoreSessionStageHighWater:
         """The new usage_limit_detected flag and the existing stage_high_water
         gate don't double-negate or crash when both independently apply."""
         rec, reason = queue_peek.recommend(
-            age_min=10.0,
             idle_min=0.0,
             pr_state=None,
             sentinel_status=None,
@@ -415,7 +296,6 @@ class TestLivenessGate:
         """#2044 primary example (7c159163): idle_min=0.0, no child_active,
         unproductive-attempts arm fires — must be downgraded."""
         rec, reason = queue_peek.recommend(
-            age_min=24.9,
             idle_min=0.0,
             pr_state=None,
             sentinel_status=None,
@@ -427,7 +307,6 @@ class TestLivenessGate:
 
     def test_high_attempts_stale_idle_still_stops(self) -> None:
         rec, reason = queue_peek.recommend(
-            age_min=24.9,
             idle_min=20.0,
             pr_state=None,
             sentinel_status=None,
@@ -436,65 +315,30 @@ class TestLivenessGate:
         assert rec == "STOP"
         assert "systemic" in reason
 
-    def test_age_arm_live_idle_does_not_stop(self) -> None:
-        """#2044 second example (bf947d61): age arm fires, idle_min=0.1 —
-        must be downgraded even though the age arm never reads idle_min
-        itself."""
+    @pytest.mark.parametrize(
+        ("idle_min", "expected"),
+        [
+            pytest.param(None, "STOP", id="no-signal-does-not-suppress"),
+            pytest.param(queue_peek.IDLE_LIVE_MAX_MIN, "PEEK", id="at-threshold"),
+            pytest.param(
+                queue_peek.IDLE_LIVE_MAX_MIN + 0.1, "STOP", id="just-above-threshold"
+            ),
+        ],
+    )
+    def test_idle_boundary_on_the_retry_loop_arm(
+        self, idle_min: float | None, expected: str
+    ) -> None:
+        """Unknown idle mirrors _reached_deep_stage: no signal keeps the STOP."""
         rec, _ = queue_peek.recommend(
-            age_min=66.9,
-            idle_min=0.1,
+            idle_min=idle_min,
             pr_state=None,
             sentinel_status=None,
-            unproductive_attempts=5,
+            unproductive_attempts=queue_peek.STOP_UNPRODUCTIVE_ATTEMPTS_MIN,
         )
-        assert rec != "STOP"
-
-    def test_age_arm_stale_idle_still_stops(self) -> None:
-        rec, reason = queue_peek.recommend(
-            age_min=66.9,
-            idle_min=20.0,
-            pr_state=None,
-            sentinel_status=None,
-            unproductive_attempts=5,
-        )
-        assert rec == "STOP"
-        assert "timeout" in reason
-
-    def test_idle_none_does_not_suppress_stop(self) -> None:
-        """idle_min is None (no signal) — mirrors _reached_deep_stage's
-        'unknown = no signal; does NOT suppress STOP' convention."""
-        rec, _ = queue_peek.recommend(
-            age_min=queue_peek.STOP_AGE_MIN + 1.0,
-            idle_min=None,
-            pr_state=None,
-            sentinel_status=None,
-            unproductive_attempts=1,
-        )
-        assert rec == "STOP"
-
-    def test_idle_exactly_at_threshold_is_live(self) -> None:
-        rec, _ = queue_peek.recommend(
-            age_min=queue_peek.STOP_AGE_MIN + 1.0,
-            idle_min=queue_peek.IDLE_LIVE_MAX_MIN,
-            pr_state=None,
-            sentinel_status=None,
-            unproductive_attempts=1,
-        )
-        assert rec != "STOP"
-
-    def test_idle_just_above_threshold_is_stale(self) -> None:
-        rec, _ = queue_peek.recommend(
-            age_min=queue_peek.STOP_AGE_MIN + 1.0,
-            idle_min=queue_peek.IDLE_LIVE_MAX_MIN + 0.1,
-            pr_state=None,
-            sentinel_status=None,
-            unproductive_attempts=1,
-        )
-        assert rec == "STOP"
+        assert rec == expected
 
     def test_gate_does_not_touch_non_stop_verdicts(self) -> None:
         rec, reason = queue_peek.recommend(
-            age_min=5.0,
             idle_min=0.0,
             pr_state=None,
             sentinel_status=None,
@@ -507,12 +351,10 @@ class TestLivenessGate:
         """_stall_check's STOP-OR-PEEK path already requires
         idle_min > IDLE_STALL_MIN (15) to fire — well above
         IDLE_LIVE_MAX_MIN (2.0), so the new gate is a no-op here."""
-        age_min = 10.0
         idle_min = queue_peek.IDLE_STALL_MIN + 1.0
         pr_state = None
-        direct_rec, direct_reason = queue_peek._stall_check(age_min, idle_min, pr_state)
+        direct_rec, direct_reason = queue_peek._stall_check(idle_min, pr_state, None)
         rec, reason = queue_peek.recommend(
-            age_min=age_min,
             idle_min=idle_min,
             pr_state=pr_state,
             sentinel_status=None,
@@ -520,3 +362,120 @@ class TestLivenessGate:
         )
         assert rec == direct_rec == "STOP-OR-PEEK"
         assert reason == direct_reason
+
+
+_WAIT_ON = "gate job `tests`"
+
+
+class TestIdleOnlyVerdicts:
+    """#4636: the ladder reads idle time and evidence, never age."""
+
+    def test_no_assistant_activity_returns_peek(self) -> None:
+        assert queue_peek.recommend(None, None, None, 1) == (
+            "PEEK",
+            "no assistant activity on record — verify session is alive",
+        )
+
+    @pytest.mark.parametrize("pr_state", ["OPEN", "CLOSED", "UNKNOWN"])
+    def test_long_idle_with_pr_returns_peek_never_stop(self, pr_state: str) -> None:
+        idle = queue_peek.IDLE_STALL_MIN + 1.0
+        assert queue_peek.recommend(idle, pr_state, None, 1) == (
+            "PEEK",
+            f"idle 16min with PR {pr_state} — check the session",
+        )
+
+    def test_long_idle_with_pr_starts_above_the_threshold(self) -> None:
+        rec, _ = queue_peek.recommend(queue_peek.IDLE_STALL_MIN, "OPEN", None, 1)
+        assert rec == "WAIT"
+
+    def test_short_idle_returns_wait(self) -> None:
+        assert queue_peek.recommend(3.0, None, None, 1) == (
+            "WAIT",
+            "idle 3min — below the stall thresholds",
+        )
+
+
+class TestObservedWait:
+    """#4636: an observed wait changes the idle verdicts and nothing else."""
+
+    @pytest.mark.parametrize("idle_min", [16.0, 600.0])
+    def test_idle_stall_is_a_peek_naming_the_wait(self, idle_min: float) -> None:
+        assert queue_peek.recommend(idle_min, None, None, 1)[0] == "STOP-OR-PEEK"
+
+        got = queue_peek.recommend(idle_min, None, None, 1, waiting_on=_WAIT_ON)
+
+        assert got == (
+            "PEEK",
+            f"idle {idle_min:.0f}min, no PR — waiting on {_WAIT_ON}",
+        )
+
+    @pytest.mark.parametrize(
+        ("idle_min", "pr_state", "attempts", "usage_limit", "expected"),
+        [
+            pytest.param(16.0, "MERGED", 1, False, "STOP", id="merged-pr"),
+            pytest.param(16.0, None, 3, False, "STOP", id="retry-loop"),
+            pytest.param(None, None, 3, False, "STOP", id="retry-loop-no-idle"),
+            pytest.param(16.0, None, 3, True, "PEEK", id="retry-loop-usage-limit"),
+            pytest.param(1.0, None, 3, False, "PEEK", id="retry-loop-live"),
+            pytest.param(3.0, None, 1, False, "WAIT", id="below-thresholds"),
+        ],
+    )
+    def test_other_verdicts_ignore_the_wait(
+        self,
+        idle_min: float | None,
+        pr_state: str | None,
+        attempts: int,
+        usage_limit: bool,
+        expected: str,
+    ) -> None:
+        plain = queue_peek.recommend(
+            idle_min, pr_state, None, attempts, usage_limit_detected=usage_limit
+        )
+        assert plain[0] == expected
+
+        waiting = queue_peek.recommend(
+            idle_min,
+            pr_state,
+            None,
+            attempts,
+            usage_limit_detected=usage_limit,
+            waiting_on=_WAIT_ON,
+        )
+
+        assert waiting == plain
+
+    @pytest.mark.parametrize(
+        ("idle_min", "pr_state", "status", "has_timestamps"),
+        [
+            pytest.param(16.0, "OPEN", None, True, id="idle-with-pr"),
+            pytest.param(16.0, "OPEN", "shipped", True, id="shipped-pr-open"),
+            pytest.param(None, None, None, True, id="no-activity"),
+            pytest.param(None, None, None, False, id="no-timestamps"),
+        ],
+    )
+    def test_other_idle_peeks_gain_the_wait(
+        self,
+        idle_min: float | None,
+        pr_state: str | None,
+        status: str | None,
+        has_timestamps: bool,
+    ) -> None:
+        plain_rec, plain_reason = queue_peek.recommend(
+            idle_min, pr_state, status, 1, has_timestamps=has_timestamps
+        )
+        assert plain_rec == "PEEK"
+
+        got = queue_peek.recommend(
+            idle_min,
+            pr_state,
+            status,
+            1,
+            has_timestamps=has_timestamps,
+            waiting_on=_WAIT_ON,
+        )
+
+        assert got == ("PEEK", f"{plain_reason}; waiting on {_WAIT_ON}")
+
+    def test_moderate_idle_names_the_wait(self) -> None:
+        got = queue_peek.recommend(8.0, None, None, 1, waiting_on=_WAIT_ON)
+        assert got == ("PEEK", f"idle 8min, no PR — waiting on {_WAIT_ON}")

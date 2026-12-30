@@ -220,6 +220,46 @@ def test_core_fix_loop_repins_the_diff_base_before_the_clean_re_review() -> None
     )
 
 
+def test_fix_dispatch_and_resume_contracts_are_pinned_in_review_docs() -> None:
+    """A conflict parks; a base merge alone keeps a pending fix actionable."""
+    review = _cmd(REVIEW)
+    appendix = _cmd(APPENDIX)
+    auto_dev = _cmd(AUTO_DEV)
+
+    assert 'FORK_POINT="$(jq -r .fork_point .cw/review-convergence.json)"' in review
+    assert "a merge-base recomputed after a base merge would reset the ledger" in review
+    assert "fix_dispatch_merge_conflict" in review
+
+    no_fix_commit = review[
+        review.index("**No fix commit") : review.index("The fix-loop agent's prompt")
+    ]
+    assert "cw session list" in no_fix_commit
+    assert "FIX_SESSIONS_RC" in no_fix_commit
+    assert "- **None:** no fix agent ran." in no_fix_commit
+    assert "- **One:** a failed cycle." in no_fix_commit
+    assert "- **Two or more:** record nothing." in no_fix_commit
+    assert "in place of the Step 3b gate" in no_fix_commit
+    assert "two `stage.errored` events" in no_fix_commit
+    assert 'cw event tail --since "$ROUND_AT" --json' in no_fix_commit
+
+    assert "git log --no-merges $PRIOR_HEAD..HEAD ^origin/<base> --oneline" in review
+    assert 'git commit --allow-empty --trailer \\"Auto-Dev-Fix-Cycle: <N>\\"' in review
+    assert (
+        "A pending `fix` stays `fix` while HEAD moved only by merges of `<base>`, "
+        "hand-resolved ones included."
+    ) in appendix
+    assert "Two failure classes do not reach this fallback." in appendix
+    assert (
+        "for a conflict, first merge `<base>` in the worktree, commit and push"
+        in appendix
+    )
+    assert "Two classes are exceptions." in auto_dev
+    assert (
+        "unless the dispatch parks the row (see *Fix-dispatch failures* below)"
+        in auto_dev
+    )
+
+
 def test_core_orders_check_voided_before_suppress_before_record_round() -> None:
     content = _cmd(REVIEW)
     voided = content.index("cw review check-voided")
@@ -230,7 +270,7 @@ def test_core_orders_check_voided_before_suppress_before_record_round() -> None:
     assert (
         confirm.index("check-voided")
         < confirm.index("converge suppress")
-        < confirm.index("converge record-round --kind confirm")
+        < confirm.index("converge record-round` (payload `kind: confirm`)")
     )
 
 
@@ -287,7 +327,7 @@ def test_confirm_exit_zero_is_not_a_clean_signal() -> None:
     bullet = _bullet(_confirm_section(), "0**")
     assert "NEVER that it is clean" in bullet
     assert bullet.index("result_blocker_reason") < bullet.index(
-        "record-round --kind confirm"
+        "record-round` (payload `kind: confirm`)"
     )
     for reason in (
         "codex_must_fix_findings",
@@ -829,10 +869,11 @@ def test_config_reference_documents_review_and_the_max_cycles_release() -> None:
         in row
     )
     assert "`confirm_backend`" in row
-    assert "the `local` (aider) REVIEW lane writes no convergence ledger" in row
+    assert "the removed `local` (aider) backend wrote no convergence ledger" in row
     assert "the opencode and `local` REVIEW lanes write no" not in row
-    assert "blocked before any agent runs (`stage_unsupported`" in row
-    assert "rows parked before H2 carry `clean_review_unsupported_backend`" in row
+    assert "the `local` (aider) REVIEW lane writes no convergence ledger" not in row
+    assert "blocked before any agent runs (`unknown executor backend`)" in row
+    assert "carry `clean_review_unsupported_backend`" in row
     assert "and to the opencode REVIEW lane (#2806" in row
     assert "ignores it" not in row
     assert "and to the codex REVIEW lane (#2791" in row
@@ -856,8 +897,13 @@ def test_config_reference_states_the_codex_lane_default_on_egress() -> None:
     assert (
         "`confirm_backend: none` or `confirm_backend: codex` is the opt-out" in egress
     )
-    assert "empty settings sources (no operator or project hooks)" in egress
-    assert "untracked and gitignored files included" in egress
+    assert (
+        "The reviewer loads the user's and the checked-out branch's settings, so "
+        "their hooks, MCP servers, tools and permission settings apply." in egress
+    )
+    assert "cw's read-only guard restores attributable worktree writes." in egress
+    assert "empty settings sources" not in row
+    assert "Read,Grep,Glob" not in row
 
 
 def test_codex_lane_confirm_prompt_payload_is_stated_identically() -> None:
@@ -1057,7 +1103,11 @@ def test_clean_review_unsupported_backend_is_documented() -> None:
     assert "still ignores clean mode" not in runbook
     assert "Opencode and `local` REVIEW lanes are blocked instead" not in runbook
     assert "#### Opencode and local REVIEW lanes" not in runbook
-    heading = "#### Local REVIEW lanes under clean mode (#2797)"
+    assert "#### Local REVIEW lanes under clean mode" not in runbook
+    heading = (
+        "#### Parked `stage_unsupported` and "
+        "`clean_review_unsupported_backend` rows (#2797)"
+    )
     assert runbook.count(heading) == 1
     section = " ".join(_after(runbook, heading, span=1000).split())
     assert "blocked before any agent runs" in section
@@ -1263,12 +1313,28 @@ def test_runbook_carries_the_single_uncharged_sentence() -> None:
     assert runbook.count(BACKEND_UNAVAILABLE_HEADLINE) == 1
 
 
-def test_queue_peek_skill_carries_the_clean_mode_exemption() -> None:
+def test_queue_peek_skill_states_no_age_rule_or_session_timeout() -> None:
+    """#4636: peek has no age verdict and cw enforces no session timeout."""
     skill = _read(".claude/skills/cw-queue-peek/SKILL.md")
-    window = _after(skill, "**Clean-mode convergence exemption (#2787).**", span=1500)
-    assert "`queue_peek_convergence`" in window
-    assert "age rules (3 and 7)" in window
-    assert "liveness gate" in window
+    for gone in ("60-min", "age_min", "age rules", "queue_peek_convergence"):
+        assert gone not in skill, gone
+    assert "waiting on" in skill
+
+
+def test_queue_peek_mismatch_wedge_test_does_not_depend_on_a_wait() -> None:
+    """#4636: an observed wait softens the idle-stall rules only."""
+    skill = _read(".claude/skills/cw-queue-peek/SKILL.md")
+    start = skill.index("## Row/session mismatch: wait vs. wedge")
+    section = skill[start : skill.index("## Acting on recommendations", start)]
+    flat = " ".join(section.split())
+    assert (
+        "Only read the mismatch as a true wedge when `idle_m` crosses the ladder's "
+        "existing stall thresholds (rules 6/7 above) OR the session is absent from "
+        "the roster altogether — the same evidence the ladder's rule 10 liveness "
+        "gate already requires before any STOP."
+    ) in flat
+    for gone in ("names no wait", "waiting on", "rule 9", "Rules 9"):
+        assert gone not in flat, gone
 
 
 def test_events_doc_names_operator_settle_as_a_second_settled_emitter() -> None:
@@ -1315,7 +1381,7 @@ def test_sparse_skip_token_is_never_appended_in_clean_mode() -> None:
     content = _cmd(REVIEW)
     window = _after(
         content,
-        "**Clean mode (#2787): the sparse-feedback skip never fires.**",
+        "**Clean mode: the sparse-feedback skip never fires.**",
         span=900,
     )
     assert "`rereview_skipped_sparse` is never appended in clean mode" in window

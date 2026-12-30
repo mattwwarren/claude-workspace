@@ -18,6 +18,7 @@ from cw.models import (
     DEV_QUEUE_SCHEMA_VERSION,
     PLAN_APPROVED_FINGERPRINT_KEY,
 )
+from cw.models.gate_release import GATE_RELEASES_KEY
 
 
 def _fill_task_cost_default(task_raw: dict[str, Any]) -> None:
@@ -356,6 +357,22 @@ def _fill_fix_dispatch_session_id_default(task_raw: dict[str, Any]) -> None:
         task_raw["fix_dispatch_session_id"] = None
 
 
+def _fill_posted_comments_default(task_raw: dict[str, Any]) -> None:
+    """Fill posted_comments introduced in dev-queue schema v70 (GitHub #4598).
+
+    Idempotent, and additive by construction: recorded claims are never reset."""
+    if "posted_comments" not in task_raw:
+        task_raw["posted_comments"] = []
+
+
+def _fill_gate_releases_default(task_raw: dict[str, Any]) -> None:
+    """Fill gate_releases introduced in dev-queue schema v71 (GitHub #4605).
+
+    Idempotent, and additive by construction: recorded releases are never reset."""
+    if GATE_RELEASES_KEY not in task_raw:
+        task_raw[GATE_RELEASES_KEY] = []
+
+
 def _fill_watched_prs_default(raw: dict[str, Any]) -> None:
     """Fill the top-level watched_prs list introduced in schema v15 (#1154).
 
@@ -413,6 +430,8 @@ def migrate_dev_queue(raw: dict[str, Any]) -> dict[str, Any]:
                 _fill_advisory_note_default(task_raw)
                 _fill_codex_orphan_link_default(task_raw)
                 _fill_usage_limit_act_default(task_raw)
+                _fill_posted_comments_default(task_raw)
+                _fill_gate_releases_default(task_raw)
     _fill_watched_prs_default(raw)
     raw["schema_version"] = DEV_QUEUE_SCHEMA_VERSION
     return raw

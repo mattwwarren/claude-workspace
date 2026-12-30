@@ -55,8 +55,8 @@ if [ "$PKG_VERSION" != "$VERSION" ]; then
 fi
 
 # Run quality gates
-# `--extra mcp` is kept here because, unlike release-tag.yml (whose bare gates
-# follow a fresh `uv sync --dev --extra mcp`), this script has no preceding
+# `--extra mcp` is kept here because, unlike ci.yml (which syncs the extra
+# before its gates), this script has no preceding
 # extra-aware sync; bare `uv run` would not upgrade a stale mcp extra (#2242).
 echo "Running quality gates..."
 uv run ruff check src/ tests/

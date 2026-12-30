@@ -26,7 +26,6 @@ from cw.gh import (
 from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
-    SessionOrigin,
     SessionStatus,
     TicketTask,
     resolve_feature_branch,
@@ -60,8 +59,6 @@ def _collect_timed_out_merged_candidates(
     candidates: list[tuple[Session, str]] = []
     for session in sessions:
         if session.status != SessionStatus.TIMED_OUT:
-            continue
-        if session.origin is not SessionOrigin.DAEMON:
             continue
         # Guard: completed_at may be None in legacy state files.
         if session.completed_at is None:

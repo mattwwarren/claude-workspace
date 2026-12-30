@@ -29,13 +29,14 @@ from pydantic import ValidationError
 
 import cw.outbox as outbox_pkg
 from cw._lock_guard import (
-    CwLockOrderError,
     HeldLock,
     LockRank,
     held_locks,
 )
+from cw.atomic import atomic_write_text
 from cw.config import sessions_lock, state_dir
 from cw.dev_queue.storage import dev_queue_lock
+from cw.exceptions import CwLockOrderError
 from cw.history import _history_lock
 from cw.launch_marker import (
     LaunchOwnerState,
@@ -73,6 +74,7 @@ from cw.outbox import (
     list_entries,
     make_entry_id,
     read_parts,
+    scan_records,
     settle,
     transition_allowed,
 )
@@ -399,7 +401,7 @@ class TestEnqueue:
     def test_oserror_on_write_raises_outbox_record_error(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        real = _layout.atomic_write_text
+        real = atomic_write_text
 
         def fail_on_record(path: Path, text: str) -> None:
             if path.suffix == ".json":
@@ -521,6 +523,64 @@ class TestPersistence:
         assert len(skips) >= 2
         assert any(corrupt.id in r.getMessage() for r in skips)
         assert any(too_new.id in r.getMessage() for r in skips)
+
+    def test_scan_records_returns_unreadable_without_rewriting(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        good = _enqueue(marker="good").entry
+        corrupt = _enqueue(marker="corrupt").entry
+        too_new = _enqueue(marker="toonew").entry
+        _record_file(corrupt.id).write_text("{broken", encoding="utf-8")
+        path = _record_file(too_new.id)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["schema_version"] = _UNKNOWN_SCHEMA
+        path.write_text(json.dumps(data), encoding="utf-8")
+        before = {p: p.read_bytes() for p in (_record_file(corrupt.id), path)}
+        real_iterdir = Path.iterdir
+
+        def reversed_iterdir(self: Path) -> object:
+            return iter(sorted(real_iterdir(self), reverse=True))
+
+        monkeypatch.setattr(Path, "iterdir", reversed_iterdir)
+
+        scan = scan_records(_CLIENT)
+
+        assert [e.id for e in scan.entries] == [good.id]
+        failed = [(p, type(exc)) for p, exc in scan.unreadable]
+        assert failed == sorted(
+            [
+                (_record_file(corrupt.id), OutboxRecordError),
+                (path, OutboxSchemaError),
+            ],
+            key=lambda item: item[0],
+        )
+        assert {p: p.read_bytes() for p in before} == before
+
+    def test_scan_records_without_directory_creates_nothing(self) -> None:
+        scan = scan_records(_CLIENT)
+
+        assert scan.entries == []
+        assert scan.unreadable == []
+        assert not _client_dir().exists()
+
+    def test_scan_records_of_a_non_directory_is_empty(self) -> None:
+        _client_dir().parent.mkdir(parents=True)
+        _client_dir().write_text("not a directory", encoding="utf-8")
+
+        assert scan_records(_CLIENT) == ([], [])
+
+    def test_scan_records_propagates_an_unlistable_directory(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _enqueue()
+
+        def deny(_self: Path) -> object:
+            raise PermissionError
+
+        monkeypatch.setattr(Path, "iterdir", deny)
+
+        with pytest.raises(PermissionError):
+            scan_records(_CLIENT)
 
     def test_spans_not_covering_body_rejected(self) -> None:
         entry = _enqueue(parts=("abc", "def")).entry

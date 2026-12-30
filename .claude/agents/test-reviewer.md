@@ -111,7 +111,7 @@ Review test quality, coverage, proper use of AAA (Arrange-Act-Assert) pattern, t
 
 ## Review Methodology
 
-**Never mutate the checkout under review.** When you run under `/auto-dev-review`, the worktree is the orchestrating session's own, shared live with parallel sibling reviewers — a revert-and-rerun ("revert the fix, confirm the test goes red, restore") races them, and they will file the transient state as a real defect (#2087). Read, grep, and run existing tests read-only: only the files you need, never the full suite there (a subagent command is cut at 180s). To verify a test is not vacuous, *request* the kill-check in the finding's `suggested_fix` (the exact line to revert and the test that must go red); the orchestrating session runs it. Outside `/auto-dev-review`, on a checkout you own exclusively, the technique is fine.
+**Never mutate the checkout under review.** When you run under `/auto-dev-review`, the worktree is the orchestrating session's own, shared live with parallel sibling reviewers — a revert-and-rerun ("revert the fix, confirm the test goes red, restore") races them, and they will file the transient state as a real defect (#2087). Read, grep, and run existing tests read-only: only the files you need, never the full suite there (a subagent command is cut at 180s). To verify a test is not vacuous, *request* the kill-check in the finding's `suggested_fix` (the exact line to revert and the test that must go red); the orchestrating session may run it. Mutation proof is optional during review. A skipped or refused kill-check alone does not degrade coverage. Report any concrete test weakness as a finding. Outside `/auto-dev-review`, on a checkout you own exclusively, the technique is fine.
 
 ### 1. Check Test Structure
 
@@ -125,13 +125,9 @@ grep -A 20 "def test_" test_file.py
 
 ### 2. Analyze Coverage
 
-```bash
-# Run with coverage report
-pytest --cov=app --cov-report=term-missing
+Judge coverage by reading the changed code against its tests. Running a coverage command is optional: do it only when the checkout already has the runner and its dependencies, and never install them. A review that ran nothing is complete when you say what you checked.
 
-# Check for untested critical paths
-# Look for auth, payment, validation logic without tests
-```
+Check for untested critical paths. Look for auth, payment, validation logic without tests.
 
 ### 3. Review Test Independence
 
@@ -379,3 +375,5 @@ This agent focuses on test quality and coverage. For testing best practices and 
 ## Output under a REVIEW_FINDINGS contract
 
 When the prompt carries a REVIEW_FINDINGS output contract (`/auto-dev-review`), that contract overrides this spec's Output Format. A clean review is the frame with `"status": "ok"`, `"findings": []` and a non-empty `detail`. Outside a REVIEW_FINDINGS contract, standalone `/review` keeps `NO_ISSUES`. Under a contract, never answer with the bare word `NO_ISSUES`, and never answer with prose alone. A response with no frame is recorded as a failed reviewer.
+
+Delivery under a REVIEW_FINDINGS output contract: the caller receives only the `message` argument of your `SubagentHandback` call, so put the complete `<<<REVIEW_FINDINGS ... REVIEW_FINDINGS>>>` frame inside `message`. Text you write outside that call, a complete frame included, is lost, and a prose summary does not replace the frame, even when nothing in the diff applies to your role. With no `SubagentHandback` tool, put the frame in your final response.

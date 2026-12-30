@@ -152,7 +152,7 @@ def _resolve_tracker(repo_root: Path) -> str:
     """Resolve ``tracking.primary.system`` from *repo_root*'s project-config.yaml.
 
     Delegates to ``cw.tracker.resolve_tracker`` (the same resolution
-    ``spawn.py``/``session.py``/``cw.doctor`` share) and applies this module's
+    ``spawn.py``/``cw.doctor`` share) and applies this module's
     own allowlist/default on top: defaults to the legacy ``linear`` behavior
     when the file is absent or the value is missing/unrecognized.
     """

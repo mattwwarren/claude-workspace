@@ -5,8 +5,8 @@ release path pushes are authored by `release-tag.yml`'s own `GITHUB_TOKEN` —
 which GitHub deliberately does not use to start new workflow runs. Its
 `verify` job (ruff / ruff-format / mypy / pytest) was therefore stranded: it
 gated only the hand-pushed-tag path, and no release cut by the automated path
-ever ran it. Those gates now live in `release-tag.yml`'s `tag-release` job
-(see `test_release_tag_workflow.py`'s Group E) and `verify` is deleted here.
+ever ran it. The gates now run in `ci.yml` before any tag is cut (#4349), and
+`release-tag.yml` runs none; `verify` is deleted here.
 
 YAML shape only — nothing left in this workflow has `run:` logic worth
 exercising through a subprocess. Parsing goes through
@@ -48,8 +48,8 @@ def _step_names() -> list[str]:
 
 
 def test_verify_job_is_deleted() -> None:
-    """Its gates moved to `release-tag.yml`; a resurrected copy here would be
-    a second, divergent definition of the same contract."""
+    """Its gates live in `ci.yml` (#4349); a resurrected copy here would be a
+    second, divergent definition of the same contract."""
     assert DELETED_VERIFY_JOB not in _workflow()["jobs"]
 
 

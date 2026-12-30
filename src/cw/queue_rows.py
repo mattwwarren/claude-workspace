@@ -129,6 +129,7 @@ def _revert_claimed_task_to_pending(
     expected_session_id: str | None = None,
     created_at: datetime | None = None,
     unproductive: bool = True,
+    settle_adopted_pin: bool = True,
 ) -> bool:
     """Revert a still-RUNNING claimed task back to PENDING, clearing session_id.
 
@@ -145,6 +146,12 @@ def _revert_claimed_task_to_pending(
     spawn_error_count and sets next_eligible_at to enforce exponential backoff
     before the task is re-claimed.  The usage-limit path passes stamp_backoff=False
     because it has its own fleet-wide backoff mechanism.  See GitHub #868.
+
+    *settle_adopted_pin* False (#4042) is for the release of a claim that ran no
+    session and whose own gate rereads the adopted head: the row is not flagged
+    for the session-end re-pin, so it stays claimable while origin is
+    unreadable. A claim only takes an unflagged row, so this restores the
+    pre-claim state.
 
     *hook_context_conflict_session_id* (GitHub #1674) mirrors *stamp_backoff*'s
     conditional-stamp shape: it is applied only when the caller supplies a
@@ -227,6 +234,8 @@ def _revert_claimed_task_to_pending(
             )
             reverted = True
             stored_task.session_id = None
+            if not settle_adopted_pin:
+                stored_task.adopted_repin_due = False
             if defer_for is not None:
                 stored_task.attempts = max(0, stored_task.attempts - 1)
                 stored_task.next_eligible_at = datetime.now(UTC) + defer_for
@@ -258,6 +267,7 @@ def _park_running_task_blocked_on_user(
     unproductive: bool = True,
     created_at: datetime | None = None,
     codex_orphan_session_id: str | None = None,
+    blocked_reason: str | None = None,
 ) -> bool:
     """Move a still-RUNNING claimed task to BLOCKED_ON_USER, clearing session_id.
 
@@ -320,6 +330,8 @@ def _park_running_task_blocked_on_user(
     ``cw.reconcile.codex_reparks`` follows the link on reconcile ticks. It
     mirrors ``hook_context_conflict_session_id``'s conditional stamp in
     :func:`_revert_claimed_task_to_pending`; every other caller omits it.
+
+    ``blocked_reason`` (optional, #4600) is stamped on the row when given.
     """
     with dev_queue_lock():
         store = load_dev_queue()
@@ -335,6 +347,7 @@ def _park_running_task_blocked_on_user(
                 stored_task,
                 QueueItemStatus.BLOCKED_ON_USER,
                 disposition=disposition,
+                blocked_reason=blocked_reason,
                 unproductive=unproductive,
             )
             record_event(
@@ -469,12 +482,12 @@ def resolve_hold_finalize(
       1. ``TicketTask.hold_finalize`` -- per-ticket override (``cw dev-queue
          add --hold-finalize``).
       2. ``LaneConfig.finalize_gate`` in the task's client config.
-      3. ``OrchestratorConfig.default_finalize_gate`` -- global default;
+      3. ``ClientConfig.finalize_gate`` -- every lane of the client (#4424).
+      4. ``OrchestratorConfig.default_finalize_gate`` -- global default;
          ``"auto"`` resolves to ``None`` (no hold).
 
-    A task whose client is absent from *clients*, or whose lane name is not
-    declared in that client's lanes, falls through to the global default --
-    identical fall-through semantics to ``resolve_signoff``. See GitHub #1160
+    A lane name the client does not declare falls through to the client's key,
+    and a client absent from *clients* to the global default. See GitHub #1160
     (RFC 0011 A3).
     """
     if task.hold_finalize is not None:
@@ -484,6 +497,8 @@ def resolve_hold_finalize(
         for lane_cfg in client_cfg.effective_lanes:
             if lane_cfg.name == task.lane and lane_cfg.finalize_gate is not None:
                 return lane_cfg.finalize_gate
+        if client_cfg.finalize_gate is not None:
+            return client_cfg.finalize_gate
     default = config.default_finalize_gate
     return default if default != "auto" else None
 

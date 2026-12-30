@@ -609,46 +609,6 @@
     "reads": 0,
     "warnings": 0
   },
-  "local/finalize": {
-    "disabled": {
-      "hit": null,
-      "reads": 0,
-      "warnings": 0
-    },
-    "hit": null,
-    "reads": 0,
-    "warnings": 0
-  },
-  "local/impl": {
-    "disabled": {
-      "hit": null,
-      "reads": 0,
-      "warnings": 0
-    },
-    "hit": null,
-    "reads": 0,
-    "warnings": 0
-  },
-  "local/plan": {
-    "disabled": {
-      "hit": null,
-      "reads": 0,
-      "warnings": 0
-    },
-    "hit": null,
-    "reads": 0,
-    "warnings": 0
-  },
-  "local/review": {
-    "disabled": {
-      "hit": null,
-      "reads": 0,
-      "warnings": 0
-    },
-    "hit": null,
-    "reads": 0,
-    "warnings": 0
-  },
   "server/github-issues/codex/absent/finalize": {
     "disabled": {
       "hit": null,

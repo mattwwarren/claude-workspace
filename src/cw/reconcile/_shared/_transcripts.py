@@ -287,9 +287,9 @@ def _transcript_recently_active(
 
     Uses :func:`_widened_transcript_timestamp` — the max of the precise
     per-session lookup (surface_ref-prefix glob, #541) and any fresher sibling
-    subagent transcript in the same project dir (#1283).  Returns False —
-    permitting the watchdog to proceed — when no transcript is found
-    (pre-first-write or path unavailable).  See GitHub #340.
+    subagent transcript in the same project dir (#1283).  Returns False
+    when no transcript is found (pre-first-write or path unavailable).
+    See GitHub #340.
     """
     try:
         ts = _widened_transcript_timestamp(session)

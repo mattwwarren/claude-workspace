@@ -6,6 +6,7 @@ following tests/test_prep_pr_state.py's convention.
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import os
@@ -27,7 +28,9 @@ from tests._changelog_cut_helpers import (
     cut_straddle_repo,
 )
 from tests._shared.cli_preflight import _write_project_config_yaml
+from tests._shared.cpu_bounds import run_within_cpu_budget
 from tests._shared.git_repos import git_in
+from tests._shared.secret_cut_cases import NEXT_LINE_SECRET_CASES, NEXT_LINE_VALUE
 from tests._tool_fakes import (
     ARM_VIEW_ARMED,
     ARM_VIEW_OPEN,
@@ -1007,7 +1010,7 @@ def test_cmd_check_automerge_allowed_without_pyyaml_reads_canonical_false(
 
     assert exit_code == 1
     assert captured.out == "false\n"
-    assert captured.err == ""
+    assert captured.err == "pr.auto_merge: false declared in worktree config\n"
 
 
 @pytest.mark.parametrize(
@@ -1508,7 +1511,8 @@ def test_check_automerge_allowed_without_pyyaml_subprocess(
     if check_exit == 0:
         assert (result.stdout, result.stderr) == ("true\n", "")
     elif check_exit == 1:
-        assert (result.stdout, result.stderr) == ("false\n", "")
+        assert result.stdout == "false\n"
+        assert result.stderr == "pr.auto_merge: false declared in worktree config\n"
     else:
         assert result.stdout == "false\n"
         assert result.stderr == _undeterminable_stderr(_NO_YAML_REASON)
@@ -2022,7 +2026,7 @@ def test_arm_automerge_exit_zero_null_readback_detail_in_process(
 
 def test_cmd_arm_automerge_reports_failure_and_success_in_process(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    arm_repo: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr(_mod.shutil, "which", lambda _name: "/usr/bin/gh")
@@ -2031,7 +2035,7 @@ def test_cmd_arm_automerge_reports_failure_and_success_in_process(
         "arm-automerge",
         _ARM_PR,
         "--repo-path",
-        str(tmp_path),
+        str(arm_repo),
         "--head-sha",
         _SHA,
         "--attempts",
@@ -2040,7 +2044,7 @@ def test_cmd_arm_automerge_reports_failure_and_success_in_process(
 
     _patch_run(
         monkeypatch,
-        _with_toplevel(tmp_path, _always_failing_gh(_cp(returncode=1, stderr="nope"))),
+        _with_toplevel(arm_repo, _always_failing_gh(_cp(returncode=1, stderr="nope"))),
     )
     assert _mod.cmd_arm_automerge(_mod.build_parser().parse_args(argv)) == 1
     captured = capsys.readouterr()
@@ -2048,18 +2052,17 @@ def test_cmd_arm_automerge_reports_failure_and_success_in_process(
     assert json.loads(captured.out)["status"] == "failed"
 
     _patch_run(
-        monkeypatch, _with_toplevel(tmp_path, lambda _cmd: _cp(stdout=ARM_VIEW_ARMED))
+        monkeypatch, _with_toplevel(arm_repo, lambda _cmd: _cp(stdout=ARM_VIEW_ARMED))
     )
     assert _mod.cmd_arm_automerge(_mod.build_parser().parse_args(argv)) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "armed"
 
 
 def test_cmd_arm_automerge_binds_gh_calls_to_repo_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, arm_repo: Path
 ) -> None:
     """gh acts on the repo whose seam was read, not on the process cwd."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
+    repo = arm_repo
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
@@ -2088,10 +2091,10 @@ def test_cmd_arm_automerge_binds_gh_calls_to_repo_path(
 
 
 def test_arm_automerge_subdirectory_repo_path_binds_gh_to_toplevel(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, arm_repo: Path
 ) -> None:
     """A subdirectory --repo-path is normalized: gh runs at the toplevel."""
-    root = tmp_path / "root"
+    root = arm_repo
     sub = root / "a" / "b"
     sub.mkdir(parents=True)
     monkeypatch.setattr(_mod.shutil, "which", lambda _name: "/usr/bin/gh")
@@ -2612,7 +2615,10 @@ def test_cmd_arm_automerge_already_armed_never_runs_the_freeze_guard(
         raise AssertionError(msg)
 
     monkeypatch.setattr(_mod, "check_merge_freeze", _must_not_run)
-    _patch_run(monkeypatch, lambda _cmd: _cp(stdout=ARM_VIEW_ARMED))
+    _patch_run(
+        monkeypatch,
+        _with_toplevel(arm_repo, lambda _cmd: _cp(stdout=ARM_VIEW_ARMED)),
+    )
 
     code = _mod.cmd_arm_automerge(_arm_args(arm_repo))
 
@@ -2626,7 +2632,10 @@ def test_cmd_arm_automerge_refusal_never_arms(
     refusal = _mod.MergeFreezeCheck("refused", "changelog_merge_freeze: v1.1.0", "main")
     monkeypatch.setattr(_mod.shutil, "which", lambda _name: "/usr/bin/gh")
     monkeypatch.setattr(_mod, "check_merge_freeze", lambda *_a, **_k: refusal)
-    calls = _patch_run(monkeypatch, lambda _cmd: _cp(stdout=ARM_VIEW_OPEN))
+    calls = _patch_run(
+        monkeypatch,
+        _with_toplevel(arm_repo, lambda _cmd: _cp(stdout=ARM_VIEW_OPEN)),
+    )
 
     code = _mod.cmd_arm_automerge(_arm_args(arm_repo))
     captured = capsys.readouterr()
@@ -2649,7 +2658,7 @@ def test_cmd_arm_automerge_skip_with_a_reason_warns_and_arms(
     skip = _mod.MergeFreezeCheck("skipped", "git fetch origin main exited 128", "main")
     monkeypatch.setattr(_mod.shutil, "which", lambda _name: "/usr/bin/gh")
     monkeypatch.setattr(_mod, "check_merge_freeze", lambda *_a, **_k: skip)
-    calls = _patch_run(monkeypatch, _armed_after_merge_gh())
+    calls = _patch_run(monkeypatch, _with_toplevel(arm_repo, _armed_after_merge_gh()))
 
     code = _mod.cmd_arm_automerge(_arm_args(arm_repo))
     err = capsys.readouterr().err
@@ -2713,25 +2722,21 @@ def test_arm_automerge_refuses_a_merge_into_a_released_section(
     assert "cw worktree changelog-sync --base main" in out["gh_stderr"]
     assert out["detail"].startswith("changelog_merge_freeze:")
     assert "ERROR:" in result.stderr
-    assert_gh_calls(fake_bin, [_VIEW, _BASE_VIEW])
+    assert_gh_calls(fake_bin, [_BASE_VIEW, _VIEW, _BASE_VIEW])
 
 
 def test_arm_automerge_already_armed_pr_is_not_refused_by_a_release_cut(
     tmp_path: Path, cut_clone: ReleaseMovedRepo
 ) -> None:
-    armed_with_base = (
-        '{"state":"OPEN","autoMergeRequest":{"mergeMethod":"SQUASH"},'
-        '"baseRefName":"main"}'
-    )
     fake_bin = stub_gh_arm(
-        tmp_path, [(0, "", ARM_VIEW_ARMED)], initial_view=armed_with_base
+        tmp_path, [(0, "", ARM_VIEW_ARMED)], initial_view=ARM_VIEW_ARMED
     )
 
     result = _run_arm(cut_clone.clone, fake_bin, head_sha=cut_clone.branch_sha)
 
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["status"] == "armed"
-    assert_gh_calls(fake_bin, [_VIEW])
+    assert_gh_calls(fake_bin, [_BASE_VIEW, _VIEW])
     assert _merge_count(fake_bin) == 0
 
 
@@ -2768,7 +2773,7 @@ def test_arm_automerge_arms_once_the_changelog_is_synced(
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["status"] == "armed"
     merge = [*_MERGE[:-1], synced.head_sha]
-    assert_gh_calls(fake_bin, [_VIEW, _BASE_VIEW, merge, _VIEW])
+    assert_gh_calls(fake_bin, [_BASE_VIEW, _VIEW, _BASE_VIEW, merge, _VIEW])
     assert "WARNING" not in result.stderr
 
 
@@ -2801,7 +2806,7 @@ def test_arm_automerge_arms_a_pr_that_restores_a_released_section_to_its_tag(
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["status"] == "armed"
     merge = [*_MERGE[:-1], head]
-    assert_gh_calls(fake_bin, [_VIEW, _BASE_VIEW, merge, _VIEW])
+    assert_gh_calls(fake_bin, [_BASE_VIEW, _VIEW, _BASE_VIEW, merge, _VIEW])
     assert "WARNING" not in result.stderr
 
 
@@ -4253,7 +4258,7 @@ def test_verify_reads_a_drop_through_the_real_review_monitor_status(
         encoding="utf-8",
     )
     monkeypatch.setenv("GLOBAL_CLAUDE_REVIEW_MONITOR_DIR", str(state_dir))
-    real_run = _mod.run
+    real_run: Callable[..., subprocess.CompletedProcess[str]] = _mod.run
 
     def _run(
         cmd: list[str], check: bool = False, capture: bool = True
@@ -4267,3 +4272,595 @@ def test_verify_reads_a_drop_through_the_real_review_monitor_status(
     check, _summary = _check_monitor(required=True)
 
     assert (check.name, check.passed) == ("monitor_dropped", True)
+
+
+def test_local_secret_patterns_match_cw_text() -> None:
+    """The standalone script's redactor copy is pinned to ``cw._text`` (#4043)."""
+    from cw._text import _SECRET_PATTERNS as CW_PATTERNS
+
+    mod = _load_module()
+    assert [p.pattern for p in mod._SECRET_PATTERNS] == [p.pattern for p in CW_PATTERNS]
+    assert [p.flags for p in mod._SECRET_PATTERNS] == [p.flags for p in CW_PATTERNS]
+
+
+def test_cap_gh_stderr_redacts_before_the_cut() -> None:
+    """A token straddling ``GH_STDERR_LIMIT`` leaves no fragment (#4043)."""
+    mod = _load_module()
+    token = "ghp_" + "a" * 36
+    out = mod._cap_gh_stderr("x" * (mod.GH_STDERR_LIMIT - 20) + token)
+    assert "aaaa" not in out
+    assert "<redacted>" in out
+
+
+class TestGhStderrRedactedAtEveryCallSite:
+    """Each real ``gh_stderr`` cut redacts before it cuts (#4043).
+
+    The straddling text starts a token 20 characters before ``GH_STDERR_LIMIT``,
+    so a cut-then-redact site leaves a ``ghp_`` + 16-character fragment that no
+    pattern matches. The script is standalone, so no cw redactor is on any path.
+    """
+
+    _TOKEN = "ghp_" + "a" * 36
+
+    def _straddling(self, head: str = "") -> str:
+        limit: int = _mod.GH_STDERR_LIMIT
+        return head + "x" * (limit - len(head) - 20) + self._TOKEN
+
+    def _assert_redacted(self, text: str) -> None:
+        assert "aaaa" not in text
+        assert "<redacted>" in text
+        assert len(text) <= _mod.GH_STDERR_LIMIT
+
+    def test_arm_automerge_merge_stderr(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        merge = _cp(returncode=1, stderr=self._straddling())
+        _patch_run(monkeypatch, _always_failing_gh(merge))
+
+        result = _mod.arm_automerge(
+            42, head_sha=_SHA, attempts=1, backoff_seconds=0.0, sleep=lambda _s: None
+        )
+
+        self._assert_redacted(result.gh_stderr)
+
+    def test_finish_failed_read_back_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        read_error = self._straddling()
+
+        def _handler(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["gh", "pr", "merge"]:
+                return _cp()
+            return _cp(returncode=1, stderr=read_error)
+
+        _patch_run(monkeypatch, _handler)
+
+        result = _mod.arm_automerge(
+            42, head_sha=_SHA, attempts=1, backoff_seconds=0.0, sleep=lambda _s: None
+        )
+
+        assert result.gh_exit_code == 0
+        assert "read-back failed" in result.detail
+        self._assert_redacted(result.gh_stderr)
+
+    def test_mark_ready_flip_stderr(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _handler(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["gh", "pr", "ready"]:
+                return _cp(returncode=1, stderr=self._straddling())
+            return _cp(stdout='{"isDraft": true}')
+
+        _patch_run(monkeypatch, _handler)
+
+        result = _mod.mark_ready(42)
+
+        assert result.flipped is True
+        self._assert_redacted(result.gh_stderr)
+
+    def test_mark_ready_unreadable_is_draft_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_run(
+            monkeypatch, lambda _cmd: _cp(returncode=1, stderr=self._straddling())
+        )
+
+        result = _mod.mark_ready(42)
+
+        assert result.flipped is False
+        self._assert_redacted(result.gh_stderr)
+
+    def test_base_refusal_unreadable_base(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        head = f"{_mod.BASE_UNREADABLE_PREFIX}: PR #7 base could not be read ("
+        reason = "x" * (_mod.GH_STDERR_LIMIT - len(head) - 20) + self._TOKEN
+        monkeypatch.setattr(_mod, "_read_base_ref", lambda _n, _p: ("", reason))
+        args = argparse.Namespace(pr_number=7, attempts=1, expect_base="main")
+
+        refusal = _mod._base_refusal(args, tmp_path)
+
+        assert refusal is not None
+        assert refusal.gh_stderr.startswith(_mod.BASE_UNREADABLE_PREFIX)
+        self._assert_redacted(refusal.gh_stderr)
+
+    def test_base_refusal_result_is_redacted_directly(self) -> None:
+        args = argparse.Namespace(pr_number=7, attempts=1)
+
+        refusal = _mod._base_refusal_result(
+            args,
+            _mod.BASE_MISMATCH_PREFIX,
+            self._straddling(f"{_mod.BASE_MISMATCH_PREFIX}: "),
+        )
+
+        self._assert_redacted(refusal.gh_stderr)
+
+    def test_ui_evidence_refusal(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(_mod, "_git_toplevel", lambda _p: tmp_path)
+        monkeypatch.setattr(
+            _mod.ui_evidence,
+            "hold_reason",
+            lambda *_a, **_k: self._straddling("ui_evidence_missing: "),
+        )
+        args = argparse.Namespace(pr_number=7, attempts=1, require_ui_evidence=tmp_path)
+
+        refusal = _mod._ui_evidence_refusal(args, tmp_path)
+
+        assert refusal is not None
+        self._assert_redacted(refusal.gh_stderr)
+
+
+class TestRefusalPrefixSurvivesWithholding:
+    """A secret-shaped cause never takes the routing prefix with it (#4043)."""
+
+    _CAUSE = "error validating token: synthetic-pw"
+
+    @pytest.mark.parametrize(
+        "prefix",
+        [_mod.BASE_UNREADABLE_PREFIX, _mod.BASE_MISMATCH_PREFIX],
+    )
+    def test_base_refusal_result(self, prefix: str) -> None:
+        args = argparse.Namespace(pr_number=7, attempts=1)
+
+        refusal = _mod._base_refusal_result(
+            args, prefix, f"{prefix}: PR #7 ({self._CAUSE}); not arming"
+        )
+
+        assert refusal.gh_stderr.startswith(f"{prefix}: ")
+        assert "synthetic-pw" not in refusal.gh_stderr
+        assert _mod.WITHHELD_LINE in refusal.gh_stderr
+
+    @pytest.mark.parametrize(
+        "prefix", [_mod.ui_evidence.UNREADABLE, _mod.ui_evidence.MISSING]
+    )
+    def test_ui_evidence_refusal(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prefix: str
+    ) -> None:
+        monkeypatch.setattr(_mod, "_git_toplevel", lambda _p: tmp_path)
+        monkeypatch.setattr(
+            _mod.ui_evidence,
+            "hold_reason",
+            lambda *_a, **_k: f"{prefix}: PR #7: {self._CAUSE}; not arming",
+        )
+        args = argparse.Namespace(pr_number=7, attempts=1, require_ui_evidence=tmp_path)
+
+        refusal = _mod._ui_evidence_refusal(args, tmp_path)
+
+        assert refusal is not None
+        assert refusal.gh_stderr.startswith(f"{prefix}: ")
+        assert "synthetic-pw" not in refusal.gh_stderr
+        assert _mod.WITHHELD_LINE in refusal.gh_stderr
+
+
+# --- next-line withholding and redact-before-cut (#4043 review) -------------
+
+_LEAK_TOKEN = "ghp_" + "a" * 36
+
+
+def _freeze_stdout(tag: str) -> str:
+    return json.dumps(
+        {"ok": False, "violations": [{"tag": tag, "kind": "k", "detail": ""}]}
+    )
+
+
+def test_freeze_row_secret_straddling_the_head_cap_leaves_no_fragment() -> None:
+    # The row's token starts 20 characters before the head cap. The rows are
+    # redacted before the slice, so the cut lands after the placeholder, not in it.
+    empty = _mod._refusal_text(_freeze_stdout(""), "main")
+    assert empty is not None
+    fixed = len(empty) - len(" ()")
+    available = _mod.GH_STDERR_LIMIT - fixed
+    tag = "x" * (available - 20) + _LEAK_TOKEN + "y" * 300
+    out = _mod._refusal_text(_freeze_stdout(tag), "main")
+    assert out is not None
+    assert len(out) <= _mod.GH_STDERR_LIMIT
+    assert "aaaa" not in out
+    assert "ghp" not in out
+    assert "<redacted>" in out
+
+
+def test_freeze_row_spaced_assignment_is_withheld() -> None:
+    # `redact` alone misses the spaced form, and a freeze refusal goes straight
+    # to `ArmResult.gh_stderr`, so only the row's withholding removes it.
+    out = _mod._refusal_text(_freeze_stdout("password = synthetic-pw"), "main")
+    assert out is not None
+    assert "synthetic-pw" not in out
+    assert _mod.WITHHELD_LINE in out
+    assert out.startswith(_mod.MERGE_FREEZE_PREFIX)
+
+
+def test_cap_gh_stderr_withholds_a_next_line_value_before_the_cut() -> None:
+    out = _mod._cap_gh_stderr("token:\nalpha beta gamma")
+    assert "beta" not in out
+    assert "gamma" not in out
+    assert _mod.WITHHELD_LINE in out
+
+
+def test_cap_gh_stderr_withholds_a_spaced_assignment() -> None:
+    out = _mod._cap_gh_stderr("password = synthetic-pw")
+    assert "synthetic" not in out
+    assert out == _mod.WITHHELD_LINE
+
+
+def test_cap_gh_stderr_straddling_token_leaves_no_fragment() -> None:
+    text = "x" * (_mod.GH_STDERR_LIMIT - 20) + _LEAK_TOKEN
+    out = _mod._cap_gh_stderr(text)
+    assert "aaaa" not in out
+    assert "<redacted>" in out
+    assert len(out) <= _mod.GH_STDERR_LIMIT
+
+
+# A marker whose value is itself a marker: the withholding has to carry on.
+_CHAINED_MARKER_CASE = pytest.param(
+    "token:\npassword =\n" + NEXT_LINE_VALUE, id="chained-markers"
+)
+
+
+@pytest.mark.parametrize("text", [*NEXT_LINE_SECRET_CASES, _CHAINED_MARKER_CASE])
+def test_cap_gh_stderr_drops_every_next_line_value(text: str) -> None:
+    # Absence, not parity: parity passes if both copies regress together.
+    assert NEXT_LINE_VALUE not in _mod._cap_gh_stderr(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *NEXT_LINE_SECRET_CASES,
+        _CHAINED_MARKER_CASE,
+        "token:\nalpha beta gamma",
+        "password = synthetic-pw",
+        "run: password=abc\nnext line",
+        "Error:\nvalue",
+        "token = abc\nnext line",
+        "token=QUJD==\nnext diagnostic line",
+        "x_token: str = abc\nnext",
+        "token =\n\n  val\nnext",
+        "ok line\nno secret here",
+        "AKIA" + "ABCDEFGHIJKLMNOP",
+    ],
+)
+def test_script_withholding_matches_cw_text_scanner(text: str) -> None:
+    """Pins the local copy of cw._text's scanner against the shared one (#4043)."""
+    from cw._text import WITHHELD, withhold_secret_lines
+
+    assert _mod.WITHHELD_LINE == WITHHELD
+    assert _mod._withhold_secret_lines(text) == withhold_secret_lines(text)
+
+
+def test_script_withholding_scan_is_linear_on_adversarial_input() -> None:
+    line = "my_secret_token_" * 3000 + " no operator"
+    # CPU time, not wall clock (#4045, #4462).
+    run_within_cpu_budget(lambda: _mod._withhold_secret_lines(line), ceiling_s=0.5)
+
+
+def test_cap_gh_stderr_withholds_escaped_json_before_cut() -> None:
+    text = r"{\"password\": \"" + "X" * _mod.GH_STDERR_LIMIT + r"\"}"
+    assert _mod._cap_gh_stderr(text) == _mod.WITHHELD_LINE
+
+
+# --- no-arm marker: a person's run withholds auto-merge for one branch ---
+
+
+def _no_arm(
+    capsys: pytest.CaptureFixture[str], repo: Path, sub: str, *extra: str
+) -> tuple[int, dict[str, object], str]:
+    code = _mod.main(["no-arm", sub, *extra, "--repo-path", str(repo)])
+    captured = capsys.readouterr()
+    return code, json.loads(captured.out) if captured.out else {}, captured.err
+
+
+def _head_view(branch: str, *, armed: bool = False) -> str:
+    """The ``gh pr view`` JSON of an open PR whose head is *branch*."""
+    merge = {"mergeMethod": "SQUASH"} if armed else None
+    return json.dumps(
+        {
+            "state": "OPEN",
+            "autoMergeRequest": merge,
+            "baseRefName": "main",
+            "headRefName": branch,
+        }
+    )
+
+
+def _arm_pr_from(
+    repo: Path, tmp_path: Path, branch: str, label: str
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Arm a PR headed by *branch*, with *repo* as ``--repo-path``."""
+    root = tmp_path / label
+    root.mkdir()
+    fake_bin = stub_gh_arm(
+        root,
+        [(0, "", _head_view(branch, armed=True))],
+        initial_view=_head_view(branch),
+    )
+    return _run_arm(repo, fake_bin, head_sha=_head(repo)), fake_bin
+
+
+def _assert_not_armed(
+    result: subprocess.CompletedProcess[str], fake_bin: Path, branch: str
+) -> None:
+    assert result.returncode == 3, result.stderr
+    out = json.loads(result.stdout)
+    assert (out["status"], out["attempts"]) == ("skipped", 0)
+    for text in (out["detail"], result.stderr):
+        assert f"no-arm marker for branch {branch}" in text
+        assert "no-arm release" in text
+    assert _merge_calls(fake_bin) == []
+
+
+def test_no_arm_round_trip(
+    hold_wt: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    unmarked = {"branch": "feat", "marked": False}
+    assert _no_arm(capsys, hold_wt, "status")[:2] == (0, unmarked)
+    assert _no_arm(capsys, hold_wt, "set")[:2] == (
+        0,
+        {"branch": "feat", "marked": True},
+    )
+    assert _no_arm(capsys, hold_wt, "set")[0] == 0
+    assert _no_arm(capsys, hold_wt, "status")[1]["marked"] is True
+    assert git_in(hold_wt, "status", "--porcelain") == ""
+
+    allowed = _run_check_allowed(hold_wt)
+    assert (allowed.stdout.strip(), allowed.returncode) == ("false", 1)
+    assert "no-arm marker for branch feat" in allowed.stderr
+    assert "no-arm release" in allowed.stderr
+    assert "pr.auto_merge: false" not in allowed.stderr
+    _assert_not_armed(*_arm_pr_from(hold_wt, tmp_path, "feat", "gh"), "feat")
+
+    assert _no_arm(capsys, hold_wt, "release")[:2] == (0, unmarked)
+    assert _no_arm(capsys, hold_wt, "release")[0] == 0
+    _assert_arms(hold_wt, tmp_path, _head(hold_wt))
+
+
+def test_no_arm_survives_ci_hold_release(
+    hold_wt: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    _hold_set(hold_wt)
+    assert _hold(hold_wt, "release").returncode == 0
+    assert _no_arm(capsys, hold_wt, "status")[1]["marked"] is True
+    assert _run_check_allowed(hold_wt).returncode == 1
+
+
+def test_no_arm_is_per_branch(
+    arm_repo: Path, hold_wt: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    assert _run_check_allowed(arm_repo).returncode == 0
+    result, fake_bin = _arm_pr_from(arm_repo, tmp_path, "main", "gh")
+    assert result.returncode == 0, result.stderr
+    assert len(_merge_calls(fake_bin)) == 1
+
+
+def test_no_arm_slash_branches_do_not_collide(
+    arm_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, arm_repo, "set", "--branch", "dev/1")
+    for other in ("dev", "dev%2F1", "dev/1/x"):
+        status = _no_arm(capsys, arm_repo, "status", "--branch", other)[1]
+        assert status == {"branch": other, "marked": False}
+
+
+def test_no_arm_outlives_the_worktree_and_releases_by_branch(
+    arm_repo: Path, hold_wt: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    git_in(arm_repo, "worktree", "remove", str(hold_wt))
+    _assert_not_armed(*_arm_pr_from(arm_repo, tmp_path, "feat", "gh"), "feat")
+    _no_arm(capsys, arm_repo, "release", "--branch", "feat")
+    result, _ = _arm_pr_from(arm_repo, tmp_path, "feat", "gh_released")
+    assert result.returncode == 0, result.stderr
+
+
+def test_no_arm_applies_to_a_sibling_checkout_of_the_branch(
+    arm_repo: Path, hold_wt: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    sibling = tmp_path / "sibling"
+    git_in(arm_repo, "worktree", "add", "--force", str(sibling), "feat")
+    assert _run_check_allowed(sibling).returncode == 1
+
+
+def test_no_arm_from_a_detached_tree_follows_the_pr_head(
+    arm_repo: Path, hold_wt: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    scratch = tmp_path / "scratch"
+    git_in(arm_repo, "worktree", "add", "--detach", str(scratch), "feat")
+    assert _run_check_allowed(scratch).returncode == 0
+    _assert_not_armed(*_arm_pr_from(scratch, tmp_path, "feat", "gh"), "feat")
+    result, _ = _arm_pr_from(scratch, tmp_path, "other", "gh_other")
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("view", ["{}", "not json"])
+def test_no_arm_unreadable_pr_head_refuses_while_a_marker_exists(
+    arm_repo: Path,
+    hold_wt: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    view: str,
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    fake_bin = stub_gh_arm(tmp_path, [(0, "", ARM_VIEW_ARMED)], initial_view=view)
+    result = _run_arm(arm_repo, fake_bin)
+    assert result.returncode == 1
+    out = json.loads(result.stdout)
+    assert out["attempts"] == 0
+    assert out["gh_stderr"].startswith("pr_head_unreadable: ")
+    assert result.stderr.startswith("ERROR: pr_head_unreadable: ")
+    assert _merge_calls(fake_bin) == []
+
+
+def test_arm_reads_no_pr_head_without_a_marker(arm_repo: Path, tmp_path: Path) -> None:
+    fake_bin = _fake_gh(tmp_path, "gh")
+    assert _run_arm(arm_repo, fake_bin).returncode == 0
+    assert not [c for c in gh_calls(fake_bin) if "headRefName" in c]
+
+
+def test_no_arm_in_process_arm_paths(
+    arm_repo: Path,
+    hold_wt: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In-process twins of the arm cases (a subprocess leaves coverage blind)."""
+    _no_arm(capsys, hold_wt, "set")
+    monkeypatch.setattr(_mod.shutil, "which", lambda _name: "/usr/bin/gh")
+    argv = ["arm-automerge", _ARM_PR, "--head-sha", _SHA, "--backoff-seconds", "0"]
+    argv += ["--attempts", "2", "--repo-path", str(arm_repo)]
+    real = _mod._bounded
+    replies: list[subprocess.CompletedProcess[str] | OSError] = []
+
+    def _bounded(cmd: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+        if cmd[0] != "gh":
+            done: subprocess.CompletedProcess[str] = real(cmd, cwd=cwd)
+            return done
+        reply = replies.pop(0)
+        if isinstance(reply, OSError):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(_mod, "_bounded", _bounded)
+    failed = subprocess.CompletedProcess(["gh"], 1, "", "HTTP 502")
+    marked = subprocess.CompletedProcess(["gh"], 0, _head_view("feat"), "")
+
+    replies[:] = [failed, marked]
+    assert _mod.main(argv) == 3
+    assert json.loads(capsys.readouterr().out)["status"] == "skipped"
+
+    replies[:] = [failed, OSError("boom")]
+    assert _mod.main(argv) == 1
+    assert "pr_head_unreadable: " in capsys.readouterr().err
+    assert replies == []
+
+
+def test_no_arm_check_in_process(
+    hold_wt: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    argv = ["check-automerge-allowed", "--repo-path", str(hold_wt)]
+    assert _mod.main(argv) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "false\n"
+    assert "no-arm marker for branch feat" in captured.err
+
+
+def test_no_arm_verify_downgrades_with_its_own_warning(
+    monkeypatch: pytest.MonkeyPatch, hold_wt: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    payload = _verify_without_pr(
+        monkeypatch, hold_wt, capsys, "--require-automerge", "--require-monitor"
+    )
+    assert _find_check(payload, "automerge-enabled")["required"] is False
+    assert _find_check(payload, "monitor-registered")["required"] is False
+    warnings = _downgrade_warnings(payload)
+    assert len(warnings) == 1
+    assert warnings[0].startswith("no-arm marker for branch feat")
+
+
+@pytest.mark.parametrize(("branch", "required"), [("feat", False), ("other", True)])
+def test_no_arm_verify_follows_the_pr_branch_not_the_checkout(
+    monkeypatch: pytest.MonkeyPatch,
+    arm_repo: Path,
+    hold_wt: Path,
+    capsys: pytest.CaptureFixture[str],
+    branch: str,
+    required: bool,
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    payload = _verify_without_pr(
+        monkeypatch, arm_repo, capsys, "--require-automerge", "--branch", branch
+    )
+    assert _find_check(payload, "automerge-enabled")["required"] is required
+
+
+def test_no_arm_verify_hold_warning_keeps_precedence(
+    monkeypatch: pytest.MonkeyPatch, hold_wt: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _no_arm(capsys, hold_wt, "set")
+    _hold_set(hold_wt)
+    payload = _verify_without_pr(monkeypatch, hold_wt, capsys, "--require-automerge")
+    assert _downgrade_warnings(payload)[0].startswith("ci-evidence hold active")
+
+
+def test_no_arm_command_errors(
+    arm_repo: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert _no_arm(capsys, plain, "status")[0] == 2
+
+    git_in(arm_repo, "checkout", "--detach")
+    code, _, err = _no_arm(capsys, arm_repo, "set")
+    assert code == 2
+    assert "detached" in err
+
+    # A directory where the marker belongs: present, and not removable as a file.
+    marker_dir = arm_repo / ".git" / "cw-no-arm"
+    (marker_dir / "feat").mkdir(parents=True)
+    code, _, err = _no_arm(capsys, arm_repo, "release", "--branch", "feat")
+    assert code == 1
+    assert "could not remove" in err
+    (marker_dir / "feat").rmdir()
+    marker_dir.rmdir()
+    marker_dir.write_text("a file")
+    code, _, err = _no_arm(capsys, arm_repo, "set", "--branch", "feat")
+    assert code == 1
+    assert "could not write" in err
+
+    monkeypatch.setattr(_mod, "_no_arm_dir", lambda _repo: None)
+    for sub in ("set", "release"):
+        code, _, err = _no_arm(capsys, arm_repo, sub, "--branch", "feat")
+        assert code == 1
+        assert "cannot resolve" in err
+
+
+def test_no_arm_unresolvable_or_unreadable_marker_counts_as_marked(
+    arm_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = Path.lstat
+
+    def _denied(self: Path) -> os.stat_result:
+        if "cw-no-arm" in self.parts:
+            raise PermissionError
+        return real(self)
+
+    monkeypatch.setattr(Path, "lstat", _denied)
+    assert _mod._no_arm_marked(arm_repo, "main") is True
+    monkeypatch.undo()
+    monkeypatch.setattr(_mod, "_no_arm_dir", lambda _repo: None)
+    assert _mod._no_arm_marked(arm_repo, "main") is True
+    assert _mod._any_no_arm_marker(arm_repo) is True
+    assert _mod._no_arm_marked(tmp_path, "main") is False
+
+
+def test_any_no_arm_marker_fails_closed_on_an_unlistable_directory(
+    arm_repo: Path,
+) -> None:
+    assert _mod._any_no_arm_marker(arm_repo) is False
+    (arm_repo / ".git" / "cw-no-arm").write_text("a file")
+    assert _mod._any_no_arm_marker(arm_repo) is True

@@ -12,7 +12,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from pydantic import ValidationError
 
+from cw.events import record_event
 from cw.exceptions import CwError
+from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import OrchestratorEventType
 from cw.ticket_snapshot import (
     MAX_COMMENT_BODY_BYTES,
@@ -40,6 +42,8 @@ from cw.ticket_snapshot._models import (
 )
 from cw.ticket_snapshot._render import render_context
 from tests._shared.ticket_context import (
+    issue_api_args,
+    issue_object_json,
     make_comment,
     make_snapshot,
     make_snapshot_from,
@@ -54,6 +58,7 @@ from tests._ticket_view_helpers import (
     queue_row,
     seed_queue,
 )
+from tests._tool_fakes import FakeGhCli
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -245,6 +250,84 @@ def test_github_mapping_keeps_raw_values_and_computes_flags(
     assert first.created_at == raw["createdAt"]
     assert first.body == raw["body"]
     assert first.minimized is raw["isMinimized"]
+    assert first.author_association == raw["authorAssociation"] == "OWNER"
+
+
+def _association_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **reply: Any
+) -> tuple[str | None, FakeGhCli]:
+    """The recorded issue association when every ``gh api`` launch gets *reply*."""
+    monkeypatch.setattr(_fetch, "fetch_issue_snapshot", lambda *_a, **_k: _gh_doc())
+    gh = FakeGhCli().reply(*issue_api_args("2633"), **reply)
+    gh.install(monkeypatch)
+    snapshot = snapshot_from_github("#2633", ACME, tmp_path)
+    return snapshot.author_association, gh
+
+
+def test_github_issue_association_is_recorded_from_one_scoped_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    value, gh = _association_run(
+        monkeypatch, tmp_path, stdout=issue_object_json("CONTRIBUTOR")
+    )
+    assert value == "CONTRIBUTOR"
+    assert [r.cwd for r in gh.records] == [tmp_path]
+    assert gh.lock_snapshots == [()]
+    assert "association" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"returncode": 1, "stderr": "boom"},
+        {"stdout": "not json{{"},
+        {"stdout": issue_object_json(None)},
+        {"raises": subprocess.TimeoutExpired(["gh"], 5)},
+    ],
+    ids=["exit", "json", "absent", "timeout"],
+)
+def test_github_issue_association_is_unknown_after_two_failures(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    reply: dict[str, Any],
+) -> None:
+    value, gh = _association_run(monkeypatch, tmp_path, **reply)
+    assert value is None
+    assert len(gh.records) == 2
+    (record,) = [r for r in caplog.records if "association" in r.getMessage()]
+    assert "ticket_id=2633" in record.getMessage()
+    assert "the lookup may have failed" in record.getMessage()
+
+
+@pytest.mark.parametrize("value", [None, 3, ["OWNER"]])
+def test_github_comment_without_a_string_association_records_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: object
+) -> None:
+    doc = _gh_doc(
+        comments=[_gh_raw_comment(), _gh_raw_comment(authorAssociation=value)]
+    )
+    monkeypatch.setattr(_fetch, "fetch_issue_snapshot", lambda *_a, **_k: doc)
+    snapshot = snapshot_from_github("2633", ACME, tmp_path)
+    assert [c.author_association for c in snapshot.comments] == [None, None]
+
+
+def test_stdin_never_supplies_an_association() -> None:
+    comment = {
+        "id": "c1",
+        "author_id": "u1",
+        "author": "a",
+        "created_at": "2026-01-01T00:00:00Z",
+        "body": "x",
+    }
+    snapshot = snapshot_from_stdin(_doc(comments=[comment]), "7", ACME)
+    assert snapshot.author_association is None
+    assert [c.author_association for c in snapshot.comments] == [None]
+    with pytest.raises(SnapshotRefusedError, match="author_association"):
+        snapshot_from_stdin(_doc(author_association="OWNER"), "7", ACME)
+    claimed = {**comment, "author_association": "OWNER"}
+    with pytest.raises(SnapshotRefusedError, match="author_association"):
+        snapshot_from_stdin(_doc(comments=[claimed]), "7", ACME)
 
 
 def test_github_fetch_failure_refused(
@@ -525,10 +608,14 @@ def test_schema_version_is_still_one() -> None:
     assert SNAPSHOT_SCHEMA_VERSION == 1
 
 
-def test_old_schema_json_without_author_conflict_validates_with_digest_intact() -> None:
+@pytest.mark.parametrize("key", ["author_conflict", "author_association"])
+def test_old_schema_json_without_a_later_key_validates_with_digest_intact(
+    key: str,
+) -> None:
     payload = make_snapshot().model_dump(mode="json")
+    payload.pop(key, None)
     for comment in payload["comments"]:
-        del comment["author_conflict"]
+        del comment[key]
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")
     digest = hashlib.sha256(raw).hexdigest()
     path = snapshot_path(ACME, digest)
@@ -536,7 +623,10 @@ def test_old_schema_json_without_author_conflict_validates_with_digest_intact() 
     path.write_bytes(raw)
     snapshot = read(make_task(snapshot_digest=digest))
     assert snapshot is not None
-    assert [c.author_conflict for c in snapshot.comments] == [False] * 4
+    expected = False if key == "author_conflict" else None
+    assert [getattr(c, key) for c in snapshot.comments] == [expected] * 4
+    if key == "author_association":
+        assert snapshot.author_association is None
     assert path.read_bytes() == raw
 
 
@@ -721,7 +811,7 @@ def test_record_with_unreadable_previous_still_records_snapshot(
 def test_conflict_event_failure_does_not_break_record(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    real = _record.record_event
+    real = record_event
 
     def _flaky(event_type: OrchestratorEventType, *args: Any, **kwargs: Any) -> Any:
         if event_type is OrchestratorEventType.TICKET_SNAPSHOT_AUTHOR_CONFLICT:
@@ -804,3 +894,31 @@ def test_codex_must_fix_reason_has_one_definition() -> None:
     }
     assert "auto_dev_result/schema/_vocab.py" in defining  # scan is not vacuous
     assert defining == {"auto_dev_result/schema/_vocab.py"}
+
+
+def test_record_snapshot_reports_unmarked_claim_once() -> None:
+    """#4598: one event per reported comment that lacks the agent marker."""
+    claims = [
+        {"comment_id": cid, "session_id": "s-0", "stage": "plan"}
+        for cid in ("IC_bare", "IC_marked", "IC_absent")
+    ]
+    seed_queue([make_task(posted_comments=claims)])
+    for revision in ("one", "two"):
+        record_snapshot(
+            make_snapshot_from(
+                [
+                    make_comment("IC_bare"),
+                    make_comment("IC_marked", body=f"x\n\n{AGENT_COMMENT_MARKER}"),
+                    make_comment("IC_other", body=revision),
+                ],
+                ticket_id=ACME_TICKET,
+                client=ACME,
+            )
+        )
+    (event,) = events_of(OrchestratorEventType.TICKET_CLAIMED_COMMENT_UNMARKED)
+    assert event.payload["comment_id"] == "IC_bare"
+    assert [c.unmarked_reported for c in queue_row().posted_comments] == [
+        True,
+        False,
+        False,
+    ]

@@ -13,12 +13,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cw.codex_review._context import _prepare_review_pass
-from cw.codex_review._profile import _persist_review_profile, build_review_profile
 from cw.codex_review._roles import run_codex_roles
 from cw.codex_review._shard import plan_prompt_shards
 from cw.codex_review._shard_run import ShardedRun, run_sharded_roles
 from cw.codex_review._verdict import synthesize_codex_review_result
-from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
+from cw.read_only_guard import TurnOwner
 from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT
 
 if TYPE_CHECKING:
@@ -44,7 +43,7 @@ def run_prepared_roles(
     wall_clock_budget_seconds: int | None,
     session_id: str,
     max_prompt_chars: int | None,
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
+    owner: TurnOwner,
 ) -> ShardedRun:
     """Run every role of *prepared*, sharded when over *max_prompt_chars* (#2864).
 
@@ -57,13 +56,9 @@ def run_prepared_roles(
     ``None``) the roles run once over the prompts unchanged and ``coverage``
     is empty. A planner that cannot fit the input raises
     :class:`~cw.codex_review._shard.ReviewInputTooLargeError` before any codex
-    call. ``reviewer_sandbox_mode`` (#1767) reaches every role on both paths.
-    Writes the lean-profile diagnostics record once per pass (#1711).
+    call. *owner*, the read-only guard's identity (#4249), reaches every role
+    on both paths.
     """
-    _persist_review_profile(
-        session_id,
-        build_review_profile(prepared, model=model, reasoning_effort=reasoning_effort),
-    )
     shards = (
         plan_prompt_shards(prepared, max_prompt_chars)
         if max_prompt_chars is not None
@@ -79,7 +74,7 @@ def run_prepared_roles(
             reasoning_effort=reasoning_effort,
             wall_clock_budget_seconds=wall_clock_budget_seconds,
             session_id=session_id,
-            reviewer_sandbox_mode=reviewer_sandbox_mode,
+            owner=owner,
         )
     documents, failures, metrics_by_role, rejected = run_codex_roles(
         runner=runner,
@@ -90,7 +85,7 @@ def run_prepared_roles(
         reasoning_effort=reasoning_effort,
         wall_clock_budget_seconds=wall_clock_budget_seconds,
         session_id=session_id,
-        reviewer_sandbox_mode=reviewer_sandbox_mode,
+        owner=owner,
     )
     return ShardedRun(documents, failures, metrics_by_role, rejected, coverage=[])
 
@@ -111,9 +106,10 @@ def run_review(
     settled_suppression: Callable[[ReviewVerdict], ReviewVerdict] | None = None,
     max_prompt_chars: int | None = None,
     resolution: ResolutionSpec | None = None,
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
     base_branch: str,
+    tolerated: frozenset[str] = frozenset(),
+    recovery_refs: list[str] | None = None,
 ) -> tuple[AutoDevResult, ReviewVerdict | None]:
     """Run the full per-role review pass; return ``(result, verdict)``.
 
@@ -125,13 +121,9 @@ def run_review(
     :func:`synthesize_codex_review_result`, which threads it into
     :func:`render_verdict_comment` on the blocking branch.
 
-    The prepared pass's ``voided_findings`` (#1814) are forwarded to the same
-    function, which applies them before deciding whether the pass blocks. Its
-    ``finding_dispositions`` (#1838) ride the same hop, for the same reason —
-    the prepared pass already merged the durable queue-row ledger with the
-    ticket thread's marker, so this only has to thread the result — along with
-    the marker records that merge refused (#2210 round 3), which are not in the
-    ledger and so must ride beside it to reach the review output.
+    The prepared pass's ``finding_dispositions`` (#1838), re-read from the
+    dev-queue row, are forwarded to the same function, which applies them
+    before deciding whether the pass blocks.
 
     ``claim_tier_enabled`` (#2210) is the lane-resolved gate for the ledger's
     fuzzy claim-match tier, forwarded to the same function. Defaulted False so
@@ -171,26 +163,23 @@ def run_review(
     ``resolution`` (#2980) makes the pass a conflict-resolution round over that
     spec (see :func:`_prepare_review_pass`); ``None`` changes nothing.
 
-    ``reviewer_sandbox_mode`` (#1767) is the resolved reviewer sandbox mode,
-    forwarded to the capability probe and every role. Callers with no
-    resolved executor config (``cw review confirm``, ``converge
-    delta-confirm``) keep the read-only default.
-
     ``snapshots`` (#3712) is forwarded to :func:`_prepare_review_pass`.
 
     ``base_branch`` is the merge target the diff and synthesis use (the row's
     base, RFC 0020 S3b). ``default_branch`` stays the trust root the review
     configuration is read from.
+
+    ``tolerated`` (#3693) and ``recovery_refs`` reach every role's read-only
+    guard (#4249), whose owner is *task*. An omitted ``tolerated`` fails
+    closed (nothing is filtered); ``recovery_refs``, when given, receives every
+    ref a guard pins while restoring a reviewer's write.
     """
     prepared = _prepare_review_pass(
         task,
         worktree,
         base_branch,
         config_branch=default_branch,
-        runner=runner,
-        session_id=session_id,
         resolution=resolution,
-        reviewer_sandbox_mode=reviewer_sandbox_mode,
         snapshots=snapshots,
     )
     run = run_prepared_roles(
@@ -202,7 +191,9 @@ def run_review(
         wall_clock_budget_seconds=wall_clock_budget_seconds,
         session_id=session_id,
         max_prompt_chars=max_prompt_chars,
-        reviewer_sandbox_mode=reviewer_sandbox_mode,
+        owner=TurnOwner.for_task(
+            task, tolerated=tolerated, recovery_refs=recovery_refs
+        ),
     )
     result, verdict = synthesize_codex_review_result(
         task=task,
@@ -215,12 +206,9 @@ def run_review(
         default_branch=base_branch,
         fix_loop_enabled=fix_loop_enabled,
         metrics_by_role=run.metrics_by_role,
-        capability=prepared.capability,
         agent_spec_status=prepared.agent_spec_status,
         review_config=prepared.review_config,
-        voided_findings=prepared.voided_findings,
         finding_dispositions=prepared.finding_dispositions,
-        refused_dispositions=prepared.refused_dispositions,
         claim_tier_enabled=claim_tier_enabled,
         disposition_drift_check_enabled=disposition_drift_check_enabled,
         pre_validation_rejected=run.pre_validation_rejected,

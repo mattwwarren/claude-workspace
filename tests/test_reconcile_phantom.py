@@ -39,7 +39,6 @@ from cw.models import (
     ReapPolicy,
     ReapReason,
     Session,
-    SessionOrigin,
     SessionPurpose,
     SessionStatus,
     Stage,
@@ -527,7 +526,6 @@ def test_phantom_reverted_event_emitted_with_dirty_worktree(
     """
     wt_path = tmp_path / "wt-pd"
     sess = _mk_session("phantom-dirty", "dead-ref")
-    sess.origin = SessionOrigin.DAEMON
     sess.name = "client-a/auto-dev/TICK-PD"
     sess.branch = None  # DAEMON sessions always have branch=None in production
     sess.worktree_path = wt_path
@@ -593,7 +591,6 @@ def test_phantom_reverted_event_emitted_with_clean_worktree(
     """
     wt_path = tmp_path / "wt-pc"
     sess = _mk_session("phantom-clean", "dead-ref-2")
-    sess.origin = SessionOrigin.DAEMON
     sess.name = "client-a/auto-dev/TICK-PC"
     sess.branch = None  # DAEMON sessions always have branch=None in production
     sess.worktree_path = wt_path
@@ -652,9 +649,8 @@ def test_phantom_reverted_not_emitted_for_user_origin(
     tmp_config_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """USER-origin phantom does NOT emit session.phantom_reverted."""
+    """A ticketless phantom emits no task revert."""
     sess = _mk_session("phantom-user", "dead-ref-3")
-    # Leave origin as default (USER)
     save_state(CwState(sessions=[sess]))
     save_dev_queue(DevQueueStore(tasks=[]))
 
@@ -690,7 +686,6 @@ def test_phantom_dirty_worktree_routes_to_blocked_on_user(
     """
     wt_path = tmp_path / "wt-421-dirty"
     sess = _mk_session("phantom-421-dirty", "dead-ref-421")
-    sess.origin = SessionOrigin.DAEMON
     sess.name = "client-a/auto-dev/TICK-421D"
     sess.branch = None  # Always None on DAEMON sessions — impl must NOT use this
     sess.worktree_path = wt_path
@@ -748,7 +743,6 @@ def test_phantom_clean_worktree_routes_to_pending(
     """DAEMON session with branch=None and clean worktree routes task to PENDING."""
     wt_path = tmp_path / "wt-421-clean"
     sess = _mk_session("phantom-421-clean", "dead-ref-421c")
-    sess.origin = SessionOrigin.DAEMON
     sess.name = "client-a/auto-dev/TICK-421C"
     sess.branch = None
     sess.worktree_path = wt_path
@@ -811,7 +805,6 @@ def test_dirty_phantom_task_not_re_claimable(
     """
     wt_path = tmp_path / "wt-421-nore"
     sess = _mk_session("phantom-421-nore", "dead-ref-421n")
-    sess.origin = SessionOrigin.DAEMON
     sess.name = "client-a/auto-dev/TICK-421N"
     sess.branch = None
     sess.worktree_path = wt_path
@@ -867,7 +860,6 @@ def test_phantom_reverted_event_carries_queue_status_blocked(
     """SESSION_PHANTOM_REVERTED event: queue_status='blocked_on_user' for dirty."""
     wt_dirty = tmp_path / "wt-qs-dirty"
     sess_d = _mk_session("phantom-qs-d", "dead-qs-d")
-    sess_d.origin = SessionOrigin.DAEMON
     sess_d.name = "client-a/auto-dev/TICK-QSD"
     sess_d.branch = None
     sess_d.worktree_path = wt_dirty
@@ -924,7 +916,6 @@ def test_phantom_reverted_event_carries_queue_status_pending(
     """SESSION_PHANTOM_REVERTED event includes queue_status='pending' for clean."""
     wt_clean = tmp_path / "wt-qs-clean"
     sess_c = _mk_session("phantom-qs-c", "dead-qs-c")
-    sess_c.origin = SessionOrigin.DAEMON
     sess_c.name = "client-a/auto-dev/TICK-QSC"
     sess_c.branch = None
     sess_c.worktree_path = wt_clean
@@ -985,7 +976,6 @@ def test_reap_reason_phantom_surface(
 ) -> None:
     """_reconcile_locked phantom sweep sets reap_reason=phantom_surface."""
     sess = _mk_session("phantom-s1", "dead-ref")
-    sess.origin = SessionOrigin.DAEMON
     sess.name = "client-a/auto-dev/PHANTOM-1"
     save_state(CwState(sessions=[sess]))
     save_dev_queue(
@@ -1114,10 +1104,10 @@ def test_detect_phantom_candidates_salvage_on_terminal_sentinel(
     assert _state_queue_snapshot() == snap
 
 
-def test_detect_phantom_candidates_user_origin_crash_no_ticket(
+def test_detect_phantom_candidates_worker_crash_no_ticket(
     tmp_config_dir: Path,
 ) -> None:
-    """USER session in phantom_set → CRASH_COMPLETE, ticket_id is None."""
+    """Ticketless worker in phantom_set → CRASH_COMPLETE, ticket_id is None."""
     from cw.reconcile import ProposedAction, _detect_phantom_candidates
 
     started_at = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
@@ -1126,7 +1116,6 @@ def test_detect_phantom_candidates_user_origin_crash_no_ticket(
         name="client-a/impl",  # no auto-dev/ prefix → no ticket_id
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.USER,
         status=SessionStatus.ACTIVE,
         workspace_path=Path("/tmp/ws"),
         surface_ref="dead-ref",
@@ -1246,7 +1235,9 @@ def test_detect_phantom_candidates_usage_limit_detected_true(
     save_state(state)
     save_dev_queue(DevQueueStore(tasks=[]))
 
-    candidates = detect_phantom_prefetched(state, phantom_set={sess.id}, now=started_at)
+    candidates = detect_phantom_prefetched(
+        state, phantom_set={sess.id}, now=started_at + timedelta(seconds=60)
+    )
 
     assert len(candidates) == 1
     c = candidates[0]
@@ -1311,12 +1302,119 @@ def test_detect_phantom_candidates_usage_limit_recent_at_tail_true(
     save_state(state)
     save_dev_queue(DevQueueStore(tasks=[]))
 
-    candidates = detect_phantom_prefetched(state, phantom_set={sess.id}, now=started_at)
+    candidates = detect_phantom_prefetched(
+        state, phantom_set={sess.id}, now=started_at + timedelta(seconds=60)
+    )
 
     assert len(candidates) == 1
     c = candidates[0]
     assert c.proposed_action == ProposedAction.CRASH_COMPLETE
     assert c.usage_limit_detected is True
+
+
+@pytest.mark.parametrize("timestamped", [True, False])
+@pytest.mark.parametrize(
+    ("age", "backoff", "expected"),
+    [(300, 3600, True), (301, 3600, False), (59, 60, True), (60, 60, False)],
+)
+def test_phantom_limit_wall_clock_bound(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    timestamped: bool,
+    age: int,
+    backoff: int,
+    expected: bool,
+) -> None:
+    """#4431: bound the last match by wall time even with a zero tail gap."""
+    observed = datetime(2026, 1, 1, tzinfo=UTC)
+    now = observed + timedelta(seconds=age)
+    worktree = tmp_path / "wt-limit"
+    sess = _mk_phantom_daemon_session(
+        "phantom-limit",
+        observed - timedelta(minutes=1),
+        surface_ref="fake-short-id",
+        worktree_path=worktree,
+    )
+    transcript = _write_transcript_records(
+        Path.home(),
+        worktree,
+        [
+            _ul_record(
+                "Usage limit reached, so I'm stopping.",
+                observed.isoformat() if timestamped else None,
+            )
+        ],
+    )
+    # An unrelated fresh write must not refresh a timestamped match.
+    modified = (now if timestamped else observed).timestamp()
+    os.utime(transcript, (modified, modified))
+    candidates = detect_phantom_prefetched(
+        CwState(sessions=[sess]),
+        {sess.id},
+        now=now,
+        config=OrchestratorConfig(usage_limit_backoff_seconds=backoff),
+    )
+    assert candidates[0].usage_limit_detected is expected
+
+
+@pytest.mark.parametrize("path_found", [False, True])
+def test_undated_phantom_limit_loses_transcript_after_scan(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path_found: bool,
+) -> None:
+    """No backoff if the undated match loses its only clock before stat."""
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    worktree = tmp_path / "wt-vanished"
+    sess = _mk_phantom_daemon_session(
+        "phantom-vanished",
+        now - timedelta(minutes=1),
+        surface_ref="fake-short-id",
+        worktree_path=worktree,
+    )
+    transcript = _write_transcript_records(
+        Path.home(), worktree, [_ul_record("Usage limit reached", None)]
+    )
+    os.utime(transcript, (now.timestamp(), now.timestamp()))
+    state = CwState(sessions=[sess])
+    assert detect_phantom_prefetched(state, {sess.id}, now=now)[0].usage_limit_detected
+    monkeypatch.setattr(
+        "cw.reconcile.phantom._detect._locate_session_transcript",
+        lambda _session: tmp_path / "gone.jsonl" if path_found else None,
+    )
+    (candidate,) = detect_phantom_prefetched(state, {sess.id}, now=now)
+    assert not candidate.usage_limit_detected
+
+
+def test_phantom_limit_clear_acknowledges_only_prior_client_evidence(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+) -> None:
+    """#4431: an operator clear holds until fresh evidence arrives."""
+    from cw.dispatch_state_marks import clear_usage_limited_until
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    worktree = tmp_path / "wt-clear"
+    sess = _mk_phantom_daemon_session(
+        "phantom-clear",
+        now - timedelta(minutes=2),
+        surface_ref="fake-short-id",
+        worktree_path=worktree,
+    )
+    state = CwState(sessions=[sess])
+    records = [_ul_record("Usage limit reached", now.isoformat())]
+    _write_transcript_records(Path.home(), worktree, records)
+    tick = now + timedelta(seconds=30)
+    clear_usage_limited_until("client-b", cleared_at=now)
+    assert detect_phantom_prefetched(state, {sess.id}, now=tick)[0].usage_limit_detected
+    clear_usage_limited_until(sess.client, cleared_at=now)
+    assert not detect_phantom_prefetched(state, {sess.id}, now=tick)[
+        0
+    ].usage_limit_detected
+    records.append(_ul_record("Usage limit reached", tick.isoformat()))
+    _write_transcript_records(Path.home(), worktree, records)
+    assert detect_phantom_prefetched(state, {sess.id}, now=tick)[0].usage_limit_detected
 
 
 def test_detect_phantom_candidates_usage_limit_stale_false(
@@ -1355,7 +1453,9 @@ def test_detect_phantom_candidates_usage_limit_stale_false(
     save_state(state)
     save_dev_queue(DevQueueStore(tasks=[]))
 
-    candidates = detect_phantom_prefetched(state, phantom_set={sess.id}, now=started_at)
+    candidates = detect_phantom_prefetched(
+        state, phantom_set={sess.id}, now=started_at + timedelta(seconds=60)
+    )
 
     assert len(candidates) == 1
     c = candidates[0]
@@ -1425,16 +1525,11 @@ def test_detect_phantom_candidates_provider_overload_false_when_no_transcript(
 def test_detect_phantom_candidates_provider_overload_false_for_user_origin(
     tmp_config_dir: Path,
 ) -> None:
-    """USER-origin sessions never compute provider_overload_detected (#1923).
-
-    Mirrors the DAEMON-only gate on usage_limit_detected/worktree_dirty --
-    USER sessions have no cw-managed worktree/transcript path to scan.
-    """
+    """No overload signal without a transcript (#1923)."""
     from cw.reconcile import ProposedAction, _detect_phantom_candidates
 
     started_at = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
     sess = _mk_session("phantom-529-user", "gone-ref-user")
-    sess.origin = SessionOrigin.USER
     state = CwState(sessions=[sess])
     save_state(state)
     save_dev_queue(DevQueueStore(tasks=[]))
@@ -2612,7 +2707,6 @@ def test_provider_overload_detected_does_not_bypass_signal_only_routing(
 
     now = datetime(2026, 1, 1, 1, 0, 0, tzinfo=UTC)
     sess = _mk_session("po-so-phantom-1", "gone-ref")
-    sess.origin = SessionOrigin.DAEMON
     sess.name = "client-a/auto-dev/po-so-phantom-1"
     state = CwState(sessions=[sess])
     save_state(state)
@@ -2713,6 +2807,62 @@ def test_act_on_phantom_salvage_completion_routes_queue_and_emits_event(
     assert len(events) == 1
     assert events[0].payload["salvaged"] is True
     assert events[0].payload["crashed"] is False
+
+
+def test_phantom_salvage_stores_posted_ids_on_every_row(
+    tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cw.reconcile import ProposedAction, ReapCandidate, _act_on_phantom_candidates
+
+    monkeypatch.setattr(
+        "cw.reconcile._deps.get_native_daemon_client",
+        FakeNativeDaemonClient,
+    )
+    tid = "phantom-salv-claim"
+    started_at = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+    state = CwState(sessions=[_mk_phantom_daemon_session(tid, started_at)])
+    save_state(state)
+    save_dev_queue(
+        DevQueueStore(
+            tasks=[
+                TicketTask(
+                    ticket_id=tid,
+                    client="client-a",
+                    status=QueueItemStatus.RUNNING,
+                    session_id=tid,
+                ),
+                TicketTask(
+                    ticket_id=tid,
+                    client="client-a",
+                    status=QueueItemStatus.CANCELLED,
+                ),
+            ]
+        )
+    )
+    payload = _shipped_salvage_payload()
+    payload["ticket_id"] = tid
+    payload["posted_comment_ids"] = ["IC_claim"]
+    candidate = ReapCandidate(
+        session_id=tid,
+        proposed_action=ProposedAction.SALVAGE_COMPLETION,
+        ticket_id=tid,
+        salvage_result=AutoDevResult.model_validate(payload),
+        salvage_csid="csid-phantom-claim",
+        client="client-a",
+        worktree_path=None,
+    )
+
+    call_and_drain(
+        _act_on_phantom_candidates,
+        state,
+        [candidate],
+        now=datetime(2026, 1, 1, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert [
+        [(claim.comment_id, claim.session_id) for claim in task.posted_comments]
+        for task in load_dev_queue().tasks
+    ] == [[("IC_claim", tid)], [("IC_claim", tid)]]
 
 
 def test_phantom_salvage_operator_unavailable_stamps_awaiting_operator(
@@ -3506,7 +3656,6 @@ class TestActOnPhantomCandidatesSignalOnly:
         now = datetime(2026, 1, 1, 0, 20, 0, tzinfo=UTC)
 
         sess = _mk_session("so-phantom-1", "gone-ref")
-        sess.origin = SessionOrigin.DAEMON
         sess.name = "client-a/auto-dev/so-phantom-1"
         state = CwState(sessions=[sess])
         save_state(state)
@@ -3561,7 +3710,6 @@ class TestActOnPhantomCandidatesSignalOnly:
         now = datetime(2026, 1, 1, 0, 20, 0, tzinfo=UTC)
 
         sess = _mk_session("dirty-phantom-1", "gone-ref")
-        sess.origin = SessionOrigin.DAEMON
         sess.name = "client-a/auto-dev/dirty-phantom-1"
         state = CwState(sessions=[sess])
         save_state(state)
@@ -3615,7 +3763,6 @@ class TestActOnPhantomCandidatesSignalOnly:
         now = datetime(2026, 1, 1, 0, 20, 0, tzinfo=UTC)
 
         sess = _mk_session("auto-phantom-1", "gone-ref")
-        sess.origin = SessionOrigin.DAEMON
         sess.name = "client-a/auto-dev/auto-phantom-1"
         state = CwState(sessions=[sess])
         save_state(state)
@@ -3652,7 +3799,6 @@ class TestActOnPhantomCandidatesSignalOnly:
 def _seed_phantom_task(ticket_id: str) -> CwState:
     """Seed one RUNNING task + its DAEMON phantom session; return the state."""
     sess = _mk_session(ticket_id, "gone-ref")
-    sess.origin = SessionOrigin.DAEMON
     sess.name = f"client-a/auto-dev/{ticket_id}"
     state = CwState(sessions=[sess])
     save_state(state)
@@ -3750,10 +3896,8 @@ class TestUnresolvedSubagentSpawnDisposition:
         now = datetime(2026, 1, 1, 0, 20, 0, tzinfo=UTC)
 
         flagged = _mk_session("uss-mixed-flagged", "gone-ref")
-        flagged.origin = SessionOrigin.DAEMON
         flagged.name = "client-a/auto-dev/uss-mixed-flagged"
         plain = _mk_session("uss-mixed-plain", "gone-ref")
-        plain.origin = SessionOrigin.DAEMON
         plain.name = "client-a/auto-dev/uss-mixed-plain"
         state = CwState(sessions=[flagged, plain])
         save_state(state)
@@ -4094,7 +4238,7 @@ class TestUnresolvedSubagentSpawnDisposition:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A ticket-less DAEMON crash (ad-hoc ``cw start`` idea/debt worker)
+        """A ticket-less DAEMON crash (an ad-hoc worker with no ticket)
         with an unresolved spawn still reaches a terminal session state.
 
         There is no dev-queue row to park such a candidate under, so the
@@ -4117,8 +4261,7 @@ class TestUnresolvedSubagentSpawnDisposition:
         now = datetime(2026, 1, 1, 0, 20, 0, tzinfo=UTC)
 
         sess = _mk_session("uss-noticket-1", "gone-ref")
-        sess.origin = SessionOrigin.DAEMON
-        sess.name = "client-a/idea"
+        sess.name = "client-a/impl"
         state = CwState(sessions=[sess])
         save_state(state)
 
@@ -4285,7 +4428,6 @@ class TestActOnPhantomCandidatesPerLane:
         now = datetime(2026, 1, 1, 0, 20, 0, tzinfo=UTC)
 
         sess = _mk_session("lane-auto-ph-1", "gone-ref")
-        sess.origin = SessionOrigin.DAEMON
         sess.name = "client-a/auto-dev/lane-auto-ph-1"
         state = CwState(sessions=[sess])
         save_state(state)
@@ -4349,7 +4491,6 @@ class TestActOnPhantomCandidatesPerLane:
         now = datetime(2026, 1, 1, 0, 20, 0, tzinfo=UTC)
 
         sess = _mk_session("lane-sig-ph-1", "gone-ref")
-        sess.origin = SessionOrigin.DAEMON
         sess.name = "client-a/auto-dev/lane-sig-ph-1"
         state = CwState(sessions=[sess])
         save_state(state)
@@ -4791,19 +4932,19 @@ def test_detect_phantom_routes_staged_blocked_result(
     assert isinstance(candidates[0].routed_sentinel, BlockedResult)
 
 
-def test_user_origin_phantom_with_terminal_result_completes_without_queue_write(
+def test_worker_phantom_with_terminal_result_completes_without_queue_write(
     tmp_config_dir: Path,
 ) -> None:
     """#1762: the routing branch is deliberately not DAEMON-gated, and is safe.
 
-    A USER session is named ``client/purpose``; ``ticket_id_for_session`` only
+    A ticketless worker is named ``client/purpose``; ``ticket_id_for_session`` only
     resolves ``auto-dev/<id>`` names, so its routed candidate carries no
     ``ticket_id`` and ``_apply_phantom_routed_mutations`` never reaches
     ``_apply_sentinel_to_task`` -- the dev queue stays byte-identical even when
     a RUNNING row shares the payload's ticket. The completion is still recorded
     with the accurate reason: the session demonstrably emitted a terminal
     result, so NORMAL rather than the CRASHED the ``CRASH_COMPLETE`` fallback
-    (pinned by ``test_detect_phantom_candidates_user_origin_crash_no_ticket``)
+    (pinned by ``test_detect_phantom_candidates_worker_crash_no_ticket``)
     would have stamped over it.
     """
     from cw.config import dev_queue_file
@@ -4818,7 +4959,6 @@ def test_user_origin_phantom_with_terminal_result_completes_without_queue_write(
         name="client-a/impl",  # no auto-dev/ prefix → no ticket_id
         client="client-a",
         purpose=SessionPurpose.IMPL,
-        origin=SessionOrigin.USER,
         status=SessionStatus.ACTIVE,
         workspace_path=Path("/tmp/ws"),
         surface_ref="dead-ref",
@@ -5615,15 +5755,14 @@ def test_classify_before_dirty_check_plain_crash_carries_veto_fields(
     assert _needs_dirty_check(capped, capped_outcome)
 
 
-def test_needs_dirty_check_is_false_for_user_sessions(tmp_config_dir: Path) -> None:
+def test_needs_dirty_check_applies_to_all_workers(tmp_config_dir: Path) -> None:
     started_at = datetime(2026, 1, 1, tzinfo=UTC)
     user = _mk_session("cls-user", "dead-ref", started_at=started_at)
-    assert user.origin is SessionOrigin.USER
 
     outcome = _classify(user, now=started_at)
 
     assert outcome.candidate is None
-    assert not _needs_dirty_check(user, outcome)
+    assert _needs_dirty_check(user, outcome)
 
 
 def test_detect_reads_the_captured_store_hit(

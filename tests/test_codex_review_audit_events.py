@@ -7,7 +7,9 @@ untouched) — codex is a system we do not own, so the parser's contract is buil
 from observed payloads, never invented ones. One exception:
 ``input_too_large_turn_failed.jsonl`` (#2864) is hand-authored, its message
 text quoted from the ticket on the captured ``capacity_turn_failed.jsonl``
-event shape, until a real capture replaces it.
+event shape, until a real capture replaces it. A second one:
+``usage_limit_turn_failed.jsonl`` (#4171) is hand-authored from the
+usage-limit strings in the codex-cli 0.177.1 binary, on the same shape.
 
 ``_parse_codex_audit_events`` deliberately never logs: it has no ``role`` /
 ``session_id`` in scope to attribute a warning to. The malformed/incomplete
@@ -23,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from cw.codex_review._audit_events import (
+    _extract_failure_message,
     _extract_terminal_error_message,
     _parse_codex_audit_events,
     parse_turn_usage,
@@ -307,6 +310,35 @@ class TestExtractTerminalErrorMessage:
             '{"type":"turn.failed","error":"boom"}\n'
         )
         assert _extract_terminal_error_message(stdout) is None
+
+
+class TestExtractFailureMessage:
+    """``_extract_failure_message`` (#4171): turn.failed first, then ``error``."""
+
+    def test_the_terminal_message_wins(self) -> None:
+        stdout = (
+            '{"type":"error","message":"stream error"}\n'
+            '{"type":"turn.failed","error":{"message":"terminal"}}\n'
+        )
+        assert _extract_failure_message(stdout) == "terminal"
+
+    def test_falls_back_to_the_last_error_event(self) -> None:
+        stdout = (
+            '{"type":"error","message":"first"}\n{"type":"error","message":"second"}\n'
+        )
+        assert _extract_failure_message(stdout) == "second"
+
+    def test_a_malformed_last_error_event_is_none(self) -> None:
+        stdout = '{"type":"error","message":"first"}\n{"type":"error","message":7}\n'
+        assert _extract_failure_message(stdout) is None
+
+    def test_the_usage_limit_fixture(self) -> None:
+        message = _extract_failure_message(_fixture("usage_limit_turn_failed.jsonl"))
+        assert message is not None
+        assert "hit your usage limit" in message
+
+    def test_no_failure_is_none(self) -> None:
+        assert _extract_failure_message(_fixture("clean_no_tools.jsonl")) is None
 
 
 class TestParseTurnUsage:

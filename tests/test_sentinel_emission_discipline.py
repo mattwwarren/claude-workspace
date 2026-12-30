@@ -333,13 +333,8 @@ def test_gate_collapse_row_carries_the_signal_park_parenthetical() -> None:
         ),
         pytest.param(
             "auto-dev-plan.md",
-            "Absent both, EXIT",
+            "Without it, EXIT `plan_pending_approval`",
             id="no-evidence-re-park",
-        ),
-        pytest.param(
-            "auto-dev-review.md",
-            "It already carries its own",
-            id="voided-review-findings",
         ),
         pytest.param(
             "auto-dev-finalize.md",

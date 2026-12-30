@@ -6,8 +6,7 @@ subprocess) and it must never fail: R3 pins exit 0 on every path, including a
 missing, malformed, or unknown-session ``focus.json``.
 
 Deliberately carries no ``@handle_errors``. The broad ``except Exception``
-below *is* the R3 guarantee — the same shape ``cw guard-cwd`` uses for its
-must-never-crash hook, and the same reason: a statusline that raised on every
+below *is* the R3 guarantee: a statusline that raised on every
 message would be strictly worse than one that occasionally prints nothing.
 """
 

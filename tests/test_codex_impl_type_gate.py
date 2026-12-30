@@ -196,7 +196,9 @@ def test_a_gate4_mypy_failure_parks_impl_failed_with_the_documented_reason(
     assert "exited 1" in details
     assert h.origin_tip() == tip
     _assert_no_gate_dirs(gate_root, h)
-    assert uv.calls == [["run", "mypy", "src/"], [*_GATE4_MYPY_ARGV, WIDGET]]
+    # The repair turn re-ran every gate (RFC 0024 I1): the same two calls twice.
+    one_pass = [["run", "mypy", "src/"], [*_GATE4_MYPY_ARGV, WIDGET]]
+    assert uv.calls == one_pass * 2
 
 
 def test_a_gate4_ruff_failure_parks(
@@ -405,6 +407,99 @@ def test_a_mypy_failure_with_no_parseable_error_parks(
     assert "unrecognized arguments" in details
     assert NO_BASELINE_RULE in details
     _assert_no_gate_dirs(gate_root, h)
+
+
+# -- repair (RFC 0024 I1) ---------------------------------------------------------
+
+
+def _green_uv_after_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, by_cwd: bool
+) -> Callable[[Path], None]:
+    """A repair-turn action that swaps the failing ``uv`` for an all-green one."""
+
+    def _swap(_worktree: Path) -> None:
+        fixed = tmp_path / "fixed"
+        fixed.mkdir(exist_ok=True)
+        if by_cwd:
+            _uv_by_cwd(fixed, monkeypatch, GhReply(0))
+        else:
+            _uv(fixed, monkeypatch)
+
+    return _swap
+
+
+@pytest.mark.parametrize("kind", ["ruff", "mypy_touched", "baseline_command"])
+def test_a_gate4_failure_is_repaired(
+    kind: str,
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gate_root: Path,
+) -> None:
+    ruff_out = f"{WIDGET}:1:1: F401 `os` imported but unused\nFound 1 error.\n"
+    if kind == "ruff":
+        h = harness(gates=(RUFF_GATE, MYPY_GATE))
+        _uv(tmp_path, monkeypatch, {GATE4_RUFF: GhReply(1, ruff_out)})
+        by_cwd = False
+    elif kind == "mypy_touched":
+        h = harness(gates=(MYPY_GATE,))
+        _uv(tmp_path, monkeypatch, {GATE4_MYPY: GhReply(1, _mypy_output())})
+        by_cwd = False
+    else:
+        h = harness(gates=(BASELINE_GATE,))
+        _seed_main(h, BASELINE_FILE, "old entry\n")
+        _uv_by_cwd(tmp_path, monkeypatch, GhReply(1, _mypy_output()))
+        by_cwd = True
+    h.turn()
+    h.repair_turn(action=_green_uv_after_repair(tmp_path, monkeypatch, by_cwd=by_cwd))
+
+    result = h.run()
+
+    assert result.status == "stage_complete", _details(result)
+    assert len(h.repair_calls) == 1
+    assert h.commit_count() == 1
+    assert "impl_gate_repair:repaired" in result.friction_highlights
+    first_pass = read_calls(tmp_path / "bin", "uv.calls")
+    repair_pass = read_calls(tmp_path / "fixed" / "bin", "uv.calls")
+    ruff_gate4 = ["run", "ruff", "check", "--force-exclude", WIDGET]
+    mypy_gate4 = [*_GATE4_MYPY_ARGV, WIDGET]
+    baseline = ["run", "mypy", "src/", "--baseline-file", BASELINE_FILE]
+    # (command, calls before the repair, calls after it). Gate 4 stops at the
+    # first failing command, and the baseline command also runs as gate 2.
+    expected = {
+        "ruff": [(ruff_gate4, 1, 1), (mypy_gate4, 0, 1)],
+        "mypy_touched": [(mypy_gate4, 1, 1)],
+        "baseline_command": [(baseline, 2, 2)],
+    }[kind]
+    for command, before, after in expected:
+        assert first_pass.count(command) == before
+        assert repair_pass.count(command) == after
+    _assert_no_gate_dirs(gate_root, h)
+
+
+@pytest.mark.parametrize("kind", ["unparsed_mypy", "baseline_growth"])
+def test_gate4_growth_and_unparsed_mypy_run_no_repair(
+    kind: str,
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gate_root: Path,
+) -> None:
+    if kind == "unparsed_mypy":
+        h = harness(gates=(MYPY_GATE,))
+        _uv(tmp_path, monkeypatch, {GATE4_MYPY: GhReply(2, _USAGE)})
+        h.turn()
+    else:
+        h = harness(gates=(BASELINE_GATE,), plan=_plan_with(BASELINE_FILE))
+        _seed_main(h, BASELINE_FILE, "old entry\n")
+        _uv(tmp_path, monkeypatch)
+        h.turn({WIDGET: "WIDGET = 1\n", BASELINE_FILE: "old entry\nnew entry\n"})
+    start = h.head()
+
+    result = h.run()
+
+    _assert_gate4_park(result, h, start)
+    assert h.repair_calls == []
 
 
 # -- passes ----------------------------------------------------------------------

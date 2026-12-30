@@ -8,7 +8,7 @@ envelope built from ``tests/_claude_review_helpers``.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -25,16 +25,20 @@ from cw.codex_review import (
     CODEX_MUST_FIX_FINDINGS,
     CODEX_REVIEW_UNPARSEABLE,
     CODEX_REVIEW_WORKTREE_MUTATED,
+    CODEX_USAGE_LIMIT,
 )
 from cw.codex_review._context._agent_spec import _REVIEWER_ROLE_AGENT_FILES
 from cw.codex_review._context._prompt_text import _OUTPUT_INSTRUCTIONS_CLAUDE
 from cw.gh import AGENT_COMMENT_MARKER
-from cw.local_runner import TICKET_BODY_KEY, TICKET_TITLE_KEY
 from cw.models import CONTEXT_JSON_RELATIVE_PATH
+from cw.models.orchestrator_config.constants import TICKET_BODY_KEY, TICKET_TITLE_KEY
+from cw.read_only_guard import SNAPSHOT_FAILED
+from cw.review_findings import ReviewerRunFailure
 from tests._claude_review_helpers import (
     RoleAwareClaudeRunner as _RoleAwareRunner,
 )
 from tests._claude_review_helpers import error_envelope, review_envelope
+from tests._cli_review_helpers import _seed_review_row
 from tests._codex_review_helpers import (
     _doc_json,
     _finding_payload,
@@ -117,6 +121,7 @@ def _review(
     base_ref: str | None = None,
     budget: int | None = None,
     tolerated: frozenset[str] = frozenset(),
+    recovery_refs: list[str] | None = None,
 ) -> ClaudeReviewRound:
     return run_claude_review(
         runner=runner,
@@ -129,6 +134,7 @@ def _review(
         wall_clock_budget_seconds=budget,
         session_id="confirm-T-1",
         tolerated=tolerated,
+        recovery_refs=recovery_refs,
     )
 
 
@@ -171,6 +177,25 @@ class TestRunClaudeReview:
         assert round_.verdict.blocking is True
         assert round_.backend_down is False
 
+    def test_a_settle_only_on_the_row_suppresses_the_finding(self, wt: Path) -> None:
+        """#4654: the claim-time task has no record; the pass re-reads the row."""
+        _seed_review_row(
+            "T-1",
+            "test",
+            ledger=_disposition_ledger(
+                "mod.py",
+                "broken function",
+                reviewed_sha=git_in(wt, "rev-parse", "HEAD"),
+            ),
+        )
+
+        round_ = _review(wt, _RoleAwareRunner(_must_fix))
+
+        assert round_.verdict is not None
+        assert round_.verdict.blocking is False
+        assert {a.disposition for a in round_.verdict.accepted} == {"rejected"}
+        assert round_.result.blocker is None
+
     def test_every_role_backend_error_is_backend_down(self, wt: Path) -> None:
         round_ = _review(wt, _RoleAwareRunner(_backend_error))
         assert round_.backend_down is True
@@ -202,10 +227,12 @@ class TestRunClaudeReview:
         assert round_.backend_down is False
         assert round_.verdict is None
 
-    def test_the_backend_down_reason_set_is_the_two_backend_side_reasons(
+    def test_the_backend_down_reason_set_is_the_three_backend_side_reasons(
         self,
     ) -> None:
-        assert {CODEX_ERROR, CODEX_MODEL_CAPACITY} == BACKEND_DOWN_REASONS
+        assert {CODEX_ERROR, CODEX_MODEL_CAPACITY, CODEX_USAGE_LIMIT} == (
+            BACKEND_DOWN_REASONS
+        )
 
     def test_an_exhausted_budget_is_not_backend_down(
         self, wt: Path, monkeypatch: pytest.MonkeyPatch
@@ -221,22 +248,6 @@ class TestRunClaudeReview:
         assert blocker is not None
         assert blocker.reason == CODEX_REVIEW_UNPARSEABLE
         assert blocker.retry_eligible is True
-
-    def test_the_codex_capability_probe_never_runs(
-        self, wt: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        def _no_probe(**_kwargs: object) -> object:
-            msg = "the codex capability probe must not run for a Claude round"
-            raise AssertionError(msg)
-
-        monkeypatch.setattr(
-            "cw.codex_review._context.core._probe_filesystem_capability", _no_probe
-        )
-        runner = _RoleAwareRunner(_clean)
-        round_ = _review(wt, runner)
-        assert round_.verdict is not None
-        assert len(runner.roles) == len(set(runner.roles))
-        assert all("CW_CODEX_FS_PROBE" not in p for p in runner.prompts)
 
     def test_role_prompts_carry_the_claude_output_instructions(self, wt: Path) -> None:
         """#2808: the Claude confirm is told about its own output channel and
@@ -290,8 +301,27 @@ class TestRunClaudeReview:
         assert blocker.details == (
             f"backend=claude; role={runner.roles[0]}; git status changed: ?? hook.txt"
         )
-        # Left as found for the operator to inspect.
-        assert (wt / "hook.txt").exists()
+        # #4249: an attributable write is pinned under a ref and reset.
+        assert not (wt / "hook.txt").exists()
+
+    def test_a_restored_write_reaches_recovery_refs(self, wt: Path) -> None:
+        def _hook_writes(worktree: Path) -> None:
+            (worktree / "hook.txt").write_text("x\n", encoding="utf-8")
+
+        refs: list[str] = []
+        _review(
+            wt, _RoleAwareRunner(_clean, side_effect=_hook_writes), recovery_refs=refs
+        )
+        assert len(refs) == 1
+        assert refs[0].startswith("refs/cw/read-only-role-writes/")
+
+    def test_a_snapshot_failure_is_not_a_backend_outage(self) -> None:
+        failures = [
+            ReviewerRunFailure(role="r", reason=CODEX_ERROR, detail=SNAPSHOT_FAILED)
+        ]
+        assert core._backend_down([], failures) is False
+        plain = [ReviewerRunFailure(role="r", reason=CODEX_ERROR)]
+        assert core._backend_down([], plain) is True
 
 
 class TestToleratedPaths:
@@ -323,8 +353,8 @@ class TestToleratedPaths:
         real = core.run_claude_roles
         seen: list[object] = []
 
-        def _spy(**kwargs: object) -> object:
-            seen.append(kwargs["tolerated"])
+        def _spy(**kwargs: Any) -> object:
+            seen.append(kwargs["owner"].tolerated)
             return real(**kwargs)
 
         monkeypatch.setattr(core, "run_claude_roles", _spy)

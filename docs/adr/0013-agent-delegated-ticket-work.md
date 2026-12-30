@@ -56,7 +56,7 @@ built on top of it.
 
 - Executors (`executor.py`), gate recipes (`reconcile/gate_recipes.py`),
   and review workflows import `cw.gh`'s typed functions (e.g.
-  `post_issue_comment`, `fetch_approved_plan_comment`) — they never
+  `post_issue_comment`) — they never
   construct raw `gh` subprocess calls or a provider HTTP client
   themselves.
 - PR hydration (`pr_hydrate.py`) similarly imports from `cw.gh`
@@ -150,6 +150,12 @@ superseded by the rescope this ADR records.
   per-client lease across `gh` calls (ADR-0019). The MCP half (a courier turn
   for non-GitHub trackers) is a later change. Not a new allowlist entry and
   not a new ADR.
+- **Update (2026-12-27): ADR-0029 (RFC 0028) withdraws the 2026-11-10 and
+  2026-11-18 updates.** The stage session reads its ticket and posts its own
+  comments, so cw launches no tracker turn and queues no ticket comment. This
+  record's decision stands: ticket work is agent work, and `cw/gh/` is the only
+  programmatic tracker client. The courier and the outbox drain run until
+  RFC 0028 X1 and X2 delete them.
 
 ## Alternatives considered
 

@@ -1,10 +1,12 @@
-"""In-process stand-ins for ``prep_pr_state``'s two GitHub/git readers (#3618).
+"""In-process stand-ins for ``prep_pr_state``'s GitHub/git readers (#3618).
 
 ``gate_ci_evidence`` reads the committed config (``_base_config_text``), the
 local HEAD (``_run_git``) and, through ``_pr_state`` / ``_check_entries``, the
-PR and its checks. These helpers replace those internal seams so the decision
-logic can be driven without a ``gh`` binary; they are not ``gh`` CLI fakes (the
-subprocess-level shim is ``tests/_tool_fakes.py::stub_gh_ci``).
+PR and its checks; ``ci_reuse_plan`` also reads which checks the base branch
+requires (``_required_on_base``, #4539). These helpers replace those internal
+seams so the decision logic can be driven without a ``gh`` binary; they are not
+``gh`` CLI fakes (the subprocess-level shim is
+``tests/_tool_fakes.py::stub_gh_ci``).
 
 Promoted from ``tests/test_prep_pr_gate_ci_evidence.py`` so the ``ci-deferral``
 and ``ci-reuse-plan`` tests share them. No fixtures live here, so the module is
@@ -90,17 +92,23 @@ def pr(*, head: str = HEAD, base: str = "main", state: str = "OPEN") -> dict[str
 
 
 class Github:
-    """Stands in for the two GitHub reads and records how they were called."""
+    """Stands in for the GitHub reads and records how they were called.
+
+    *required* is the set of check names proven required on the base branch.
+    """
 
     def __init__(
         self,
         pr: dict[str, Any] | None,
         entries: dict[str, list[dict[str, Any]] | None] | None = None,
+        required: frozenset[str] = frozenset(),
     ) -> None:
         self.pr = pr
         self.entries = entries or {}
+        self.required = required
         self.pr_calls: list[tuple[int, str | None]] = []
         self.entry_calls: list[tuple[str | None, str, str]] = []
+        self.required_calls: list[tuple[str | None, str]] = []
 
     def pr_state(self, pr: int, repo: str | None) -> dict[str, Any] | None:
         self.pr_calls.append((pr, repo))
@@ -111,3 +119,7 @@ class Github:
     ) -> list[dict[str, Any]] | None:
         self.entry_calls.append((repo, sha, check))
         return self.entries.get(check, [])
+
+    def required_on_base(self, repo: str | None, base: str) -> frozenset[str]:
+        self.required_calls.append((repo, base))
+        return self.required

@@ -91,10 +91,12 @@ def test_fold_gating_is_headless_resumed_only() -> None:
     assert "before Step 1c.1" in section
 
 
-def test_fold_candidates_cite_steps_3_and_3b_and_no_provenance_literals() -> None:
-    """Test 3: candidates by citation; no provenance criteria restated."""
+def test_fold_candidates_cite_step_3_and_no_provenance_literals() -> None:
+    """Test 3: candidates are row entries; no provenance criteria restated."""
     section = _fold_section()
-    assert "Step 1c.0 steps 3 and 3b" in section
+    assert "The candidate set is the Step 1c.0 step 3 row entries" in section
+    assert "plus the carried `Decided:` lines" in section
+    assert "provenance-gated comments" not in section
     for literal in (
         "cw-agent-authored",
         "pipeline fixed header",
@@ -107,7 +109,7 @@ def test_fold_bounds_failsoft_and_bookkeeping() -> None:
     """Test 4: one attempt, independent bounds, fail-soft, no grammar change."""
     section = _fold_section()
     assert "one attempt per dispatch" in section
-    assert "independent of the 1-cycle budget" in section
+    assert "independent of Step 1f's revision budget" in section
     assert "1a.0b's per-source cap" in section
     assert "persists no bookkeeping line" in section
     assert "no new `blocker.reason`" in section
@@ -192,19 +194,19 @@ def test_decided_label_is_wired_into_the_station_prompt() -> None:
     assert "Resolution gate's checks" in line
     assert "unmatched finding decision:" in line
     assert "never lowers a finding's severity or changes its gating" in line
-    for identifier in ("`comment:<id>`", "`R<n>`", "`row:<round>`"):
+    for identifier in ("`R<n>`", "`row:<round>`"):
         assert identifier in line
+    assert "comment:<id>" not in line
     assert "#### Decided, pending edit" not in line
 
 
-def test_decided_comment_identifier_is_defined_by_the_resolution_gate() -> None:
-    """Test 9 (contract): comment IDs use the live provenance-filtered stream."""
+def test_decided_identifiers_are_checked_against_the_binding_set() -> None:
+    """Test 9 (contract): an identifier is looked up in the binding set only."""
     core = _cmd("auto-dev-plan.md")
     gate = "**Resolution gate (checked second, after the Impact gate"
     window = _after(core, gate, span=5000)
     assert "For a station `Decided:` sub-bullet" in window
-    assert "`comment:<id>` looks up the exact id in the live comment stream" in window
-    assert "Comment provenance rule" in window
+    assert "comment:<id>" not in window
     assert "supplied binding set" in window
     assert "collapsing whitespace runs to one space on both sides" in window
     assert "fails closed and leaves the finding open" in window
@@ -322,10 +324,9 @@ def test_decisions_on_record_paragraph_is_the_single_definition() -> None:
     section = _fold_section()
     assert section.count(DECISIONS_PARAGRAPH) == 1
     para = _paragraph_at(section, DECISIONS_PARAGRAPH)
-    assert "step 3 and 3b candidates" in para
+    assert "step 3 candidates" in para
     assert "`#### Decided, pending edit`" in para
     assert "Resolution gate's quote check" in para
-    assert "Comment provenance rule" in para
     assert "fail-closed" in para
     assert "fast path" in para
     assert "read-only" in para

@@ -45,17 +45,17 @@ from cw.codex_review import (
     make_codex_blocked,
 )
 from cw.codex_review._shard import ReviewInputTooLargeError, plan_prompt_shards
-from cw.codex_runner import CodexRunResult, FakeCodexRunner
+from cw.codex_runner import CodexRunResult
 from cw.dev_queue import load_dev_queue
 from cw.events import read_events
 from cw.exceptions import CwError
 from cw.models.enums import OrchestratorEventType
 from cw.models.orchestrator_config.stage import StageExecutorConfig
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE, take_snapshot
 from cw.review_convergence import (
     LEDGER_RELATIVE_PATH,
     ResolutionSpec,
     load_ledger,
-    worktree_state,
 )
 from cw.review_findings import ReviewVerdict
 from cw.ticket_snapshot import SnapshotContext, read_for_stage
@@ -95,6 +95,7 @@ from tests._review_convergence_helpers import (
     structurally_invalid_doc_json,
     write_ledger,
 )
+from tests._shared.codex_limit_streams import usage_limit_result
 from tests._shared.git_repos import commit_tracked_file, dirty_tracked_file, git_in
 
 if TYPE_CHECKING:
@@ -226,8 +227,6 @@ def _prepared_after_commits(h: Harness) -> _ReviewPassInputs:
         h.repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id="confirm-shard",
     )
 
 
@@ -356,6 +355,11 @@ def _scn_partial(h: Harness) -> Result:
     return h.invoke(h.results(_ok_result(), rest=_capacity()))[0]
 
 
+def _scn_usage_limit(h: Harness) -> Result:
+    """#4171: every role hit the codex usage limit, a backend outage."""
+    return h.invoke(h.all_roles(usage_limit_result()))[0]
+
+
 def _scn_reviewers_failed(h: Harness) -> Result:
     return h.invoke(h.all_roles(_unparseable()))[0]
 
@@ -388,6 +392,7 @@ _EXIT_TABLE: dict[str, tuple[Callable[[Harness], Result], int]] = {
     "binary_missing": (_scn_binary_missing, 3),
     "crash": (_scn_crash, 3),
     "backend_error": (_scn_backend_error, 3),
+    "usage_limit": (_scn_usage_limit, 3),
     "partial": (_scn_partial, 4),
     "reviewers_failed": (_scn_reviewers_failed, 4),
     "discarded_findings": (_scn_discarded, 4),
@@ -513,8 +518,15 @@ def _move_head(repo: Path) -> None:
     git_in(repo, "commit", "-m", "reviewer commit")
 
 
+def _edit_artifact(repo: Path) -> None:
+    """Rewrite an ignored plan file: no git state changes, only the artifact."""
+    (repo / ".cw").mkdir(exist_ok=True)
+    (repo / ".cw" / ".gitignore").write_text("*\n", encoding="utf-8")
+    (repo / ".cw" / "plan.md").write_text("# rewritten\n", encoding="utf-8")
+
+
 @needs_codex
-@pytest.mark.parametrize("mutate", [_dirty_untracked, _move_head])
+@pytest.mark.parametrize("mutate", [_dirty_untracked, _move_head, _edit_artifact])
 def test_worktree_changed_across_the_call_is_worktree_mutated(
     harness: Harness, mutate: Callable[[Path], None]
 ) -> None:
@@ -1391,7 +1403,7 @@ def test_claude_backend_error_detail_names_the_backend(harness: Harness) -> None
     assert str(payload["detail"]).startswith("backend=claude; ")
 
 
-@pytest.mark.parametrize("mutate", [_dirty_untracked, _move_head])
+@pytest.mark.parametrize("mutate", [_dirty_untracked, _move_head, _edit_artifact])
 def test_claude_call_level_worktree_change_is_worktree_mutated(
     harness: Harness, mutate: Callable[[Path], None]
 ) -> None:
@@ -2218,7 +2230,7 @@ def test_verified_verdict_returns_the_verdict_and_reason(harness: Harness) -> No
         verdict,
         None,
     )
-    before = worktree_state(harness.repo)
+    before = take_snapshot(harness.repo)
 
     got, reason = confirm_cli.verified_verdict(
         backend="codex",
@@ -2226,6 +2238,7 @@ def test_verified_verdict_returns_the_verdict_and_reason(harness: Harness) -> No
         before=before,
         outcome=outcome,
         tolerated=frozenset(),
+        recovery_refs=[],
     )
 
     assert got == verdict
@@ -2233,7 +2246,7 @@ def test_verified_verdict_returns_the_verdict_and_reason(harness: Harness) -> No
 
 
 def test_verified_verdict_exits_four_on_a_mutated_worktree(harness: Harness) -> None:
-    before = worktree_state(harness.repo)
+    before = take_snapshot(harness.repo)
     commit_tracked_file(harness.repo, "late.py")
     outcome = confirm_cli.RoundOutcome(
         make_codex_blocked(
@@ -2254,9 +2267,49 @@ def test_verified_verdict_exits_four_on_a_mutated_worktree(harness: Harness) -> 
             before=before,
             outcome=outcome,
             tolerated=frozenset(),
+            recovery_refs=[],
         )
 
     assert raised.value.exit_code == _ROUND_FAILED
+
+
+@pytest.mark.parametrize(
+    ("refs", "expected"), [(["refs/cw/x"], ["refs/cw/x"]), ([], None)]
+)
+def test_a_guard_refusal_exits_four_with_the_pinned_refs(
+    harness: Harness,
+    capsys: pytest.CaptureFixture[str],
+    refs: list[str],
+    expected: list[str] | None,
+) -> None:
+    """#4249: the restored tree compares clean, so the reason keeps exit 4."""
+    before = take_snapshot(harness.repo)
+    outcome = confirm_cli.RoundOutcome(
+        make_codex_blocked(
+            ticket_id=_TICKET,
+            worktree=harness.repo,
+            reason=READ_ONLY_ROLE_WROTE,
+            retry_eligible=False,
+            details="role=Security Reviewer paths: x.py",
+        ),
+        None,
+        None,
+    )
+
+    with pytest.raises(click.exceptions.Exit) as raised:
+        confirm_cli.verified_verdict(
+            backend="codex",
+            worktree=harness.repo,
+            before=before,
+            outcome=outcome,
+            tolerated=frozenset(),
+            recovery_refs=refs,
+        )
+
+    assert raised.value.exit_code == _ROUND_FAILED
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["cause"] == "worktree_mutated"
+    assert payload.get("recovery_refs") == expected
 
 
 @needs_codex
@@ -2426,27 +2479,32 @@ def test_run_claude_round_forwards_tolerated_to_run_claude_review(
     assert seen[0]["tolerated"] == frozenset({_TOLERATED})
 
 
-def test_run_backend_round_threads_tolerated_to_the_claude_round_only(
+def test_run_backend_round_threads_tolerated_and_refs_to_both_rounds(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """#4249: both backends' role guards filter the tolerated paths."""
     calls = _stub_rounds(monkeypatch)
+    refs: list[str] = []
 
-    confirm_cli.run_backend_round(
-        backend="claude",
-        task=harness.task,
-        worktree=harness.repo,
-        base_branch=_ROW_BASE,
-        base_ref="base",
-        model="m",
-        reasoning_effort=None,
-        tolerated=frozenset({_TOLERATED}),
-    )
-    _backend_round("codex", harness)
+    for backend in ("claude", "codex"):
+        confirm_cli.run_backend_round(
+            backend=backend,
+            task=harness.task,
+            worktree=harness.repo,
+            base_branch=_ROW_BASE,
+            base_ref="base",
+            model="m",
+            reasoning_effort=None,
+            tolerated=frozenset({_TOLERATED}),
+            recovery_refs=refs,
+        )
 
     [claude_call] = calls["claude"]
     assert claude_call["tolerated"] == frozenset({_TOLERATED})
+    assert claude_call["recovery_refs"] is refs
     [codex_call] = calls["codex"]
-    assert "tolerated" not in codex_call
+    assert codex_call["tolerated"] == frozenset({_TOLERATED})
+    assert codex_call["recovery_refs"] is refs
 
 
 def test_verified_verdict_requires_tolerated_explicitly() -> None:

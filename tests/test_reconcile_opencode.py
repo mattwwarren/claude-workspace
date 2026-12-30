@@ -22,7 +22,6 @@ import freezegun
 from cw.auto_dev_result import AutoDevResult
 from cw.config import load_state, save_state
 from cw.dev_queue import load_dev_queue, save_dev_queue
-from cw.local_runner import read_process_start_time_ns
 from cw.models import (
     CwState,
     DevQueueStore,
@@ -37,6 +36,7 @@ from cw.opencode_runner import (
     OPENCODE_LOG_RELATIVE_PATH,
     OPENCODE_NO_OUTPUT,
 )
+from cw.process_start_time import read_process_start_time_ns
 from cw.reconcile import (
     ProposedAction,
     _act_on_local_harvest_candidates,

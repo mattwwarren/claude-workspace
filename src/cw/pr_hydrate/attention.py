@@ -141,8 +141,8 @@ def _has_blocking_comment_review(
 
     Pure classifier feeding the new row in ``_compute_attention_state``
     (#1195). *comments* is the raw ``gh pr view --json comments`` list (same
-    ``body``/``author.login`` shape as ``fetch_approved_plan_comment``'s
-    comment reads in ``cw.gh``); malformed entries are skipped, not raised
+    ``body``/``author.login`` shape as ``cw.gh.fetch_issue_comments``'s
+    issue comments); malformed entries are skipped, not raised
     on. *self_login* excludes the operator's own comments — without this, a
     past ``/address-review`` reply quoting "MUST_FIX" would re-trigger this
     classifier forever. *self_login* is caller-resolved (see

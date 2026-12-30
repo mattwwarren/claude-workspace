@@ -35,8 +35,8 @@ Lock note: act-phase helpers call ``save_state()`` directly — not
 holds ``sessions_lock`` and re-acquiring the same per-open-fd flock would
 self-deadlock (#387).  Serialisation against concurrent Stop-hook writes
 is enforced by the held lock.  External calls an act phase decides on under
-the lock -- daemon surface stops, review-recipe dispatch, the recipes' gh
-calls (gate audit comments, reviewer request) -- are queued on a
+the lock -- daemon surface stops, review-recipe dispatch, the review
+recipes' reviewer request -- are queued on a
 caller-owned post-lock sink (``deferred``) and run by ``reconcile()`` after
 the lock releases (#1229, #1232); the stop drain is capped per tick
 (``MAX_STOP_JOBS_PER_TICK``, #2551); the mid-turn usage-limit stop is queued
@@ -63,6 +63,15 @@ re-exports. Submodules:
 - ``_shared`` — constants, dataclasses/enums, and cross-cutting leaf helpers.
 - ``stalled`` — foreign-result completion sweep for headless sessions.
 - ``idle`` — emitted-sentinel router (#578).
+- ``fix_session_finished`` — completes a live FIX-purpose DAEMON session
+  whose harness roster entry reports ``state == "done"`` and whose row still
+  names it, after settle delays (#4034, ADR-0014 Clarification (#4034)); the
+  existing fix-dispatch completions phase then unparks the row.
+- ``idle_teammate_completion`` — completes a session whose result is already
+  routed and that only idle teammates still hold open, from the roster status
+  and the harness job state (#4597, ADR-0014 Clarification (#4597)).
+- ``evidenced_completion`` — the shared act of a sweep that completes a live
+  session on evidence: event, status, one save, then a post-lock stop (#4597).
 - ``liveness`` — transcript-staleness bucket sweep + operator distress
   signal (RFC 0008 W2; signal-only, no disposition).
 - ``liveness_page`` — leaf helpers for that signal's once-per-evidence-key
@@ -185,6 +194,7 @@ from cw.reconcile._shared import (
     find_live_sessions_for_ticket,
     find_running_task_for_session,
     holds_staged_emit_result,
+    impl_branch_verdicts_for_session,
     resolve_attempt_ceiling,
     resolve_reap_policy,
     ticket_id_for_session,
@@ -340,6 +350,7 @@ __all__ = [
     "find_live_sessions_for_ticket",
     "find_running_task_for_session",
     "holds_staged_emit_result",
+    "impl_branch_verdicts_for_session",
     "park_gate_open",
     "park_on_abandoned_exit_open",
     "park_terminal_sibling_tasks",

@@ -4,22 +4,18 @@
 the plan stage reads them from ``queue_metadata.operator_resolutions`` as
 binding resolutions. These tests pin the Step 1b read-first paragraph, the
 ``row:<N>`` source identity, the R2 revise-then-compare ordering in Step
-1a.0b, the R3 scan-round reset, the R5 friction line and the authority
-sentence in ``auto-dev.md``.
+1a.0b, the R3 scan-round reset and the authority sentence in ``auto-dev.md``.
 """
 
 from __future__ import annotations
 
-from tests._shared.workflow_text import _appendix, _checkpoint1_section, _cmd, _norm
+from tests._shared.workflow_text import _appendix, _cmd, _norm
+from tests.test_agent_comment_provenance import CONTRACT_DOC
 from tests.test_auto_dev_preflight_resolutions import _after
 
-_ROW_FIRST = "**Row-delivered resolutions (#2702) — read first.**"
+_ROW_FIRST = "**Row-delivered resolutions — read first.**"
 _ORDERING = "**Row-delivered delta ordering (#2702).**"
 _INPUTS_NOT_BODY = "**Operator resolutions are inputs, not plan body (#2702).**"
-_NO_ALTERNATE = (
-    "**Row-delivered revisions never use the Operator-authority-delta alternate"
-    " (#2702).**"
-)
 
 
 def _plan() -> str:
@@ -34,7 +30,7 @@ def _step1b_section() -> str:
 
 
 def _row_first_paragraph() -> str:
-    return _norm(_after(_step1b_section(), _ROW_FIRST, span=2800))
+    return _norm(_after(_step1b_section(), _ROW_FIRST, span=2400))
 
 
 def _ordering_paragraph() -> str:
@@ -61,17 +57,19 @@ class TestStep1bRowFirst:
         assert "in `round` order" in paragraph
         assert "on every round" in paragraph
 
-    def test_comment_and_body_path_is_the_fallback_only(self) -> None:
+    def test_the_row_does_not_replace_the_ticket_resolutions(self) -> None:
         paragraph = _row_first_paragraph()
-        assert "When the list is empty or absent" in paragraph
-        assert "as the fallback" in paragraph
+        assert "does not replace the ticket's own resolutions" in paragraph
+        assert "run the body and comment procedure below on every round" in paragraph
+        assert "as the fallback" not in paragraph
+        assert "mirror" not in paragraph
 
-    def test_marker_channels_become_untallied_mirrors(self) -> None:
+    def test_the_row_wins_point_by_point_and_keeps_its_own_identifiers(self) -> None:
         paragraph = _row_first_paragraph()
-        assert "un-tallied mirrors" in paragraph
-        assert "skip the tally, the newest-wins branch and its friction entry" in (
-            paragraph
-        )
+        assert "the row wins point by point" in paragraph
+        assert "one `row:<round>` line per entry" in paragraph
+        assert "never renumbered into `R<n>`" in paragraph
+        assert "source identity stays `row:<N>:<sha>`" in paragraph
 
     def test_never_copies_resolution_text_into_the_draft(self) -> None:
         assert (
@@ -79,14 +77,10 @@ class TestStep1bRowFirst:
             in _row_first_paragraph()
         )
 
-    def test_friction_line_for_an_ignored_human_marker_comment(self) -> None:
-        paragraph = _row_first_paragraph()
-        assert (
-            "`resolutions-comment-ignored-as-mirror: comment <id> carries the"
-            " preflight marker but the dev-queue row already holds"
-            " operator_resolutions (round <N>)" in paragraph
-        )
-        assert "lacking `<!-- cw-agent-authored -->`" in paragraph
+    def test_the_mirror_friction_line_is_gone(self) -> None:
+        for text in (_plan(), _appendix("plan")):
+            assert "resolutions-comment-ignored-as-mirror" not in text
+            assert "ignored as a mirror" not in text
 
 
 class TestRowSourceIdentity:
@@ -122,11 +116,10 @@ class TestRowSourceIdentity:
     def test_scan_round_counter_resets_on_a_new_row_identity(self) -> None:
         """R3: one assertion, on the tracker-state-delta reset paragraph."""
         assert (
-            "A new `row:<N>:<sha>` resolutions source identity (Step 1a.0b) is also a"
+            "A new resolutions source identity (Step 1a.0b), `row:<N>:<sha>` or the"
+            " `comment:<id>` of a new binding resolutions comment, is also a"
             " tracker-state delta and resets `N` to 0"
-            in _norm(
-                _after(_plan(), "**Tracker-state-delta reset (#2154).**", span=3200)
-            )
+            in _norm(_after(_plan(), "**Tracker-state-delta reset.**", span=3200))
         )
 
     def test_appendix_item_1_includes_row_identity(self) -> None:
@@ -137,6 +130,14 @@ class TestRowSourceIdentity:
         assert "queue_metadata.operator_resolutions" in window
         assert "queue_metadata.operator_resolutions_source" in window
         assert "legacy `row:<N>`" in window
+        assert "it is the source identity" in window
+        assert "sole source" not in window
+
+    def test_appendix_names_a_hardening_comment_newer_than_the_approval(self) -> None:
+        assert (
+            "`hardening-newer-than-approval: comment <id> may not be in the approved"
+            " plan; record it with cw dev-queue resolve`" in _norm(_appendix("plan"))
+        )
 
 
 class TestRowDeliveredOrdering:
@@ -186,11 +187,6 @@ class TestRowDeliveredOrdering:
         assert "`<!-- plan-stage-scan-round: 0 -->`" in paragraph
         assert "In the SAME write" in paragraph
 
-    def test_operator_authority_alternate_never_carries_a_row_revision(self) -> None:
-        paragraph = _ordering_paragraph()
-        assert "never tolerated as advisory-only drift" in paragraph
-        assert "a row resolution is not an operator-authority comment" in paragraph
-
     def test_row_identity_is_content_bound(self) -> None:
         """#2728: a re-enqueued row's new resolutions are always detected."""
         paragraph = _ordering_paragraph()
@@ -212,50 +208,35 @@ class TestRowDeliveredOrdering:
         assert "the cap of 1 attempt per `row:<N>:<sha>`" in _ordering_paragraph()
 
 
-class TestCheckpoint1NoAlternate:
-    def test_paragraph_sits_after_the_mismatch_sub_case(self) -> None:
-        section = _checkpoint1_section()
-        assert section.index("**Fingerprint mismatch sub-case (#2102).**") < (
-            section.index(_NO_ALTERNATE)
-        )
-
-    def test_alternate_does_not_apply_to_a_row_delivery(self) -> None:
-        section = _checkpoint1_section()
-        window = _norm(_after(section, _NO_ALTERNATE, span=1400))
-        assert "only exact equality of `draft_fp` and `plan_approved_fingerprint`" in (
-            window
-        )
-        assert "never tolerated as advisory-only drift" in window
-        assert "a row resolution is not an operator-authority comment" in window
-
-
 class TestStep1cRowEntries:
     def test_pm_reviewer_ticket_block_carries_row_entries(self) -> None:
         assert "## Operator resolutions recorded on the dev-queue row (binding)" in (
             _plan()
         )
 
-    def test_appendix_step_3b_lists_row_candidates(self) -> None:
+    def test_appendix_step_3_lists_row_candidates(self) -> None:
         window = _norm(
             _after(
                 _appendix("plan"),
-                "3b. **Row-delivered candidates (#2702).**",
+                "3. **Row-delivered candidates.**",
                 span=700,
             )
         )
         assert "queue_metadata.operator_resolutions" in window
-        assert "exempt from the provenance gate" in window
+        assert "provenance gate" not in window
 
 
 class TestAuthoritySentence:
-    def test_two_things_still_named_and_row_added(self) -> None:
-        content = _cmd("auto-dev.md")
-        window = _norm(
-            _after(content, "Exactly two things carry operator authority", span=1600)
+    def test_one_binding_comment_and_the_row_are_named(self) -> None:
+        content = _norm(CONTRACT_DOC.read_text(encoding="utf-8"))
+        assert "Exactly two things carry operator authority" not in content
+        window = _after(
+            content,
+            "The `<!-- auto-dev-preflight-resolutions -->` comment is the"
+            " `/harden-ticket` resolutions channel",
+            span=1000,
         )
-        assert "unmarked comment written by a human" in window
-        assert "<!-- auto-dev-preflight-resolutions -->" in window
         assert "deliberately binding" in window
-        assert "queue_metadata.operator_resolutions" in window
+        assert "`queue_metadata.operator_resolutions` is not a comment" in window
+        assert "the row wins point by point" in window
         assert "<!-- cw-agent-authored -->" in window
-        assert "agent analysis for every other purpose" in window

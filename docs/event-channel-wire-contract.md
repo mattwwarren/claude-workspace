@@ -48,9 +48,21 @@ own log and its own offset space: `cw-pr-events`, `cw-queue-events` and
   before the connect is sent, whatever the consumer asks for.
 - `client_id` on the SSE URL is ignored by all three servers. The stdio proxies
   do not send it.
-- The servers keep no per-consumer state. There is no acknowledgement endpoint
-  and no cursor file. A consumer that needs an old record reads
+- `cw-operator` only (#3979): `?connection_id=<id>` on `/sse/operator/` names
+  the connection's entry in the subscription registry. It selects no backlog:
+  the connection is still live only. Without it the stream is unfiltered.
+- The servers keep no per-consumer delivery state. There is no acknowledgement
+  endpoint and no cursor file. The `cw-operator` subscription registry is the
+  one per-consumer state: an in-memory scope and marks per connection, dropped
+  when the connection ends. A consumer that needs an old record reads
   current state at its source (`cw dev-queue`, the PR, the ticket).
+- A `cw-operator` connection with an id is sent nothing until its first
+  registration is answered; records broadcast meanwhile are held, then
+  filtered against the result. Because the server filters per connection, the
+  offsets one connection sees are not contiguous. A push to it can differ from
+  the record on disk: `peer_marks` may be added, and a
+  `session.needs_attention.digest` keeps only the entries in scope, with
+  `count` and `title` recomputed.
 - Sending a notification is not evidence that the consumer completed anything.
 
 ## Delivery guarantees
@@ -74,8 +86,12 @@ connection and retries it when the link fails. Its behaviour:
   the next successful connect. Each is sent as an error-level log push and then a
   channel push, with `event` `upstream_disconnected` or `upstream_reconnected`. The
   notices wait for the client's `initialized`.
-- Every attempt dials the same bare `sse_path`. There is no query string, so the
-  connection is live only, including when the first attempt failed.
+- Every attempt dials the same `sse_path`. The `cw-pr-events` and
+  `cw-queue-events` proxies send no query string; the `cw-operator` proxy sends
+  only its fixed `connection_id`, which selects no backlog. Every connection is
+  live only, including when the first attempt failed.
+- The `cw-operator` proxy registers its subscription on every connect, after
+  `initialized` and before the recovery notice and the first relayed item.
 - The recovery notice says that events from the gap were not replayed and may not
   have been sent. The gap is neither promised nor denied:
   - A session that connects after a broadcast is never sent it. It is not pushed

@@ -7,14 +7,16 @@ import re
 import subprocess as _sp
 from typing import TYPE_CHECKING, Any
 
-from cw.gh.probes import current_gh_login
-from cw.gh.runner import _POST_COMMENT_TIMEOUT_SECONDS, FETCH_COMMENTS_TIMEOUT
+from cw.gh.runner import _POST_COMMENT_TIMEOUT_SECONDS
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
 _PLAN_MARKER = "<!-- plan-spec-reviewed"
+_PLAN_SOUNDNESS_MARKER = "<!-- plan-soundness-reviewed"
+#: The marker of a pre-flight resolutions comment or ticket-body section.
+RESOLUTIONS_MARKER = "<!-- auto-dev-preflight-resolutions -->"
 
 
 # Provenance marker appended to every tracker comment this module posts
@@ -23,11 +25,15 @@ _PLAN_MARKER = "<!-- plan-spec-reviewed"
 # operator typed -- a later stage read exactly such a comment as a binding
 # operator directive and exited on an invented blocker reason. Every comment
 # written through post_issue_comment therefore carries this marker unless the
-# caller is relaying a decision the operator made themselves (today only
-# `cw dev-queue approve --post-marker`, which passes operator_authored=True).
-# The consumer-side trust rule lives in .claude/commands/auto-dev.md
-# ("Comment provenance rule"); this constant is the machine-readable half.
+# caller passes operator_authored=True, and so does every comment an operator
+# command prints for its caller to post (approve, resolve, review settle).
+# The consumer-side trust rule lives in docs/headless-contract.md section 14
+# ("Comment provenance"); this constant is the machine-readable half.
 AGENT_COMMENT_MARKER = "<!-- cw-agent-authored -->"
+#: The start of the audit comment ``cw dev-queue approve`` prints, with or
+#: without a draft fingerprint. It records an approval; it is not one. An older
+#: cw posted it without the agent marker, so the prefix is still checked.
+PLAN_APPROVED_AUDIT_PREFIX = "<!-- auto-dev-plan-approved"
 #: The header of the comment a park posts with blocking review findings: the
 #: REVIEW park saves its body for a regressed IMPL (#3762) and the codex PLAN
 #: revision cycle posts one on exhaustion (#3464).
@@ -41,11 +47,15 @@ PIPELINE_FIXED_HEADERS = (
     BLOCKING_FINDINGS_HEADER,
     "## Operator-Actionable Review Findings",
 )
+#: The ``(part i of n)`` label ``cw.tracker_post.wrap_part`` puts first in a split.
+_PART_LABEL = re.compile(r"\(part (?P<index>[0-9]+) of (?P<total>[0-9]+)\)\n\n")
+#: Launches of the issue-association lookup: the first, and one retry.
+_ASSOCIATION_ATTEMPTS = 2
 # Fail-closed fallback for a comment that carries no marker but says in its own
 # text that an agent wrote or relayed it (#2617: an orchestrator relayed operator
 # words through the tracker MCP, unmarked). The phrase set is closed and narrow;
-# the prose list in .claude/commands/auto-dev.md "Comment provenance rule" is
-# drift-guarded against it. Bare "on behalf of the user" is excluded on purpose.
+# the prose list in docs/headless-contract.md section 14 is drift-guarded
+# against it. Bare "on behalf of the user" is excluded on purpose.
 _AGENT_NOUN = r"(?:(?:an?|the)\s+)?(?:orchestrator|agent|assistant|claude|ai)\b"
 _OPERATOR_S = "operator(?:['\u2019]s)?"
 _SELF_DISCLOSURE_RE = re.compile(
@@ -68,9 +78,14 @@ def _fetch_issue_json(
     ticket_id: str, fields: str, timeout: int, cwd: Path | None
 ) -> dict[str, Any] | None:
     """Run ``gh issue view`` and return its JSON object, or None on failure."""
+    return _gh_json(["issue", "view", ticket_id, "--json", fields], timeout, cwd)
+
+
+def _gh_json(args: list[str], timeout: int, cwd: Path | None) -> dict[str, Any] | None:
+    """Run ``gh`` with *args* and return its JSON object, or None on failure."""
     try:
         result = _sp.run(
-            ["gh", "issue", "view", ticket_id, "--json", fields],
+            ["gh", *args],
             capture_output=True,
             text=True,
             check=False,
@@ -99,8 +114,7 @@ def fetch_issue_comments(
     ``post_issue_comment``'s cwd contract (GitHub #1269/#1279/#1419).
 
     Public since #1730: the codex review backend inlines the live comment
-    thread into every reviewer prompt, so this is no longer a module-private
-    helper of ``fetch_approved_plan_comment``. Behavior is unchanged.
+    thread into every reviewer prompt.
     """
     data = _fetch_issue_json(ticket_id, "comments", timeout, cwd)
     if data is None:
@@ -173,10 +187,44 @@ def fetch_issue_state(
     return state if isinstance(state, str) else None
 
 
-def _comment_has_marker(comment: dict[str, Any]) -> bool:
-    """Return True if *comment*'s body contains the plan-review marker."""
-    body = comment.get("body", "")
-    return isinstance(body, str) and _PLAN_MARKER in body
+def fetch_issue_author_association(
+    ticket_id: str, timeout: int, *, cwd: Path | None = None
+) -> str | None:
+    """Return the issue author's ``author_association``, or None when unknown.
+
+    ``gh issue view --json`` has no such field, so this reads the REST issue
+    object; ``gh`` fills ``{owner}/{repo}`` from *cwd*'s repository, the one
+    ``gh issue view`` reads there. Same *cwd* contract as
+    :func:`fetch_issue_comments`. One failed call would leave a trusted body
+    unbound, so any outcome without a string value is tried once more.
+    """
+    args = ["api", f"repos/{{owner}}/{{repo}}/issues/{ticket_id}"]
+    for _ in range(_ASSOCIATION_ATTEMPTS):
+        data = _gh_json(args, timeout, cwd)
+        association = None if data is None else data.get("author_association")
+        if isinstance(association, str):
+            return association
+    return None
+
+
+def unlabelled(body: str) -> tuple[str, int, int]:
+    """``(text, index, total)``: the body past its part label; unlabelled is 1 of 1."""
+    text = body.lstrip()
+    match = _PART_LABEL.match(text)
+    if match is None:
+        return text, 1, 1
+    return text[match.end() :], int(match["index"]), int(match["total"])
+
+
+def has_pipeline_header(body: str) -> bool:
+    """A pipeline fixed header, with an optional ``(part i of N)`` label stripped."""
+    text, _, _ = unlabelled(body)
+    return text.startswith(PIPELINE_FIXED_HEADERS)
+
+
+def is_plan_of_record(body: str) -> bool:
+    """Either sign-off marker: a plan a session posted, never an operator's words."""
+    return _PLAN_MARKER in body or _PLAN_SOUNDNESS_MARKER in body
 
 
 def is_agent_authored(body: str) -> bool:
@@ -190,56 +238,6 @@ def is_agent_authored(body: str) -> bool:
     comment direct anything". Callers own the trust decision.
     """
     return AGENT_COMMENT_MARKER in body or _SELF_DISCLOSURE_RE.search(body) is not None
-
-
-def fetch_approved_plan_comment(
-    ticket_id: str,
-    *,
-    timeout: int = FETCH_COMMENTS_TIMEOUT,
-    cwd: Path | None = None,
-) -> str | None:
-    """Return the body of the latest approved plan comment on a GitHub issue.
-
-    *cwd* is the repository directory the comments fetch runs in; ``gh``
-    resolves the issue against that repo's remote. ``None`` is the ambient
-    working directory, which is only correct on a single-client host: callers
-    that know the ticket's client MUST pass its repo path (#2884, same bug
-    class as #2798). The identity lookup stays unscoped -- ``gh api user`` is
-    a per-user fact, not a per-repo one (GitHub #1269 R3).
-
-    Scans issue comments in reverse order (newest first) for the first one
-    containing the ``<!-- plan-spec-reviewed`` marker written by auto-dev-plan
-    AND authored by the currently-authenticated ``gh`` identity. A
-    marker-bearing comment from any other commenter is skipped (not
-    scan-terminating) — it does not count as "no reviewed plan," it simply
-    isn't authoritative, so scanning continues for an older trusted match.
-
-    Returns None when:
-    - gh binary is absent or returns an error
-    - the response cannot be parsed
-    - no comment carries the plan marker (Stage 1 not yet complete)
-    - no marker-bearing comment is authored by the currently-authenticated
-      ``gh`` identity, or that identity cannot be resolved (fail-closed)
-    """
-    comments = fetch_issue_comments(ticket_id, timeout, cwd=cwd)
-    if comments is None:
-        return None
-
-    if not any(_comment_has_marker(c) for c in comments):
-        return None
-
-    trusted_login = current_gh_login(timeout=timeout)
-    if trusted_login is None:
-        return None
-
-    for comment in reversed(comments):
-        body = comment.get("body", "")
-        if not (isinstance(body, str) and _comment_has_marker(comment)):
-            continue
-        author = comment.get("author")
-        if isinstance(author, dict) and author.get("login") == trusted_login:
-            return body
-    return None
 
 
 def post_issue_comment(

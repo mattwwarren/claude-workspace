@@ -14,14 +14,26 @@ Finally it pins the coverage wiring (#2249): the unit run measures both
 `src/cw` and `.claude/scripts`, each tree has its own floor (never one blended
 figure), and CI, the pre-push hook and CLAUDE.md gate 10 agree on both.
 
-It also pins the platform split: the full gate suite runs on Linux only, and
-the `test-macos` job runs just the `platform_sensitive` subset plus the
-integration tests, without coverage, on pull requests only. A new PR push
-cancels the PR's in-flight run; runs on `main` are never cancelled.
+It also pins that every job here runs on Linux: the macOS portability smoke suite
+runs weekly in `macos-weekly.yml` (#4553, `tests/test_macos_weekly_workflow.py`).
+A new PR push cancels the PR's in-flight run. Runs on `main` get one concurrency
+group per commit (#4349): a shared group would let a newer merge cancel a pending
+run, and Release Tag tags only a commit whose CI run succeeded.
+
+The unit shards write coverage data only and `test` writes the XML report
+(#4349, #4540). The floors step prints the one coverage table per source tree,
+listing only files below 100%.
+
+The Ubuntu unit suite runs as four shards (#4327, #4540), with the integration
+tests on shard 1. `test` must fail unless every Ubuntu job succeeded, the shards
+partition the suite, and the combined coverage gets the same floors and patch
+gate as a single run.
 """
 
 from __future__ import annotations
 
+import fnmatch
+import os
 import re
 import shlex
 import subprocess
@@ -34,8 +46,10 @@ import pytest
 import yaml
 
 from cw.codex_review._context import _load_claude_md_quality_gates
+from tests._ci_shard_plugin import NUM_SHARDS_OPT, REPORT_OPT, SHARD_INDEX_OPT
 from tests._shared.git_repos import _clean_git_env
 from tests._shared.workflow_text import _bash_fences, _load_workflow
+from tests._tool_fakes import shim_env, write_bin_stub
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -46,6 +60,10 @@ WORKFLOWS_DIR = ROOT / ".github" / "workflows"
 PRE_COMMIT_CONFIG = ROOT / ".pre-commit-config.yaml"
 
 JOB_ID = "test"
+GATES_JOB_ID = "test-gates"
+UNIT_JOB_ID = "test-unit"
+UBUNTU_JOB_IDS = (GATES_JOB_ID, UNIT_JOB_ID, JOB_ID)
+COMBINE_STEP_NAME = "Combine shard coverage"
 # The nightly ceiling, far below GitHub's 360-minute default.
 MAX_JOB_TIMEOUT_MINUTES = 30
 FREEZE_STEP_NAME = "Freeze released CHANGELOG sections"
@@ -55,6 +73,10 @@ REQUIRE_TAGS = "--require-tags"
 ACTIONLINT_HOOK_ID = "actionlint"
 ACTIONLINT_REPO = "https://github.com/rhysd/actionlint"
 PINNED_REV = re.compile(r"v\d+\.\d+\.\d+")
+# Shape only, so a later shellcheck bump needs no test edit.
+PINNED_SHELLCHECK = re.compile(
+    r"github\.com/wasilibs/go-shellcheck/cmd/shellcheck@v\d+\.\d+\.\d+"
+)
 PRE_COMMIT_STEP_NAME = "Validate pre-commit hook config"
 DIFF_COVER_HOOK_ID = "diff-cover"
 # Stage names under which a hook fires on `git commit`.
@@ -62,19 +84,18 @@ COMMIT_STAGES = {"pre-commit", "commit"}
 # `uv run --extra mcp pytest ...`: the tokens right after `uv run`.
 MCP_PYTEST_PREFIX = ["--extra", "mcp", "pytest"]
 UNIT_STEP_NAME = "Test (unit) with coverage"
+INTEGRATION_STEP_NAME = "Test (integration)"
 FLOORS_STEP_NAME = "Coverage floors (per source tree)"
 UBUNTU = "ubuntu-latest"
-MACOS_JOB_ID = "test-macos"
-MACOS_RUNNER = "macos-latest"
-# The check name the old macOS matrix leg reported; branch protection requires it.
-MACOS_CHECK_NAME = "test (macos-latest, 3.13)"
-PLATFORM_MARKER = "platform_sensitive"
-MACOS_MARKER_EXPR = f"{PLATFORM_MARKER} or integration"
+# The required status check in the `main` ruleset.
+UBUNTU_CHECK_NAME = "test (ubuntu-latest, 3.13)"
 PYPROJECT = ROOT / "pyproject.toml"
 PR_ONLY_IF = "github.event_name == 'pull_request'"
-CONCURRENCY_GROUP = "ci-${{ github.ref }}"
+CONCURRENCY_GROUP = (
+    "ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}"
+)
 CANCEL_PR_ONLY = "${{ github.event_name == 'pull_request' }}"
-TESTS_DIR = ROOT / "tests"
+STEP_SCRIPT_TIMEOUT_SECONDS = 30
 PATCH_STEP_NAME = "Patch coverage (diff-cover vs origin/main)"
 CLAUDE_MD = ROOT / "CLAUDE.md"
 # `--cov=` targets every coverage-measuring pytest run must carry (#2249).
@@ -85,6 +106,8 @@ DIFF_COVER_COMMAND = (
     "uv run diff-cover coverage.xml --compare-branch=origin/main --fail-under=90"
 )
 COV_FLAG = "--cov="
+COV_REPORT_FLAG = "--cov-report="
+INTEGRATION_FILES_FLAG = "--integration-files="
 INCLUDE_FLAG = "--include="
 FAIL_UNDER_FLAG = "--fail-under="
 COVERAGE_REPORT_PREFIX = ["uv", "run", "coverage", "report"]
@@ -94,16 +117,16 @@ FENCE_COV_TARGET = re.compile(r"--cov=(\S+)")
 DEV_BLOCK_COVERAGE_PREFIX = "uv run pytest tests/ --cov="
 
 
-def _steps() -> list[dict[str, Any]]:
-    steps: list[dict[str, Any]] = _load_workflow(CI_WORKFLOW)["jobs"][JOB_ID]["steps"]
+def _steps(job_id: str = JOB_ID) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = _load_workflow(CI_WORKFLOW)["jobs"][job_id]["steps"]
     return steps
 
 
-def _checkout_step() -> dict[str, Any]:
-    for step in _steps():
+def _checkout_step(job_id: str = JOB_ID) -> dict[str, Any]:
+    for step in _steps(job_id):
         if str(step.get("uses", "")).startswith("actions/checkout@"):
             return step
-    message = "ci.yml has no actions/checkout step"
+    message = f"ci.yml job {job_id!r} has no actions/checkout step"
     raise AssertionError(message)
 
 
@@ -132,13 +155,13 @@ def _all_hooks() -> list[dict[str, Any]]:
 
 
 def test_ci_workflow_fetches_tags_and_requires_flag() -> None:
-    with_block = _checkout_step()["with"]
-    assert with_block["fetch-depth"] == 0
-    assert with_block["fetch-tags"] is True
+    # Every job that reads git history or tags needs them, the shards included.
+    for job_id in UBUNTU_JOB_IDS:
+        with_block = _checkout_step(job_id)["with"]
+        assert with_block["fetch-depth"] == 0, job_id
+        assert with_block["fetch-tags"] is True, job_id
 
-    freeze = [step for step in _steps() if step.get("name") == FREEZE_STEP_NAME]
-    assert len(freeze) == 1, f"expected one {FREEZE_STEP_NAME!r} step in ci.yml"
-    run = freeze[0]["run"]
+    run = _step(FREEZE_STEP_NAME, GATES_JOB_ID)["run"]
     assert SCRIPT in run
     assert REQUIRE_TAGS in run.split()
 
@@ -190,11 +213,14 @@ def test_every_ci_job_has_a_bounded_timeout() -> None:
                 violations.append(f"{path.name}:{job_id} timeout-minutes={timeout!r}")
 
     required = {
+        ("ci.yml", GATES_JOB_ID),
+        ("ci.yml", UNIT_JOB_ID),
         ("ci.yml", "test"),
-        ("ci.yml", MACOS_JOB_ID),
         ("ci.yml", "package-smoke"),
+        ("macos-weekly.yml", "test-macos"),
+        ("macos-weekly-report.yml", "report"),
     }
-    assert required <= seen, f"required ci.yml jobs missing: {sorted(required - seen)}"
+    assert required <= seen, f"required jobs missing: {sorted(required - seen)}"
     assert not violations, (
         "jobs without an integer timeout-minutes in "
         f"1..{MAX_JOB_TIMEOUT_MINUTES}: {violations}"
@@ -211,20 +237,27 @@ def test_pre_commit_declares_actionlint_from_pinned_upstream() -> None:
     assert [hook["id"] for hook in repo["hooks"]] == [ACTIONLINT_HOOK_ID]
 
 
+def test_actionlint_hook_pins_shellcheck() -> None:
+    """A host shellcheck of another version must not decide what the hook
+    reports: the pinned one is built into the hook environment (#4461)."""
+    dependencies = _hook(ACTIONLINT_HOOK_ID).get("additional_dependencies", [])
+    assert len(dependencies) == 1, dependencies
+    assert PINNED_SHELLCHECK.fullmatch(dependencies[0]), dependencies
+
+
 def test_ci_pre_commit_step_runs_actionlint() -> None:
     """CI has no dedicated actionlint step: the all-hooks pre-commit step runs
     it. Pin that the step still runs every hook and never skips this one."""
     assert _hook(ACTIONLINT_HOOK_ID)
-    steps = [step for step in _steps() if step.get("name") == PRE_COMMIT_STEP_NAME]
-    assert len(steps) == 1, f"expected one {PRE_COMMIT_STEP_NAME!r} step in ci.yml"
-    argv = steps[0]["run"].split()
+    step = _step(PRE_COMMIT_STEP_NAME, GATES_JOB_ID)
+    argv = step["run"].split()
     # `uv run pre-commit run ...`: the first `run` is uv's, so anchor on pre-commit.
     run_at = argv.index("pre-commit") + 1
     assert argv[run_at] == "run", argv
     assert "--all-files" in argv
     # A positional hook id after `run` would narrow the step to that one hook.
     assert all(arg.startswith("-") for arg in argv[run_at + 1 :]), argv
-    skipped = str(steps[0].get("env", {}).get("SKIP", "")).split(",")
+    skipped = str(step.get("env", {}).get("SKIP", "")).split(",")
     assert ACTIONLINT_HOOK_ID not in [name.strip() for name in skipped]
 
 
@@ -324,10 +357,10 @@ def test_claude_md_pre_push_is_opt_in() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _step(name: str) -> dict[str, Any]:
-    """The single ci.yml `test` job step named *name*."""
-    matches = [step for step in _steps() if step.get("name") == name]
-    assert len(matches) == 1, f"expected one {name!r} step in ci.yml, got {matches}"
+def _step(name: str, job_id: str = JOB_ID) -> dict[str, Any]:
+    """The single ci.yml step named *name* in *job_id* (default: `test`)."""
+    matches = [step for step in _steps(job_id) if step.get("name") == name]
+    assert len(matches) == 1, f"expected one {name!r} step in {job_id}, got {matches}"
     return matches[0]
 
 
@@ -364,9 +397,11 @@ def _claude_md_gate_fence() -> str:
 
 
 def test_unit_step_measures_both_trees_without_blended_floor() -> None:
-    argv = shlex.split(_step(UNIT_STEP_NAME)["run"])
+    argv = shlex.split(_step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"])
     assert _cov_targets(argv) == COV_TARGETS, argv
-    assert "--cov-report=xml" in argv
+    # Each shard writes data only: the XML and the floors come from the combined
+    # file in `test`, so the shard step suppresses every report (#4327).
+    assert _flag_values(argv, COV_REPORT_FLAG) == [""], argv
     assert not [arg for arg in argv if arg.startswith("--cov-fail-under")], (
         "a blended --cov-fail-under hides a src/cw regression behind the scripts "
         "tree; per-tree floors live in the floors step (#2249)"
@@ -375,18 +410,29 @@ def test_unit_step_measures_both_trees_without_blended_floor() -> None:
     assert argv[marker_at] == "not integration", argv
 
 
+def test_integration_step_reuses_unit_collection() -> None:
+    unit = shlex.split(_step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"])
+    integration = shlex.split(_step(INTEGRATION_STEP_NAME, UNIT_JOB_ID)["run"])
+    assert "tests/" in unit
+    assert _flag_values(unit, INTEGRATION_FILES_FLAG) == [
+        "$RUNNER_TEMP/integration.txt"
+    ]
+    assert "@$RUNNER_TEMP/integration.txt" in integration
+    assert "tests/" not in integration
+
+
 def test_ci_has_per_tree_coverage_floors_step() -> None:
     names = [step.get("name") for step in _steps()]
     assert names.count(FLOORS_STEP_NAME) == 1, names
     floors_at = names.index(FLOORS_STEP_NAME)
-    assert floors_at == names.index(UNIT_STEP_NAME) + 1, (
-        "the floors step must read `.coverage` right after the unit step"
+    assert floors_at == names.index(COMBINE_STEP_NAME) + 1, (
+        "the floors step must read the combined `.coverage` after the combine step"
     )
     assert floors_at < names.index(PATCH_STEP_NAME), names
     # The job is ubuntu-only, so no step needs an OS gate; one left behind
     # would mean the job grew a second OS again.
     assert "if" not in _step(FLOORS_STEP_NAME)
-    assert "if" not in _step(UNIT_STEP_NAME)
+    assert "if" not in _step(UNIT_STEP_NAME, UNIT_JOB_ID)
     assert _ci_floors() == EXPECTED_FLOORS
 
 
@@ -395,7 +441,7 @@ def test_ci_diff_cover_invocation_unchanged() -> None:
 
 
 def test_cov_targets_and_floors_agree_across_ci_hook_and_claude_md() -> None:
-    ci_targets = _cov_targets(shlex.split(_step(UNIT_STEP_NAME)["run"]))
+    ci_targets = _cov_targets(shlex.split(_step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"]))
     hook_invocations = _uv_run_pytest_argvs(_hook(DIFF_COVER_HOOK_ID)["entry"])
     assert len(hook_invocations) == 1, hook_invocations
     hook_targets = _cov_targets(hook_invocations[0])
@@ -432,7 +478,7 @@ def test_unit_runs_use_xdist_in_ci_hook_and_claude_md() -> None:
     # #3070: a serial unit run outgrew the 600s foreground cap that clamps every
     # gate. CI, the pre-push diff-cover hook and CLAUDE.md gate 10 must all run the
     # non-integration suite under xdist. Gate 11 (integration) stays serial.
-    ci_argv = shlex.split(_step(UNIT_STEP_NAME)["run"])
+    ci_argv = shlex.split(_step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"])
     hook_invocations = _uv_run_pytest_argvs(_hook(DIFF_COVER_HOOK_ID)["entry"])
     assert len(hook_invocations) == 1, hook_invocations
     fence = _claude_md_gate_fence().replace("\\\n", " ")
@@ -445,9 +491,9 @@ def test_unit_runs_use_xdist_in_ci_hook_and_claude_md() -> None:
         _xdist_workers(ci_argv)
         == _xdist_workers(hook_argv)
         == _xdist_workers(claude_argv)
-        == "auto"
+        == "logical"
     ), (ci_argv, hook_argv, claude_argv)
-    integration_argv = shlex.split(_step("Test (integration)")["run"])
+    integration_argv = shlex.split(_step(INTEGRATION_STEP_NAME, UNIT_JOB_ID)["run"])
     assert _xdist_workers(integration_argv) is None, integration_argv
 
 
@@ -464,16 +510,6 @@ def test_pre_push_diff_cover_hook_measures_scripts_tree() -> None:
 
 PROBE_RELPATH = ".claude/scripts/probe_script.py"
 PROBE_SOURCE = "x = 1\ny = 2\n"
-PROBE_DIFF = f"""\
-diff --git a/{PROBE_RELPATH} b/{PROBE_RELPATH}
-new file mode 100644
-index 0000000..1111111
---- /dev/null
-+++ b/{PROBE_RELPATH}
-@@ -0,0 +1,2 @@
-+x = 1
-+y = 2
-"""
 DIFF_COVER_FAIL_EXIT = 1
 
 
@@ -496,6 +532,51 @@ def _two_source_cobertura(repo: Path, hits: int) -> str:
     )
 
 
+def _new_file_diff(relpath: str, source: str) -> str:
+    lines = source.splitlines()
+    body = "".join(f"+{line}\n" for line in lines)
+    return (
+        f"diff --git a/{relpath} b/{relpath}\n"
+        "new file mode 100644\n"
+        "index 0000000..1111111\n"
+        "--- /dev/null\n"
+        f"+++ b/{relpath}\n"
+        f"@@ -0,0 +1,{len(lines)} @@\n"
+        f"{body}"
+    )
+
+
+def _assert_diff_cover_resolves(
+    repo: Path, xml_name: str, relpath: str, expected_exit: int
+) -> None:
+    """Patch-gate *relpath*, as a wholly new file, against *xml_name*."""
+    (repo / "change.diff").write_text(
+        _new_file_diff(relpath, (repo / relpath).read_text())
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "diff_cover.diff_cover_tool",
+            xml_name,
+            "--diff-file",
+            "change.diff",
+            "--fail-under=90",
+        ],
+        cwd=repo,
+        env=_clean_git_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == expected_exit, output
+    # Listed by path (covered or not), so the class resolved: not a vacuous pass.
+    assert relpath in result.stdout, output
+    assert "No lines with coverage information" not in output, output
+
+
 @pytest.mark.parametrize(("hits", "expected_exit"), [(1, 0), (0, DIFF_COVER_FAIL_EXIT)])
 def test_diff_cover_resolves_scripts_tree_path_from_two_source_xml(
     make_git_repo: Callable[..., Path], hits: int, expected_exit: int
@@ -511,34 +592,12 @@ def test_diff_cover_resolves_scripts_tree_path_from_two_source_xml(
     probe.parent.mkdir(parents=True)
     probe.write_text(PROBE_SOURCE)
     (repo / "cov.xml").write_text(_two_source_cobertura(repo, hits))
-    (repo / "change.diff").write_text(PROBE_DIFF)
 
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "diff_cover.diff_cover_tool",
-            "cov.xml",
-            "--diff-file",
-            "change.diff",
-            "--fail-under=90",
-        ],
-        cwd=repo,
-        env=_clean_git_env(),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    output = result.stdout + result.stderr
-    assert result.returncode == expected_exit, output
-    # Listed by path (covered or not), so the class resolved: not a vacuous pass.
-    assert PROBE_RELPATH in result.stdout, output
-    assert "No lines with coverage information" not in output, output
+    _assert_diff_cover_resolves(repo, "cov.xml", PROBE_RELPATH, expected_exit)
 
 
 # ---------------------------------------------------------------------------
-# Platform split: full suite on Linux, a platform_sensitive subset on macOS
+# Every CI job runs on Linux; macOS runs weekly in macos-weekly.yml (#4553)
 # ---------------------------------------------------------------------------
 
 
@@ -547,77 +606,76 @@ def _job(job_id: str) -> dict[str, Any]:
     return job
 
 
-def _macos_pytest_argv() -> list[str]:
-    """The single `uv run pytest` invocation of the macOS job."""
-    runs = [
-        shlex.split(step["run"])
-        for step in _job(MACOS_JOB_ID)["steps"]
-        if "pytest" in str(step.get("run", ""))
-    ]
-    assert len(runs) == 1, runs
-    return runs[0]
+def _run_step_script(
+    script: str, *, cwd: Path, env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run a step's literal `run` script the way GitHub Actions does."""
+    return subprocess.run(
+        # `-e` without pipefail: the shell GitHub Actions gives these steps.
+        ["/bin/bash", "--noprofile", "--norc", "-e", "-c", script],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=STEP_SCRIPT_TIMEOUT_SECONDS,
+    )
 
 
-def test_full_suite_job_runs_on_ubuntu_only() -> None:
-    """The 10x-billed macOS runner must not re-run the platform-independent
-    gates; the one-entry matrix keeps the `test (ubuntu-latest, 3.13)` check
-    name that branch protection may require."""
-    matrix = _job(JOB_ID)["strategy"]["matrix"]
-    assert matrix["os"] == [UBUNTU]
-    assert "matrix.os" not in CI_WORKFLOW.read_text().replace(
-        "runs-on: ${{ matrix.os }}", ""
-    ), "a step still branches on matrix.os"
+def test_every_ci_job_runs_on_ubuntu() -> None:
+    """A pull request waits on no macOS runner. The required
+    `test (ubuntu-latest, 3.13)` check is a plain job with an explicit name, not
+    a matrix leg that a new entry could rename."""
+    jobs = _load_workflow(CI_WORKFLOW)["jobs"]
+    assert {job_id: job["runs-on"] for job_id, job in jobs.items()} == dict.fromkeys(
+        (*UBUNTU_JOB_IDS, PACKAGE_SMOKE_JOB_ID), UBUNTU
+    )
+    assert "strategy" not in _job(JOB_ID)
+    assert _job(JOB_ID)["name"] == UBUNTU_CHECK_NAME
 
 
-def test_macos_job_runs_only_the_platform_subset_without_coverage() -> None:
-    job = _job(MACOS_JOB_ID)
-    assert job["runs-on"] == MACOS_RUNNER
-    assert job["name"] == MACOS_CHECK_NAME
-    argv = _macos_pytest_argv()
-    marker_at = argv.index("-m") + 1
-    assert argv[marker_at] == MACOS_MARKER_EXPR, argv
-    assert not [arg for arg in argv if arg.startswith("--cov")], argv
+def test_linux_jobs_run_on_main_and_test_always_reports() -> None:
+    # The Linux jobs also run on `main`: they are the only check of the merged
+    # result when the branch was behind `main` at merge time.
+    for job_id in (GATES_JOB_ID, UNIT_JOB_ID):
+        assert "if" not in _job(job_id), job_id
+    # `test` runs even when a needed job failed, so it reports red instead of
+    # being skipped (a skipped required check passes branch protection).
+    assert _job(JOB_ID)["if"] == "always()"
 
 
-def test_macos_job_runs_on_pull_requests_only() -> None:
-    """The squash merge's push to `main` carries code the PR already ran here."""
-    assert _job(MACOS_JOB_ID)["if"] == PR_ONLY_IF
-    # The full Linux job still runs on `main`: it is the only check of the
-    # merged result when the branch was behind `main` at merge time.
-    assert "if" not in _job(JOB_ID)
-
-
-def test_ci_cancels_superseded_pr_runs_but_never_main() -> None:
+def test_ci_cancels_superseded_pr_runs_and_keys_main_runs_per_commit() -> None:
+    """A shared `main` group lets a newer merge cancel a pending run, even with
+    `cancel-in-progress: false` (#4349), so `main` gets one group per SHA."""
     concurrency = _load_workflow(CI_WORKFLOW)["concurrency"]
     assert concurrency["group"] == CONCURRENCY_GROUP
     assert concurrency["cancel-in-progress"] == CANCEL_PR_ONLY
 
 
-def test_macos_job_installs_from_the_locked_lockfile() -> None:
-    """With no `uv lock --check` in this job, `--locked` is what stops a stale
-    lock from being silently re-resolved on the macOS runner."""
-    syncs = [
-        str(step["run"])
-        for step in _job(MACOS_JOB_ID)["steps"]
-        if str(step.get("run", "")).startswith("uv sync")
-    ]
-    assert len(syncs) == 1, syncs
-    assert "--locked" in syncs[0].split()
-    assert "--extra" in syncs[0].split()
+def test_unit_step_prints_no_coverage_table() -> None:
+    """The floors step prints the only tables (#4349); a shard prints none and
+    writes no XML, because its own figures cover a quarter of the suite."""
+    argv = shlex.split(_step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"])
+    assert _flag_values(argv, COV_REPORT_FLAG) == [""]
+    assert "--cov-report" not in argv
 
 
-def test_platform_marker_is_registered_and_applied() -> None:
-    """An unregistered marker only warns, and an unapplied one selects nothing,
-    so the macOS job would pass green having run no platform tests."""
-    pytest_config = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
-    markers: list[str] = pytest_config["tool"]["pytest"]["ini_options"]["markers"]
-    assert any(m.startswith(f"{PLATFORM_MARKER}:") for m in markers), markers
-    marked = [
-        path.name
-        for path in TESTS_DIR.glob("test_*.py")
-        if f"pytest.mark.{PLATFORM_MARKER}" in path.read_text(encoding="utf-8")
+def test_coverage_report_skips_fully_covered_files() -> None:
+    pyproject = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    assert pyproject["tool"]["coverage"]["report"]["skip_covered"] is True
+
+
+def test_integration_step_is_not_verbose() -> None:
+    """`addopts` adds no verbosity, so no `-v` in the step or in the config
+    means no per-test PASSED lines in the log (#4349)."""
+    pyproject = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    argv = shlex.split(_step(INTEGRATION_STEP_NAME, UNIT_JOB_ID)["run"])
+    flags = [*argv, *pyproject["tool"]["pytest"]["ini_options"].get("addopts", [])]
+    verbose = [
+        flag for flag in flags if flag == "--verbose" or re.fullmatch(r"-v+", flag)
     ]
-    assert marked, f"no test file carries pytest.mark.{PLATFORM_MARKER}"
+    assert verbose == []
+    assert argv[argv.index("-m") + 1] == "integration"
 
 
 # ---------------------------------------------------------------------------
@@ -662,15 +720,374 @@ def test_merge_freeze_step_run_is_injection_free_and_fails_open() -> None:
 
 
 def test_existing_freeze_step_keeps_require_tags_without_merge_into() -> None:
-    freeze = [s for s in _steps() if s.get("name") == FREEZE_STEP_NAME]
-    assert len(freeze) == 1
-    tokens = freeze[0]["run"].split()
+    tokens = _step(FREEZE_STEP_NAME, GATES_JOB_ID)["run"].split()
 
     assert REQUIRE_TAGS in tokens
     assert "--merge-into" not in tokens
 
 
-def test_macos_job_has_no_merge_freeze_step() -> None:
-    names = [s.get("name") for s in _job(MACOS_JOB_ID)["steps"]]
+# ---------------------------------------------------------------------------
+# #4461: package-smoke steps capture their producer, then grep a here-string
+# ---------------------------------------------------------------------------
 
-    assert MERGE_FREEZE_STEP_NAME not in names
+PACKAGE_SMOKE_JOB_ID = "package-smoke"
+# Stands in for `unzip` or `cw`: prints the test's text, exits with its status.
+PRODUCER_STUB = """#!/bin/sh
+printf '%s\\n' "$STUB_OUTPUT"
+exit "$STUB_EXIT"
+"""
+COMMANDS_IN_WHEEL = "cw/data/commands"
+# (step name, producer the step runs, text the step greps for)
+SMOKE_STEPS = [
+    *(
+        (
+            f"Smoke test - {label} command doc packaged",
+            "unzip",
+            f"{COMMANDS_IN_WHEEL}/{doc}.md",
+        )
+        for label, doc in (
+            ("plan", "auto-dev-plan"),
+            ("impl", "auto-dev-impl"),
+            ("finalize", "auto-dev-finalize"),
+            ("prep-pr", "prep-pr"),
+        )
+    ),
+    ("Smoke test - guide data file", "cw", "orchestrating a sprint"),
+]
+
+
+def _run_smoke_step(
+    tmp_path: Path, name: str, tool: str, *, output: str, producer_exit: int
+) -> subprocess.CompletedProcess[str]:
+    """Run the literal `run` script of a package-smoke step, *tool* stubbed."""
+    scripts = [
+        step["run"]
+        for step in _job(PACKAGE_SMOKE_JOB_ID)["steps"]
+        if step.get("name") == name
+    ]
+    assert len(scripts) == 1, f"expected one {name!r} step, got {scripts}"
+    fake_bin = write_bin_stub(tmp_path, tool, PRODUCER_STUB)
+    return _run_step_script(
+        scripts[0],
+        cwd=tmp_path,
+        env=shim_env(fake_bin, STUB_OUTPUT=output, STUB_EXIT=str(producer_exit)),
+    )
+
+
+@pytest.mark.parametrize(("name", "tool", "pattern"), SMOKE_STEPS)
+def test_smoke_step_passes_when_the_pattern_is_present(
+    tmp_path: Path, name: str, tool: str, pattern: str
+) -> None:
+    result = _run_smoke_step(
+        tmp_path, name, tool, output=f"before {pattern} after", producer_exit=0
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(("name", "tool", "pattern"), SMOKE_STEPS)
+def test_smoke_step_fails_when_the_pattern_is_absent(
+    tmp_path: Path, name: str, tool: str, pattern: str
+) -> None:
+    result = _run_smoke_step(
+        tmp_path, name, tool, output="unrelated listing", producer_exit=0
+    )
+    assert result.returncode != 0, f"{pattern!r} was absent: {result.stderr}"
+
+
+@pytest.mark.parametrize(("name", "tool", "pattern"), SMOKE_STEPS)
+def test_smoke_step_fails_when_the_producer_fails(
+    tmp_path: Path, name: str, tool: str, pattern: str
+) -> None:
+    """A pipe into grep would mask this status; the capture keeps it."""
+    result = _run_smoke_step(tmp_path, name, tool, output=pattern, producer_exit=1)
+    assert result.returncode != 0, result.stderr
+
+
+DOCS_CHECK_STEP_NAME = "Smoke test - operator docs match the installed wheel"
+
+
+def test_operator_docs_check_runs_with_the_wheels_interpreter() -> None:
+    """After the wheel install, before install.sh replaces that install (#4425)."""
+    steps = _job(PACKAGE_SMOKE_JOB_ID)["steps"]
+    names = [step.get("name") for step in steps]
+    position = names.index(DOCS_CHECK_STEP_NAME)
+    install_sh = next(
+        index
+        for index, step in enumerate(steps)
+        if "scripts/install.sh" in step.get("run", "")
+    )
+
+    assert names.index("Install wheel into clean env") < position < install_sh
+    assert steps[position]["run"].split() == [
+        '"$(uv',
+        "tool",
+        'dir)/claude-workspace/bin/python"',
+        "scripts/inventory_cw_usage.py",
+        "check",
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Unit suite sharded across four runners, combined in `test` (#4327, #4540)
+# ---------------------------------------------------------------------------
+
+AGGREGATE_STEP_NAME = "Require every Ubuntu job to have succeeded"
+PARTITION_STEP_NAME = "Check the shards partition the unit suite"
+DOWNLOAD_STEP_NAME = "Download unit shard data"
+COLLECT_STEP_NAME = "Collect shard coverage"
+UPLOAD_STEP_NAME = "Upload shard data"
+NUM_UNIT_SHARDS = 4
+SHARD_EXPR = "${{ matrix.shard }}"
+JOB_TOTAL_EXPR = "${{ strategy.job-total }}"
+# GitHub expressions in a `run:` are not shell; a stand-in keeps shlex honest.
+GITHUB_EXPR = re.compile(r"\$\{\{[^}]*\}\}")
+# Flags the unit step passes as `--flag value`, so each consumes the next token.
+SHARD_VALUE_FLAGS = (SHARD_INDEX_OPT, NUM_SHARDS_OPT)
+# Every option the shard plugin registers: none belongs outside the unit step.
+SHARD_FLAGS = (*SHARD_VALUE_FLAGS, REPORT_OPT)
+
+
+def test_test_job_needs_every_ubuntu_job() -> None:
+    """A future Ubuntu job must not be left out of the required check's `needs`."""
+    needs = set(_job(JOB_ID)["needs"])
+    all_job_ids = set(_load_workflow(CI_WORKFLOW)["jobs"])
+    assert needs == all_job_ids - {JOB_ID, PACKAGE_SMOKE_JOB_ID}
+    assert needs == {GATES_JOB_ID, UNIT_JOB_ID}
+
+
+def test_nothing_in_ci_continues_on_error() -> None:
+    """A tolerated failure leaves the job `success`, which `needs` cannot see."""
+    assert "continue-on-error" not in CI_WORKFLOW.read_text(encoding="utf-8")
+
+
+def test_aggregate_step_is_first_and_reads_only_needs_results() -> None:
+    first = _steps()[0]
+    assert first["name"] == AGGREGATE_STEP_NAME
+    assert "if" not in first
+    assert first["env"] == {"NEEDS_RESULTS": "${{ join(needs.*.result, ' ') }}"}
+
+
+@pytest.mark.parametrize(
+    ("results", "should_pass"),
+    [
+        ("success success", True),
+        ("failure success", False),
+        ("success failure", False),
+        ("cancelled success", False),
+        ("success cancelled", False),
+        ("skipped success", False),
+        ("success skipped", False),
+        ("", False),
+    ],
+)
+def test_aggregate_step_exit_status(
+    tmp_path: Path, results: str, should_pass: bool
+) -> None:
+    """Runs the literal step body, so a skipped or cancelled needed job is red."""
+    result = _run_step_script(
+        _steps()[0]["run"],
+        cwd=tmp_path,
+        env={"PATH": os.environ.get("PATH", ""), "NEEDS_RESULTS": results},
+    )
+    assert (result.returncode == 0) is should_pass, result.stdout + result.stderr
+
+
+def test_unit_matrix_shards_are_contiguous_and_all_run() -> None:
+    strategy = _job(UNIT_JOB_ID)["strategy"]
+    assert strategy["fail-fast"] is False
+    assert strategy["matrix"] == {"shard": list(range(1, NUM_UNIT_SHARDS + 1))}
+    run = _step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"]
+    assert f"{NUM_SHARDS_OPT} {JOB_TOTAL_EXPR}" in run
+    assert f"{SHARD_INDEX_OPT} {SHARD_EXPR}" in run
+
+
+def _resolved_argv(run: str) -> list[str]:
+    """Shell tokens of a `run:` with GitHub expressions replaced by a stand-in."""
+    return shlex.split(GITHUB_EXPR.sub("N", run))
+
+
+def test_unit_argv_without_shard_and_coverage_flags_is_the_plain_suite() -> None:
+    argv = _resolved_argv(_step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"])
+    plain: list[str] = []
+    skip_next = False
+    for arg in argv:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg in SHARD_VALUE_FLAGS:
+            skip_next = True
+            continue
+        if arg.startswith((REPORT_OPT, "--cov", INTEGRATION_FILES_FLAG)):
+            continue
+        plain.append(arg)
+    assert plain == [
+        "uv",
+        "run",
+        "pytest",
+        "tests/",
+        "-n",
+        "logical",
+        "--tb=short",
+        "-m",
+        "not integration",
+    ], plain
+
+
+def test_integration_step_runs_on_shard_one_after_the_unit_step() -> None:
+    """The unit step writes the module list on the same runner, so the step must
+    follow it; a condition no matrix entry meets would drop the tests silently."""
+    step = _step(INTEGRATION_STEP_NAME, UNIT_JOB_ID)
+    assert step["if"] == "matrix.shard == 1"
+    assert 1 in _job(UNIT_JOB_ID)["strategy"]["matrix"]["shard"]
+    names = [entry.get("name") for entry in _steps(UNIT_JOB_ID)]
+    assert names.index(UNIT_STEP_NAME) < names.index(INTEGRATION_STEP_NAME)
+
+
+def test_shard_flags_appear_only_in_the_unit_step() -> None:
+    runs = {
+        INTEGRATION_STEP_NAME: _step(INTEGRATION_STEP_NAME, UNIT_JOB_ID)["run"],
+        PARTITION_STEP_NAME: _step(PARTITION_STEP_NAME)["run"],
+    }
+    for label, run in runs.items():
+        # A substring match covers both `--flag value` and `--flag=value`.
+        assert not any(flag in run for flag in SHARD_FLAGS), (label, run)
+
+
+def test_shard_upload_is_strict_and_the_download_pattern_matches_it() -> None:
+    collect = _step(COLLECT_STEP_NAME, UNIT_JOB_ID)["run"]
+    assert collect == f"mv .coverage shard-data/coverage-{SHARD_EXPR}"
+    unit_run = _step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"]
+    assert f"{REPORT_OPT}=shard-data/report-{SHARD_EXPR}.json" in unit_run
+
+    upload = _step(UPLOAD_STEP_NAME, UNIT_JOB_ID)
+    assert upload["with"]["path"] == "shard-data/"
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["with"]["overwrite"] is True
+    artifact = str(upload["with"]["name"])
+    assert SHARD_EXPR in artifact
+
+    download = _step(DOWNLOAD_STEP_NAME)
+    assert download["with"]["path"] == "shard-data"
+    assert download["with"]["merge-multiple"] is True
+    pattern = str(download["with"]["pattern"])
+    for shard in _job(UNIT_JOB_ID)["strategy"]["matrix"]["shard"]:
+        name = artifact.replace(SHARD_EXPR, str(shard))
+        assert fnmatch.fnmatch(name, pattern), (name, pattern)
+
+
+def test_partition_check_runs_before_the_combine_and_floors() -> None:
+    names = [step.get("name") for step in _steps()]
+    partition_at = names.index(PARTITION_STEP_NAME)
+    assert partition_at < names.index(COMBINE_STEP_NAME) < names.index(FLOORS_STEP_NAME)
+    assert "if" not in _step(PARTITION_STEP_NAME)
+    assert "if" not in _step(COMBINE_STEP_NAME)
+    run = _step(PARTITION_STEP_NAME)["run"]
+    assert run.strip() == "uv run python -m tests._ci_shard_plugin shard-data"
+
+
+BRANCH_PROBE_RELPATH = ".claude/scripts/branch_probe.py"
+BRANCH_PROBE_SOURCE = (
+    "import sys\nif sys.argv[1] == 'a':\n    x = 1\nelse:\n    x = 2\n"
+)
+# Nothing imports this one: it must count as missed, not vanish from the report.
+UNIMPORTED_RELPATH = ".claude/scripts/never_imported.py"
+# Shard 1 executes lines 1-3 of the branch probe, shard 2 lines 1-2 and 5.
+SHARD_RUNS = (("1", "a"), ("2", "b"))
+
+
+def _combine_env() -> dict[str, str]:
+    """An outer `COVERAGE_FILE` would redirect the inner coverage runs."""
+    env = _clean_git_env()
+    env.pop("COVERAGE_FILE", None)
+    return env
+
+
+def _write_shard_data(repo: Path, env: dict[str, str]) -> None:
+    """`shard-data/` as the download leaves it: a report and real data per shard."""
+    probe = repo / BRANCH_PROBE_RELPATH
+    probe.parent.mkdir(parents=True)
+    probe.write_text(BRANCH_PROBE_SOURCE)
+    (repo / UNIMPORTED_RELPATH).write_text(PROBE_SOURCE)
+    shard_data = repo / "shard-data"
+    shard_data.mkdir()
+    for shard, branch in SHARD_RUNS:
+        (shard_data / f"report-{shard}.json").write_text("{}")
+        run = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "coverage",
+                "run",
+                f"--data-file=shard-data/coverage-{shard}",
+                "--source=.claude/scripts",
+                BRANCH_PROBE_RELPATH,
+                branch,
+            ],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert run.returncode == 0, run.stdout + run.stderr
+
+
+def _run_combine_step(
+    repo: Path, env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """The step's literal script, with `uv run` swapped for this interpreter
+    (`uv` is a guarded launch in this suite)."""
+    script = _step(COMBINE_STEP_NAME)["run"].replace(
+        "uv run coverage", f"{shlex.quote(sys.executable)} -m coverage"
+    )
+    return _run_step_script(script, cwd=repo, env=env)
+
+
+def test_combine_step_merges_shard_data_into_one_report(
+    make_git_repo: Callable[..., Path],
+) -> None:
+    """Run the combine step's own script against real shard coverage data.
+
+    Each shard covers a different branch of a `.claude/scripts` file, so only the
+    combined data covers every executable line. A job with no `--cov` writes one
+    `<source>`, so the XML must still map each script onto its repo path.
+    """
+    repo = make_git_repo("repo").resolve()
+    env = _combine_env()
+    _write_shard_data(repo, env)
+
+    combine = _run_combine_step(repo, env)
+
+    assert combine.returncode == 0, combine.stdout + combine.stderr
+    _assert_diff_cover_resolves(repo, "coverage.xml", BRANCH_PROBE_RELPATH, 0)
+    _assert_diff_cover_resolves(
+        repo, "coverage.xml", UNIMPORTED_RELPATH, DIFF_COVER_FAIL_EXIT
+    )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [None, b"", b"not a coverage database"],
+    ids=["missing", "empty", "corrupt"],
+)
+def test_combine_step_fails_when_a_shard_coverage_file_is_unusable(
+    make_git_repo: Callable[..., Path], damage: bytes | None
+) -> None:
+    """One good shard is enough for `coverage combine` to succeed, so the step
+    itself must notice that another shard's data was left out."""
+    repo = make_git_repo("repo").resolve()
+    env = _combine_env()
+    _write_shard_data(repo, env)
+    broken = repo / "shard-data" / "coverage-2"
+    if damage is None:
+        broken.unlink()
+    else:
+        broken.write_bytes(damage)
+
+    combine = _run_combine_step(repo, env)
+
+    output = combine.stdout + combine.stderr
+    assert combine.returncode != 0, output
+    assert "::error::" in combine.stdout, output
+    assert "shard-data/coverage-2" in combine.stdout, output
+    assert not (repo / "coverage.xml").exists(), output

@@ -121,13 +121,17 @@ def epic_merged_worktree(
 
 
 def push_epic_branch(repo: EngineRepo, *, edit_engine: bool) -> None:
-    """``origin/epic/x``: main, plus an edited skill and no manifest if asked."""
+    """``origin/epic/x``: main, plus an edited skill and an invalid manifest if asked.
+
+    The epic manifest is ``{}``, which the loader refuses. A *missing* manifest
+    would run the one-turn round (#4332), so a read of the row's base instead of
+    the default branch would no longer be caught by it.
+    """
     wt = repo.worktree
     git_in(wt, "checkout", "-b", ROW_BASE, "main")
     if edit_engine:
         commit_tracked_file(wt, ENGINE_SKILL_MD, EPIC_SKILL_TEXT)
-        git_in(wt, "rm", "-q", f"{ENGINE_SKILL_DIR}/cw-engine.json")
-        git_in(wt, "commit", "-q", "-m", "drop the manifest on the epic branch")
+        commit_tracked_file(wt, f"{ENGINE_SKILL_DIR}/cw-engine.json", "{}")
     git_in(wt, "push", "-q", "origin", ROW_BASE)
     git_in(wt, "checkout", "dev/1")
 

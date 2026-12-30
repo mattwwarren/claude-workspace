@@ -19,7 +19,7 @@ from cw.doctor.user_level_hooks import (
     _STOP_HOOK_PATTERN,
     _check_user_level_stop_hook,
 )
-from cw.spawn import _stop_hook_command
+from cw.spawn_hooks import _stop_hook_command
 
 _BARE_COMMAND = "cw signal-stop"
 

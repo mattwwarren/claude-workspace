@@ -20,6 +20,7 @@ actually needed:
 
 - the plan or diff touches a forbidden area;
 - the operator set ``scope_hint: large`` on the row ("gate this");
+- the row holds a returned plan awaiting the operator's signature;
 - the row is not at the stage the gate belongs to (an earlier-stage report);
 - review only: the health recommendation is not PROCEED, or no reviewer ran;
 - review only: the large tier cannot be re-derived from the row hint and the
@@ -39,6 +40,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cw.auto_dev_result import SCOPE_TIER_LARGE
+from cw.models.scope_recovery import awaits_plan_signature
 from cw.plan_files import resolve_review_scope_tier
 from cw.plan_fingerprint import PLAN_DRAFT_FINGERPRINT_KEY, is_plan_draft_fingerprint
 
@@ -53,9 +55,9 @@ _RECOMMENDATION_PROCEED = "PROCEED"
 # The only sentinel status the plan recipe fires on.
 _PLAN_PENDING_APPROVAL = "plan_pending_approval"
 
-# predicate_snapshot dict keys (R3) — named once so the producer
-# (_clean_plan_snapshot) and consumer (_post_auto_adopt_comment) can't drift
-# via a typo'd string literal at one site only.
+# predicate_snapshot dict keys (R3) — named once so the producers
+# (_plan_gate_snapshot, _clean_plan_snapshot) and the readers in gate_recipes
+# can't drift via a typo'd string literal at one site only.
 _SNAPSHOT_KEY_SPEC = "plan_spec_reviewed"
 _SNAPSHOT_KEY_SOUNDNESS = "plan_soundness_reviewed"
 _SNAPSHOT_KEY_REVIEWED = "plan_reviewed"
@@ -131,7 +133,7 @@ def _predicate_holds(snapshot: dict[str, object]) -> bool:
 def _row_eligible(task: TicketTask, stage: Stage) -> bool:
     """True iff *task* is a row a recipe may release at *stage*'s gate.
 
-    Two row-level exclusions shared by both recipes:
+    Three row-level exclusions shared by both recipes:
 
     - ``task.stage`` must be the stage the gate belongs to. An earlier-stage
       report (a sentinel that never reached ``task.stage``) is not that
@@ -139,8 +141,14 @@ def _row_eligible(task: TicketTask, stage: Stage) -> bool:
       work that never ran.
     - ``task.scope_hint == "large"`` is the operator's own "gate this ticket"
       and is never released automatically.
+    - A returned plan awaiting signature (#4042) is signed by the operator
+      alone.
     """
-    return task.stage == stage and task.scope_hint != SCOPE_TIER_LARGE
+    return (
+        task.stage == stage
+        and task.scope_hint != SCOPE_TIER_LARGE
+        and not awaits_plan_signature(task)
+    )
 
 
 def _measured_count(value: object) -> int | None:

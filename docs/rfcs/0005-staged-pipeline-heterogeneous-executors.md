@@ -391,3 +391,12 @@ Project conventions (1:1 test↔module, `pytest`, `freezegun`, `CliRunner`,
   `harden→…→finalize` driven by `FakeNativeDaemonClient`.
 - Gates unchanged: ≥88% total / ≥90% patch, every new branch incl.
   `except`/error paths.
+
+## Amendment (#3995): the aider-based local executor is removed
+
+Operator decision, 2026-11-30. The `local` backend (aider against an OpenAI-compatible endpoint) is removed. OpenCode and Codex remain the non-Claude backends.
+
+- **Removed.** `backend: local`, `LocalExecutor`, the aider runner and prompt builder, the git-synthesis harvest for aider sessions, `Harness.LOCAL`, the `local` capability declaration and the `endpoint` field of `pipeline.executors.<stage>`.
+- **Config.** A `clients.yaml` that names `backend: local` fails to load with a message saying it was removed, in a lane or client pipeline and as an `mcp` binding key. A stray `endpoint:` is ignored with a one-time warning.
+- **Persisted state.** An `aider` liveness handle in `sessions.json` still loads (`LocalLivenessBackend` keeps the value). A dead one parks `unexpected_error`; one whose worktree holds only an opencode launch log is harvested as opencode. Executor diagnostics bundles written under the `aider` slug still reload and age out by retention.
+- **Unchanged.** The Status table row, and every other section of this RFC, which remain as the record of what was designed at the time.

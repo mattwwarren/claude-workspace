@@ -12,13 +12,13 @@ from __future__ import annotations
 import json
 import subprocess
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from pydantic import ValidationError
 
-from cw.auto_dev_result import REVIEW_ENGINE_MODIFIED_BLOCKER_REASON
 from cw.codex_review import _engine_completion
 from cw.codex_review._engine_completion import (
     MAX_COMPLETION_DETAIL_CHARS,
@@ -50,7 +50,7 @@ from tests._shared.engine_round_helpers import (
     run_pass,
     tamper_roles,
 )
-from tests._shared.git_repos import commit_tracked_file
+from tests._shared.git_repos import commit_tracked_file, git_in
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -262,29 +262,24 @@ def test_canary_environment_is_not_inherited(
     }
 
 
-# ---- engine-change guard is unchanged ------------------------------------
+# ---- the branch's checker never runs -------------------------------------
 
 
-def test_a_branch_editing_the_checker_parks_before_any_checker_runs(
-    make_git_repo: Callable[..., Path], tmp_path: Path
+def test_a_branch_editing_the_checker_still_runs_the_default_branch_checker(
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    checker_tmpdir: tuple[Path, list[str]],
 ) -> None:
-    """The head's own checker bytes are never run: the D-13 preflight parks first."""
+    """The head's own checker bytes are never run: the default-branch copy is."""
     repo = make_checker_repo(make_git_repo, tmp_path)
     checker = f".claude/skills/{SKILL}/bin/check-completion"
-    commit_tracked_file(repo.worktree, checker, "#!/bin/sh\nexit 0\n")
-    runner = engine_runner()
+    commit_tracked_file(repo.worktree, checker, "#!/bin/sh\nexit 1\n")
+    repo = replace(repo, head=git_in(repo.worktree, "rev-parse", "HEAD"))
 
-    outcome = run_pass(repo, runner)
+    outcome = run_pass(repo, engine_runner())
 
-    assert outcome.result.status == "blocked"
-    blocker = outcome.result.blocker
-    assert blocker is not None
-    assert blocker.reason == REVIEW_ENGINE_MODIFIED_BLOCKER_REASON
-    assert blocker.retry_eligible is False
-    assert checker in blocker.details
-    assert outcome.verdict is None
-    assert runner.calls == []
-    assert not observed_exists(repo)
+    assert outcome.result.status == "stage_complete"
+    assert observed_exists(repo)
 
 
 # ---- result contract ----------------------------------------------------

@@ -17,6 +17,7 @@ from click.testing import CliRunner
 from pydantic import ValidationError
 
 import cw.cli.review.confirm as confirm_cli
+from cw import large_tier_release as release_mod
 from cw.claude_review import core as claude_core
 from cw.cli import main
 from cw.cli.review import attestation as attestation_cli
@@ -43,7 +44,6 @@ from cw.reconcile.review_recipes.repair_fence import (
 from cw.review_approval import AttestationVerdict
 from cw.review_convergence import (
     MergeTolerance,
-    resolve_loop_diff_base,
     review_move_tolerance,
     tolerance_for_client,
     tolerance_from_context,
@@ -51,7 +51,6 @@ from cw.review_convergence import (
 )
 from cw.review_engine.context import EngineContext, read_engine_context
 from cw.review_engine.materialize import materialize_skill
-from cw.review_engine.preflight import run_preflight
 from cw.stage_verification.fence import check_fix_fence, scope_violations
 from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT
 from tests._clients_yaml import ClientSpec, write_clients_yaml
@@ -80,9 +79,6 @@ from tests._shared.base_branch_builders import (
 )
 from tests._shared.base_branch_builders import (
     ENGINE_SKILL as _SKILL,
-)
-from tests._shared.base_branch_builders import (
-    ENGINE_SKILL_DIR as _SKILL_DIR,
 )
 from tests._shared.base_branch_builders import (
     ENGINE_SKILL_MD as _SKILL_MD,
@@ -491,9 +487,7 @@ def engine_repo(make_git_repo: Callable[..., Path]) -> EngineRepo:
 def _engine_context(repo: EngineRepo) -> EngineContext:
     return EngineContext(
         skill=_SKILL,
-        guarded_paths=(),
         ticket_id=repo.ticket,
-        client=repo.client,
         default_branch="main",
     )
 
@@ -531,7 +525,7 @@ def test_materialize_skill_copies_the_default_branch_skill_not_the_bases(
 def test_engine_round_spec_reads_the_default_branch_manifest_for_a_base_row(
     engine_repo: EngineRepo,
 ) -> None:
-    # The epic branch deleted the manifest: a read of the row's base would refuse.
+    # The epic branch's manifest is invalid: a read of the row's base would refuse.
     _push_epic_branch(engine_repo, edit_engine=True)
     client = ClientConfig(
         name=engine_repo.client,
@@ -539,7 +533,7 @@ def test_engine_round_spec_reads_the_default_branch_manifest_for_a_base_row(
         default_branch="main",
         review=ReviewConfig(
             convergence="clean",
-            engine=ReviewEngineConfig(skill=_SKILL, guarded_paths=[]),
+            engine=ReviewEngineConfig(skill=_SKILL),
         ),
     )
     task = _make_ticket_task(
@@ -550,43 +544,6 @@ def test_engine_round_spec_reads_the_default_branch_manifest_for_a_base_row(
 
     assert isinstance(spec, EngineRoundSpec)
     assert spec.context.default_branch == "main"
-
-
-def _preflight_against(repo: EngineRepo, base: str) -> tuple[str, list[str]]:
-    diff_base = resolve_loop_diff_base(repo.worktree, base)
-    verdict = run_preflight(
-        repo.worktree, diff_base=diff_base, context=_engine_context(repo)
-    )
-    return verdict.decision, verdict.touched
-
-
-def test_a_base_row_whose_branch_touches_the_engine_parks_like_a_default_row(
-    engine_repo: EngineRepo,
-) -> None:
-    _push_epic_branch(engine_repo, edit_engine=False)
-    touched = f"{_SKILL_DIR}/notes.md"
-    commit_tracked_file(engine_repo.worktree, touched, "edited\n")
-
-    on_base = _preflight_against(engine_repo, ROW_BASE)
-    on_default = _preflight_against(engine_repo, "main")
-
-    assert on_base == ("park", [touched])
-    assert on_base == on_default
-
-
-def test_a_base_that_carries_the_engine_edit_does_not_park_its_branch(
-    engine_repo: EngineRepo,
-) -> None:
-    _push_epic_branch(engine_repo, edit_engine=True)
-    wt = engine_repo.worktree
-    git_in(wt, "checkout", "-q", "-B", "dev/1", f"origin/{ROW_BASE}")
-    commit_tracked_file(wt, "src/b.py", "y = 2\n")
-
-    on_base = _preflight_against(engine_repo, ROW_BASE)
-    on_default = _preflight_against(engine_repo, "main")
-
-    assert on_base == ("run", [])
-    assert on_default[0] == "park"
 
 
 # --- run_review / run_claude_review split the base from the trust root -----
@@ -718,12 +675,9 @@ def _stub_to_synthesis(
     prepared = SimpleNamespace(
         diff="d",
         reviewed_sha="s" * 40,
-        capability=None,
         agent_spec_status=None,
         review_config=None,
-        voided_findings=[],
         finding_dispositions=[],
-        refused_dispositions=[],
         prompts_by_role={},
         roles=[],
     )
@@ -830,25 +784,25 @@ def _pass_inputs(
     )
 
 
-def test_engine_preflight_diffs_the_base_not_the_trust_root(
+def test_engine_diff_base_diffs_the_base_not_the_trust_root(
     engine_repo: EngineRepo,
 ) -> None:
-    # The base carries the engine edit; the branch above it does not touch it.
     _push_epic_branch(engine_repo, edit_engine=True)
     wt = engine_repo.worktree
     git_in(wt, "checkout", "-q", "-B", "dev/1", f"origin/{ROW_BASE}")
     commit_tracked_file(wt, "src/b.py", "y = 2\n")
     spec = EngineRoundSpec(context=_engine_context(engine_repo))
 
-    on_base = _engine_round._preflight(
+    on_base = _engine_round._diff_base(
         spec, _pass_inputs(engine_repo, base_branch=ROW_BASE), 0
     )
-    on_default = _engine_round._preflight(
+    on_default = _engine_round._diff_base(
         spec, _pass_inputs(engine_repo, base_branch="main"), 0
     )
 
     assert on_base == git_in(wt, "rev-parse", f"origin/{ROW_BASE}")
-    assert isinstance(on_default, _engine_round._Failure)
+    assert on_default == git_in(wt, "merge-base", "origin/main", "HEAD")
+    assert on_base != on_default
 
 
 def test_engine_prepare_reads_config_from_the_trust_root_and_diffs_the_base(
@@ -893,7 +847,6 @@ def test_engine_synthesis_measures_scope_against_the_base(
     prepared = SimpleNamespace(
         diff="",
         reviewed_sha="r",
-        capability=None,
         agent_spec_status=None,
         review_config=None,
     )
@@ -1053,6 +1006,12 @@ def test_delta_plan_judges_the_merge_against_the_rows_base(
     client = make_review_client(tmp_path, default_branch=CLIENT_DEFAULT)
     seen: list[MergeTolerance | None] = []
 
+    proof_sources: list[str] = []
+
+    def _proof(*_a: object, default_branch: str, **_k: object) -> object:
+        proof_sources.append(default_branch)
+        return SimpleNamespace(plan=None, refusal="ineligible")
+
     def _assess(*_a: object, tolerance: MergeTolerance | None, **_k: object) -> object:
         seen.append(tolerance)
         return SimpleNamespace(plan=None, refusal="ineligible")
@@ -1064,6 +1023,8 @@ def test_delta_plan_judges_the_merge_against_the_rows_base(
     )
     monkeypatch.setattr(converge_delta, "assess_resolution_round", _assess)
 
+    monkeypatch.setattr(converge_delta, "assess_autofix_round", _proof)
+
     with pytest.raises(converge_delta.DeltaRefusedError):
         converge_delta._resolve_plan(
             client="test-client",
@@ -1074,6 +1035,7 @@ def test_delta_plan_judges_the_merge_against_the_rows_base(
         )
 
     assert seen == [MergeTolerance(expected)]
+    assert proof_sources == [CLIENT_DEFAULT]
 
 
 # --- attestation CLI: no row, so the context's base replaces the default ----
@@ -1096,7 +1058,7 @@ def _attestation_tolerance(
     client = make_review_client(tmp_path)
     monkeypatch.setattr(attestation_cli, "live_client", lambda _name: client)
     monkeypatch.setattr(
-        attestation_cli, "review_move_tolerance", lambda *_a, **_k: client_tolerance
+        release_mod, "review_move_tolerance", lambda *_a, **_k: client_tolerance
     )
     monkeypatch.setattr(
         attestation_cli, "evaluate_review_attestation", _evaluate_attestation
