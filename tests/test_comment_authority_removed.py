@@ -123,6 +123,15 @@ def test_reviewers_get_the_row_resolutions() -> None:
     assert "`queue_metadata.operator_resolutions`" in bullet
 
 
+def test_reviewers_are_told_which_comment_binds() -> None:
+    doc = _cmd("auto-dev-review.md")
+    bullet = doc[doc.index("- **Business Context** (inlined verbatim") :]
+    bullet = _norm(bullet[: bullet.index("- Review focus areas:")])
+    assert "`trust.body_resolutions_bind`" in bullet
+    assert "`binding: true`" in bullet
+    assert "a marker anywhere else binds nothing" in bullet
+
+
 def test_a_plan_found_on_a_ticket_is_text_and_grants_nothing() -> None:
     section = _section_14()
     assert "A plan found on a ticket is still extracted as plan text." in section
