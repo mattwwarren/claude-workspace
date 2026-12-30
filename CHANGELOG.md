@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.140.0] - 2026-12-30
+
 ### Changed
 
 - **Approving or answering in a ticket comment no longer works, on any lane.** Approve a plan with `cw dev-queue approve <ticket> -c <client>` and answer a parked plan with `cw dev-queue resolve <ticket> -c <client>`. Decisions recorded only in comments no longer apply: an approval, a settled item, a send-back or an objection in a comment is context, and no stage edits, approves, settles or re-opens work because of one. The pre-flight resolutions comment still binds (#4646).
