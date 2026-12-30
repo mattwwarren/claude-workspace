@@ -375,14 +375,26 @@ def test_a_new_finding_on_unchanged_text_without_cause_completes(
     assert token in result.friction_highlights
 
 
+@pytest.mark.parametrize("bound", [False, True], ids=["unbound", "resolutions"])
 def test_a_dispute_only_revision_advances_the_round(
-    harness: Callable[..., Harness],
+    harness: Callable[..., Harness], bound: bool
 ) -> None:
-    h = harness()
-    add_turn(h.runner, PLAN)
+    """#4601: every asked finding disputed, so the draft may stay as it was."""
+    row = OperatorResolution(
+        text="use redis",
+        recorded_at=datetime(2026, 11, 9, tzinfo=UTC),
+        actor="o",
+        round=1,
+    )
+    h = harness(task_updates={"operator_resolutions": [row] if bound else []})
+    # A revision under resolutions needs the conformance section already there.
+    draft = _conforming(PLAN) if bound else PLAN
+    add_turn(h.runner, draft)
     _stations(h, reviewer=[_must_fix(), reviewer_reply()])
-    _revise_with(h, _disputing(PLAN, "the plan already says so"))
+    _revise_with(h, _disputing(draft, "the plan already says so"))
     result = h.run()
+    (revision,) = _revision_calls(h)
+    assert ("- Round 1: use redis" in str(revision["stdin"])) is bound
     assert result.status == "stage_complete"
     assert "Add the widget." in h.plan_md()
     reviewer_calls = [
