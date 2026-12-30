@@ -29,6 +29,7 @@ from tests._shared.workflow_text import _REPO_ROOT
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from cw.models.usage import SessionUsage
     from cw.usage_flow import FlowReport
     from cw.usage_flow_baseline import FlowBaseline
 
@@ -66,7 +67,7 @@ def _write(tmp_path: Path, payload: object, name: str = "b.json") -> Path:
     return path
 
 
-def _accepted_report(*, usage: object = None) -> FlowReport:
+def _accepted_report(*, usage: SessionUsage | None = None) -> FlowReport:
     """One accepted plan whose spend is *usage* (default: one codex plan turn)."""
     s = flow_session(
         "s",
