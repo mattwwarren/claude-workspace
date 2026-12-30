@@ -54,6 +54,7 @@ from cw.exceptions import CwError
 from cw.plan_ledger import (
     LedgerError,
     current_ledger,
+    new_must_fix,
     open_decisions,
     record_decision_park,
 )
@@ -141,17 +142,12 @@ def _repeated(
     """The records of *standing*'s park when the reviews left it as it was.
 
     ``None`` when they added a MUST_FIX finding or changed which decisions are
-    open. A lower-severity remark changes neither. The severity is the one the
-    reviewer filed: on an unchanged plan the delta rule carries every new gap
-    below the gating bar.
+    open. A lower-severity remark changes neither
+    (:func:`cw.plan_ledger.new_must_fix`).
     """
     if standing is None or standing.decision_park is None:
         return None
-    known = {finding.id for finding in standing.findings}
-    if any(
-        finding.id not in known and finding.original_severity == "MUST_FIX"
-        for finding in ledger.findings
-    ):
+    if new_must_fix(standing, ledger):
         return None
     records = _park_records(ledger, standing.decision_park)
     if records is None or len(records) != len(open_decisions(ledger)):

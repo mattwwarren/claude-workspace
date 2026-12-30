@@ -34,7 +34,6 @@ def _emit(ledger: PlanLedger, action: str, **details: object) -> None:
 
 def emit_review(before: PlanLedger, after: PlanLedger, *, binding: bool) -> None:
     """Record only newly added MUST_FIX findings, without any finding text."""
-    known = {item.id for item in before.findings}
     _emit(
         after,
         "review",
@@ -48,8 +47,7 @@ def emit_review(before: PlanLedger, after: PlanLedger, *, binding: bool) -> None
                 "effective_severity": item.effective_severity,
                 "outside_delta": item.outside_delta,
             }
-            for item in after.findings
-            if item.id not in known and item.original_severity == "MUST_FIX"
+            for item in _review.new_must_fix(before, after)
         ],
     )
 

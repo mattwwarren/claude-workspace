@@ -403,6 +403,20 @@ def blocking_gaps(ledger: PlanLedger) -> tuple[LedgerFinding, ...]:
     )
 
 
+def new_must_fix(before: PlanLedger, after: PlanLedger) -> tuple[LedgerFinding, ...]:
+    """The findings *after* holds and *before* did not, filed as MUST_FIX.
+
+    The severity is the one the reviewer filed: on an unchanged plan the delta
+    rule carries every new gap below the gating bar.
+    """
+    known = {record.id for record in before.findings}
+    return tuple(
+        record
+        for record in after.findings
+        if record.id not in known and record.original_severity == _MUST_FIX
+    )
+
+
 def open_decisions(ledger: PlanLedger) -> tuple[LedgerFinding, ...]:
     """Every unresolved decision, carried ones included, at any severity."""
     return tuple(
