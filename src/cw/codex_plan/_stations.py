@@ -240,6 +240,11 @@ if TYPE_CHECKING:
     #: Takes one station's report of what it posted and why a post failed, as
     #: it is received, so a later station's fault cannot lose it (#4601).
     PostSink = Callable[[Sequence[str], str | None], None]
+    #: A station's ``-o`` parser.
+    StationParser = Callable[
+        [str | None],
+        tuple[ReviewerFindingsDocument, list[RejectedFinding]] | None,
+    ]
 
 
 def build_station_prompt(
@@ -443,6 +448,19 @@ class _Tally:
             )
         self.report_posts(document.posted_comment_ids, failure)
 
+    def add_failed_posts(self, parse: StationParser, content: str | None) -> None:
+        """Keep the post report of a turn that posted and then failed (#4601).
+
+        Only the report: the turn's findings are not accepted, and its silence
+        is not named a post failure.
+        """
+        parsed = parse(content)
+        if parsed is None:
+            return
+        document, _ = parsed
+        if isinstance(document, PostReportFields):
+            self.report_posts(document.posted_comment_ids, document.post_failure_reason)
+
     def outcome(self, block: StationBlock | None) -> StationsOutcome:
         return StationsOutcome(
             block,
@@ -500,6 +518,7 @@ def _run_station(
     record = spec_record(role, resolution.text, resolution.status.source)
     tally.records.append(record)
     is_reviewer = role == PLAN_REVIEWER
+    parser = parse_plan_reviewer_output if is_reviewer else parse_plan_soundness_output
     documents, failures, _metrics, rejected = run_codex_roles(
         runner=relabeled(runner, UsageStage.PLAN_STATION),
         worktree=worktree,
@@ -524,9 +543,7 @@ def _run_station(
         output_schema=(
             PLAN_REVIEWER_OUTPUT_SCHEMA if is_reviewer else PLAN_SOUNDNESS_OUTPUT_SCHEMA
         ),
-        parser=(
-            parse_plan_reviewer_output if is_reviewer else parse_plan_soundness_output
-        ),
+        parser=parser,
         persist=(
             functools.partial(
                 persist_plan_reviewer_document, plan_text=plan_text, spec=record
@@ -534,6 +551,7 @@ def _run_station(
             if is_reviewer
             else None
         ),
+        on_failed_output=functools.partial(tally.add_failed_posts, parser),
         owner=owner,
     )
     for document in documents:

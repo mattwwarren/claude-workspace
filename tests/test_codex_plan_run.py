@@ -2352,6 +2352,72 @@ def test_a_later_station_fault_keeps_the_earlier_stations_report(
     assert result.post_failure_reason == "gh: 502"
 
 
+def _station_report(role: str) -> CodexRunResult:
+    """A blocking station reply that says what it posted."""
+    return station_findings_doc(
+        role,
+        severity="MUST_FIX",
+        plan_fields=MISSING_TEST_RULE if role == PLAN_REVIEWER else None,
+        document_fields={
+            "posted_comment_ids": ["IC_station"],
+            "post_failure_reason": "gh: 502",
+        },
+    )
+
+
+def _run_with_station(
+    h: Harness, role: str, reply: CodexReply, *, scan: tuple[str, ...] = ("IC_plan",)
+) -> AutoDevResult:
+    reviewer = reply if role == PLAN_REVIEWER else None
+    soundness = reply if role == PLAN_SOUNDNESS_REVIEWER else None
+    add_stations(
+        h.runner.add(stdin_contains(PLAN_TURN), _scan_reply(posted=scan)),
+        reviewer=reviewer,
+        soundness=soundness,
+    )
+    return h.run()
+
+
+@pytest.mark.parametrize("role", [PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER])
+def test_a_failed_station_turn_keeps_its_post_report(
+    harness: Callable[..., Harness], role: str
+) -> None:
+    """It posted, then exited nonzero: reported, and its findings not accepted."""
+    h = harness()
+    failed = replace(_station_report(role), returncode=1)
+    result = _run_with_station(h, role, failed)
+    assert _blocked_reason(result) == "codex_error"
+    assert result.blocker is not None
+    assert f"finding from {role}" not in result.blocker.details
+    assert result.posted_comment_ids == ["IC_plan", "IC_station"]
+    assert result.post_failure_reason == "gh: 502"
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+
+
+@pytest.mark.parametrize("output", [None, "not json"])
+def test_a_failed_station_turn_with_no_valid_document_reports_nothing(
+    harness: Callable[..., Harness], output: str | None
+) -> None:
+    h = harness()
+    failed = replace(
+        _station_report(PLAN_REVIEWER), returncode=1, output_file_content=output
+    )
+    result = _run_with_station(h, PLAN_REVIEWER, failed)
+    assert _blocked_reason(result) == "codex_error"
+    assert result.posted_comment_ids == ["IC_plan"]
+    assert result.post_failure_reason is None
+
+
+def test_a_refused_station_turns_report_is_not_read(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    reply = _writing(h.worktree, _station_report(PLAN_REVIEWER))
+    result = _run_with_station(h, PLAN_REVIEWER, reply)
+    assert _blocked_reason(result) == "read_only_role_wrote"
+    assert result.posted_comment_ids == ["IC_plan"]
+
+
 def test_a_bad_sentinel_keeps_the_post_report(harness: Callable[..., Harness]) -> None:
     h = harness()
     reply = plan_turn_result(SMALL_PLAN, "garbage", posted_comment_ids=["IC_plan"])
