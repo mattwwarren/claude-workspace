@@ -22,7 +22,7 @@ from cw.codex_stage_post import post_stage_comment
 from cw.plan_review import decision_park_heading
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
     from cw.auto_dev_result import AutoDevResult
@@ -50,7 +50,7 @@ ASSOCIATION_UNKNOWN_HINT: Final = (
 )
 
 
-def _item_lines(number: int, item: dict[str, Any], lead_keys: Sequence[str]) -> str:
+def _item_lines(number: int, item: Mapping[str, Any], lead_keys: Sequence[str]) -> str:
     lead = next(
         (str(item[key]) for key in lead_keys if isinstance(item.get(key), str)),
         "(no text)",
@@ -64,16 +64,24 @@ def _item_lines(number: int, item: dict[str, Any], lead_keys: Sequence[str]) -> 
     return "\n".join(lines)
 
 
-def _scan_items(result: AutoDevResult) -> str:
-    items = [
-        _item_lines(i, a, ("question",)) for i, a in enumerate(result.ambiguities, 1)
-    ]
+def _scan_items(
+    ambiguities: Sequence[Mapping[str, Any]], premises: Sequence[Mapping[str, Any]]
+) -> str:
+    items = [_item_lines(i, a, ("question",)) for i, a in enumerate(ambiguities, 1)]
     offset = len(items)
     items.extend(
         _item_lines(offset + i, p, ("claim", "premise"))
-        for i, p in enumerate(result.premises, 1)
+        for i, p in enumerate(premises, 1)
     )
     return "\n".join(items) if items else "No open ambiguities or premises."
+
+
+def render_decision_items(items: Sequence[Mapping[str, Any]], ordinal: int) -> str:
+    """A decision park's numbered items and its ordinal line, as its comment has them.
+
+    The text an answer is checked against while the park is not on the ticket.
+    """
+    return f"{_scan_items(items, [])}\n\n{decision_park_heading(ordinal)}"
 
 
 @dataclass(frozen=True)
@@ -158,7 +166,7 @@ def render_park_comment(
     decision park) and the draft. It never prints the pre-flight resolutions
     marker literal. *comments* adds why the body's resolutions did not bind.
     """
-    sections = [PARK_HEADER, _scan_items(result)]
+    sections = [PARK_HEADER, _scan_items(result.ambiguities, result.premises)]
     if decision_ordinal is not None:
         sections.append(
             f"{decision_park_heading(decision_ordinal)}\n\n"

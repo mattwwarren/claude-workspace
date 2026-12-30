@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -14,7 +15,9 @@ from cw.codex_plan._settle import (
     DEFERRED_STUB,
     ParkState,
     SettleOutcome,
+    effective_park_state,
     park_state,
+    settlement_sources,
     unresolved_stubs,
     validate_settlements,
 )
@@ -22,9 +25,11 @@ from cw.codex_plan._tracker import observe_tracker
 from cw.gh import agent_marked_body
 from cw.gh.issues import RESOLUTIONS_MARKER
 from cw.models import Stage
+from cw.models.operator_resolution import OperatorResolution
 from cw.models.posted_comment import ClaimedComment
 from cw.plan_fingerprint import LeadingBlock
-from cw.plan_review import PlanSettlement
+from cw.plan_ledger import DecisionPark, PlanLedger
+from cw.plan_review import PlanSettlement, decision_park_heading
 from cw.ticket_snapshot import (
     Purpose,
     SnapshotComment,
@@ -32,6 +37,7 @@ from cw.ticket_snapshot import (
     bound_comments,
 )
 from cw.tracker_post import split_text, wrap_part
+from tests._shared.plan_ledger_builders import make_ledger, make_ledger_finding
 from tests._shared.plan_park_builders import PARK_BODY as _PARK_BODY
 from tests._shared.plan_park_builders import park_comment_raw
 from tests._shared.plan_park_builders import settlement_claim as _claim
@@ -77,8 +83,7 @@ def _validate(
         claims,
         park=park or _state(),
         settled=settled,
-        comment_ids={"c9"},
-        row_rounds={2},
+        sources={"c9": "R1: use redis", "row:2": "use redis"},
     )
 
 
@@ -160,13 +165,44 @@ class TestParkState:
         snapshot = make_snapshot_from(
             [
                 _park("p1", "2026-11-25T00:00:00Z", empty),
-                _park("p2", "2026-11-01T00:00:00Z", empty),
+                _park("p2", "2026-11-01T00:00:00Z", f"{empty}\n\n- none"),
                 _park("p3", "2026-11-02T00:00:00Z"),
             ]
         )
         state = park_state(snapshot)
         assert state.ordinal == 3
         assert state.newest_body == _PARK_BODY
+
+    def test_identical_parks_count_once_at_the_last_ones_position(self) -> None:
+        other = f"{PARK_HEADER}\n\n1. Other"
+        first = _park("p1", "2026-11-20T00:00:00Z")
+        middle = _park("p2", "2026-11-21T00:00:00Z", other)
+        again = _park("p3", "2026-11-22T00:00:00Z")
+        assert park_state(make_snapshot_from([first, again])) == ParkState(
+            ordinal=1, newest_body=_PARK_BODY
+        )
+        assert park_state(make_snapshot_from([first, middle, again])) == ParkState(
+            ordinal=2, newest_body=_PARK_BODY
+        )
+
+    def test_this_turns_own_posts_can_be_left_out(self) -> None:
+        launched = datetime(2026, 11, 20, 12, 0, 0, 500_000, tzinfo=UTC)
+        parks = [
+            _park(cid, at, f"{PARK_HEADER}\n\n1. {cid}")
+            for cid, at in (
+                ("old", "2026-11-20T11:59:59Z"),
+                # GitHub times carry whole seconds: this one is not older.
+                ("same-second", "2026-11-20T12:00:00Z"),
+                ("new", "2026-11-20T12:05:00Z"),
+            )
+        ]
+        snapshot = make_snapshot_from(parks)
+        kept = park_state(snapshot, posted_before=launched)
+        assert kept.ordinal == 1
+        assert kept.item_block(1) == "1. old"
+        assert park_state(snapshot, exclude_ids={"new"}).item_block(1) == (
+            "1. same-second"
+        )
 
     def test_an_equal_created_at_is_tie_broken_by_id(self) -> None:
         same = "2026-11-20T00:00:00Z"
@@ -233,6 +269,219 @@ class TestParkState:
         )
         assert state.item_block(2) == "2. X holds\n"
         assert ParkState(ordinal=0, newest_body=None).item_block(1) is None
+
+
+_PARKED_AT = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+_BEFORE = "2026-12-15T09:00:00Z"
+
+
+def _decision_ledger(ordinal: int = 2, **updates: object) -> PlanLedger:
+    """A ledger whose newest park holds two decisions, the second one carried."""
+    held = make_ledger_finding(
+        "PF-aaaaaaaa-1", kind="decision", summary="Which store?", suggested_fix="disk"
+    )
+    carried = make_ledger_finding(
+        "PF-bbbbbbbb-1", kind="decision", summary="Which queue?", suggested_fix="sqs"
+    )
+    park = DecisionPark(
+        ordinal=ordinal, parked_at=_PARKED_AT, finding_ids=(carried.id, held.id)
+    )
+    fields: dict[str, object] = {
+        "carried_obligations": (carried,),
+        "decision_park": park,
+        **updates,
+    }
+    return make_ledger(held, **fields)
+
+
+def _text_park(name: str, at: str) -> SnapshotComment:
+    return _park(name, at, f"{PARK_HEADER}\n\n1. {name}")
+
+
+def _decision_copy(ordinal: int, at: str) -> SnapshotComment:
+    body = f"{PARK_HEADER}\n\n1. Q{ordinal}\n\n{decision_park_heading(ordinal)}\n"
+    return _park(f"d{ordinal}", at, body)
+
+
+class TestEffectiveParkState:
+    """#4601: a decision park keeps its ledger ordinal, posted or not."""
+
+    @pytest.mark.parametrize(
+        "ledger", [None, make_ledger()], ids=["no-ledger", "no-park"]
+    )
+    def test_without_a_decision_park_it_is_the_posted_state(
+        self, ledger: PlanLedger | None
+    ) -> None:
+        snapshot = make_snapshot_from([_text_park("s1", _BEFORE)])
+        assert effective_park_state(snapshot, ledger) == park_state(snapshot)
+        assert effective_park_state(None, ledger) == park_state(None)
+
+    def test_the_newest_posted_copy_keeps_the_printed_ordinal(self) -> None:
+        # Posted late, after another park: the ids it prints still carry 2.
+        copy = _decision_copy(2, "2026-12-15T12:00:00Z")
+        snapshot = make_snapshot_from(
+            [
+                _text_park("s1", _BEFORE),
+                _text_park("s2", "2026-12-15T11:00:00Z"),
+                copy,
+            ]
+        )
+        assert park_state(snapshot).ordinal == 3
+        state = effective_park_state(snapshot, _decision_ledger())
+        assert (state.ordinal, state.newest_body) == (2, copy.body)
+        # The park in between holds number 3, so the next one is 4, not 3 again.
+        assert state.last_ordinal == 3
+
+    def test_the_legacy_sequence_is_unchanged(self) -> None:
+        """cw posted every decision park: the overlay equals the posted count."""
+        parks = [
+            _text_park("s1", _BEFORE),
+            _decision_copy(2, "2026-12-15T10:00:01Z"),
+            _text_park("s3", "2026-12-15T11:00:00Z"),
+            _text_park("s4", "2026-12-15T12:00:00Z"),
+        ]
+        for count in (2, 3, 4):
+            snapshot = make_snapshot_from(parks[:count])
+            assert effective_park_state(snapshot, _decision_ledger()) == park_state(
+                snapshot
+            )
+
+    def test_a_park_after_the_posted_copy_counts_an_earlier_unposted_park(
+        self,
+    ) -> None:
+        """PF-a04804d2-12: park 2 never reached the ticket, park 4 did."""
+        parks = [
+            _text_park("s1", "2026-12-15T07:00:00Z"),
+            _text_park("s3", "2026-12-15T09:00:00Z"),
+            _decision_copy(4, "2026-12-15T10:30:00Z"),
+            _text_park("s5", "2026-12-15T11:00:00Z"),
+        ]
+        snapshot = make_snapshot_from(parks)
+        state = effective_park_state(snapshot, _decision_ledger(4))
+        assert park_state(snapshot).ordinal == 4
+        assert state == ParkState(ordinal=5, newest_body=parks[-1].body)
+        outcome = _validate(_claim("R5.A1", "ADOPTED"), park=state)
+        assert outcome.settled_entries() == ("R5.A1: ADOPTED",)
+
+    def test_a_park_between_the_record_and_its_late_copy_still_counts(self) -> None:
+        snapshot = make_snapshot_from(
+            [
+                _text_park("s1", _BEFORE),
+                _text_park("s3", "2026-12-15T11:00:00Z"),
+                _decision_copy(2, "2026-12-15T12:00:00Z"),
+                _text_park("s4", "2026-12-15T13:00:00Z"),
+            ]
+        )
+        state = effective_park_state(snapshot, _decision_ledger())
+        assert state.ordinal == 4
+        assert state.decision_unposted is False
+
+    @pytest.mark.parametrize("read", [True, False], ids=["read", "no-snapshot"])
+    def test_an_unposted_park_is_rendered_from_the_ledger(self, read: bool) -> None:
+        snapshot = make_snapshot_from([_text_park("s1", _BEFORE)]) if read else None
+        state = effective_park_state(snapshot, _decision_ledger())
+        assert state.ordinal == 2
+        assert state.decision_unposted is True
+        assert state.newest_body is not None
+        assert state.newest_body == state.unposted_decision_body
+        assert decision_park_heading(2) in state.newest_body.splitlines()
+        first, second = state.item_block(1), state.item_block(2)
+        assert first is not None
+        assert second is not None
+        # Park order, not ledger order: the carried decision is item 1.
+        assert first.startswith("1. Which queue?")
+        assert "(a) sqs" in first
+        assert second.startswith("2. Which store?")
+        assert state.item_block(3) is None
+
+    def test_a_resolved_item_keeps_its_number(self) -> None:
+        resolved = make_ledger_finding(
+            "PF-bbbbbbbb-1",
+            kind="decision",
+            summary="Which queue?",
+            status="resolved",
+        )
+        ledger = _decision_ledger(carried_obligations=(resolved,))
+        block = effective_park_state(None, ledger).item_block(2)
+        assert block is not None
+        assert block.startswith("2. Which store?")
+
+    def test_a_later_park_hides_an_unposted_one(self) -> None:
+        later = [
+            _text_park("s3", "2026-12-15T11:00:00Z"),
+            _text_park("s4", "2026-12-15T12:00:00Z"),
+        ]
+        snapshot = make_snapshot_from([_text_park("s1", _BEFORE), *later])
+        assert effective_park_state(snapshot, _decision_ledger()) == ParkState(
+            ordinal=4, newest_body=later[-1].body, decision_unposted=True
+        )
+
+    def test_a_missing_record_falls_back_to_the_posted_state(self) -> None:
+        snapshot = make_snapshot_from([_text_park("s1", _BEFORE)])
+        ledger = _decision_ledger(carried_obligations=())
+        assert effective_park_state(snapshot, ledger) == park_state(snapshot)
+
+    def test_this_turns_own_posts_are_left_out(self) -> None:
+        launched = datetime(2026, 12, 15, 11, 0, tzinfo=UTC)
+        snapshot = make_snapshot_from(
+            [_text_park("s1", _BEFORE), _text_park("s3", "2026-12-15T11:05:00Z")]
+        )
+        ledger = _decision_ledger()
+        assert effective_park_state(snapshot, ledger).ordinal == 3
+        for state in (
+            effective_park_state(snapshot, ledger, posted_before=launched),
+            effective_park_state(snapshot, ledger, exclude_ids={"s3"}),
+        ):
+            assert state.ordinal == 2
+            assert state.unposted_decision_body is not None
+
+
+class TestUnpostedParkSources:
+    """An answer settles an item nobody could read on the ticket only by its id."""
+
+    @pytest.mark.parametrize(
+        ("text", "accepted"),
+        [
+            ("R2.A1: use sqs", True),
+            ("- **R2.A1**: use sqs\nR2.A2: disk", True),
+            ("1: yes", False),
+            ("R2.A2: disk, which also decides R2.A1", False),
+            ("R2.A1:\nR2.A2: disk", False),
+        ],
+        ids=["named", "marked-up", "bare-number", "mention", "no-answer"],
+    )
+    def test_the_source_must_name_the_exact_item(
+        self, text: str, accepted: bool
+    ) -> None:
+        park = effective_park_state(None, _decision_ledger())
+        outcome = validate_settlements(
+            [_claim("R2.A1", "ADOPTED", "row:1")],
+            park=park,
+            settled=(),
+            sources={"row:1": text},
+        )
+        assert bool(outcome.accepted) is accepted
+        if not accepted:
+            assert outcome.rejected[0][1] == (
+                "the park is not on the ticket and the source does not name the item id"
+            )
+
+    def test_a_posted_park_ignores_the_source_text(self) -> None:
+        assert _validate(_claim("A1", "ADOPTED", "row:2")).accepted
+
+    def test_sources_are_the_row_entries_and_the_binding_comments(self) -> None:
+        entry = OperatorResolution(
+            text="A1: redis", recorded_at=_PARKED_AT, actor="op", round=3
+        )
+        comments: list[dict[str, object]] = [
+            {"id": "c1", "body": "A2: disk"},
+            {"id": "c2", "body": None},
+        ]
+        assert settlement_sources([entry], comments) == {
+            "row:3": "A1: redis",
+            "c1": "A2: disk",
+            "c2": "",
+        }
 
 
 class TestOutcome:

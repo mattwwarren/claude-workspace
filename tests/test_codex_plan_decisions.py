@@ -281,8 +281,7 @@ def test_a_decision_only_round_parks_every_decision_at_any_severity(
         ],
         park=park,
         settled=(),
-        comment_ids={"c9"},
-        row_rounds=(),
+        sources={"c9": "answers"},
     )
     assert outcome.settled_entries() == ("A1: ALT-a", "A2: ADOPTED")
     assert outcome.rejected[0][1] == "alternative absent from the item"
@@ -410,7 +409,8 @@ _SCAN_PARK = agent_marked_body(PARK_BODY)
         ("older-source", _BEFORE, [_claim()], False, 2),
         ("equal-source", _PARKED, [_claim()], False, 2),
         ("ordinal-mismatch", _AFTER, [_claim("R2.A1")], True, 3),
-        ("scan-park-newest", _AFTER, [_claim()], None, 2),
+        # The decision park never reached the ticket, so the scan park is number 2.
+        ("scan-park-newest", _AFTER, [_claim()], None, 3),
     ],
 )
 def test_an_unattributable_resolved_is_coerced_and_reparks(
@@ -447,6 +447,29 @@ def test_an_unattributable_resolved_is_coerced_and_reparks(
     assert len(markers) == 2
     assert len(set(markers)) == 2
     assert all(marker.startswith("park-") for marker in markers)
+
+
+@pytest.mark.parametrize(
+    ("text", "settled"), [("A1: use redis", True), ("1: use redis", False)]
+)
+def test_an_unposted_park_is_answered_only_by_its_exact_item_id(
+    harness: Callable[..., Harness], text: str, settled: bool
+) -> None:
+    """#4601: the snapshot never shows the park; the row names the item or not."""
+    h = harness()
+    _park_first(h)
+    answer = _resolution(_AFTER).model_copy(update={"text": text})
+    _answer_round(h, resolutions=[answer], comments=[], settlements=[_claim()])
+    stations(h, reviewer=[reviewer_reply()])
+    result = _run_later(h)
+    (decision,) = _decisions(ledger())
+    if settled:
+        assert result.status == "stage_complete"
+        assert decision.status is FindingStatus.RESOLVED
+        return
+    assert result.status == _PENDING
+    assert decision.status is FindingStatus.OPEN
+    assert any("does not name the item id" in t for t in result.friction_highlights)
 
 
 def test_a_settlement_lost_to_a_scan_park_is_not_carried_over(

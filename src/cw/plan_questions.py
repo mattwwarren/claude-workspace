@@ -51,7 +51,7 @@ def read_plan_questions(worktree: Path) -> PlanQuestions:
     try:
         return PlanQuestions.model_validate_json(raw)
     except ValidationError as exc:
-        fault = exc.errors(include_input=False, include_url=False)[0]
+        fault = exc.errors()[0]
         where = ".".join(str(part) for part in fault["loc"]) or "document"
         msg = (
             f"{PLAN_QUESTIONS_RELATIVE_PATH} is not a questions document:"

@@ -67,7 +67,15 @@ if TYPE_CHECKING:
     from cw.codex_plan._settle import SettleOutcome
     from cw.codex_plan._tracker import TrackerObservation
     from cw.models import TicketTask
-    from cw.plan_ledger import DecisionPark, LedgerFinding
+    from cw.plan_ledger import DecisionPark, LedgerFinding, PlanLedger
+
+
+def readable_ledger(run: _Run) -> PlanLedger | None:
+    """The row's ledger, or ``None`` when it cannot be read; commits nothing."""
+    try:
+        return current_ledger(run.client, run.task.ticket_id)
+    except (LedgerError, OSError):
+        return None
 
 
 def _parked(
@@ -107,7 +115,7 @@ def _parked(
 def park_exit(
     run: _Run, result: AutoDevResult, plan_text: str, *, park_ordinal: int
 ) -> _Exit:
-    """Park every open decision; *park_ordinal* is the snapshot's park count.
+    """Park every open decision; *park_ordinal* is the last one in use.
 
     The park is the next ordinal. A ledger that cannot be read or recorded
     blocks ``codex_error`` and posts nothing.
@@ -195,14 +203,11 @@ def reemit_unanswered(
     """The stored decision park again, when nothing answered it; else ``None``.
 
     No turn runs and nothing is written. The comment posts only when the
-    snapshot does not already show the park (its ordinal is behind).
+    snapshot shows neither the park nor a later one.
     """
-    try:
-        ledger = current_ledger(run.client, run.task.ticket_id)
-    except (LedgerError, OSError):
-        return None
-    park = ledger.decision_park
-    if park is None:
+    ledger = readable_ledger(run)
+    park = ledger.decision_park if ledger is not None else None
+    if ledger is None or park is None:
         return None
     still_open = {record.id: record for record in open_decisions(ledger)}
     if any(finding_id not in still_open for finding_id in park.finding_ids):
@@ -214,7 +219,8 @@ def reemit_unanswered(
     result, comment = _parked(
         run, synthesize(), body, records, park.ordinal, bind_draft=bound
     )
-    post = comment if state.park.ordinal < park.ordinal else None
+    # Not when a later park hides it: that one is the ticket's newest question.
+    post = comment if state.park.unposted_decision_body is not None else None
     return _Exit(result, post, run.worktree / PLAN_DRAFT_RELATIVE_PATH, "park")
 
 
@@ -258,11 +264,8 @@ def note_answered_decisions(
     not carried over (fail closed). An unreadable ledger adds nothing; the
     ledger gate reports it.
     """
-    try:
-        ledger = current_ledger(run.client, run.task.ticket_id)
-    except (LedgerError, OSError):
-        return
-    park = ledger.decision_park
+    ledger = readable_ledger(run)
+    park = ledger.decision_park if ledger is not None else None
     if park is None:
         return
     times = source_times(
@@ -278,6 +281,7 @@ __all__ = [
     "hardening_newer_than_approval",
     "note_answered_decisions",
     "park_exit",
+    "readable_ledger",
     "reemit_unanswered",
     "stale_hardening_friction",
 ]

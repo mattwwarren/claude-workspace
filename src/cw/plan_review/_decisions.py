@@ -231,6 +231,16 @@ def _sections(
     }
 
 
+def names_item(text: str, item_id: str) -> bool:
+    """Whether *text* answers *item_id* by name: a non-empty section of its own.
+
+    A line that names another park item ends the section. A bare number, or the
+    id in the middle of a line, names nothing.
+    """
+    sections = _sections(text, {item_id: item_id}, stop=_ITEM_LINE)
+    return any(sections.get(item_id, ()))
+
+
 def _deciding(sectioned: Iterable[Mapping[str, Sequence[str]]]) -> ParkBinding:
     """Per finding, the newest non-empty sections decide; input oldest first."""
     conflicted_by_id: dict[str, bool] = {}
@@ -328,6 +338,7 @@ __all__ = [
     "decision_item_id",
     "decision_items",
     "decision_park_heading",
+    "names_item",
     "parse_item_id",
     "parse_time",
     "source_times",

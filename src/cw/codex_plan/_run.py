@@ -49,7 +49,7 @@ from cw.auto_dev_result.schema._vocab import (
 from cw.backend_mcp_config import McpState, read_backend_mcp
 from cw.bindings_block import bindings_block_for, effective_tickets_system
 from cw.codex_plan._argv import require_plan_approval_argv
-from cw.codex_plan._decisions import note_answered_decisions
+from cw.codex_plan._decisions import note_answered_decisions, readable_ledger
 from cw.codex_plan._exits import (
     _complete,
     _consolidated_block,
@@ -98,6 +98,8 @@ from cw.codex_plan._resume import (
 from cw.codex_plan._rounds import review_rounds
 from cw.codex_plan._settle import (
     SettleOutcome,
+    effective_park_state,
+    settlement_sources,
     unresolved_stubs,
     validate_settlements,
 )
@@ -489,8 +491,9 @@ def _settle_claims(
         round_.settlements,
         park=state.park,
         settled=run.book.block.settled,
-        comment_ids=state.observation.granting_marker_comment_ids(),
-        row_rounds=[resolution.round for resolution in run.task.operator_resolutions],
+        sources=settlement_sources(
+            run.task.operator_resolutions, state.observation.resolutions_comments
+        ),
     )
     run.book.update(settled=(*run.book.block.settled, *outcome.settled_entries()))
     return _with_friction(result, outcome.friction(state.park.ordinal)), outcome
@@ -522,7 +525,7 @@ def _route(
         revise = functools.partial(
             review_rounds,
             target=round_.target,
-            park_ordinal=round_.state.park.ordinal,
+            park_ordinal=round_.state.park.last_ordinal,
         )
         return _complete(run, check.result, plan_text, revise=revise)
     if cap_check(run.book, status):
@@ -681,6 +684,7 @@ def _plan(run: _Run) -> _Exit:
         ctx = replace(ctx, github=True)
     snapshot = _tracker_snapshot(run, target, ctx)
     state = tracker_state(snapshot, ctx, run.task)
+    state = replace(state, park=effective_park_state(snapshot, readable_ledger(run)))
     notes = CommentNotes(
         body_association_unknown=state.observation.body_association_unknown,
     )
