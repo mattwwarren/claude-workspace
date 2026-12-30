@@ -1404,7 +1404,8 @@ open enum; consumers MUST tolerate unknown values. Known values:
     `breadcrumbs` is `returned plan reviewed (<fp12>); awaiting signature: cw
     dev-queue approve <T> -c <C>`; or `no current reviewed .cw/plan.md; nothing
     to sign yet: ... re-runs plan review`; or `returned plan lists no files;
-    nothing to sign: ... re-runs planning`.
+    nothing to sign: ... re-runs planning`. When a codex PLAN session did not
+    post the plan, `; plan is not on the ticket: <draft path>` follows (#4601).
   - `"plan_signature_hold"` — something tried to move an unsigned returned plan
     past PLAN at claim time; the release is `cw dev-queue requeue`.
   - `"backend_unsupported"`, `"stage_unavailable"` — the claim gate found a lane
@@ -1794,6 +1795,10 @@ open enum; consumers MUST tolerate unknown values. Known values:
   a human). It closes the ticket only when its acceptance criteria are
   verified satisfied (citing the merged PR/commit in the close comment) or it
   is verified duplicate/obsolete (citing the superseding ticket). See #923.
+  `breadcrumbs` is empty, except for a codex PLAN decision park that is not on the
+  ticket (#4601): it then gives the `cw plan-comment <T> -c <C> --decision-park`
+  command that prints the park, for the orchestrator to post. `cw orchestrate
+  watch` renders it as `reason=<breadcrumbs>`.
 - `"stopped_without_sentinel"` — the Stop hook observed an **abandoned exit**
   (#2135): the worker recorded a `park_comment_marker` in its worktree's
   `.claude/cw-context.json` (via `cw signal-park`, after its park comment
@@ -2041,7 +2046,10 @@ open enum; consumers MUST tolerate unknown values. Known values:
 - `"approval_gate"` — Rule 1: a non-small-tier scope-gated approval status
   (`plan_pending_approval` or `review_pending_approval`) parked the task to
   BLOCKED_ON_USER. Deliberately distinct from `"plan_parked"`, which covers
-  the unrelated v4 ambiguities/premises park. `breadcrumbs` empty. The
+  the unrelated v4 ambiguities/premises park. `breadcrumbs` is empty, except that
+  a `plan_pending_approval` park whose plan did not reach the ticket says `plan is
+  not on the ticket: <draft path>`: the session reported a failed post, or a codex
+  PLAN session reported no comment (#4601). The
   orchestrator reviews the session's scope/plan and approves or redirects
   (see the gate recipes in `config/CONFIG_REFERENCE.md`), except for a
   `scope_hint: large` park, which is the operator's own opted-in human gate:
@@ -3225,8 +3233,10 @@ companion "delivery succeeded" event to pair with (self-contained).
 called by the producer only when no outbox entry was created: from
 `_post_daemon_verdict_comment` in `cw.codex_review_persist` (both Step 4b call
 sites in `cw.codex_background`), `post_stage_comment` in `cw.codex_stage_post`
-(the PLAN and park comments), and `post_pr_link_comment` in
-`cw.codex_finalize._post` (a free-text ticket). Since RFC 0019 O3 (#3707) the
+(the FINALIZE PR-link comment), and `post_pr_link_comment` in
+`cw.codex_finalize._post` (a free-text ticket). Codex PLAN no longer calls it: its
+turn posts its own comment, so `kind: plan` appears only in events from before
+#4601. Since RFC 0019 O3 (#3707) the
 comment is enqueued and delivered by the outbox drain; this event is the
 producer-side "nothing enqueued" record. Before O3 it also covered the
 tracker-IO turn (#3057), now retired. Historically it was emitted whenever a
@@ -3251,7 +3261,7 @@ exists (pending or terminal); the event does not carry its state.
 }
 ```
 **Semantics:** A codex verdict (`kind: verdict` or `unparseable`), PLAN or park
-comment (`kind: plan`), or FINALIZE PR-link comment (`kind: pr_link`) was not
+comment (`kind: plan`, before #4601 only), or FINALIZE PR-link comment (`kind: pr_link`) was not
 enqueued. `outbox_enqueue_failed` covers a validation, storage, or operating
 system failure; `plan_refused` covers planner refusal; `body_too_long` covers
 the outbox body caps; `free_text_ticket` means FINALIZE had no usable ticket;
@@ -3509,7 +3519,7 @@ settled by RFC 0019 O3, #3707).** Option (a) was decided: the two emitters
 retired and `review.verdict_comment_skipped` stays for producer-side "nothing was
 enqueued" cases only. Delivery is the outbox's `outbox.entry_*` events. The
 verdict metadata (`kind`, `reviewed_sha`, `session_id`, `artifact_path`) lives in
-the producer slug (`codex-verdict`, `codex-plan`, `codex-pr-link`), the marker
+the producer slug (`codex-verdict`, `codex-pr-link`, and `codex-plan` before #4601), the marker
 naming and the skipped event. `OutboxEntry` gained no field and no sidecar file
 was added.
 

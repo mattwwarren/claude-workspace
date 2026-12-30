@@ -3054,16 +3054,18 @@ H2 on a clean REVIEW lane whose backend wrote no ledger carry
 
 A read-only role (a codex reviewer, plan station, engine role, aggregator or
 one-turn engine turn (`engine-turn`, #4332), the codex PLAN or FINALIZE turn, or a Claude confirm role) wrote to the
-worktree during its own turn. cw compared the worktree before and after the
+worktree during its own turn. A codex PLAN turn may write `.cw/plan-draft.md` and
+`.cw/plan-questions.json` and nothing else (#4601). After a refusal cw reads
+nothing the turn wrote and restores the earlier draft, but a comment the turn
+already posted stays on the ticket. cw compared the worktree before and after the
 turn; when the write was attributable it pinned it, recorded one
 `read_only_role.refused` event, and reset the worktree to its before-state.
 The row is `BLOCKED_ON_USER`, not retry-eligible.
 
 On an advisory codex plan station run (a park), a write that was verifiably
-restored does not cause this block (#4397): the park keeps its own reason and
-comment, that station's output is discarded, and
-`plan_station_write_restored: <role>` appears in `friction_highlights` and
-under `### Advisory run failures`. Steps 1 and 2 still apply, because the
+restored does not cause this block (#4397): the park keeps its own reason,
+that station's output is discarded, and
+`plan_station_write_restored: <role>` appears in `friction_highlights`. Steps 1 and 2 still apply, because the
 reverted write can include an edit someone else made during the turn.
 
 1. Read the refusal. A detached lane job has no terminal, so the ref is only in
@@ -5530,19 +5532,24 @@ the extra turn per post proves too costly (the probe records its seconds).
 
 **Codex PLAN (#3060, RFC 0018 C1).** A lane whose PLAN stage resolves to
 `codex` runs `cw codex run --stage plan`: one `codex exec` turn using the developer’s
-sandbox and approval settings with no cw timer (ADR-0014). The turn is told not to write, and cw's read-only guard refuses a
-change. It returns `{plan_markdown, sentinel, settlements}` in its `-o`
-document; cw, outside the turn, does everything else:
+sandbox and approval settings with no cw timer (ADR-0014). The turn reads the
+ticket, writes the plan to `.cw/plan-draft.md` and its open questions to
+`.cw/plan-questions.json`, and posts its own comment (#4601). cw's read-only guard
+refuses any other change. Its `-o` document is
+`{sentinel, settlements, posted_comment_ids, post_failure_reason}`; the plan text is
+never in it. cw, outside the turn, does everything else:
 
-- **Inputs.** The prompt is A3's plan render plus the codex addendum, then
-  the prefetched ticket (GitHub, via `gh`, capped with the oldest comments
-  dropped first) and, on a resume, the persisted `.cw/plan-draft.md` led by
-  the park ordinal, the settled item ids and the round counter cw computed.
-  `queue_metadata` is read by the model from
-  `.claude/cw-context.json`. On any other tracker the turn reads the ticket
-  through the MCP server `bindings.tickets.mcp.codex.server` names. The turn has
-  every MCP server and tool your Codex configuration enables, and its prompt
-  says cw does the posting (#4594). With no usable server name, or an
+- **Inputs.** The prompt is A3's plan render plus the codex addendum, then the
+  binding resolutions cw holds, the comment ids sessions reported as their own,
+  on a resume the persisted `.cw/plan-draft.md` led by the park ordinal, the
+  settled item ids and the round counter cw computed, and the posting commands.
+  It does not carry the ticket: the turn reads the body and comments itself, with
+  `gh` on GitHub and through the MCP server `bindings.tickets.mcp.codex.server`
+  names on any other tracker, then runs `cw ticket snapshot` to learn which of
+  them bind. A turn that cannot read the ticket stops `plan_missing_context`,
+  naming the tool that failed. `queue_metadata` is read by the model from
+  `.claude/cw-context.json`. The turn has every MCP server and tool your Codex
+  configuration enables (#4594). With no usable server name, or an
   `ABSENT`/`DISABLED` reading, the run
   blocks `tracker_mcp_unavailable_pre_dispatch` before launching
   (`UNKNOWN` fails open). The dispatch gate parks the same rows before spawn
@@ -5553,10 +5560,21 @@ document; cw, outside the turn, does everything else:
   it), and a source checkout reads `.claude/commands/`. Never the client
   worktree and never `~/.claude/commands`. Neither present, or a render
   error, blocks `plan_missing_context` with no turn launched.
+- **The two authored files.** The turn needs a writable worktree (see [Codex
+  Sandbox](../config/CONFIG_REFERENCE.md#codex-sandbox-inherited)); a draft or
+  questions file it cannot write blocks `plan_draft_unwritable`, naming the write.
+  cw takes the draft over only when the turn is accepted, and otherwise puts the
+  earlier draft back. It also keeps a copy of the pre-turn draft under
+  `state_dir()/plan_turn_drafts/`, so when the driver is killed mid-turn the next
+  dispatch restores that draft first. When the questions file and the sentinel
+  disagree, the file wins, because the posted item numbers come from it; the
+  friction token is `plan questions mismatch: ...`.
 - **Gates and stations.** cw parses the sentinel strictly and stamps its own
   fields (`stage1_plan`, null branch/fork point/PR, `lines_actual` null, the
-  fingerprint it computes). Gate set B checks a non-empty plan
-  (`codex_plan_artifact_missing`), a `## Files Modified` section and exactly
+  fingerprint it computes). Gate set B checks that the turn left a plan (a
+  missing or empty draft, or a review revision that changed nothing, is
+  `codex_plan_artifact_missing`; a resolutions revision that changed nothing is
+  `agent_block`), a `## Files Modified` section and exactly
   one `**Scope tier:**` line matching the sentinel's tier
   (`codex_plan_gate_failed`, the gate named in `details`). A large
   `stage_complete` without approval evidence bound to this plan parks
@@ -5574,14 +5592,18 @@ document; cw, outside the turn, does everything else:
   document missing): <document>`. A present document, a `RISK` or `MUST_FIX`
   verdict, a rejected finding or any other cause still blocks. A blocking
   Plan Reviewer finding gets up to three revision turns (see "Review rounds"
-  below), each a read-only turn with its own `{plan_markdown, disputes}`
-  schema validated by the Working-plan rule, then gate set B, the approval
-  check and the stations again; a Plan Soundness `MUST_FIX` blocks
+  below). Each edits `.cw/plan-draft.md` in place, posts the new draft and returns
+  `{posted_comment_ids, post_failure_reason, blocker, disputes}`. The draft must
+  change unless the turn disputes every finding it was given. The Working-plan
+  rule, gate set B, the approval check and the stations then run again; a Plan
+  Soundness `MUST_FIX` blocks
   `plan_unsound` at once, with no revision. A finding that persists blocks
   with the draft fingerprint (`stage.errored` `error_kind:
   plan_revision_failed` when a revision ran). cw stamps both sign-off markers into
-  `.cw/plan.md` from clean verdicts only. On a park the stations are advisory
-  and their findings ride in the park comment.
+  `.cw/plan.md` from clean verdicts only. On a park the stations are advisory.
+  A station that finds a `MUST_FIX` posts it itself under `## Blocking Review
+  Findings`, on either kind of run. The park comment is posted before the stations
+  run, so it carries no findings.
 - **Findings ledger (#4245, RFC 0024 P1).** Every codex PLAN exit that ran
   the stations records the Plan Reviewer's findings (never Plan Soundness's)
   in `state_dir()/plan_ledgers/<client>/<ticket>/<sha256>.json`; the row's
@@ -5594,8 +5616,7 @@ document; cw, outside the turn, does everything else:
   is refused (over a size or count cap) or fails (disk error, lock timeout,
   the row moved underneath it), leaves the previous ledger and digest in
   place, truncates nothing, and puts `plan_ledger_not_recorded: <error class>`
-  in `friction_highlights` and under `### Advisory run failures` in the park
-  comment. A ledger that cannot be read before the Plan Reviewer runs adds
+  in `friction_highlights`. A ledger that cannot be read before the Plan Reviewer runs adds
   `plan_ledger_context_unavailable: <error class>` on either kind of review,
   and the reviewer still runs. Since #4254, the same failure on
   a binding review (the Plan Reviewer review that gates the plan, including
@@ -5649,9 +5670,8 @@ document; cw, outside the turn, does everything else:
   - **Deadlock.** A blocking finding whose section is unchanged across two
     post-revision reviews, or whose dispute is held twice (counted within one
     ledger lineage), parks `plan_review_deadlock` (not retry-eligible). The
-    details, the posted `## Blocking Review Findings` comment and `blocker`
-    carry the reviewer's evidence, the planner's dispute and the rule that
-    fired. A finding still open after the third revision parks
+    `blocker` details carry the reviewer's evidence, the planner's dispute and
+    the rule that fired; cw posts no comment about it. A finding still open after the third revision parks
     `plan_review_unconverged`.
   - **Release.** `cw dev-queue resolve <T> -c <C> --file <decisions.md>`
     releases a deadlock: the resolution text reaches the reviewer and the
@@ -5663,26 +5683,50 @@ document; cw, outside the turn, does everything else:
     `decision` finding (any severity, carried ones included), after the
     deadlock check and before any gap revision, the codex PLAN stage parks
     `ambiguities_pending_resolution` with `next_actions:
-    ["user_resolve_ambiguities"]`. One park comment carries every open
-    decision as a numbered item (numbered from 1, separate from the ledger
-    finding ids) with alternatives `(a)` (the reviewer's suggested fix) and
-    `(b)` (other: see the resolution text), then a `### Decision park <n>`
-    line naming the park's ordinal. Open gaps stay open on the ledger and are
+    ["user_resolve_ambiguities"]`. No turn writes this park, so nothing posts
+    it: the result carries the friction token `plan decision park not on the
+    ticket: <n>`, and the `session.needs_attention` breadcrumb gives the command
+    that prints it. Post it from the orchestrator session:
+
+    ```bash
+    body="$(mktemp)"
+    cw plan-comment <T> -c <C> --decision-park > "$body"
+    cw post-comment <T> -c <C> --body-file "$body"
+    ```
+
+    On a tracker other than GitHub, add `--emit-only --out-dir <dir>` to
+    `cw post-comment` and post each file it writes with the tracker's own tool.
+    The comment carries every open decision as a numbered item (numbered from 1,
+    separate from the ledger finding ids) with alternatives `(a)` (the reviewer's
+    suggested fix) and `(b)` (other: see the resolution text), then a `###
+    Decision park <n>` line naming the park's ordinal, the item ids to answer and
+    the current draft. Open gaps stay open on the ledger and are
     not revised first; no advisory station runs and the scan round counter is
     not charged. The resumed dispatch gets a fresh revision budget.
   - **Answering a decision park.** Record the choices with `cw dev-queue
-    resolve <T> -c <C> --file <decisions.md>` and re-dispatch. The reviewer's
+    resolve <T> -c <C> --file <decisions.md>` and re-dispatch. Start each answer
+    line with the item id the park prints (`A1: (b)`, or `R2.A1: (b)` from the
+    second park on). While the park is not on the ticket, cw rejects a settlement
+    whose source does not name the exact id. The reviewer's
     `resolved` on a decision counts only when, in the same dispatch the
     reviewer runs, the PLAN turn settled that park's item from a source newer
-    than the park, claimed against the decision park comment itself.
+    than the park, claimed against the decision park itself.
     Otherwise the status is recorded `open` with the friction token `plan
     decision answer unattributed: Plan Reviewer <id>
     reason=no_attributable_answer` and the decision re-parks under the next
-    ordinal (items `R<k>.A<n>`), so answer the new park. A settlement
+    ordinal (items `R<k>.A<n>`), so print and post the new park as above and
+    answer that one. A settlement
     accepted in a dispatch that then ends in a scan park is not carried
     over. A partial answer re-parks the remainder, renumbered from 1; the
     first answer to an item stands, and a changed answer reaches the stage
     as the reviewer reopening the decision.
+  - **Park ordinals.** Parks are numbered in the order they appear on the
+    ticket, and two parks with the same text count once. A decision park keeps
+    the ordinal the ledger gave it, posted or not and however late it is posted,
+    so the ids it prints stay valid. A scan park posted after the decision park
+    was recorded is numbered on from it: one later park has the decision park's
+    ordinal plus one, two have it plus two. This holds whether the decision park
+    is on the ticket or was never posted.
   - **Answering a claude-lane decision park.** On the claude-native plan
     lane, `plan-ledger record` ties a `cw dev-queue resolve` entry to the
     decision park the row was parked on, whether or not the worker writes its
@@ -5717,8 +5761,10 @@ document; cw, outside the turn, does everything else:
       time, so it never binds to the second park. Word the answer differently.
   - **Unanswered requeue.** A re-dispatch with no resolution newer than the
     park, no unapplied resolutions source and no tracker delta re-emits the
-    same park with no model turn, and posts it only when the ticket does not
-    already show it.
+    same park with no model turn. It posts nothing; the `plan decision park not
+    on the ticket: <n>` token returns while the ticket does not show the park.
+    This is GitHub only. On any other tracker the stored snapshot may be stale, so
+    a turn runs.
   - **Decision lines.** A deadlock block still lists the open decisions
     under `Plan Reviewer open decisions:`, ending with the `resolve` command.
     Decision lines read `- Plan Reviewer (decision) [...] <id> ...`, so
@@ -5761,7 +5807,7 @@ document; cw, outside the turn, does everything else:
   `plan_obligation: <id> out_of_scope: <path> <reason>`, with
   `cw session result <session-id> --field next_actions --field
   friction_highlights`. Nothing in cw acts on them automatically.
-- **Format re-emit (#4247, RFC 0024 D-P8).** A codex PLAN whose text fails only one of `scope_tier_line`, `files_modified_heading` or `working_plan_heading` gets one read-only re-emit turn per dispatch, shared across revisions. cw accepts the re-emit only when it keeps every line but the named fixes and every gate passes on it; otherwise the original text and its block stand. The re-emit is not charged as an unproductive attempt, and its tokens are recorded under the PLAN stage.
+- **Format re-emit (#4247, RFC 0024 D-P8).** A codex PLAN whose text fails only one of `scope_tier_line`, `files_modified_heading` or `working_plan_heading` gets one re-emit turn per dispatch, shared across revisions. It edits `.cw/plan-draft.md` in place and posts the result. cw accepts the re-emit only when it keeps every line but the named fixes and every gate passes on it; otherwise the original text and its block stand. The re-emit is not charged as an unproductive attempt, and its tokens are recorded under the PLAN stage.
 - **Artifacts and resume (#3464).** cw owns the leading bookkeeping block of
   `.cw/plan-draft.md` and renders it in grammar order on every write (a fresh
   draft starts at `<!-- plan-stage-scan-round: 0 -->`). A resumed round reads
@@ -5779,15 +5825,25 @@ document; cw, outside the turn, does everything else:
   Revocation needs positive evidence: an applied comment or body source the
   snapshot does not show never revokes. When the row's
   `plan_approved_fingerprint` (from `cw dev-queue approve`) equals the draft's
-  fingerprint and the draft has a `**Scope tier:**` line, the fast path takes
-  the draft with no turn at all (`s1_ambiguity_scan_skipped`,
-  `reason: approved_fingerprint_match`) and cw synthesizes the sentinel. cw
+  fingerprint and the draft has a `**Scope tier:**` line, the fast path on GitHub
+  takes the draft with no turn at all (`s1_ambiguity_scan_skipped`,
+  `reason: approved_fingerprint_match`) and cw synthesizes the sentinel. On any
+  other tracker the turn runs first, because only it can refresh the snapshot
+  (#4601). When it raises no new question, cw reads a pending-approval status as
+  `stage_complete` (friction `plan approval status read as stage_complete: the
+  resumed draft is approved`) and then compares fingerprints: an unchanged draft
+  completes, a changed Large draft parks for a new approval. cw reads the ticket
+  again after every scan turn, and that reading decides settlements; off GitHub, a
+  snapshot the turn did not refresh adds `plan ticket snapshot not refreshed: ...`. cw
   counts each EXIT park round (resetting on a tracker or row delta) and at
   N=2 blocks `ambiguity_scan_unconverged` through the consolidated park; a
   `PENDING` deferred stub blocks `deferred_stub_unresolved` the same way. cw
   validates the turn's settlement claims and writes the `plan-stage-settled`
   lines itself.
-- **Resume limitation.** With no readable snapshot (a failed GitHub fetch, or
+- **Resume limitation.** The stops below that depend on a stored snapshot come
+  before the turn on GitHub and after it on any other tracker, where cw puts the
+  pre-turn draft back first so the approval still refers to the draft on disk.
+  With no readable snapshot (a failed GitHub fetch, or
   a non-GitHub tracker with no stored snapshot), the operator comments and the
   pre-flight resolutions comment and body are all unobserved and fail closed: no
   fast path, no fingerprint persisted. On
@@ -5797,24 +5853,35 @@ document; cw, outside the turn, does everything else:
   The `codex plan: ticket snapshot not recorded` warning names the error. The row channel (`cw dev-queue resolve`) works on
   every tracker. When the persisted applied source is a comment or body
   section, the round parks `blocked` `agent_block`, retry-eligible, with the
-  approval standing and no scan turn: re-dispatch once the snapshot is
+  approval standing (on GitHub with no scan turn): re-dispatch once the snapshot is
   readable, or record a row resolution with `cw dev-queue resolve`. On a
-  non-GitHub tracker the stored row snapshot has no freshness check, so a
-  stale one is read as current.
+  non-GitHub tracker the resume checks before the turn read the stored row
+  snapshot with no freshness check, so a new comment is first seen by the turn.
 - **Git exclusion.** `.cw/` is git-excluded, so the artifacts never
   make the worktree dirty for crash recovery. A crash before dispatch
   stamps `stage_base_ref` has no `origin/<branch>` to fall back to on a
   first PLAN, so it parks as a git error rather than requeueing.
-- **Posting.** After the result persists, cw posts the stamped
-  `.cw/plan.md` (or, on a park, the consolidated `## Pending Verification
-  Scan` comment, or the `## Blocking Review Findings` comment for a
-  persisting `MUST_FIX`) is enqueued to the outbox under the `codex-plan`
-  producer (`plan-`, `park-` or `blocking-` marker prefix), best-effort and
-  never retried. Only a `plan-` entry is ever recovered as a plan of record. A refusal
-  or an oversize body is a `review.verdict_comment_skipped` event with
-  `kind: plan`, never a row hold. Delivery lags by up to one dispatch tick. On a non-GitHub
-  tracker `.cw/plan.md` in the reused worktree is the only durable copy; codex
-  IMPL recovers a missing one from the outbox entry, never from a ticket comment.
+- **Posting (#4601).** Each PLAN turn posts its own work and cw posts nothing.
+  - **What a turn posts.** `cw plan-comment` renders the comment from the files
+    the turn wrote, and the turn posts it with `cw post-comment`. The text is the
+    `## Pending Verification Scan` park when a question is open or when a Large
+    draft has no row approval of exactly that text. Otherwise it is `## Draft plan
+    (unreviewed)`. A Large draft the row already approves that has open questions
+    gets the park without the "Approval requested" section. Revision and re-emit
+    turns post the draft only (`--plan-only`).
+  - **A failed post.** It never blocks the stage. The result carries
+    `posted_comment_ids` and `post_failure_reason`. When a plan awaiting approval
+    is not on the ticket, the attention event's breadcrumb names the draft file.
+  - **Outcomes that are not posted.** What cw decides after a turn, and every exit
+    with no turn, posts nothing: the reviewed `.cw/plan.md`, a gate or review
+    block, a deadlock, an unconverged scan, a decision park, the approved-draft
+    fast path. Read them with `cw session result <session-id>`.
+  - **A comment cw did not accept.** A turn that cw rejects or that is retried can
+    leave a comment on the ticket. The `Draft fingerprint:` line tells which draft
+    it shows.
+  - **Recovery.** `.cw/plan.md` in the reused worktree and cw's own plan copy
+    (#4600) are the durable copies. Outbox recovery reads only the `codex-plan`
+    entries written before this change, never a ticket comment.
 - **Approval evidence (#3465).** A large codex PLAN is approved by `cw dev-queue approve` only, and only while the plan's fingerprint equals the one that approval recorded. No ticket comment approves a plan (#4654). An answer or a revision that changes the plan needs a new approval.
 - **Origin sync (#3465).** Before a codex PLAN turn, cw fetches the default branch once (60-second bound, fails open with a WARNING). A local default branch that is ahead of or diverged from origin blocks `local_main_diverged_from_origin` at `stage1_pre_flight`; behind-only is re-read three times at 30-second intervals before it blocks.
 - **Deferred.** The operator-answer fold and the ticket-quote pre-pass (#3909), and the Stage-0 dependency check before a codex PLAN turn (#3912).
@@ -8025,9 +8092,10 @@ the client's `bindings.tickets` tracker when that binding has `cli: gh`, or
 through one codex courier turn per entry (1 to 3 turns, ADR-0023) when it has a
 codex MCP realization. A `--force` drain clears each unreachable marker and with
 it the episode's gate-record bit.
-Since RFC 0019 O3 (#3707) the codex verdict, PLAN and PR-link comments enqueue
-under `codex-verdict`, `codex-plan` (`plan-` and `park-` markers) and
-`codex-pr-link`. A non-GitHub entry drains only through a codex MCP realization;
+Since RFC 0019 O3 (#3707) the codex verdict and PR-link comments enqueue
+under `codex-verdict` and `codex-pr-link`. Codex PLAN enqueues nothing since
+#4601, because its turn posts its own comment; a `codex-plan` entry queued before
+then still drains. A non-GitHub entry drains only through a codex MCP realization;
 without one it stays `binding_unreachable`.
 Since RFC 0028 P5 (#4605) `cw dev-queue approve`, `cw dev-queue resolve`,
 `cw review settle` and the gate recipes queue nothing. The three commands print

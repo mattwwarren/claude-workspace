@@ -1070,6 +1070,21 @@ sandbox.
 - Read-only roles are told "Do not write; cw verifies and refuses any change."
   cw's read-only guard (#4249) snapshots the checkout before and after each
   such turn and refuses a write; it does not see writes outside the checkout.
+- The PLAN turn and its revisions write two files, `.cw/plan-draft.md` and
+  `.cw/plan-questions.json` (#4601); the guard refuses any other change. The turn
+  reads the ticket itself and posts its own comment, so your codex configuration
+  must give it:
+  - a writable dispatch worktree. A draft it cannot write stops the stage with
+    `plan_draft_unwritable`, naming the write and the error;
+  - read access to the ticket: `gh` with network access on GitHub, the tracker's
+    MCP server elsewhere. A ticket it cannot read stops the stage with
+    `plan_missing_context`, naming the tool that failed;
+  - network access, a writable temporary directory and the tracker's
+    create-comment operation, for posting. A failed post does not stop the
+    stage; it is recorded in `post_failure_reason`.
+
+  cw passes no sandbox or approval flag to make any of this work. The review
+  stations stay read-only in the checkout and post their own `MUST_FIX` findings.
 - IMPL and fix turns edit files, so the sandbox codex selects must allow
   writing the worktree. Set `sandbox_mode` in your codex configuration before
   upgrading if codex's default would not.

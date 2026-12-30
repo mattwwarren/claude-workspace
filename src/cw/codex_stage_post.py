@@ -1,8 +1,7 @@
 """Best-effort outbox enqueue of a codex stage comment (#3062, RFC 0019 O3 #3707).
 
-Extracted from ``cw.codex_plan._post`` so the codex PLAN lane (the plan and
-park comments) and the codex FINALIZE lane (the PR-link comment) enqueue through
-one implementation.
+The codex FINALIZE lane enqueues its PR-link comment here. The codex PLAN lane
+no longer does: a PLAN turn posts its own comment (#4601).
 
 The enqueue is best-effort and never retried. A refused plan, an oversize
 body, or a failed or duplicate enqueue is one ``review.verdict_comment_skipped``

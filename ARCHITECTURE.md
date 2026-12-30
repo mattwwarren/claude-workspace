@@ -328,8 +328,11 @@ pinned under `refs/cw/read-only-role-writes/`, audited by one
 `read_only_role.refused` event and only then reset; anything else is preserved
 and the stage stops (`read_only_role_wrote`). One exception (#4397): an
 advisory codex plan station whose write was verifiably restored (the git state
-and the `.cw/` artifacts read back equal) keeps the park, which lists the
-write; its output is discarded. The tracker courier runs in
+and the `.cw/` artifacts read back equal) keeps the park, which records the
+write in `friction_highlights`; its output is discarded. The codex PLAN turn is an
+authoring exception (#4601): it writes `.cw/plan-draft.md` and
+`.cw/plan-questions.json`, which its guard leaves out of the comparison, and every
+other path stays read-only for it. The tracker courier runs in
 a scratch directory under a git-free scratch guard. Codex reviewers run
 directly without a filesystem probe.
 On an unchanged checkout one before and one after snapshot suffice. Recovery
@@ -340,8 +343,10 @@ shared scan as guarded or a write role, so an unguarded new launch fails CI.
 **One codex launch policy (#4594, RFC 0028 S1).** Every codex stage turn
 gets its argv from `cw.codex_runner.build_codex_exec_argv` and runs under the
 developer's own Codex configuration, MCP servers and tools included. cw adds
-only the output plumbing and a model or effort the operator set. Codex prompts
-say that cw posts the tracker comments (`cw.stage_preamble.CW_POSTS_RULE`). The
+only the output plumbing and a model or effort the operator set. The IMPL,
+FINALIZE, fix and review prompts say that cw posts the tracker comments
+(`cw.stage_preamble.CW_POSTS_RULE`). The PLAN turns and plan stations post their own
+(`CODEX_SESSION_POSTS_RULE`, #4601), and cw posts nothing for that stage. The
 tracker courier (`cw.tracker_io`) is the one exception: it builds its own
 narrowed argv. `tests/test_codex_launch_argv.py` drives every caller, so a
 launch that bypasses the builder fails CI.
