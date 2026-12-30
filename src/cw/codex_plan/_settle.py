@@ -28,7 +28,7 @@ ticket.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import groupby
 from typing import TYPE_CHECKING, Final, NamedTuple
 
@@ -70,6 +70,8 @@ class ParkState:
     *unposted_decision_body* is its text when it is also the newest park; it then
     equals *newest_body*. *highest* is set when an older park has a higher number
     than the newest one: a decision park posted late keeps the number it had.
+    *ledger_numbered* says the ledger made ``ordinal`` differ from the count of
+    distinct parks on the ticket: one never reached it, or was posted late.
     """
 
     ordinal: int
@@ -77,6 +79,7 @@ class ParkState:
     unposted_decision_body: str | None = None
     decision_unposted: bool = False
     highest: int = 0
+    ledger_numbered: bool = False
 
     @property
     def last_ordinal(self) -> int:
@@ -213,6 +216,12 @@ def effective_park_state(
     new park an ordinal whose items are already settled.
     """
     parks = _posted_parks(snapshot, exclude_ids, posted_before)
+    state = _ledger_corrected(parks, ledger)
+    return replace(state, ledger_numbered=state.ordinal != len(parks))
+
+
+def _ledger_corrected(parks: Sequence[_Park], ledger: PlanLedger | None) -> ParkState:
+    """The state of the posted *parks* under *ledger*'s newest decision park."""
     base = _numbered(parks)
     decision = ledger.decision_park if ledger is not None else None
     if ledger is None or decision is None:

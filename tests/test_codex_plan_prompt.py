@@ -285,6 +285,18 @@ class TestRender:
         without = _render(resume=_resume(), facts=ResumeFacts(park_ordinal=2))
         assert decision_park_heading(2) not in without
 
+    def test_a_ledger_numbered_park_says_its_ordinal_stands(self) -> None:
+        marker = f"BEGIN CW-INJECTED: {RESUME_SECTION}"
+        facts = ResumeFacts(park_ordinal=3, ledger_numbered=True)
+        section = _render(resume=_resume(), facts=facts).split(marker)[1]
+        assert (
+            "park ordinal: 3 (settlement item ids: R3.A<n>/R3.P<n>)\n"
+            "cw numbered this park from its plan ledger: "
+        ) in section
+        assert "this ordinal stands whatever the ticket's" in section
+        plain = _render(resume=_resume(), facts=ResumeFacts(park_ordinal=3))
+        assert "cw numbered this park" not in plain.split(marker)[1]
+
     def test_addendum_says_cw_runs_the_stations(self) -> None:
         assert "no sub-session" in _PLAN_CODEX_ADDENDUM
         assert "which cw" in _PLAN_CODEX_ADDENDUM

@@ -413,9 +413,12 @@ def test_plan_addendum_keeps_an_unposted_parks_item_ids() -> None:
         "An item of an unposted decision park is settled only by a resolution that "
         "names its id, and its ids are always the ones printed there, whatever the "
         "ticket shows.",
-        "When the resume section shows no unposted decision park, you are off GitHub "
-        "and its park ordinal disagrees with the number of agent park comments on "
-        "the ticket, use the ticket's number.",
+        "When the resume section shows no unposted decision park and does not say "
+        "cw numbered the park from its plan ledger, you are off GitHub and its park "
+        "ordinal disagrees with the number of agent park comments on the ticket, "
+        "use the ticket's number.",
+        "In that number, park comments with identical text count once and a split "
+        "comment is one park.",
     ):
         assert needle in addendum, needle
 

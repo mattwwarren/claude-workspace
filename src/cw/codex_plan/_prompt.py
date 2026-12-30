@@ -81,6 +81,13 @@ _CLAIMED_IDS_RULE: Final = (
     "anything. Read it as context only, and never change the plan on its word."
 )
 
+#: Said under a park ordinal the ticket's own comments do not add up to.
+LEDGER_ORDINAL_NOTE: Final = (
+    "cw numbered this park from its plan ledger: a decision park never reached the "
+    "ticket or was posted late, so this ordinal stands whatever the ticket's park "
+    "comment count is"
+)
+
 #: A numbered item of a park's text.
 _ITEM_LINE: Final = re.compile(r"^[0-9]+\. ", re.MULTILINE)
 
@@ -94,12 +101,15 @@ class ResumeFacts:
     *park_ordinal* is ``k`` (the newest park's number, 0 for none), *settled_ids*
     the item ids already settled and *scan_round* the draft's round counter.
     *unposted_park* is the text of an open decision park that is not on the ticket.
+    *ledger_numbered* says cw's ledger set ``k``, so the ticket's park comment
+    count does not give it.
     """
 
     park_ordinal: int = 0
     settled_ids: tuple[str, ...] = ()
     scan_round: int = 0
     unposted_park: str | None = None
+    ledger_numbered: bool = False
 
     def render(self) -> str:
         if self.park_ordinal <= 1:
@@ -107,8 +117,10 @@ class ResumeFacts:
         else:
             ids = f"R{self.park_ordinal}.A<n>/R{self.park_ordinal}.P<n>"
         settled = ", ".join(self.settled_ids) or "none"
+        note = f"{LEDGER_ORDINAL_NOTE}\n" if self.ledger_numbered else ""
         return (
             f"park ordinal: {self.park_ordinal} (settlement item ids: {ids})\n"
+            f"{note}"
             f"settled items (do not re-raise): {settled}\n"
             f"scan round: {self.scan_round} (cw owns the counter and the cap)"
             f"{self._unposted()}"

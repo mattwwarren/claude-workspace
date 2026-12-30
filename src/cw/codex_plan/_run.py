@@ -603,6 +603,7 @@ def _facts(run: _Run, round_: _Round) -> ResumeFacts:
         settled_ids=tuple(e.partition(": ")[0] for e in run.book.block.settled),
         scan_round=run.book.block.scan_round,
         unposted_park=park.unposted_decision_body,
+        ledger_numbered=park.ledger_numbered,
     )
 
 

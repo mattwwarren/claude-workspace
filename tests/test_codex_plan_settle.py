@@ -11,6 +11,7 @@ import pytest
 from cw.auto_dev_result import AutoDevResult
 from cw.auto_dev_result.parse import extract_block
 from cw.codex_plan._post import PARK_HEADER
+from cw.codex_plan._prompt import LEDGER_ORDINAL_NOTE
 from cw.codex_plan._settle import (
     DEFERRED_STUB,
     ParkState,
@@ -37,14 +38,18 @@ from cw.ticket_snapshot import (
     bound_comments,
 )
 from cw.tracker_post import split_text, wrap_part
-from tests._shared.plan_ledger_builders import make_ledger, make_ledger_finding
+from tests._shared.plan_ledger_builders import (
+    make_ledger,
+    make_ledger_finding,
+    seed_ledger,
+)
 from tests._shared.plan_park_builders import PARK_BODY as _PARK_BODY
 from tests._shared.plan_park_builders import park_comment_raw
 from tests._shared.plan_park_builders import settlement_claim as _claim
 from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._tool_fakes import plan_sentinel
-from tests.test_codex_plan_resume import _seed, _settling_turn, _snap
-from tests.test_codex_plan_run import add_stations, harness
+from tests.test_codex_plan_resume import _seed, _settle_setup, _settling_turn, _snap
+from tests.test_codex_plan_run import TICKET, add_stations, harness
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -336,6 +341,8 @@ class TestEffectiveParkState:
         assert (state.ordinal, state.newest_body) == (2, copy.body)
         # The park in between holds number 3, so the next one is 4, not 3 again.
         assert state.last_ordinal == 3
+        # The ticket shows three parks, yet its items are numbered 2.
+        assert state.ledger_numbered is True
 
     def test_the_legacy_sequence_is_unchanged(self) -> None:
         """cw posted every decision park: the overlay equals the posted count."""
@@ -364,7 +371,9 @@ class TestEffectiveParkState:
         snapshot = make_snapshot_from(parks)
         state = effective_park_state(snapshot, _decision_ledger(4))
         assert park_state(snapshot).ordinal == 4
-        assert state == ParkState(ordinal=5, newest_body=parks[-1].body)
+        assert state == ParkState(
+            ordinal=5, newest_body=parks[-1].body, ledger_numbered=True
+        )
         outcome = _validate(_claim("R5.A1", "ADOPTED"), park=state)
         assert outcome.settled_entries() == ("R5.A1: ADOPTED",)
 
@@ -418,8 +427,42 @@ class TestEffectiveParkState:
         ]
         snapshot = make_snapshot_from([_text_park("s1", _BEFORE), *later])
         assert effective_park_state(snapshot, _decision_ledger()) == ParkState(
-            ordinal=4, newest_body=later[-1].body, decision_unposted=True
+            ordinal=4,
+            newest_body=later[-1].body,
+            decision_unposted=True,
+            ledger_numbered=True,
         )
+
+    def test_an_answered_unposted_park_leaves_no_section_but_still_numbers(
+        self,
+    ) -> None:
+        """Scan park, unposted decision park, scan park: two comments, ordinal 3."""
+        snapshot = make_snapshot_from(
+            [_text_park("s1", _BEFORE), _text_park("s2", "2026-12-15T11:00:00Z")]
+        )
+        state = effective_park_state(snapshot, _decision_ledger())
+        assert park_state(snapshot).ordinal == 2
+        assert state.ordinal == 3
+        assert state.unposted_decision_body is None
+        assert state.ledger_numbered is True
+        outcome = _validate(
+            _claim("R3.A1", "ADOPTED"), _claim("R2.A1", "ADOPTED"), park=state
+        )
+        assert outcome.settled_entries() == ("R3.A1: ADOPTED",)
+        assert outcome.rejected[0][1] == "round qualifier is not park ordinal 3"
+
+    def test_a_park_posted_twice_is_one_park(self) -> None:
+        """Two comments, one text: the ids stay bare."""
+        snapshot = make_snapshot_from(
+            [_park("p1", _BEFORE), _park("p2", "2026-12-15T11:00:00Z")]
+        )
+        state = effective_park_state(snapshot, None)
+        assert (state.ordinal, state.ledger_numbered) == (1, False)
+        outcome = _validate(
+            _claim("A1", "ADOPTED"), _claim("R2.A1", "ADOPTED"), park=state
+        )
+        assert outcome.settled_entries() == ("A1: ADOPTED",)
+        assert outcome.rejected[0][1] == "round qualifier is not park ordinal 1"
 
     def test_a_missing_record_falls_back_to_the_posted_state(self) -> None:
         snapshot = make_snapshot_from([_text_park("s1", _BEFORE)])
@@ -439,6 +482,27 @@ class TestEffectiveParkState:
         ):
             assert state.ordinal == 2
             assert state.unposted_decision_body is not None
+
+
+def test_the_turn_is_told_when_the_ledger_numbered_the_park(
+    harness: Callable[..., Harness],
+) -> None:
+    """The decision park predates the ticket's one park, which is numbered on."""
+    held = make_ledger_finding("PF-aaaaaaaa-1", kind="decision")
+    park = DecisionPark(
+        ordinal=2,
+        parked_at=datetime(2026, 10, 1, tzinfo=UTC),
+        finding_ids=(held.id,),
+    )
+    digest = seed_ledger(held, ticket_id=TICKET, client="test", decision_park=park)
+    h = harness(task_updates={"plan_ledger_digest": digest})
+    _settle_setup(h)
+    _settling_turn(h, [])
+    add_stations(h.runner)
+    h.run()
+    prompt = str(h.plan_calls[0]["stdin"])
+    assert "park ordinal: 3 (settlement item ids: R3.A<n>/R3.P<n>)" in prompt
+    assert LEDGER_ORDINAL_NOTE in prompt
 
 
 class TestUnpostedParkSources:
