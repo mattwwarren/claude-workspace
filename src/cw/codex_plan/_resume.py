@@ -27,6 +27,12 @@ a row entry. No other ticket comment is compared with the approval.
 A requeue of an unanswered decision park (no newer resolution, no unapplied
 source, no tracker delta) re-emits that park before any of this (#4256). An
 applied comment source that only the hold hides is not unapplied (#4598).
+
+Off GitHub this module reads a stored snapshot that may be stale, and only a turn
+refreshes it (#4601). There nothing that rests on the snapshot ends the round
+before the turn: no decision park is re-emitted, and an unobserved applied source
+or a held newer marker is judged after the turn (:func:`source_park`), with the
+approval standing and the pre-turn draft back in place.
 """
 
 from __future__ import annotations
@@ -88,6 +94,8 @@ from cw.stage_verification.plan_gates import PLAN_STAGE_COMPLETE, has_approval_e
 from cw.ticket_snapshot import BindReason
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cw.codex_plan._result import ResumeDraft
     from cw.codex_plan._run import _McpTarget, _Run
     from cw.codex_plan._tracker import TrackerObservation
@@ -446,18 +454,50 @@ def _held_park(run: _Run, newest: str) -> _Exit:
     return dataclasses.replace(exit_, result=_with_friction(exit_.result, [token]))
 
 
-def _held_gate(run: _Run, state: TrackerState) -> _Exit | None:
-    """Under the hold, with no claimed applied source: keep it, or park.
+def _newer_held_marker(applied: str | None, state: TrackerState) -> str | None:
+    """The newest marker comment, when it is not the applied source.
 
     The markers are read claim-blind: a newer one is a delta cw cannot judge yet.
     """
-    applied = run.book.block.applied
     markers = state.observation.marker_comment_ids()
     if markers and applied != f"{COMMENT_SOURCE_PREFIX}{markers[-1]}":
-        return _held_park(run, markers[-1])
+        return markers[-1]
+    return None
+
+
+def _held_gate(run: _Run, state: TrackerState) -> _Exit | None:
+    """Under the hold, with no claimed applied source: keep it, or park."""
+    applied = run.book.block.applied
+    newest = _newer_held_marker(applied, state)
+    if newest is not None:
+        return _held_park(run, newest)
     if applied is None:
         run.book.update(applied=SOURCE_NONE)
     return None
+
+
+def source_park(run: _Run, state: TrackerState) -> Callable[[], _Exit] | None:
+    """The park *state*'s resolutions source calls for, built when called.
+
+    For a non-GitHub round, after its turn: the applied comment or body source
+    is still not observed, or the hold covers a newer marker comment. The caller
+    puts the pre-turn draft back before the call, because the park reports the
+    fingerprint of the draft on disk.
+    """
+    applied = run.book.block.applied
+    current = state.source.current
+    if current is not None and current.startswith(ROW_SOURCE_PREFIX):
+        return None
+    channel = _is_channel_source(applied)
+    if channel and (
+        current is None or not source_observed(str(applied), state.observation)
+    ):
+        return functools.partial(_unobserved_park, run, str(applied), state.observation)
+    claimed = applied_source_claimed(applied, claimed_ids(run.task))
+    if current != SOURCE_NONE or not state.observation.held or claimed:
+        return None
+    newest = _newer_held_marker(applied, state)
+    return None if newest is None else functools.partial(_held_park, run, newest)
 
 
 def _revoke_claimed_source(run: _Run, body: str) -> GateOutcome | _Exit:
@@ -487,11 +527,15 @@ def _newer_than_approval(task: TicketTask, state: TrackerState, current: str) ->
 def _channel_gate(
     run: _Run, target: _McpTarget, body: str, state: TrackerState, current: str
 ) -> GateOutcome | _Exit | None:
-    """A non-row current source against the applied one; ``None``: no delta."""
+    """A non-row current source against the applied one; ``None``: no delta.
+
+    Off GitHub the two parks wait for the turn (:func:`source_park`).
+    """
     applied = run.book.block.applied
     channel = _is_channel_source(applied)
     if channel and not source_observed(str(applied), state.observation):
-        return _unobserved_park(run, str(applied), state.observation)
+        waits = not target.github
+        return None if waits else _unobserved_park(run, str(applied), state.observation)
     # A claimed applied source is revoked whatever else is held or newer.
     claimed = applied_source_claimed(applied, claimed_ids(run.task))
     if current != SOURCE_NONE:
@@ -500,7 +544,7 @@ def _channel_gate(
             return None
         return _non_row_delta(run, target, body, current)
     if state.observation.held and not claimed:
-        return _held_gate(run, state)
+        return _held_gate(run, state) if target.github else None
     if channel:
         return _revoke_claimed_source(run, body)
     if applied is None:
@@ -519,19 +563,21 @@ def resume_gate(
     differs. A comment newer than the row approval is no delta (#4654). An
     applied comment or body source that is not observed parks.
     An unanswered decision park is re-emitted first, with no turn (#4256).
+    Off GitHub neither of those two happens here: the turn runs first (#4601).
     """
-    parked = reemit_unanswered(
-        run,
-        state,
-        synthesize=functools.partial(synthesize_fast_path_result, run, resume.body),
-    )
-    if parked is not None:
-        return parked
+    if target.github:
+        parked = reemit_unanswered(
+            run,
+            state,
+            synthesize=functools.partial(synthesize_fast_path_result, run, resume.body),
+        )
+        if parked is not None:
+            return parked
     applied = run.book.block.applied
     current = state.source.current
     body = resume.body
     if current is None:
-        if _is_channel_source(applied):
+        if target.github and _is_channel_source(applied):
             return _unobserved_park(run, str(applied), state.observation)
         return GateOutcome(run, body, "resolutions_source_unobserved")
     if current.startswith(ROW_SOURCE_PREFIX):
@@ -594,6 +640,7 @@ __all__ = [
     "finish_row_delta",
     "resume_gate",
     "settle_fingerprint",
+    "source_park",
     "synthesize_fast_path_result",
     "tracker_state",
     "unconverged_details",

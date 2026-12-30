@@ -8,6 +8,8 @@ posts its own ticket comment. This module holds cw's side of that:
 - :func:`adopt_draft` takes the edited file over: cw's leading block, no sign-off
   markers, the pre-turn draft as the backup.
 - :func:`reconcile_questions` checks the questions file against the sentinel.
+- :func:`complete_approved_draft` reads a request for an approval the row already
+  holds as completion.
 - :class:`TurnLog` collects what every turn of the dispatch reported posting, and
   :meth:`TurnLog.stamp` puts it on the one result.
 - :func:`post_turn_state` reads the ticket again after the turn, so an answer the
@@ -48,6 +50,7 @@ from cw.plan_questions import (
 from cw.posted_comments import claim_hold, claimed_ids
 from cw.stage_verification.plan_gates import (
     CODEX_PLAN_GATE_FAILED,
+    PLAN_PENDING_APPROVAL,
     PLAN_STAGE_COMPLETE,
     GateFailure,
 )
@@ -79,6 +82,9 @@ SNAPSHOT_NOT_REFRESHED: Final = (
     "stored snapshot"
 )
 QUESTIONS_MISMATCH_PREFIX: Final = "plan questions mismatch: "
+APPROVED_DRAFT_COMPLETED: Final = (
+    "plan approval status read as stage_complete: the resumed draft is approved"
+)
 
 
 @dataclass
@@ -274,6 +280,26 @@ def reconcile_questions(
         )
 
 
+def complete_approved_draft(result: AutoDevResult) -> AutoDevResult:
+    """A request for approval over an approved draft, read as ``stage_complete``.
+
+    Off GitHub a turn runs even when the row approves the draft it resumed. With
+    no open item, its ``plan_pending_approval`` asks for what the row already
+    grants. The approval check that follows still compares fingerprints, so a
+    Large draft the turn changed parks again.
+    """
+    if result.status != PLAN_PENDING_APPROVAL or result.ambiguities or result.premises:
+        return result
+    friction = [*result.friction_highlights, APPROVED_DRAFT_COMPLETED]
+    return result.model_copy(
+        update={
+            "status": PLAN_STAGE_COMPLETE,
+            "next_actions": [],
+            "friction_highlights": friction,
+        }
+    )
+
+
 @dataclass(frozen=True)
 class TrackerState:
     """What the round read from the tracker and the row."""
@@ -387,6 +413,7 @@ def post_turn_state(
 
 
 __all__ = [
+    "APPROVED_DRAFT_COMPLETED",
     "DRAFT_NOT_PERSISTED_PREFIX",
     "PLAN_AUTHORED_PATHS",
     "QUESTIONS_MISMATCH_PREFIX",
@@ -395,6 +422,7 @@ __all__ = [
     "TrackerState",
     "TurnLog",
     "adopt_draft",
+    "complete_approved_draft",
     "draft_turn",
     "post_turn_state",
     "reconcile_questions",

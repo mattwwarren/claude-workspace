@@ -19,12 +19,14 @@ from cw.codex_plan._draft_store import pre_turn_draft_path, save_pre_turn_draft
 from cw.codex_plan._post import PARK_HEADER
 from cw.codex_plan._run import _McpTarget, _Round, _Run
 from cw.codex_plan._turn_io import (
+    APPROVED_DRAFT_COMPLETED,
     DRAFT_NOT_PERSISTED_PREFIX,
     QUESTIONS_MISMATCH_PREFIX,
     SNAPSHOT_NOT_REFRESHED,
     DraftTurn,
     TurnLog,
     adopt_draft,
+    complete_approved_draft,
     draft_turn,
     post_turn_state,
     reconcile_questions,
@@ -327,6 +329,35 @@ class TestReconcileQuestions:
         failure = reconcile_questions(tmp_path, _result())
         assert isinstance(failure, GateFailure)
         assert f"does not have ({kind})" in failure.details
+
+
+class TestCompleteApprovedDraft:
+    def test_a_request_for_approval_is_read_as_complete(self) -> None:
+        asked = _result(
+            status="plan_pending_approval",
+            next_actions=["user_approve_plan"],
+            friction_highlights=["model"],
+        )
+        completed = complete_approved_draft(asked)
+        assert completed.status == "stage_complete"
+        assert completed.next_actions == []
+        assert completed.friction_highlights == ["model", APPROVED_DRAFT_COMPLETED]
+        AutoDevResult.model_validate(completed.model_dump(mode="json"))
+
+    @pytest.mark.parametrize(
+        "open_items", [{"ambiguities": [_ASKED]}, {"premises": [_PREMISE]}]
+    )
+    def test_open_items_keep_the_request(
+        self, open_items: dict[str, list[dict[str, str]]]
+    ) -> None:
+        asked = _result(
+            status="plan_pending_approval", next_actions=["user_approve_plan"]
+        ).model_copy(update=open_items)
+        assert complete_approved_draft(asked) is asked
+
+    @pytest.mark.parametrize("result", [_result(), _pending(_ASKED)])
+    def test_any_other_status_is_left_alone(self, result: AutoDevResult) -> None:
+        assert complete_approved_draft(result) is result
 
 
 # --- the ticket after the turn --------------------------------------------------

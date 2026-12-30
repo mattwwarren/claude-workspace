@@ -90,6 +90,8 @@ PLAN_AMBIGUITIES_PENDING: Final = "ambiguities_pending_resolution"
 PLAN_PREMISES_PENDING: Final = "premises_pending_verification"
 PLAN_NO_OP: Final = "no_op"
 PLAN_BLOCKED: Final = "blocked"
+#: Not a PLAN status: read as one only for an approved draft (``parse_plan_turn``).
+REVIEW_PENDING_APPROVAL: Final = "review_pending_approval"
 
 #: The stage identifiers the driver's PLAN stage events carry.
 STAGE_PLAN_GENERATED: Final = StageIdentifier.S1_PLAN_GENERATED.value
@@ -289,13 +291,21 @@ def _sentinel_payload(sentinel: str) -> dict[str, Any] | str:
 
 
 def parse_plan_turn(
-    content: str | None, *, ticket_id: str, worktree: Path
+    content: str | None,
+    *,
+    ticket_id: str,
+    worktree: Path,
+    approved_draft: bool = False,
 ) -> PlanTurn | PlanTurnFailure:
     """Parse the ``-o`` *content* strictly into a stamped result.
 
     A missing, empty or invalid document is ``no_result_emitted``; a sentinel
     that is not exactly one framed block, is not JSON, fails the schema, or
     carries a non-plan status is ``validation_failed``.
+
+    With *approved_draft* (the turn resumed a draft the row already approves, off
+    GitHub) ``review_pending_approval`` is read as ``plan_pending_approval``:
+    whichever approval the model asks for, cw decides it.
     """
     if content is None or not content.strip():
         return PlanTurnFailure(
@@ -309,7 +319,12 @@ def parse_plan_turn(
             f"post_failure_reason}} object: {exc}"
         )
         return PlanTurnFailure(BLOCKER_REASON_NO_RESULT_EMITTED, details)
-    parsed = _parse_sentinel(document.sentinel, ticket_id=ticket_id, worktree=worktree)
+    parsed = _parse_sentinel(
+        document.sentinel,
+        ticket_id=ticket_id,
+        worktree=worktree,
+        approved_draft=approved_draft,
+    )
     ids = tuple(document.posted_comment_ids)
     failure = document.post_failure_reason
     if isinstance(parsed, PlanTurnFailure):
@@ -322,13 +337,29 @@ def parse_plan_turn(
     )
 
 
+def _as_plan_approval(payload: dict[str, Any]) -> dict[str, Any]:
+    """A ``review_pending_approval`` *payload* as ``plan_pending_approval``.
+
+    The schema allows ``health.downgrade_applied`` only with the former.
+    """
+    if payload.get("status") != REVIEW_PENDING_APPROVAL:
+        return payload
+    read = {**payload, "status": PLAN_PENDING_APPROVAL}
+    health = read.get("health")
+    if isinstance(health, dict):
+        read["health"] = {**health, "downgrade_applied": False}
+    return read
+
+
 def _parse_sentinel(
-    sentinel: str, *, ticket_id: str, worktree: Path
+    sentinel: str, *, ticket_id: str, worktree: Path, approved_draft: bool
 ) -> AutoDevResult | PlanTurnFailure:
     """The framed *sentinel* as a stamped result, or its ``validation_failed``."""
     payload = _sentinel_payload(sentinel)
     if isinstance(payload, str):
         return PlanTurnFailure(BLOCKER_REASON_VALIDATION_FAILED, payload)
+    if approved_draft:
+        payload = _as_plan_approval(payload)
     status = payload.get("status")
     if not isinstance(status, str) or status not in PLAN_STATUSES:
         details = f"status {status!r} is not a plan-stage status"

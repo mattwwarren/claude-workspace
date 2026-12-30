@@ -85,6 +85,7 @@ from tests.test_codex_plan_run import (
     PLAN_TURN,
     TICKET,
     Harness,
+    _other_tracker,
     add_turn,
     harness,
     park_text,
@@ -93,6 +94,7 @@ from tests.test_codex_plan_run import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from pathlib import Path
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 __all__ = ["harness"]
@@ -596,6 +598,22 @@ def test_an_unanswered_park_reemits_with_no_model_turn(
     assert h.entries() == []
     assert _row_digest() == digest
     assert on_disk_leading_block(h.worktree).scan_round == rounds
+
+
+def test_an_unanswered_park_runs_the_scan_off_github(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stored snapshot may miss the answer, so only a turn can tell (#4601)."""
+    h = harness()
+    _park_observed(h)
+    h.runner.calls.clear()
+    redispatch(h)
+    _other_tracker(h, tmp_path, monkeypatch, servers={"codex": "linear"})
+    _scan(h, PLAN)
+    stations(h, reviewer=[open_reply()])
+    again = _run_later(h)
+    assert len(h.plan_calls) == 1
+    assert again.status == _PENDING
 
 
 def _row_digest() -> str | None:

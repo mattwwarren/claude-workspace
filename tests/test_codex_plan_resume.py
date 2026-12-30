@@ -37,13 +37,18 @@ from cw.codex_plan._resume import (
     RoundBook,
     fast_path_reason,
     resume_gate,
+    source_park,
     tracker_state,
 )
 from cw.codex_plan._revise import REVISION_HEADER
 from cw.codex_plan._run import _McpTarget, _Run
 from cw.codex_plan._settle import DEFERRED_STUB, SettleOutcome
 from cw.codex_plan._text_turn import RevisionOutcome
-from cw.codex_plan._turn_io import record_ticket_snapshot
+from cw.codex_plan._turn_io import (
+    APPROVED_DRAFT_COMPLETED,
+    SNAPSHOT_NOT_REFRESHED,
+    record_ticket_snapshot,
+)
 from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.codex_runner import CodexRunResult
 from cw.context_queue_metadata import operator_resolutions_source
@@ -68,6 +73,9 @@ from cw.plan_review import (
     PLAN_STATION_WRITE_RESTORED_PREFIX,
 )
 from cw.ticket_snapshot import SnapshotContext, write_snapshot
+from cw.ticket_snapshot._fetch import StdinComment, StdinDocument
+from cw.ticket_snapshot._pending import append_pending
+from cw.tracker import TRACKER_LINEAR
 from tests._backend_mcp_helpers import codex_tracker_client
 from tests._review_convergence_helpers import codex_audit_fixture
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
@@ -94,6 +102,7 @@ from tests.test_codex_plan_run import (
     PLAN_TURN,
     TICKET,
     Harness,
+    _other_tracker,
     _switching,
     _writing,
     add_stations,
@@ -106,6 +115,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_plan._turn_io import TrackerState
+    from cw.ticket_snapshot import SnapshotComment
     from tests._tool_fakes import CodexReply
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
@@ -135,6 +146,16 @@ _PARK_TURN: dict[str, Any] = {
     "next_actions": ["user_resolve_ambiguities"],
 }
 _NONE_FP = f"operator_comment=none|body_sha={compute_body_sha(_AUTHORED_BODY)}"
+
+
+_PARK_BODY = (
+    f"## Pending Verification Scan\n\n1. Which store?\n2. Which cache?\n\n"
+    f"{AGENT_COMMENT_MARKER}"
+)
+_URL_CLAIM = "https://github.com/OWNER/REPO/issues/42#issuecomment-900"
+_URL_POST = "https://linear.example/ABC-42#comment-1"
+_OLD = "2026-11-01T00:00:00Z"
+_NEW = "2026-11-02T00:00:00Z"
 
 
 # --- helpers -------------------------------------------------------------------
@@ -1166,6 +1187,18 @@ def _resume_draft() -> ResumeDraft:
     )
 
 
+def _assert_waits_for_the_turn(run: _Run, state: TrackerState) -> None:
+    """Off GitHub the gate lets the turn run; the park is due after it (#4601)."""
+    out = resume_gate(run, _McpTarget(server="tracker"), _resume_draft(), state)
+    assert not isinstance(out, _Exit)
+    park = source_park(run, state)
+    assert park is not None
+    blocker = park().result.blocker
+    assert blocker is not None
+    assert blocker.reason == "agent_block"
+    assert blocker.retry_eligible is True
+
+
 @pytest.mark.parametrize(
     ("comment", "ctx"),
     [
@@ -1175,27 +1208,43 @@ def _resume_draft() -> ResumeDraft:
     ],
     ids=["author-conflict", "marker-gone", "unconfigured"],
 )
-def test_an_unbound_applied_comment_parks_on_a_non_github_tracker(
+def test_an_unbound_applied_comment_parks_after_the_turn_off_github(
     tmp_path: Path, comment: Any, ctx: SnapshotContext
 ) -> None:
     run = _unit_run(tmp_path, LeadingBlock(applied="comment:A"))
     state = tracker_state(make_snapshot_from([comment]), ctx, run.task)
-    out = resume_gate(run, _McpTarget(server="tracker"), _resume_draft(), state)
-    assert isinstance(out, _Exit)
-    assert out.result.blocker is not None
-    assert out.result.blocker.reason == "agent_block"
-    assert out.result.blocker.retry_eligible is True
+    _assert_waits_for_the_turn(run, state)
 
 
 @pytest.mark.parametrize("ctx", [_MCP, _MCP_NO_IDS])
-def test_an_unobserved_applied_body_parks(tmp_path: Path, ctx: SnapshotContext) -> None:
+def test_an_unobserved_applied_body_parks_after_the_turn_off_github(
+    tmp_path: Path, ctx: SnapshotContext
+) -> None:
     run = _unit_run(tmp_path, LeadingBlock(applied="body:" + "a" * 64))
     snapshot = make_snapshot_from([make_comment("B", body=f"x\n{MARKER}")])
-    state = tracker_state(snapshot, ctx, run.task)
-    out = resume_gate(run, _McpTarget(server="tracker"), _resume_draft(), state)
-    assert isinstance(out, _Exit)
-    assert out.result.blocker is not None
-    assert out.result.blocker.retry_eligible is True
+    _assert_waits_for_the_turn(run, tracker_state(snapshot, ctx, run.task))
+
+
+def test_with_no_snapshot_an_applied_comment_parks_after_the_turn_off_github(
+    tmp_path: Path,
+) -> None:
+    run = _unit_run(tmp_path, LeadingBlock(applied="comment:A"))
+    _assert_waits_for_the_turn(run, tracker_state(None, _MCP, run.task))
+
+
+@pytest.mark.parametrize(
+    ("applied", "rows"),
+    [(None, ()), ("none", ()), ("comment:A", ()), ("comment:gone", ("use redis",))],
+    ids=["bootstrap", "none", "observed", "row-is-current"],
+)
+def test_no_source_park_is_due(
+    tmp_path: Path, applied: str | None, rows: tuple[str, ...]
+) -> None:
+    run = _unit_run(tmp_path, LeadingBlock(applied=applied))
+    task = run.task.model_copy(update=_rows(*rows))
+    comment = make_comment("A", body=f"x\n{MARKER}")
+    state = tracker_state(make_snapshot_from([comment]), _MCP, task)
+    assert source_park(run, state) is None
 
 
 @pytest.mark.parametrize("ctx", [_MCP, _MCP_NO_IDS], ids=["other-ids", "no-ids"])
@@ -1223,13 +1272,278 @@ def test_a_current_source_of_none_is_no_delta(
     assert not out.row_delta
 
 
-# --- settlement rounds ---------------------------------------------------------------
+# --- off GitHub the turn runs first (#4601) ------------------------------------------
 
 
-_PARK_BODY = (
-    f"## Pending Verification Scan\n\n1. Which store?\n2. Which cache?\n\n"
-    f"{AGENT_COMMENT_MARKER}"
+def _off_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    applied: str | None = "none",
+    comments: tuple[SnapshotComment, ...] | None = (),
+    tracker: str = TRACKER_LINEAR,
+    approval: dict[str, object] | None = None,
+    **updates: object,
+) -> Harness:
+    """An approved draft resumed on an MCP tracker, over a stored snapshot.
+
+    ``None`` for *comments* stores no snapshot at all.
+    """
+    task: dict[str, object] = {**(_approve() if approval is None else approval)}
+    task.update(updates)
+    if comments is not None:
+        stored = make_snapshot_from(
+            list(comments), ticket_id=TICKET, client="test", body=_AUTHORED_BODY
+        )
+        task["snapshot_digest"] = write_snapshot(stored)
+    h = harness(task_updates=task)
+    _other_tracker(
+        h, tmp_path, monkeypatch, servers={"codex": "linear"}, tracker=tracker
+    )
+    _seed(h, LeadingBlock(applied=applied))
+    return h
+
+
+def _off_github_turn(
+    h: Harness,
+    plan: str = BODY,
+    *,
+    submits: tuple[SnapshotComment, ...] | None = None,
+    settlements: tuple[dict[str, str], ...] = (),
+    posted: tuple[str, ...] = (),
+    **sentinel: Any,
+) -> None:
+    """The scan turn; *submits* is the ticket it leaves for cw to record."""
+    answer = plan_turn_result(
+        plan,
+        plan_sentinel(tier="large", ticket_id=TICKET, **sentinel),
+        settlements=settlements,
+        posted_comment_ids=posted,
+    )
+
+    def reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
+        if submits is not None:
+            document = StdinDocument.model_validate(
+                {
+                    "ticket_url": None,
+                    "title": "T",
+                    "body": _AUTHORED_BODY,
+                    "comments": [
+                        c.model_dump(include=set(StdinComment.model_fields))
+                        for c in submits
+                    ],
+                }
+            )
+            append_pending(
+                h.worktree,
+                client="test",
+                ticket_id=TICKET,
+                session_id=None,
+                document=document,
+            )
+        return answer
+
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+
+
+_ASKS_APPROVAL: list[dict[str, Any]] = [
+    {
+        "status": "plan_pending_approval",
+        "next_actions": ["user_approve_plan"],
+    },
+    {
+        "status": "review_pending_approval",
+        "next_actions": ["user_approve_plan"],
+        "health": {
+            "lowest_agent_confidence": "HIGH",
+            "any_incomplete_risk": False,
+            "shortcuts": [],
+            "recommendation": "PROCEED",
+            "downgrade_applied": True,
+            "fix_loop_escalated": False,
+        },
+    },
+]
+_ASK_IDS = ["plan-pending", "review-pending"]
+
+
+@pytest.mark.parametrize("reported", [{}, *_ASKS_APPROVAL], ids=["complete", *_ASK_IDS])
+def test_an_approved_unchanged_draft_completes_after_a_turn_off_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reported: dict[str, Any],
+) -> None:
+    h = _off_github(harness, tmp_path, monkeypatch)
+    _off_github_turn(h, **reported)
+    add_stations(h.runner)
+    result = h.run()
+    assert len(h.plan_calls) == 1
+    assert result.status == "stage_complete"
+    assert result.next_actions == []
+    assert result.health.downgrade_applied is False
+    assert result.plan_draft_fingerprint == compute_plan_draft_fingerprint(BODY)
+    completed = APPROVED_DRAFT_COMPLETED in result.friction_highlights
+    assert completed is bool(reported)
+    assert _row().plan_approved_at is not None
+
+
+@pytest.mark.parametrize("reported", _ASKS_APPROVAL, ids=_ASK_IDS)
+def test_an_approved_draft_the_turn_changed_parks_again_off_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reported: dict[str, Any],
+) -> None:
+    h = _off_github(harness, tmp_path, monkeypatch)
+    _off_github_turn(h, REVISED, **reported)
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == "plan_pending_approval"
+    assert any(
+        f.startswith("plan_approval_fingerprint_mismatch: ")
+        for f in result.friction_highlights
+    )
+    assert result.plan_draft_fingerprint == compute_plan_draft_fingerprint(REVISED)
+
+
+@pytest.mark.parametrize(
+    "approval",
+    [{}, {"plan_approved_at": _APPROVED_AT, "plan_approved_fingerprint": "c" * 64}],
+    ids=["no-approval", "another-plan"],
 )
+def test_an_unapproved_draft_gets_no_approval_reading_off_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    approval: dict[str, object],
+) -> None:
+    h = _off_github(harness, tmp_path, monkeypatch, approval=approval)
+    _off_github_turn(h, **_ASKS_APPROVAL[1])
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "validation_failed"
+
+
+def test_github_never_reads_a_review_status_as_an_approval_request(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    add_turn(h.runner, BODY, tier="large", **_ASKS_APPROVAL[1])
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "validation_failed"
+
+
+def _assert_parked_after_the_turn(h: Harness, before: str, *named: str) -> None:
+    result = h.run()
+    assert len(h.plan_calls) == 1
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "agent_block"
+    assert result.blocker.retry_eligible is True
+    assert "approval stands" in result.blocker.details
+    for text in named:
+        assert text in result.blocker.details
+    assert result.posted_comment_ids == ["own-post"]
+    assert _revoked() == []
+    assert _row().plan_approved_fingerprint is not None
+    assert h.draft_path().read_text(encoding="utf-8") == before
+    assert result.plan_draft_fingerprint == compute_plan_draft_fingerprint(before)
+
+
+@pytest.mark.parametrize("comments", [(), None], ids=["not-shown", "no-snapshot"])
+def test_an_unobserved_applied_source_parks_after_the_turn_off_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    comments: tuple[SnapshotComment, ...] | None,
+) -> None:
+    """The pre-turn draft is back, so the approval still names what is on disk."""
+    h = _off_github(
+        harness, tmp_path, monkeypatch, applied="comment:A", comments=comments
+    )
+    before = h.draft_path().read_text(encoding="utf-8")
+    _off_github_turn(h, REVISED, posted=("own-post",))
+    _assert_parked_after_the_turn(h, before, "comment:A")
+
+
+def test_a_source_the_turn_reads_again_does_not_park_off_github(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = _off_github(harness, tmp_path, monkeypatch, applied="comment:A")
+    _off_github_turn(h, submits=(make_comment("A", body=f"x\n{MARKER}"),))
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert SNAPSHOT_NOT_REFRESHED not in result.friction_highlights
+
+
+def test_a_held_newer_marker_parks_after_the_turn_off_github(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tickets binding with no declared tracker system reads by MCP and holds."""
+    h = _off_github(
+        harness,
+        tmp_path,
+        monkeypatch,
+        tracker="",
+        applied="comment:A",
+        comments=(
+            make_comment("A", body=f"x\n{MARKER}", created_at=_OLD),
+            make_comment("B", body=f"y\n{MARKER}", created_at=_NEW),
+        ),
+        posted_comments=_claims(_URL_CLAIM),
+    )
+    before = h.draft_path().read_text(encoding="utf-8")
+    _off_github_turn(h, REVISED, posted=("own-post",))
+    _assert_parked_after_the_turn(h, before, "comment B", _URL_CLAIM)
+
+
+@freeze_time(_NOW)
+@pytest.mark.parametrize("posted", [(), (_URL_POST,)], ids=["no-id", "url"])
+def test_the_turns_own_park_does_not_move_the_answered_one_off_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    posted: tuple[str, ...],
+) -> None:
+    answered = (
+        make_comment("p1", body=_PARK_BODY, created_at=_OLD, agent_authored=True),
+        make_comment("c9", body=f"1: use redis\n{MARKER}", created_at=_NEW),
+    )
+    own = make_comment(
+        "p2",
+        body=_PARK_BODY.replace("Which store?", "Which queue?"),
+        created_at="2026-11-10T12:01:00Z",
+        agent_authored=True,
+    )
+    h = _off_github(
+        harness, tmp_path, monkeypatch, applied="comment:c9", comments=answered
+    )
+    claim = {"item_id": "A1", "token": "ADOPTED", "source": "c9"}
+    _off_github_turn(
+        h, submits=(*answered, own), settlements=(claim,), posted=posted, **_PARK_TURN
+    )
+    add_stations(h.runner)
+    result = h.run()
+    assert _book(h).settled == ("A1: ADOPTED",)
+    assert SNAPSHOT_NOT_REFRESHED not in result.friction_highlights
+
+
+def test_a_turn_that_submits_no_snapshot_is_friction_off_github(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = _off_github(harness, tmp_path, monkeypatch)
+    _off_github_turn(h)
+    add_stations(h.runner)
+    assert SNAPSHOT_NOT_REFRESHED in h.run().friction_highlights
+
+
+# --- settlement rounds ---------------------------------------------------------------
 
 
 def _settling_turn(h: Harness, settlements: list[dict[str, str]]) -> None:
@@ -1359,10 +1673,6 @@ def test_a_row_sourced_settlement_stamps_the_row_round(
 
 
 # --- reported comments (#4598) -------------------------------------------------
-
-_URL_CLAIM = "https://github.com/OWNER/REPO/issues/42#issuecomment-900"
-_OLD = "2026-11-01T00:00:00Z"
-_NEW = "2026-11-02T00:00:00Z"
 
 
 def _claims(*ids: str) -> list[ClaimedComment]:

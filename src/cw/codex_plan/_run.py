@@ -12,7 +12,9 @@ so a stage fault completes the session as ``unexpected_error`` at
    stored snapshot elsewhere) and a resumable draft. A resumed draft goes
    through the resume gate (:mod:`cw.codex_plan._resume`): the resolutions
    delta and its revision, then the approved-fingerprint fast path, which
-   runs no turn at all.
+   runs no turn at all. Off GitHub the stored snapshot may be stale, so the turn
+   always runs: an approved draft completes after it, and a park over the
+   resolutions source waits for it (#4601).
 3. Otherwise resolve cw's command-doc tree and render the prompt (any
    failure blocks ``plan_missing_context``), then launch one ``codex exec``
    turn with no timeout (ADR-0014). The turn reads the ticket, writes
@@ -91,12 +93,15 @@ from cw.codex_plan._result import (
     read_resume_draft,
 )
 from cw.codex_plan._resume import (
+    APPROVED_FINGERPRINT_MATCH,
     EXIT_STATUSES,
     GateOutcome,
     RoundBook,
     cap_check,
+    fast_path_reason,
     resume_gate,
     settle_fingerprint,
+    source_park,
     synthesize_fast_path_result,
     unconverged_details,
 )
@@ -114,6 +119,7 @@ from cw.codex_plan._turn_io import (
     TrackerState,
     TurnLog,
     adopt_draft,
+    complete_approved_draft,
     draft_turn,
     post_turn_state,
     reconcile_questions,
@@ -599,7 +605,21 @@ def _facts(run: _Run, round_: _Round) -> ResumeFacts:
     )
 
 
-def _launch_scan(run: _Run, target: _McpTarget, round_: _Round) -> PlanTurn | _Exit:
+def _resumes_approved(run: _Run, round_: _Round) -> bool:
+    """Whether the scan resumes a draft the row approves (off GitHub only).
+
+    On GitHub such a draft takes the fast path and no turn runs.
+    """
+    return (
+        not round_.target.github
+        and round_.resume is not None
+        and fast_path_reason(run.task, round_.resume.body) == APPROVED_FINGERPRINT_MATCH
+    )
+
+
+def _launch_scan(
+    run: _Run, target: _McpTarget, round_: _Round, *, approved: bool
+) -> PlanTurn | _Exit:
     """Render, launch and parse the scan turn; its post report joins the log."""
     prompt = run.prompt(
         target, round_.resume, _facts(run, round_), round_.state.observation
@@ -613,7 +633,10 @@ def _launch_scan(run: _Run, target: _McpTarget, round_: _Round) -> PlanTurn | _E
     if failed is not None:
         return failed
     parsed = parse_plan_turn(
-        turn.output_file_content, ticket_id=run.task.ticket_id, worktree=run.worktree
+        turn.output_file_content,
+        ticket_id=run.task.ticket_id,
+        worktree=run.worktree,
+        approved_draft=approved,
     )
     run.posts.add(parsed.posted_comment_ids, parsed.post_failure_reason)
     if isinstance(parsed, PlanTurnFailure):
@@ -651,6 +674,7 @@ def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
 
     Every exit before ``draft.keep()`` puts the pre-turn draft back.
     """
+    approved = _resumes_approved(run, round_)
     with draft_turn(
         run.worktree,
         client=run.client.name,
@@ -659,7 +683,7 @@ def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
     ) as draft:
         clear_plan_questions(run.worktree)
         launched = datetime.now(UTC)
-        parsed = _launch_scan(run, target, round_)
+        parsed = _launch_scan(run, target, round_, approved=approved)
         if isinstance(parsed, _Exit):
             return parsed
         if parsed.result.status in (PLAN_BLOCKED, PLAN_NO_OP):
@@ -671,8 +695,15 @@ def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
         if isinstance(adopted, _Exit):
             return adopted
         body, result = adopted
+        if approved:
+            result = complete_approved_draft(result)
         after = post_turn_state(run, round_, parsed.posted_comment_ids, launched)
         run = replace(run, hardening=hardening_text(after.observation))
+        waited = round_.resume is not None and not target.github
+        parked = source_park(run, after) if waited else None
+        if parked is not None:
+            draft.restore()  # the park, and the approval, are about this draft
+            return parked()
         round_ = replace(round_, settlements=parsed.settlements, after=after)
         repaired = repair_gate_set_b(
             run, result, body, target, stage=STAGE_PLAN_GENERATED
@@ -685,7 +716,7 @@ def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
 
 
 def _resumed(run: _Run, round_: _Round, resume: ResumeDraft) -> _Exit:
-    """The resume gate, then the fast path or the scan."""
+    """The resume gate, then the fast path (GitHub only) or the scan."""
     target = round_.target
     if run.snapshot_missing:
         # Before the gate: a delta or the fast path would act on resolutions cw
@@ -700,7 +731,7 @@ def _resumed(run: _Run, round_: _Round, resume: ResumeDraft) -> _Exit:
     round_ = replace(round_, row_delta=gate.row_delta)
     if gate.body != resume.body:
         round_ = replace(round_, resume=replace(resume, body=gate.body))
-    if gate.fast_path:
+    if gate.fast_path and target.github:
         return _fast_path(run, gate, round_)
     return _scan(run, target, round_)
 

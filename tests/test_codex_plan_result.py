@@ -93,6 +93,42 @@ def _draft(tmp_path: Path, text: str) -> Path:
     return path
 
 
+class TestApprovedDraft:
+    """Off GitHub, a turn over an approved draft may ask for either approval."""
+
+    @staticmethod
+    def _asked() -> str:
+        health = {**_payload()["health"], "downgrade_applied": True}
+        return _doc(
+            plan_sentinel(
+                status="review_pending_approval",
+                next_actions=["user_approve_plan"],
+                health=health,
+            )
+        )
+
+    def test_a_review_request_is_read_as_a_plan_request(self, tmp_path: Path) -> None:
+        parsed = parse_plan_turn(
+            self._asked(), ticket_id="T-9", worktree=tmp_path, approved_draft=True
+        )
+        assert isinstance(parsed, PlanTurn)
+        assert parsed.result.status == "plan_pending_approval"
+        assert parsed.result.health.downgrade_applied is False
+
+    def test_without_the_flag_it_is_no_plan_status(self, tmp_path: Path) -> None:
+        parsed = _parse(tmp_path, self._asked())
+        assert isinstance(parsed, PlanTurnFailure)
+        assert parsed.reason == "validation_failed"
+
+    def test_another_status_is_parsed_as_usual(self, tmp_path: Path) -> None:
+        content = _doc(plan_sentinel(status="shipped"))
+        parsed = parse_plan_turn(
+            content, ticket_id="T-9", worktree=tmp_path, approved_draft=True
+        )
+        assert isinstance(parsed, PlanTurnFailure)
+        assert "'shipped'" in parsed.details
+
+
 class TestParse:
     def test_accepts_one_framed_block(self, tmp_path: Path) -> None:
         parsed = _parse(tmp_path, _doc())
