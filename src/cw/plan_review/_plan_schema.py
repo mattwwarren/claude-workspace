@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field, ValidationError, WithJsonSchema
 from cw.openai_strict_schema import to_openai_strict_schema
 from cw.plan_ledger._models import FindingStatus
 from cw.plan_review._plan_rules import PLAN_CHECKS
+from cw.plan_review._post_report import PostReportFields, split_post_report
 from cw.review_findings import (
     Confidence,
     Finding,
@@ -99,7 +100,7 @@ class PlanStatusEntry(BaseModel):
     cause: str | None = None
 
 
-class PlanReviewerDocument(BaseModel):
+class PlanReviewerDocument(PostReportFields):
     """The Plan Reviewer's wire document; used only to generate its schema."""
 
     reviewer_role: str
@@ -109,7 +110,7 @@ class PlanReviewerDocument(BaseModel):
     statuses: list[PlanStatusEntry] = Field(default_factory=list)
 
 
-class PlanStationDocument(ReviewerFindingsDocument):
+class PlanStationDocument(PostReportFields, ReviewerFindingsDocument):
     """A parsed Plan Reviewer document: ``plan_findings[i]`` is ``findings[i]``."""
 
     plan_findings: list[PlanFinding] = Field(default_factory=list)
@@ -174,14 +175,16 @@ def parse_plan_reviewer_output(
         statuses = _statuses(payload)
         if statuses is None:
             return None
+        report = PostReportFields()
         if isinstance(payload, dict):
-            payload = {k: v for k, v in payload.items() if k != _STATUSES_KEY}
+            payload, report = split_post_report(payload)
+            payload.pop(_STATUSES_KEY, None)
         raw = payload.get("findings") if isinstance(payload, dict) else None
         if not isinstance(raw, list):
             # Not walked, as in the shared rescue: a null ``findings`` is
             # normalized to [] there, and any other shape fails it.
             document, rejected = parse_reviewer_document(payload)
-            return _station(document, [], statuses), rejected
+            return _station(document, [], statuses, report), rejected
         reduced = {**payload, "findings": [_stripped(item) for item in raw]}
         document, rejected = parse_reviewer_document(reduced)
     except ValueError:
@@ -189,7 +192,7 @@ def parse_plan_reviewer_output(
     plan_findings = [
         finding for finding in map(_plan_finding, raw) if finding is not None
     ]
-    return _station(document, plan_findings, statuses), rejected
+    return _station(document, plan_findings, statuses, report), rejected
 
 
 def _statuses(payload: object) -> list[PlanStatusEntry] | None:
@@ -209,11 +212,15 @@ def _station(
     document: ReviewerFindingsDocument,
     plan_findings: list[PlanFinding],
     statuses: list[PlanStatusEntry],
+    report: PostReportFields,
 ) -> PlanStationDocument:
     # dict(document) hands the validated Finding instances over as they are,
     # so the shared after-validators do not run a second time.
     return PlanStationDocument(
-        **dict(document), plan_findings=plan_findings, statuses=statuses
+        **dict(document),
+        **dict(report),
+        plan_findings=plan_findings,
+        statuses=statuses,
     )
 
 

@@ -1319,6 +1319,41 @@ class TestReviewerRecord:
         assert carried.spec_records == (*prior.spec_records, *current.spec_records)
 
 
+class TestPostReports:
+    """#4601: what each station posted reaches the outcome."""
+
+    def test_both_stations_reports_are_collected(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(
+                PLAN_REVIEWER, document_fields={"posted_comment_ids": ["IC_1"]}
+            ),
+            station_findings_doc(
+                PLAN_SOUNDNESS_REVIEWER,
+                document_fields={
+                    "posted_comment_ids": ["IC_2"],
+                    "post_failure_reason": "no network",
+                },
+            ),
+        )
+        outcome = _stations(runner, tmp_path, binding=False)
+        assert outcome.posted_comment_ids == ("IC_1", "IC_2")
+        assert outcome.post_failures == ("no network",)
+
+    def test_a_blocking_station_still_reports_its_post(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(
+                PLAN_REVIEWER,
+                severity="MUST_FIX",
+                document_fields={"posted_comment_ids": ["IC_1"]},
+            ),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _stations(runner, tmp_path)
+        assert outcome.block is not None
+        assert outcome.posted_comment_ids == ("IC_1",)
+        assert outcome.post_failures == ()
+
+
 def _soundness(**document_fields: object) -> CodexRunResult:
     return station_findings_doc(
         PLAN_SOUNDNESS_REVIEWER,

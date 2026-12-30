@@ -9,6 +9,10 @@ import pytest
 from pydantic import ValidationError
 
 from cw.auto_dev_result.parse import extract_block
+from cw.auto_dev_result.schema._vocab import (
+    CODEX_PLAN_DRAFT_UNWRITABLE_BLOCKER_REASON,
+    KNOWN_BLOCKER_REASONS,
+)
 from cw.codex_plan._prompt import PLAN_TURN_SCHEMA
 from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
@@ -606,3 +610,8 @@ def test_plan_blocked_carries_plan_labels(tmp_path: Path) -> None:
     assert result.next_actions == _CODEX_PLAN_BLOCKED_NEXT_ACTIONS
     assert result.blocker is not None
     assert result.blocker.retry_eligible is False
+
+
+def test_plan_draft_unwritable_is_a_known_blocker_reason() -> None:
+    assert CODEX_PLAN_DRAFT_UNWRITABLE_BLOCKER_REASON == "plan_draft_unwritable"
+    assert CODEX_PLAN_DRAFT_UNWRITABLE_BLOCKER_REASON in KNOWN_BLOCKER_REASONS

@@ -16,6 +16,7 @@ _MODULES = (
     "_plan_assess",
     "_plan_rules",
     "_plan_schema",
+    "_post_report",
     "_quotes",
     "_service",
     "_verdict",

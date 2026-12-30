@@ -78,6 +78,7 @@ from cw.plan_review._plan_schema import (
     PlanStationDocument,
     parse_plan_reviewer_output,
 )
+from cw.plan_review._post_report import PostReportFields
 from cw.plan_review._verdict import VerdictReason
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.stage_preamble import CW_POSTS_RULE
@@ -208,6 +209,9 @@ class StationsOutcome:
     unusable: VerdictReason | None = None
     #: The advisory stations whose write the read-only guard restored (#4397).
     restored_roles: tuple[str, ...] = ()
+    #: What the stations that ran say they posted, and why a post failed (#4601).
+    posted_comment_ids: tuple[str, ...] = ()
+    post_failures: tuple[str, ...] = ()
 
     @property
     def clean(self) -> bool:
@@ -413,6 +417,16 @@ class _Tally:
     reviewer: _ReviewerRecord = field(default_factory=_ReviewerRecord)
     waived_documents: list[str] = field(default_factory=list)
     restored_roles: list[str] = field(default_factory=list)
+    posted_comment_ids: list[str] = field(default_factory=list)
+    post_failures: list[str] = field(default_factory=list)
+
+    def add_posts(self, document: ReviewerFindingsDocument) -> None:
+        """Keep the document's own report of what the station posted."""
+        if not isinstance(document, PostReportFields):
+            return
+        self.posted_comment_ids.extend(document.posted_comment_ids)
+        if document.post_failure_reason is not None:
+            self.post_failures.append(document.post_failure_reason)
 
     def outcome(self, block: StationBlock | None) -> StationsOutcome:
         return StationsOutcome(
@@ -427,6 +441,8 @@ class _Tally:
             causes=self.reviewer.causes,
             unusable=self.reviewer.unusable,
             restored_roles=tuple(self.restored_roles),
+            posted_comment_ids=tuple(self.posted_comment_ids),
+            post_failures=tuple(self.post_failures),
         )
 
 
@@ -505,6 +521,7 @@ def _run_station(
     )
     for document in documents:
         tally.assessments.extend(assess_document(document, plan_text))
+        tally.add_posts(document)
     return documents, failures, rejected
 
 

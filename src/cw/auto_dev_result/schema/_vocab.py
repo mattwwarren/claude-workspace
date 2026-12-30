@@ -198,6 +198,11 @@ PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON: Literal["plan_review_unconverged"] = (
 PLAN_REVIEW_DEADLOCK_BLOCKER_REASON: Literal["plan_review_deadlock"] = (
     "plan_review_deadlock"
 )
+# #4601: a codex PLAN turn could not write `.cw/plan-draft.md` (or its questions
+# file); the details name the write and the error.
+CODEX_PLAN_DRAFT_UNWRITABLE_BLOCKER_REASON: Literal["plan_draft_unwritable"] = (
+    "plan_draft_unwritable"
+)
 # The generic agent-side block: producer skills emit it, and the codex lanes
 # emit it for engine-round, unresolvable-engine and finalize failures. Named so
 # those producers share one spelling (#3438).
@@ -440,6 +445,7 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             # #3060 (RFC 0018 C1): the codex PLAN executor's own gate set B;
             # owned by cw.stage_verification.plan_gates.
             "codex_plan_artifact_missing",
+            CODEX_PLAN_DRAFT_UNWRITABLE_BLOCKER_REASON,
             "codex_plan_gate_failed",
             "codex_review_partial",
             "codex_review_unparseable",

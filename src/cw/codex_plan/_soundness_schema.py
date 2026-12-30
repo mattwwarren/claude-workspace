@@ -18,6 +18,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from cw.openai_strict_schema import to_openai_strict_schema
+from cw.plan_review._post_report import PostReportFields, split_post_report
 from cw.review_findings import (
     Finding,
     RejectedFinding,
@@ -39,7 +40,7 @@ class DegradedCause(BaseModel):
     document: str
 
 
-class PlanSoundnessWireDocument(BaseModel):
+class PlanSoundnessWireDocument(PostReportFields):
     """The Soundness wire document; used only to generate its schema."""
 
     reviewer_role: str
@@ -50,7 +51,7 @@ class PlanSoundnessWireDocument(BaseModel):
     findings: list[Finding] = Field(default_factory=list)
 
 
-class PlanSoundnessDocument(ReviewerFindingsDocument):
+class PlanSoundnessDocument(PostReportFields, ReviewerFindingsDocument):
     """A parsed Soundness document: the shared fields, plus its typed verdict.
 
     ``verdict`` and ``degraded_causes`` are ``None`` when the model's value was
@@ -102,11 +103,13 @@ def parse_plan_soundness_output(
         payload = json.loads(content)
         if not isinstance(payload, dict):
             return None
+        payload, report = split_post_report(payload)
         document, rejected = parse_reviewer_document(payload)
     except ValueError:
         return None
     typed = PlanSoundnessDocument(
         **dict(document),
+        **dict(report),
         verdict=_verdict(payload),
         degraded_causes=_causes(payload),
     )

@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+import pytest
 
 from cw.codex_plan._soundness_schema import (
     PLAN_SOUNDNESS_OUTPUT_SCHEMA,
     PlanSoundnessDocument,
     parse_plan_soundness_output,
 )
+from cw.plan_review._plan_schema import (
+    PLAN_REVIEWER_OUTPUT_SCHEMA,
+    parse_plan_reviewer_output,
+)
+from cw.plan_review._post_report import PostReportFields
 from cw.review_findings import ReviewerFindingsDocument
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from cw.review_findings import RejectedFinding
 
 
 def _doc(**overrides: object) -> dict[str, object]:
@@ -55,6 +67,41 @@ class TestSoundnessSchema:
             "missing_document",
             "other",
         ]
+
+
+class TestPostReport:
+    """#4601: a station says which comments it posted, or why it could not."""
+
+    @pytest.mark.parametrize(
+        "parse", [parse_plan_soundness_output, parse_plan_reviewer_output]
+    )
+    @pytest.mark.parametrize("findings", [[], None])
+    def test_both_parsers_keep_the_report(
+        self,
+        parse: Callable[
+            [str | None], tuple[ReviewerFindingsDocument, list[RejectedFinding]] | None
+        ],
+        findings: list[object] | None,
+    ) -> None:
+        parsed = parse(
+            json.dumps(
+                _doc(
+                    findings=findings,
+                    posted_comment_ids=["IC_1"],
+                    post_failure_reason="part 2 failed",
+                )
+            )
+        )
+        assert parsed is not None
+        document = parsed[0]
+        assert isinstance(document, PostReportFields)
+        assert document.posted_comment_ids == ["IC_1"]
+        assert document.post_failure_reason == "part 2 failed"
+
+    def test_both_schemas_require_the_report(self) -> None:
+        for schema in (PLAN_SOUNDNESS_OUTPUT_SCHEMA, PLAN_REVIEWER_OUTPUT_SCHEMA):
+            assert "posted_comment_ids" in schema["required"]
+            assert "post_failure_reason" in schema["required"]
 
 
 class TestParseSoundness:
