@@ -249,15 +249,17 @@ def test_a_partly_disputed_unchanged_draft_is_a_missing_artifact(
     assert result.blocker.reason == "codex_plan_artifact_missing"
 
 
+@pytest.mark.parametrize("written", [REVISED, None], ids=["wrote", "wrote-nothing"])
 @pytest.mark.parametrize("reason", ["plan_missing_context", "plan_draft_unwritable"])
 def test_a_revision_blocker_blocks_with_its_own_reason(
-    harness: Callable[..., Harness], reason: str
+    harness: Callable[..., Harness], reason: str, written: str | None
 ) -> None:
+    """#4601: the blocker is checked before the draft, so none is not missing."""
     h = harness()
     add_turn(h.runner, PLAN)
     _stations(h, reviewer=[_must_fix()])
     blocker = {"reason": reason, "details": "read-only file system"}
-    _revision(h, revise_turn_result(REVISED, blocker=blocker))
+    _revision(h, revise_turn_result(written, blocker=blocker))
     result = h.run()
     assert result.blocker is not None
     assert result.blocker.reason == reason

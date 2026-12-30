@@ -679,9 +679,10 @@ def test_a_resolutions_revision_that_changes_nothing_uses_the_attempt(
     assert h.plan_calls == []
 
 
+@pytest.mark.parametrize("written", [REVISED, None], ids=["wrote", "wrote-nothing"])
 @pytest.mark.parametrize("reason", ["plan_missing_context", "plan_draft_unwritable"])
 def test_a_resolutions_revision_blocker_releases_the_reservation(
-    harness: Callable[..., Harness], reason: str
+    harness: Callable[..., Harness], reason: str, written: str | None
 ) -> None:
     """#4601: a turn that could not work has not used the source's one attempt."""
     h = harness(task_updates={**_approve(), **_rows("use redis")})
@@ -690,7 +691,7 @@ def test_a_resolutions_revision_blocker_releases_the_reservation(
     _revision(
         h,
         revise_turn_result(
-            REVISED, blocker={"reason": reason, "details": "the write failed"}
+            written, blocker={"reason": reason, "details": "the write failed"}
         ),
     )
     result = h.run()

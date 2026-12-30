@@ -2318,6 +2318,7 @@ _NO_DOCUMENT = CodexRunResult(returncode=0, stdout="", stderr="")
         *(
             pytest.param(
                 _scan_reply(
+                    plan,
                     status="blocked",
                     blocker={
                         "stage": "stage1_plan",
@@ -2326,9 +2327,11 @@ _NO_DOCUMENT = CodexRunResult(returncode=0, stdout="", stderr="")
                     },
                 ),
                 reason,
-                id=reason,
+                id=f"{reason}-{wrote}",
             )
             for reason in ("plan_missing_context", "plan_draft_unwritable")
+            # With no draft written, reading the file first would report it missing.
+            for plan, wrote in ((SMALL_PLAN, "wrote"), (None, "wrote-nothing"))
         ),
     ],
 )
