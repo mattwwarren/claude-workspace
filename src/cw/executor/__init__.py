@@ -26,6 +26,7 @@ from cw.executor._resolve import (
     resolve_executor,
     resolve_executor_config,
     resolve_pipeline_stages,
+    stage_runs_on_codex,
 )
 from cw.executor.codex import CodexExecutor, _codex_preflight
 from cw.executor.core import (
@@ -68,4 +69,5 @@ __all__ = [
     "resolve_executor",
     "resolve_executor_config",
     "resolve_pipeline_stages",
+    "stage_runs_on_codex",
 ]

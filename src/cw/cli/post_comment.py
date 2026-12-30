@@ -42,9 +42,8 @@ import click
 from cw._hook_context import _read_cw_context
 from cw.branch_ahead import current_head_sha
 from cw.cli._base import handle_errors, main
-from cw.config import get_client
+from cw.cli._context_client import resolve_context_client
 from cw.dev_queue.lifecycle import _tracker_allows_github_fetch
-from cw.exceptions import CwError
 from cw.gh import (
     BLOCKING_FINDINGS_HEADER,
     FETCH_COMMENTS_TIMEOUT,
@@ -130,23 +129,6 @@ class _Outcome:
 def exit_code_for(status: str) -> int:
     """The process exit code for a result ``status`` (0, 1 or 3)."""
     return _EXIT_CODES[status]
-
-
-def _resolve_client(
-    client_name: str | None, context: dict[str, object] | None
-) -> ClientConfig:
-    """``-c``, else ``client`` from cw-context.json; a usage error otherwise."""
-    name = client_name
-    if name is None and context is not None:
-        ctx_client = context.get("client")
-        name = ctx_client if isinstance(ctx_client, str) and ctx_client else None
-    if name is None:
-        msg = "no client: pass -c/--client or run from a cw worktree"
-        raise click.UsageError(msg)
-    try:
-        return get_client(name)
-    except CwError as exc:
-        raise click.UsageError(str(exc)) from exc
 
 
 def _require_issue_number(ticket: str, cfg: ClientConfig, *, emit_only: bool) -> None:
@@ -444,7 +426,7 @@ def post_comment(
         msg = "--emit-only and --out-dir must be given together"
         raise click.UsageError(msg)
     context = _read_cw_context(str(Path.cwd()))
-    cfg = _resolve_client(client_name, context)
+    cfg = resolve_context_client(client_name, context)
     _require_issue_number(ticket, cfg, emit_only=emit_only)
     opts = _Options(
         header=header,

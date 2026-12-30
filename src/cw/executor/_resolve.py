@@ -59,6 +59,11 @@ def resolve_executor_config(
     return client.pipeline.executors.get(stage, StageExecutorConfig())
 
 
+def stage_runs_on_codex(task: TicketTask, client: ClientConfig) -> bool:
+    """Whether *task*'s current stage resolves to the codex backend."""
+    return resolve_executor_config(task.stage, task, client).backend == CODEX_BACKEND
+
+
 def resolve_pipeline_stages(task: TicketTask, client: ClientConfig) -> list[Stage]:
     """Return the effective pipeline ``stages`` for a task, with lane override.
 
