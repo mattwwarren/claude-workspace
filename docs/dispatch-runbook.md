@@ -4738,7 +4738,8 @@ still writes no cw state.
     for malformed names. Zero requires an observed IMPL session with usage
     and a result. Stage-local totals sum observed rows only, returning
     unknown if no row has a value.
-  - `--flow-baseline PATH` reads a saved version 1 or 2 flow object.
+  - `--flow-baseline PATH` reads the file a `--flow --json` run wrote, or its
+    flow object alone, at flow schema version 1 or 2.
     `flow.comparison` is null without this flag. With it, `baseline` gives
     the schema version and window. Each entry in `figures` gives baseline,
     current and delta (current minus baseline) for planning and all-stage
