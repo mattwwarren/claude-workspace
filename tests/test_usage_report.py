@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from cw import UNKNOWN_VERSION
 from cw.event_archive_retention import EventHistory
 from cw.exceptions import CwError
 from cw.models import Session, SessionStatus, Stage
@@ -776,6 +777,8 @@ class TestReportToJson:
             "identifiers_included",
             "by_model",
             "by_stage",
+            "by_cw_version",
+            "by_effort",
             "archived_files_not_shown",
             "attribution",
         }
@@ -991,6 +994,7 @@ class TestPrivacy:
             _make_usage(
                 by_model={"/home/secret/model.gguf": _tot(10, 5), "m": _tot(1, 1)},
                 by_stage={UsageStage.IMPL: _tot(11, 6)},
+                effort_levels=["/home/secret/effort"],
             ),
             name="secretclient/auto-dev/SECRET-77",
             client="secretclient",
@@ -1017,7 +1021,9 @@ class TestPrivacy:
     def test_flag_never_emits_paths_branches_or_session_names(self) -> None:
         session = _sess(
             "sess-secret-id",
-            _one(),
+            _make_usage(
+                by_model={"m": _tot(100, 50)}, effort_levels=["/home/secret/effort"]
+            ),
             name="secretclient/auto-dev/SECRET-77",
             client="secretclient",
             branch="feature/secret-branch",
@@ -1039,6 +1045,181 @@ class TestPrivacy:
             "secretclient/auto-dev",
         ):
             assert needle not in blob
+
+
+def _effort(*levels: str, inp: int = 8, out: int = 2) -> SessionUsage:
+    return _make_usage(by_model={"m": _tot(inp, out)}, effort_levels=levels)
+
+
+def _run_groups(
+    sessions: list[Session], key: str, *, identifiers: bool = False
+) -> list[dict[str, object]]:
+    return _rows(report_to_json(_build(sessions, identifiers=identifiers)), key)
+
+
+class TestRunGroups:
+    """``by_cw_version`` and ``by_effort`` (#4674)."""
+
+    def test_rows_group_by_version_and_effort_with_every_token_key(self) -> None:
+        usage = _make_usage(
+            by_model={"m": _tot(20, 5, cached=9, write=4, reasoning=2, turns=3)},
+            effort_levels=["high"],
+        )
+        sessions = [
+            _sess("a", usage, cw_version="1.2.0"),
+            _sess("b", _effort("high"), cw_version="1.2.0"),
+            _sess("c", None, cw_version="1.2.0"),
+            _sess("d", _effort("low", inp=1, out=1), cw_version="1.1.0"),
+        ]
+        tokens = {
+            "input_tokens": 28,
+            "cached_input_tokens": 9,
+            "cache_write_input_tokens": 4,
+            "output_tokens": 7,
+            "reasoning_tokens": 2,
+            "total_tokens": 35,
+            "turns": 4,
+        }
+
+        versions = _run_groups(sessions, "by_cw_version")
+        efforts = _run_groups(sessions, "by_effort")
+
+        assert versions[0] == {
+            "cw_version": "1.2.0",
+            "sessions": 3,
+            "counted_sessions": 2,
+            **tokens,
+        }
+        assert [r["cw_version"] for r in versions] == ["1.2.0", "1.1.0"]
+        assert efforts[0] == {
+            "effort": "high",
+            "sessions": 2,
+            "counted_sessions": 2,
+            **tokens,
+        }
+        assert [r["effort"] for r in efforts] == ["high", "low", None]
+
+    def test_a_legacy_session_keeps_its_tokens_in_the_null_row(self) -> None:
+        sessions = [
+            _sess("old", _one(inp=10, out=5)),
+            _sess("new", _effort("high"), cw_version="1.0.0"),
+        ]
+
+        for key, name in (("by_cw_version", "cw_version"), ("by_effort", "effort")):
+            [row] = [r for r in _run_groups(sessions, key) if r[name] is None]
+            assert row["sessions"] == 1
+            assert row["counted_sessions"] == 1
+            assert row["total_tokens"] == 15
+
+    def test_a_group_with_nothing_counted_has_null_tokens(self) -> None:
+        unavailable = _make_usage(
+            state=UsageState.UNAVAILABLE, effort_levels=["medium"]
+        )
+        sessions = [_sess("u", unavailable, cw_version="1.0.0")]
+        nulls = dict.fromkeys(_TOKEN_KEYS)
+
+        assert _run_groups(sessions, "by_cw_version") == [
+            {"cw_version": "1.0.0", "sessions": 1, "counted_sessions": 0, **nulls}
+        ]
+        assert _run_groups(sessions, "by_effort") == [
+            {"effort": "medium", "sessions": 1, "counted_sessions": 0, **nulls}
+        ]
+
+    def test_row_order(self) -> None:
+        """Tokens descending, null last within a tie, uncounted groups last."""
+        sessions = [
+            _sess("none", None, cw_version="1.0.0"),
+            _sess("legacy", _one(inp=8, out=2)),
+            _sess("two", _one(inp=8, out=2), cw_version="2.0.0"),
+            _sess("three", _one(inp=20, out=10), cw_version="3.0.0"),
+        ]
+
+        rows = _run_groups(sessions, "by_cw_version")
+
+        assert [r["cw_version"] for r in rows] == ["3.0.0", "2.0.0", None, "1.0.0"]
+
+    def test_the_source_tree_sentinel_folds_into_the_null_row(self) -> None:
+        sessions = [
+            _sess("tree", _one(inp=1, out=1), cw_version=UNKNOWN_VERSION),
+            _sess("old", _one(inp=1, out=1)),
+        ]
+
+        [row] = _run_groups(sessions, "by_cw_version")
+
+        assert row["cw_version"] is None
+        assert row["sessions"] == 2
+
+    def test_two_levels_share_one_key_whatever_the_stored_order(self) -> None:
+        sessions = [
+            _sess("a", _effort("high", "medium")),
+            _sess("b", _effort("medium", "high")),
+        ]
+
+        [row] = _run_groups(sessions, "by_effort")
+
+        assert row["effort"] == "high+medium"
+        assert row["sessions"] == 2
+
+    def test_a_codex_shaped_record_has_unknown_effort(self) -> None:
+        usage = _make_usage(
+            by_model={"m": _tot(3, 1)}, by_stage={UsageStage.IMPL: _tot(3, 1)}
+        )
+
+        [row] = _run_groups([_sess("a", usage)], "by_effort")
+
+        assert row["effort"] is None
+        assert row["total_tokens"] == 4
+
+    @pytest.mark.parametrize("identifiers", [False, True])
+    def test_a_path_like_effort_shows_as_other(self, identifiers: bool) -> None:
+        sessions = [_sess("a", _effort("/home/x/effort", "~/y"))]
+
+        [row] = _run_groups(sessions, "by_effort", identifiers=identifiers)
+
+        assert row["effort"] == "other"
+
+    def test_a_non_allowlisted_effort_stays_other_with_identifiers(self) -> None:
+        sessions = [_sess("a", _effort("two words"))]
+
+        [row] = _run_groups(sessions, "by_effort", identifiers=True)
+
+        assert row["effort"] == "other"
+
+    def test_subagent_tokens_are_excluded(self) -> None:
+        usage = _make_usage(
+            by_model={"m": _tot(3, 1)},
+            subagents={"m": _tot(1000, 1000)},
+            effort_levels=["high"],
+        )
+        sessions = [_sess("a", usage, cw_version="1.0.0")]
+
+        for key in ("by_cw_version", "by_effort"):
+            [row] = _run_groups(sessions, key)
+            assert row["total_tokens"] == 4
+
+    def test_rows_reconcile_with_the_window_and_the_grand_total(self) -> None:
+        sessions = [
+            _sess("a", _effort("high"), cw_version="1.0.0"),
+            _sess("b", _one(), cw_version="1.1.0"),
+            _sess("c", None),
+            _sess("d", _make_usage(state=UsageState.UNAVAILABLE), cw_version="1.2.0"),
+        ]
+        payload = report_to_json(_build(sessions))
+
+        for key in ("by_cw_version", "by_effort"):
+            rows = _rows(payload, key)
+            assert sum(int(str(r["sessions"])) for r in rows) == len(sessions)
+            totals = [r["total_tokens"] for r in rows if r["total_tokens"] is not None]
+            assert (
+                sum(int(str(t)) for t in totals)
+                == _obj(payload["totals"])["total_tokens"]
+            )
+
+    def test_no_sessions_gives_empty_lists(self) -> None:
+        payload = report_to_json(_build([]))
+
+        assert payload["by_cw_version"] == []
+        assert payload["by_effort"] == []
 
 
 class TestSumTokenTotals:
