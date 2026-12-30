@@ -253,25 +253,24 @@ def reconcile_questions(
     The posted text comes from the questions file, so on a mismatch the file's
     lists replace the sentinel's and a friction token says so. A file that cannot
     be used, a pending status it leaves without an item, and a ``stage_complete``
-    over questions the sentinel does not have are each a refused gate.
+    beside any listed question (the sentinel's own repeat of it included) are
+    each a refused gate.
     """
     try:
         questions = read_plan_questions(worktree)
     except PlanQuestionsError as exc:
         return _questions_failure(f"{exc}")
+    asked = questions.ambiguities or questions.premises
+    if result.status == PLAN_STAGE_COMPLETE and asked:
+        return _questions_failure(
+            f"{PLAN_QUESTIONS_RELATIVE_PATH} lists questions beside a "
+            "stage_complete sentinel"
+        )
     differing = questions_mismatch(
         questions, ambiguities=result.ambiguities, premises=result.premises
     )
     if differing is None:
         return result
-    extra = any(item not in result.ambiguities for item in questions.ambiguities) or (
-        any(item not in result.premises for item in questions.premises)
-    )
-    if result.status == PLAN_STAGE_COMPLETE and extra:
-        return _questions_failure(
-            f"{PLAN_QUESTIONS_RELATIVE_PATH} lists questions the stage_complete "
-            f"sentinel does not have ({differing})"
-        )
     token = (
         f"{QUESTIONS_MISMATCH_PREFIX}{differing} taken from "
         f"{PLAN_QUESTIONS_RELATIVE_PATH}"

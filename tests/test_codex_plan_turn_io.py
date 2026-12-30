@@ -344,17 +344,24 @@ class TestReconcileQuestions:
         assert isinstance(failure, GateFailure)
         assert "ambiguities_pending_resolution" in failure.details
 
+    @pytest.mark.parametrize("repeated", [False, True], ids=["file-only", "both"])
     @pytest.mark.parametrize("kind", ["ambiguities", "premises"])
     def test_a_complete_plan_with_questions_in_the_file_is_a_gate_failure(
-        self, tmp_path: Path, kind: str
+        self, tmp_path: Path, kind: str, repeated: bool
     ) -> None:
+        """Posted questions block a completion claim, repeated in it or not."""
+        item = _ASKED if kind == "ambiguities" else _PREMISE
         if kind == "ambiguities":
-            _listed(tmp_path, [_ASKED])
+            _listed(tmp_path, [item])
         else:
-            _listed(tmp_path, [], [_PREMISE])
-        failure = reconcile_questions(tmp_path, _result())
+            _listed(tmp_path, [], [item])
+        result = _result(**{kind: [item]}) if repeated else _result()
+        failure = reconcile_questions(tmp_path, result)
         assert isinstance(failure, GateFailure)
-        assert f"does not have ({kind})" in failure.details
+        assert failure.details == (
+            "gate plan_questions: .cw/plan-questions.json lists questions beside a "
+            "stage_complete sentinel"
+        )
 
 
 class TestCompleteApprovedDraft:

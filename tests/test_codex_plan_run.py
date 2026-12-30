@@ -2293,6 +2293,18 @@ def test_a_fresh_scan_that_writes_no_new_plan_blocks(
     assert h.draft_path().read_text(encoding="utf-8") == _OLD_DRAFT
 
 
+def test_a_completion_claim_with_posted_questions_publishes_nothing(
+    harness: Callable[..., Harness],
+) -> None:
+    """The sentinel and the questions file agree, and the claim still blocks."""
+    h = harness()
+    reply = _scan_reply(ambiguities=[{"question": "Blue or red?"}])
+    add_stations(h.runner.add(stdin_contains(PLAN_TURN), reply))
+    result = h.run()
+    assert _blocked_reason(result) == "codex_plan_gate_failed"
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+
+
 def _tracked_edit(h: Harness) -> None:
     (h.worktree / "stray.txt").write_text("wrote\n", encoding="utf-8")
 
