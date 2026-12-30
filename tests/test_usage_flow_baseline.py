@@ -157,6 +157,7 @@ class TestLoadErrors:
 
         assert "secret-dir" not in str(exc_info.value)
         assert str(exc_info.value) == _refusal("a file that cannot be opened")
+        assert exc_info.value.__suppress_context__ is True
 
     def test_bad_json(self, tmp_path: Path) -> None:
         path = tmp_path / "secret-dir.json"
@@ -241,7 +242,9 @@ class TestLoadErrors:
         with pytest.raises(CwError) as exc_info:
             load_baseline(path)
 
-        assert str(exc_info.value) == _refusal(found)
+        error = exc_info.value
+        assert str(error) == _refusal(found)
+        assert error.__context__ is None or error.__suppress_context__
 
     def test_a_refusal_keeps_the_path_and_values_private(self, tmp_path: Path) -> None:
         path = tmp_path / "secret-dir" / "b.json"
