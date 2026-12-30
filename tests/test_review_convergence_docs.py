@@ -6,7 +6,8 @@ Pure-markdown assertions in the style of
 tested in Python (``tests/test_review_convergence_*.py``,
 ``tests/test_cli_review_converge.py``); this file pins only what the prose
 promises the CLI, so a later edit cannot drop a fail-closed branch, reorder a
-step the engine depends on, or let a reason list go stale.
+step the engine depends on, or let a reason list go stale. One test is not
+markdown-only: it executes the step 3.5 and 3.6 fences against the real CLI.
 
 The load-bearing contracts:
 
@@ -22,7 +23,9 @@ The load-bearing contracts:
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -35,7 +38,21 @@ from cw.dev_queue.gates import (
     STALE_TIP_FRICTION_PREFIX,
 )
 from cw.review_convergence import CONFIRM_FAILURE_CAUSES
-from tests._shared.workflow_text import _cmd, changelog_entry, changelog_text
+from tests._cli_review_helpers import _accepted_payload, _verdict_payload
+from tests._review_approval_helpers import real_cw_bin
+from tests._review_convergence_helpers import (
+    enter_converge_repo,
+    fresh_ledger,
+    write_ledger,
+)
+from tests._shared.git_repos import _clean_git_env
+from tests._shared.workflow_text import (
+    _bash_fences,
+    _cmd,
+    _section_between,
+    changelog_entry,
+    changelog_text,
+)
 from tests.test_auto_dev_preflight_resolutions import _after
 
 if TYPE_CHECKING:
@@ -272,6 +289,59 @@ def test_core_orders_check_voided_before_suppress_before_record_round() -> None:
         < confirm.index("converge suppress")
         < confirm.index("converge record-round` (payload `kind: confirm`)")
     )
+
+
+def test_documented_suppress_pipeline_runs_against_the_real_cli(
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    content = _cmd(REVIEW)
+    [voided] = _bash_fences(
+        _section_between(content, "3.5. **Consult", "3.6. **Clean mode only")
+    )
+    [suppress] = _bash_fences(
+        _section_between(content, "3.6. **Clean mode only", "4. On success")
+    )
+    worktree = enter_converge_repo(make_git_repo, tmp_path, monkeypatch)
+    write_ledger(worktree, fresh_ledger())
+    verdict = _verdict_payload(_accepted_payload())
+    env = _clean_git_env()
+    env["PATH"] = f"{real_cw_bin()}:{env['PATH']}"
+    env["CHECK_VOIDED_INPUT"] = json.dumps({"verdict": verdict, "ticket_id": "T-3923"})
+    # A session holding the bare verdict, as the old example assumed.
+    env["CHECK_VOIDED_VERDICT"] = json.dumps(verdict)
+
+    def run(fence: str) -> subprocess.CompletedProcess[str]:
+        # One shell per fence: no shell state carries between Bash calls.
+        return subprocess.run(
+            ["bash", "-c", fence],
+            cwd=worktree,
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    checked = run(voided)
+    assert checked.returncode == 0, checked.stderr
+    assert json.loads(checked.stdout)["adjudications"] == []
+
+    proc = run(suppress)
+    assert proc.returncode == 0, proc.stderr
+    output = json.loads(proc.stdout)
+    assert output["suppressed"] == 0
+    assert output["adjudications"] == []
+    assert [a["finding"]["summary"] for a in output["verdict"]["accepted"]] == [
+        "Bug here"
+    ]
+
+    # Consumed, so a later round that skips step 3.5's save cannot reuse it.
+    assert not (worktree / ".cw" / "check-voided.json").exists()
+    assert run(suppress).returncode != 0
+
+    env["CHECK_VOIDED_INPUT"] = "{}"
+    assert run(voided).returncode != 0
 
 
 def test_core_sources_reviewed_sha_from_converge_finalize() -> None:
