@@ -3,9 +3,9 @@
 A stage result lists the comments its session posted
 (``AutoDevResult.posted_comment_ids``). cw keeps one :class:`ClaimedComment`
 per id on :attr:`cw.models.TicketTask.posted_comments`; entries are never
-removed. A claim only restricts: the claimed comment cannot approve, resolve or
-waive anything, and it still counts as an objection. The rules that read the
-list live in :mod:`cw.posted_comments`.
+removed. A claim only restricts: the claimed comment cannot supply the binding
+pre-flight resolutions, and it approves, resolves and waives nothing. The rules
+that read the list live in :mod:`cw.posted_comments`.
 
 Its own small module (the ``park_comment_marker`` precedent) so the row model
 gains only the field. Not re-exported from ``cw.models``: consumers import this

@@ -66,7 +66,7 @@ MERGE_CONFLICT_KEY = "merge_conflict"
 # never sets it; cw.plan_ledger owns the value.
 PLAN_OBLIGATIONS_KEY = "plan_obligations"
 # #4598: the comment ids sessions of this ticket reported posting. A comment
-# named here grants nothing; it still counts as an objection or a constraint.
+# named here never binds as the pre-flight resolutions; it is context only.
 POSTED_COMMENT_IDS_KEY = "posted_comment_ids"
 # #4598: true while one of those ids cannot be matched to a comment yet, so on
 # GitHub no comment grants anything. Both keys are absent when they say nothing.
