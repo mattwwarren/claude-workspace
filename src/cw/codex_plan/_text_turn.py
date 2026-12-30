@@ -163,19 +163,6 @@ def _adopted(
         return None
 
 
-def _record_posts(
-    run: _Run, document: ReviseTurnDocument, *, label: str, changed: bool
-) -> None:
-    """The turn's post report; a changed draft that reports nothing is a failure.
-
-    Without that, the scan's comment id would hide a revision that posted nothing.
-    """
-    failure = document.post_failure_reason
-    if changed and not document.posted_comment_ids and failure is None:
-        failure = f"the {label} turn reported neither a comment id nor a post failure"
-    run.posts.add(document.posted_comment_ids, failure)
-
-
 def plan_text_turn(
     run: _Run,
     target: _McpTarget,
@@ -223,7 +210,7 @@ def _accept(
 ) -> RevisionOutcome:
     """The outcome of a turn that returned *document*."""
     if document.blocker is not None:
-        _record_posts(run, document, label=label, changed=False)
+        run.posts.add(document.posted_comment_ids, document.post_failure_reason)
         blocker = document.blocker
         exit_ = run.blocked(STAGE_PLAN_GENERATED, blocker.reason, blocker.details)
         return RevisionOutcome(None, blocker.details, exit=exit_)
@@ -234,7 +221,7 @@ def _accept(
     all_disputed = bool(asked_ids) and set(asked_ids) <= kept.keys()
     body = _adopted(run, draft, label=label, require_change=not all_disputed)
     if body is None:
-        _record_posts(run, document, label=label, changed=False)
+        run.posts.add(document.posted_comment_ids, document.post_failure_reason)
         return RevisionOutcome(
             None,
             f"{CODEX_PLAN_ARTIFACT_MISSING}: the {label} turn left "
@@ -242,7 +229,12 @@ def _accept(
             artifact_missing=True,
         )
     draft.keep()
-    _record_posts(run, document, label=label, changed=not draft.holds(body))
+    run.posts.report(
+        document.posted_comment_ids,
+        document.post_failure_reason,
+        label=label,
+        expected=not draft.holds(body),
+    )
     return RevisionOutcome(body, disputes=disputes)
 
 

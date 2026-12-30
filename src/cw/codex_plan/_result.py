@@ -111,6 +111,8 @@ PLAN_STATUSES: Final = frozenset(
 PARK_STATUSES: Final = frozenset(
     {PLAN_PENDING_APPROVAL, PLAN_AMBIGUITIES_PENDING, PLAN_PREMISES_PENDING}
 )
+#: The turn's own exits: it wrote no plan, so it has nothing to post.
+OWN_EXIT_STATUSES: Final = frozenset({PLAN_NO_OP, PLAN_BLOCKED})
 
 _SENTINEL_OPEN: Final = "<<<AUTO_DEV_RESULT"
 # Any 64-char lowercase hex digest: bind_claimed_fingerprint reads a non-null

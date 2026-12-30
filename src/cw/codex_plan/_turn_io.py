@@ -100,6 +100,20 @@ class TurnLog:
         self.ids.extend(ids)
         self.failures.extend(failure for failure in failures if failure)
 
+    def report(
+        self, ids: Sequence[str], failure: str | None, *, label: str, expected: bool
+    ) -> None:
+        """Record a plan turn's report; an *expected* post it is silent on failed.
+
+        Without that, another turn's comment id would hide a plan that was never
+        posted.
+        """
+        if expected and not ids and failure is None:
+            failure = (
+                f"the {label} turn reported neither a comment id nor a post failure"
+            )
+        self.add(ids, failure)
+
     def note(self, token: str) -> None:
         """Record one friction token for the result."""
         self.friction.append(token)

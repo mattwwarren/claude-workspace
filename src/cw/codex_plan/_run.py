@@ -79,6 +79,7 @@ from cw.codex_plan._prompt import (
 )
 from cw.codex_plan._reemit import ReemitBudget, repair_gate_set_b
 from cw.codex_plan._result import (
+    OWN_EXIT_STATUSES,
     PARK_STATUSES,
     PLAN_BLOCKED,
     PLAN_NO_OP,
@@ -638,9 +639,15 @@ def _launch_scan(
         worktree=run.worktree,
         approved_draft=approved,
     )
-    run.posts.add(parsed.posted_comment_ids, parsed.post_failure_reason)
     if isinstance(parsed, PlanTurnFailure):
+        run.posts.add(parsed.posted_comment_ids, parsed.post_failure_reason)
         return run.blocked(STAGE_PLAN_GENERATED, parsed.reason, parsed.details)
+    run.posts.report(
+        parsed.posted_comment_ids,
+        parsed.post_failure_reason,
+        label="PLAN",
+        expected=parsed.result.status not in OWN_EXIT_STATUSES,
+    )
     run.emit(
         OrchestratorEventType.STAGE_ENTERED,
         STAGE_PLAN_GENERATED,
@@ -686,7 +693,7 @@ def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
         parsed = _launch_scan(run, target, round_, approved=approved)
         if isinstance(parsed, _Exit):
             return parsed
-        if parsed.result.status in (PLAN_BLOCKED, PLAN_NO_OP):
+        if parsed.result.status in OWN_EXIT_STATUSES:
             # The turn's own exit: it wrote no plan for cw to read.
             return _after_turn(run, "", parsed.result, round_)
         adopted = _adopt_scan(

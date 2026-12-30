@@ -42,6 +42,7 @@ from cw.config import load_state, state_dir
 from cw.contract_manifest import RenderError
 from cw.dev_queue import load_dev_queue
 from cw.dev_queue.lifecycle import _plan_body_signoff_ok
+from cw.dispatch.routing.plan_post import approval_breadcrumbs
 from cw.events import read_events
 from cw.exceptions import CwError, LockTimeoutError
 from cw.models import (
@@ -2148,6 +2149,38 @@ def test_every_turns_post_report_reaches_the_result(
     assert result.posted_comment_ids == ["IC_plan", "IC_review"]
     assert result.post_failure_reason == "gh: 502; gh: 403"
     assert h.entries() == []
+
+
+def test_a_silent_scan_is_named_though_a_station_posted(
+    harness: Callable[..., Harness],
+) -> None:
+    """A station's comment id must not hide that the plan was never posted."""
+    h = harness()
+    must_fix = station_findings_doc(
+        PLAN_REVIEWER,
+        severity="MUST_FIX",
+        plan_fields=MISSING_TEST_RULE,
+        document_fields={"posted_comment_ids": ["IC_review"]},
+    )
+    add_stations(
+        add_turn(
+            h.runner,
+            plan=LARGE_PLAN,
+            tier="large",
+            status="plan_pending_approval",
+            next_actions=["user_decide_plan_approval"],
+        ),
+        reviewer=must_fix,
+    )
+    result = h.run()
+    assert result.status == "plan_pending_approval"
+    assert result.posted_comment_ids == ["IC_review"]
+    assert result.post_failure_reason == (
+        "the PLAN turn reported neither a comment id nor a post failure"
+    )
+    [task] = load_dev_queue().tasks
+    breadcrumb = approval_breadcrumbs(task, result.model_dump(mode="json"), {})
+    assert breadcrumb == f"plan is not on the ticket: {h.draft_path()}"
 
 
 def test_a_failed_post_leaves_the_status_alone(
