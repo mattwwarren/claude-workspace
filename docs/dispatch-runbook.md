@@ -4599,6 +4599,15 @@ the last bullets below.
   cost is not recorded (`cost_usd` stays unset). A resumed session is recomputed
   from the whole transcript, and an unavailable recompute never replaces a
   record that was recorded or partial; the warning is still logged.
+- The same record carries `effort_levels` (#4674): the distinct `effort` values
+  on the main transcript's assistant records, sorted. Subagent effort is not
+  included. An empty list means unknown (an older transcript, a non-Claude
+  backend, or a transcript that was not read), never a default level.
+- `Session.cw_version` (#4674) is the version of the cw process that spawned the
+  session. It keeps that value when a newer cw resumes the session, and is unset
+  (unknown) for sessions spawned before the field existed. Restart long-running
+  cw processes after upgrading: an older one drops `cw_version` and
+  `effort_levels` when it rewrites `sessions.json`.
 - For claude-native, `input_tokens` includes cache reads and cache writes, so
   `total_tokens` is dominated by cache reads and is not a billing proxy.
   `TicketTask.total_tokens` includes these sessions (subagents excluded): the
@@ -4620,9 +4629,9 @@ the last bullets below.
 `cw usage-report` sums the recorded usage into a per-model and a per-stage token
 report. Without `--flow` it loads the live `sessions.json`, takes no lock,
 reconciles nothing and writes nothing. It reads `Session.usage`,
-`Session.cost_breakdown`, and `Session.stage`, `name` and `client` for the
-pipeline stage cost section, and nothing else, so it never double-counts
-against `TicketTask.total_tokens`. With `--flow` it also reads the event inbox
+`Session.cost_breakdown`, `Session.stage`, `name` and `client` for the
+pipeline stage cost section, and `Session.cw_version` for the version grouping,
+and nothing else, so it never double-counts against `TicketTask.total_tokens`. With `--flow` it also reads the event inbox
 (under the inbox lock, which creates the lock file if it is missing), the dated
 event archives and, with `--orchestrator-rollout`, one codex rollout file; it
 still writes no cw state.
@@ -4664,6 +4673,16 @@ still writes no cw state.
   keyed by client and ticket; the `all` row counts a ticket seen in several
   stages once. The first report-produced baseline is in
   [start-context-baseline-2026-12.md](start-context-baseline-2026-12.md).
+- **By cw version and by effort (#4674).** `--json` always carries
+  `by_cw_version` and `by_effort`; the text report does not show them. Each row
+  has its key (`cw_version` or `effort`), `sessions` (every session in the
+  group, whatever its usage state), `counted_sessions` (those with recorded
+  tokens) and the token fields summed over the counted ones, subagents
+  excluded. A `null` key is unknown: a session with no recorded version or
+  effort, or a version of `0.0.0+unknown`. `null` tokens mean no session in the
+  group was counted, never zero. A session that ran at several levels is
+  grouped under the combination, such as `high+medium`. Row `sessions` add up
+  to `sessions.in_window`.
 - **Archives.** Archived session files are not read: only the hot
   `sessions.json` is. (`--flow` does read the dated event archives, a different
   set of files.) When a dated session archive file could hold in-window sessions, stderr says how many were not read and `--json`
@@ -4676,7 +4695,8 @@ still writes no cw state.
   `--include-identifiers` adds `by_client` and `by_ticket` sections and shows
   raw model strings, except path-like ones (containing `/` or `\`, or starting
   with `~` or `.`), which stay merged into `other`; it never adds paths,
-  branches or session names.
+  branches or session names. An effort string that is not a plain name shows as
+  `other` with or without the flag.
 - **Output.** `--json` emits `schema_version: 1` with every key present.
 - **Client filter.** `--client NAME` (`-c`, repeatable) limits the whole
   report, flow section included, to those clients. It adds no client name to
