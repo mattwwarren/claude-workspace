@@ -229,7 +229,7 @@ Combines with `--headless` for non-interactive resume (e.g. cron-driven retry of
    - Otherwise → `s3_review_pending`.
    - No impl-complete trailer → `s2_implementing` (resume from current branch HEAD; do not reset).
 3. **No branch, Linear plan comment present** — both quality+soundness markers present:
-   - Scope `small`, or the row carries `plan_approved_at` → `s1_plan_approved`.
+   - Scope `small`, or the row carries `plan_approved_at` → `s1_plan_approved` when a local `.cw/plan.md` exists. Without that file → `s1_drafting`, so Step 1a extracts the ticket plan again: Stage 2 reads only the file and never a comment as the plan.
    - Otherwise → `s1_pending_human_approval`.
    - Markers missing → `s1_drafting`.
 4. **No branch, Linear ambiguity comment present** — the row's `queue_metadata.operator_resolutions` answers the ambiguities → `s1_drafting`; otherwise → `s1_pending_ambiguity_resolution`.

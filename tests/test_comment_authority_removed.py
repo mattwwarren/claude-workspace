@@ -98,6 +98,14 @@ def test_auto_dev_points_to_section_14() -> None:
     assert "`docs/headless-contract.md` section 14" in rule
 
 
+def test_resume_reports_an_approved_plan_only_with_the_plan_file() -> None:
+    doc = _cmd("auto-dev.md")
+    rule = doc[doc.index("3. **No branch, Linear plan comment present**") :]
+    rule = _norm(rule[: rule.index("4. **No branch, Linear ambiguity comment")])
+    assert "→ `s1_plan_approved` when a local `.cw/plan.md` exists." in rule
+    assert "Without that file → `s1_drafting`, so Step 1a extracts" in rule
+
+
 def test_the_review_stage_never_posts_a_settle_block() -> None:
     doc = _cmd("auto-dev-review.md")
     step = doc[doc.index("3.5. **Consult the voided-findings record") :]
