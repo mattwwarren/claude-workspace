@@ -1138,6 +1138,19 @@ class TestRunGroups:
 
         assert [r["cw_version"] for r in rows] == ["3.0.0", "2.0.0", None, "1.0.0"]
 
+    def test_a_counted_group_with_zero_tokens_precedes_an_uncounted_one(self) -> None:
+        sessions = [
+            _sess("none", None, cw_version="1.0.0"),
+            _sess("zero", _one(inp=0, out=0), cw_version="2.0.0"),
+        ]
+
+        rows = _run_groups(sessions, "by_cw_version")
+
+        assert [(r["cw_version"], r["total_tokens"]) for r in rows] == [
+            ("2.0.0", 0),
+            ("1.0.0", None),
+        ]
+
     def test_the_source_tree_sentinel_folds_into_the_null_row(self) -> None:
         sessions = [
             _sess("tree", _one(inp=1, out=1), cw_version=UNKNOWN_VERSION),
