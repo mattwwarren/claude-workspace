@@ -2687,6 +2687,19 @@ class TestReviewHeldRule:
         )
         assert guidance_for(dispo) == PARK_GUIDANCE[DEPENDENCY_HOLD_DISPOSITION]
 
+    @pytest.mark.parametrize(
+        "disposition",
+        ["ambiguities_pending_resolution", "premises_pending_verification"],
+    )
+    def test_plan_park_answers_go_to_the_row_not_the_ticket(
+        self, disposition: str
+    ) -> None:
+        from cw.dev_queue.park_guidance import PARK_GUIDANCE, RESOLVE_COMMAND
+
+        text = PARK_GUIDANCE[disposition]
+        assert f"`{RESOLVE_COMMAND}`" in text
+        assert "on the ticket settles nothing" in text
+
 
 _REGRESS_CMD_HELD = "cw dev-queue requeue ACM-1 -c acme --stage impl --regress"
 
