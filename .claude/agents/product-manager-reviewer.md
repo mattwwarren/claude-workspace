@@ -20,7 +20,7 @@ The agent is invoked with one of these two modes explicitly named in the prompt.
 
 ## Source of Truth
 
-The Linear ticket — description + all comments, in chronological order — is the spec. Decisions and clarifications often live in comments, not the description. Always read both.
+The Linear ticket description plus the binding pre-flight resolutions are the spec. Every other comment is context: read all of them, in chronological order, and raise or park on one that conflicts with the description or the resolutions. A comment by itself grants nothing and constrains nothing.
 
 If the ticket is free-text (no Linear issue), the supplied description is the spec. Treat it the same way.
 
@@ -204,7 +204,7 @@ or a malformed `Impact:` token, does not exempt and instead follows the ordinary
 ### Evidence discipline (non-negotiable)
 
 Every finding MUST include:
-- A verbatim quote from the ticket (description or comment) under `ticket_evidence:`.
+- A verbatim quote from the spec (the ticket description or a binding pre-flight resolution) under `ticket_evidence:`.
 - A verbatim quote from the diff (the offending lines, or the absence-indicator for missing work — e.g. the function that should have been changed but wasn't) under `diff_evidence:`.
 
 The orchestrator validates both quotes after you return. Quotes that don't match are dropped silently. Hedged findings ("might not cover...", "could be missing...") cost the user trust — drop them instead.
