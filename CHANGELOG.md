@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **A codex PLAN session now reads the ticket, writes the plan and posts it itself.** cw no longer puts the ticket in the prompt and posts no plan, park or findings comment. The turn writes `.cw/plan-draft.md` and `.cw/plan-questions.json`, posts the result and reports the comment ids. Each comment carries the fingerprint of the draft it shows. A failed post does not stop the stage; the attention event says when a plan awaiting approval is not on the ticket and where to read it (#4601).
+- **A plan-review decision park no longer reaches the ticket by itself.** The new `cw plan-comment <ticket> -c <client> --decision-park` prints it; post that text with `cw post-comment`, and start each answer line with the item id it lists. The attention event gives the command (#4601).
+- What cw decides after a codex PLAN turn, such as a review block, a deadlock or the reviewed plan, is no longer posted. Read it in the session result (#4601).
+- On a tracker other than GitHub, codex PLAN always runs its turn before it stops over a stored ticket snapshot, because the snapshot may be old. An approved draft the turn leaves unchanged completes (#4601).
+- New blocker reason `plan_draft_unwritable`: a codex PLAN turn could not write its draft or questions file (#4601).
+- **Upgrade order:** pause dispatch, let running codex PLAN sessions finish, then install this cw. Before you resume, check the codex configuration of every codex PLAN lane. The sandbox must let the turn write the dispatch worktree and a temporary directory, reach the network, and read and comment on the ticket (`gh` on GitHub, the tracker's MCP server elsewhere). cw passes no sandbox or approval flag. Without a writable worktree the stage stops `plan_draft_unwritable`; without ticket access it stops `plan_missing_context` (#4601).
+
 ### Fixed
 
 - **`cw review converge confirm-job` no longer replays a round that lost reviewer output to a new session (#4153).** A finished full job whose verdict had a failed role, a rejected MUST_FIX, a discarding run failure or an unreviewed shard was replayed to every later session, so `record-round` refused it again and the ticket wedged. The detached worker now records a `fully_read` receipt in `result.json`, and a new session's start collects a finished job only when the round was fully read or a recorded delta (`ledger` receipt); otherwise it runs a new round. A `result.json` with no receipt is re-reviewed. Exit codes, stdout, replay within one session and `--job-id` collection are unchanged.
