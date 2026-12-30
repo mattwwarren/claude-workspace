@@ -20,6 +20,7 @@ from cw.review_convergence import LEDGER_RELATIVE_PATH, load_ledger
 from cw.review_engine.constants import ENGINE_ROLE
 from cw.review_engine.materialize import engine_paths
 from cw.review_engine.prior import round_input_path
+from tests._review_convergence_helpers import verdict_round
 from tests._review_engine_helpers import (
     EngineRepo,
     StubEngine,
@@ -184,13 +185,9 @@ class Flow:
             "converge",
             "record-round",
             "-",
-            payload={
-                "kind": "loop",
-                "backend": BACKEND,
-                "reviewed_sha": self.repo.head,
-                "roster": [ENGINE_ROLE],
-                "verdict": verdict,
-            },
+            payload=verdict_round(
+                "loop", BACKEND, self.repo.head, verdict, roster=[ENGINE_ROLE]
+            ),
         )
 
     def full_round(
@@ -252,12 +249,28 @@ def flow(repo: EngineRepo) -> Flow:
     return flow
 
 
-def _must_fix(fingerprint: str = "fp-must-0001", **kw: object) -> dict[str, object]:
-    return engine_finding("MUST_FIX", fingerprint=fingerprint, **kw)
+def _must_fix(
+    fingerprint: str = "fp-must-0001",
+    *,
+    rule_id: str = "style.naming",
+    file: str | None = "src/a.py",
+    **kw: object,
+) -> dict[str, object]:
+    return engine_finding(
+        "MUST_FIX", rule_id=rule_id, fingerprint=fingerprint, file=file, **kw
+    )
 
 
-def _should_fix(fingerprint: str = "fp-should-001", **kw: object) -> dict[str, object]:
-    return engine_finding("SHOULD_FIX", fingerprint=fingerprint, **kw)
+def _should_fix(
+    fingerprint: str = "fp-should-001",
+    *,
+    rule_id: str = "style.naming",
+    file: str | None = "src/a.py",
+    **kw: object,
+) -> dict[str, object]:
+    return engine_finding(
+        "SHOULD_FIX", rule_id=rule_id, fingerprint=fingerprint, file=file, **kw
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -409,13 +422,9 @@ def test_delta_refuses_to_record_when_the_basis_changes(
         "converge",
         "record-round",
         "-",
-        payload={
-            "kind": "loop",
-            "backend": BACKEND,
-            "reviewed_sha": flow.repo.head,
-            "roster": [ENGINE_ROLE],
-            "verdict": verdict,
-        },
+        payload=verdict_round(
+            "loop", BACKEND, flow.repo.head, verdict, roster=[ENGINE_ROLE]
+        ),
     )
     assert result.exit_code == 1
     expected = "no longer matches" if reset else "settlements changed"

@@ -117,7 +117,7 @@ def _start_or_replay(
         worktree, kind=kind, client=client, ticket_id=ticket_id, branch=branch
     )
     if job is not None:
-        succeeded = result is not None and result.exit_code == 0
+        succeeded = result is not None and result.reusable
         expected = job.pin
         if result is not None and result.ledger is not None:
             expected = expected.model_copy(update={"ledger": result.ledger})
@@ -147,6 +147,11 @@ def confirm_job(
     stderr. Call again with that ID to wait briefly and collect the original
     stdout, stderr and exit code. A stale or interrupted job exits 1. No
     deadline is applied to the detached review and polling never signals it.
+
+    A new session's start collects a finished job only when its result is
+    reusable. For a full job that means the round lost no reviewer output;
+    otherwise the start runs a new round. --job-id still collects the old one,
+    and a recorded delta job replays as before.
     """
     task, branch = resolve_round_inputs(
         ticket_id=ticket_id, client=client, worktree=worktree, default_branch=None

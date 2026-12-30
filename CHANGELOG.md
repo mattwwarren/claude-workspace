@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`cw review converge confirm-job` no longer replays a round that lost reviewer output to a new session (#4153).** A finished full job whose verdict had a failed role, a rejected MUST_FIX, a discarding run failure or an unreviewed shard was replayed to every later session, so `record-round` refused it again and the ticket wedged. The detached worker now records a `fully_read` receipt in `result.json`, and a new session's start collects a finished job only when the round was fully read or a recorded delta (`ledger` receipt); otherwise it runs a new round. A `result.json` with no receipt is re-reviewed. Exit codes, stdout, replay within one session and `--job-id` collection are unchanged.
+
 ## [1.140.0] - 2026-12-30
 
 ### Changed

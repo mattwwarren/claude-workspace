@@ -38,6 +38,7 @@ from cw.events import read_events
 from cw.merge_probe import PROBE_TIMEOUT_SECONDS
 from cw.models import (
     CLAUDE_NATIVE_BACKEND,
+    CODEX_BACKEND,
     HOOK_CONTEXT_RELATIVE_PATH,
     OPENCODE_BACKEND,
     QueueItemStatus,
@@ -105,6 +106,7 @@ from tests._review_convergence_helpers import (
     round_payload,
     stamp_dispositions,
     stopped_ledger,
+    verdict_round,
     write_ledger,
 )
 from tests._shared.git_repos import commit_tracked_file, git_in, push_commit_to_origin
@@ -112,7 +114,7 @@ from tests._shared.review_builders import _make_finding, _make_reviewer_doc
 from tests._shared.session_seeding import _make_ticket_task
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable
     from pathlib import Path
 
     from click.testing import Result
@@ -771,24 +773,6 @@ class TestInit:
         assert _stored(wt).max_cycles == 8
 
 
-def _verdict_round(
-    kind: RoundKind,
-    backend: str,
-    sha: str,
-    verdict: ReviewVerdict,
-    *,
-    roster: Sequence[str] | None = None,
-) -> dict[str, object]:
-    """A ``record-round`` verdict-form payload (``roster`` defaults to ``ROSTER``)."""
-    return round_payload(
-        kind,
-        backend,
-        sha,
-        roster=ROSTER if roster is None else roster,
-        verdict=verdict,
-    )
-
-
 def _fixed_verdict(sha: str, *summaries: str) -> ReviewVerdict:
     """A consolidated verdict whose accepted findings are all adjudicated ``fixed``."""
     verdict = consolidated_verdict(
@@ -924,7 +908,7 @@ class TestStatus:
             accepted=[("MUST_FIX", "Finding remains")], sha=head
         )
         recorded = _record_verdict(
-            runner, wt, _verdict_round("loop", LOOP_BACKEND, head, verdict)
+            runner, wt, verdict_round("loop", LOOP_BACKEND, head, verdict)
         )
         assert _out(recorded)["decision"] == "continue"
 
@@ -980,7 +964,7 @@ class TestStatus:
         recorded = _record_verdict(
             runner,
             wt,
-            _verdict_round("loop", LOOP_BACKEND, head, _fixed_verdict(head, "Bug A")),
+            verdict_round("loop", LOOP_BACKEND, head, _fixed_verdict(head, "Bug A")),
         )
         assert _out(recorded)["decision"] == "continue"
         # A new session: a new runner, nothing in memory but the files.
@@ -1335,7 +1319,7 @@ class TestSuppress:
             {"Bug A": ("rejected", "fine as is"), "Keep": ("fixed", "")},
         )
         recorded = _record_verdict(
-            runner, wt, _verdict_round("loop", LOOP_BACKEND, head, settled)
+            runner, wt, verdict_round("loop", LOOP_BACKEND, head, settled)
         )
         assert _out(recorded)["decision"] == "continue"
 
@@ -1399,10 +1383,10 @@ class TestRecordRound:
         verdict = _record_verdict(
             runner,
             wt,
-            _verdict_round("loop", LOOP_BACKEND, head, _fixed_verdict(head, "Bug A")),
+            verdict_round("loop", LOOP_BACKEND, head, _fixed_verdict(head, "Bug A")),
         )
         assert verdict.exit_code == 0, verdict.stderr
-        both = _verdict_round("loop", LOOP_BACKEND, head, _fixed_verdict(head, "x"))
+        both = verdict_round("loop", LOOP_BACKEND, head, _fixed_verdict(head, "x"))
         both["findings"] = []
         refused = _record_verdict(runner, wt, both)
         assert refused.exit_code == 1
@@ -1418,7 +1402,7 @@ class TestRecordRound:
         result = _record_verdict(
             runner,
             wt,
-            _verdict_round("loop", LOOP_BACKEND, head, _fixed_verdict(head, "Bug A")),
+            verdict_round("loop", LOOP_BACKEND, head, _fixed_verdict(head, "Bug A")),
             "--out-verdict",
             str(out),
         )
@@ -1442,7 +1426,7 @@ class TestRecordRound:
         _init(runner, wt, ctx)
         before = _ledger_path(wt).read_bytes()
         out = tmp_path / "verdict.json"
-        payload = _verdict_round(
+        payload = verdict_round(
             "loop", LOOP_BACKEND, head, _fixed_verdict(head, "Bug A")
         )
         with monkeypatch.context() as crash:
@@ -1559,7 +1543,7 @@ class TestUnreadFindingsBackstop:
         result = _record_verdict(
             runner,
             wt,
-            _verdict_round("confirm", "codex", head, verdict),
+            verdict_round("confirm", CODEX_BACKEND, head, verdict),
             "--out-verdict",
             str(out),
         )
@@ -1590,7 +1574,7 @@ class TestUnreadFindingsBackstop:
         result = _record_verdict(
             runner,
             wt,
-            _verdict_round("loop", LOOP_BACKEND, head, verdict),
+            verdict_round("loop", LOOP_BACKEND, head, verdict),
             "--out-verdict",
             str(out),
         )
@@ -1606,7 +1590,9 @@ class TestUnreadFindingsBackstop:
         result = _record_verdict(
             runner,
             wt,
-            _verdict_round("confirm", "codex", head, consolidated_verdict(sha=head)),
+            verdict_round(
+                "confirm", CODEX_BACKEND, head, consolidated_verdict(sha=head)
+            ),
         )
         assert result.exit_code == 0, result.stderr
         assert _out(result)["decision"] == "clean"
@@ -1622,7 +1608,7 @@ class TestUnreadFindingsBackstop:
         result = _record_verdict(
             runner,
             wt,
-            _verdict_round(
+            verdict_round(
                 "loop",
                 LOOP_BACKEND,
                 head,
@@ -1643,7 +1629,7 @@ class TestUnreadFindingsBackstop:
         clean = _record_verdict(
             runner,
             wt,
-            _verdict_round("loop", LOOP_BACKEND, head, consolidated_verdict(sha=head)),
+            verdict_round("loop", LOOP_BACKEND, head, consolidated_verdict(sha=head)),
         )
         assert _out(clean)["decision"] == "clean"
         assert _converge(runner, wt, "finalize").exit_code == 0
@@ -1682,7 +1668,7 @@ class TestShardedConfirmRound:
             consolidated_verdict(accepted=[("MUST_FIX", "x")], sha=head), True, False
         )
         result = _record_verdict(
-            runner, wt, _verdict_round("confirm", "codex", head, verdict)
+            runner, wt, verdict_round("confirm", CODEX_BACKEND, head, verdict)
         )
         assert result.exit_code == 0, result.stderr
         stored = _stored(wt).rounds[-1]
@@ -1698,7 +1684,7 @@ class TestShardedConfirmRound:
         result = _record_verdict(
             runner,
             wt,
-            _verdict_round("confirm", "codex", head, verdict),
+            verdict_round("confirm", CODEX_BACKEND, head, verdict),
             "--out-verdict",
             str(out),
         )
@@ -1722,7 +1708,7 @@ class TestShardedConfirmRound:
         result = _record_verdict(
             runner,
             wt,
-            _verdict_round(
+            verdict_round(
                 "confirm", "codex", head, verdict, roster=_agent_roles(verdict)
             ),
             _DEFER_FLAG,
@@ -1746,7 +1732,7 @@ class TestShardedConfirmRound:
         result = _record_verdict(
             runner,
             wt,
-            _verdict_round(
+            verdict_round(
                 "confirm", "codex", head, verdict, roster=_agent_roles(verdict)
             ),
             _DEFER_FLAG,
@@ -1771,7 +1757,7 @@ class TestShardedConfirmRound:
         head = _head(wt)
         verdict = _with_shards(consolidated_verdict(sha=head), True, True, True)
         recorded = _record_verdict(
-            runner, wt, _verdict_round("confirm", "codex", head, verdict)
+            runner, wt, verdict_round("confirm", CODEX_BACKEND, head, verdict)
         )
         assert _out(recorded)["decision"] == "clean"
         final = _converge(runner, wt, "finalize")
@@ -1876,13 +1862,7 @@ class TestChainedAdjudicationKeepsTheDiscardFields:
             wt,
             "record-round",
             "-",
-            payload={
-                "kind": "loop",
-                "backend": LOOP_BACKEND,
-                "reviewed_sha": head,
-                "roster": ROSTER,
-                "verdict": verdict,
-            },
+            payload=verdict_round("loop", LOOP_BACKEND, head, verdict),
         )
         assert recorded.exit_code == 1
         assert needle in recorded.stderr
@@ -1905,13 +1885,7 @@ class TestChainedAdjudicationKeepsTheDiscardFields:
             wt,
             "record-round",
             "-",
-            payload={
-                "kind": "loop",
-                "backend": LOOP_BACKEND,
-                "reviewed_sha": _head(wt),
-                "roster": ROSTER,
-                "verdict": verdict,
-            },
+            payload=verdict_round("loop", LOOP_BACKEND, _head(wt), verdict),
         )
         assert recorded.exit_code == 0, recorded.stderr
         assert _out(recorded)["decision"] == "clean"
@@ -1959,7 +1933,7 @@ class TestRecordRoundRefusalsRecordNothing:
             {"Undecided": ("dropped", "")},
         )
         result = _record_verdict(
-            runner, wt, _verdict_round("loop", LOOP_BACKEND, head, undecided)
+            runner, wt, verdict_round("loop", LOOP_BACKEND, head, undecided)
         )
         self._assert_refused(result, wt, before, tmp_path)
         assert "undecided finding" in result.stderr
@@ -2015,7 +1989,7 @@ class TestDeferShouldFix:
         result = _record_verdict(
             runner,
             wt,
-            _verdict_round(
+            verdict_round(
                 "confirm", "codex", head, verdict, roster=_agent_roles(verdict)
             ),
             _DEFER_FLAG,
@@ -2040,7 +2014,7 @@ class TestDeferShouldFix:
         result = _record_verdict(
             runner,
             wt,
-            _verdict_round(
+            verdict_round(
                 "confirm", "codex", head, verdict, roster=_agent_roles(verdict)
             ),
         )
@@ -2058,7 +2032,7 @@ class TestDeferShouldFix:
         result = _record_verdict(
             runner,
             wt,
-            _verdict_round(
+            verdict_round(
                 "confirm", "codex", head, verdict, roster=_agent_roles(verdict)
             ),
         )
@@ -2080,7 +2054,7 @@ class TestDeferShouldFix:
         result = _record_verdict(
             runner,
             wt,
-            _verdict_round(
+            verdict_round(
                 "confirm", "codex", head, verdict, roster=_agent_roles(verdict)
             ),
             _DEFER_FLAG,
@@ -2129,7 +2103,7 @@ class TestOpencodeLaneEndToEnd:
         result = _record_verdict(
             runner,
             wt,
-            _verdict_round(
+            verdict_round(
                 "confirm", "claude", head, verdict, roster=_agent_roles(verdict)
             ),
             _DEFER_FLAG,
@@ -2229,7 +2203,7 @@ class TestOpencodeLaneEndToEnd:
         refused = _record_verdict(
             runner,
             wt,
-            _verdict_round(
+            verdict_round(
                 "confirm", "none", head, verdict, roster=_agent_roles(verdict)
             ),
             _DEFER_FLAG,
@@ -4704,13 +4678,7 @@ class TestOperatorSettleRowRecord:
             wt,
             "record-round",
             "-",
-            payload={
-                "kind": "loop",
-                "backend": LOOP_BACKEND,
-                "reviewed_sha": _head(wt),
-                "roster": ROSTER,
-                "verdict": final,
-            },
+            payload=verdict_round("loop", LOOP_BACKEND, _head(wt), final),
         )
         assert recorded.exit_code == 0, recorded.stderr
         assert _stored(wt).rounds[-1].clean is True

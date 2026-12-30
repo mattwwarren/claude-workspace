@@ -61,6 +61,7 @@ from cw.review_convergence import (
     load_ledger,
     refresh_diff_base,
     save_ledger,
+    unread_from_verdict,
     verify_diff_base,
 )
 from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT, context_for_client
@@ -670,6 +671,9 @@ def _finish_round(
         if verdict.reviewed_sha != managed.pin.head:
             msg = "independent confirmation returned a verdict for a different HEAD"
             raise CwError(msg)
+        # The receipt a later session needs to collect this verdict: the same
+        # tally record-round refuses a would-be-clean round on.
+        managed.fully_read = not unread_from_verdict(verdict).any
     click.echo(
         json.dumps(
             {

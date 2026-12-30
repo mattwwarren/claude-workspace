@@ -27,7 +27,7 @@ from cw._git import git_output, run_git
 from cw.cli import main
 from cw.codex_clean_confirm import CONFIRM_DEFER_RATIONALE
 from cw.codex_review import CODEX_REVIEW_UNPARSEABLE
-from cw.models import ClientConfig
+from cw.models import CODEX_BACKEND, ClientConfig
 from cw.models.client import ReviewConfig
 from cw.models.engine_round import EngineRoundBasis
 from cw.review_convergence import (
@@ -199,13 +199,16 @@ def round_payload(
     sha: str,
     *findings: RoundFinding,
     roster: Sequence[str] = tuple(ROSTER),
-    verdict: ReviewVerdict | None = None,
+    verdict: ReviewVerdict | Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """A ``record-round`` payload (the ``RoundInput`` envelope).
 
     Findings-form by default; with *verdict* it is the verdict form, which
     carries ``verdict`` (its JSON dump) instead of ``findings`` and is the only
     form that writes a round verdict file (#4113). Passing both is a test bug.
+
+    A *verdict* that is already serialized (a CLI step's stdout) goes into the
+    payload unchanged, so ``record-round`` reads exactly what that step wrote.
     """
     payload: dict[str, object] = {
         "kind": kind,
@@ -217,8 +220,30 @@ def round_payload(
         payload["findings"] = [f.model_dump(mode="json") for f in findings]
         return payload
     assert not findings, "pass findings or a verdict, not both"
-    payload["verdict"] = json.loads(verdict.model_dump_json())
+    payload["verdict"] = (
+        json.loads(verdict.model_dump_json())
+        if isinstance(verdict, ReviewVerdict)
+        else verdict
+    )
     return payload
+
+
+def verdict_round(
+    kind: RoundKind,
+    backend: str,
+    sha: str,
+    verdict: ReviewVerdict | Mapping[str, object],
+    *,
+    roster: Sequence[str] | None = None,
+) -> dict[str, object]:
+    """A ``record-round`` verdict-form payload (``roster`` defaults to ``ROSTER``)."""
+    return round_payload(
+        kind,
+        backend,
+        sha,
+        roster=ROSTER if roster is None else roster,
+        verdict=verdict,
+    )
 
 
 def fresh_ledger(
@@ -1579,13 +1604,9 @@ def engine_confirm_payload(
     verdict: ReviewVerdict, *, backend: str = "codex"
 ) -> dict[str, object]:
     """The ``record-round`` payload (``kind: confirm``) for *verdict*."""
-    return {
-        "kind": "confirm",
-        "backend": backend,
-        "reviewed_sha": verdict.reviewed_sha,
-        "roster": ["codex"],
-        "verdict": json.loads(verdict.model_dump_json()),
-    }
+    return verdict_round(
+        "confirm", backend, verdict.reviewed_sha, verdict, roster=[CODEX_BACKEND]
+    )
 
 
 def parked_confirm_ledger(

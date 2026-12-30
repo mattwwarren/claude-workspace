@@ -46,6 +46,7 @@ from tests._cli_review_helpers import (
 from tests._review_attestation_helpers import engine_round_finding
 from tests._review_convergence_helpers import (
     DEFAULT_SHA,
+    LOOP_BACKEND,
     TICKET_ID,
     attestation_digest,
     consolidated_verdict,
@@ -58,6 +59,7 @@ from tests._review_convergence_helpers import (
     round_payload,
     settled_deferrals,
     stamp_dispositions,
+    verdict_round,
     write_ledger,
 )
 from tests._review_debt_helpers import (
@@ -161,16 +163,6 @@ def _escalations() -> list[dict[str, object]]:
     return _events_of(OrchestratorEventType.REVIEW_CONFIRM_ESCALATED)
 
 
-def _loop_payload(verdict: ReviewVerdict, roster: list[str]) -> dict[str, object]:
-    return {
-        "kind": "loop",
-        "backend": "claude-native",
-        "reviewed_sha": verdict.reviewed_sha,
-        "roster": roster,
-        "verdict": json.loads(verdict.model_dump_json()),
-    }
-
-
 class TestEngineFlag:
     def _fresh(self, root: Path) -> None:
         write_ledger(root, fresh_ledger(confirm="codex"))
@@ -178,7 +170,14 @@ class TestEngineFlag:
     def test_an_engine_only_loop_verdict_sets_the_flag(self, tmp_path: Path) -> None:
         self._fresh(tmp_path)
         result = _record(
-            tmp_path, _loop_payload(engine_loop_verdict(DEFAULT_SHA), ["anything"])
+            tmp_path,
+            verdict_round(
+                "loop",
+                LOOP_BACKEND,
+                DEFAULT_SHA,
+                engine_loop_verdict(DEFAULT_SHA),
+                roster=["anything"],
+            ),
         )
         assert result.exit_code == 0, result.output
         assert _report(result)["decision"] == "confirm_required"
@@ -187,7 +186,12 @@ class TestEngineFlag:
     def test_a_mixed_agents_run_does_not(self, tmp_path: Path) -> None:
         self._fresh(tmp_path)
         verdict = engine_loop_verdict(DEFAULT_SHA, also=("Test Reviewer",))
-        result = _record(tmp_path, _loop_payload(verdict, [ENGINE_ROLE]))
+        result = _record(
+            tmp_path,
+            verdict_round(
+                "loop", LOOP_BACKEND, DEFAULT_SHA, verdict, roster=[ENGINE_ROLE]
+            ),
+        )
         assert result.exit_code == 0, result.output
         assert _stored(tmp_path).rounds[-1].engine is False
 

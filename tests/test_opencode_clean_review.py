@@ -61,6 +61,7 @@ from tests._review_convergence_helpers import (
     fresh_ledger,
     record,
     round_finding,
+    verdict_round,
     write_ledger,
 )
 from tests._shared.skip_markers import requires_jq
@@ -743,13 +744,17 @@ def _confirm_record_payload(stdout: dict[str, object]) -> dict[str, object]:
     assert isinstance(verdict, dict)
     agents = verdict["agents_run"]
     assert isinstance(agents, list)
-    return {
-        "kind": "confirm",
-        "backend": stdout["backend"],
-        "reviewed_sha": stdout["reviewed_sha"],
-        "roster": [record["reviewer_role"] for record in agents],
-        "verdict": verdict,
-    }
+    backend = stdout["backend"]
+    assert isinstance(backend, str)
+    sha = stdout["reviewed_sha"]
+    assert isinstance(sha, str)
+    return verdict_round(
+        "confirm",
+        backend,
+        sha,
+        verdict,
+        roster=[record["reviewer_role"] for record in agents],
+    )
 
 
 def _confirm_stdout() -> dict[str, object]:
