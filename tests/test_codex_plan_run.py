@@ -80,6 +80,7 @@ from tests._codex_review_helpers import (
     seed_codex_stage_run,
     switch_branch_write,
 )
+from tests._git_sandbox import git
 from tests._shared.bindings_builders import LINEAR_RENAMED_TOOLS, bindings_linear_mcp
 from tests._shared.cli_preflight import (
     _write_project_config_yaml,
@@ -2342,8 +2343,12 @@ def test_a_completion_claim_with_posted_questions_publishes_nothing(
     assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
 
 
+_TRACKED = "tracked.txt"
+_TRACKED_TEXT = "committed\n"
+
+
 def _tracked_edit(h: Harness) -> None:
-    (h.worktree / "stray.txt").write_text("wrote\n", encoding="utf-8")
+    (h.worktree / _TRACKED).write_text("wrote\n", encoding="utf-8")
 
 
 def _plan_md_write(h: Harness) -> None:
@@ -2352,7 +2357,7 @@ def _plan_md_write(h: Harness) -> None:
 
 
 def _head_move(h: Harness) -> None:
-    switch_branch_write(h.worktree)
+    git(h.worktree, "commit", "-q", "--allow-empty", "-m", "the turn's commit")
 
 
 @pytest.mark.parametrize("write", [_tracked_edit, _plan_md_write, _head_move])
@@ -2361,16 +2366,26 @@ def test_the_guard_still_refuses_every_other_write(
 ) -> None:
     """Only the draft and the questions file are the turn's to write."""
     h = harness()
+    tracked = h.worktree / _TRACKED
+    tracked.write_text(_TRACKED_TEXT, encoding="utf-8")
+    git(h.worktree, "add", _TRACKED)
+    git(h.worktree, "commit", "-q", "-m", "a tracked file")
     _old_draft(h)
+    before = git(h.worktree, "rev-parse", "HEAD")
+    during: list[str] = []
 
     def reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
         write(h)
+        during.append(git(h.worktree, "rev-parse", "HEAD"))
         return _scan_reply()
 
     h.runner.add(stdin_contains(PLAN_TURN), reply)
     result = h.run()
     assert _blocked_reason(result) == "read_only_role_wrote"
     assert h.draft_path().read_text(encoding="utf-8") == _OLD_DRAFT
+    assert tracked.read_text(encoding="utf-8") == _TRACKED_TEXT
+    (moved,) = during
+    assert (moved != before) is (write is _head_move)
 
 
 _NO_DOCUMENT = CodexRunResult(returncode=0, stdout="", stderr="")

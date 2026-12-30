@@ -18,6 +18,7 @@ from cw.cli import main
 from cw.codex_plan import draft_body
 from cw.codex_plan._post import PARK_HEADER, PLAN_POST_HEADER
 from cw.codex_plan._result import write_plan_draft
+from cw.config import get_client
 from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import Stage
 from cw.plan_fingerprint import (
@@ -29,6 +30,8 @@ from cw.plan_fingerprint import (
 from cw.plan_ledger import DecisionPark, ledger_path
 from cw.plan_questions import PLAN_QUESTIONS_RELATIVE_PATH
 from cw.plan_review import decision_park_heading
+from cw.worktree import worktree_path_for
+from tests._git_sandbox import git
 from tests._shared.plan_ledger_builders import make_ledger_finding, seed_ledger
 from tests._ticket_view_helpers import (
     ACME,
@@ -261,15 +264,21 @@ def test_an_answered_item_keeps_its_number(worktree: Path) -> None:
 
 
 def test_the_draft_is_read_from_the_branch_derived_worktree(
-    worktree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Dispatch stamps no ``worktree_path``: the branch's worktree is the one read."""
     _seed_park(None)
-    _write(worktree, _SMALL)
+    branch = f"dev/{ACME_TICKET}"
+    derived = worktree_path_for(get_client(ACME), branch)
+    derived.mkdir(parents=True)
+    git(derived, "init", "-q", "-b", branch)
+    git(derived, "commit", "-q", "--allow-empty", "-m", "base")
+    (derived / ".cw").mkdir()
+    _write(derived, _SMALL)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        "cw.cli.plan_comment.resolve_task_worktree", lambda _row, _cfg: worktree
-    )
-    assert "1. Pick a store" in _text("--decision-park")
+    text = _text("--decision-park")
+    assert "1. Pick a store" in text
+    assert draft_body(_SMALL).strip() in text
 
 
 def _no_row(_root: Path) -> None:
