@@ -5564,11 +5564,15 @@ never in it. cw, outside the turn, does everything else:
   Sandbox](../config/CONFIG_REFERENCE.md#codex-sandbox-inherited)); a draft or
   questions file it cannot write blocks `plan_draft_unwritable`, naming the write.
   cw takes the draft over only when the turn is accepted, and otherwise puts the
-  earlier draft back. It also keeps a copy of the pre-turn draft under
+  earlier draft back, keeping any differing bytes it replaces as a `.bak-` file
+  beside the draft. A review revision that gate set B refuses is put back the
+  same way. It also keeps a copy of the pre-turn draft under
   `state_dir()/plan_turn_drafts/`, so when the driver is killed mid-turn the next
   dispatch restores that draft first. When the questions file and the sentinel
   disagree, the file wins, because the posted item numbers come from it; the
-  friction token is `plan questions mismatch: ...`.
+  friction token is `plan questions mismatch: ...`. A `stage_complete` beside any
+  listed question is refused instead (`codex_plan_gate_failed`, gate
+  `plan_questions`).
 - **Gates and stations.** cw parses the sentinel strictly and stamps its own
   fields (`stage1_plan`, null branch/fork point/PR, `lines_actual` null, the
   fingerprint it computes). Gate set B checks that the turn left a plan (a
@@ -5877,7 +5881,10 @@ never in it. cw, outside the turn, does everything else:
     gets the park without the "Approval requested" section. Revision and re-emit
     turns post the draft only (`--plan-only`).
   - **A failed post.** It never blocks the stage. The result carries
-    `posted_comment_ids` and `post_failure_reason`. When a plan awaiting approval
+    `posted_comment_ids` and `post_failure_reason`, a turn that exited nonzero
+    after writing a valid report included. When cw reads the ticket after a turn,
+    those ids are claimed like the row's, so a turn cannot cite its own comment
+    as an operator answer. When a plan awaiting approval
     is not on the ticket, the attention event's breadcrumb names the draft file.
   - **Outcomes that are not posted.** What cw decides after a turn, and every exit
     with no turn, posts nothing: the reviewed `.cw/plan.md`, a gate or review
