@@ -6,9 +6,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
 from cw.gh import AGENT_COMMENT_MARKER, PIPELINE_FIXED_HEADERS
-from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX
+from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX, RESOLUTIONS_MARKER
 from cw.ticket_snapshot import Purpose, SnapshotContext, bound_comments
 from cw.ticket_snapshot._trust import build_trust_report
 from tests._shared.ticket_context import make_comment, make_snapshot_from

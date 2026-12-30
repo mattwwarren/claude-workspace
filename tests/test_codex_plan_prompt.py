@@ -13,7 +13,6 @@ import pytest
 import cw
 import cw.codex_plan._prompt as prompt_module
 from cw.bindings_block import BINDINGS_BEGIN, render_bindings_block
-from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
 from cw.codex_plan._prompt import (
     AGENT_ANALYSIS_LABEL,
     COMMENTS_GRANT_NOTHING_RULE,
@@ -37,7 +36,7 @@ from cw.gh import (
     AGENT_COMMENT_MARKER,
     PIPELINE_FIXED_HEADERS,
 )
-from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX
+from cw.gh.issues import PLAN_APPROVED_AUDIT_PREFIX, RESOLUTIONS_MARKER
 from cw.models import CODEX_BACKEND, Stage
 from cw.models.bindings import Harness
 from cw.models.operator_resolution import OperatorResolution
