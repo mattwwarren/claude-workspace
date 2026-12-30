@@ -29,7 +29,7 @@ from tests.test_plan_stage_settlement import (
 )
 
 GRAMMAR_ANCHOR = f"**Settlement marker grammar (`{SETTLED_MARKER}`, #1683).**"
-ROUND_QUALIFIED_ANCHOR = "**Round-qualified item ids (#2626).**"
+ROUND_QUALIFIED_ANCHOR = "**Round-qualified item ids.**"
 SETTLE_ANCHOR = "> **Fingerprint settle (#2626).**"
 ORDINAL_ANCHOR = "**Park ordinal and item ids.**"
 
@@ -250,7 +250,7 @@ def test_round_counter_paragraph_still_says_autocontinue_never_increments() -> N
 
 
 def test_step1c0_step0_names_both_persistence_points() -> None:
-    step0 = _step_item(_step1c0_block(), "0. **Fingerprint read (#2154).**")
+    step0 = _step_item(_step1c0_block(), "0. **Fingerprint read.**")
     assert "persisted by the Pre-branch seam, not here" in step0
     assert "cap check's own tracker-state-delta reset step on the three EXIT" in step0
     assert "*Fingerprint settle* on AUTO-CONTINUE and the stub check's hard-EXIT" in (

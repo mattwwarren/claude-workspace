@@ -60,7 +60,7 @@ def test_fingerprint_mismatch_always_re_parks_a_large_draft() -> None:
     window = _norm(
         _after(
             _checkpoint1_section(),
-            "**Fingerprint mismatch sub-case (#2102).**",
+            "**Fingerprint mismatch sub-case.**",
             span=1800,
         )
     )

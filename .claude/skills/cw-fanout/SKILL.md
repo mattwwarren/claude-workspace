@@ -252,8 +252,8 @@ If the gate is one of `plan_pending_approval`, `review_pending_approval`,
      fold carries the authority. On a GitHub issue whose author is not an
      owner, member or collaborator of the repository, a body section there does not bind:
      record the decision with `cw review constrain` instead. Optionally post a short notice comment as a
-     re-read trigger only (the scanner's response-check is blind to body edits —
-     #980), marked per *Posting tracker comments* in `/cw-orchestration`. The
+     re-read trigger only (the scanner's response-check is blind to body edits),
+     marked per *Posting tracker comments* in `/cw-orchestration`. The
      comment is never the answer; authority lives in the body fold
      or the row. Then `cw dev-queue requeue <T> -c <CLIENT>`
 5. On successful re-dispatch: print

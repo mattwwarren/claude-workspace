@@ -130,9 +130,7 @@ def _passage(start: str, end: str) -> str:
 
 
 def test_4c_should_fix_bar() -> None:
-    section = _passage(
-        "- **(4c) SHOULD_FIX bar (#3996).**", "- **(4d) Plan-scope precedence"
-    )
+    section = _passage("- **(4c) SHOULD_FIX bar.**", "- **(4d) Plan-scope precedence")
     for needle in (
         "**DEFER** only a concrete wrong behavior with its trigger that you "
         "judge non-blocking",

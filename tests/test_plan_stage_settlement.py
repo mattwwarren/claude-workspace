@@ -900,8 +900,8 @@ def test_settled_item_cannot_yield_second_resolution_evidence_candidate() -> Non
 # ---------------------------------------------------------------------------
 
 LAST_EVALUATED_MARKER = "plan-stage-last-evaluated"
-DELTA_RESET_ANCHOR = "**Tracker-state-delta reset (#2154).**"
-FINGERPRINT_READ_ANCHOR = "**Fingerprint read (#2154).**"
+DELTA_RESET_ANCHOR = "**Tracker-state-delta reset.**"
+FINGERPRINT_READ_ANCHOR = "**Fingerprint read.**"
 
 
 def test_cap_check_blocker_details_names_fingerprint_components() -> None:
@@ -915,7 +915,6 @@ def test_cap_check_blocker_details_names_fingerprint_components() -> None:
     assert "naming the still-open item(s) verbatim" in cap
     assert "operator_comment" in cap
     assert "body_sha" in cap
-    assert "#2160" in cap
     assert "comment id/timestamp" not in cap
 
 

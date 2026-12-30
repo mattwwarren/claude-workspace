@@ -222,8 +222,7 @@ def test_checkpoint1_resumed_large_draft_requires_approval_evidence() -> None:
     """A Large ticket plan or resumed draft auto-skips only with a row approval."""
     section = _checkpoint1_section()
     assert (
-        "Large-scope carve-out on the ticket-plan and resumed-draft paths "
-        "(#1650, #2102)" in section
+        "Large-scope carve-out on the ticket-plan and resumed-draft paths:**" in section
     )
     assert "the AUTO-SKIP additionally requires approval evidence" in section
     assert "must not slip through approval by being resumed" in section

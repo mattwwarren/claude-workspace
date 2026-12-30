@@ -119,9 +119,7 @@ class TestRowSourceIdentity:
             "A new resolutions source identity (Step 1a.0b), `row:<N>:<sha>` or the"
             " `comment:<id>` of a new binding resolutions comment, is also a"
             " tracker-state delta and resets `N` to 0"
-            in _norm(
-                _after(_plan(), "**Tracker-state-delta reset (#2154).**", span=3200)
-            )
+            in _norm(_after(_plan(), "**Tracker-state-delta reset.**", span=3200))
         )
 
     def test_appendix_item_1_includes_row_identity(self) -> None:
@@ -220,7 +218,7 @@ class TestStep1cRowEntries:
         window = _norm(
             _after(
                 _appendix("plan"),
-                "3. **Row-delivered candidates (#2702).**",
+                "3. **Row-delivered candidates.**",
                 span=700,
             )
         )

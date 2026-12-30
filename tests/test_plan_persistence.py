@@ -160,8 +160,7 @@ def test_a_large_plan_from_either_source_needs_row_approval() -> None:
     section = _checkpoint1_section()
     carve_out = _after(
         section,
-        "**Large-scope carve-out on the ticket-plan and resumed-draft paths "
-        "(#1650, #2102):**",
+        "**Large-scope carve-out on the ticket-plan and resumed-draft paths:**",
         span=4000,
     )
     assert "when the plan came from either source" in carve_out

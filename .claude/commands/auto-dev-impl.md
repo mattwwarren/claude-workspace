@@ -98,7 +98,7 @@ add none. cw does not check these lines.
 
 <!-- el-begin: impl.orientation -->
 <!-- el: impl.orientation -->
-**Orientation:** Read `.cw/plan.md` for the approved plan from Stage 1. Read `.cw/context.json` for ticket context (or prose-delegate to `auto-dev-intake.md` first if absent). **`.cw/plan.md` being absent** is rare: cw restores its own copy before this session starts, so a missing file means `plan_missing`. The exit is in `.claude/commands/auto-dev-impl-appendix.md`, section "Orientation: `.cw/plan.md` is absent". Read it now if the plan file is missing; do not improvise a recovery path, never read a ticket comment as the plan, and do not exit `plan_missing` from this summary alone. An adopted non-green PR that entered at impl with repair feedback has no plan by design: follow "Repair entry: no plan (adopted non-green PR, #2944)" below instead of exiting.
+**Orientation:** Read `.cw/plan.md` for the approved plan from Stage 1. Read `.cw/context.json` for ticket context (or prose-delegate to `auto-dev-intake.md` first if absent). **`.cw/plan.md` being absent** is rare: cw restores its own copy before this session starts, so a missing file means `plan_missing`. The exit is in `.claude/commands/auto-dev-impl-appendix.md`, section "Orientation: `.cw/plan.md` is absent". Read it now if the plan file is missing; do not improvise a recovery path, never read a ticket comment as the plan, and do not exit `plan_missing` from this summary alone. An adopted non-green PR that entered at impl with repair feedback has no plan by design: follow "Repair entry: no plan" below instead of exiting.
 
 <!-- el-end: impl.orientation -->
 <!-- el: impl.comments-are-live-not-cached -->
