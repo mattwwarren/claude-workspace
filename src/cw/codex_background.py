@@ -559,6 +559,73 @@ def _review_and_confirm(
     )
 
 
+def _record_verdict(
+    *,
+    result: AutoDevResult,
+    verdict: ReviewVerdict | None,
+    task: TicketTask,
+    worktree: Path,
+    client: ClientConfig,
+    sid: str,
+    fix_loop_footer: bool,
+    reviewer_label: str,
+) -> None:
+    """Step 4b: write the verdict to the worktree, then enqueue its comment.
+
+    *verdict* is None only when every reviewer failed (no documents to render).
+    """
+    if verdict is not None:
+        # #2791: a Claude-built verdict is titled Claude, and the codex fix
+        # loop's footer never applies to it.
+        review_text = render_verdict_comment(
+            verdict,
+            fix_loop_enabled=fix_loop_footer,
+            reviewer_label=reviewer_label,
+        )
+        # #2095: the durable copy is written first, unconditionally, so a
+        # tracker the daemon cannot post to still leaves a record.
+        artifact_path = _persist_review_verdict(
+            worktree,
+            review_text,
+            ticket_id=task.ticket_id,
+            reviewed_sha=verdict.reviewed_sha,
+        )
+        _persist_structured_review_verdict(worktree, verdict, ticket_id=task.ticket_id)
+        _post_daemon_verdict_comment(
+            task.ticket_id,
+            review_text,
+            client=client,
+            session_id=sid,
+            kind="verdict",
+            reviewed_sha=verdict.reviewed_sha,
+            artifact_path=artifact_path,
+        )
+    elif result.blocker is not None:
+        # #2280: verdict is None because every reviewer failed -- there is
+        # no ReviewVerdict to render, but result.blocker.details already
+        # carries the per-role "role (reason)" summary
+        # (_format_failures_detail) plus a diagnostics-bundle pointer.
+        # Reused verbatim as both the worktree artifact and the ticket
+        # comment text, mirroring the verdict-present branch's shape.
+        head_sha = capture_head_sha(worktree, strict=False)
+        artifact_path = _persist_unparseable_artifact(
+            worktree,
+            result.blocker,
+            ticket_id=task.ticket_id,
+            reviewed_sha=head_sha,
+            reviewer_label=reviewer_label,
+        )
+        _post_daemon_verdict_comment(
+            task.ticket_id,
+            result.blocker.details,
+            client=client,
+            session_id=sid,
+            kind="unparseable",
+            reviewed_sha=head_sha or None,
+            artifact_path=artifact_path,
+        )
+
+
 def _run_codex_review_and_complete(
     *,
     runner: CodexRunner,
@@ -632,60 +699,17 @@ def _run_codex_review_and_complete(
         complete_session_through_door(sid, payload, usage=usage)
 
         # Step 4b: post the consolidated verdict (best-effort). After Step 4 so
-        # a retry on a persist failure cannot post a duplicate comment. verdict
-        # is None only when every reviewer failed (no documents to render).
-        if verdict is not None:
-            # #2791: a Claude-built verdict is titled Claude, and the codex fix
-            # loop's footer never applies to it.
-            review_text = render_verdict_comment(
-                verdict,
-                fix_loop_enabled=fix_loop_footer,
-                reviewer_label=reviewer_label,
-            )
-            # #2095: the durable copy is written first, unconditionally, so a
-            # tracker the daemon cannot post to still leaves a record.
-            artifact_path = _persist_review_verdict(
-                worktree,
-                review_text,
-                ticket_id=task.ticket_id,
-                reviewed_sha=verdict.reviewed_sha,
-            )
-            _persist_structured_review_verdict(
-                worktree, verdict, ticket_id=task.ticket_id
-            )
-            _post_daemon_verdict_comment(
-                task.ticket_id,
-                review_text,
-                client=client,
-                session_id=sid,
-                kind="verdict",
-                reviewed_sha=verdict.reviewed_sha,
-                artifact_path=artifact_path,
-            )
-        elif result.blocker is not None:
-            # #2280: verdict is None because every reviewer failed -- there is
-            # no ReviewVerdict to render, but result.blocker.details already
-            # carries the per-role "role (reason)" summary
-            # (_format_failures_detail) plus a diagnostics-bundle pointer.
-            # Reused verbatim as both the worktree artifact and the ticket
-            # comment text, mirroring the verdict-present branch's shape.
-            head_sha = capture_head_sha(worktree, strict=False)
-            artifact_path = _persist_unparseable_artifact(
-                worktree,
-                result.blocker,
-                ticket_id=task.ticket_id,
-                reviewed_sha=head_sha,
-                reviewer_label=reviewer_label,
-            )
-            _post_daemon_verdict_comment(
-                task.ticket_id,
-                result.blocker.details,
-                client=client,
-                session_id=sid,
-                kind="unparseable",
-                reviewed_sha=head_sha or None,
-                artifact_path=artifact_path,
-            )
+        # a retry on a persist failure cannot post a duplicate comment.
+        _record_verdict(
+            result=result,
+            verdict=verdict,
+            task=task,
+            worktree=worktree,
+            client=client,
+            sid=sid,
+            fix_loop_footer=fix_loop_footer,
+            reviewer_label=reviewer_label,
+        )
 
         # #3063: the tracker-IO post above ran after the door, so its turn is
         # not in the door's snapshot; one late rewrite lands it before Step 5.
