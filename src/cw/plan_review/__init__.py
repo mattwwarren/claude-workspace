@@ -108,7 +108,7 @@ from cw.plan_review._verdict import (
     render_blocking_sections,
     render_deadlock_sections,
 )
-from cw.plan_review._view import OPEN_DECISIONS_HEADER
+from cw.plan_review._view import OPEN_DECISIONS_HEADER, resolve_command_text
 
 __all__ = [
     "ABSENCE_RULE_IDS",
@@ -181,6 +181,7 @@ __all__ = [
     "render_blocking_sections",
     "render_deadlock_sections",
     "render_rule_list",
+    "resolve_command_text",
     "source_times",
     "unparsed_output_token",
 ]

@@ -86,8 +86,9 @@ class TestParkComment:
     def test_how_to_answer_names_only_the_resolve_command(self) -> None:
         section = _park().split("### How to answer", 1)[1].split("###", 1)[0]
         assert section.strip() == (
-            f"Run `cw dev-queue resolve {_TICKET} -c acme` to answer each numbered "
-            "item above on the dev-queue row (no tracker comment needed)."
+            "Write your answers to a decisions file, numbered as the items above, "
+            f"then run `cw dev-queue resolve {_TICKET} -c acme --file <decisions.md>`. "
+            "It records them on the dev-queue row (no tracker comment needed)."
         )
         hinted = _park(comments=CommentNotes(body_association_unknown=True))
         assert (
@@ -101,7 +102,8 @@ class TestParkComment:
         assert f"2. Which cache?\n\n{decision_park_heading(2)}\n" in text
         section = text.split("### How to answer", 1)[1].split("###", 1)[0]
         assert "in order: `R2.A1`, `R2.A2`." in section
-        assert f"cw dev-queue resolve {_TICKET} -c acme --file <file>" in section
+        command = f"cw dev-queue resolve {_TICKET} -c acme --file <decisions.md>"
+        assert f"`{command}`" in section
         assert "### Approval requested" not in text
 
     def test_the_first_decision_park_uses_bare_ids(self) -> None:

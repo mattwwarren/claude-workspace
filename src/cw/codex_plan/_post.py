@@ -21,7 +21,11 @@ from cw.auto_dev_result import SCOPE_TIER_LARGE
 from cw.codex_plan._result import draft_body
 from cw.plan_files import parse_plan_scope_tier
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
-from cw.plan_review import decision_item_id, decision_park_heading
+from cw.plan_review import (
+    decision_item_id,
+    decision_park_heading,
+    resolve_command_text,
+)
 from cw.stage_verification.plan_gates import has_approval_evidence
 
 if TYPE_CHECKING:
@@ -110,8 +114,9 @@ def fingerprint_line(fingerprint: str) -> str:
 def _how_to_answer(ticket_id: str, client_name: str, *, notes: CommentNotes) -> str:
     text = (
         "### How to answer\n\n"
-        f"Run `cw dev-queue resolve {ticket_id} -c {client_name}` to answer each "
-        "numbered item above on the dev-queue row (no tracker comment needed)."
+        "Write your answers to a decisions file, numbered as the items above, then "
+        f"run `{resolve_command_text(ticket_id, client_name)}`. It records them on "
+        "the dev-queue row (no tracker comment needed)."
     )
     if notes.body_association_unknown:
         text += (
@@ -129,8 +134,8 @@ def _how_to_answer_decisions(
         "### How to answer\n\n"
         f"The items above are, in order: {ids}. Write your answers to a decisions "
         "file, starting each answer line with its item id, then run "
-        f"`cw dev-queue resolve {ticket_id} -c {client_name} --file <file>`. An "
-        "answer that does not name its id may not be applied."
+        f"`{resolve_command_text(ticket_id, client_name)}`. An answer that does not "
+        "name its id may not be applied."
     )
 
 

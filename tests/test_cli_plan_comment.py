@@ -248,7 +248,7 @@ def test_the_decision_park_is_printed_with_its_exact_ids(
     assert f"\n\n{decision_park_heading(2)}\n" in text
     assert text.index("1. Pick a store") < text.index("2. Pick a cache")
     assert "in order: `R2.A1`, `R2.A2`." in text
-    assert f"cw dev-queue resolve {ACME_TICKET} -c {ACME} --file <file>" in text
+    assert f"cw dev-queue resolve {ACME_TICKET} -c {ACME} --file <decisions.md>" in text
     assert draft_body(_LARGE).strip() in text
     assert queue_row().model_dump(mode="json") == before
     assert sorted(worktree.rglob("*")) == files

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -770,17 +771,18 @@ def test_a_linear_park_says_what_a_comment_can_do(
     assert _answer_section(text) == _RESOLVE_ONLY
 
 
-#: The whole answer section of a park, on every tracker.
-_RESOLVE_ONLY = "to answer each numbered item above on the dev-queue row"
+#: The whole answer section of a park, on every tracker, its command aside.
+_RESOLVE_ONLY = (
+    "Write your answers to a decisions file, numbered as the items above, then run "
+    "<command>. It records them on the dev-queue row (no tracker comment needed)."
+)
+_RESOLVE_COMMAND = re.compile(r"`cw dev-queue resolve [^`]* --file <decisions\.md>`")
 
 
 def _answer_section(text: str) -> str:
-    """The ``How to answer`` text with its command and closing words removed."""
+    """The ``How to answer`` text with its resolve command named ``<command>``."""
     section = text.split("### How to answer", 1)[1].split("###", 1)[0]
-    words = " ".join(section.split())
-    assert words.startswith("Run `cw dev-queue resolve ")
-    assert words.endswith(" (no tracker comment needed).")
-    return words.split("` ", 1)[1].removesuffix(" (no tracker comment needed).")
+    return _RESOLVE_COMMAND.sub("<command>", " ".join(section.split()))
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")
