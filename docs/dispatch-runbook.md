@@ -2179,6 +2179,37 @@ For an older `review_health_gate` park caused solely by unavailable mutation
 proof, upgrade the review runner and requeue at REVIEW. Let the review issue
 its attestation before FINALIZE. Skipping ahead leaves that attestation missing.
 
+On a one-session round (#4603, next section) a reviewer the session returned no
+document for, or one reported `failed`, is a failed reviewer: the round names it
+and keeps the findings of the others.
+
+### One codex session per review round (#4603)
+
+A codex REVIEW lane runs each review round, fix-loop re-reviews included, as one
+codex session. It reads the ticket, spawns one reviewer subagent per role, posts
+one comment titled `Codex reviewer findings` and returns every reviewer's
+document. cw builds the verdict from them, runs the fix loop as before and posts
+no codex verdict or park comment: read the decision in the session result or in
+the worktree's `.cw/` review files. A Claude confirm verdict is still posted.
+
+- The lane's codex configuration must allow subagents, network access, reading
+  and commenting on the ticket, and a writable temporary directory.
+- A session that times out or exits non-zero loses every reviewer of that round,
+  or of that shard when the diff is split. Its event stream is
+  `codex-review-session-<category>-<timestamp>-stream.jsonl` in the session's
+  diagnostics directory.
+- A session that cannot read the ticket fails its reviewers with
+  `plan_missing_context`. Fix the ticket access, then requeue at REVIEW.
+- The friction line `codex review ticket snapshot not refreshed` means a round
+  off GitHub recorded no fresh ticket. The review stands, but ticket constraints
+  came from the stored snapshot, if any.
+- `.cw/review-roles/` holds each reviewer's prompt and
+  `.cw/review-findings.json` the last session's answer. cw decides nothing from
+  either file.
+- To go back to one session per reviewer, with cw posting the verdict, set
+  `codex_review_per_role: true` on the lane. The key goes away with that path
+  (#4609).
+
 ### Worker approvals
 
 Check the permissions of the account that launches workers. cw leaves the
@@ -3053,7 +3084,8 @@ H2 on a clean REVIEW lane whose backend wrote no ledger carry
 ### Park: `read_only_role_wrote` (#4249)
 
 A read-only role (a codex reviewer, plan station, engine role, aggregator or
-one-turn engine turn (`engine-turn`, #4332), the codex PLAN or FINALIZE turn, or a Claude confirm role) wrote to the
+one-turn engine turn (`engine-turn`, #4332), the one-session codex review round
+(`codex-review-session`, #4603), the codex PLAN or FINALIZE turn, or a Claude confirm role) wrote to the
 worktree during its own turn. A codex PLAN turn may write `.cw/plan-draft.md` and
 `.cw/plan-questions.json` and nothing else (#4601). After a refusal cw reads
 nothing the turn wrote and restores the earlier draft, but a comment the turn
@@ -5450,7 +5482,10 @@ outbox (RFC 0019 O3, #3707) and names the worktree artifact that holds it. The
 verdict is enqueued under the `codex-verdict` producer and the drain delivers
 it; the event fires only when nothing was enqueued (`outbox_enqueue_failed`,
 `body_too_long`, or `already_posted` for an identical retry). Read the
-artifact, and record anything the loop must obey with `cw review constrain`. `cw doctor` reports such lanes
+artifact, and record anything the loop must obey with `cw review constrain`.
+A lane that runs one session per review round (#4603) enqueues no codex-built
+verdict, because the session posts its own findings; there the event covers only
+a Claude-built verdict. `cw doctor` reports such lanes
 on their `harness-capabilities/<client>/<lane>/codex` row (the retired
 `tracker-mcp/<client>/<lane>/codex` row before RFC 0019 H2b, #3744).
 
@@ -8152,7 +8187,9 @@ through one codex courier turn per entry (1 to 3 turns, ADR-0023) when it has a
 codex MCP realization. A `--force` drain clears each unreachable marker and with
 it the episode's gate-record bit.
 Since RFC 0019 O3 (#3707) the codex verdict and PR-link comments enqueue
-under `codex-verdict` and `codex-pr-link`. Codex PLAN enqueues nothing since
+under `codex-verdict` and `codex-pr-link`. Since #4603 `codex-verdict` covers a
+per-role or repo-engine review lane and a Claude confirm verdict; a session that
+runs a whole review round posts its own findings. Codex PLAN enqueues nothing since
 #4601, because its turn posts its own comment; a `codex-plan` entry queued before
 then still drains. A non-GitHub entry drains only through a codex MCP realization;
 without one it stays `binding_unreachable`.
@@ -8300,9 +8337,10 @@ snapshot refresh is one `codex exec` turn that writes nothing (allowlist: the bi
 `get` and `list_comments` tools only), not a `gh` call. Its result is the ticket
 snapshot document; cw computes `agent_authored` itself. See ADR-0023.
 
-When it runs: once per codex REVIEW pass, including a claude confirm round run
-from the codex stage (it shares the stage's context), and at codex FINALIZE stage
-entry. Codex PLAN and IMPL sessions read the ticket themselves (#4601, #4602). Never on the dispatch tick or in `reconcile()`.
+When it runs: once per codex REVIEW pass on a per-role or repo-engine lane, on
+every claude confirm round run from the codex stage, and at codex FINALIZE stage
+entry. Codex PLAN and IMPL sessions and the one-session review round read the
+ticket themselves (#4601, #4602, #4603). Never on the dispatch tick or in `reconcile()`.
 
 How it fails: it degrades to one `ticket.snapshot_degraded` event with reason
 `courier_unreachable` (no codex realization, the server is declared but disabled,

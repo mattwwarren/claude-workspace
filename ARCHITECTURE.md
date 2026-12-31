@@ -317,7 +317,8 @@ trust roots stay on the client default. `tests/test_default_branch_seam_guard.py
 every remaining `.default_branch` read in `src/`, so an unclassified one fails CI.
 
 **Read-only roles are verified around their own turn (#4249, RFC 0024 S1).**
-Every role that must not write (codex reviewer roles, plan stations, engine
+Every role that must not write (codex reviewer roles, the one-session codex
+review round (`codex-review-session`, #4603), plan stations, engine
 roles and the aggregator, the codex PLAN and FINALIZE turns, Claude confirm
 roles) runs between `before()` and a `finally: verify()` of a
 `cw.read_only_guard` guard owned by the row's ticket and client. The snapshot
