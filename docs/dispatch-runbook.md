@@ -5936,19 +5936,30 @@ never in it. cw, outside the turn, does everything else:
 **Codex IMPL (#3061, RFC 0018 C2).** A lane whose IMPL stage resolves to
 `codex` runs `cw codex run --stage impl`: one `codex exec` turn under the
 sandbox the developer's codex configuration selects (cw passes no `--sandbox`,
-#4253; it must allow writing the worktree) with no cw timer (ADR-0014). The turn
-edits the worktree and returns `{sentinel}`; it never stages, commits or
-pushes. cw does everything else:
+#4253; it must allow writing the worktree and a temporary directory, network
+access, and reading and commenting on the ticket) with no cw timer (ADR-0014).
+The turn reads the ticket, edits the worktree, posts its own comment and returns
+`{sentinel, posted_comment_ids, post_failure_reason}` (#4602); it never stages,
+commits or pushes. cw does everything else:
 
+- **The session reads and posts (#4602, RFC 0028 P2).** Before it edits, the turn
+  reads the ticket and its comments with the read its Bindings section names and
+  passes them to `cw ticket snapshot`. cw launches no courier and needs no stored
+  snapshot. A turn that cannot read the ticket stops `plan_missing_context`,
+  naming the tool. The turn posts one comment after its last edit, or to report
+  its own block: it says the edits are made and claims no commit, push or gate
+  result, because those come later. It names every plan gate a recipe released,
+  except on a regressed round. The gate repair turn posts nothing, and a block cw
+  builds after the turn is not posted: read it in the session result. The comment
+  ids, or the reason a post failed, are on every result once the turn has run. A
+  failed post never changes the status.
 - **Inputs.** The prompt is A3's impl render plus the IMPL codex addendum, then
-  the ticket text from the refreshed snapshot (RFC 0019 T2, #3712), the
+  the comment ids sessions reported posting, the
   approved plan (`.cw/plan.md`), on a repair
   row the review report as an untrusted-data section, a default-branch merge
   note when one applies, and the plan's "Files You May Change" fence (on a
   conflict turn, started or adopted, the list also names the conflicted files;
-  the fence itself is not widened). No
-  usable snapshot blocks `plan_missing_context`; a non-GitHub tracker no longer
-  blocks `tracker_mcp_unavailable_pre_dispatch` on the pre-turn guard. A
+  the fence itself is not widened), the posting commands and the Bindings block. A
   missing `.cw/plan.md` is recovered first. A row with `plan_copy_fingerprint`
   set recovers from cw's own copy only (**cw's plan copy**, #4600). Any other
   row recovers from the newest `codex-plan` outbox entry (the `plan_recovered:
@@ -5956,9 +5967,6 @@ pushes. cw does everything else:
   nothing, and an adopted repair entry (`review_feedback` and `branch` both set)
   never blocks here unless that field is set. A `recover-red-pr` row has no
   `branch`, so it is not a repair entry and attempts recovery like any other row.
-  - GitHub refreshes through `gh`; an MCP tracker refreshes through a courier turn.
-  - A failed refresh never parks. It records `ticket.snapshot_degraded`
-    (`courier_unreachable` for an unbound or disabled server) and runs on the last snapshot.
 - **Merge target (RFC 0020 A1, #3781).** The worker's context carries the row's base as top-level `base_branch` (the row's `base_branch`, else the client's `default_branch`), always a non-empty string. claude-native and codex deliver it (codex from RFC 0020 S3b, #3840); opencode refuses a row with a non-null base before any agent runs (`base_unsupported_backend`).
 - **Pre-turn guards.** The worktree must be on the row's branch
   (`queue_metadata.branch`, else `<prefix>/<ticket>`). A dirty start parks
@@ -5972,10 +5980,14 @@ pushes. cw does everything else:
   `impl_failed` `Pre-Stage Detector Guard: HEADLESS BLOCK`). `s2_implementing`
   resumes: the turn runs on top of the existing commits (`impl_resumed_from`
   friction, a `Resume (existing branch work)` prompt section, gate 2 also
-  scope-checking the earlier commits; ticket comments are in the prompt's Ticket
-  section as context). `past_s2` and not stale advances with no turn: cw pushes
+  scope-checking the earlier commits; the turn reads the ticket comments itself,
+  as context). `past_s2` and not stale advances with no turn on GitHub or an unset
+  tracker: cw pushes
   HEAD, verifies origin's tip and stamps `stage_complete` from git facts
-  (`impl_advanced_past_s2` friction, pessimistic health); stale resumes. An
+  (`impl_advanced_past_s2` friction, pessimistic health); stale resumes. On any
+  other tracker, a client whose `tickets` binding is MCP included, that branch gets
+  a turn instead (#4602): the turn reads the ticket and may change nothing, and cw
+  then runs the gates, pushes HEAD and completes with no new commit. An
   advance whose base conflicts resumes instead (#4145), and cw merges the commit
   that probe saw without probing again, so a parked-then-requeued
   row resolves the conflict in one turn; a failed fetch keeps the advance with
@@ -5984,7 +5996,7 @@ pushes. cw does everything else:
   during the turn or its gates: a conflict parks `impl_failed` naming the files,
   and an unavailable probe is logged and completes. A
   resumed turn that changes nothing parks `impl_failed`
-  (`resume_turn_made_no_change`). Repair rows and REVIEW-regressed rows whose
+  (`resume_turn_made_no_change`), except the complete branch above. Repair rows and REVIEW-regressed rows whose
   findings are delivered keep their own work order. A failed push leaves a
   local commit that the next arrival advances or resumes.
 - **Unconcluded merge (#3529).** A regress into IMPL that arrives with
@@ -8289,8 +8301,8 @@ snapshot refresh is one `codex exec` turn that writes nothing (allowlist: the bi
 snapshot document; cw computes `agent_authored` itself. See ADR-0023.
 
 When it runs: once per codex REVIEW pass, including a claude confirm round run
-from the codex stage (it shares the stage's context), and at codex IMPL and codex
-FINALIZE stage entry. Never on the dispatch tick or in `reconcile()`.
+from the codex stage (it shares the stage's context), and at codex FINALIZE stage
+entry. Codex PLAN and IMPL sessions read the ticket themselves (#4601, #4602). Never on the dispatch tick or in `reconcile()`.
 
 How it fails: it degrades to one `ticket.snapshot_degraded` event with reason
 `courier_unreachable` (no codex realization, the server is declared but disabled,
@@ -8303,7 +8315,7 @@ Paths that keep today's behavior (`no_binding` on a non-GitHub tracker): the CLI
 claude IMPL and claude FINALIZE.
 
 Reversal: there is no config switch. For REVIEW, remove `refresh=True` from the
-`context_for_client(...)` call in `cw.codex_background`. For IMPL and FINALIZE,
+`context_for_client(...)` call in `cw.codex_background`. For FINALIZE,
 remove the `courier=` argument at the `snapshot_for_stage(...)` call. For the CLI
 confirm seam, make `_courier_for` return `None`.
 

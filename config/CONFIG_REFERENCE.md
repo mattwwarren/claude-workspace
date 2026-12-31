@@ -307,7 +307,8 @@ optional and takes:
   preflight (RFC 0019 H2b, #3744; formerly the tracker-MCP gate described
   under `tracker_mcp_gate` above). With `preflight.enabled`, a PENDING row
   whose stage needs the tickets binding (`STAGE_NEEDS`: claude-native and
-  opencode PLAN/IMPL, codex PLAN; codex FINALIZE reads the snapshot) parks `BLOCKED_ON_USER` before
+  opencode PLAN/IMPL, codex PLAN; codex IMPL reads the ticket inside its turn and
+  is not checked, codex FINALIZE reads the snapshot) parks `BLOCKED_ON_USER` before
   claim when its harness verifiably cannot reach it: `binding_unreachable`
   (plugin or server absent or disabled), `binding_unbound` (codex on a
   non-GitHub tracker with no usable `mcp.codex.server`) or
@@ -388,10 +389,10 @@ the context key and the prompt carry the same bytes. REVIEW stages carry no bloc
 
 A client with no `bindings` is read from the project tracker: `github-issues`
 gets the `gh` lines, any other system gets the generic MCP line with no tool
-names, and no tracker at all gets "Tracker unknown". Codex PLAN is the one
-exception: it treats an unset tracker as GitHub, so its block names the
+names, and no tracker at all gets "Tracker unknown". Codex PLAN and codex IMPL are
+the exceptions: they treat an unset tracker as GitHub, so their block names the
 `gh issue view` read, the posting commands, and `--from-json -` for
-`cw ticket snapshot`, which does not fetch for an unset tracker (#4601). That
+`cw ticket snapshot`, which does not fetch for an unset tracker (#4601, #4602). That
 holds for both the context key and the prompt.
 
 **Migrated `tracker_mcp_gate` on a GitHub-tracker client.** A leftover gate on
@@ -989,9 +990,12 @@ The tracker courier (the short turn that reads or posts ticket comments on a
 non-GitHub tracker) is the one exception: it still loads only the tracker's
 server and the tools it needs.
 
-A stage turn may therefore hold tracker write tools. Its prompt says that cw
-posts the stage's comments, and that anything the turn posts anyway must end
-with the `<!-- cw-agent-authored -->` line. This is an instruction, not a block.
+A stage turn may therefore hold tracker write tools. PLAN, its review stations and
+IMPL post their own ticket comments with them (#4601, #4602). They need network
+access, a writable temporary directory, and read and comment access to the ticket.
+The IMPL gate repair turn is told not to post. Every other stage's prompt says that
+cw posts the comments, and that anything the turn posts anyway must end with the
+`<!-- cw-agent-authored -->` line. This is an instruction, not a block.
 
 cw supplies the prompt and, where the turn answers with a document, its output
 schema. It requests JSON events, passes model and reasoning effort when set,
@@ -2567,7 +2571,8 @@ recipe never releases a row with an armed finalize hold. Dispatch does not
 page (`session.needs_attention`) for a Large park a recipe will release on the
 next reconcile tick. Each release emits `gate.auto_approved` and is
 recorded on the row (`gate_releases`); cw posts no comment. The next
-claude-native stage names the release in its own ticket comment.
+claude-native stage names the release in its own ticket comment, and codex IMPL
+names a plan release in its own (#4602).
 
 Whether a recipe fires for a given ticket is resolved with 3-tier precedence,
 highest first:
