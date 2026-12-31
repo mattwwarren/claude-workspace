@@ -120,7 +120,7 @@ if TYPE_CHECKING:
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_plan._turn_io import TrackerState
     from cw.ticket_snapshot import SnapshotComment
-    from tests._tool_fakes import CodexReply
+    from tests._tool_fakes import CodexAnswer, CodexReply
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 __all__ = ["harness"]
@@ -652,19 +652,34 @@ def test_a_different_marker_source_revokes_first(
     assert any(f.startswith("multi-marker: 2") for f in result.friction_highlights)
 
 
+def _removes_the_draft(h: Harness) -> CodexReply:
+    """A revision turn that deletes the draft and still answers."""
+
+    def reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
+        h.draft_path().unlink()
+        return revise_turn_result(None)
+
+    return reply
+
+
 @pytest.mark.parametrize(
-    "reply",
-    [revise_turn_result(BODY), revise_turn_result(None), revise_turn_result("")],
-    ids=["unchanged", "untouched", "empty"],
+    "reply_for",
+    [
+        lambda _h: revise_turn_result(BODY),
+        lambda _h: revise_turn_result(None),
+        lambda _h: revise_turn_result(""),
+        _removes_the_draft,
+    ],
+    ids=["unchanged", "untouched", "empty", "removed"],
 )
 def test_a_resolutions_revision_that_changes_nothing_uses_the_attempt(
-    harness: Callable[..., Harness], reply: CodexReply
+    harness: Callable[..., Harness], reply_for: Callable[[Harness], CodexReply]
 ) -> None:
     """#4601: the draft must change; the source is used up and never retried."""
     h = harness(task_updates={**_approve(), **_rows("use redis")})
     _seed(h, LeadingBlock(applied="none"))
     _snap(h)
-    _revision(h, reply)
+    _revision(h, reply_for(h))
     result = h.run()
     assert "Round 1: use redis" in str(_revision_calls(h)[0]["stdin"])
     assert result.blocker is not None

@@ -2562,8 +2562,10 @@ _NO_DOCUMENT = CodexRunResult(returncode=0, stdout="", stderr="")
     [
         pytest.param(_scan_reply(returncode=2), "codex_error", id="exit"),
         pytest.param(
-            replace(_scan_reply(), result=replace(_NO_DOCUMENT, timed_out=True)),
-            None,
+            replace(
+                _scan_reply(), result=replace(_scan_reply().result, timed_out=True)
+            ),
+            "codex_error",
             id="timed-out",
         ),
         pytest.param(
@@ -2597,14 +2599,13 @@ _NO_DOCUMENT = CodexRunResult(returncode=0, stdout="", stderr="")
     ],
 )
 def test_a_scan_cw_does_not_accept_puts_the_draft_back(
-    harness: Callable[..., Harness], reply: WritingReply, reason: str | None
+    harness: Callable[..., Harness], reply: WritingReply, reason: str
 ) -> None:
     h = harness()
     _old_draft(h)
     h.runner.add(stdin_contains(PLAN_TURN), reply)
     result = h.run()
-    actual = _blocked_reason(result)
-    assert reason is None or actual == reason
+    assert _blocked_reason(result) == reason
     assert h.draft_path().read_text(encoding="utf-8") == _OLD_DRAFT
     assert not pre_turn_draft_path("test", TICKET).exists()
 
