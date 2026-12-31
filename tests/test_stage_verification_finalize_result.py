@@ -38,6 +38,7 @@ from cw.stage_verification.finalize_result import (
     ATTACH_UI_EVIDENCE_AND_ARM,
     AUTOMERGE_NOT_ARMED,
     CODEX_MUST_FIX_FINDINGS,
+    DESCRIPTION_PENDING_MARKER,
     IMPL_NOT_PUSHED,
     MERGE_CONFLICT_POST_PUSH,
     PR_ALREADY_TERMINAL,
@@ -61,10 +62,12 @@ from cw.stage_verification.finalize_result import (
     finalize_blocked,
     finalize_merge_gate_blocked,
     finalize_shipped,
+    has_pending_description,
     parse_finalize_turn,
+    without_pending_marker,
 )
 from cw.unavailability import UNAVAILABILITY_SIGNATURES
-from tests._tool_fakes import finalize_document
+from tests._tool_fakes import FINALIZE_COMMENT_ID, finalize_document
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -98,10 +101,41 @@ def _facts(friction: list[str] | None = None) -> FinalizeFacts:
 
 class TestParseFinalizeTurn:
     def test_a_valid_document_parses(self) -> None:
-        document = parse_finalize_turn(finalize_document(pr_title="feat: widget"))
+        document = parse_finalize_turn(finalize_document())
         assert isinstance(document, FinalizeTurnDocument)
-        assert document.pr_title == "feat: widget"
-        assert document.override_section == ""
+        assert document.status == "stage_complete"
+        assert document.blocker is None
+        assert document.posted_comment_ids == [FINALIZE_COMMENT_ID]
+        assert document.post_failure_reason is None
+
+    @pytest.mark.parametrize("reason", ["plan_missing_context", "validation_failed"])
+    def test_a_blocker_parses(self, reason: str) -> None:
+        document = parse_finalize_turn(
+            finalize_document(
+                status="blocked", blocker={"reason": reason, "details": "gh failed"}
+            )
+        )
+        assert isinstance(document, FinalizeTurnDocument)
+        assert document.blocker is not None
+        assert document.blocker.reason == reason
+        assert reason in KNOWN_BLOCKER_REASONS
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {"status": "shipped"},
+            {"blocker": {"reason": "agent_block", "details": "d"}},
+            {"blocker": {"reason": "validation_failed"}},
+            {"blocker": "text"},
+        ],
+    )
+    def test_an_unknown_status_or_blocker_is_no_result_emitted(
+        self, bad: dict[str, object]
+    ) -> None:
+        block = parse_finalize_turn(finalize_document(**bad))
+        assert isinstance(block, FinalizeBlock)
+        assert block.reason == BLOCKER_REASON_NO_RESULT_EMITTED
+        assert "not the FINALIZE report object" in block.details
 
     @pytest.mark.parametrize("content", [None, "", "  \n\t"])
     def test_a_missing_or_empty_document_is_no_result_emitted(
@@ -123,16 +157,35 @@ class TestParseFinalizeTurn:
         assert isinstance(block, FinalizeBlock)
         assert block.reason == BLOCKER_REASON_NO_RESULT_EMITTED
 
-    def test_a_non_string_field_is_no_result_emitted(self) -> None:
-        block = parse_finalize_turn(finalize_document(pr_body=7))
-        assert isinstance(block, FinalizeBlock)
-        assert block.reason == BLOCKER_REASON_NO_RESULT_EMITTED
 
-    @pytest.mark.parametrize("title", ["", "   \n"])
-    def test_an_empty_title_is_validation_failed(self, title: str) -> None:
-        block = parse_finalize_turn(finalize_document(pr_title=title))
-        assert isinstance(block, FinalizeBlock)
-        assert block.reason == BLOCKER_REASON_VALIDATION_FAILED
+class TestPendingMarker:
+    """The whole-line marker of a PR whose description is not written (#4604)."""
+
+    def test_the_marker_text_is_pinned(self) -> None:
+        assert DESCRIPTION_PENDING_MARKER == "<!-- cw-finalize: description-pending -->"
+
+    @pytest.mark.parametrize("tail", ["", " ", "\t", "\r"])
+    def test_a_whole_line_marks_the_body(self, tail: str) -> None:
+        body = f"Closes #7\n\n{DESCRIPTION_PENDING_MARKER}{tail}\nnote\n"
+        assert has_pending_description(body) is True
+        assert DESCRIPTION_PENDING_MARKER not in without_pending_marker(body)
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "",
+            "## Summary\n",
+            f"see {DESCRIPTION_PENDING_MARKER}\n",
+            f"{DESCRIPTION_PENDING_MARKER} quoted\n",
+        ],
+    )
+    def test_anything_else_does_not(self, body: str) -> None:
+        assert has_pending_description(body) is False
+        assert without_pending_marker(body) == body
+
+    def test_the_text_around_the_marker_stays(self) -> None:
+        text = f"a\n{DESCRIPTION_PENDING_MARKER}\nb\n{DESCRIPTION_PENDING_MARKER}\n"
+        assert without_pending_marker(text).split() == ["a", "b"]
 
 
 class TestComposePrTitle:

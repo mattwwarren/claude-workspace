@@ -16,11 +16,13 @@ import pytest
 
 from cw.review_adjudication import REVIEW_ADJUDICATION_HEADING, Adjudication
 from cw.stage_verification.finalize_pr import apply_body_section
-from cw.stage_verification.finalize_result import with_review_monitor_exclusion
+from cw.stage_verification.finalize_result import (
+    has_pending_description,
+    with_review_monitor_exclusion,
+)
 from cw.stage_verification.finalize_review_artifacts import adjudication_section
 from tests._review_debt_helpers import write_deferred_findings
-from tests._shared.outbox_builders import entries_for
-from tests._tool_fakes import GhReply, finalize_document, stub_prep_pr_finalize
+from tests._tool_fakes import GhReply, stub_prep_pr_finalize
 from tests.test_codex_finalize_conflicts import _branch_commit
 from tests.test_codex_finalize_run import (
     BODY,
@@ -126,7 +128,7 @@ def test_a_create_run_copies_the_adjudication_and_writes_one_edit(
     h = harness()
     h.set_cw("review signoff render", _signoff_block)
     write_deferred_findings(h.worktree, _defer())
-    h.turn(finalize_document(pr_body=BODY))
+    h.turn()
     result = h.run()
     assert result.status == "shipped"
     (created,) = h.created()
@@ -146,7 +148,7 @@ def test_the_closes_line_precedes_every_cw_section(
     h = harness()
     h.set_cw("review signoff render", _signoff_block)
     write_deferred_findings(h.worktree, _defer())
-    h.turn(finalize_document(pr_body=BODY))
+    h.turn()
     result = h.run()
     assert result.status == "shipped"
     (created,) = h.created()
@@ -161,10 +163,7 @@ def test_the_one_edit_keeps_the_closes_line_first(
     h = harness()
     h.set_cw("review signoff render", _signoff_block)
     write_deferred_findings(h.worktree, _defer())
-    h.turn(finalize_document(pr_body=BODY))
-    # The default Step 4d read returns BODY with no Closes line; override it so
-    # the edit path reads back a body already led by the line.
-    _view_body(h, f"Closes #{TICKET}\n\n{BODY}")
+    h.turn()
     h.run()
     (edit,) = _edits(h)
     assert edit.startswith(f"Closes #{TICKET}\n\n")
@@ -177,13 +176,14 @@ def test_a_ci_deferred_park_keeps_the_adjudication_in_the_created_body(
     h = harness(gates=_logged_gate(tmp_path, "lint"))
     h.gates.defer(("lint", ("ci-lint",)))
     write_deferred_findings(h.worktree, _defer())
-    h.turn(finalize_document(pr_body=BODY))
+    h.turn()
     result = h.run()
     _assert_block(result, "awaiting_ci_evidence", stage="stage5_post_create")
     (created,) = h.created()
     assert created.body_file is not None
     assert "DEFERRED-REVIEW-FINDINGS" in created.body_file
-    assert _cw_calls(h) == []
+    # The park writes the description, whose one PR write carries the sign-off.
+    assert _cw_calls(h) == ["review signoff render"]
     assert _gates_ran(tmp_path) == []
 
 
@@ -201,7 +201,7 @@ def test_a_fixture_only_artifact_puts_no_section_in_the_body(
             rationale="r",
         ),
     )
-    h.turn(finalize_document(pr_body=BODY))
+    h.turn()
     h.run()
     (created,) = h.created()
     assert created.body_file is not None
@@ -275,8 +275,11 @@ def test_a_debt_failure_on_a_create_run_blocks_before_the_arm(
     assert len(h.created()) == 1
     assert h.arm.calls() == []
     assert payload["pr_info"]["number"] == 7
-    assert payload["pr_info"]["auto_merge"] is True
-    assert _cw_calls(h) == ["review debt file"]
+    # R4 (#4604): a block after create reports the PR unarmed.
+    assert payload["pr_info"]["auto_merge"] is False
+    (edit,) = _edits(h)
+    assert not has_pending_description(edit)
+    assert _cw_calls(h) == ["review debt file", "review signoff render"]
 
 
 def test_a_debt_failure_reports_an_unarmed_pr_as_unarmed(
@@ -318,7 +321,7 @@ def test_a_ui_hold_on_a_create_run_ships_unarmed(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
-    h.turn(finalize_document(pr_body=BODY))
+    h.turn()
     _ui_unarmed(h)
     result, payload = _run_handing(h)
     assert result.status == "shipped"
@@ -328,8 +331,6 @@ def test_a_ui_hold_on_a_create_run_ships_unarmed(
     assert "ui_evidence_missing" in result.friction_highlights
     assert _arm_names(h) == ["check-automerge-allowed"]
     assert payload["status"] == "shipped"
-    (produced,) = entries_for("test", ticket=TICKET, producer="codex-pr-link")
-    assert PR_URL in "".join(produced.parts)
 
 
 def test_a_ui_hold_on_an_already_armed_reused_pr_does_not_disarm(
@@ -353,13 +354,12 @@ def test_finding_text_is_not_evidence_on_a_create_run(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
-    h.turn(finalize_document(pr_body=BODY))
+    h.turn()
     _ui_unarmed(h)
-    body = _artifact_view(h, _FINDING)
-    assert "<img" in body
-    _view_body(h, body)
+    assert "<img" in _artifact_view(h, _FINDING)
     result = h.run()
     assert result.status == "shipped"
+    assert _FINDING in _edits(h)[0]
     assert result.next_actions == _HOLD_ACTIONS
     assert _arm_names(h) == ["check-automerge-allowed"]
     assert "ui_evidence_missing" in result.friction_highlights
@@ -394,53 +394,25 @@ def test_real_media_in_the_description_clears_the_gate(
     assert result.next_actions == ["wait_for_ci"]
 
 
-def test_a_failed_body_read_with_a_ui_diff_holds_the_arm(
-    harness: Callable[..., Harness],
+@pytest.mark.parametrize("ui", [False, True])
+@pytest.mark.parametrize("deferred", [False, True])
+def test_a_failed_body_read_on_a_create_run_blocks(
+    harness: Callable[..., Harness], ui: bool, deferred: bool
 ) -> None:
+    """The description always needs the body, so nothing ships without it."""
     h = harness()
-    h.turn(finalize_document(pr_body=BODY))
-    _ui_unarmed(h)
-    _view_body(h, None)
-    result = h.run()
-    assert result.status == "shipped"
-    assert result.pr is not None
-    assert result.pr.auto_merge is False
-    assert result.next_actions == _HOLD_ACTIONS
-    assert "ui_evidence_unreadable" in result.friction_highlights
-    assert (
-        "friction: review_signoff: skipped_pr_head_unreadable"
-        in result.friction_highlights
-    )
-    assert _arm_names(h) == ["check-automerge-allowed"]
-    assert _edits(h) == []
-
-
-def test_a_failed_body_read_with_only_a_signoff_to_write_ships(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    h.turn(finalize_document(pr_body=BODY))
-    _view_body(h, None)
-    result = h.run()
-    assert result.status == "shipped"
-    assert (
-        "friction: review_signoff: skipped_pr_head_unreadable"
-        in result.friction_highlights
-    )
-    assert _edits(h) == []
-    assert "review signoff render" not in _cw_calls(h)
-    assert "arm-automerge" in _arm_names(h)
-
-
-def test_a_failed_body_read_with_a_deferred_artifact_blocks(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    h.turn(finalize_document(pr_body=BODY))
-    write_deferred_findings(h.worktree, _defer())
+    h.turn()
+    if ui:
+        _ui_unarmed(h)
+    if deferred:
+        write_deferred_findings(h.worktree, _defer())
     _view_body(h, None)
     result = h.run()
     _assert_block(result, "operator_unavailable", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert "description" in result.blocker.details
+    assert ("ui_evidence_unreadable" in result.friction_highlights) is ui
+    assert "review signoff render" not in _cw_calls(h)
     assert h.arm.calls() == []
     assert _edits(h) == []
 
@@ -449,7 +421,7 @@ def test_a_ui_hold_with_an_unreadable_read_back_blocks(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
-    h.turn(finalize_document(pr_body=BODY))
+    h.turn()
     _branch_commit(h, _UI, "export const X = 1\n")
     h.gh.reply(
         "pr",
@@ -470,7 +442,7 @@ def test_an_unresolved_fork_point_holds_the_arm(
     from cw.codex_finalize import _run
 
     h = harness()
-    h.turn(finalize_document(pr_body=BODY))
+    h.turn()
     real: Any = _run.git_facts
 
     def _unresolved(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -491,7 +463,7 @@ def test_a_ui_hold_on_a_repo_that_disables_auto_merge_advises_no_arm(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
-    h.turn(finalize_document(pr_body=BODY))
+    h.turn()
     h.arm = stub_prep_pr_finalize(Path.home(), check_exit=1)
     _ui_unarmed(h)
     result, payload = _run_handing(h)
@@ -530,7 +502,7 @@ def test_a_check_invocation_error_in_a_ui_hold_blocks_automerge_not_armed(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
-    h.turn(finalize_document(pr_body=BODY))
+    h.turn()
     h.arm = stub_prep_pr_finalize(Path.home(), check_exit=2)
     _ui_unarmed(h)
     result = h.run()

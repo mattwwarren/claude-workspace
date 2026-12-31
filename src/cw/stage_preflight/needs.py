@@ -52,7 +52,8 @@ STAGE_NEEDS: Mapping[tuple[Harness, Stage], StageNeeds] = MappingProxyType(
         (Harness.CODEX, Stage.PLAN): _needs(tickets=True, skills=False),
         (Harness.CODEX, Stage.IMPL): _needs(tickets=False, skills=False),
         (Harness.CODEX, Stage.REVIEW): _needs(tickets=False, skills=False),
-        # FINALIZE reads the ticket snapshot (RFC 0019 T2), not the tickets MCP.
+        # FINALIZE reads the ticket inside its turn, as IMPL does (#4604): a session
+        # that cannot reach it stops there, so the binding is not checked here.
         (Harness.CODEX, Stage.FINALIZE): _needs(tickets=False, skills=False),
         (Harness.OPENCODE, Stage.PLAN): _needs(tickets=True, skills=False),
         (Harness.OPENCODE, Stage.IMPL): _needs(tickets=True, skills=False),

@@ -23,8 +23,8 @@ passed before any source moved:
    module and regenerated (``json.dumps(..., indent=1)`` plus a newline) only
    by a deliberate schema change, such as v57's ``TicketTask.review_debt``
    (#3041), v66's ``TicketTask.base_branch`` description (#3781), v67's
-   scope recovery records (#4042) and v71's ``TicketTask.gate_releases``
-   (#4605).
+   scope recovery records (#4042), v71's ``TicketTask.gate_releases`` (#4605)
+   and v72's ``TicketTask.pr_link_posted_url`` (#4604).
    Serialization field order drives the ``dev_queue.json`` layout.
 6. Each old path imports cleanly in a cold interpreter.
 7. Logger names are unchanged.

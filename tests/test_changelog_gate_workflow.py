@@ -44,17 +44,25 @@ GATE_STEP_ID = "gate"
 
 NO_CHANGELOG_LABEL = "no-changelog"
 FAILURE_MESSAGE = "add an [Unreleased] entry or apply the no-changelog label"
-REQUIRED_TRIGGER_TYPES = ("opened", "synchronize", "reopened", "labeled", "unlabeled")
+REQUIRED_TRIGGER_TYPES = (
+    "opened",
+    "synchronize",
+    "reopened",
+    "labeled",
+    "unlabeled",
+    "edited",
+)
 
 # `labeled`/`unlabeled` are load-bearing, not decoration: without `labeled` an
 # author who applies the opt-out label gets no re-run and the red check never
 # clears (the opt-out becomes unusable without a push); without `unlabeled` a
 # revoked label leaves a stale *passing* check on a PR that no longer qualifies
-# for the waiver.
+# for the waiver. `edited` re-runs the gate on a retitle: codex FINALIZE creates a
+# PR with a commit subject and writes the real title afterwards (#4604).
 TRIGGER_TYPES_RATIONALE = (
     "dropping `labeled` makes the no-changelog opt-out unclearable without a "
     "new push; dropping `unlabeled` lets a revoked label leave a stale passing "
-    "check"
+    "check; dropping `edited` lets a retitled PR keep the check of its old title"
 )
 
 

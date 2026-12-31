@@ -99,7 +99,7 @@ class TestTicketTaskField:
         assert names.index("merge_prerequisites") == names.index("scope_grants") + 1
 
     def test_schema_version_is_71(self) -> None:
-        assert DEV_QUEUE_SCHEMA_VERSION == 71
+        assert DEV_QUEUE_SCHEMA_VERSION == 72
 
 
 class TestUnsatisfied:

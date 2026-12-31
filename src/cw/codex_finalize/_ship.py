@@ -1,15 +1,16 @@
 """The codex FINALIZE ship tail (split out of :mod:`cw.codex_finalize._run`, #4174).
 
-Mergeability (with the union repair and, on a create run, the semantic
-auto-resolve), Step 4d's review artifacts, the fence, the seam check, the arm
-(repairing a recognised refusal at most once per kind), the verification and
-the shipped payload. :mod:`cw.codex_finalize._run` keeps the ordered flow and
-calls :func:`_arm_and_ship` once a PR is bound.
+Mergeability (with the union repair and, on a run that created the PR or found its
+description pending, the semantic auto-resolve), Step 4d's review artifacts, the
+fence, the seam check, the arm (repairing a recognised refusal at most once per
+kind), the verification and the shipped payload. :mod:`cw.codex_finalize._run`
+keeps the ordered flow and calls :func:`_arm_and_ship` once a PR is bound.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final
 
@@ -53,8 +54,10 @@ from cw.stage_verification.finalize_result import (
     finalize_shipped,
 )
 from cw.stage_verification.finalize_review_artifacts import (
+    DESCRIPTION_NOT_APPLIED,
     PrTarget,
     run_review_artifacts,
+    write_description,
 )
 from cw.tolerated_paths import tolerated_paths
 
@@ -64,6 +67,8 @@ if TYPE_CHECKING:
     from cw.codex_finalize._run import Payload, _Run, _State
     from cw.stage_verification.finalize_pr import BoundPr
 
+_log = logging.getLogger(__name__)
+
 #: The stage identifiers the driver's stage events carry.
 STAGE_PR_CREATED: Final = StageIdentifier.S4_PR_CREATED.value
 STAGE_CI_WAITING: Final = StageIdentifier.S5_CI_WAITING.value
@@ -71,7 +76,8 @@ STAGE_DONE: Final = StageIdentifier.DONE.value
 
 #: Appended to a reuse run's ``merge_conflict_post_push`` park (#3542).
 _NO_MERGE_NOTE: Final = (
-    "no merge attempted: cw resolves only on a run that created the PR"
+    "no merge attempted: cw resolves only on a run that created the PR or found "
+    "its description pending"
 )
 #: Appended when the CHANGELOG repair refused: no other route merges the base.
 _REFUSED_NOTE: Final = "no merge attempted: the CHANGELOG repair refused to merge"
@@ -152,7 +158,7 @@ def _resolve_gates(run: _Run, state: _State, bound: BoundPr) -> FinalizeGateRun:
 def _resolve(
     run: _Run, state: _State, bound: BoundPr, park: FinalizeBlock
 ) -> MergeabilityOutcome:
-    """Step 4c.5's semantic auto-resolve for a create run (#3542)."""
+    """Step 4c.5's semantic auto-resolve (#3542), for a run that may resolve."""
     resolved = resolve_post_push_conflict(
         run.worktree,
         park=park,
@@ -167,12 +173,14 @@ def _resolve(
 
 
 def _mergeable(
-    run: _Run, state: _State, bound: BoundPr, *, created: bool
+    run: _Run, state: _State, bound: BoundPr, *, resolve_conflicts: bool
 ) -> FinalizeBlock | None:
-    """Mergeability, the union repair and, on a create run, the semantic resolve.
+    """Mergeability, the union repair and, with *resolve_conflicts*, the resolve.
 
+    *resolve_conflicts* means this run created the PR, or found its description
+    pending and is completing the create (#4604).
     At most one merge: the resolver runs only when the union repair did not
-    move HEAD and did not refuse (#3861 amendment), and never on a reuse run.
+    move HEAD and did not refuse (#3861 amendment), and never on another reuse run.
     A merge made here, by the union repair or the resolver, also spends the
     arm-time union repair (#3939).
     """
@@ -189,7 +197,7 @@ def _mergeable(
     block = outcome.block
     conflicted = block is not None and block.reason == MERGE_CONFLICT_POST_PUSH
     if block is not None and conflicted and outcome.head is None:
-        if not created:
+        if not resolve_conflicts:
             block = replace(block, details=f"{block.details}; {_NO_MERGE_NOTE}")
         elif outcome.refused:
             note = f"{_REFUSED_NOTE} origin/{run.base_branch}"
@@ -330,51 +338,92 @@ def _held_arm_state(run: _Run, state: _State, bound: BoundPr) -> bool | Finalize
     return head.auto_merge_armed
 
 
+def _pr_target(
+    run: _Run, state: _State, bound: BoundPr, scratch: Path, *, created: bool
+) -> PrTarget:
+    """The PR and the text a PR write works on."""
+    return PrTarget(
+        worktree=run.worktree,
+        scratch=scratch,
+        ticket_id=run.task.ticket_id,
+        client_name=run.client.name,
+        pr_number=bound.number,
+        pr_url=bound.url,
+        base=run.base_branch,
+        # No ``or state.head`` fallback: a head-to-head diff is empty and
+        # would let the UI gate fail open (A11). "" is read as unreadable.
+        fork_point=state.facts.git["fork_point"],
+        # Read after _mergeable, which may have moved the head.
+        head_sha=state.head,
+        override_section=state.override_section,
+        # A create run's placeholder already carries the marker, but its
+        # description replaces that body; a reuse run adds it. Neither does
+        # when the lane opted in (#3940).
+        stamp_monitor_exclusion=not run.review_monitor_opt_in
+        and (not created or state.description is not None),
+        description=state.description,
+    )
+
+
+def apply_before_park(
+    run: _Run, state: _State, bound: BoundPr, scratch: Path, *, created: bool
+) -> None:
+    """Write the turn's text before a block that skips Step 4d (#4604).
+
+    The block's own reason stands: a failed write is friction and a warning, and
+    the body stays marked pending for the requeue.
+    """
+    if state.description is None:
+        return
+    written = write_description(_pr_target(run, state, bound, scratch, created=created))
+    state.description = None
+    state.friction.extend(written.friction)
+    if written.block is not None:
+        state.friction.append(DESCRIPTION_NOT_APPLIED)
+        _log.warning(
+            "codex finalize: PR description not applied ticket=%s pr=%s",
+            run.task.ticket_id,
+            bound.number,
+        )
+
+
 def _review_artifacts(
     run: _Run, state: _State, bound: BoundPr, scratch: Path, *, created: bool
 ) -> tuple[FinalizeBlock | None, bool]:
     """Step 4d: ``(block, hold the arm)``; its friction is recorded."""
     published = run_review_artifacts(
-        PrTarget(
-            worktree=run.worktree,
-            scratch=scratch,
-            ticket_id=run.task.ticket_id,
-            client_name=run.client.name,
-            pr_number=bound.number,
-            pr_url=bound.url,
-            base=run.base_branch,
-            # No ``or state.head`` fallback: a head-to-head diff is empty and
-            # would let the UI gate fail open (A11). "" is read as unreadable.
-            fork_point=state.facts.git["fork_point"],
-            # Read after _mergeable, which may have moved the head.
-            head_sha=state.head,
-            override_section=state.override_section,
-            # A create run's body already carries the marker; a reuse run adds
-            # it unless the lane opted in (#3940).
-            stamp_monitor_exclusion=not created and not run.review_monitor_opt_in,
-        )
+        _pr_target(run, state, bound, scratch, created=created)
     )
+    # Written or not, this run does not write the text a second time.
+    state.description = None
     state.friction.extend(published.friction)
     return published.block, published.hold_automerge
 
 
 def _arm_and_ship(
-    run: _Run, state: _State, bound: BoundPr, scratch: Path, *, created: bool
+    run: _Run,
+    state: _State,
+    bound: BoundPr,
+    scratch: Path,
+    *,
+    created: bool,
+    resolve_conflicts: bool,
 ) -> Payload:
     """Mergeability, Step 4d, the re-fence, the arm and the verification, then ship."""
-    block = _mergeable(run, state, bound, created=created)
+    block = _mergeable(run, state, bound, resolve_conflicts=resolve_conflicts)
     if block is not None:
+        apply_before_park(run, state, bound, scratch, created=created)
         return run.blocked(block, state, STAGE5_POST_CREATE)
     block, hold = _review_artifacts(run, state, bound, scratch, created=created)
     if block is not None:
         return run.blocked(block, state, STAGE5_POST_CREATE)
     park = _fence(run, state)
     if park is not None:
-        return park
+        return {**park, **run.unarmed_extras()}
     decision = _arm_or_hold(run, state, bound, hold=hold)
     if not isinstance(decision, tuple):
         return (
-            decision
+            {**decision, **run.unarmed_extras()}
             if isinstance(decision, dict)
             else run.blocked(decision, state, STAGE5_POST_CREATE)
         )

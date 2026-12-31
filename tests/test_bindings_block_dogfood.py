@@ -101,9 +101,11 @@ def test_codex_impl_and_finalize_prompts_carry_the_block(tmp_path: Path) -> None
         ticket_id=_TICKET,
         docs_root=_COMMANDS_ROOT,
         worktree=tmp_path,
-        ticket=None,
+        pr_url="https://github.com/o/r/pull/7",
         branch_facts="facts",
         override_json=None,
+        claimed_ids=frozenset(),
+        posting="## Posting\n\nPost nothing.\n",
         bindings_block=block,
     )
 

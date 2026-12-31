@@ -84,6 +84,7 @@ _Completed = subprocess.CompletedProcess[str] | subprocess.CompletedProcess[byte
 __all__ = [
     "ARM_VIEW_ARMED",
     "ARM_VIEW_OPEN",
+    "FINALIZE_COMMENT_ID",
     "GATE_WORKTREE_GLOB",
     "GH_ARG_SEPARATOR",
     "GH_CALLS_FILE",
@@ -97,6 +98,7 @@ __all__ = [
     "FakeGhComment",
     "FakeNativeDaemonClient",
     "FakePostCommentGh",
+    "FinalizeGhCli",
     "GhReply",
     "ReadyGh",
     "RecordingShim",
@@ -113,6 +115,7 @@ __all__ = [
     "fake_opencode_cli",
     "fake_pre_commit_cli",
     "fake_uv_cli",
+    "finalize_describe_reply",
     "finalize_document",
     "finalize_turn_result",
     "gh",
@@ -1276,6 +1279,39 @@ class StatefulGhCli(FakeGhCli):
         return _ScriptedReply(verb, GhReply(0, stdout, ""), None)
 
 
+class FinalizeGhCli(FakeGhCli):
+    """A :class:`FakeGhCli` that remembers the PR body cw wrote (#4604).
+
+    ``pr view <url> --json body,headRefOid`` answers with the body of the last
+    successful ``gh pr create`` or ``gh pr edit``, or with *body* before either,
+    so a run reads back its own placeholder. A scripted :meth:`reply` wins over
+    the state, as in :class:`StatefulGhCli`.
+    """
+
+    def __init__(self, *, body: str, head: str) -> None:
+        super().__init__()
+        self.body = body
+        self.head = head
+
+    def _match(self, args: Sequence[str]) -> _ScriptedReply | None:
+        scripted = super()._match(args)
+        verb = tuple(args[:2])
+        if scripted is None:
+            if verb != ("pr", "view") or args[-1] != "body,headRefOid":
+                return None
+            stdout = json.dumps({"body": self.body, "headRefOid": self.head})
+            return _ScriptedReply(verb, GhReply(0, stdout, ""), None)
+        written = self.records[-1].body_file
+        if (
+            verb in {("pr", "create"), ("pr", "edit")}
+            and written is not None
+            and scripted.raises is None
+            and scripted.reply.returncode == 0
+        ):
+            self.body = written
+        return scripted
+
+
 class AbsentToolCli:
     """A ``subprocess.run`` on which the named tools are not installed.
 
@@ -1854,16 +1890,21 @@ def argv_has(*tokens: str) -> CodexMatcher:
 # --- codex FINALIZE executor fakes (#3062) --------------------------------------
 
 
-def finalize_document(**overrides: object) -> str:
-    """The FINALIZE turn's strict three-field ``-o`` document, as JSON text.
+#: The comment id a scripted FINALIZE turn reports for its PR-link comment.
+FINALIZE_COMMENT_ID = "IC_finalize_1"
 
-    The defaults are a valid document; *overrides* replace fields (an extra
-    key builds the strict-schema violation).
+
+def finalize_document(**overrides: object) -> str:
+    """The FINALIZE turn's strict four-field ``-o`` report, as JSON text (#4604).
+
+    The defaults are a completed turn that posted one comment; *overrides*
+    replace fields (an extra key builds the strict-schema violation).
     """
     document: dict[str, object] = {
-        "pr_title": "Add the widget",
-        "pr_body": "## Summary\n\nAdds the widget.\n",
-        "override_section": "",
+        "posted_comment_ids": [FINALIZE_COMMENT_ID],
+        "post_failure_reason": None,
+        "status": "stage_complete",
+        "blocker": None,
     }
     document.update(overrides)
     return json.dumps(document)
@@ -1878,6 +1919,30 @@ def finalize_turn_result(
         stdout="",
         stderr=stderr,
         output_file_content=finalize_document() if document is None else document,
+    )
+
+
+def finalize_describe_reply(
+    document: str | None = None,
+    *,
+    title: str | None,
+    body: str | None,
+    override: str | None = None,
+    returncode: int = 0,
+    stderr: str = "",
+) -> WritingReply:
+    """A FINALIZE turn that writes its text files, then reports (#4604).
+
+    ``None`` for *title*, *body* or *override* writes no such file.
+    """
+    files = {
+        ".cw/finalize-pr-title.txt": title,
+        ".cw/finalize-pr-body.md": body,
+        ".cw/finalize-override.md": override,
+    }
+    return WritingReply(
+        {name: text for name, text in files.items() if text is not None},
+        finalize_turn_result(document, returncode, stderr),
     )
 
 

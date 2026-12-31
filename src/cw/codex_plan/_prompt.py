@@ -7,8 +7,8 @@ binding resolutions and the resumed draft), each between fixed BEGIN / END
 delimiter lines, the posting commands and the Bindings block. The turn reads the
 ticket itself (#4601). The denylist check applies to the rendered contract only:
 resolutions and draft text are data, not cw machinery. The ticket prefetch and
-its rendering stay here for cw's own checks and the codex IMPL and FINALIZE
-prompts.
+its rendering stay here for cw's own checks; no codex prompt carries ticket text
+(#4601, #4602, #4604).
 
 The command docs come from cw's own copy (:func:`command_docs_root`): the
 ``cw/data/commands`` package data an installed wheel ships (a hatch
@@ -50,7 +50,6 @@ if TYPE_CHECKING:
     from collections.abc import Collection
 
     from cw.codex_plan._result import ResumeDraft
-    from cw.ticket_snapshot import TicketSnapshot
 
 #: The docs the plan render reads; each must be present in a docs root.
 PLAN_DOCS: Final[tuple[str, ...]] = _STAGE_DOCS["plan"]
@@ -280,24 +279,6 @@ def render_ticket_text(
             RESOLUTIONS_MARKER in source
             for source in (body, *(str(c.get("body") or "") for c in comments))
         ),
-    )
-
-
-def ticket_text_from_snapshot(
-    snapshot: TicketSnapshot, *, claimed_ids: Collection[str], held: bool
-) -> TicketText:
-    """Render a stored snapshot as the prompt's ticket text (RFC 0019 T2).
-
-    Every comment, oldest first, under its display ``author`` (never
-    ``author_id``); agent-authored ones are kept verbatim, as the live fetch
-    did. Same cap and claim labels as :func:`render_ticket_text`.
-    """
-    comments: list[dict[str, Any]] = [
-        {"id": c.id, "author": c.author, "created_at": c.created_at, "body": c.body}
-        for c in snapshot.comments
-    ]
-    return render_ticket_text(
-        snapshot.body, comments, claimed_ids=claimed_ids, held=held
     )
 
 

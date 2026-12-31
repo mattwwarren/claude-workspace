@@ -471,6 +471,7 @@ class TestRunGuardedStage:
         worktree: Path,
         body: Callable[[], None],
         decorate: Callable[[AutoDevResult], AutoDevResult] | None = None,
+        extras: Callable[[], dict[str, object]] | None = None,
     ) -> None:
         run_guarded_stage(
             client_name="test",
@@ -480,6 +481,7 @@ class TestRunGuardedStage:
             stage_reached="stage1_plan",
             body=body,
             decorate=decorate,
+            extras=extras,
         )
 
     def test_runs_the_body_with_the_marker_held(
@@ -532,6 +534,45 @@ class TestRunGuardedStage:
         assert persisted.blocker is not None
         assert persisted.blocker.reason == UNEXPECTED_ERROR
         assert persisted.posted_comment_ids == ["IC_1"]
+
+    def test_extras_are_read_at_fault_time_and_merged_into_the_result(
+        self, tmp_config_dir: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        """#4604: a fault after ``gh pr create`` still names the PR."""
+        _seed_session("sid-g")
+        known: dict[str, object] = {}
+
+        def _boom() -> None:
+            known["pr_info"] = {"number": 7}
+            message = "io"
+            raise OSError(message)
+
+        with patch.object(
+            codex_stage_completion, "complete_session_through_door"
+        ) as door:
+            self._guard(make_git_repo("wt-guard"), _boom, extras=lambda: known)
+
+        (_sid, payload), _kwargs = door.call_args
+        assert payload["pr_info"] == {"number": 7}
+        assert payload["blocker"]["reason"] == UNEXPECTED_ERROR
+        assert load_dev_queue().tasks[0].status is QueueItemStatus.PENDING
+
+    def test_a_fault_without_extras_adds_no_key(
+        self, tmp_config_dir: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        _seed_session("sid-g")
+
+        def _boom() -> None:
+            message = "io"
+            raise OSError(message)
+
+        with patch.object(
+            codex_stage_completion, "complete_session_through_door"
+        ) as door:
+            self._guard(make_git_repo("wt-guard"), _boom)
+
+        (_sid, payload), _kwargs = door.call_args
+        assert set(payload) == set(AutoDevResult.model_fields)
 
     def test_other_exceptions_propagate_and_still_clear_the_marker(
         self, tmp_config_dir: Path, tmp_path: Path
