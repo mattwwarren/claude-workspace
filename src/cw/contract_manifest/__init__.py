@@ -101,6 +101,7 @@ from cw.contract_manifest._models import (
 from cw.contract_manifest._refs import Resolver, make_resolver
 from cw.contract_manifest._render import (
     CLAUDE_ONLY_DENYLIST,
+    TICKET_SNAPSHOT_STEP,
     NeutralBlock,
     RenderError,
     UnsupportedBackendError,
@@ -135,6 +136,7 @@ __all__ = [
     "STRICT_RANGE_TAG",
     "STRICT_TAG",
     "TAG_SHAPED",
+    "TICKET_SNAPSHOT_STEP",
     "TODO_CELL",
     "BackendDisposition",
     "Cell",

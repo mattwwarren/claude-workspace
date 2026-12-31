@@ -9,6 +9,7 @@ failure is a blocked result; none records an event.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from pathlib import Path
@@ -33,6 +34,7 @@ from cw.codex_review._shard_run import ShardedRun
 from cw.codex_runner import CodexRunResult
 from cw.events import read_events
 from cw.exceptions import CwError
+from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.models.engine_round import EngineRoundInput
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.review_engine.constants import (
@@ -220,7 +222,7 @@ class TestPass:
         assert checkpoint.basis.mode == "delta"
         assert checkpoint.basis.prior_head == engine_repo.head
         assert second.prepared is not None
-        assert second.prepared.delta_changed_files == {"src/b.py"}
+        assert second.prepared.delta_changed_files == frozenset({"src/b.py"})
 
         path = round_input_path(engine_paths(moved.worktree, "next").round_dir)
         prepared = EngineRoundInput.model_validate_json(path.read_bytes())
@@ -1027,3 +1029,121 @@ class TestPromptTooLarge:
 
         assert raised.value.max_chars == 10
         assert _stdins(runner) == []
+
+
+class TestRoleStream:
+    """#4603: a failed engine role turn keeps its redacted event stream."""
+
+    @staticmethod
+    def _streams() -> list[Path]:
+        return sorted(diagnostics_bundle_dir("s-engine").glob("*-stream.jsonl"))
+
+    @pytest.mark.parametrize(
+        ("reply", "category"),
+        [
+            (
+                CodexRunResult(-1, "", "", timed_out=True, partial_stdout="kept\n"),
+                "timeout",
+            ),
+            (CodexRunResult(1, "kept\n", "boom"), "nonzero_exit"),
+            (
+                CodexRunResult(0, "kept\n", "", output_file_content="{not json"),
+                "invalid_json",
+            ),
+        ],
+        ids=["timeout", "nonzero", "invalid-json"],
+    )
+    def test_a_failed_role_keeps_its_stream(
+        self, engine_repo: EngineRepo, reply: CodexRunResult, category: str
+    ) -> None:
+        run_pass(engine_repo, engine_runner(security=reply))
+
+        (stream,) = self._streams()
+        assert stream.name.startswith(f"security-{category}-")
+        assert stream.read_text(encoding="utf-8") == "kept"
+
+    def test_a_secret_line_reaches_neither_bundle_file(
+        self, engine_repo: EngineRepo
+    ) -> None:
+        reply = CodexRunResult(1, "api_key = hunter2\nkept\n", "boom")
+
+        run_pass(engine_repo, engine_runner(security=reply))
+
+        (stream,) = self._streams()
+        bundle = stream.with_name(stream.name.replace("-stream.jsonl", ".json"))
+        for path in (stream, bundle):
+            text = path.read_text(encoding="utf-8")
+            assert "kept" in text
+            assert "hunter2" not in text
+
+    def test_a_refused_role_keeps_its_stream(self, engine_repo: EngineRepo) -> None:
+        def _edits(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+            (engine_repo.worktree / "src" / "a.py").write_text("x = 2\n")
+            return dataclasses.replace(_ok_result("security"), stdout="kept\n")
+
+        run_pass(engine_repo, engine_runner(security=_edits))
+
+        (stream,) = self._streams()
+        assert stream.name.startswith("security-runtime_error-")
+
+    def test_good_roles_keep_none(self, engine_repo: EngineRepo) -> None:
+        reply = dataclasses.replace(_ok_result("security"), stdout="{}\n")
+
+        outcome = run_pass(engine_repo, engine_runner(security=reply))
+
+        assert outcome.result.status == "stage_complete"
+        assert self._streams() == []
+
+
+class TestAggregatorStream:
+    """#4603: a failed aggregation turn keeps its redacted event stream."""
+
+    @staticmethod
+    def _streams() -> list[str]:
+        bundle = diagnostics_bundle_dir("s-engine")
+        return sorted(path.name for path in bundle.glob("*-stream.jsonl"))
+
+    @pytest.mark.parametrize(
+        ("reply", "category"),
+        [
+            (CodexRunResult(2, "{}\n", "boom"), "nonzero_exit"),
+            (CodexRunResult(0, "{}\n", ""), "missing_output"),
+            (
+                CodexRunResult(0, "{}\n", "", output_file_content="{nope"),
+                "schema_mismatch",
+            ),
+            (
+                dataclasses.replace(_aggregation(coverage="PARTIAL"), stdout="{}\n"),
+                "schema_mismatch",
+            ),
+        ],
+        ids=["nonzero", "missing", "invalid", "partial"],
+    )
+    def test_a_failed_aggregation_keeps_its_stream(
+        self, engine_repo: EngineRepo, reply: CodexRunResult, category: str
+    ) -> None:
+        outcome = run_pass(engine_repo, engine_runner(aggregation=reply))
+
+        assert outcome.result.status == "blocked"
+        (name,) = self._streams()
+        assert name.startswith(f"engine-aggregator-{category}-")
+
+    def test_a_refused_aggregation_keeps_its_stream(
+        self, engine_repo: EngineRepo
+    ) -> None:
+        def _edits(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+            (engine_repo.worktree / "src" / "a.py").write_text("x = 2\n")
+            return dataclasses.replace(_aggregation(), stdout="{}\n")
+
+        run_pass(engine_repo, engine_runner(aggregation=_edits))
+
+        (name,) = self._streams()
+        assert name.startswith("engine-aggregator-runtime_error-")
+
+    def test_a_good_aggregation_keeps_none(self, engine_repo: EngineRepo) -> None:
+        reply = dataclasses.replace(_aggregation(), stdout="{}\n")
+
+        outcome = run_pass(engine_repo, engine_runner(aggregation=reply))
+
+        assert outcome.result.status == "stage_complete"
+        assert self._streams() == []

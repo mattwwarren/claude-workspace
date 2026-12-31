@@ -25,8 +25,8 @@ from cw.codex_fix_loop import (
     review_pass,
     run_review_with_fix_loop,
 )
-from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
 from cw.codex_fix_loop.convergence import _open_finding_key, _track_open_findings
+from cw.codex_fix_loop.divergence import initial_divergence_state
 from cw.codex_fix_loop.park import _ESCALATE_AT_CYCLE
 from cw.codex_fix_loop.snapshot import _verdict_snapshot_filename
 from cw.codex_review import (
@@ -51,6 +51,7 @@ from cw.codex_review import (
 )
 from cw.codex_review import _roles as codex_roles
 from cw.codex_review import core as codex_review_core
+from cw.codex_review._context.core import _prepare_review_pass
 from cw.codex_review._engine_round import EngineRoundSpec
 from cw.codex_runner import CodexRunResult
 from cw.codex_usage import UsageAccumulator
@@ -58,6 +59,7 @@ from cw.dev_queue.review_records import record_finding_dispositions
 from cw.events import read_events
 from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.gh import AGENT_COMMENT_MARKER
+from cw.gh.issues import RESOLUTIONS_MARKER
 from cw.models import Stage, TicketTask
 from cw.models.enums import OrchestratorEventType
 from cw.models.operator_constraint import OperatorConstraint
@@ -108,6 +110,7 @@ if TYPE_CHECKING:
 
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_fix_loop.constraints import OperatorConstraints
+    from cw.codex_fix_loop.convergence import _OpenFindingKey
     from cw.codex_runner import CodexRunner
     from cw.review_findings import ReviewerFindingsDocument
     from tests._codex_review_helpers import ServedSnapshot
@@ -305,7 +308,11 @@ def _run_loop(
     extra: dict[str, object] = dict(guard_kwargs)
     if stall_cycles is not None:
         extra["stall_cycles"] = stall_cycles
-    return run_review_with_fix_loop(
+    # Typed loosely: **extra is forwarded to whichever parameter it names.
+    loop: Callable[..., tuple[AutoDevResult, ReviewVerdict | None]] = (
+        run_review_with_fix_loop
+    )
+    return loop(
         runner=runner,
         task=task if task is not None else _task(),
         worktree=worktree,
@@ -320,6 +327,12 @@ def _run_loop(
         disposition_drift_check_enabled=disposition_drift_check_enabled,
         **extra,
     )
+
+
+# For the tests that splat a dict[str, object] of knobs into _run_loop.
+_run_loop_with_knobs: Callable[..., tuple[AutoDevResult, ReviewVerdict | None]] = (
+    _run_loop
+)
 
 
 def _editor(
@@ -498,7 +511,9 @@ class TestFixCycleFloor:
             lambda **_k: (clean_result, clean_verdict, _stub_prepared()),
         )
         runner = _SequencedRunner([CodexRunResult(returncode=0, stdout="", stderr="")])
-        _run_loop(runner, worktree, session_id="s-prompt-limit", **limit_kwargs)
+        _run_loop_with_knobs(
+            runner, worktree, session_id="s-prompt-limit", **limit_kwargs
+        )
 
         [kwargs] = captured
         assert kwargs["max_prompt_chars"] == expected
@@ -962,8 +977,9 @@ class TestFixInvocation:
 
 
 def _track_cycle0(
-    open_findings: dict[object, AcceptedFinding], accepted: list[AcceptedFinding]
-) -> dict[object, AcceptedFinding]:
+    open_findings: dict[_OpenFindingKey, AcceptedFinding],
+    accepted: list[AcceptedFinding],
+) -> dict[_OpenFindingKey, AcceptedFinding]:
     """`_track_open_findings` on the cycle-0 (no-delta) seeding path (#1837)."""
     return _track_open_findings(
         open_findings,
@@ -2909,17 +2925,17 @@ class TestRereviewForwardsFindingDispositions:
         seen_tasks: list[TicketTask] = []
         seen_ledgers: list[object] = []
 
-        real_prepare = review_pass._prepare_review_pass
+        real_prepare: Callable[..., object] = _prepare_review_pass
 
         def _spy_prepare(*args: object, **kwargs: object) -> object:
             seen_tasks.append(args[0])  # type: ignore[arg-type]
-            return real_prepare(*args, **kwargs)  # type: ignore[arg-type]
+            return real_prepare(*args, **kwargs)
 
-        real_synth = review_pass.synthesize_codex_review_result
+        real_synth: Callable[..., object] = synthesize_codex_review_result
 
         def _spy_synth(**kwargs: object) -> object:
             seen_ledgers.append(kwargs.get("finding_dispositions"))
-            return real_synth(**kwargs)  # type: ignore[arg-type]
+            return real_synth(**kwargs)
 
         monkeypatch.setattr(review_pass, "_prepare_review_pass", _spy_prepare)
         monkeypatch.setattr(review_pass, "synthesize_codex_review_result", _spy_synth)
@@ -2928,7 +2944,7 @@ class TestRereviewForwardsFindingDispositions:
         # re-derived MUST_FIX's evidence is genuinely inside this pass's diff
         # and reaches the backstop rather than being mechanically rejected.
         base = _git_sandbox.run("rev-parse", "HEAD~1", cwd=str(worktree)).stdout.strip()
-        result, verdict, prepared = _driver._rereview(
+        result, verdict, prepared = review_pass._rereview(
             runner=_FixLoopRunner([_MF_DOC]),
             task=task,
             worktree=worktree,
@@ -2946,6 +2962,7 @@ class TestRereviewForwardsFindingDispositions:
         # (1) the prepared-pass hop: the running task's ledger went in and came
         # back out on the pass inputs, and reached every reviewer prompt.
         assert len(seen_tasks) == 1
+        assert prepared is not None
         assert seen_tasks[0].finding_dispositions == ledger
         assert prepared.finding_dispositions == ledger
         for role in prepared.roles:
@@ -2978,20 +2995,15 @@ class TestClaimTierGateReachesBothSynthesisHops:
         worktree = _worktree(make_git_repo, f"wt-2210-gate-{claim_tier_enabled}")
         seen: list[object] = []
 
-        real_core_synth: Callable[..., object] = (
-            codex_review_core.synthesize_codex_review_result
-        )
-        real_loop_synth: Callable[..., object] = (
-            review_pass.synthesize_codex_review_result
-        )
+        real_synth: Callable[..., object] = synthesize_codex_review_result
 
         def _spy_core(**kwargs: object) -> object:
             seen.append(kwargs.get("claim_tier_enabled"))
-            return real_core_synth(**kwargs)
+            return real_synth(**kwargs)
 
         def _spy_loop(**kwargs: object) -> object:
             seen.append(kwargs.get("claim_tier_enabled"))
-            return real_loop_synth(**kwargs)
+            return real_synth(**kwargs)
 
         monkeypatch.setattr(
             codex_review_core, "synthesize_codex_review_result", _spy_core
@@ -3031,21 +3043,16 @@ class TestDispositionDriftCheckGateReachesAllSynthesisHops:
         seen: list[object] = []
         rereview_seen: list[object] = []
 
-        real_core_synth: Callable[..., object] = (
-            codex_review_core.synthesize_codex_review_result
-        )
-        real_loop_synth: Callable[..., object] = (
-            review_pass.synthesize_codex_review_result
-        )
-        real_rereview: Callable[..., object] = _driver._rereview
+        real_synth: Callable[..., object] = synthesize_codex_review_result
+        real_rereview: Callable[..., object] = review_pass._rereview
 
         def _spy_core(**kwargs: object) -> object:
             seen.append(kwargs.get("disposition_drift_check_enabled"))
-            return real_core_synth(**kwargs)
+            return real_synth(**kwargs)
 
         def _spy_loop(**kwargs: object) -> object:
             seen.append(kwargs.get("disposition_drift_check_enabled"))
-            return real_loop_synth(**kwargs)
+            return real_synth(**kwargs)
 
         def _spy_rereview(**kwargs: object) -> object:
             rereview_seen.append(kwargs.get("disposition_drift_check_enabled"))
@@ -4115,8 +4122,8 @@ def test_driver_threads_stall_and_budget_to_state(
     worktree = _worktree(make_git_repo, "wt-thread-knobs")
     start = git_in(worktree, "rev-parse", "HEAD")
     seen: dict[str, object] = {}
-    real_cycle = _driver._run_fix_and_commit
-    real_state = _driver.initial_divergence_state
+    real_cycle: Callable[..., object] = commit._run_fix_and_commit
+    real_state: Callable[..., object] = initial_divergence_state
 
     def _spy_cycle(**kwargs: object) -> object:
         seen.update(kwargs)
@@ -4154,7 +4161,7 @@ def test_driver_threads_tolerated_to_the_cycle(
     """#3693: the driver hands the operator's tolerated paths to every cycle."""
     worktree = _worktree(make_git_repo, "wt-thread-tolerated")
     seen: dict[str, object] = {}
-    real_cycle = _driver._run_fix_and_commit
+    real_cycle: Callable[..., object] = commit._run_fix_and_commit
 
     def _spy_cycle(**kwargs: object) -> object:
         seen.update(kwargs)
@@ -4200,7 +4207,7 @@ def test_driver_defaults_tolerated_to_the_empty_set(
 ) -> None:
     worktree = _worktree(make_git_repo, "wt-thread-tolerated-none")
     seen: dict[str, object] = {}
-    real_cycle = _driver._run_fix_and_commit
+    real_cycle: Callable[..., object] = commit._run_fix_and_commit
 
     def _spy_cycle(**kwargs: object) -> object:
         seen.update(kwargs)
@@ -4222,7 +4229,7 @@ class TestSeedFindings:
     def _spy_rereview(self, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
         """Record each re-review's ``prior_open_findings`` summaries."""
         seen: list[list[str]] = []
-        real = _driver._rereview
+        real: Callable[..., object] = review_pass._rereview
 
         def _spy(**kwargs: object) -> object:
             prior = kwargs["prior_open_findings"]
@@ -4401,8 +4408,8 @@ def test_no_observer_forwards_no_settled_suppression(
     """Blocking mode: cycle 0 and every re-review get ``settled_suppression=None``."""
     worktree = _worktree(make_git_repo, "wt-no-suppression")
     seen: list[tuple[str, object]] = []
-    real_review = review_pass.run_review
-    real_rereview = _driver._rereview
+    real_review: Callable[..., object] = run_review
+    real_rereview: Callable[..., object] = review_pass._rereview
 
     def _spy_review(**kwargs: object) -> object:
         seen.append(("review", kwargs["settled_suppression"]))
@@ -4492,7 +4499,7 @@ def _iterate(
     extra: dict[str, object] = {"seed_findings": seed_findings or ()}
     if run_growth is not None:
         extra["run_growth"] = run_growth
-    out, _ = _run_loop(
+    out, _ = _run_loop_with_knobs(
         runner,
         worktree,
         session_id=f"s-run-growth-{iteration}",
@@ -4600,7 +4607,7 @@ class TestEngineThreadedThroughTheLoop:
         monkeypatch.setattr("cw.codex_fix_loop._driver._review_cycle_zero", _cycle_zero)
         monkeypatch.setattr("cw.codex_fix_loop._driver._rereview", _rereview)
         runner = _SequencedRunner([CodexRunResult(returncode=0, stdout="", stderr="")])
-        _run_loop(runner, worktree, session_id=f"s-{name}", **loop_kwargs)
+        _run_loop_with_knobs(runner, worktree, session_id=f"s-{name}", **loop_kwargs)
         return seen
 
     def test_the_engine_reaches_cycle_zero_and_the_rereview(
@@ -4663,12 +4670,14 @@ class TestDriverSurfaceAfterReviewPassSplit:
             "run_review_with_fix_loop",
         }
         assert package.run_review_with_fix_loop is _driver.run_review_with_fix_loop
-        assert package.FIX_CYCLE_FLOOR_SECONDS is _driver.FIX_CYCLE_FLOOR_SECONDS
+        assert (
+            package.FIX_CYCLE_FLOOR_SECONDS is vars(_driver)["FIX_CYCLE_FLOOR_SECONDS"]
+        )
         assert package._MAX_FIX_CYCLES is _driver._MAX_FIX_CYCLES
 
     def test_review_pass_functions_live_in_review_pass(self) -> None:
-        assert _driver._rereview is review_pass._rereview
-        assert _driver._review_cycle_zero is review_pass._review_cycle_zero
+        assert vars(_driver)["_rereview"] is review_pass._rereview
+        assert vars(_driver)["_review_cycle_zero"] is review_pass._review_cycle_zero
         assert review_pass._rereview.__module__ == "cw.codex_fix_loop.review_pass"
 
 
@@ -4715,7 +4724,7 @@ class TestOperatorConstraintsSourceStamp:
         worktree = _worktree(make_git_repo, "wt-src-clean")
         served = _serve_comments(
             monkeypatch,
-            _observed_comments() if comments == "observed" else comments,
+            _observed_comments() if isinstance(comments, str) else comments,
             github=github,
         )
         runner = _FixLoopRunner([_MF_DOC, _CLEAN_DOC])

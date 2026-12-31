@@ -12,13 +12,14 @@ import dataclasses
 import logging
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import pytest
 
 from cw.codex_review._roles import _role_message_detail
 from cw.codex_runner import _AUDIT_ARGV_FLAGS, CodexRunResult
 from cw.codex_usage import UsageAccumulator
+from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.models.review_engine_summary import REVIEW_ENGINE_SUMMARY_SCHEMA_VERSION
 from cw.models.usage import UsageStage
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
@@ -443,3 +444,55 @@ def test_scratch_requires_verified_git_metadata(tmp_path: Path) -> None:
     from cw.codex_review._engine_turn import _private_scratch
 
     assert _private_scratch(tmp_path) is None
+
+
+class TestTurnStream:
+    """#4603: a failed engine turn keeps its redacted event stream."""
+
+    _STREAM = '{"type":"thread.started","thread_id":"t-engine"}\n'
+
+    @staticmethod
+    def _streams() -> list[str]:
+        bundle = diagnostics_bundle_dir("s-engine")
+        return sorted(path.name for path in bundle.glob("*-stream.jsonl"))
+
+    def _streaming(
+        self, repo: EngineRepo, *args: Any, **kwargs: Any
+    ) -> Callable[[list[str], str | None], CodexRunResult]:
+        reply = _turn(repo, *args, **kwargs)
+        return lambda argv, stdin: dataclasses.replace(
+            reply(argv, stdin), stdout=self._STREAM
+        )
+
+    @pytest.mark.parametrize(
+        ("kwargs", "category"),
+        [
+            ({"exit_code": 1}, "nonzero_exit"),
+            ({"skip": True}, "missing_output"),
+            (
+                {"summary": make_summary([_MUST_FIX], verdict="PASS")},
+                "missing_output",
+            ),
+            ({"mutate": True}, "runtime_error"),
+        ],
+        ids=["nonzero", "no-summary", "invalid-summary", "refused"],
+    )
+    def test_a_failed_turn_keeps_its_stream(
+        self, skill_repo: EngineRepo, kwargs: dict[str, Any], category: str
+    ) -> None:
+        outcome = run_pass(skill_repo, _runner(self._streaming(skill_repo, **kwargs)))
+
+        assert outcome.result.status == "blocked"
+        (name,) = self._streams()
+        assert name.startswith(f"engine-turn-{category}-")
+
+    def test_a_usage_limit_keeps_its_stream(self, skill_repo: EngineRepo) -> None:
+        run_pass(skill_repo, _runner(usage_limit_result()))
+
+        assert len(self._streams()) == 1
+
+    def test_a_good_turn_keeps_none(self, skill_repo: EngineRepo) -> None:
+        outcome = run_pass(skill_repo, _runner(self._streaming(skill_repo)))
+
+        assert outcome.result.status == "stage_complete"
+        assert self._streams() == []

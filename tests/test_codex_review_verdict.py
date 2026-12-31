@@ -17,6 +17,7 @@ import pytest
 import cw
 from cw.auto_dev_result import (
     AgentHealthEntry,
+    Blocker,
     OperatorConstraintsSource,
     Review,
     StageReached,
@@ -75,6 +76,7 @@ from cw.review_findings import (
     AgentSpecStatus,
     RejectedFinding,
     ReviewConfigStatus,
+    ReviewerFindingsDocument,
     ReviewerRunFailure,
     ReviewerRunRecord,
     ReviewVerdict,
@@ -5119,3 +5121,62 @@ class TestOperatorConstraintsSourceRender:
         )
 
         assert "operator_constraints_source" not in payload["verdict"]["review"]
+
+
+class TestTicketNotReadable:
+    """#4603: a review session that could not read the ticket."""
+
+    _TICKET = ReviewerRunFailure(
+        role="Test Reviewer", reason="plan_missing_context", detail="gh: 401"
+    )
+
+    def _synthesize(
+        self,
+        worktree: Path,
+        *failures: ReviewerRunFailure,
+        documents: list[ReviewerFindingsDocument] | None = None,
+    ) -> Blocker:
+        result, _verdict = synthesize_codex_review_result(
+            task=_task(),
+            worktree=worktree,
+            documents=documents or [],
+            failures=[self._TICKET, *failures],
+            diff=_make_diff(),
+            reviewed_sha="sha",
+            session_id="s-synth",
+            default_branch="main",
+            fix_loop_enabled=False,
+        )
+        assert result.blocker is not None
+        return result.blocker
+
+    def test_with_no_documents_it_blocks_plan_missing_context(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        blocker = self._synthesize(make_git_repo("wt-synth-ticket"))
+
+        assert blocker.reason == "plan_missing_context"
+        pointer = render_bundle_path("s-synth")
+        assert blocker.details == f"gh: 401 [diagnostics: {pointer}]"
+
+    @pytest.mark.parametrize("reason", [READ_ONLY_ROLE_WROTE, "codex_usage_limit"])
+    def test_a_refusal_and_a_usage_limit_win(
+        self, make_git_repo: Callable[[str], Path], reason: str
+    ) -> None:
+        other = ReviewerRunFailure(role="R", reason=reason, detail="d")
+
+        blocker = self._synthesize(make_git_repo(f"wt-synth-ticket-{reason}"), other)
+
+        assert blocker.reason == reason
+
+    def test_with_a_document_the_round_is_partial(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        document = _make_reviewer_doc(reviewer_role="Code Quality Reviewer")
+
+        blocker = self._synthesize(
+            make_git_repo("wt-synth-ticket-doc"), documents=[document]
+        )
+
+        assert blocker.reason == "codex_review_partial"
+        assert "gh: 401" in blocker.details

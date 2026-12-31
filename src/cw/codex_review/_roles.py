@@ -40,8 +40,10 @@ from cw.codex_review._const import (
 )
 from cw.codex_review._context import _parse_reviewer_document
 from cw.codex_review._role_persist import (
+    StreamKeepingRunner,
     _persist_codex_role_diagnostics,
     _persist_codex_role_document,
+    persist_turn_stream,
 )
 from cw.codex_review._turn_errors import (
     _is_codex_usage_limit_error,
@@ -294,21 +296,43 @@ def _refined_nonzero_reason(result: CodexRunResult) -> tuple[str | None, str]:
     return None, _role_message_detail(result)
 
 
-def _process_failure_reason(result: CodexRunResult) -> str:
-    """The failure reason of a timed-out or non-zero codex *result*.
+def _process_failure(
+    result: CodexRunResult,
+) -> tuple[ExecutorFailureCategory, str, str]:
+    """The ``(category, reason, detail)`` of a failed codex *result*.
 
     Classify, map through ``_CATEGORY_TO_REASON``, then refine a
-    ``nonzero_exit`` to a usage-limit, capacity or input-too-large reason.
-    Shared by the engine aggregation turn and the one-turn engine round;
-    :func:`_run_codex_role` keeps its own sequence because it also needs the
-    category and the detail.
+    ``nonzero_exit`` to a usage-limit, capacity or input-too-large reason
+    (#1836, #2864). Only the reason is refined: the category stays
+    ``nonzero_exit``, so the shared ``ExecutorFailureCategory`` taxonomy and the
+    diagnostics bundle keyed by it are untouched.
     """
     category = _classify_codex_failure(result)
     reason = _CATEGORY_TO_REASON[category]
     if category == "nonzero_exit":
-        refined, _ = _refined_nonzero_reason(result)
-        reason = refined or reason
-    return reason
+        refined, detail = _refined_nonzero_reason(result)
+        return category, refined or reason, detail
+    detail = _role_message_detail(result) if category == "timeout" else ""
+    return category, reason, detail
+
+
+def stream_failure_category(result: CodexRunResult) -> ExecutorFailureCategory:
+    """The bundle category of a one-turn round that failed (#4603).
+
+    A turn that exited cleanly failed on what it left behind: no ``-o`` file is
+    ``missing_output``, an unusable one ``schema_mismatch``.
+    """
+    if result.timed_out or result.returncode != 0:
+        return _classify_codex_failure(result)
+    return "missing_output" if result.output_file_content is None else "schema_mismatch"
+
+
+def _process_failure_reason(result: CodexRunResult) -> str:
+    """The failure reason of a timed-out or non-zero codex *result*.
+
+    Shared by the engine aggregation turn and the one-turn engine round.
+    """
+    return _process_failure(result)[1]
 
 
 def _run_codex_with_audit_degrade(
@@ -380,6 +404,7 @@ def _run_codex_role(
     persist: _DocumentPersister | None = None,
     on_failed_output: Callable[[str | None], None] | None = None,
     owner: TurnOwner,
+    keep_stream: bool = False,
 ) -> tuple[
     ReviewerFindingsDocument | None,
     ReviewerRunFailure | None,
@@ -402,6 +427,9 @@ def _run_codex_role(
     passed the guard and still failed, for a caller that must read something
     about what the turn did. It never changes the failure, and nothing here
     parses or persists that content. ``None``: the content is not read.
+
+    *keep_stream* (#4603), set on a repo review engine's role turns, also keeps
+    a failed or refused turn's event stream in the diagnostics dir.
 
     ``rejected`` (#2029) holds the ``findings[]`` items that could not become a
     :class:`Finding`, rescued out so their siblings survive; it is empty on
@@ -447,10 +475,11 @@ def _run_codex_role(
         schema_path=schema_path,
         output_path=output_path,
     )
+    keeper = StreamKeepingRunner(runner) if keep_stream else None
     start = time.monotonic()
     try:
         result, argv = _run_codex_with_audit_degrade(
-            runner,
+            keeper or runner,
             worktree,
             argv,
             timeout_seconds,
@@ -458,6 +487,13 @@ def _run_codex_role(
             guard=owner.guard(worktree, role),
         )
     except ReadOnlyTurnRefusedError as exc:
+        if keeper is not None and keeper.kept is not None:
+            persist_turn_stream(
+                session_id=session_id,
+                role=role,
+                category="runtime_error",
+                turn=keeper.kept,
+            )
         return _guard_refusal(role, exc, time.monotonic() - start)
     # Exactly two time.monotonic() reads per call, retry or not (a retry is a
     # second subprocess, not a second clock read) — so *duration* is total wall
@@ -489,17 +525,7 @@ def _run_codex_role(
 
     if on_failed_output is not None:
         on_failed_output(result.output_file_content)
-    category = _classify_codex_failure(result)
-    reason = _CATEGORY_TO_REASON[category]
-    detail = ""
-    if category == "nonzero_exit":
-        # #1836, #2864: override the coarse reason only. *category* stays
-        # "nonzero_exit" so the shared ExecutorFailureCategory taxonomy (and
-        # the diagnostics bundle keyed by it) is untouched.
-        refined, detail = _refined_nonzero_reason(result)
-        reason = refined or reason
-    elif category == "timeout":
-        detail = _role_message_detail(result)
+    category, reason, detail = _process_failure(result)
     # #2029: only a schema mismatch had a readable payload to lose findings
     # from. A timeout or spawn error produced no output document at all, so
     # "nothing to tally" and "tallied nothing" stay distinguishable.
@@ -518,6 +544,7 @@ def _run_codex_role(
         duration_seconds=duration,
         schema_path=schema_path,
         output_path=output_path,
+        keep_stream=keep_stream,
     )
     return (
         None,
@@ -577,6 +604,7 @@ def run_codex_roles(
     persist: _DocumentPersister | None = None,
     on_failed_output: Callable[[str | None], None] | None = None,
     owner: TurnOwner,
+    keep_stream: bool = False,
 ) -> tuple[
     list[ReviewerFindingsDocument],
     list[ReviewerRunFailure],
@@ -612,6 +640,8 @@ def run_codex_roles(
     call; the codex Plan Reviewer station runs one role per call for that
     reason.
 
+    *keep_stream* (#4603) is forwarded to every role the same way.
+
     *owner* (#4249) guards every role's turn. After the first
     ``read_only_role_wrote`` failure no further role starts (R3).
     """
@@ -645,6 +675,7 @@ def run_codex_roles(
                 persist=persist,
                 on_failed_output=on_failed_output,
                 owner=owner,
+                keep_stream=keep_stream,
             )
             metrics_by_role[role] = metrics
             pre_validation_rejected.extend(rejected)

@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from cw.executor_diagnostics import (
     _CLEANUP_MIN_INTERVAL_SECONDS,
     _EXCERPT_LIMIT,
+    _STREAM_LIMIT,
     ExecutorFailure,
     _bounded,
     build_executor_failure,
@@ -25,7 +26,7 @@ from cw.executor_diagnostics import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 
@@ -364,8 +365,10 @@ def test_persist_diagnostics_bundle_filename_derives_from_category_and_timestamp
     )
     stem = _stem("aider", failure)
     assert (bundle / f"{stem}.json").exists()
+    # Typed loosely: a checked call could not pass the removed kwarg.
+    untyped_call: Callable[..., object] = persist_diagnostics_bundle
     with pytest.raises(TypeError):
-        persist_diagnostics_bundle(
+        untyped_call(
             session_id="sess-stem",
             role_slug="aider",
             reason="nonzero_exit",
@@ -700,3 +703,42 @@ def test_cleanup_expired_diagnostics_survives_sentinel_touch_failure(
 def test_persist_uses_shutil_copy2(tmp_config_dir: Path) -> None:
     """Guard that shutil is imported at module scope (monkeypatch target)."""
     assert hasattr(shutil, "copy2")
+
+
+def _persist_stream(stream: str | None) -> list[Path]:
+    bundle = persist_diagnostics_bundle(
+        session_id="sess1234",
+        role_slug="codex-review-session",
+        failure=_make_failure(),
+        stream=stream,
+    )
+    return list(bundle.glob("*-stream.jsonl"))
+
+
+def test_the_stream_sidecar_is_redacted_and_withheld(tmp_config_dir: Path) -> None:
+    """#4603: a token is redacted; a line assigning a secret goes whole."""
+    token = "ghp_" + "a" * 36
+    stream = f'{{"text":"used {token}"}}\n{{"text":"api_key = hunter2 kept?"}}\nlast'
+
+    (path,) = _persist_stream(stream)
+
+    failure = _make_failure()
+    assert path.name == f"{_stem('codex-review-session', failure)}-stream.jsonl"
+    text = path.read_text(encoding="utf-8")
+    assert "used <redacted>" in text
+    assert "hunter2" not in text
+    assert "kept?" not in text
+    assert text.endswith("last")
+
+
+def test_the_stream_sidecar_keeps_a_bounded_tail(tmp_config_dir: Path) -> None:
+    (path,) = _persist_stream("x" * _STREAM_LIMIT + "the end")
+
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("...[truncated, 7 chars omitted]...")
+    assert text.endswith("the end")
+
+
+@pytest.mark.parametrize("stream", [None, ""])
+def test_no_stream_writes_no_sidecar(tmp_config_dir: Path, stream: str | None) -> None:
+    assert _persist_stream(stream) == []

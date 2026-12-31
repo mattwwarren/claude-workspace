@@ -148,6 +148,7 @@ from cw.codex_review._roles import (
     _slug,
     run_codex_roles,
 )
+from cw.codex_review._session_round import SessionRound
 from cw.codex_review._shard import INPUT_TOO_LARGE_CAUSE, ReviewInputTooLargeError
 from cw.codex_review._turn_errors import (
     TurnFailure,
@@ -229,6 +230,7 @@ __all__ = [
     "_TRANSIENT_FAILURE_REASONS",
     "ReviewConfigSource",
     "ReviewInputTooLargeError",
+    "SessionRound",
     "TurnFailure",
     "_AgentSpecResolution",
     "_FileCategories",

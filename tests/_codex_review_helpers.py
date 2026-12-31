@@ -36,7 +36,15 @@ from cw.codex_runner import CodexRunResult
 from cw.config import save_state
 from cw.dev_queue import save_dev_queue
 from cw.gh import is_agent_authored
-from cw.models import CwState, DevQueueStore, QueueItemStatus, Stage, TicketTask
+from cw.models import (
+    DEFAULT_LANE,
+    CwState,
+    DevQueueStore,
+    LaneConfig,
+    QueueItemStatus,
+    Stage,
+    TicketTask,
+)
 from cw.read_only_guard import TurnOwner
 from cw.review_findings import AcceptedFinding, CapturedDiff, ReviewVerdict
 from cw.stage_verification.baseline import CycleBaseline, cycle_touched_paths
@@ -1007,6 +1015,7 @@ def seed_codex_stage_run(
     session_id: str = "sess-1",
     lane: str | None = None,
     task_updates: Mapping[str, object] | None = None,
+    per_role: bool = False,
 ) -> None:
     """Seed a Session + a matching RUNNING dev-queue row at *stage*, plus clients.yaml.
 
@@ -1014,8 +1023,12 @@ def seed_codex_stage_run(
     still request ``tmp_config_dir`` (the isolation the writes land in).
     *task_updates* are applied to the row with ``model_copy`` (e.g. a PLAN
     flow stamping ``plan_approved_at`` / ``plan_approved_fingerprint``).
+    *per_role* keeps the row's lane on the per-role review round (#4603).
     """
-    write_clients_yaml(ClientSpec(client_name, str(worktree)))
+    lanes = [LaneConfig(name=lane or DEFAULT_LANE, codex_review_per_role=True)]
+    write_clients_yaml(
+        ClientSpec(client_name, str(worktree), lanes=lanes if per_role else ())
+    )
     save_state(
         CwState(
             sessions=[

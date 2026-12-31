@@ -7,9 +7,12 @@ and the consumers that used to import the heavy thread module now import the lea
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from cw import codex_background, codex_lane_config
+from cw.models import ClientConfig, LaneConfig, Stage, TicketTask
 from cw.reconcile import codex_boot, local
 
 # Names ``codex_background`` still exposes: imported for use there or re-exported
@@ -34,15 +37,33 @@ def test_moved_name_is_same_object_on_both_modules(name: str) -> None:
 
 
 def test_consumers_import_the_leaf_module() -> None:
-    assert (
-        codex_boot._resolve_codex_fix_loop_enabled
-        is codex_lane_config._resolve_codex_fix_loop_enabled
-    )
-    assert (
-        local._resolve_codex_fix_loop_enabled
-        is codex_lane_config._resolve_codex_fix_loop_enabled
-    )
+    name = "_resolve_codex_fix_loop_enabled"
+    for consumer in (codex_boot, local):
+        assert getattr(consumer, name) is getattr(codex_lane_config, name)
 
 
 def test_leaf_module_is_listed_in_its_own_all() -> None:
     assert "_resolve_codex_fix_loop_enabled" in codex_lane_config.__all__
+
+
+@pytest.mark.parametrize(
+    ("lane", "value", "expected"),
+    [
+        ("default", None, False),
+        ("default", False, False),
+        ("default", True, True),
+        ("other", True, False),
+    ],
+    ids=["unset", "false", "true", "another-lane"],
+)
+def test_per_role_review_is_a_lane_setting_only(
+    lane: str, value: bool | None, expected: bool
+) -> None:
+    """#4603: one session per round unless the task's own lane opts out."""
+    client = ClientConfig(
+        name="test",
+        workspace_path=Path("/unused"),
+        lanes=[LaneConfig(name=lane, codex_review_per_role=value)],
+    )
+    task = TicketTask(ticket_id="T-1", client="test", stage=Stage.REVIEW)
+    assert codex_lane_config._resolve_codex_review_per_role(client, task) is expected

@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING
 from cw._git import capture_head_sha
 from cw.auto_dev_result import AutoDevResult
 from cw.claude_review import RealClaudeRunner
+from cw.codex_background_session import loop_snapshot_context, session_round_for
 from cw.codex_background_types import LoopKwargs, ReviewOutcome
 from cw.codex_clean_confirm import apply_clean_confirm, resume_pending_confirm
 from cw.codex_confirm_feedback import (
@@ -56,6 +57,7 @@ from cw.codex_lane_config import (
     _resolve_disposition_drift_check_enabled,
 )
 from cw.codex_loop_rounds import LoopRoundRecorder, loop_round_recorder
+from cw.codex_plan._turn_io import TurnLog
 from cw.codex_review import (
     CODEX_MAX_PROMPT_CHARS,
     CODEX_REVIEWER_LABEL,
@@ -101,6 +103,7 @@ if TYPE_CHECKING:
 
     from cw.codex_clean_confirm import CleanConfirmOutcome
     from cw.codex_confirm_feedback import ConfirmFeedback
+    from cw.codex_review import SessionRound
     from cw.codex_runner import CodexRunner
     from cw.models import ClientConfig, TicketTask
     from cw.review_findings import AcceptedFinding, ReviewVerdict
@@ -436,6 +439,7 @@ def _review_and_confirm(
     sid: str,
     config_model: str | None,
     config_reasoning_effort: str | None,
+    posts: TurnLog,
 ) -> ReviewOutcome:
     """Step 3: codex review + fix loop (#1392), then the clean-mode gate (#2791).
 
@@ -447,6 +451,10 @@ def _review_and_confirm(
     path a dirty Claude confirm re-enters the loop with its findings as seeds
     (#2807, :func:`_loop_with_feedback`) unless ``review.confirm_reentry`` is
     off.
+
+    Unless its lane is per-role or runs an engine, the loop runs one codex session
+    per round (#4603): the session posts its findings, *posts* collects the
+    comment ids, and cw posts only a Claude-built verdict.
     """
     config = load_effective_config()
     fix_loop_enabled = _resolve_codex_fix_loop_enabled(client, task, config)
@@ -469,6 +477,7 @@ def _review_and_confirm(
     engine = engine_round_spec(client, task, worktree)
     if isinstance(engine, AutoDevResult):  # #3216: refused before any codex call
         return ReviewOutcome(engine, None, False, CODEX_REVIEWER_LABEL)
+    session_round = session_round_for(client, task, engine=engine, posts=posts)
     # #3712: one snapshot context for the whole run; every review pass
     # refreshes the ticket snapshot through it (R10: no per-client toggle, the
     # one-line reversal is dropping ``refresh=True`` here, which also drops the
@@ -505,6 +514,7 @@ def _review_and_confirm(
             verdict=verdict,
             fix_loop_footer=fix_loop_enabled and resumed.fix_loop_footer,
             reviewer_label=resumed.reviewer_label,
+            cw_posts=_cw_posts(session_round, resumed.reviewer_label),
         )
     # #3056: the run-level friction list the post-fix quality gates append to.
     gate_tokens: list[str] = []
@@ -530,13 +540,14 @@ def _review_and_confirm(
         growth_guard_enabled=_resolve_codex_fix_loop_growth_guard_enabled(
             client, task, config
         ),
-        snapshots=snapshots,
+        snapshots=loop_snapshot_context(snapshots, session_round),
         tolerated=tolerated_paths(client),
         # #2867: cycle 0 shards a diff over the codex prompt limit, or parks
         # a diff that cannot be sharded as a non-retryable agent_block.
         max_prompt_chars=CODEX_MAX_PROMPT_CHARS,
         gate_tokens=gate_tokens,
         engine=engine,
+        session_round=session_round,
     )
     run = _ConfirmLoop(
         task=task,
@@ -556,7 +567,91 @@ def _review_and_confirm(
         verdict=gated.verdict,
         fix_loop_footer=fix_loop_enabled and gated.fix_loop_footer,
         reviewer_label=gated.reviewer_label,
+        cw_posts=_cw_posts(session_round, gated.reviewer_label),
     )
+
+
+def _cw_posts(session_round: SessionRound | None, reviewer_label: str) -> bool:
+    """False for a codex-built verdict of a session that posts for itself."""
+    return session_round is None or reviewer_label != CODEX_REVIEWER_LABEL
+
+
+def _record_verdict(
+    *,
+    result: AutoDevResult,
+    verdict: ReviewVerdict | None,
+    task: TicketTask,
+    worktree: Path,
+    client: ClientConfig,
+    sid: str,
+    fix_loop_footer: bool,
+    reviewer_label: str,
+    cw_posts: bool,
+) -> None:
+    """Step 4b: write the verdict to the worktree, then enqueue its comment.
+
+    *verdict* is None only when every reviewer failed (no documents to render).
+    The worktree writes are unconditional; *cw_posts* False (#4603) enqueues
+    nothing, because the review session posted its own findings.
+    """
+    if not cw_posts and (verdict is not None or result.blocker is not None):
+        _log.info(
+            "codex review verdict not posted by cw ticket=%s session=%s",
+            task.ticket_id,
+            sid,
+        )
+    if verdict is not None:
+        # #2791: a Claude-built verdict is titled Claude, and the codex fix
+        # loop's footer never applies to it.
+        review_text = render_verdict_comment(
+            verdict,
+            fix_loop_enabled=fix_loop_footer,
+            reviewer_label=reviewer_label,
+        )
+        # #2095: the durable copy is written first, unconditionally, so a
+        # tracker the daemon cannot post to still leaves a record.
+        artifact_path = _persist_review_verdict(
+            worktree,
+            review_text,
+            ticket_id=task.ticket_id,
+            reviewed_sha=verdict.reviewed_sha,
+        )
+        _persist_structured_review_verdict(worktree, verdict, ticket_id=task.ticket_id)
+        if cw_posts:
+            _post_daemon_verdict_comment(
+                task.ticket_id,
+                review_text,
+                client=client,
+                session_id=sid,
+                kind="verdict",
+                reviewed_sha=verdict.reviewed_sha,
+                artifact_path=artifact_path,
+            )
+    elif result.blocker is not None:
+        # #2280: verdict is None because every reviewer failed -- there is
+        # no ReviewVerdict to render, but result.blocker.details already
+        # carries the per-role "role (reason)" summary
+        # (_format_failures_detail) plus a diagnostics-bundle pointer.
+        # Reused verbatim as both the worktree artifact and the ticket
+        # comment text, mirroring the verdict-present branch's shape.
+        head_sha = capture_head_sha(worktree, strict=False)
+        artifact_path = _persist_unparseable_artifact(
+            worktree,
+            result.blocker,
+            ticket_id=task.ticket_id,
+            reviewed_sha=head_sha,
+            reviewer_label=reviewer_label,
+        )
+        if cw_posts:
+            _post_daemon_verdict_comment(
+                task.ticket_id,
+                result.blocker.details,
+                client=client,
+                session_id=sid,
+                kind="unparseable",
+                reviewed_sha=head_sha or None,
+                artifact_path=artifact_path,
+            )
 
 
 def _run_codex_review_and_complete(
@@ -594,6 +689,8 @@ def _run_codex_review_and_complete(
         if wall_clock_budget_seconds is None
         else time.monotonic() + wall_clock_budget_seconds
     )
+    # #4603: what the review sessions posted, stamped on whatever result lands.
+    posts = TurnLog()
     try:
         # #1742: mark the loop as legitimately busy for the whole review. Set
         # outside any sessions_lock() block, honouring dispatch_state_lock()'s
@@ -601,9 +698,9 @@ def _run_codex_review_and_complete(
         save_stage_blocked_marker(
             client_name=client.name, ticket_id=task.ticket_id, session_id=sid
         )
-        # Step 3: per-role review pass + bounded fix loop (#1392), then the
-        # clean-mode confirm gate (#2791).
-        result, verdict, fix_loop_footer, reviewer_label = _review_and_confirm(
+        # Step 3: review pass + bounded fix loop (#1392), then the clean-mode
+        # confirm gate (#2791).
+        outcome = _review_and_confirm(
             runner=runner,
             task=task,
             worktree=worktree,
@@ -613,12 +710,13 @@ def _run_codex_review_and_complete(
             sid=sid,
             config_model=config_model,
             config_reasoning_effort=config_reasoning_effort,
+            posts=posts,
         )
 
         # #3056: stamp plan_source, fork_point_sha and the fix-loop commits
         # once, here, so FINALIZE reads real values; no lock is held yet.
         result = stamp_stage_facts(
-            result,
+            posts.stamp(outcome.result),
             task=task,
             worktree=worktree,
             base_branch=resolve_base_branch(client, task),
@@ -632,60 +730,18 @@ def _run_codex_review_and_complete(
         complete_session_through_door(sid, payload, usage=usage)
 
         # Step 4b: post the consolidated verdict (best-effort). After Step 4 so
-        # a retry on a persist failure cannot post a duplicate comment. verdict
-        # is None only when every reviewer failed (no documents to render).
-        if verdict is not None:
-            # #2791: a Claude-built verdict is titled Claude, and the codex fix
-            # loop's footer never applies to it.
-            review_text = render_verdict_comment(
-                verdict,
-                fix_loop_enabled=fix_loop_footer,
-                reviewer_label=reviewer_label,
-            )
-            # #2095: the durable copy is written first, unconditionally, so a
-            # tracker the daemon cannot post to still leaves a record.
-            artifact_path = _persist_review_verdict(
-                worktree,
-                review_text,
-                ticket_id=task.ticket_id,
-                reviewed_sha=verdict.reviewed_sha,
-            )
-            _persist_structured_review_verdict(
-                worktree, verdict, ticket_id=task.ticket_id
-            )
-            _post_daemon_verdict_comment(
-                task.ticket_id,
-                review_text,
-                client=client,
-                session_id=sid,
-                kind="verdict",
-                reviewed_sha=verdict.reviewed_sha,
-                artifact_path=artifact_path,
-            )
-        elif result.blocker is not None:
-            # #2280: verdict is None because every reviewer failed -- there is
-            # no ReviewVerdict to render, but result.blocker.details already
-            # carries the per-role "role (reason)" summary
-            # (_format_failures_detail) plus a diagnostics-bundle pointer.
-            # Reused verbatim as both the worktree artifact and the ticket
-            # comment text, mirroring the verdict-present branch's shape.
-            head_sha = capture_head_sha(worktree, strict=False)
-            artifact_path = _persist_unparseable_artifact(
-                worktree,
-                result.blocker,
-                ticket_id=task.ticket_id,
-                reviewed_sha=head_sha,
-                reviewer_label=reviewer_label,
-            )
-            _post_daemon_verdict_comment(
-                task.ticket_id,
-                result.blocker.details,
-                client=client,
-                session_id=sid,
-                kind="unparseable",
-                reviewed_sha=head_sha or None,
-                artifact_path=artifact_path,
-            )
+        # a retry on a persist failure cannot post a duplicate comment.
+        _record_verdict(
+            result=result,
+            verdict=outcome.verdict,
+            task=task,
+            worktree=worktree,
+            client=client,
+            sid=sid,
+            fix_loop_footer=outcome.fix_loop_footer,
+            reviewer_label=outcome.reviewer_label,
+            cw_posts=outcome.cw_posts,
+        )
 
         # #3063: the tracker-IO post above ran after the door, so its turn is
         # not in the door's snapshot; one late rewrite lands it before Step 5.
@@ -716,7 +772,9 @@ def _run_codex_review_and_complete(
         _log.exception(
             "codex review thread failed session=%s ticket=%s", sid, task.ticket_id
         )
-        _complete_session_as_unexpected_error(sid, task, worktree, usage=usage)
+        _complete_session_as_unexpected_error(
+            sid, task, worktree, usage=usage, decorate=posts.stamp
+        )
         revert_claimed_row_after_unexpected_error(
             client_name=client.name, ticket_id=task.ticket_id, session_id=sid
         )

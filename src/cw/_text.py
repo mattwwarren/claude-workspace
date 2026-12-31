@@ -41,18 +41,18 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
-def _bounded(text: str) -> str:
-    """Return *text* capped at :data:`_EXCERPT_LIMIT`, keeping the tail.
+def _bounded(text: str, limit: int = _EXCERPT_LIMIT) -> str:
+    """Return *text* capped at *limit* characters, keeping the tail.
 
-    When *text* exceeds the cap, the newest ``_EXCERPT_LIMIT`` characters are
+    When *text* exceeds the cap, the newest *limit* characters are
     kept and a ``...[truncated, N chars omitted]...\\n`` marker is prepended so
     a reader knows the head was dropped (the tail carries the failure's last
     output, which is the diagnostically useful part).
     """
-    if len(text) <= _EXCERPT_LIMIT:
+    if len(text) <= limit:
         return text
-    omitted = len(text) - _EXCERPT_LIMIT
-    return f"...[truncated, {omitted} chars omitted]...\n{text[-_EXCERPT_LIMIT:]}"
+    omitted = len(text) - limit
+    return f"...[truncated, {omitted} chars omitted]...\n{text[-limit:]}"
 
 
 def redact(text: str) -> str:

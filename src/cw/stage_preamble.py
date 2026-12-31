@@ -76,8 +76,9 @@ CW_POSTS_RULE: Final = (
     "including one to post before you emit your result."
 )
 
-# #4601, #4602, #4604: codex PLAN, IMPL and FINALIZE sessions post their own work,
-# so their turns carry this in place of CW_POSTS_RULE.
+# #4601-#4604: codex PLAN, IMPL, one-turn REVIEW and FINALIZE sessions post their
+# own work, so their turns carry this in place of CW_POSTS_RULE. cw still posts
+# for a per-role or engine REVIEW lane.
 CODEX_SESSION_POSTS_RULE: Final = (
     "Post your own work before you end, and only your own, using the commands in "
     "this prompt's Posting section. Post their output unchanged. Report each "
@@ -88,6 +89,13 @@ CODEX_SESSION_POSTS_RULE: Final = (
     "anything else, and do not edit, close or create anything on the tracker or "
     "a pull request. This overrides the Bindings section and every other posting "
     "instruction in this prompt."
+)
+
+# #4603: a reviewer subagent of a one-turn REVIEW session. The session posts.
+REVIEW_SUBAGENT_POSTS_RULE: Final = (
+    "You are a reviewer subagent. Do not post, edit, close or create anything on "
+    "the tracker or a pull request; the session that spawned you posts the "
+    "findings. Reading is fine."
 )
 
 

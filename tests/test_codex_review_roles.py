@@ -31,10 +31,12 @@ from cw.codex_review._roles import (
     _classify_codex_output,
     _input_too_large,
     _parse_codex_output,
+    _process_failure,
     _role_budget,
     _role_deadline,
     _RoleBudget,
     _run_codex_with_audit_degrade,
+    stream_failure_category,
 )
 from cw.codex_runner import CodexRunResult
 from cw.config import state_dir
@@ -1751,3 +1753,51 @@ class TestReadOnlyGuard:
         assert failure.reason == "codex_error"
         assert failure.detail == SNAPSHOT_FAILED
         assert runner.calls == []
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        (
+            CodexRunResult(-1, "", "", timed_out=True),
+            ("timeout", "codex_timeout", ""),
+        ),
+        (
+            CodexRunResult(127, "", "codex: command not found"),
+            ("spawn_error", "codex_error", ""),
+        ),
+        (CodexRunResult(1, "", "boom"), ("nonzero_exit", "codex_error", "")),
+        (
+            usage_limit_result(),
+            ("nonzero_exit", "codex_usage_limit", USAGE_LIMIT_MESSAGE),
+        ),
+        (
+            CodexRunResult(1, "", "input_too_large: actual_chars 9 > max_chars 5"),
+            (
+                "nonzero_exit",
+                "codex_input_too_large",
+                "actual_chars=9 max_chars=5",
+            ),
+        ),
+        (CodexRunResult(0, "", ""), ("missing_output", "codex_review_unparseable", "")),
+    ],
+    ids=["timeout", "spawn", "nonzero", "usage-limit", "too-large", "no-output"],
+)
+def test_process_failure_gives_category_reason_and_detail(
+    result: CodexRunResult, expected: tuple[str, str, str]
+) -> None:
+    """#4603: the one classification the per-role and session rounds share."""
+    assert _process_failure(result) == expected
+
+
+@pytest.mark.parametrize(
+    ("result", "category"),
+    [
+        (CodexRunResult(1, "", "boom"), "nonzero_exit"),
+        (CodexRunResult(-1, "", "", timed_out=True), "timeout"),
+        (CodexRunResult(0, "", ""), "missing_output"),
+        (CodexRunResult(0, "", "", output_file_content="{}"), "schema_mismatch"),
+    ],
+)
+def test_stream_failure_category(result: CodexRunResult, category: str) -> None:
+    assert stream_failure_category(result) == category

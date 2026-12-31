@@ -1,9 +1,10 @@
-"""The posting text a codex stage prompt gives its session (#4601, #4602, #4604).
+"""The posting text a codex stage prompt gives its session (#4601 to #4604).
 
-The codex PLAN, IMPL and FINALIZE sessions post their own ticket comment, so their
-prompts carry the same commands: post the file ``$body``, then record the comment's
-id. IMPL and FINALIZE also name the approval gates a recipe released, in one line
-format. :mod:`cw.codex_stage_post` is the opposite job, a comment cw posts itself.
+The codex PLAN, IMPL, FINALIZE and one-turn REVIEW sessions post their own ticket
+comment, so their prompts carry the same commands: post the file ``$body``, then
+record the comment's id. IMPL and FINALIZE also name the approval gates a recipe
+released, in one line format. :mod:`cw.codex_stage_post` is the opposite job, a
+comment cw posts itself.
 """
 
 from __future__ import annotations

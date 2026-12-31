@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from cw.codex_review._context import _prepare_review_pass
 from cw.codex_review._roles import run_codex_roles
+from cw.codex_review._session_round import run_session_round
 from cw.codex_review._shard import plan_prompt_shards
 from cw.codex_review._shard_run import ShardedRun, run_sharded_roles
 from cw.codex_review._verdict import synthesize_codex_review_result
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
 
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_review._context import _ReviewPassInputs
+    from cw.codex_review._session_round import SessionRound
     from cw.codex_runner import CodexRunner
     from cw.models import TicketTask
     from cw.review_convergence import ResolutionSpec
@@ -44,6 +46,8 @@ def run_prepared_roles(
     session_id: str,
     max_prompt_chars: int | None,
     owner: TurnOwner,
+    session_round: SessionRound | None = None,
+    keep_stream: bool = False,
 ) -> ShardedRun:
     """Run every role of *prepared*, sharded when over *max_prompt_chars* (#2864).
 
@@ -58,7 +62,28 @@ def run_prepared_roles(
     :class:`~cw.codex_review._shard.ReviewInputTooLargeError` before any codex
     call. *owner*, the read-only guard's identity (#4249), reaches every role
     on both paths.
+
+    *session_round* (#4603) runs the round as one codex session instead
+    (:func:`~cw.codex_review._session_round.run_session_round`); *prepared* must
+    then have been prepared with ``session_round=True``.
+
+    *keep_stream* (#4603) makes each failed role turn keep its event stream.
+    Only a repo review engine sets it: per-role lanes keep their bundles
+    unchanged.
     """
+    if session_round is not None:
+        return run_session_round(
+            prepared,
+            session_round=session_round,
+            runner=runner,
+            worktree=worktree,
+            model=model,
+            reasoning_effort=reasoning_effort,
+            wall_clock_budget_seconds=wall_clock_budget_seconds,
+            session_id=session_id,
+            max_prompt_chars=max_prompt_chars,
+            owner=owner,
+        )
     shards = (
         plan_prompt_shards(prepared, max_prompt_chars)
         if max_prompt_chars is not None
@@ -75,6 +100,7 @@ def run_prepared_roles(
             wall_clock_budget_seconds=wall_clock_budget_seconds,
             session_id=session_id,
             owner=owner,
+            keep_stream=keep_stream,
         )
     documents, failures, metrics_by_role, rejected = run_codex_roles(
         runner=runner,
@@ -86,6 +112,7 @@ def run_prepared_roles(
         wall_clock_budget_seconds=wall_clock_budget_seconds,
         session_id=session_id,
         owner=owner,
+        keep_stream=keep_stream,
     )
     return ShardedRun(documents, failures, metrics_by_role, rejected, coverage=[])
 
@@ -110,6 +137,7 @@ def run_review(
     base_branch: str,
     tolerated: frozenset[str] = frozenset(),
     recovery_refs: list[str] | None = None,
+    session_round: SessionRound | None = None,
 ) -> tuple[AutoDevResult, ReviewVerdict | None]:
     """Run the full per-role review pass; return ``(result, verdict)``.
 
@@ -173,6 +201,8 @@ def run_review(
     guard (#4249), whose owner is *task*. An omitted ``tolerated`` fails
     closed (nothing is filtered); ``recovery_refs``, when given, receives every
     ref a guard pins while restoring a reviewer's write.
+
+    ``session_round`` (#4603) runs the pass as one codex session.
     """
     prepared = _prepare_review_pass(
         task,
@@ -181,6 +211,7 @@ def run_review(
         config_branch=default_branch,
         resolution=resolution,
         snapshots=snapshots,
+        session_round=session_round is not None,
     )
     run = run_prepared_roles(
         prepared,
@@ -194,7 +225,12 @@ def run_review(
         owner=TurnOwner.for_task(
             task, tolerated=tolerated, recovery_refs=recovery_refs
         ),
+        session_round=session_round,
     )
+    if session_round is not None:
+        # The session read the ticket itself, so read the snapshot again: the
+        # fix loop binds the comments of its context's latest read.
+        snapshots.resolve(task, "review")
     result, verdict = synthesize_codex_review_result(
         task=task,
         worktree=worktree,

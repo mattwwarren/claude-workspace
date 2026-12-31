@@ -23,7 +23,10 @@ from cw.auto_dev_result import (
     Health,
     Scope,
 )
-from cw.auto_dev_result.schema._vocab import EMPTY_DIFF_STATUS
+from cw.auto_dev_result.schema._vocab import (
+    EMPTY_DIFF_STATUS,
+    PLAN_MISSING_CONTEXT_BLOCKER_REASON,
+)
 from cw.blocked_result import BLOCKED_RESULT_SCHEMA_VERSION, make_blocked, resolve_tier
 from cw.codex_review._const import (
     _CODEX_FINALIZE_BLOCKED_NEXT_ACTIONS,
@@ -54,6 +57,7 @@ from cw.codex_review._verdict._health import (
     _has_transient_failure,
 )
 from cw.codex_review._verdict._render import render_verdict_comment
+from cw.executor_diagnostics import append_diagnostics_pointer
 from cw.plan_files import (
     parse_plan_files_modified,
     parse_plan_scope_tier,
@@ -390,8 +394,9 @@ def _no_review_result(
     round blocks ``read_only_role_wrote``, non-retryable, with that failure's
     detail only (role, HEAD change, paths). A role that hit the codex usage
     limit (#4171) blocks ``codex_usage_limit``, retryable, whatever documents
-    other roles wrote. Otherwise zero documents block
-    ``CODEX_REVIEW_UNPARSEABLE`` with the failures folded into the details.
+    other roles wrote. With zero documents, a review session that could not read
+    the ticket (#4603) blocks ``plan_missing_context``; any other failures block
+    ``CODEX_REVIEW_UNPARSEABLE``, folded into the details.
     """
     refused = next(
         (failure for failure in failures if failure.reason == READ_ONLY_ROLE_WROTE),
@@ -435,6 +440,18 @@ def _no_review_result(
         )
     if documents:
         return None
+    unread_ticket = next(
+        (f for f in failures if f.reason == PLAN_MISSING_CONTEXT_BLOCKER_REASON), None
+    )
+    if unread_ticket is not None:
+        return make_codex_blocked(
+            ticket_id=task.ticket_id,
+            worktree=worktree,
+            reason=PLAN_MISSING_CONTEXT_BLOCKER_REASON,
+            details=append_diagnostics_pointer(
+                unread_ticket.detail, session_id=session_id
+            ),
+        )
     return make_codex_blocked(
         ticket_id=task.ticket_id,
         worktree=worktree,

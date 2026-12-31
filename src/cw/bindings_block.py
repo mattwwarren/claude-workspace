@@ -49,9 +49,11 @@ BINDINGS_END: Final = f"=== END CW-INJECTED: {BINDINGS_SECTION} ==="
 REVIEW_NO_TRACKER_LINE: Final = "This stage performs no tracker operations."
 
 #: The ``(harness, stage)`` turns that read and post an unset tracker's ticket on
-#: GitHub. Everywhere else an unset tracker is told to block.
+#: GitHub (codex REVIEW: the one-turn round, #4603). Everywhere else an unset
+#: tracker is told to block.
 _UNSET_READS_GH: Final = frozenset(
-    (Harness.CODEX, stage) for stage in (Stage.PLAN, Stage.IMPL, Stage.FINALIZE)
+    (Harness.CODEX, stage)
+    for stage in (Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE)
 )
 
 _PLACEHOLDER_ID: Final = "<ticket-id>"

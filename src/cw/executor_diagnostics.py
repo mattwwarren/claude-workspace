@@ -32,7 +32,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationInfo, field_validator
 
-from cw._text import _EXCERPT_LIMIT, _bounded, redact
+from cw._text import _EXCERPT_LIMIT, _bounded, redact, withhold_secret_lines
 from cw.config import diagnostics_dir, state_dir
 
 # mypy --strict's no-implicit-reexport requires an imported name to appear
@@ -210,6 +210,10 @@ def append_diagnostics_pointer(detail: str, *, session_id: str) -> str:
     return f"{detail} {pointer}" if detail else pointer
 
 
+#: How much of a failed turn's event stream one bundle keeps (#4603).
+_STREAM_LIMIT = 1_000_000
+
+
 def persist_diagnostics_bundle(
     *,
     session_id: str,
@@ -217,14 +221,19 @@ def persist_diagnostics_bundle(
     failure: ExecutorFailure,
     scratch_schema_path: Path | None = None,
     scratch_output_path: Path | None = None,
+    stream: str | None = None,
 ) -> Path:
     """Write the diagnostics bundle for one failure; return the bundle dir.
 
     Writes ``<role_slug>-<category>-<timestamp>.json`` (the sanitized
     :class:`ExecutorFailure`) and, when the scratch paths are provided and
     exist, unredacted ``<role_slug>-<category>-<timestamp>-schema.json`` /
-    ``-output.json`` copies. ``<category>`` is ``failure.category`` itself —
-    there is no separate ``reason`` parameter to drift from it (#1330 item 1).
+    ``-output.json`` copies. A non-empty *stream* (#4603), a turn's JSONL event
+    stream, goes to ``<role_slug>-<category>-<timestamp>-stream.jsonl``: a line
+    holding a secret assignment is withheld whole, the rest is redacted, and the
+    last :data:`_STREAM_LIMIT` characters are kept. ``<category>`` is
+    ``failure.category`` itself — there is no separate ``reason`` parameter to
+    drift from it (#1330 item 1).
     ``<timestamp>`` is ``failure.occurred_at`` (microsecond precision),
     disambiguating repeat same-role/same-category failures within one session
     so they no longer silently overwrite each other (#1330 item 7).
@@ -245,6 +254,9 @@ def persist_diagnostics_bundle(
             shutil.copy2(scratch_schema_path, bundle / f"{stem}-schema.json")
         if scratch_output_path is not None and scratch_output_path.exists():
             shutil.copy2(scratch_output_path, bundle / f"{stem}-output.json")
+        if stream:
+            text = _bounded(redact(withhold_secret_lines(stream)), _STREAM_LIMIT)
+            (bundle / f"{stem}-stream.jsonl").write_text(text, encoding="utf-8")
     except OSError as exc:
         _log.warning(
             "diagnostics bundle write failed for session %s: %s", session_id, exc

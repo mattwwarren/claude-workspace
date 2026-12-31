@@ -694,7 +694,8 @@ preserved edits"). No event is added and this payload is unchanged.
 **Semantics:** A read-only role wrote during its turn (#4249, RFC 0024 S1).
 Every key is always present and `correlation_id` is the ticket id. `role` is
 the raw role name (a reviewer role, a plan station, `engine-aggregator`,
-`engine-turn`, `codex-plan`, `codex-finalize`, `tracker-courier` or `capability-probe`).
+`engine-turn`, `codex-review-session` (#4603), `codex-plan`, `codex-finalize`,
+`tracker-courier` or `capability-probe`).
 `head_before` and `head_after` are full shas; both are empty for a scratch-dir
 turn (courier, probe), and `head_after` is empty when the after-state could not
 be read. `paths` is sorted, C-quoted and capped at 100, with `paths_omitted`
@@ -1146,7 +1147,7 @@ CLI commands emit thin audit events; payloads carry the obvious fields:
 | `ticket.snapshot_recorded` | `cw ticket snapshot` (RFC 0019 T1, #3711) and the codex PLAN driver's GitHub snapshot write; recorded after the store write and before the row is saved, under `dev_queue_lock` | `{ticket_id, client, snapshot_digest, previous_digest, refresh, comments, row_updated}` with `correlation_id=ticket_id`; `previous_digest` is null on a first write or with no row, `row_updated` is false when no row matches; the ticket text is never in the payload |
 | `ticket.snapshot_render_failed` | dispatch spawn, when `.cw/context.json` cannot be rendered from the snapshot store (RFC 0019 T1, #3711) | `{ticket_id, client, snapshot_digest, cause}` with `correlation_id=ticket_id`; `cause` is one of `missing`, `mismatch`, `invalid`, `too_new`, `render_error`; never ticket text. Not in the default operator forward-set: the spawn proceeds without the file and the row is not parked |
 | `ticket.snapshot_author_conflict` | `cw ticket snapshot --from-json -` (RFC 0019 T2, #3712), when recording a snapshot newly flags a comment as `author_conflict`: the same comment id reported with a contradicting `author_id` (against the row's previous snapshot or elsewhere in the same document); recorded after the store write, once the lock is released, best-effort | `{ticket_id, client, snapshot_digest, comments}` with `correlation_id=ticket_id`; `comments` is the count of newly flagged comments, never a comment id or text. Emitted only from the stdin (non-GitHub) path, never on carry-forward of an earlier flag. A flagged comment binds nothing in the trust evaluator. In the default operator forward-set |
-| `ticket.snapshot_degraded` | a review pass (RFC 0019 T2, #3712; codex FINALIZE entry too before #4604), or the recording of a submission a session left behind (#4599), when the snapshot refresh failed or the stored snapshot could not be read; exactly one event per degraded stage call | `{ticket_id, client, kind, reason, snapshot_digest, stage}` with `correlation_id=ticket_id`; `kind` is `refresh_failed`, `read_untrusted` or `submission`; `reason` for `refresh_failed` is one of `gh_failed`, `cap`, `no_binding`, `refused`, `turn_failed`, `courier_unreachable` (`no_binding`: no courier, or an unsupported tracker; `courier_unreachable`: no codex realization, the server is declared but disabled, an unreadable config layer, unwritable scratch, or codex unavailable (a server absent from every codex config layer is treated as a plugin app and a turn launches, so it does not report this reason by itself); `turn_failed`: failed, timed-out or unparseable turn; `refused`: refused document or plan, or a store error); for `read_untrusted` it is one of `missing`, `mismatch`, `invalid`, `too_new` (`missing` with `snapshot_digest: null` means the row has no digest); for `submission`, a ticket document a session left in its worktree because cw's state could not take the record (#4599), it is `invalid` (not a readable submission; set aside) or `record_failed` (kept for a later try), and `snapshot_digest` is the row's digest; `snapshot_digest` is the digest of the snapshot the stage ran on, or null; never ticket text. A read failure after a failed refresh is reported as `read_untrusted`. The stage continues on the last snapshot and is not parked. Not in the default operator forward-set (per-pass noise) |
+| `ticket.snapshot_degraded` | a review pass (RFC 0019 T2, #3712; codex FINALIZE entry too before #4604), or a one-session codex review round off GitHub that recorded no fresh ticket (#4603: `refresh_failed` with `turn_failed`, or `read_untrusted` with `missing` when nothing is stored), or the recording of a submission a session left behind (#4599), when the snapshot refresh failed or the stored snapshot could not be read; exactly one event per degraded stage call | `{ticket_id, client, kind, reason, snapshot_digest, stage}` with `correlation_id=ticket_id`; `kind` is `refresh_failed`, `read_untrusted` or `submission`; `reason` for `refresh_failed` is one of `gh_failed`, `cap`, `no_binding`, `refused`, `turn_failed`, `courier_unreachable` (`no_binding`: no courier, or an unsupported tracker; `courier_unreachable`: no codex realization, the server is declared but disabled, an unreadable config layer, unwritable scratch, or codex unavailable (a server absent from every codex config layer is treated as a plugin app and a turn launches, so it does not report this reason by itself); `turn_failed`: failed, timed-out or unparseable turn; `refused`: refused document or plan, or a store error); for `read_untrusted` it is one of `missing`, `mismatch`, `invalid`, `too_new` (`missing` with `snapshot_digest: null` means the row has no digest); for `submission`, a ticket document a session left in its worktree because cw's state could not take the record (#4599), it is `invalid` (not a readable submission; set aside) or `record_failed` (kept for a later try), and `snapshot_digest` is the row's digest; `snapshot_digest` is the digest of the snapshot the stage ran on, or null; never ticket text. A read failure after a failed refresh is reported as `read_untrusted`. The stage continues on the last snapshot and is not parked. Not in the default operator forward-set (per-pass noise) |
 | `ticket.claimed_comment_unmarked` | a session reported posting a comment that carries no agent marker (#4598); found when the snapshot is recorded, or when a reported id is looked up | `{client, ticket_id, comment_id, session_id}` with `correlation_id=ticket_id`; `session_id` is the session that reported the id. Once per comment on a ticket; never comment text. The comment already grants nothing. Not in the default operator forward-set |
 | `plan.ledger_recorded` | Plan ledger writers on both lanes after commit, best effort, outside the queue lock. Excluded from default operator forwarding. | `{ticket_id, client, action}` with action `review`, `revision` or `decision_park`. A review adds `binding`, `rule_bar_active`, `decision_park` (a new park) and `must_fix`, a list of newly recorded MUST_FIX findings with only `rule_id` (null if absent or `other` if malformed), `kind`, `effective_severity` and `outside_delta`. A standalone Codex park carries `decision_park: true`. Event failure leaves the ledger committed. |
 | `plan.approval_revoked` | `cw dev-queue revoke-plan-approval` | `{ticket_id, client, previous_fingerprint, revoked_at, initiating_service, resolutions_source, reason}` |
@@ -2094,10 +2095,13 @@ open enum; consumers MUST tolerate unknown values. Known values:
   generic `_hold_aware_disposition` stamp. Deliberately **not** a
   `HOLD_DISPOSITIONS` member and deliberately **not** fix-loop-eligible: a
   finding rejected because its anchor could not be trusted must never be handed
-  to a fix agent. Orchestrator recovery is to read the rejected finding on the
-  posted review comment (rendered under "MUST_FIX — mechanically rejected") and
-  re-run review — `cw dev-queue requeue`, or `cw dev-queue drain`, which selects
-  this disposition. See #1714.
+  to a fix agent. Orchestrator recovery is to read the rejected finding in the
+  rendered verdict, under "MUST_FIX — mechanically rejected" (on a one-session
+  lane, in `blocker.details` (`cw dev-queue show <T> -c <C>`) or the worktree's
+  `.claude/review-verdict.md`; on a per-role or engine lane, or for a
+  Claude-built verdict, on the posted comment), and re-run review —
+  `cw dev-queue requeue`, or `cw dev-queue drain`, which selects this
+  disposition. See #1714.
 - `"finalize_regress_repeat"` — a companion signal (`src/cw/dispatch/
   regress_repeat.py`), fired ALONGSIDE whichever of the paused_status values
   above the ordinary park already emitted this pass -- never a replacement for
@@ -3241,7 +3245,9 @@ called by the producer only when no outbox entry was created: from
 `_post_daemon_verdict_comment` in `cw.codex_review_persist` (both Step 4b call
 sites in `cw.codex_background`). Codex PLAN and FINALIZE no longer call it: their
 turns post their own comments, so `kind: plan` appears only in events from before
-#4601 and `kind: pr_link` only in events from before #4604. Since RFC 0019 O3 (#3707) the
+#4601 and `kind: pr_link` only in events from before #4604. A codex REVIEW lane
+that runs one session per round (#4603) enqueues no codex-built verdict, so it
+emits this event only for a Claude-built one. Since RFC 0019 O3 (#3707) the
 comment is enqueued and delivered by the outbox drain; this event is the
 producer-side "nothing enqueued" record. Before O3 it also covered the
 tracker-IO turn (#3057), now retired. Historically it was emitted whenever a
@@ -4090,7 +4096,9 @@ compared against.
 Deliberately **not** added to `_DEFAULT_OPERATOR_EVENT_TYPES`
 (`orchestrator_config/operator_forward.py`), for the same reason: a gate refusal is the
 expected steady-state outcome on any branch with pre-existing debt, and the
-debt itself is already surfaced on the posted review comment.
+debt itself is already surfaced in the rendered verdict (the posted comment or,
+on a one-session lane, `.claude/review-verdict.md`, and `blocker.details` on a
+park).
 
 `correlation_id` is the `ticket_id`.
 
@@ -4211,18 +4219,20 @@ explaining why. The Claude lane's `cw review check-voided` emits it too (#4654).
 always `"REJECTED"`: an `ACCEPTED` ledger entry reaches the reviewer prompt but
 never the mechanical gate, so it emits nothing.
 
-Because the suppression does not expire, it is also surfaced on the posted
-review comment: the stamped `AcceptedFinding.disposition_detail` names the
+Because the suppression does not expire, it is also surfaced in the rendered
+verdict (the posted comment or, on a one-session lane,
+`.claude/review-verdict.md`, and `blocker.details` on a park): the stamped
+`AcceptedFinding.disposition_detail` names the
 file, the `recorded_at` date, the operator's original rationale, and the
 re-adjudicate-if-the-code-changed caveat, which
 `_disposition_annotation`/`_render_findings` (`cw.codex_review._verdict`)
 already render inline. This event is the durable half of that record; the
-comment is the human-visible half.
+rendered verdict is the human-visible half.
 
 Deliberately **not** added to `_DEFAULT_OPERATOR_EVENT_TYPES`
 (`orchestrator_config/operator_forward.py`), matching both siblings above: a suppression is the
 expected steady-state outcome once an operator has settled a finding, and it is
-already visible on the review comment.
+already visible in the rendered verdict.
 
 `correlation_id` is the `ticket_id`.
 
@@ -4826,8 +4836,10 @@ precisely the invisible mechanical act ADR-0016 exists to refuse.
 deliberate and runs the same direction both times. There the audited act
 *creates* a durable suppression, so an unrecorded one is invisible; here the
 act is *declining* to suppress, which is already the safe outcome and is
-already visible twice over — on the posted comment under "Settled findings
-re-raised (the code moved)", and in the finding that kept blocking.
+already visible twice over — in the rendered verdict (the posted comment or, on
+a one-session lane, `.claude/review-verdict.md`, and `blocker.details` on a
+park) under "Settled findings re-raised (the code moved)", and in the finding
+that kept blocking.
 
 Fails toward surfacing: an unresolvable ref (a rebase or force-push orphaning
 the settled sha) or an unreadable worktree is reported as drift rather than
@@ -4837,8 +4849,8 @@ assumed clean.
 Same archive caveat as `review.finding_claim_shadowed` above.
 
 Deliberately **not** in `_DEFAULT_OPERATOR_EVENT_TYPES`: per-finding, per-pass
-volume, in the same class as `review.finding_claim_shadowed`, and the posted
-comment already carries the operator-facing version.
+volume, in the same class as `review.finding_claim_shadowed`, and the rendered
+verdict already carries the operator-facing version.
 
 `correlation_id` is the ticket id, always — this event is emitted from inside a
 review pass, which has one.

@@ -28,6 +28,7 @@ __all__ = [
     "_resolve_codex_fix_loop_enabled",
     "_resolve_codex_fix_loop_growth_guard_enabled",
     "_resolve_codex_fix_loop_stall_cycles",
+    "_resolve_codex_review_per_role",
     "_resolve_disposition_drift_check_enabled",
 ]
 
@@ -171,6 +172,18 @@ def _resolve_codex_fix_loop_growth_guard_enabled(
         if lane_cfg.name == task.lane and lane_enabled is not None:
             return lane_enabled
     return config.codex_fix_loop_growth_guard_enabled
+
+
+def _resolve_codex_review_per_role(client: ClientConfig, task: TicketTask) -> bool:
+    """True when *task*'s lane keeps one codex session per reviewer role (#4603).
+
+    A non-``None`` ``LaneConfig.codex_review_per_role`` for the task's lane, else
+    ``False`` (one session per round). There is no global setting.
+    """
+    for lane_cfg in client.effective_lanes:
+        if lane_cfg.name == task.lane and lane_cfg.codex_review_per_role is not None:
+            return lane_cfg.codex_review_per_role
+    return False
 
 
 #: The arming refusal's message. Spelled once, here, because it is the ONLY

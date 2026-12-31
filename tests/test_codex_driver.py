@@ -138,7 +138,13 @@ def _fix_loop_client(worktree: Path, *, lane_flag: bool | None = True) -> Client
         name="test",
         workspace_path=worktree,
         default_branch="main",
-        lanes=[LaneConfig(name=_FIX_LOOP_LANE, codex_fix_loop_enabled=lane_flag)],
+        lanes=[
+            LaneConfig(
+                name=_FIX_LOOP_LANE,
+                codex_fix_loop_enabled=lane_flag,
+                codex_review_per_role=True,
+            )
+        ],
         # #2633: resolve_operator_login returns this override, so a fix-loop
         # run never reaches cached_gh_login's real `gh api user`.
         operator_github_login="operator-login",
@@ -176,7 +182,7 @@ def test_run_codex_review_stage_completes_session_via_door_with_fake_runner(
     the review in-process (#2388).
     """
     worktree = _worktree_with_change(make_worktree_with_change, "wt-driver-clean")
-    seed_codex_stage_run(worktree=worktree)
+    seed_codex_stage_run(worktree=worktree, per_role=True)
     runner = FakeCodexRunner(returncode=0, output_file_content=_reviewer_doc())
 
     with patch("cw.codex_background._post_daemon_verdict_comment") as post_mock:
@@ -205,7 +211,7 @@ def test_review_stage_records_each_role_turn(
 ) -> None:
     """#3063: role turns record as REVIEW_ROLE."""
     worktree = _worktree_with_change(make_worktree_with_change, "wt-driver-usage")
-    seed_codex_stage_run(worktree=worktree)
+    seed_codex_stage_run(worktree=worktree, per_role=True)
     runner = FakeCodexRunner(
         returncode=0,
         output_file_content=_reviewer_doc(),
@@ -229,7 +235,7 @@ def test_review_stage_without_usage_stdout_carries_the_friction_token(
     make_worktree_with_change: Callable[..., Path],
 ) -> None:
     worktree = _worktree_with_change(make_worktree_with_change, "wt-driver-nousage")
-    seed_codex_stage_run(worktree=worktree)
+    seed_codex_stage_run(worktree=worktree, per_role=True)
     runner = FakeCodexRunner(returncode=0, output_file_content=_reviewer_doc())
 
     with patch("cw.codex_background._post_daemon_verdict_comment"):
@@ -402,7 +408,7 @@ def test_run_codex_review_stage_all_roles_unparseable_parks_with_artifact(
 ) -> None:
     """Unparseable output from every role → blocked; per-role summary posted (#2280)."""
     worktree = _worktree_with_change(make_worktree_with_change, "wt-driver-fail")
-    seed_codex_stage_run(worktree=worktree)
+    seed_codex_stage_run(worktree=worktree, per_role=True)
     runner = FakeCodexRunner(returncode=0, output_file_content="not json{{")
 
     with patch("cw.codex_background._post_daemon_verdict_comment") as post_mock:
@@ -427,7 +433,7 @@ def test_run_codex_review_stage_should_fix_only_stays_complete(
     worktree = _worktree_with_change(
         make_worktree_with_change, "wt-driver-should-fix-only"
     )
-    seed_codex_stage_run(worktree=worktree)
+    seed_codex_stage_run(worktree=worktree, per_role=True)
     doc = _reviewer_doc(
         [
             _finding(

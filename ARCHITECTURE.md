@@ -317,7 +317,8 @@ trust roots stay on the client default. `tests/test_default_branch_seam_guard.py
 every remaining `.default_branch` read in `src/`, so an unclassified one fails CI.
 
 **Read-only roles are verified around their own turn (#4249, RFC 0024 S1).**
-Every role that must not write (codex reviewer roles, plan stations, engine
+Every role that must not write (codex reviewer roles, the one-session codex
+review round (`codex-review-session`, #4603), plan stations, engine
 roles and the aggregator, the codex PLAN and FINALIZE turns, Claude confirm
 roles) runs between `before()` and a `finally: verify()` of a
 `cw.read_only_guard` guard owned by the row's ticket and client. The snapshot
@@ -346,11 +347,11 @@ shared scan as guarded or a write role, so an unguarded new launch fails CI.
 **One codex launch policy (#4594, RFC 0028 S1).** Every codex stage turn
 gets its argv from `cw.codex_runner.build_codex_exec_argv` and runs under the
 developer's own Codex configuration, MCP servers and tools included. cw adds
-only the output plumbing and a model or effort the operator set. The fix and
-review prompts say that cw posts the tracker comments
-(`cw.stage_preamble.CW_POSTS_RULE`). The PLAN turns, the plan stations, the
-IMPL turn and the FINALIZE turn post their own (`CODEX_SESSION_POSTS_RULE`, #4601,
-#4602, #4604), and cw posts nothing for those stages. The IMPL gate repair turn is told not to post. The
+only the output plumbing and a model or effort the operator set. The fix prompt
+and the per-role and engine review prompts say that cw posts the tracker
+comments (`cw.stage_preamble.CW_POSTS_RULE`). The PLAN turns, the plan stations,
+the IMPL turn, the one-session review round and the FINALIZE turn post their own
+(`CODEX_SESSION_POSTS_RULE`, #4601 to #4604), and cw posts nothing for those turns. The IMPL gate repair turn is told not to post. The
 tracker courier (`cw.tracker_io`) is the one exception: it builds its own
 narrowed argv. `tests/test_codex_launch_argv.py` drives every caller, so a
 launch that bypasses the builder fails CI.

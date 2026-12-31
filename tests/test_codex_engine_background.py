@@ -20,6 +20,7 @@ from cw.claude_review import ClaudeRunResult
 from cw.claude_review._runner import FakeClaudeRunner, RealClaudeRunner
 from cw.codex_background import _review_and_confirm, _run_codex_review_and_complete
 from cw.codex_background_types import ReviewOutcome
+from cw.codex_plan._turn_io import TurnLog
 from cw.config import load_state, save_state
 from cw.models import ClientConfig, CwState, OrchestratorConfig, Stage, TicketTask
 from cw.models.client import ReviewConfig
@@ -108,6 +109,7 @@ def _review(
         sid="bg-engine",
         config_model=None,
         config_reasoning_effort=None,
+        posts=TurnLog(),
     )
 
 
@@ -227,7 +229,7 @@ class TestStagedSentinel:
                 "cw.codex_background.load_effective_config",
                 return_value=OrchestratorConfig(),
             ),
-            patch("cw.codex_background._post_daemon_verdict_comment"),
+            patch("cw.codex_background._post_daemon_verdict_comment") as post,
         ):
             _run_codex_review_and_complete(
                 runner=engine_runner(),
@@ -248,6 +250,8 @@ class TestStagedSentinel:
             engine_repo.worktree, "merge-base", "origin/main", "HEAD"
         )
         assert persisted.commits == []
+        # An engine lane runs no one-turn session, so cw still posts (#4603).
+        post.assert_called_once()
 
     def test_a_startup_refusal_is_persisted_as_the_sessions_result(
         self, make_git_repo: Callable[..., Path], tmp_path: Path, no_real_claude: None

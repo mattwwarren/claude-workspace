@@ -79,7 +79,7 @@ State is stored at `~/.local/share/cw/` (or `$XDG_DATA_HOME/cw/`).
 | `impl_gate` | `manual` \| null | `null` | Stop every ticket of this client before implementation until a person approves it (#4420). A lane can add this stop but cannot turn it off. See [Stage Stops](#stage-stops-4420). |
 | `review_gate` | `manual` \| null | `null` | The same stop before review (#4420). See [Stage Stops](#stage-stops-4420). |
 | `finalize_gate` | `manual` \| null | `null` | Stop every ticket of this client before finalize until a person approves it. A lane can add this stop but cannot turn it off; `null` falls back to `default_finalize_gate`. See [Stage Stops](#stage-stops-4420). |
-| `lanes` | list[LaneConfig] | `[]` | Named dispatch lanes (a scheduling boundary for dev-queue tickets; manage with `cw lane add/ls/pause/resume/rm/set` — `cw lane set` (alias `cw config lane set`, #2697) writes only `max_parallel` and `attempt_ceiling`, keeps the file's comments, refuses every other key and refuses inside a dispatch worker — target with `cw dev-queue add --lane` / `cw dev-queue move`). Each lane has `name` (required), `max_parallel: int = 1`, `priority: int = 0`, `paused: bool = false`, `description: str = ""`, `reap_policy: "signal_only" | "auto" | null = null` (null inherits the global `reap_policy` from `orchestrator.yaml`), `pipeline: PipelineConfig | null = null` (per-lane per-stage executor override — see [Pipeline Configuration](#pipeline-configuration--per-stage-model-pinning) below), `worker_profile: WorkerProfile | null = null` (RFC 0022 P1, #4104; replaces the client block wholesale, and opts the lane in even when the client has no block — see [Worker profile](#worker-profile) below), `signoff: "operator" | null = null` (RFC 0007 Phase 3 — see [Operator Signoff Gates](#operator-signoff-gates-rfc-0007-phase-3) below), `impl_gate: "manual" | null = null` and `review_gate: "manual" | null = null` (#4420, a stop before implementation or review; null inherits the client's key; see [Stage Stops](#stage-stops-4420) below), `gate_recipes: dict[str,bool] | null = null` (RFC 0009 Phase 4 — per-lane gate-recipe enablement; see [Gate Recipe Enablement](#gate-recipe-enablement-rfc-0009-phase-4) below), `review_recipes: dict[str,bool] | null = null` (RFC 0010 Phase 3 — per-lane review-recipe enablement; see [Review Recipe Enablement](#review-recipe-enablement-rfc-0010-phase-3) below), `park_on_abandoned_exit: dict[str,bool] | null = null` (#2135 — per-lane enablement of the Stop-hook abandoned-exit park; see [Abandoned-Exit Park Enablement](#abandoned-exit-park-enablement-github-2135) below), `large_tier_release: "approval" | "attestation" | "off" | null = null` (#4209 — what clears finalize's large-tier ship check for the lane; `null` defers to the client's `large_tier_release`, then to `approval`; see [Large-Tier Release](#large-tier-release-4209) below), `codex_review_tiers: dict[str,bool] | null = null` (#2210 — per-lane enablement for the codex review ledger's optional matching tiers; the one recognised key is `claim_suppression`; an unrecognised key fails loud at config load; see [Codex Claim-Match Suppression Gate](#codex-claim-match-suppression-gate-2210) below), `codex_fix_loop_enabled: bool | null = null` (#1553, #2541 — lane override for the codex backend's autonomous MUST_FIX fix loop; `true` opts the lane in, `false` opts the lane out of a globally enabled `default_codex_fix_loop_enabled`, `null` defers to the global `default_codex_fix_loop_enabled` in `orchestrator.yaml`; see [Codex Fix-Loop Gate](#codex-fix-loop-gate-1465) below), `codex_fix_loop_growth_guard_enabled: bool | null = null` / `codex_fix_loop_stall_cycles: int | null = null` (#2633 — lane overrides for the fix loop's heuristic growth guards and its divergence stall count; `null` defers to the matching global in `orchestrator.yaml`; see [Codex Fix-Loop Guards](#codex-fix-loop-guards-2633) below), `attempt_ceiling: int | false | null = null` (#1751 — lane override for the global attempt ceiling; `null` defers to `global_attempt_ceiling` in `orchestrator.yaml`, `false` disables the ceiling for this lane; see [Per-Lane Attempt Ceiling](#per-lane-attempt-ceiling-1751) below), `disposition_drift_check_enabled: bool | null = null` (#2232 — lane override for the review ledger's drift check; `null` defers to the global default in `orchestrator.yaml`; setting it `false` also refuses to arm this lane's claim tier; see [Disposition Drift Check Gate](#disposition-drift-check-gate-2232) below). When no lanes are declared, a single implicit `default` lane is synthesized. |
+| `lanes` | list[LaneConfig] | `[]` | Named dispatch lanes (a scheduling boundary for dev-queue tickets; manage with `cw lane add/ls/pause/resume/rm/set` — `cw lane set` (alias `cw config lane set`, #2697) writes only `max_parallel` and `attempt_ceiling`, keeps the file's comments, refuses every other key and refuses inside a dispatch worker — target with `cw dev-queue add --lane` / `cw dev-queue move`). Each lane has `name` (required), `max_parallel: int = 1`, `priority: int = 0`, `paused: bool = false`, `description: str = ""`, `reap_policy: "signal_only" | "auto" | null = null` (null inherits the global `reap_policy` from `orchestrator.yaml`), `pipeline: PipelineConfig | null = null` (per-lane per-stage executor override — see [Pipeline Configuration](#pipeline-configuration--per-stage-model-pinning) below), `worker_profile: WorkerProfile | null = null` (RFC 0022 P1, #4104; replaces the client block wholesale, and opts the lane in even when the client has no block — see [Worker profile](#worker-profile) below), `signoff: "operator" | null = null` (RFC 0007 Phase 3 — see [Operator Signoff Gates](#operator-signoff-gates-rfc-0007-phase-3) below), `impl_gate: "manual" | null = null` and `review_gate: "manual" | null = null` (#4420, a stop before implementation or review; null inherits the client's key; see [Stage Stops](#stage-stops-4420) below), `gate_recipes: dict[str,bool] | null = null` (RFC 0009 Phase 4 — per-lane gate-recipe enablement; see [Gate Recipe Enablement](#gate-recipe-enablement-rfc-0009-phase-4) below), `review_recipes: dict[str,bool] | null = null` (RFC 0010 Phase 3 — per-lane review-recipe enablement; see [Review Recipe Enablement](#review-recipe-enablement-rfc-0010-phase-3) below), `park_on_abandoned_exit: dict[str,bool] | null = null` (#2135 — per-lane enablement of the Stop-hook abandoned-exit park; see [Abandoned-Exit Park Enablement](#abandoned-exit-park-enablement-github-2135) below), `large_tier_release: "approval" | "attestation" | "off" | null = null` (#4209 — what clears finalize's large-tier ship check for the lane; `null` defers to the client's `large_tier_release`, then to `approval`; see [Large-Tier Release](#large-tier-release-4209) below), `codex_review_tiers: dict[str,bool] | null = null` (#2210 — per-lane enablement for the codex review ledger's optional matching tiers; the one recognised key is `claim_suppression`; an unrecognised key fails loud at config load; see [Codex Claim-Match Suppression Gate](#codex-claim-match-suppression-gate-2210) below), `codex_review_per_role: bool | null = null` (#4603 — `true` keeps one codex session per reviewer role on a codex REVIEW lane; `null` and `false` run one session per round; there is no global key; see [Codex Review Round](#codex-review-round-4603) below), `codex_fix_loop_enabled: bool | null = null` (#1553, #2541 — lane override for the codex backend's autonomous MUST_FIX fix loop; `true` opts the lane in, `false` opts the lane out of a globally enabled `default_codex_fix_loop_enabled`, `null` defers to the global `default_codex_fix_loop_enabled` in `orchestrator.yaml`; see [Codex Fix-Loop Gate](#codex-fix-loop-gate-1465) below), `codex_fix_loop_growth_guard_enabled: bool | null = null` / `codex_fix_loop_stall_cycles: int | null = null` (#2633 — lane overrides for the fix loop's heuristic growth guards and its divergence stall count; `null` defers to the matching global in `orchestrator.yaml`; see [Codex Fix-Loop Guards](#codex-fix-loop-guards-2633) below), `attempt_ceiling: int | false | null = null` (#1751 — lane override for the global attempt ceiling; `null` defers to `global_attempt_ceiling` in `orchestrator.yaml`, `false` disables the ceiling for this lane; see [Per-Lane Attempt Ceiling](#per-lane-attempt-ceiling-1751) below), `disposition_drift_check_enabled: bool | null = null` (#2232 — lane override for the review ledger's drift check; `null` defers to the global default in `orchestrator.yaml`; setting it `false` also refuses to arm this lane's claim tier; see [Disposition Drift Check Gate](#disposition-drift-check-gate-2232) below). When no lanes are declared, a single implicit `default` lane is synthesized. |
 | `pipeline` | PipelineConfig | standard 4-stage pipeline, no per-stage models | Per-stage executor configuration (RFC 0005): `stages` (default `[plan, impl, review, finalize]`) and `executors` (default `{}`). See [Pipeline Configuration](#pipeline-configuration--per-stage-model-pinning) below. |
 
 \* Either `workspace_path` OR both `repo_path` + `branch` must be set.
@@ -384,15 +384,16 @@ cw renders one delimited `Bindings` block per client and harness, from the
 It tells the agent how to read and post on the `tickets` system and which
 system plays each other role. The block is written into each worktree's
 `.claude/cw-context.json` as `bindings_block` (schema v21), and inlined into
-the codex PLAN/IMPL/FINALIZE prompts and the opencode PLAN/IMPL prompts, so
-the context key and the prompt carry the same bytes. REVIEW stages carry no block.
+the codex PLAN/IMPL/FINALIZE prompts, the one-session codex REVIEW prompt (#4603)
+and the opencode PLAN/IMPL prompts, so the context key and the prompt carry the
+same bytes. Every other REVIEW prompt carries no block.
 
 A client with no `bindings` is read from the project tracker: `github-issues`
 gets the `gh` lines, any other system gets the generic MCP line with no tool
-names, and no tracker at all gets "Tracker unknown". Codex PLAN, IMPL and FINALIZE
+names, and no tracker at all gets "Tracker unknown". The codex stages
 are the exceptions: they treat an unset tracker as GitHub, so their block names the
 `gh issue view` read, the posting commands, and `--from-json -` for
-`cw ticket snapshot`, which does not fetch for an unset tracker (#4601, #4602, #4604). That
+`cw ticket snapshot`, which does not fetch for an unset tracker (#4601 to #4604). That
 holds for both the context key and the prompt.
 
 **Migrated `tracker_mcp_gate` on a GitHub-tracker client.** A leftover gate on
@@ -991,11 +992,12 @@ non-GitHub tracker) is the one exception: it still loads only the tracker's
 server and the tools it needs.
 
 A stage turn may therefore hold tracker write tools. PLAN, its review stations,
-IMPL and FINALIZE post their own ticket comments with them (#4601, #4602, #4604).
+IMPL, the one-session review round and FINALIZE post their own ticket comments
+with them (#4601 to #4604).
 They need network access, a writable temporary directory, and read and comment
 access to the ticket. FINALIZE must also be able to write `.cw/` in the dispatch
 worktree, where it leaves the pull request's title and description.
-The IMPL gate repair turn is told not to post. Every other stage's prompt says that
+The IMPL gate repair turn is told not to post. Every other turn's prompt says that
 cw posts the comments, and that anything the turn posts anyway must end with the
 `<!-- cw-agent-authored -->` line. This is an instruction, not a block.
 
@@ -1240,8 +1242,8 @@ backend. Declare its server name under `bindings.tickets.mcp.codex.server`
 (the deprecated `tracker_mcp_gate.servers.codex` still migrates). The report
 for it is the lane's `harness-capabilities/<client>/<lane>/codex` row (the
 retired `tracker-mcp/<client>/<lane>/codex` before #3744). Daemon-only tracker writes
-go through the outbox (RFC 0019 O3, #3707): codex comments are enqueued and the
-drain delivers them. The retired tracker-IO agent turn is described in
+go through the outbox (RFC 0019 O3, #3707): the codex comments cw itself posts
+are enqueued and the drain delivers them. The retired tracker-IO agent turn is described in
 `docs/dispatch-runbook.md` under "Tracker-IO turn (#3057, RFC 0018 A2)".
 
 **Smoke probe.** An opt-in operator probe runs one codex create and resume, and
@@ -1264,6 +1266,40 @@ Recommended models per stage:
 **Intake Note**:
 - No separate `intake` executor stage — intake (Stage 0) runs within the PLAN session.
 - Dedicated cheap-intake tracked as #895.
+
+### Codex Review Round (#4603)
+
+A `review` stage with `backend: codex` runs each review round, fix-loop
+re-reviews included, as one codex session. The session reads the ticket, spawns
+one reviewer subagent per role, posts one comment with their findings and
+returns every reviewer's document. cw builds the verdict from those documents
+and posts none itself. A diff over the prompt limit runs one session per shard.
+
+The **rendered verdict** is the text cw posts as the codex verdict comment on a
+per-role or engine lane. A one-session lane has it in
+`.claude/review-verdict.md`, and a park on a blocking or held finding carries it
+in `blocker.details`.
+
+The lane's codex configuration must allow subagents, network access, reading and
+commenting on the ticket, and a writable temporary directory. cw passes no
+sandbox or approval flag.
+
+A session that fails loses every reviewer of its shard. To keep one session per
+reviewer, with cw posting the verdict, set the lane key:
+
+```yaml
+clients:
+  my-project:
+    workspace_path: /home/user/projects/my-project
+    lanes:
+      - name: default
+        codex_review_per_role: true
+```
+
+The key is lane-only: there is no global default and no per-ticket override. It
+is temporary and is removed with the per-reviewer path (#4609). A lane with a repo
+review engine ignores it. The start of each review logs the choice as
+`codex review round mode=one_turn|per_role|engine`.
 
 ### Codex Fix-Loop Gate (#1465)
 
@@ -1577,7 +1613,8 @@ honoured only when it carries the full provenance set — the finding's
 identity, an `actor`, a UTC `recorded_at`, a `reviewed_sha` and a non-empty
 rationale — which in practice means it was produced by `cw review settle`, the
 only supported producer. A marker posted as a ticket comment settles nothing; a record
-short of that set is ignored and reported on the review comment. No
+short of that set is ignored and reported in the rendered verdict
+([Codex Review Round](#codex-review-round-4603)). No
 configuration turns this off.
 
 A second, fuzzy **claim tier** matches a same-file MUST_FIX against a ledger
@@ -1658,7 +1695,7 @@ it was granted for. The drift check is what stops that from being silent: on
 every review pass, a record that matches a finding is compared at its own
 `reviewed_sha` against the sha being reviewed, for that finding's file. If the
 file changed, the record is **not applied** for that pass — the finding keeps
-blocking, the posted comment reports it under "Settled findings re-raised (the
+blocking, the rendered verdict reports it under "Settled findings re-raised (the
 code moved)", and a `review.finding_disposition_stale` event records it.
 
 The ledger entry is **not expired**. It stays, and still applies on any pass
@@ -2968,8 +3005,9 @@ grounded in tracked files from day one — sets this to `false`.
 
 **Provenance either way:** which source resolved for each role (`repo`,
 `global`, or `none`) is recorded per-role on the review verdict
-(`ReviewVerdict.agent_spec_status`) and always rendered into the posted
-verdict comment — either `_Agent specs loaded for all N reviewer role(s)._`
+(`ReviewVerdict.agent_spec_status`) and always rendered into the verdict (the
+posted verdict comment or, on a lane that runs one session per review round
+(#4603), `.claude/review-verdict.md`) — either `_Agent specs loaded for all N reviewer role(s)._`
 or an `**AGENT SPEC(S) UNSPECIFIED**` / `**ALL AGENT SPECS UNSPECIFIED**`
 line naming the affected role(s), regardless of whether the gate is on or
 off.

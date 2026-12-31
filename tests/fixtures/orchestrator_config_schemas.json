@@ -994,6 +994,18 @@
      "default": null,
      "title": "Codex Review Tiers"
     },
+    "codex_review_per_role": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Codex Review Per Role"
+    },
     "large_tier_release": {
      "anyOf": [
       {
@@ -2224,6 +2236,18 @@
        ],
        "default": null,
        "title": "Codex Review Tiers"
+      },
+      "codex_review_per_role": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Codex Review Per Role"
       },
       "large_tier_release": {
        "anyOf": [
@@ -4174,6 +4198,18 @@
      "default": null,
      "title": "Codex Review Tiers"
     },
+    "codex_review_per_role": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Codex Review Per Role"
+    },
     "large_tier_release": {
      "anyOf": [
       {
@@ -4341,6 +4377,7 @@
    "review_recipes": null,
    "park_on_abandoned_exit": null,
    "codex_review_tiers": null,
+   "codex_review_per_role": null,
    "large_tier_release": null
   }
  }

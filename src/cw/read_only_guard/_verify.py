@@ -71,6 +71,7 @@ FINALIZE_ROLE = "codex-finalize"
 AGGREGATOR_ROLE = "engine-aggregator"
 ENGINE_TURN_ROLE = "engine-turn"
 COURIER_ROLE = "tracker-courier"
+SESSION_REVIEW_ROLE = "codex-review-session"
 
 _WARNING = (
     "read-only role write refused: ticket=%s client=%s role=%s head=%s -> %s "

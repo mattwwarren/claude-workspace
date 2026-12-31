@@ -2179,6 +2179,45 @@ For an older `review_health_gate` park caused solely by unavailable mutation
 proof, upgrade the review runner and requeue at REVIEW. Let the review issue
 its attestation before FINALIZE. Skipping ahead leaves that attestation missing.
 
+On a one-session round (#4603, next section) a reviewer the session returned no
+document for, or one reported `failed`, is a failed reviewer: the round names it
+and keeps the findings of the others.
+
+### One codex session per review round (#4603)
+
+A codex REVIEW lane runs each review round, fix-loop re-reviews included, as one
+codex session. It reads the ticket, spawns one reviewer subagent per role, posts
+one comment titled `Codex reviewer findings` and returns every reviewer's
+document. cw builds the verdict from them, runs the fix loop as before and posts
+no codex verdict or park comment: read the decision in the session result
+(`blocker.details` on a park) or in the worktree's `.claude/review-verdict.md`
+and `.claude/review-verdict.json`, or `.claude/review-verdict-unparseable.md`
+when no reviewer returned a document. `.cw/review-findings.json` is the
+session's raw answer, not cw's verdict. A Claude confirm verdict is still posted.
+
+The **rendered verdict** is the text cw posts as the codex verdict comment on a
+per-role or engine lane. A one-session lane has it in
+`.claude/review-verdict.md`, and a park on a blocking or held finding carries it
+in `blocker.details` (`cw dev-queue show <T> -c <C>`).
+
+- The lane's codex configuration must allow subagents, network access, reading
+  and commenting on the ticket, and a writable temporary directory.
+- A session that times out or exits non-zero loses every reviewer of that round,
+  or of that shard when the diff is split. Its event stream is
+  `codex-review-session-<category>-<timestamp>-stream.jsonl` in the session's
+  diagnostics directory.
+- A session that cannot read the ticket fails its reviewers with
+  `plan_missing_context`. Fix the ticket access, then requeue at REVIEW.
+- The friction line `codex review ticket snapshot not refreshed` means a round
+  off GitHub recorded no fresh ticket. The review stands, but ticket constraints
+  came from the stored snapshot, if any.
+- `.cw/review-roles/` holds each reviewer's prompt and
+  `.cw/review-findings.json` the last session's answer. cw decides nothing from
+  either file.
+- To go back to one session per reviewer, with cw posting the verdict, set
+  `codex_review_per_role: true` on the lane. The key goes away with that path
+  (#4609).
+
 ### Worker approvals
 
 Check the permissions of the account that launches workers. cw leaves the
@@ -2250,14 +2289,14 @@ provenance set** — the finding's identity, an `actor`, a `recorded_at` that
 parses as a UTC instant, a `reviewed_sha`, and a non-empty rationale. A record
 missing any of those is ignored (never applied as a suppression, and never
 rendered into the reviewer's "previously adjudicated" prompt block), logged at
-WARNING, and reported on the review comment under **"Disposition records
+WARNING, and reported in the rendered verdict (#4603) under **"Disposition records
 refused (no provenance)"** so you can see that something tried to suppress a
 finding and was refused. This applies to `ACCEPTED` entries too.
 
 A marker or queue row written before #2210 carries none of that provenance. It
 still loads — the fields are optional, so history is not lost — but it is no
 longer applied: the finding it used to suppress will re-appear, with the
-refusal reported on the comment. Re-settle it with `cw review settle`.
+refusal reported in the rendered verdict. Re-settle it with `cw review settle`.
 
 The same goes for a record minted before the key bound the verbatim summary
 (#2210 review round 3): its key is the two-part `file::normalized summary`
@@ -2274,19 +2313,20 @@ finding you had legitimately settled. Now the ledger write itself rejects an
 under-provenanced record: it can neither add a key nor evict a valid entry for
 the same key, whatever its `recorded_at` says. You will see it as one WARNING in
 the review log (`refusing a finding disposition ... ticket=<T>, key=<K>`) and
-in the comment's refused-records section; the prior entry keeps applying. Only
+in the rendered verdict's refused-records section; the prior entry keeps applying. Only
 `cw review settle` output replaces an existing entry, and only when the new
 record is itself valid and no older than the one it replaces.
 
-**Render the marker, don't write it (#2210).** Every blocking codex
-review comment now prints a `### Settle a finding` section with one
+**Render the marker, don't write it (#2210).** Every blocking codex rendered
+verdict (the posted comment or, on a one-session lane, `blocker.details` and
+`.claude/review-verdict.md`) prints a `### Settle a finding` section with one
 ready-to-paste JSON payload per blocking finding, carrying the finding's
 verbatim `file` and `summary` — which are the record's whole identity — plus
 the `reviewed_sha` it was raised against, so nothing needs normalizing or
 editing:
 
 ```bash
-# Save the payload from the review comment to settle.json, then run this
+# Save the payload from the rendered verdict to settle.json, then run this
 # (the command refuses only inside a dispatch worker; see below):
 uv run cw review settle settle.json \
   --reason "intentional tradeoff, see ADR-0012" \
@@ -2517,7 +2557,7 @@ resolves `false` refuses to arm its claim tier at all.
 A reviewer that believes a settled decision is now wrong sets
 `contests_adjudication` on the finding to what changed, quoting the changed
 code. A non-blank value removes the finding from the ledger's match set on
-**both** tiers, so it stays blocking, and the review comment labels it
+**both** tiers, so it stays blocking, and the rendered verdict labels it
 `_(contests prior adjudication — …)_`.
 
 Two caveats worth knowing before you trust one:
@@ -2601,7 +2641,7 @@ cw event tail --type review.finding_disposition_reverted --json
 that matches a finding is checked for drift: did that file change between the
 sha the record was settled against and the sha being reviewed? If it did, the
 record is **not applied** for that pass. The finding keeps blocking, the
-posted comment reports it under "Settled findings re-raised (the code moved)"
+rendered verdict reports it under "Settled findings re-raised (the code moved)"
 with both shas, and an event records it:
 
 ```bash
@@ -2903,7 +2943,10 @@ opencode lane drives the ledger from its own prompt (#2806) (below).
   the file to its committed content, then requeue finalize. The root cause,
   which process writes `.codex/config.toml`, stays open on #2907 and #3693.
 - **`codex_convergence_ledger_error`.** A ledger, git or file step failed after
-  the codex review completed. The codex verdict is still posted. A failed save
+  the codex review completed. The codex verdict is posted only on a per-role or
+  engine lane, or when it is Claude-built. A lane that runs one session per
+  review round (#4603) posts no codex-built verdict; it is in
+  `.claude/review-verdict.md`. A failed save
   is transient; a foreign or corrupt ledger, or a verdict that is not at HEAD,
   repeats identically, so read `blocker.details` first, fix the cause (for a
   foreign ledger, move `.cw/review-convergence.json` aside), then `cw dev-queue
@@ -3053,7 +3096,8 @@ H2 on a clean REVIEW lane whose backend wrote no ledger carry
 ### Park: `read_only_role_wrote` (#4249)
 
 A read-only role (a codex reviewer, plan station, engine role, aggregator or
-one-turn engine turn (`engine-turn`, #4332), the codex PLAN or FINALIZE turn, or a Claude confirm role) wrote to the
+one-turn engine turn (`engine-turn`, #4332), the one-session codex review round
+(`codex-review-session`, #4603), the codex PLAN or FINALIZE turn, or a Claude confirm role) wrote to the
 worktree during its own turn. A codex PLAN turn may write `.cw/plan-draft.md` and
 `.cw/plan-questions.json` and nothing else (#4601). After a refusal cw reads
 nothing the turn wrote and restores the earlier draft, but a comment the turn
@@ -3139,7 +3183,7 @@ tracks it.
 
 A review reads `.claude/review-extras.md`, `.claude/review-policy.md` and `.claude/sensitive-files.yml` (and the alternate `.github/sensitive-files.yml`) from the default branch, never from the reviewed branch's working tree, so a branch cannot weaken the review of itself. The ref is the one the review diff uses: `origin/<default-branch>` when it resolves, otherwise the local `<default-branch>`. cw never fetches for this, so a stale tracking ref is stale configuration; the verdict names the ref and its 7-character commit so it can be audited.
 
-A posted review comment carries one of these lines when the configuration matters, and none when the default branch holds none of the files and the branch edits none (shown for default branch `main`):
+A rendered review verdict carries one of these lines when the configuration matters, and none when the default branch holds none of the files and the branch edits none (shown for default branch `main`):
 
 ```
 **REVIEW CONFIGURATION UNAVAILABLE** — neither `origin/main` nor `main` resolves in this worktree, so `.claude/review-extras.md`, `.claude/review-policy.md` and the sensitive-files manifests were treated as absent: no repository review configuration was applied to this review.
@@ -5024,7 +5068,8 @@ there is no `operator-settle` payload.
   Claude-native lane keeps its older ordering, where Step 3b fixes of unmarked
   findings may run before the park.
 - Dismiss a contest you reject with `cw review settle` (the payload is in the
-  comment), then `cw dev-queue requeue <T> -c <client>`. A re-litigation and a
+  verdict comment; on a one-session lane, in `blocker.details` and
+  `.claude/review-verdict.md`), then `cw dev-queue requeue <T> -c <client>`. A re-litigation and a
   real contest look the same mechanically; settle the re-litigation.
 - Uphold a contest by fixing the decision yourself (change the code or plan by
   hand), then settle the reviewer's re-raise as `REJECTED` so it does not park
@@ -5033,7 +5078,8 @@ there is no `operator-settle` payload.
   only by the prompts and the marker; nothing mechanical catches it.
 
 **Park: `review_operator_actionable` from an evidence gap (#3793).** Recognise it
-by the headline `OPERATOR EVIDENCE REQUIRED —` in the verdict comment. A gap hold
+by the headline `OPERATOR EVIDENCE REQUIRED —` in the verdict comment (on a
+one-session lane, in `blocker.details` and `.claude/review-verdict.md`). A gap hold
 parks only the unverifiable finding. Reproduced MUST_FIX findings in the same
 verdict are fixed first, and the park lands once the loop converges. The
 loop-exhausted park (`codex_must_fix_findings`) still lists the gap findings.
@@ -5050,7 +5096,7 @@ never by `--regress`. A Claude-native blocking-mode park that posts no
 #3762 note above), so settle the finding or provide the capability.
 
 A finding with no diff anchor (`file: N/A`) has no fingerprint key, so the
-verdict comment prints no settle payload for it and `cw review settle` cannot
+rendered verdict prints no settle payload for it and `cw review settle` cannot
 dismiss it. Release it by supplying the missing capability and requeueing.
 A repo-engine `coverage.*` or `acceptance.*` finding can carry the marker
 (#3822). It is held, not deferred, and `cw review converge operator-settle
@@ -5450,7 +5496,10 @@ outbox (RFC 0019 O3, #3707) and names the worktree artifact that holds it. The
 verdict is enqueued under the `codex-verdict` producer and the drain delivers
 it; the event fires only when nothing was enqueued (`outbox_enqueue_failed`,
 `body_too_long`, or `already_posted` for an identical retry). Read the
-artifact, and record anything the loop must obey with `cw review constrain`. `cw doctor` reports such lanes
+artifact, and record anything the loop must obey with `cw review constrain`.
+A lane that runs one session per review round (#4603) enqueues no codex-built
+verdict, because the session posts its own findings; there the event covers only
+a Claude-built verdict. `cw doctor` reports such lanes
 on their `harness-capabilities/<client>/<lane>/codex` row (the retired
 `tracker-mcp/<client>/<lane>/codex` row before RFC 0019 H2b, #3744).
 
@@ -5480,8 +5529,8 @@ Setup, per client:
   per-ticket operator action, and the operator must check the ticket and the
   outbox entry's `outbox.entry_*` events before relying on a successful post.
   The prompt and model-echoed ticket id check are consistency checks only.
-  (Since RFC 0019 O3, #3707, no cw producer calls this turn: codex comments are
-  enqueued and the outbox drain delivers them. O2b replaces the turn. See
+  (Since RFC 0019 O3, #3707, no cw producer calls this turn: the codex comments
+  cw itself posts are enqueued and the outbox drain delivers them. O2b replaces the turn. See
   [Outbox drain](#outbox-drain).)
 
 Outcomes, by `reason` (historical: since O3 no producer emits these, see the
@@ -8187,7 +8236,9 @@ through one codex courier turn per entry (1 to 3 turns, ADR-0023) when it has a
 codex MCP realization. A `--force` drain clears each unreachable marker and with
 it the episode's gate-record bit.
 Since RFC 0019 O3 (#3707) the codex verdict comment enqueues under
-`codex-verdict`. Codex PLAN enqueues nothing since #4601 and codex FINALIZE nothing
+`codex-verdict`. Since #4603 that covers a per-role or repo-engine review lane
+and a Claude confirm verdict; a session that runs a whole review round posts its
+own findings. Codex PLAN enqueues nothing since #4601 and codex FINALIZE nothing
 since #4604, because their turns post their own comments; a `codex-plan` or
 `codex-pr-link` entry queued before then still drains. A non-GitHub entry drains only through a codex MCP realization;
 without one it stays `binding_unreachable`.
@@ -8335,9 +8386,10 @@ snapshot refresh is one `codex exec` turn that writes nothing (allowlist: the bi
 `get` and `list_comments` tools only), not a `gh` call. Its result is the ticket
 snapshot document; cw computes `agent_authored` itself. See ADR-0023.
 
-When it runs: once per codex REVIEW pass, including a claude confirm round run
-from the codex stage (it shares the stage's context). Codex PLAN, IMPL and FINALIZE
-sessions read the ticket themselves (#4601, #4602, #4604). Never on the dispatch tick or in `reconcile()`.
+When it runs: once per codex REVIEW pass on a per-role or repo-engine lane, and on
+every claude confirm round run from the codex stage. Codex PLAN, IMPL and FINALIZE
+sessions and the one-session review round read the ticket themselves (#4601,
+#4602, #4603, #4604). Never on the dispatch tick or in `reconcile()`.
 
 How it fails: it degrades to one `ticket.snapshot_degraded` event with reason
 `courier_unreachable` (no codex realization, the server is declared but disabled,

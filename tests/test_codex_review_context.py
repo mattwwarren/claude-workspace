@@ -50,6 +50,7 @@ from cw.codex_review._context._prompt_text import (
     _DECIDED_SCOPE_HEADER,
     _DECIDED_SCOPE_INSTRUCTIONS,
     _OUTPUT_INSTRUCTIONS_CLAUDE,
+    _OUTPUT_INSTRUCTIONS_SUBAGENT,
     _OUTPUT_SPEC_PRECEDENCE,
     _TRANSITIVE_IMPACT_RESPONSIBILITY,
 )
@@ -70,7 +71,7 @@ from cw.review_finding_dispositions import (
 from cw.review_findings import CapturedDiff
 from cw.review_markers import DISPOSITION_SENTINEL, SETTLE_SECTION_HEADING
 from cw.spawn import _write_hook_context
-from cw.stage_preamble import CW_POSTS_RULE
+from cw.stage_preamble import CW_POSTS_RULE, REVIEW_SUBAGENT_POSTS_RULE
 from cw.ticket_snapshot import (
     DEFAULT_SNAPSHOT_CONTEXT,
     SnapshotContext,
@@ -91,7 +92,7 @@ from tests._codex_review_helpers import (
     _write,
     thread_of,
 )
-from tests._shared.git_repos import commit_small_py_files, git_in
+from tests._shared.git_repos import commit_small_py_files, commit_tracked_file, git_in
 from tests._shared.review_builders import (
     _make_constraint,
     _make_diff,
@@ -3436,3 +3437,40 @@ class TestPerPassSnapshotRefresh:
         assert prepared.finding_dispositions == ledger
         assert _ROW_CONSTRAINT in prompts
         assert "## Previously Adjudicated Findings" in prompts
+
+
+class TestSessionRoundPrompts:
+    """#4603: role prompts for reviewer subagents of one review session."""
+
+    def _prompts(
+        self, make_git_repo: Callable[[str], Path], *, session_round: bool
+    ) -> dict[str, str]:
+        repo = make_git_repo(f"wt-session-{session_round}")
+        git_in(repo, "checkout", "-b", "feature")
+        commit_tracked_file(repo, "mod.py")
+        prepared = _prepare_review_pass(
+            _task(), repo, "main", config_branch="main", session_round=session_round
+        )
+        return prepared.prompts_by_role
+
+    def test_a_session_round_writes_subagent_prompts(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        prompts = self._prompts(make_git_repo, session_round=True)
+
+        assert "Product Manager Reviewer" in prompts
+        for prompt in prompts.values():
+            assert prompt.count(REVIEW_SUBAGENT_POSTS_RULE) == 1
+            assert CW_POSTS_RULE not in prompt
+            assert _OUTPUT_INSTRUCTIONS_SUBAGENT in prompt
+            assert "`-o`" not in prompt
+
+    def test_without_one_the_prompts_are_unchanged(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        prompts = self._prompts(make_git_repo, session_round=False)
+
+        assert "Product Manager Reviewer" not in prompts
+        for prompt in prompts.values():
+            assert REVIEW_SUBAGENT_POSTS_RULE not in prompt
+            assert f"{CW_POSTS_RULE}\n\n{_OUTPUT_INSTRUCTIONS}" in prompt
