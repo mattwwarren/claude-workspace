@@ -770,6 +770,16 @@ class TestDiagnostics:
             f" bundle={stream.parent}"
         ) in caplog.text
 
+    def test_a_secret_line_reaches_neither_bundle_file(self, repo: Path) -> None:
+        _run(repo, CodexRunResult(1, "api_key = hunter2\nkept\n", "boom"))
+
+        (stream,) = _streams()
+        bundle = stream.with_name(stream.name.replace("-stream.jsonl", ".json"))
+        for path in (stream, bundle):
+            text = path.read_text(encoding="utf-8")
+            assert "kept" in text
+            assert "hunter2" not in text
+
     def test_a_timed_out_turn_leaves_its_partial_stream(self, repo: Path) -> None:
         _run(
             repo,

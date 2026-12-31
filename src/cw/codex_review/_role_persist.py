@@ -14,6 +14,7 @@ import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NamedTuple
 
+from cw._text import withhold_secret_lines
 from cw.atomic import atomic_write_text
 from cw.executor_diagnostics import (
     build_executor_failure,
@@ -124,7 +125,9 @@ def persist_turn_stream(
         executor_name="codex",
         session_id=session_id,
         argv=turn.argv,
-        stdout_excerpt=stream,
+        # The bundle's .json redacts but does not withhold: a secret line must
+        # not reach it when the stream sidecar withholds it.
+        stdout_excerpt=withhold_secret_lines(stream),
         stderr_excerpt=result.stderr,
         reviewer_role=role,
         duration_seconds=turn.duration_seconds,
