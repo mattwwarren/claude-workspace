@@ -50,6 +50,7 @@ from cw.models import (
 from cw.models.bindings import Bindings
 from cw.models.client import ReviewConfig
 from cw.models.orchestrator_config.stage import ModelPrice
+from cw.models.posted_comment import ClaimedComment
 from cw.models.review_feedback import ReviewFeedback
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.outbox import OutboxRole, list_entries
@@ -598,6 +599,16 @@ def test_the_posting_commands_match_the_bindings_section(
     assert ("When the tracker is GitHub, or unset" in posting) is direct
     assert ("gh issue view" in bindings) is direct
     assert ("MCP tools exposed in this session" in bindings) is not direct
+
+
+def test_the_prompt_lists_the_ids_the_row_claims(
+    harness: Callable[..., Harness],
+) -> None:
+    claim = ClaimedComment(comment_id="IC_plan", session_id="s-plan", stage=Stage.PLAN)
+    h = harness(task_updates={"posted_comments": [claim]})
+    h.turn()
+    h.run()
+    assert '- "IC_plan"' in _impl_prompt(h)
 
 
 def test_a_turn_that_cannot_read_the_ticket_blocks_with_its_own_reason(
@@ -1996,6 +2007,17 @@ def test_a_failed_launch_that_reports_no_post_invents_no_failure(
     h.turn(result=reply)
     result = h.run()
     _assert_block(result, "codex_error")
+    assert result.posted_comment_ids == []
+    assert result.post_failure_reason is None
+
+
+def test_an_unreadable_sentinel_that_reports_no_post_invents_no_failure(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.turn(result=impl_turn_result("no frame", posted_comment_ids=()))
+    result = h.run()
+    _assert_block(result, "validation_failed")
     assert result.posted_comment_ids == []
     assert result.post_failure_reason is None
 

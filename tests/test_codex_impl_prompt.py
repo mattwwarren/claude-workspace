@@ -248,6 +248,7 @@ def test_the_posting_section_claims_only_the_edits_and_precedes_the_bindings() -
 def test_the_posting_commands_follow_the_read_target(github: bool) -> None:
     posting = _posting(_render(github=github))
     assert post_commands(_TICKET, "acme", github=github) in posting
+    assert ("When the tracker is GitHub, or unset" in posting) is github
 
 
 _RELEASED_AT = datetime(2026, 11, 2, 3, 4, tzinfo=UTC)
