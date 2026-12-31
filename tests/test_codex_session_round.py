@@ -645,6 +645,25 @@ class TestShards:
         (failure,) = ran.run.failures
         assert failure.detail.startswith(f"shard 1/{total}")
 
+    def test_each_turn_reads_its_own_shards_role_files(self, shard_repo: Path) -> None:
+        prepared = _prepare(shard_repo)
+        limit = _limit(prepared)
+        read: list[dict[str, str]] = []
+
+        def _reply(argv: list[str], stdin: str | None) -> CodexRunResult:
+            read.append(
+                {
+                    role: (shard_repo / path).read_text(encoding="utf-8")
+                    for role, path in prompt_roles(stdin).items()
+                }
+            )
+            return answer_session_turn()(argv, stdin)
+
+        _run(shard_repo, _reply, limit=limit, prepared=prepared)
+
+        plans = plan_prompt_shards(prepared, limit)
+        assert read == [plan.prompts_by_role for plan in plans]
+
     def test_a_degraded_rewrite_leaves_its_shard_unreviewed(
         self, shard_repo: Path
     ) -> None:
