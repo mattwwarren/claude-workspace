@@ -771,6 +771,11 @@ class TicketTask(BaseModel):
     # gate.auto_approved events it mirrors. Written only by
     # cw.dev_queue.approval_audit, in the same save as the approval.
     gate_releases: list[GateRelease] = Field(default_factory=list)
+    # GitHub #4604 (RFC 0028 P4) — the pull request whose link a codex FINALIZE
+    # session reported posting on the ticket. Not ``pr_url``, which every park
+    # stamps. A rerun on the same PR does not ask for a second link comment; a new
+    # PR URL does. No clear site. Written only by cw.dev_queue.pr_link.
+    pr_link_posted_url: str | None = None
     # GitHub #1713 — durable detection latch for
     # cw.reconcile.tasks.release_stale_gated_tasks: stamped when a
     # BLOCKED_ON_USER row's gate condition is observed to have cleared (its

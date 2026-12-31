@@ -58,7 +58,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
 _LATER = PARK_APPLIED_AT + timedelta(hours=1)
-_SCHEMA_V71 = 71
+_SCHEMA_V72 = 72
 
 
 class _RestoredOverrides(TypedDict, total=False):
@@ -108,7 +108,7 @@ def _prerequisite(**overrides: object) -> MergePrerequisite:
 
 class TestSchema:
     def test_schema_version_is_71(self) -> None:
-        assert DEV_QUEUE_SCHEMA_VERSION == _SCHEMA_V71
+        assert DEV_QUEUE_SCHEMA_VERSION == _SCHEMA_V72
 
     def test_recovery_fields_are_appended_to_the_row(self) -> None:
         names = list(TicketTask.model_fields)

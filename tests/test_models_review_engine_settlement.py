@@ -47,4 +47,4 @@ def test_field_sits_directly_after_review_debt() -> None:
 
 
 def test_schema_version_is_71() -> None:
-    assert DEV_QUEUE_SCHEMA_VERSION == 71
+    assert DEV_QUEUE_SCHEMA_VERSION == 72

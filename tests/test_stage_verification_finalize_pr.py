@@ -31,6 +31,7 @@ from cw.stage_verification.finalize_pr import (
     apply_body_section,
     apply_override_section,
     bind_live_pr,
+    body_region,
     check_mergeability,
     create_pr_for,
     detect_branch_pr,
@@ -926,6 +927,24 @@ class TestApplyOverrideSection:
         raw = '{"status": "overridden", "reason": "## not a heading"}'
         out = apply_override_section("Intro\n", raw)
         assert out == f"Intro\n\n{OVERRIDE_HEADING}\n\n{raw}\n"
+
+
+class TestBodyRegion:
+    """``body_region``: the first region under a heading, for a carry-over."""
+
+    ADJ = "## Review adjudication\n\nfinding\n"
+
+    def test_the_region_runs_to_the_next_heading(self) -> None:
+        body = f"Intro\n\n{self.ADJ}\n## Testing\n\nran\n"
+        region = body_region(body, REVIEW_ADJUDICATION_HEADING)
+        assert region.strip() == self.ADJ.strip()
+
+    def test_only_the_first_region_is_returned(self) -> None:
+        body = f"{self.ADJ}\n## Mid\n\n## Review adjudication\n\nsecond\n"
+        assert "second" not in body_region(body, REVIEW_ADJUDICATION_HEADING)
+
+    def test_a_body_without_the_heading_has_no_region(self) -> None:
+        assert body_region(f"Intro\n\n{self.ADJ}", OVERRIDE_HEADING) == ""
 
 
 class TestStripCwRegions:

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 
-from cw.codex_post_commands import post_commands
+from cw.codex_post_commands import post_commands, release_lines
+from cw.models import Stage
+from cw.models.gate_release import GateRelease
 
 _POST = 'cw post-comment 4242 -c acme --body-file "$body"'
 _EMIT = f'{_POST} --emit-only --out-dir "$out"'
@@ -38,3 +42,30 @@ def test_the_posted_id_is_recorded(github: bool) -> None:
     text = post_commands("4242", "acme", github=github)
     assert "cw ticket snapshot 4242 -c acme --json --posted-id <id>" in text
     assert "--from-json -" in text
+
+
+def _release(recipe: str, from_stage: Stage) -> GateRelease:
+    return GateRelease(
+        recipe=recipe,
+        from_stage=from_stage,
+        session_id="s-1",
+        predicate_snapshot={"tier": "small", "files": 3},
+        released_at=datetime(2026, 12, 28, 12, 0, tzinfo=UTC),
+    )
+
+
+def test_a_release_line_names_the_recipe_the_time_and_the_values() -> None:
+    lines = release_lines(
+        [_release("clean-review", Stage.REVIEW)], from_stage=Stage.REVIEW
+    )
+    assert lines == [
+        "- clean-review, released 2026-12-28T12:00:00+00:00, on "
+        '{"files": 3, "tier": "small"}'
+    ]
+
+
+def test_only_the_releases_of_the_named_stage_get_a_line() -> None:
+    releases = [_release("p", Stage.PLAN), _release("r", Stage.REVIEW)]
+    (plan,) = release_lines(releases, from_stage=Stage.PLAN)
+    assert plan.startswith("- p, released ")
+    assert release_lines(releases, from_stage=Stage.IMPL) == []
