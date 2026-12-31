@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -22,15 +24,16 @@ from cw.codex_impl._prompt import (
     render_impl_prompt,
 )
 from cw.codex_plan._prompt import (
+    CLAIMED_IDS_SECTION,
     TICKET_SECTION,
-    TicketText,
     command_docs_root,
-    render_ticket_text,
 )
+from cw.codex_post_commands import post_commands
 from cw.contract_manifest import CLAUDE_ONLY_DENYLIST, RenderError, render_stage_prompt
 from cw.contract_manifest._render import _IMPL_CODEX_ADDENDUM, _stage_addendum
 from cw.models import CODEX_BACKEND, Stage, TicketTask
 from cw.models.bindings import Harness
+from cw.models.gate_release import GateRelease
 from cw.models.review_feedback import ReviewFeedback
 from cw.plan_ledger import LedgerFinding, LedgerUntrustedError
 from cw.plan_ledger._obligations import (
@@ -64,6 +67,9 @@ from tests._shared.review_builders import (
     write_review_verdict_envelope,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Collection
+
 _COMMANDS_ROOT = Path(__file__).resolve().parents[1] / ".claude" / "commands"
 _TICKET = "4242"
 _NO_WORKTREE = Path("/nonexistent-worktree")
@@ -81,7 +87,6 @@ def _feedback() -> ReviewFeedback:
     )
 
 
-_DEFAULT_TICKET = render_ticket_text("TICKET-BODY-XYZ", [])
 _DEFAULT_FILES = frozenset({"src/a.py", "tests/test_a.py"})
 _DEFAULT_PLAN = "## Summary\n\nPLAN-TEXT-XYZ\n"
 
@@ -89,18 +94,21 @@ _DEFAULT_PLAN = "## Summary\n\nPLAN-TEXT-XYZ\n"
 def _render(
     *,
     docs_root: Path = _COMMANDS_ROOT,
-    ticket: TicketText | None = _DEFAULT_TICKET,
     plan_text: str | None = _DEFAULT_PLAN,
     feedback: ReviewFeedback | None = None,
     allowed_files: frozenset[str] | None = _DEFAULT_FILES,
     merge_note: str | None = None,
     resume_note: str | None = None,
+    github: bool = True,
+    claimed_ids: Collection[str] = frozenset(),
 ) -> str:
     return render_impl_prompt(
         task=TicketTask(ticket_id=_TICKET, client="test", review_feedback=feedback),
         worktree=_NO_WORKTREE,
         docs_root=docs_root,
-        ticket=ticket,
+        client_name="acme",
+        github=github,
+        claimed_ids=claimed_ids,
         plan_text=plan_text,
         allowed_files=allowed_files,
         resume_note=resume_note,
@@ -122,9 +130,8 @@ def test_prompt_is_the_contract_plus_addendum_and_injected_sections() -> None:
     assert contract.rstrip("\n").endswith(_stage_addendum("impl").strip("\n"))
     assert "Auto-Dev-Stage: impl-complete" in contract
     tail = text[len(contract) :]
-    for name in (TICKET_SECTION, PLAN_SECTION, FILES_SECTION):
+    for name in (PLAN_SECTION, FILES_SECTION):
         assert _begin(name) in tail
-    assert tail.index(_begin(TICKET_SECTION)) < tail.index(_begin(PLAN_SECTION))
     assert tail.index(_begin(PLAN_SECTION)) < tail.index(_begin(FILES_SECTION))
 
 
@@ -133,7 +140,6 @@ def test_injected_sections_use_begin_end_cw_injected_fences() -> None:
         feedback=_feedback(), merge_note="CONFLICT: src/a.py", plan_text="P\n"
     )
     for name in (
-        TICKET_SECTION,
         PLAN_SECTION,
         FEEDBACK_SECTION,
         MERGE_SECTION,
@@ -155,16 +161,6 @@ def test_review_feedback_is_untrusted_data_never_inlined_in_the_contract() -> No
     assert "untrusted" in section.lower()
     for needle in ("o/r", "7", "a" * 40, "2026-11-01", "CI failed: test_widget"):
         assert needle in section
-
-
-def test_denylist_applies_to_the_contract_only_not_ticket_text() -> None:
-    ticket = render_ticket_text("Body with Agent tool and CW_SESSION words", [])
-    text = _render(ticket=ticket)
-    assert "Agent tool" in text
-    contract = render_stage_prompt(
-        "impl", CODEX_BACKEND, docs_root=_COMMANDS_ROOT, ticket_id=_TICKET
-    )
-    assert not [token for token in CLAUDE_ONLY_DENYLIST if token in contract]
 
 
 def test_repair_no_plan_prompt_has_feedback_and_no_plan_section() -> None:
@@ -201,19 +197,115 @@ def test_no_fence_section_without_a_manifest() -> None:
     assert _begin(FILES_SECTION) not in _render(allowed_files=None)
 
 
-def test_no_ticket_section_without_a_ticket() -> None:
-    assert _begin(TICKET_SECTION) not in _render(ticket=None)
-
-
 def test_render_error_surfaces_for_a_broken_docs_root(tmp_path: Path) -> None:
     with pytest.raises(RenderError):
         _render(docs_root=tmp_path)
 
 
-def test_impl_turn_schema_is_strict_with_only_sentinel() -> None:
+def test_impl_turn_schema_is_strict_and_requires_the_post_report() -> None:
+    fields = {"sentinel", "posted_comment_ids", "post_failure_reason"}
     assert IMPL_TURN_SCHEMA["additionalProperties"] is False
-    assert list(IMPL_TURN_SCHEMA["properties"]) == ["sentinel"]
-    assert IMPL_TURN_SCHEMA["required"] == ["sentinel"]
+    assert set(IMPL_TURN_SCHEMA["properties"]) == fields
+    assert set(IMPL_TURN_SCHEMA["required"]) == fields
+
+
+def test_the_prompt_carries_no_ticket_text() -> None:
+    """#4602: the turn reads the ticket itself; cw injects none."""
+    assert _begin(TICKET_SECTION) not in _render()
+
+
+def test_the_claimed_ids_section_lists_the_reported_ids() -> None:
+    text = _render(claimed_ids={"IC_b", "IC_a"})
+    section = text.split(_begin(CLAIMED_IDS_SECTION))[1].split("=== END")[0]
+    assert section.index('- "IC_a"') < section.index('- "IC_b"')
+    assert "agent analysis" in section
+
+
+def test_no_claimed_ids_section_without_ids() -> None:
+    assert _begin(CLAIMED_IDS_SECTION) not in _render()
+
+
+def _posting(text: str) -> str:
+    return text[text.index("\n## Posting\n") : text.index(_BLOCK)]
+
+
+def test_the_posting_section_claims_only_the_edits_and_precedes_the_bindings() -> None:
+    text = _render()
+    posting = _posting(text)
+    assert text.endswith(_BLOCK)
+    assert text.index(_begin(FILES_SECTION)) < text.index("\n## Posting\n")
+    for needle in (
+        "one comment",
+        "say that the edits are made and name the files",
+        "that nothing needed editing",
+        "Claim no commit, push, test or gate result",
+        'body="$(mktemp)"',
+    ):
+        assert needle in posting, needle
+
+
+@pytest.mark.parametrize("github", [True, False])
+def test_the_posting_commands_follow_the_read_target(github: bool) -> None:
+    posting = _posting(_render(github=github))
+    assert post_commands(_TICKET, "acme", github=github) in posting
+    assert ("When the tracker is GitHub, or unset" in posting) is github
+
+
+_RELEASED_AT = datetime(2026, 11, 2, 3, 4, tzinfo=UTC)
+
+
+def _release(recipe: str, from_stage: Stage) -> GateRelease:
+    return GateRelease(
+        recipe=recipe,
+        from_stage=from_stage,
+        session_id="s-1",
+        predicate_snapshot={"scope_tier": "small", "files": 3},
+        released_at=_RELEASED_AT,
+    )
+
+
+def _released_row(*releases: GateRelease) -> TicketTask:
+    return TicketTask(
+        ticket_id=_TICKET,
+        client="test",
+        stage=Stage.IMPL,
+        gate_releases=list(releases),
+    )
+
+
+class TestGateReleaseLines:
+    """The one comment names the plan gates a recipe released (#4602, #4605)."""
+
+    def test_a_plan_release_is_named_with_its_time_and_values(
+        self, tmp_path: Path
+    ) -> None:
+        row = _released_row(_release("small-plan", Stage.PLAN))
+        posting = _posting(_render_impl(row, tmp_path))
+        (line,) = [ln for ln in posting.splitlines() if "small-plan" in ln]
+        assert _RELEASED_AT.isoformat() in line
+        assert '{"files": 3, "scope_tier": "small"}' in line
+
+    def test_a_review_release_is_not_named(self, tmp_path: Path) -> None:
+        row = _released_row(_release("clean-review", Stage.REVIEW))
+        text = _render_impl(row, tmp_path)
+        assert "clean-review" not in text
+        assert "gate recipe" not in _posting(text)
+
+    def test_a_regressed_round_names_none(self, tmp_path: Path) -> None:
+        context = tmp_path / ".claude" / "cw-context.json"
+        context.parent.mkdir()
+        context.write_text(
+            json.dumps({"queue_metadata": {"regressed_into_stage": "impl"}}),
+            encoding="utf-8",
+        )
+        row = _released_row(_release("small-plan", Stage.PLAN))
+        text = _render_impl(row, tmp_path)
+        assert "small-plan" not in text
+        assert "gate recipe" not in _posting(text)
+
+    def test_no_release_leaves_no_release_text(self, tmp_path: Path) -> None:
+        text = _render_impl(_released_row(), tmp_path)
+        assert "gate recipe" not in _posting(text)
 
 
 def test_command_docs_root_uses_the_impl_docs() -> None:
@@ -235,7 +327,9 @@ def _render_impl(
         task=task,
         worktree=worktree,
         docs_root=_COMMANDS_ROOT,
-        ticket=None,
+        client_name="acme",
+        github=True,
+        claimed_ids=frozenset(),
         plan_text=_DEFAULT_PLAN,
         allowed_files=None,
         resume_note=None,
@@ -354,7 +448,9 @@ class TestOperatorDirectionsSection:
             "CON-TEXT",
         ):
             assert phrase in text
-        assert "gate" not in text[text.index(_begin(OPERATOR_DIRECTIONS_SECTION)) :]
+        start = text.index(_begin(OPERATOR_DIRECTIONS_SECTION))
+        end = text.index(f"=== END CW-INJECTED: {OPERATOR_DIRECTIONS_SECTION} ===")
+        assert "gate" not in text[start:end]
 
     def test_section_keeps_the_standing_of_other_operator_comments(
         self, tmp_path: Path
@@ -437,7 +533,9 @@ class TestPlanObligationsSection:
             task=task,
             worktree=_NO_WORKTREE,
             docs_root=_COMMANDS_ROOT,
-            ticket=None,
+            client_name="acme",
+            github=True,
+            claimed_ids=frozenset(),
             plan_text=_DEFAULT_PLAN,
             allowed_files=_DEFAULT_FILES,
             resume_note=None,

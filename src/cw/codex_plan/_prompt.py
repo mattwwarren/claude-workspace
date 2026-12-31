@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Final
 import cw
 from cw.codex_plan._result import PlanTurnDocument
 from cw.codex_plan._tracker import is_pipeline_written
+from cw.codex_post_commands import post_commands
 from cw.contract_manifest import render_stage_prompt
 from cw.contract_manifest._render import _STAGE_DOCS
 from cw.gh import (
@@ -319,37 +320,6 @@ def _claimed_ids_section(claimed_ids: Collection[str]) -> str:
     return _section(CLAIMED_IDS_SECTION, f"{_CLAIMED_IDS_RULE}\n\n{ids}")
 
 
-def _post_commands(
-    ticket_id: str, client_name: str, *, github: bool, options: str = ""
-) -> str:
-    """The commands that post the file ``$body``, then record the comment's id.
-
-    *github* is the run's resolved read target, not the tracker's label: a
-    target read through MCP is never offered the command that posts to GitHub.
-    """
-    post = f'cw post-comment {ticket_id} -c {client_name}{options} --body-file "$body"'
-    snapshot = f"cw ticket snapshot {ticket_id} -c {client_name} --json"
-    emit = (
-        f'```bash\nout="$(mktemp -d)"\n{post} --emit-only --out-dir "$out"\n```\n\n'
-        "then post each `out_files` entry unchanged, in order, with your tracker's "
-        "create-comment tool.\n\n"
-    )
-    direct = (
-        "When the tracker is GitHub, or unset:\n\n"
-        f"```bash\n{post}\n```\n\n"
-        "Each entry of `posted` in its output has the comment's `id`.\n\n"
-        "On any other tracker:\n\n"
-    )
-    return (
-        f"{direct if github else ''}{emit}"
-        "Then record what you posted, with one `--posted-id` per comment:\n\n"
-        f"```bash\n{snapshot} --posted-id <id>\n```\n\n"
-        "On a tracker other than GitHub, and on an unset one (the command then asks "
-        "for it), fetch the ticket and its comments again, add `--from-json -` and "
-        "pass the ticket document on stdin."
-    )
-
-
 def render_posting_section(
     ticket_id: str, client_name: str, *, plan_only: bool, github: bool
 ) -> str:
@@ -364,7 +334,7 @@ def render_posting_section(
         "Run these after your files are written:\n\n"
         '```bash\nbody="$(mktemp)"\n'
         f'cw plan-comment {ticket_id} -c {client_name}{flag} > "$body"\n```\n\n'
-        f"{_post_commands(ticket_id, client_name, github=github)}\n\n"
+        f"{post_commands(ticket_id, client_name, github=github)}\n\n"
         "Post nothing when your status is blocked or no_op, or when you return a "
         "blocker.\n"
     )
@@ -375,7 +345,7 @@ def render_blocking_posting(
 ) -> str:
     """How the *role* review station posts its MUST_FIX findings."""
     options = f' --header "{BLOCKING_FINDINGS_HEADER}" --subheading "### {role}"'
-    commands = _post_commands(ticket_id, client_name, github=github, options=options)
+    commands = post_commands(ticket_id, client_name, github=github, options=options)
     return (
         "## Posting\n\n"
         "Only if your document has a MUST_FIX finding: write one bullet per MUST_FIX "

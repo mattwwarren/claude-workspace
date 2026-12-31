@@ -32,8 +32,8 @@ from cw.codex_impl._prompt import _escape_injected_fences
 from cw.codex_plan._prompt import _section
 from cw.codex_runner import relabeled
 from cw.models.bindings import Harness
+from cw.models.enums import Stage
 from cw.models.usage import UsageStage
-from cw.stage_preamble import CW_POSTS_RULE
 from cw.stage_verification.impl_block import (
     GATE_REPAIR_FRICTION_PREFIX,
     REPAIRABLE_KINDS,
@@ -70,7 +70,9 @@ _RULES: Final = (
     "- Do not edit lint, type-check, test or CI config, or the mypy baseline file.\n"
     "- Do not add suppression comments (`noqa`, `type: ignore` and the like).\n"
     "- Do not touch `.cw/`.\n"
-    f"- {CW_POSTS_RULE}\n"
+    "- Do not post, edit, close or create anything on the tracker or a pull "
+    "request; posting is not part of this turn. This overrides the Bindings "
+    "section.\n"
     "- Your final message is not read: edit the files, then stop."
 )
 
@@ -129,7 +131,9 @@ def _prompt(run: _Run, block: ImplBlock, allowed: frozenset[str]) -> str:
         _RULES,
         _section(DIAGNOSTICS_SECTION, diagnostics),
         _render_allowed_files(allowed),
-        bindings_block_for(run.client, Harness.CODEX, run.task.ticket_id),
+        bindings_block_for(
+            run.client, Harness.CODEX, run.task.ticket_id, stage=Stage.IMPL
+        ),
     ]
     return "\n\n".join(part for part in sections if part)
 

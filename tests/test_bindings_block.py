@@ -20,8 +20,10 @@ from cw.bindings_block import (
     REVIEW_NO_TRACKER_LINE,
     bindings_block_for,
     render_bindings_block,
+    tickets_on_github,
 )
 from cw.models.bindings import Bindings, Harness, TicketsBinding
+from cw.models.enums import Stage
 from tests._doctor_helpers import make_client
 from tests._shared.bindings_builders import (
     LINEAR_RENAMED_TOOLS,
@@ -388,6 +390,51 @@ def test_bindings_block_for_resolves_the_project_tracker(tmp_path: Path) -> None
         Bindings(), Harness.CODEX, ticket_id=_TID, tracker_system="linear"
     )
     assert "Tracker: linear." in block
+
+
+@pytest.mark.parametrize(
+    ("harness", "stage", "reads"),
+    [
+        (Harness.CODEX, Stage.PLAN, True),
+        (Harness.CODEX, Stage.IMPL, True),
+        (Harness.CODEX, Stage.REVIEW, False),
+        (Harness.CODEX, Stage.FINALIZE, False),
+        (Harness.OPENCODE, Stage.IMPL, False),
+    ],
+)
+def test_the_stages_that_read_an_unset_tracker_on_github(
+    tmp_path: Path, harness: Harness, stage: Stage, reads: bool
+) -> None:
+    """#4601, #4602: codex PLAN and IMPL read it; every other turn blocks."""
+    client = make_client(workspace_path=tmp_path, bindings=Bindings())
+    block = bindings_block_for(client, harness, _TID, stage=stage)
+    assert (f"`gh issue view {_TID} --json" in block) is reads
+    assert (_UNSET in block) is not reads
+
+
+@pytest.mark.parametrize(
+    ("tracker", "bindings", "expected"),
+    [
+        (None, Bindings(), True),
+        ("github-issues", Bindings(), True),
+        ("linear", Bindings(), False),
+        (None, bindings_github_cli(), True),
+        ("linear", bindings_github_cli(), True),
+        ("github-issues", bindings_linear_mcp(), False),
+        ("github-issues", _legacy_gate_binding(), True),
+        # An MCP binding that names no system is read through MCP all the same.
+        (None, _legacy_gate_binding(), False),
+    ],
+)
+def test_tickets_on_github_agrees_with_the_block(
+    tmp_path: Path, tracker: str | None, bindings: Bindings, expected: bool
+) -> None:
+    if tracker is not None:
+        _write_tracker_config(tmp_path, tracker)
+    client = make_client(workspace_path=tmp_path, bindings=bindings)
+    assert tickets_on_github(client) is expected
+    block = bindings_block_for(client, Harness.CODEX, _TID, stage=Stage.IMPL)
+    assert ("gh issue view" in block) is expected
 
 
 # -- operator ids (RFC 0028 C1c, #4646) --------------------------------------

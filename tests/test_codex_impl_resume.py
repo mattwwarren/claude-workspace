@@ -23,12 +23,11 @@ from cw.codex_impl._resume import (
     advance_payload,
     resume_note,
 )
-from cw.codex_plan._prompt import TICKET_SECTION
+from cw.codex_plan._prompt import CLAIMED_IDS_SECTION
 from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.dispatch.impl_gates import _should_gate_for_unconcluded_finalize_regress_merge
 from cw.models import Stage, TicketTask
 from cw.models.posted_comment import ClaimedComment
-from cw.posted_comments import CLAIMED_COMMENT_LABEL
 from cw.stage_verification.baseline import cycle_touched_paths, stage_cycle
 from cw.stage_verification.fence import fix_scope_allowlist
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
@@ -44,6 +43,7 @@ from cw.stage_verification.impl_merge_adopt import (
 )
 from cw.stage_verification.impl_resume import Disposition, ReentryPlan
 from cw.ticket_snapshot import normalize_ticket_id
+from cw.tracker import TRACKER_LINEAR
 from tests._codex_review_helpers import assert_clean_after_refusal, exclude_cw_dir
 from tests._shared.git_repos import (
     commit_tracked_file,
@@ -64,6 +64,7 @@ from tests.test_codex_impl_run import (
     _once,
     _repin,
     _tracked_client,
+    _tracker_client,
     harness,
 )
 from tests.test_codex_plan_run import TICKET, stage_events
@@ -248,10 +249,12 @@ def test_a_resumed_turn_that_changes_nothing_blocks(
 # --- past_s2: advance with no turn --------------------------------------------
 
 
+@pytest.mark.parametrize("tracker", ["github-issues", "unset"])
 def test_a_past_s2_branch_advances_with_no_turn(
-    harness: Callable[..., Harness],
+    harness: Callable[..., Harness], tmp_path: Path, tracker: str
 ) -> None:
     h = harness()
+    h.client = _tracker_client(tmp_path, tracker)
     _staleness_script()
     head = _commit(h, "done.py", trailer=_TRAILER)
     result = h.run()
@@ -263,6 +266,9 @@ def test_a_past_s2_branch_advances_with_no_turn(
         f"impl_advanced_past_s2: HEAD {head[:12]} carries the impl-complete "
         "trailer; no turn ran"
     ) in result.friction_highlights
+    assert [r for r in h.gh.records if "comment" in r.argv] == []
+    assert result.posted_comment_ids == []
+    assert result.post_failure_reason is None
     assert result.health.lowest_agent_confidence == "MEDIUM"
     assert result.health.any_incomplete_risk is True
     assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
@@ -327,17 +333,6 @@ def test_the_durable_regress_field_equal_to_head_runs_a_turn(
     assert "impl_guard_stale: regressed_to_impl" in result.friction_highlights
 
 
-def test_a_past_s2_branch_without_a_snapshot_advances(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness(seed_snapshot=False)
-    _staleness_script()
-    _commit(h, "done.py", trailer=_TRAILER)
-    result = h.run()
-    assert result.status == "stage_complete", result.blocker and result.blocker.details
-    assert h.runner.calls == []
-
-
 @pytest.mark.parametrize("claimed", [False, True])
 def test_an_operator_comment_after_head_does_not_reopen_a_complete_branch(
     harness: Callable[..., Harness], tmp_path: Path, claimed: bool
@@ -358,34 +353,90 @@ def test_an_operator_comment_after_head_does_not_reopen_a_complete_branch(
     assert h.runner.calls == []
 
 
-def test_the_reentry_prompt_carries_the_comments_in_its_ticket_section(
+# --- past_s2 off GitHub: a turn that may change nothing (#4602) ----------------
+
+_OFF_GITHUB = [TRACKER_LINEAR, "unnamed-mcp"]
+
+
+def _complete_branch(h: Harness, tmp_path: Path, tracker: str = TRACKER_LINEAR) -> str:
+    """A branch GitHub would advance, on *tracker*; return HEAD."""
+    _staleness_script()
+    h.client = _tracker_client(tmp_path, tracker)
+    return _commit(h, "done.py", trailer=_TRAILER)
+
+
+@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
+@pytest.mark.parametrize("tracker", _OFF_GITHUB)
+def test_off_github_a_complete_branch_runs_a_turn_that_may_change_nothing(
+    harness: Callable[..., Harness], tmp_path: Path, tracker: str
+) -> None:
+    h = harness()
+    head = _complete_branch(h, tmp_path, tracker)
+    h.turn(files={})
+    result = h.run()
+    assert result.status == "stage_complete", result.blocker and result.blocker.details
+    assert len(h.runner.calls) == 1
+    assert h.head() == head
+    assert h.origin_tip() == head
+    assert result.commits == [head]
+    assert f"impl_resumed_from: {head}" in result.friction_highlights
+    assert "changing nothing is a valid completion" in _resume_section(h)
+    assert result.posted_comment_ids == ["1"]
+
+
+@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
+def test_off_github_a_complete_branch_keeps_the_turns_edits(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
-    """The resume note lists no comment; the Ticket section already has them all."""
-    newer = make_comment("c1", body="handle the edge too", created_at=_FAR_FUTURE)
-    agent = make_comment(
-        "c2", body="AGENT NOTE", created_at=_FAR_FUTURE, agent_authored=True
-    )
-    snapshot = make_snapshot_from(
-        [newer, agent], ticket_id=normalize_ticket_id(TICKET), client="test"
-    )
-    h = harness(snapshot=snapshot)
-    h.client = _github_client(tmp_path)
-    _staleness_script()
-    _commit(h, "done.py", trailer=_TRAILER)
-    _seed_marker(h)
+    h = harness()
+    head = _complete_branch(h, tmp_path)
     h.turn()
     result = h.run()
     assert result.status == "stage_complete", result.blocker and result.blocker.details
-    (call,) = h.impl_calls
-    prompt = str(call["stdin"])
-    ticket = prompt[prompt.index(f"=== BEGIN CW-INJECTED: {TICKET_SECTION} ===") :]
-    ticket = ticket[: ticket.index("=== END CW-INJECTED: ")]
-    assert "handle the edge too" in ticket
-    assert "AGENT NOTE" in ticket
-    section = _resume_section(h)
-    assert "regressed_to_impl" in section
-    assert "handle the edge too" not in section
+    assert h.commit_count() == 2
+    assert git_in(h.worktree, "rev-parse", "HEAD~1") == head
+    assert h.origin_tip() == h.head()
+
+
+@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
+def test_off_github_an_unchanged_complete_branch_still_needs_its_push(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    h = harness()
+    _complete_branch(h, tmp_path)
+    h.turn(files={})
+    refused = subprocess.CalledProcessError(1, "push", stderr="denied")
+    with patch("cw.codex_impl._post_turn.push_and_verify_head", side_effect=refused):
+        result = h.run()
+    _assert_block(result, "impl_not_pushed")
+
+
+@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
+def test_off_github_an_s2_resume_that_changes_nothing_still_blocks(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    h = harness()
+    h.client = _tracker_client(tmp_path, TRACKER_LINEAR)
+    commit_tracked_file(h.worktree, "prior.py")
+    h.turn(files={})
+    result = h.run()
+    _assert_block(result, IMPL_FAILED)
+    assert result.blocker is not None
+    assert result.blocker.details.startswith("resume_turn_made_no_change")
+    assert "changing nothing is a valid completion" not in _resume_section(h)
+
+
+@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
+def test_off_github_a_repair_that_changes_nothing_still_blocks(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    h = harness(repair=True)
+    h.client = _tracker_client(tmp_path, TRACKER_LINEAR)
+    h.turn(files={})
+    result = h.run()
+    _assert_block(result, IMPL_FAILED)
+    assert result.blocker is not None
+    assert result.blocker.details.startswith("repair_turn_made_no_change")
 
 
 # --- an unconcluded merge arriving with a regress ----------------------------
@@ -876,16 +927,13 @@ def test_the_advance_payload_vouches_for_nothing() -> None:
 _REPORTED = "IC_kwDORXDxKc8AAAAB5JTa6A"
 
 
-def test_the_ticket_section_labels_a_claimed_comment(
+def test_a_claimed_comment_id_is_listed_in_the_prompt(
     harness: Callable[..., Harness],
 ) -> None:
-    reported = make_comment(_REPORTED, body="ship it", created_at=_FAR_FUTURE)
-    snapshot = make_snapshot_from(
-        [reported], ticket_id=normalize_ticket_id(TICKET), client="test"
-    )
     claim = ClaimedComment(comment_id=_REPORTED, session_id="s-0", stage=Stage.PLAN)
-    h = harness(snapshot=snapshot, task_updates={"posted_comments": [claim]})
+    h = harness(task_updates={"posted_comments": [claim]})
     h.turn()
     h.run()
     (call,) = h.impl_calls
-    assert f"ship it\n\n{CLAIMED_COMMENT_LABEL}\n" in str(call["stdin"])
+    section = str(call["stdin"]).split(f"CW-INJECTED: {CLAIMED_IDS_SECTION} ===")[1]
+    assert f'- "{_REPORTED}"' in section

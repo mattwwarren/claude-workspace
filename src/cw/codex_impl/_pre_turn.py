@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
+from cw.bindings_block import tickets_on_github
 from cw.branch_git_facts import GitFacts, git_facts
 from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates
 from cw.codex_impl._resume import resume_note
@@ -43,13 +44,11 @@ from cw.stage_verification.impl_merge_adopt import conflict_fingerprints
 from cw.stage_verification.impl_plan_pin import read_plan
 from cw.stage_verification.impl_resume import Disposition, plan_reentry
 from cw.stage_verification.impl_type_gate import PreparePin, pin_prepare
-from cw.ticket_snapshot import snapshot_for_stage
 from cw.ticket_snapshot._plan import (
     PLAN_RECOVERED_FRICTION,
     recover_plan,
 )
 from cw.tolerated_paths import tolerated_paths
-from cw.tracker_io import courier_refresher
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -57,7 +56,6 @@ if TYPE_CHECKING:
     from cw.codex_fix_loop.gates import GatePlan
     from cw.codex_impl._run import _Run
     from cw.stage_verification.impl_resume import ReentryPlan
-    from cw.ticket_snapshot import TicketSnapshot
 
 _CYCLE: Final = 0
 
@@ -224,7 +222,6 @@ def _prompt_files(
 
 def _assemble(
     run: _Run,
-    snapshot: TicketSnapshot | None,
     recovered: list[str],
     guarded: tuple[str | None, GitFacts],
     reentry: ReentryPlan | None,
@@ -246,7 +243,6 @@ def _assemble(
     if isinstance(allowed, ImplBlock):
         return allowed
     prompt = run.prompt(
-        snapshot,
         plan_text,
         _prompt_files(allowed, probe, reentry),
         _resume_note(run, reentry, facts),
@@ -283,14 +279,7 @@ def _plan_copy_block(run: _Run, exc: PlanCopyRefusedError) -> ImplBlock:
 
 
 def _prepare(run: _Run) -> _Pre | ImplBlock:
-    """Step 1: refresh, recovery, the guards, the re-entry plan and the prompt."""
-    snapshot = snapshot_for_stage(
-        run.task,
-        run.client,
-        run.worktree,
-        stage="impl",
-        courier=courier_refresher(run.runner),
-    )
+    """Step 1: plan recovery, the guards, the re-entry plan and the prompt."""
     # recover_plan itself skips a present plan and an unbound repair entry.
     try:
         source = recover_plan(run.task, run.client, run.worktree)
@@ -306,6 +295,7 @@ def _prepare(run: _Run) -> _Pre | ImplBlock:
         worktree=run.worktree,
         base_branch=run.base_branch,
         facts=facts,
+        may_advance=tickets_on_github(run.client),
     )
     if isinstance(reentry, ImplBlock):
         return reentry
@@ -314,7 +304,7 @@ def _prepare(run: _Run) -> _Pre | ImplBlock:
         return _Pre(
             plan_text, facts, "", None, frozenset(), frozenset(), friction, reentry
         )
-    return _assemble(run, snapshot, recovered, guarded, reentry)
+    return _assemble(run, recovered, guarded, reentry)
 
 
 def _begin_merge(run: _Run, pre: _Pre) -> MergeOutcome | ImplBlock | None:

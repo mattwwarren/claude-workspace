@@ -128,7 +128,7 @@ class TurnLog:
     def report(
         self, ids: Sequence[str], failure: str | None, *, label: str, expected: bool
     ) -> None:
-        """Record a plan turn's report; an *expected* post it is silent on failed."""
+        """Record a turn's report; an *expected* post it is silent on failed."""
         if expected:
             failure = expected_post_failure(ids, failure, label=label)
         self.add(ids, failure)

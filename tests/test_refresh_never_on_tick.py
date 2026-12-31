@@ -1,7 +1,7 @@
 """The snapshot refresh never runs on the dispatch tick or in reconcile (RFC 0019 T2).
 
 ``refresh_snapshot`` and ``snapshot_for_stage`` are stage-entry operations: they
-run inside a worker's stage (codex REVIEW per pass, codex IMPL, codex FINALIZE),
+run inside a worker's stage (codex REVIEW per pass, codex FINALIZE),
 never on the dispatcher. A tracker call on the tick would hold up every client's
 dispatch. Pinned two ways: a behavioural run of ``dispatch_tick`` and
 ``reconcile()`` with both entry points rigged to raise, and a static check that

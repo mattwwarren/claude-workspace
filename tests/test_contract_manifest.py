@@ -1060,9 +1060,8 @@ _CODEX_STAGE_TICKETS: dict[str, int] = {}
 #: not-applicable, or deferred to one of its follow-ups. #3544 closed its two
 #: deferred cells; only the gate-release mention defers now.
 _C3_TICKET = 3062
-#: RFC 0028 P2 and P4 (codex IMPL and codex FINALIZE post their own comments): the
-#: gate-release mentions wait for them (#4605).
-_CODEX_IMPL_TICKET_IO = 4602
+#: RFC 0028 P4 (codex FINALIZE posts its own comment): its gate-release mention
+#: waits for it (#4605).
 _CODEX_FINALIZE_TICKET_IO = 4604
 _CODEX_FINALIZE_FOLLOW_UPS = frozenset({_CODEX_FINALIZE_TICKET_IO})
 #: The C1 ticket (#3060, codex PLAN executor); no cell may defer to it once it
@@ -1072,7 +1071,7 @@ _CODEX_FINALIZE_FOLLOW_UPS = frozenset({_CODEX_FINALIZE_TICKET_IO})
 #: (resume-round parity) and #3465 (the operator-authority delta and comment-path
 #: approval) have landed.
 _C1_TICKET = 3060
-_CODEX_PLAN_FOLLOW_UPS = frozenset({3912, 3909, _CODEX_IMPL_TICKET_IO})
+_CODEX_PLAN_FOLLOW_UPS = frozenset({3912, 3909})
 _C1_RESUME_TICKET = 3464
 #: The IMPL re-entry parity ticket (#3529); no cell may defer to it once it lands.
 _C2_REENTRY_TICKET = 3529
@@ -1081,8 +1080,8 @@ _C2_REENTRY_TICKET = 3529
 #: or deferred to one of its follow-ups. #3530 (tracker-aware plan recovery) left
 #: the set: #3712 (RFC 0019 T2) implements it, so ``impl.orientation`` is a code ref.
 _C2_TICKET = 3061
-#: #3531 (gates 3-5) landed; only the gate-release mention defers now.
-_CODEX_IMPL_FOLLOW_UPS = frozenset({_CODEX_IMPL_TICKET_IO})
+#: #3531 (gates 3-5) and #4602 (the gate-release mention) landed; none defers now.
+_CODEX_IMPL_FOLLOW_UPS: frozenset[int] = frozenset()
 #: The IMPL gates ticket (#3531); no cell may defer to it once it lands.
 _C2_GATES_TICKET = 3531
 # #3055 closed with RFC 0018 S3: its codex review cells moved to #3057 (A2).
@@ -1487,8 +1486,8 @@ def _assert_codex_finalize_cell(element_id: str, cell: object) -> int | None:
     return cell.ref.number
 
 
-def test_codex_impl_orientation_and_comments_cells_run_on_the_snapshot() -> None:
-    """RFC 0019 T2: plan recovery and the refreshed snapshot back the two cells."""
+def test_codex_impl_orientation_and_comments_cells_name_their_source() -> None:
+    """Plan recovery and the turn's own ticket read (#4602) back the two cells."""
     elements = _manifest().elements
     orientation = elements["impl.orientation"].cells[CODEX_BACKEND]
     assert isinstance(orientation, ImplementedDisposition)
@@ -1500,7 +1499,7 @@ def test_codex_impl_orientation_and_comments_cells_run_on_the_snapshot() -> None
     assert isinstance(comments.ref, CodeRef)
     assert comments.ref.symbol == "_Run.prompt"
     assert comments.note is not None
-    assert "refreshed snapshot" in comments.note
+    assert "the turn reads the ticket and its comments itself" in comments.note
 
 
 def test_codex_cells_follow_the_stage_ticket_map() -> None:
@@ -1543,6 +1542,10 @@ def test_codex_cells_follow_the_stage_ticket_map() -> None:
 
 #: The codex IMPL cells that point at a ``cw.codex_impl`` symbol (#3061).
 _C2_CODE_CELLS = {
+    "impl.gate-release-mention": (
+        "src/cw/codex_impl/_prompt.py",
+        "render_impl_prompt",
+    ),
     "impl.review-feedback-guard": (
         "src/cw/stage_verification/impl_feedback.py",
         "verify_review_feedback",
@@ -2086,24 +2089,22 @@ def test_codex_finalize_cell_counts() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    ("element_id", "ticket"),
-    [
-        ("plan.gate-release-mention", _CODEX_IMPL_TICKET_IO),
-        ("impl.gate-release-mention", _CODEX_IMPL_TICKET_IO),
-        ("finalize.gate-release-mention", _CODEX_FINALIZE_TICKET_IO),
-    ],
-)
-def test_gate_release_mentions_defer_on_codex_to_the_ticket_io_phases(
-    element_id: str, ticket: int
-) -> None:
-    """RFC 0028 P2 and P4 give the codex sessions their own comments (#4605)."""
+def test_the_finalize_gate_release_mention_defers_on_codex_to_its_ticket_io() -> None:
+    """RFC 0028 P4 gives the codex FINALIZE session its own comment (#4605)."""
+    element_id = "finalize.gate-release-mention"
     cell = _real_cell(element_id, CODEX_BACKEND)
     assert isinstance(cell, DeferredDisposition)
-    assert cell.ref.number == ticket
+    assert cell.ref.number == _CODEX_FINALIZE_TICKET_IO
     native = _real_cell(element_id, "claude-native")
     assert not isinstance(native, str)
     assert native.disposition == "implemented"
+
+
+def test_the_codex_impl_comment_covers_a_plan_gate_release() -> None:
+    """#4602: PLAN names none, because the IMPL session's one comment does."""
+    cell = _real_cell("plan.gate-release-mention", CODEX_BACKEND)
+    assert isinstance(cell, NotApplicableDisposition)
+    assert "IMPL session's own comment" in cell.reason
 
 
 def test_no_cell_defers_to_the_landed_c1_ticket() -> None:

@@ -1,4 +1,4 @@
-"""What a codex PLAN turn reports about the comments it posted (#4601, R9).
+"""What a codex turn reports about the comments it posted (#4601 R9, #4602).
 
 The two fields have the names and the normalizers of the same fields on
 :class:`~cw.auto_dev_result.AutoDevResult`. They are never a reason to refuse a

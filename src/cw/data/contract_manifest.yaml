@@ -525,7 +525,7 @@ elements:
   plan.gate-release-mention:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: deferred, ref: {kind: ticket, number: 4602}, note: "the codex PLAN comment does not name a gate-recipe release; RFC 0028 P2 has the codex IMPL session's own comment name every release since the last stage. The row and context carry it until then"}
+      codex: {disposition: not-applicable, reason: "the codex IMPL session's own comment names a plan release"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.marker-signoff-requirement:
     cells:
@@ -605,7 +605,7 @@ elements:
   impl.comments-are-live-not-cached:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_impl/_run.py, symbol: _Run.prompt}, note: "reads the refreshed snapshot on every run"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_impl/_run.py, symbol: _Run.prompt}, note: "the turn reads the ticket and its comments itself before it edits, and submits them with cw ticket snapshot"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   impl.scope-retry-boundary:
     cells:
@@ -771,12 +771,12 @@ elements:
   impl.gate-release-mention:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: deferred, ref: {kind: ticket, number: 4602}, note: "codex IMPL posts no comment until RFC 0028 P2; the row and context carry the release until then"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_impl/_prompt.py, symbol: render_impl_prompt}, note: "cw puts one line per plan release in the Posting section, none on a regressed round, and the turn carries them in its one comment"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   impl.emit-through-cw-then-frame:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_impl/_result.py, symbol: parse_impl_turn}, note: "the turn returns a strict {sentinel} document; cw parses and stamps it"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_impl/_result.py, symbol: parse_impl_turn}, note: "the turn returns a strict document (sentinel, posted_comment_ids, post_failure_reason); cw parses and stamps it"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   impl.no-interactive-escalation-ever:
     cells:
@@ -791,7 +791,7 @@ elements:
   impl.pre-stage-detector-guard-resume-dispositions:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_resume.py, symbol: resume_disposition}, note: "the four dispositions (proceed, resume, advance) as a pure table; the #2794 finalize-findings carve-out is not mirrored because the codex Ticket section already carries every comment; an adopted merge always resumes, never advances"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_resume.py, symbol: resume_disposition}, note: "the four dispositions (proceed, resume, advance) as a pure table; the #2794 finalize-findings carve-out is mirrored as the exception in the codex IMPL addendum, since the codex turn reads the comments itself; an adopted merge always resumes, never advances"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   impl.staleness-regress-check-run-before-applying:
     cells:

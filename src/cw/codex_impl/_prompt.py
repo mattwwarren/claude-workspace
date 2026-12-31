@@ -4,13 +4,15 @@ The contract is A3's renderer output
 (``render_stage_prompt("impl", CODEX_BACKEND, ...)``), whose codex addendum is
 appended by the renderer itself. cw then appends the sections it injects, each
 between fixed BEGIN / END delimiter lines (the ``_section`` helper PLAN
-shares): the prefetched ticket, the approved plan, the review feedback
-(untrusted data, never inlined into the contract), the operator's recorded
-resolutions and constraints (#3761, also untrusted data), the plan findings
-still open on the ticket (#4255, also untrusted data), a resume note for a
-branch that already carries work (#3529), a default-branch merge note and the
-"Files You May Change" fence. The denylist check applies to the
-rendered contract only: ticket and feedback text is data, not cw machinery.
+shares): the comment ids sessions reported posting, the approved plan, the
+review feedback (untrusted data, never inlined into the contract), the
+operator's recorded resolutions and constraints (#3761, also untrusted data),
+the plan findings still open on the ticket (#4255, also untrusted data), a
+resume note for a branch that already carries work (#3529), a default-branch
+merge note and the "Files You May Change" fence. The posting commands and the
+Bindings block go last. The turn reads the ticket itself (#4602), so no ticket
+text is injected. The denylist check applies to the rendered contract only: plan
+and feedback text is data, not cw machinery.
 
 The command docs come from cw's own copy via
 :func:`cw.codex_plan._prompt.command_docs_root` called with :data:`IMPL_DOCS`.
@@ -18,14 +20,16 @@ The command docs come from cw's own copy via
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any, Final
 
 from cw.codex_fix_loop.commit import _render_allowed_files
 from cw.codex_impl._result import ImplTurnDocument
-from cw.codex_plan._prompt import TICKET_SECTION, _section
+from cw.codex_plan._prompt import _claimed_ids_section, _section
+from cw.codex_post_commands import post_commands
 from cw.contract_manifest import render_stage_prompt
 from cw.contract_manifest._render import _STAGE_DOCS
-from cw.models import CODEX_BACKEND
+from cw.models import CODEX_BACKEND, Stage
 from cw.openai_strict_schema import to_openai_strict_schema
 from cw.plan_ledger import (
     HANDLED_LINE,
@@ -41,11 +45,12 @@ from cw.stage_verification.impl_operator_directions import (
     operator_directions,
 )
 from cw.stage_verification.impl_regress_findings import regress_review_findings
+from cw.stage_verification.impl_staleness import read_regressed_into_stage
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
     from pathlib import Path
 
-    from cw.codex_plan._prompt import TicketText
     from cw.models import TicketTask
     from cw.models.review_feedback import ReviewFeedback
     from cw.stage_verification.impl_operator_directions import OperatorDirections
@@ -148,12 +153,61 @@ def _directions_body(directions: OperatorDirections) -> str:
     return f"{_DIRECTIONS_NOTE}\n\n{directions.text}"
 
 
+def _release_lines(task: TicketTask, worktree: Path) -> list[str]:
+    """One line per plan gate a recipe released; none on a regressed round.
+
+    The claude-native IMPL rule's filter (#4605): a regressed row's plan release
+    was named by its first IMPL run.
+    """
+    if read_regressed_into_stage(worktree):
+        return []
+    return [
+        f"- {release.recipe}, released {release.released_at.isoformat()}, on "
+        f"{json.dumps(release.predicate_snapshot, sort_keys=True)}"
+        for release in task.gate_releases
+        if release.from_stage is Stage.PLAN
+    ]
+
+
+def _posting_section(
+    task: TicketTask, worktree: Path, client_name: str, *, github: bool
+) -> str:
+    """How the turn posts its one comment (#4602); cw posts none for IMPL.
+
+    The turn ends before cw's gates, commit and push, so the comment may claim
+    none of them.
+    """
+    releases = _release_lines(task, worktree)
+    named = (
+        "A gate recipe approved this ticket's plan with no person present. Put "
+        "these lines in the same comment, unchanged, under a line that says so:\n\n"
+        + "\n".join(releases)
+        + "\n\n"
+        if releases
+        else ""
+    )
+    return (
+        "## Posting\n\n"
+        "Post one comment for this run: after your last edit when your status is "
+        "stage_complete, or to report the block when it is blocked. Write its text "
+        "to the temporary file below, never to another file in the worktree:\n\n"
+        '```bash\nbody="$(mktemp)"\n```\n\n'
+        "On completion, say that the edits are made and name the files, or say "
+        "that nothing needed editing. cw runs the gates, commits and pushes after "
+        "this turn. Claim no commit, push, test or gate result.\n\n"
+        f"{named}"
+        f"{post_commands(task.ticket_id, client_name, github=github)}\n"
+    )
+
+
 def render_impl_prompt(
     *,
     task: TicketTask,
     worktree: Path,
     docs_root: Path,
-    ticket: TicketText | None,
+    client_name: str,
+    github: bool,
+    claimed_ids: Collection[str],
     plan_text: str | None,
     allowed_files: frozenset[str] | None,
     resume_note: str | None,
@@ -169,7 +223,9 @@ def render_impl_prompt(
     blocks rather than render a prompt without them). ``session_id`` is
     ``None``: cw, not the model, records the result. *plan_text* is ``None``
     on a repair entry with no plan; *allowed_files* is ``None`` when the plan
-    has no file manifest.
+    has no file manifest. *github* is the resolved ticket target, which picks the
+    posting commands. The turn reads the ticket itself, so *claimed_ids* (the
+    comments sessions reported posting) are listed for it.
     """
     contract = render_stage_prompt(
         "impl",
@@ -184,7 +240,6 @@ def render_impl_prompt(
     directions = operator_directions(task)
     obligations = plan_obligations(task)
     sections = [
-        (TICKET_SECTION, ticket.text if ticket is not None else None),
         (PLAN_SECTION, plan_text),
         (
             PLAN_OBLIGATIONS_SECTION,
@@ -209,10 +264,13 @@ def render_impl_prompt(
         ),
     ]
     parts = [contract]
+    if claimed_ids:
+        parts.append("\n" + _claimed_ids_section(claimed_ids))
     parts.extend(
         "\n" + _section(name, _escape_injected_fences(body))
         for name, body in sections
         if body is not None
     )
+    parts.append("\n" + _posting_section(task, worktree, client_name, github=github))
     parts.append("\n" + bindings_block)
     return "".join(parts)

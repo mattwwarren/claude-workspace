@@ -102,12 +102,15 @@ def _facts(repo: Path) -> Any:
     return git_facts(repo, "main")
 
 
-def _plan(repo: Path, task: TicketTask | None = None) -> ReentryPlan | ImplBlock | None:
+def _plan(
+    repo: Path, task: TicketTask | None = None, *, may_advance: bool = True
+) -> ReentryPlan | ImplBlock | None:
     return plan_reentry(
         task=task or _task(),
         worktree=repo,
         base_branch="main",
         facts=_facts(repo),
+        may_advance=may_advance,
     )
 
 
@@ -371,6 +374,48 @@ class TestPlanReentry:
         plan = _reentry(_plan(repo, _task(finalize_regress_branch_head=old)))
         assert plan.disposition is Disposition.ADVANCE
 
+    def test_a_run_that_may_not_advance_resumes_a_complete_branch(
+        self, repo: Path, staleness_script: Path
+    ) -> None:
+        """#4602: off GitHub no branch completes without a turn."""
+        _commit(repo, "a.py", trailer=_TRAILER)
+        head = git_in(repo, "rev-parse", "HEAD")
+        plan = _reentry(_plan(repo, may_advance=False))
+        assert plan.disposition is Disposition.RESUME
+        assert plan.former_advance is True
+        assert f"impl_resumed_from: {head}" in plan.friction
+        assert not any("no turn ran" in line for line in plan.friction)
+        assert plan.probe is not None
+        assert plan.probe.needs_merge is False
+
+    def test_an_allowed_advance_is_not_a_former_one(
+        self, repo: Path, staleness_script: Path
+    ) -> None:
+        _commit(repo, "a.py", trailer=_TRAILER)
+        plan = _reentry(_plan(repo))
+        assert plan.disposition is Disposition.ADVANCE
+        assert plan.former_advance is False
+
+    def test_a_conflicting_base_is_not_a_former_advance(
+        self, repo_origin: tuple[Path, Path], tmp_path: Path, staleness_script: Path
+    ) -> None:
+        repo, origin = repo_origin
+        diverge_origin_default(repo, origin, _BRANCH, tmp_path / "side")
+        _commit(repo, "done.py", trailer=_TRAILER)
+        plan = _reentry(_plan(repo, may_advance=False))
+        assert plan.disposition is Disposition.RESUME
+        assert plan.former_advance is False
+        assert plan.probe is not None
+        assert plan.probe.needs_merge is True
+
+    def test_an_s2_branch_is_not_a_former_advance(
+        self, repo: Path, staleness_script: Path
+    ) -> None:
+        _commit(repo, "a.py")
+        plan = _reentry(_plan(repo, may_advance=False))
+        assert plan.disposition is Disposition.RESUME
+        assert plan.former_advance is False
+
     def test_a_stale_script_marker_blocks(self, repo: Path, tmp_path: Path) -> None:
         _commit(repo, "a.py")
         script = repo / ".claude" / "scripts" / _STALENESS_SCRIPT
@@ -388,6 +433,7 @@ class TestPlanReentry:
             worktree=repo,
             base_branch="main",
             facts=facts,
+            may_advance=True,
         )
         assert isinstance(block, ImplBlock)
         assert "fork" in block.details
@@ -509,6 +555,7 @@ class TestUnconcludedMerge:
             worktree=repo,
             base_branch="main",
             facts=facts,
+            may_advance=True,
         )
         assert isinstance(block, ImplBlock)
         assert "fork" in block.details

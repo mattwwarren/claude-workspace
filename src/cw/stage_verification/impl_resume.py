@@ -18,7 +18,9 @@ Entry classification (:func:`classify_entry`):
 Dispositions (:func:`resume_disposition`): proceed (a fresh run), resume (run
 the turn on top of the existing commits), or advance (past_s2, not stale: no
 turn). An advance whose branch conflicts with ``origin/<base>`` resumes instead
-(#4145): cw starts the merge and the turn resolves it. An unconcluded
+(#4145): cw starts the merge and the turn resolves it. A caller that may not
+advance (off GitHub, #4602) resumes too, and the plan says it is a former
+advance, whose turn may change nothing and still complete. An unconcluded
 merge that arrives with a regress signal is adopted
 (:mod:`cw.stage_verification.impl_merge_adopt`) and always resumes, whatever
 the entry classification was. :func:`plan_reentry` is the one entry point.
@@ -91,8 +93,9 @@ class ReentryPlan:
 
     ``entry`` is ``None`` for a row classify_entry exempts (a repair row, or one
     delivering review findings) whose unconcluded merge was adopted. ``probe``
-    is the conflicting base probe that turned an advance into a resume, else
-    ``None``: the run merges the commit it saw instead of probing again.
+    is the base probe of an advance that became a resume, else ``None``: the run
+    acts on what it saw instead of probing again. ``former_advance`` is true when
+    only the caller's ``may_advance`` made it a resume.
     """
 
     disposition: Disposition
@@ -101,6 +104,7 @@ class ReentryPlan:
     merge: AdoptedMerge | None
     friction: tuple[str, ...]
     probe: ProbeOutcome | None = None
+    former_advance: bool = False
 
 
 def classify_entry(
@@ -214,6 +218,7 @@ def plan_reentry(
     worktree: Path,
     base_branch: str,
     facts: GitFacts,
+    may_advance: bool,
 ) -> ReentryPlan | ImplBlock | None:
     """Classify the entry, check staleness and pick the disposition.
 
@@ -223,7 +228,8 @@ def plan_reentry(
     merge with no regress signal is a ``merge_in_progress:`` block. An ADVANCE
     fetches and probes the base (#4145): a conflict makes it RESUME and the
     plan carries that probe, and an unavailable probe stays ADVANCE with its
-    ``merge_probe_unavailable:`` friction.
+    ``merge_probe_unavailable:`` friction. Without *may_advance* that ADVANCE is
+    a RESUME marked ``former_advance``, and the plan carries its probe.
     """
     merged = _merge_step(worktree, base_branch, task)
     if isinstance(merged, ImplBlock):
@@ -245,14 +251,23 @@ def plan_reentry(
     if disposition is Disposition.PROCEED:
         return None
     probe_friction: tuple[str, ...] = ()
-    conflict: ProbeOutcome | None = None
+    seen: ProbeOutcome | None = None
+    former_advance = False
     if disposition is Disposition.ADVANCE:
         probe = probe_default_branch(worktree, base_branch=base_branch)
         if probe.needs_merge:
-            disposition, conflict = Disposition.RESUME, probe
-        else:
+            disposition, seen = Disposition.RESUME, probe
+        elif may_advance:
             probe_friction = probe.friction
+        else:
+            disposition, seen, former_advance = Disposition.RESUME, probe, True
     friction = _friction(entry, staleness, merge, disposition)
     return ReentryPlan(
-        disposition, entry, staleness, merge, (*friction, *probe_friction), conflict
+        disposition,
+        entry,
+        staleness,
+        merge,
+        (*friction, *probe_friction),
+        seen,
+        former_advance,
     )

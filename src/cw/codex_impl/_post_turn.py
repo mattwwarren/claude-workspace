@@ -96,6 +96,11 @@ def _no_change_block(run: _Run) -> ImplBlock:
     return ImplBlock(IMPL_FAILED, details)
 
 
+def _former_advance(flow: _Flow) -> bool:
+    """Whether HEAD was already complete, so a turn may change nothing (#4602)."""
+    return flow.pre.resume is not None and flow.pre.resume.former_advance
+
+
 def _fence_blocks(
     run: _Run, flow: _Flow, touched: set[str], turn: TurnScope
 ) -> ImplBlock | None:
@@ -104,7 +109,8 @@ def _fence_blocks(
     The fence allows what the conflict merge brought in (``turn.exempt``) and
     holds everything the turn did beyond it to the plan.
     """
-    if (run.repair or flow.pre.resume is not None) and not touched:
+    must_change = run.repair or flow.pre.resume is not None
+    if must_change and not touched and not _former_advance(flow):
         return _no_change_block(run)
     block = check_empty_diff(run.worktree, flow.base)
     if block is not None:
@@ -181,7 +187,10 @@ def _gate_blocks(
 
 
 def _commit(run: _Run, flow: _Flow, touched: set[str]) -> ImplBlock | None:
-    """Stage, check the staged set, and make cw's one commit (one re-stage retry)."""
+    """Stage, check the staged set, and make cw's one commit (one re-stage retry).
+
+    A former advance that changed nothing needs no commit: HEAD is the work.
+    """
     artifacts = flow.baseline.review_artifacts
     stage_cycle(run.worktree, artifacts)
     staged = _staged_paths(run.worktree)
@@ -194,7 +203,7 @@ def _commit(run: _Run, flow: _Flow, touched: set[str]) -> ImplBlock | None:
         )
         return fence_block(breach)
     if not measured:
-        return _no_change_block(run)
+        return None if _former_advance(flow) else _no_change_block(run)
     message = impl_commit_message(run.task, repair=run.repair)
     try:
         _git_commit(run.worktree, message)

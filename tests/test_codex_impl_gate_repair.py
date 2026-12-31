@@ -287,10 +287,28 @@ def test_the_repair_prompt_has_diagnostics_fence_and_bindings_only(
     assert BINDINGS_BEGIN in prompt
     for rule in ("git add", "CI config", "suppression", ".cw/"):
         assert rule in prompt
-    assert prompt.count(CW_POSTS_RULE) == 1
+    assert (
+        "Do not post, edit, close or create anything on the tracker or a pull "
+        "request; posting is not part of this turn. This overrides the Bindings "
+        "section."
+    ) in prompt
+    assert CW_POSTS_RULE not in prompt
     assert "Adopted Assumptions" not in prompt
     assert "Widgets are blue" not in prompt
     assert IMPL_TURN not in prompt
+
+
+def test_the_repair_prompt_reads_an_unset_tracker_as_the_impl_turn_does(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4602: both turns of one run get the block the context key carries."""
+    h = harness(gates=_NEEDS_FIXED)
+    h.turn()
+    h.repair_turn({WIDGET: FIXED})
+    h.run()
+    prompt = _repair_prompt(h)
+    assert "Tracker: unset, so cw reads and posts this ticket on GitHub" in prompt
+    assert "Tracker unknown" not in prompt
 
 
 def test_diagnostics_withhold_a_secret_straddling_the_cap() -> None:

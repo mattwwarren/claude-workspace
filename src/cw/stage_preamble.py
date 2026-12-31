@@ -76,8 +76,8 @@ CW_POSTS_RULE: Final = (
     "including one to post before you emit your result."
 )
 
-# #4601: a codex PLAN session posts its own work, so its turns carry this in place
-# of CW_POSTS_RULE. The other codex stages still have cw post for them.
+# #4601, #4602: codex PLAN and IMPL sessions post their own work, so their turns
+# carry this in place of CW_POSTS_RULE. cw still posts for codex FINALIZE.
 CODEX_SESSION_POSTS_RULE: Final = (
     "Post your own work before you end, and only your own, using the commands in "
     "this prompt's Posting section. Post their output unchanged. Report each "

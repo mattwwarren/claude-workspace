@@ -5,15 +5,17 @@ Everything happens inside :func:`cw.codex_stage_completion.run_guarded_stage`,
 so a stage fault completes the session as ``unexpected_error`` at
 ``stage2_impl`` and returns the claimed row to PENDING. The ordered flow:
 
-1. Pre-turn: the snapshot refresh, the plan (recovered when absent), the
-   rendered prompt, the live-PR bind of any review feedback, the branch guards
-   and the read-only default-branch probe. Any failure blocks before a turn.
+1. Pre-turn: the plan (recovered when absent), the rendered prompt, the live-PR
+   bind of any review feedback, the branch guards and the read-only
+   default-branch probe. Any failure blocks before a turn. cw reads no ticket
+   and needs no stored snapshot (#4602).
 2. The clean-start baseline, the conflict merge (any conflicting row), and the
    pinned quality gates.
    The newest preserved ref of an earlier refused attempt is re-applied to the
    clean tree when it matches this commit and plan (RFC 0024 I2, #4252).
 3. One write-capable ``codex exec`` turn with no timeout (ADR-0014). The turn
-   never stages, commits or pushes.
+   never stages, commits or pushes. It reads the ticket and posts its own
+   comment (#4602). cw records any ticket document it submitted.
 4. cw restores ``.cw/plan.md`` (#3920), measures the turn, then runs gate 1
    (empty diff), the file fence, the growth guard (repair rows), gate 2 (scope
    conformance), the quality gates and gate 4 (ruff and mypy on the touched
@@ -25,7 +27,9 @@ so a stage fault completes the session as ``unexpected_error`` at
 
 Every ``blocked`` result goes through :meth:`_Run.blocked`, which emits one
 ``stage.errored`` event. The stage events are driver-emitted, never
-model-emitted. No tracker post is made.
+model-emitted. cw makes no tracker post, not even for a block it builds. What the
+turn reported posting is collected as soon as the turn ends and stamped on every
+result, the unexpected-error one included.
 
 Steps 1-2 live in :mod:`cw.codex_impl._pre_turn` and steps 4-5 in
 :mod:`cw.codex_impl._post_turn` (#4174); this module keeps :class:`_Run`, the
@@ -40,13 +44,13 @@ import logging
 import shutil
 import subprocess
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
 from cw._git import git_output
 from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
-from cw.bindings_block import bindings_block_for, reads_through_gh
+from cw.bindings_block import bindings_block_for, tickets_on_github
 from cw.codex_fix_loop.cycle_restore import preserve_and_reset
 from cw.codex_fix_loop.provenance import (
     ProvenanceSeed,
@@ -74,7 +78,8 @@ from cw.codex_impl._result import (
     parse_impl_turn,
 )
 from cw.codex_impl._resume import advance_payload
-from cw.codex_plan._prompt import command_docs_root, ticket_text_from_snapshot
+from cw.codex_plan._prompt import command_docs_root
+from cw.codex_plan._turn_io import TurnLog
 from cw.codex_review import (
     STAGE2_IMPL,
     _classify_turn_failure,
@@ -93,9 +98,9 @@ from cw.contract_manifest import RenderError
 from cw.models import OrchestratorEventType
 from cw.models.bindings import Harness
 from cw.models.branch import resolve_base_branch
-from cw.models.enums import StageIdentifier
+from cw.models.enums import Stage, StageIdentifier
 from cw.plan_ledger import PLAN_OBLIGATIONS_UNREADABLE, LedgerUntrustedError
-from cw.posted_comments import claim_hold, claimed_ids
+from cw.posted_comments import claimed_ids
 from cw.stage_verification.baseline import stage_cycle
 from cw.stage_verification.fence import staged_set_breach
 from cw.stage_verification.impl_block import (
@@ -108,6 +113,7 @@ from cw.stage_verification.impl_gates import fence_block, staged_totals
 from cw.stage_verification.impl_plan_pin import pin_plan, restore_plan
 from cw.stage_verification.impl_resume import Disposition
 from cw.stage_verification.posted_text import redact_and_cap
+from cw.ticket_snapshot import ingest_pending
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -116,9 +122,9 @@ if TYPE_CHECKING:
     from cw.codex_fix_loop.restore_report import CycleRestore
     from cw.codex_impl._gate_repair import GateRepair
     from cw.codex_impl._pre_turn import _Flow, _Pre
+    from cw.codex_impl._result import ImplTurn
     from cw.codex_runner import CodexRunner, CodexRunResult
     from cw.models import ClientConfig, TicketTask
-    from cw.ticket_snapshot import TicketSnapshot
 
 _log = logging.getLogger(__name__)
 
@@ -142,6 +148,8 @@ class _Run:
     model: str | None
     reasoning_effort: str | None
     usage: UsageAccumulator = NO_USAGE
+    #: What the turn reported posting (#4602); shared by every copy of the run.
+    posts: TurnLog = field(default_factory=TurnLog)
 
     @property
     def repair(self) -> bool:
@@ -310,16 +318,12 @@ class _Run:
 
     def prompt(
         self,
-        snapshot: TicketSnapshot | None,
         plan_text: str | None,
         allowed_files: frozenset[str] | None,
         resume_note: str | None,
         merge_note: str | None,
     ) -> str | ImplBlock:
-        """The rendered prompt, or a ``plan_missing_context`` block.
-
-        The ticket text is the stage-entry snapshot's; none is a block.
-        """
+        """The rendered prompt, or a ``plan_missing_context`` block."""
         docs_root = command_docs_root(IMPL_DOCS)
         if docs_root is None:
             return ImplBlock(
@@ -327,29 +331,23 @@ class _Run:
                 "cw's command-doc tree (packaged cw/data/commands or the cw "
                 "source checkout's .claude/commands) is not available",
             )
-        if snapshot is None:
-            return ImplBlock(
-                PLAN_MISSING_CONTEXT_BLOCKER_REASON,
-                f"no usable ticket snapshot for {self.task.ticket_id}: the row has "
-                "no digest or its stored snapshot failed the trust read",
-            )
-        ticket = ticket_text_from_snapshot(
-            snapshot,
-            claimed_ids=claimed_ids(self.task),
-            held=reads_through_gh(self.client) and claim_hold(self.task),
-        )
         try:
             return render_impl_prompt(
                 task=self.task,
                 worktree=self.worktree,
                 docs_root=docs_root,
-                ticket=ticket,
+                client_name=self.client.name,
+                github=tickets_on_github(self.client),
+                claimed_ids=claimed_ids(self.task),
                 plan_text=plan_text,
                 allowed_files=allowed_files,
                 resume_note=resume_note,
                 merge_note=merge_note,
                 bindings_block=bindings_block_for(
-                    self.client, Harness.CODEX, self.task.ticket_id
+                    self.client,
+                    Harness.CODEX,
+                    self.task.ticket_id,
+                    stage=Stage.IMPL,
                 ),
             )
         except RenderError as exc:
@@ -412,6 +410,26 @@ class _Run:
         return fence_block(breach)
 
 
+def _record_posts(
+    run: _Run, parsed: ImplTurn | ImplTurnFailure, *, failed: bool
+) -> None:
+    """Put the turn's post report in the run's log.
+
+    A turn that failed after posting still posted, so whatever report its document
+    holds counts. Only a turn that ran to a parsed result was expected to post.
+    """
+    report = parsed.report
+    if failed or isinstance(parsed, ImplTurnFailure):
+        run.posts.add(report.posted_comment_ids, report.post_failure_reason)
+        return
+    run.posts.report(
+        report.posted_comment_ids,
+        report.post_failure_reason,
+        label="IMPL",
+        expected=True,
+    )
+
+
 def _run_turn(run: _Run, flow: _Flow, scratch: Path) -> AutoDevResult:
     """Step 3: launch the turn, parse it, and hand a completing turn on."""
     run.emit(
@@ -425,23 +443,31 @@ def _run_turn(run: _Run, flow: _Flow, scratch: Path) -> AutoDevResult:
     finally:
         # Even a turn that raised must not leave an edited plan behind (#3920).
         plan_block = restore_plan(run.worktree, pinned, flow.tokens)
+    ingest_pending(
+        run.worktree,
+        client=run.client,
+        ticket_id=run.task.ticket_id,
+        allow_fetch=True,
+    )
+    turn_block = run.turn_failure(turn)
+    parsed = parse_impl_turn(turn.output_file_content)
+    _record_posts(run, parsed, failed=turn_block is not None)
     head_block = run.head_block(flow)
     if head_block is not None:
         return run.blocked(head_block)
-    failed = plan_block or run.turn_failure(turn)
+    failed = plan_block or turn_block
     if failed is not None:
         return run.refused(failed, flow)
-    parsed = parse_impl_turn(turn.output_file_content)
     if isinstance(parsed, ImplTurnFailure):
         block = ImplBlock(parsed.reason, parsed.details)
         return run.refused(block, flow)
-    early = early_stamp(run, flow.pre, parsed)
+    early = early_stamp(run, flow.pre, parsed.payload)
     if isinstance(early, ImplBlock):
         return run.refused(early, flow)
     return (
         run.pass_through(early, flow)
         if early.status == IMPL_BLOCKED
-        else _after_turn(run, flow, parsed, scratch)
+        else _after_turn(run, flow, parsed.payload, scratch)
     )
 
 
@@ -479,7 +505,7 @@ def _execute(run: _Run) -> None:
     """Run the flow, complete through the door, then emit ``session.completed``."""
     scratch = _codex_scratch_dir(uuid.uuid4().hex)
     try:
-        result = _impl(run, scratch)
+        result = run.posts.stamp(_impl(run, scratch))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     payload = with_usage_friction(result.model_dump(mode="json"), run.usage)
@@ -545,6 +571,7 @@ def run_impl_stage_and_complete(
         stage_reached=STAGE2_IMPL,
         body=lambda: _execute(run),
         usage=usage,
+        decorate=run.posts.stamp,
     )
 
 

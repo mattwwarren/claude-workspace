@@ -343,10 +343,11 @@ shared scan as guarded or a write role, so an unguarded new launch fails CI.
 **One codex launch policy (#4594, RFC 0028 S1).** Every codex stage turn
 gets its argv from `cw.codex_runner.build_codex_exec_argv` and runs under the
 developer's own Codex configuration, MCP servers and tools included. cw adds
-only the output plumbing and a model or effort the operator set. The IMPL,
-FINALIZE, fix and review prompts say that cw posts the tracker comments
-(`cw.stage_preamble.CW_POSTS_RULE`). The PLAN turns and plan stations post their own
-(`CODEX_SESSION_POSTS_RULE`, #4601), and cw posts nothing for that stage. The
+only the output plumbing and a model or effort the operator set. The FINALIZE,
+fix and review prompts say that cw posts the tracker comments
+(`cw.stage_preamble.CW_POSTS_RULE`). The PLAN turns, the plan stations and the
+IMPL turn post their own (`CODEX_SESSION_POSTS_RULE`, #4601, #4602), and cw posts
+nothing for those stages. The IMPL gate repair turn is told not to post. The
 tracker courier (`cw.tracker_io`) is the one exception: it builds its own
 narrowed argv. `tests/test_codex_launch_argv.py` drives every caller, so a
 launch that bypasses the builder fails CI.
