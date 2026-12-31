@@ -33,10 +33,20 @@ from cw.models.bindings import Harness
 from cw.read_only_guard import SNAPSHOT_FAILED, TurnOwner
 from cw.read_only_guard import _verify as guard_verify
 from cw.ticket_snapshot import StdinDocument, append_pending
-from tests._claude_review_helpers import error_envelope, usage_envelope
+from tests._claude_review_helpers import (
+    error_envelope,
+    review_envelope,
+    usage_envelope,
+)
 from tests._codex_review_helpers import _finding_payload, _task, exclude_cw_dir
 from tests._shared.cli_preflight import _write_tracker_config
-from tests._shared.session_round import SessionClaudeRunner, prompt_roles, session_doc
+from tests._shared.session_round import (
+    SessionClaudeRunner,
+    prompt_roles,
+    prompt_sha,
+    session_doc,
+    turn_output,
+)
 from tests._shared.session_seeding import _make_ticket_task
 from tests._ticket_view_helpers import seed_queue
 
@@ -142,6 +152,20 @@ class TestTheCall:
         assert outcome.mutation is None
         assert len(files) > 1
 
+    def test_documents_come_back_in_roster_order(self, wt: Path) -> None:
+        first = SessionClaudeRunner()
+        _session(wt, first)
+        (stdin,) = first.stdins
+        roster = list(prompt_roles(stdin))
+        answer = turn_output(
+            prompt_sha(stdin), [session_doc(role) for role in reversed(roster)]
+        )
+        raw = ClaudeRunResult(0, review_envelope(answer), "")
+
+        outcome = _session(wt, SessionClaudeRunner(raw_result=raw))
+
+        assert [d.reviewer_role for d in outcome.documents] == roster
+
     def test_the_role_files_are_for_claude_subagents(self, wt: Path) -> None:
         _session(wt, SessionClaudeRunner())
 
@@ -237,6 +261,7 @@ class TestTheCall:
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger=_LOGGER):
             _session(wt, SessionClaudeRunner())
+            _session(wt, SessionClaudeRunner(raw_result=ClaudeRunResult(0, "", "")))
         assert "usage absent" not in caplog.text
 
 
@@ -268,8 +293,12 @@ class TestGuard:
 
     def test_a_write_is_refused_and_its_posts_are_kept(self, wt: Path) -> None:
         spec = _spec(None, wt)
+        lost = _finding_payload(file="new.py", line_start=1, line_end=1)
         runner = SessionClaudeRunner(
-            posted=("IC_7",), post_failure="second part refused", side_effect=_stray
+            {_CODE: session_doc(_CODE, lost)},
+            posted=("IC_7",),
+            post_failure="second part refused",
+            side_effect=_stray,
         )
 
         outcome = _session(wt, runner, spec=spec)
@@ -282,6 +311,8 @@ class TestGuard:
         assert len(outcome.failures) > 1
         assert spec.posts.ids == ["IC_7"]
         assert spec.posts.failures == ["second part refused"]
+        discarded = {f.role: f.discarded_finding_count for f in outcome.failures}
+        assert discarded[_CODE] == 1
         assert not (wt / "stray.py").exists()
 
     def test_a_write_by_a_call_that_raised_is_still_a_refusal(self, wt: Path) -> None:
