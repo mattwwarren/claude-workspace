@@ -158,6 +158,7 @@ if TYPE_CHECKING:
     from cw.codex_fix_loop.divergence import DivergenceState
     from cw.codex_fix_loop.rounds import CycleObserver
     from cw.codex_fix_loop.snapshot import _PersistedSnapshot
+    from cw.codex_review import SessionRound
     from cw.codex_review._engine_round import EngineRoundSpec
     from cw.codex_runner import CodexRunner
     from cw.models import TicketTask
@@ -182,16 +183,15 @@ def _record_cycle0_snapshot(
 ) -> SnapshotContext:
     """Wrap *ctx*'s resolver so cycle 0's resolved snapshot is kept in *seen*.
 
-    Cycle 0's pass resolves the ticket snapshot once (one stage read, one
-    event); the loop's one-time constraint load reuses that value instead of
-    reading again (#3712). Only the first call is recorded.
+    The loop's one-time constraint load reuses that value instead of reading
+    again (#3712). The latest read is kept: a per-role or engine cycle 0 reads
+    once, a one-turn round (#4603) again after its session read the ticket.
     """
     inner = ctx.resolve
 
     def resolve(task: TicketTask, stage: str) -> TicketSnapshot | None:
         snapshot = inner(task, stage)
-        if not seen:
-            seen.append(snapshot)
+        seen[:] = [snapshot]
         return snapshot
 
     return dataclasses.replace(ctx, resolve=resolve)
@@ -587,6 +587,7 @@ def run_review_with_fix_loop(
     gate_tokens: list[str] | None = None,
     engine: EngineRoundSpec | None = None,
     tolerated: frozenset[str] = frozenset(),
+    session_round: SessionRound | None = None,
 ) -> tuple[AutoDevResult, ReviewVerdict | None]:
     """Run the initial review pass plus a bounded MUST_FIX fix loop.
 
@@ -648,6 +649,7 @@ def run_review_with_fix_loop(
     gates append to (``codex_fix_gates_none_detected``); the caller merges it
     into the final result. ``None`` keeps it private to each cycle.
     ``engine`` (#3216) runs the repo review engine on cycle 0 and on re-review.
+    ``session_round`` (#4603) runs each of those passes as one codex session.
     """
     deadline = (
         None
@@ -674,6 +676,7 @@ def run_review_with_fix_loop(
         engine=engine,
         snapshots=_record_cycle0_snapshot(snapshots, cycle0_snapshot),
         tolerated=tolerated,
+        session_round=session_round,
     )
     if _should_seed(verdict, result, seed_findings, fix_loop_enabled):
         verdict = seed_verdict(verdict, seed_findings)
@@ -832,6 +835,7 @@ def run_review_with_fix_loop(
             engine=engine,
             snapshots=snapshots,
             tolerated=tolerated,
+            session_round=session_round,
         )
         if verdict is None or prepared is None:
             # No cycle-N snapshot was persisted (the persist call below is

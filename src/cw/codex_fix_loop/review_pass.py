@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_review import SessionRound
     from cw.codex_review._context import _ReviewPassInputs
     from cw.codex_runner import CodexRunner
     from cw.models import TicketTask
@@ -75,6 +76,7 @@ def _rereview(
     engine: EngineRoundSpec | None = None,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
     tolerated: frozenset[str] = frozenset(),
+    session_round: SessionRound | None = None,
 ) -> tuple[AutoDevResult, ReviewVerdict | None, _ReviewPassInputs | None]:
     """Run a per-role review pass over the delta since the last cycle (#1837).
 
@@ -106,6 +108,8 @@ def _rereview(
     inputs are ``None`` only when that pass stopped before its prepare.
 
     ``tolerated`` (#3693) reaches every role's read-only guard (#4249).
+
+    ``session_round`` (#4603) runs the pass as one codex session.
     """
     if engine is not None:
         return _run_engine_pass(
@@ -141,6 +145,7 @@ def _rereview(
         delta_from_sha=previous_reviewed_sha,
         prior_open_findings=prior_open_findings,
         snapshots=snapshots,
+        session_round=session_round is not None,
     )
     try:
         run = run_prepared_roles(
@@ -153,6 +158,7 @@ def _rereview(
             session_id=session_id,
             max_prompt_chars=max_prompt_chars,
             owner=TurnOwner.for_task(task, tolerated=tolerated),
+            session_round=session_round,
         )
     except ReviewInputTooLargeError as exc:
         _log_input_too_large(task, exc, cycle=cycle)
@@ -284,6 +290,7 @@ def _review_cycle_zero(
     engine: EngineRoundSpec | None = None,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
     tolerated: frozenset[str] = frozenset(),
+    session_round: SessionRound | None = None,
 ) -> tuple[AutoDevResult, ReviewVerdict | None]:
     """Cycle 0's ``run_review`` under the lane's prompt limit (#2867).
 
@@ -292,7 +299,8 @@ def _review_cycle_zero(
     ``agent_block`` park with no verdict, the shape the no-documents path
     already returns. A sharded pass logs its shard coverage. ``engine``
     (#3216) runs cycle 0 as a repo review engine pass instead. ``tolerated``
-    (#3693) reaches every role's read-only guard (#4249).
+    (#3693) reaches every role's read-only guard (#4249). ``session_round``
+    (#4603) runs the pass as one codex session.
     """
     if engine is not None:
         outcome = _run_engine_pass(
@@ -339,6 +347,7 @@ def _review_cycle_zero(
             max_prompt_chars=max_prompt_chars,
             snapshots=snapshots,
             tolerated=tolerated,
+            session_round=session_round,
         )
     except ReviewInputTooLargeError as exc:
         _log_input_too_large(task, exc, cycle=0)
