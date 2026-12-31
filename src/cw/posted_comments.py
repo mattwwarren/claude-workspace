@@ -31,6 +31,7 @@ import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Final
 
+from cw._text import redact
 from cw.auto_dev_result import AutoDevResult
 from cw.auto_dev_result.schema._validators import (
     normalize_post_failure_reason,
@@ -231,6 +232,24 @@ def _row_for_session(
         return None
 
 
+def _store_report(
+    store: DevQueueStore,
+    row: TicketTask,
+    report: Mapping[str, object],
+    *,
+    session_id: str,
+) -> None:
+    """Put *report*'s ids on *row* and its siblings; save only a change.
+
+    The caller holds ``dev_queue_lock``.
+    """
+    from cw.dev_queue.storage import save_dev_queue
+
+    changed = union_posted_comments(row, report, session_id=session_id)
+    if spread_posted_comments(store.tasks, row) or changed:
+        save_dev_queue(store)
+
+
 def record_posted_comments(
     ticket_id: str, session: Session, sentinel: AutoDevResult | BlockedResult
 ) -> None:
@@ -245,7 +264,7 @@ def record_posted_comments(
         return
     if not sentinel.posted_comment_ids and sentinel.post_failure_reason is None:
         return
-    from cw.dev_queue.storage import dev_queue_lock, load_dev_queue, save_dev_queue
+    from cw.dev_queue.storage import dev_queue_lock, load_dev_queue
 
     with dev_queue_lock():
         store = load_dev_queue()
@@ -259,11 +278,50 @@ def record_posted_comments(
                 ",".join(sentinel.posted_comment_ids),
             )
             return
-        changed = union_posted_comments(
-            row, sentinel.model_dump(mode="json"), session_id=session.id
+        _store_report(
+            store, row, sentinel.model_dump(mode="json"), session_id=session.id
         )
-        if spread_posted_comments(store.tasks, row) or changed:
-            save_dev_queue(store)
+
+
+def record_reported_comments(
+    ticket_id: str, client: str, report: Mapping[str, object], *, session_id: str
+) -> str | None:
+    """Store the ids a command's review session reported on the ticket's rows (#4702).
+
+    For ``cw review confirm`` and ``delta-confirm``, whose session has no stage
+    result to route. *report* carries ``posted_comment_ids`` and
+    ``post_failure_reason``. Best effort: the review already ran, so a failure to
+    store is logged and returned as one line naming the ids, never raised.
+    ``None`` when nothing was lost. No lock is taken when nothing was reported.
+    """
+    ids = normalize_posted_comment_ids(report.get("posted_comment_ids"))
+    if not ids and normalize_post_failure_reason(report.get("post_failure_reason")) is (
+        None
+    ):
+        return None
+    from cw.dev_queue.crud import _find_ticket
+    from cw.dev_queue.storage import dev_queue_lock, load_dev_queue
+
+    try:
+        with dev_queue_lock():
+            store = load_dev_queue()
+            row = _find_ticket(store, ticket_id, client)
+            _store_report(store, row, report, session_id=session_id)
+    except (OSError, CwError, ValueError) as exc:
+        error = f"{type(exc).__name__}: {redact(' '.join(str(exc).split()))}"
+        _log.warning(
+            "posted comment ids not recorded ticket_id=%s session_id=%s ids=%s: %s",
+            ticket_id,
+            session_id,
+            ",".join(ids),
+            error,
+        )
+        if ids:
+            return (
+                "posted comment ids not recorded on the dev-queue row: "
+                f"{', '.join(ids)} ({error})"
+            )
+    return None
 
 
 def _id_and_body(comment: SnapshotComment | Mapping[str, object]) -> tuple[str, str]:

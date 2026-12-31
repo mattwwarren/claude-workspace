@@ -32,6 +32,7 @@ from cw.codex_review._const import (
     CODEX_BUDGET_EXHAUSTED,
     CODEX_ERROR,
     CODEX_REVIEW_UNPARSEABLE,
+    CODEX_REVIEWER_LABEL,
 )
 from cw.codex_review._role_persist import (
     KeptTurn,
@@ -88,6 +89,13 @@ _log = logging.getLogger(__name__)
 SNAPSHOT_NOT_REFRESHED: Final = (
     "codex review ticket snapshot not refreshed: ticket constraints came from "
     "the stored snapshot, if any"
+)
+#: What a confirm round that could not read the ticket tells the operator (#4702).
+CONFIRM_TICKET_ACCESS_HINT: Final = (
+    "A confirm session's harness must allow subagents, network access, reading and "
+    "commenting on the ticket, and a writable temporary directory; cw passes no "
+    "sandbox or permission flag. To run one call per reviewer instead, set "
+    "codex_review_per_role: true on the lane."
 )
 _MAX_DETAIL_CHARS: Final = 500
 _NO_DOCUMENT: Final = "no document for this role"
@@ -195,6 +203,11 @@ def _raw_documents(content: str | None) -> list[object]:
         return []
     documents = data.get("documents") if isinstance(data, dict) else None
     return documents if isinstance(documents, list) else []
+
+
+def confirm_ticket_detail(detail: str) -> str:
+    """*detail* of a confirm that could not read the ticket, with what to allow."""
+    return f"{detail} {CONFIRM_TICKET_ACCESS_HINT}"
 
 
 def _role_name(raw: object) -> str:
@@ -479,6 +492,7 @@ def _run_turn(
         ),
         shard=shard,
         shard_count=turns.total,
+        reviewer_label=CODEX_REVIEWER_LABEL,
     )
     runner = StreamKeepingRunner(relabeled(turns.runner, role=SESSION_REVIEW_ROLE))
     # One scratch dir per turn, as run_codex_roles has one per call: no output

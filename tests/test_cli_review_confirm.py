@@ -189,6 +189,7 @@ def harness(
         ticket=_TICKET,
         client=_CLIENT,
         session=_SESSION,
+        per_role=True,
     )
 
 

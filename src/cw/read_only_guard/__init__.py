@@ -25,6 +25,7 @@ from cw.read_only_guard._snapshot import (
 )
 from cw.read_only_guard._verify import (
     AGGREGATOR_ROLE,
+    CLAUDE_SESSION_REVIEW_ROLE,
     COURIER_ROLE,
     ENGINE_TURN_ROLE,
     FINALIZE_ROLE,
@@ -43,6 +44,7 @@ from cw.read_only_guard._verify import (
 __all__ = [
     "AGGREGATOR_ROLE",
     "AUTHORITATIVE_CW_ARTIFACTS",
+    "CLAUDE_SESSION_REVIEW_ROLE",
     "COURIER_ROLE",
     "ENGINE_TURN_ROLE",
     "FINALIZE_ROLE",

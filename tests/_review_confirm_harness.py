@@ -21,13 +21,15 @@ from cw.cli import main
 from cw.codex_review import _prepare_review_pass
 from cw.config import get_client
 from cw.dev_queue import add_ticket
-from cw.models import QueueItemStatus, Stage
+from cw.models import LaneConfig, QueueItemStatus, Stage
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._codex_review_helpers import _SequencedRunner, exclude_cw_dir
 from tests._shared.cli_preflight import _write_tracker_config
 from tests._shared.git_repos import git_in
+from tests._shared.session_round import SessionClaudeRunner, is_session_turn
 from tests._shared.session_seeding import _make_ticket_task
 from tests._shared.ticket_context import observed_issue_envelope
+from tests._tool_fakes import ScriptedCodexRunner
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -39,6 +41,7 @@ if TYPE_CHECKING:
     from cw.claude_review import ClaudeRunResult
     from cw.codex_runner import CodexRunResult
     from cw.models import TicketTask
+    from tests._tool_fakes import CodexReply
 
 #: ``cw review confirm``'s argv prefix, the default command.
 CONFIRM_ARGV = ("review", "confirm")
@@ -86,6 +89,14 @@ class Harness:
         self.monkeypatch.setattr("cw.codex_runner.RealCodexRunner", lambda: runner)
         return self.cli.invoke(main, self.args(*extra)), runner
 
+    def invoke_session(
+        self, reply: CodexReply, *extra: str
+    ) -> tuple[Result, ScriptedCodexRunner]:
+        """Run the command with *reply* answering each session turn (#4702)."""
+        runner = ScriptedCodexRunner().add(is_session_turn, reply)
+        self.monkeypatch.setattr("cw.codex_runner.RealCodexRunner", lambda: runner)
+        return self.cli.invoke(main, self.args(*extra)), runner
+
     def spy_run_review(
         self, *, after: Callable[[Path], None] | None = None
     ) -> list[dict[str, object]]:
@@ -118,6 +129,13 @@ class Harness:
             "cw.claude_review._which_claude", lambda: "/usr/bin/claude"
         )
         return runner
+
+    def patch_session_claude(self, runner: SessionClaudeRunner) -> None:
+        """Install *runner* as the one-session Claude backend (#4702)."""
+        self.monkeypatch.setattr("cw.claude_review.RealClaudeRunner", lambda: runner)
+        self.monkeypatch.setattr(
+            "cw.claude_review._which_claude", lambda: "/usr/bin/claude"
+        )
 
     def invoke_claude(
         self, results: Sequence[ClaudeRunResult], *extra: str
@@ -154,19 +172,27 @@ def make_harness(
     session: str,
     argv: tuple[str, ...] = CONFIRM_ARGV,
     client_extra: Mapping[str, object] | None = None,
+    per_role: bool = False,
 ) -> Harness:
     """A :class:`Harness` over a fresh pushed feature worktree.
 
     Writes the client (*client_extra* rides in its ``clients.yaml`` entry,
     e.g. a ``review`` block), adds the RUNNING REVIEW-stage dev-queue row,
-    and reads the reviewer roster the pass
-    selects.
+    and reads the reviewer roster the pass selects. *per_role* sets the lane's
+    ``codex_review_per_role`` key; without it a round is one session (#4702).
     """
     repo, _origin = make_git_repo_with_origin("wt-confirm")
     workspace = tmp_path / "ws"
     workspace.mkdir()
     write_clients_yaml(
-        ClientSpec(client, workspace_path=workspace, extra=dict(client_extra or {}))
+        ClientSpec(
+            client,
+            workspace_path=workspace,
+            lanes=[LaneConfig(name="default", codex_review_per_role=True)]
+            if per_role
+            else (),
+            extra=dict(client_extra or {}),
+        )
     )
     task = _make_ticket_task(
         ticket_id=ticket,

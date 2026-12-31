@@ -2509,6 +2509,7 @@ def _reentry_client(
         review=ReviewConfig(
             convergence="clean", confirm_reentry=reentry, max_cycles=max_cycles
         ),
+        lanes=[LaneConfig(name="default", codex_review_per_role=True)],
     )
 
 

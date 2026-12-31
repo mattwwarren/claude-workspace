@@ -1,4 +1,4 @@
-"""The Claude confirm round: one ``claude -p`` review pass per role (#2791).
+"""The Claude confirm round: one ``claude -p`` session, or one call per role (#2791).
 
 Converge-to-clean review mode (``review.convergence: clean``) needs an
 independent confirm round. On a codex lane that round runs on Claude: the
@@ -13,6 +13,8 @@ Submodules, each importing only the ones above it:
   argv (:func:`build_claude_review_argv`) and the ``_which_claude`` seam.
 - ``_roles`` -- :func:`run_claude_roles`, the per-role loop with the
   shared deadline and the worktree-unchanged check (G4).
+- ``_session`` -- :func:`run_claude_session`, the whole round as one call that
+  reads the ticket, runs the reviewers as subagents and posts (#4702).
 - ``core`` -- :func:`run_claude_review` and :class:`ClaudeReviewRound`.
 """
 
@@ -32,6 +34,7 @@ from cw.claude_review._runner import (
     _which_claude,
     build_claude_review_argv,
 )
+from cw.claude_review._session import run_claude_session
 from cw.claude_review.core import (
     CLAUDE_BACKEND_DETAILS_PREFIX,
     CLAUDE_REVIEWER_LABEL,
@@ -56,4 +59,5 @@ __all__ = [
     "build_claude_review_argv",
     "run_claude_review",
     "run_claude_roles",
+    "run_claude_session",
 ]

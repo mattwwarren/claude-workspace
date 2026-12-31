@@ -148,7 +148,7 @@ from cw.codex_review._roles import (
     _slug,
     run_codex_roles,
 )
-from cw.codex_review._session_round import SessionRound
+from cw.codex_review._session_round import SessionRound, confirm_ticket_detail
 from cw.codex_review._shard import INPUT_TOO_LARGE_CAUSE, ReviewInputTooLargeError
 from cw.codex_review._turn_errors import (
     TurnFailure,
@@ -282,6 +282,7 @@ __all__ = [
     "_select_reviewer_roles",
     "_slug",
     "_terminal_message_detail",
+    "confirm_ticket_detail",
     "format_input_sizes",
     "is_test_path",
     "make_codex_blocked",

@@ -6,8 +6,10 @@ also come back clean. This command runs that round, one full review pass with
 no fix loop, over a dev-queue row's worktree and reports the outcome in an
 exit-code contract the prose obeys (R19, R26, R29). ``--backend`` picks the
 reviewer: ``codex`` (the default, for a Claude-native loop) or ``claude``
-(``claude -p`` per role, for a codex loop, #2791). The contract is the same
-for both:
+(``claude -p``, for a codex loop, #2791). The task lane's ``codex_review_per_role``
+key picks one session per round, which reads the ticket and posts its own findings
+(omitted or false, #4702), or one call per reviewer role. The contract is the same
+for all of them:
 
 - ``0``: the round ran to a verdict. NOT a clean signal by itself (R29):
   ``result_blocker_reason`` decides what the caller may record.
@@ -16,7 +18,8 @@ for both:
   itself, no document from any role) and ``crash`` (the review raised
   ``OSError``/``CwError``).
 - ``4``: the round ran, or was attempted, on a healthy backend and failed on
-  content. Causes ``partial``, ``reviewers_failed``, ``worktree_mutated``,
+  content. Causes ``plan_missing_context`` (a one-session round could not read
+  the ticket), ``partial``, ``reviewers_failed``, ``worktree_mutated``,
   ``discarded_findings`` (a reviewer's document failed structurally while
   claiming MUST_FIX or SHOULD_FIX findings, so the findings are gone) and the
   prompt-size rejections ``input_too_large`` and ``file_too_large`` (the
@@ -44,6 +47,7 @@ from typing import TYPE_CHECKING, NamedTuple, NoReturn
 
 import click
 
+from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
 from cw.cli._base import handle_errors
 from cw.config import get_client
 from cw.confirmation_jobs import validate_managed_round
@@ -74,8 +78,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_review import SessionRound
     from cw.confirmation_jobs import ConfirmationRun
-    from cw.models import TicketTask
+    from cw.models import ClientConfig, TicketTask
     from cw.review_convergence import ResolutionSpec
     from cw.review_findings import CapturedDiff, ReviewVerdict
     from cw.ticket_snapshot import SnapshotContext
@@ -101,13 +106,16 @@ _CALL_MUTATED_DETAIL = "the worktree HEAD or git status changed during the revie
 class RoundOutcome(NamedTuple):
     """One round's result and verdict.
 
-    ``backend_down`` is the Claude round's own per-role classification;
-    ``None`` on the codex path, which reads it from the failure summary.
+    ``backend_down`` is the Claude round's own classification; ``None`` on the
+    codex path, which reads it from the failure summary, except for a session
+    whose process did not fail (``False``). ``session_round`` is set for a
+    one-session round (#4702).
     """
 
     result: AutoDevResult
     verdict: ReviewVerdict | None
     backend_down: bool | None
+    session_round: SessionRound | None = None
 
 
 def _default_reasoning_effort() -> str | None:
@@ -249,6 +257,7 @@ def _run_round(
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
     tolerated: frozenset[str] = frozenset(),
     recovery_refs: list[str] | None = None,
+    session_round: SessionRound | None = None,
 ) -> RoundOutcome:
     """One codex review pass, no fix loop and no cw-imposed deadline (R20).
 
@@ -266,7 +275,7 @@ def _run_round(
     *resolution* (#2980) runs a conflict-resolution round over that spec
     instead: its diff is the spec's own, so the diff-base adapter is not
     installed. *tolerated* and *recovery_refs* reach each role's read-only
-    guard (#4249).
+    guard (#4249). *session_round* (#4702) runs the pass as one session.
     """
     from cw.codex_review import (
         CODEX_MAX_PROMPT_CHARS,
@@ -297,12 +306,16 @@ def _run_round(
                 snapshots=snapshots,
                 tolerated=tolerated,
                 recovery_refs=recovery_refs,
+                session_round=session_round,
             )
     except ReviewInputTooLargeError as exc:
         _round_failed(exc.cause, str(exc), _CODEX, extra=exc.payload())
     except (OSError, CwError) as exc:
         _unavailable(CONFIRM_CAUSE_CRASH, f"{type(exc).__name__}: {exc}", _CODEX)
-    return RoundOutcome(result, verdict, None)
+    # A session whose process did not fail had a healthy backend, whatever its
+    # reviewer subagents reported.
+    healthy = session_round is not None and not session_round.process_failures
+    return RoundOutcome(result, verdict, False if healthy else None, session_round)
 
 
 def _run_claude_round(
@@ -317,6 +330,7 @@ def _run_claude_round(
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
     tolerated: frozenset[str] = frozenset(),
     recovery_refs: list[str] | None = None,
+    session_round: SessionRound | None = None,
 ) -> RoundOutcome:
     """One Claude review pass (#2791), diffed from *base_ref*, no deadline.
 
@@ -332,7 +346,8 @@ def _run_claude_round(
     limit raises ``ReviewInputTooLargeError`` before any call: a content-level
     exit 4 (``input_too_large``), caught ahead of the outage clause, nothing
     recorded.
-    A plain confirm round passes no limit and is unchanged.
+    A plain confirm round passes no limit and is unchanged. *session_round* (#4702)
+    runs the pass as one session.
     """
     from cw.claude_review import RealClaudeRunner, run_claude_review
     from cw.codex_review import CODEX_MAX_PROMPT_CHARS, ReviewInputTooLargeError
@@ -354,12 +369,15 @@ def _run_claude_round(
             snapshots=snapshots,
             tolerated=tolerated,
             recovery_refs=recovery_refs,
+            session_round=session_round,
         )
     except ReviewInputTooLargeError as exc:
         _round_failed(exc.cause, str(exc), _CLAUDE, extra=exc.payload())
     except (OSError, CwError) as exc:
         _unavailable(CONFIRM_CAUSE_CRASH, f"{type(exc).__name__}: {exc}", _CLAUDE)
-    return RoundOutcome(round_.result, round_.verdict, round_.backend_down)
+    return RoundOutcome(
+        round_.result, round_.verdict, round_.backend_down, session_round
+    )
 
 
 def _failure_reasons(details: str) -> set[str]:
@@ -504,6 +522,7 @@ def _courier_for(backend: str) -> CourierFetch | None:
     A codex round refreshes an MCP-bound ticket through one read-only codex
     turn. A claude round keeps ``no_binding`` on a non-GitHub tracker: it has
     no codex runner to run the turn on. The turn's usage is unrecorded here.
+    Per-role and engine rounds only: a one-session round reads the ticket itself.
     """
     if backend == _CLAUDE:
         return None
@@ -511,6 +530,62 @@ def _courier_for(backend: str) -> CourierFetch | None:
     from cw.tracker_io import courier_refresher
 
     return courier_refresher(RealCodexRunner())
+
+
+def _session_round_of(
+    client_config: ClientConfig, task: TicketTask
+) -> SessionRound | None:
+    """The one-session round *task*'s lane asks for, or ``None`` (#4702)."""
+    from cw.codex_background_session import session_round_for
+    from cw.codex_plan._turn_io import TurnLog
+
+    return session_round_for(
+        client_config,
+        task,
+        engine_configured=client_config.review.engine is not None,
+        posts=TurnLog(),
+    )
+
+
+def _round_snapshots(
+    client_config: ClientConfig,
+    worktree: Path,
+    backend: str,
+    session_round: SessionRound | None,
+) -> SnapshotContext:
+    """How the round obtains the ticket snapshot; a session needs no courier."""
+    from cw.codex_background_session import loop_snapshot_context
+
+    snapshots = context_for_client(
+        client_config,
+        worktree,
+        resolve_login=False,
+        refresh=True,
+        courier=_courier_for(backend) if session_round is None else None,
+    )
+    return loop_snapshot_context(snapshots, session_round)
+
+
+def _store_posts(session_round: SessionRound, task: TicketTask) -> None:
+    """Keep the ids the session reported on the ticket's rows (#4702).
+
+    A failure to store them joins the round's own post failures, so the exit-0
+    payload names it; the exit code does not change.
+    """
+    from cw.posted_comments import record_reported_comments
+
+    posts = session_round.posts
+    not_stored = record_reported_comments(
+        task.ticket_id,
+        task.client,
+        {
+            "posted_comment_ids": posts.ids,
+            "post_failure_reason": "; ".join(posts.failures) or None,
+        },
+        session_id=_session_id(task),
+    )
+    if not_stored is not None:
+        posts.add([], not_stored)
 
 
 def run_backend_round(
@@ -538,50 +613,87 @@ def run_backend_round(
     is changed here once. *reasoning_effort* is codex only; ``None`` is the
     codex default. *resolution* makes it a conflict-resolution round over that
     spec. *snapshots* (#3712) is how the pass obtains the ticket snapshot.
+
+    The task's lane decides whether the round is one session (#4702). The comment
+    ids a session reported are stored whatever the round's exit, a crash included:
+    the comments were posted.
     """
+    client_config = get_client(task.client)
+    session_round = _session_round_of(client_config, task)
     # ``converge delta-confirm`` shares this helper and predates the snapshot
     # context kwarg. Resolve its omitted context here so resolution rounds
     # receive the same per-client refresh as regular confirm rounds.
     if snapshots is None:
-        snapshots = context_for_client(
-            get_client(task.client),
-            worktree,
-            resolve_login=False,
-            refresh=True,
-            courier=_courier_for(backend),
-        )
+        snapshots = _round_snapshots(client_config, worktree, backend, session_round)
     # stays on client.default_branch: review config is read from the trust root
-    config_branch = get_client(task.client).default_branch
-    if backend == _CLAUDE:
-        return _run_claude_round(
+    config_branch = client_config.default_branch
+    try:
+        if backend == _CLAUDE:
+            return _run_claude_round(
+                task=task,
+                worktree=worktree,
+                config_branch=config_branch,
+                base_branch=base_branch,
+                base_ref=base_ref,
+                model=model,
+                resolution=resolution,
+                snapshots=snapshots,
+                tolerated=tolerated,
+                recovery_refs=recovery_refs,
+                session_round=session_round,
+            )
+        return _run_round(
             task=task,
             worktree=worktree,
             config_branch=config_branch,
             base_branch=base_branch,
             base_ref=base_ref,
             model=model,
+            reasoning_effort=(
+                reasoning_effort
+                if reasoning_effort is not None
+                else _default_reasoning_effort()
+            ),
             resolution=resolution,
             snapshots=snapshots,
             tolerated=tolerated,
             recovery_refs=recovery_refs,
+            session_round=session_round,
         )
-    return _run_round(
-        task=task,
-        worktree=worktree,
-        config_branch=config_branch,
-        base_branch=base_branch,
-        base_ref=base_ref,
-        model=model,
-        reasoning_effort=(
-            reasoning_effort
-            if reasoning_effort is not None
-            else _default_reasoning_effort()
-        ),
-        resolution=resolution,
-        snapshots=snapshots,
-        tolerated=tolerated,
-        recovery_refs=recovery_refs,
+    finally:
+        if session_round is not None:
+            _store_posts(session_round, task)
+
+
+def _fail_unread_ticket(outcome: RoundOutcome, backend: str) -> None:
+    """Exit 4 ``plan_missing_context`` when the session could not read the ticket.
+
+    It outranks a verdict: reviewers that never saw the ticket judged the diff
+    without its requirements (#4702).
+    """
+    from cw.codex_review import confirm_ticket_detail
+
+    blocker, session_round = outcome.result.blocker, outcome.session_round
+    if blocker is not None and blocker.reason == PLAN_MISSING_CONTEXT_BLOCKER_REASON:
+        detail = blocker.details
+    elif session_round is not None and session_round.ticket_errors:
+        detail = session_round.ticket_errors[0]
+    else:
+        return
+    _round_failed(
+        PLAN_MISSING_CONTEXT_BLOCKER_REASON, confirm_ticket_detail(detail), backend
     )
+
+
+def posted_fields(outcome: RoundOutcome) -> dict[str, object]:
+    """The two post keys of a one-session round's payload, else nothing (#4702)."""
+    if outcome.session_round is None:
+        return {}
+    stamped = outcome.session_round.posts.stamp(outcome.result)
+    return {
+        "posted_comment_ids": stamped.posted_comment_ids,
+        "post_failure_reason": stamped.post_failure_reason,
+    }
 
 
 def _refs_extra(recovery_refs: list[str]) -> dict[str, object] | None:
@@ -617,7 +729,8 @@ def verified_verdict(
     ``read_only_role_wrote``), is ``worktree_mutated``; the refs the guards
     pinned ride in ``recovery_refs`` when there are any. Once a role guard has
     restored the tree the whole-call compare sees nothing, so the reason check
-    is what keeps the wire value. No verdict is exit 3 when every failed role
+    is what keeps the wire value. A session that could not read the ticket is
+    ``plan_missing_context`` (#4702). No verdict is exit 3 when every failed role
     failed on the backend side, else exit 4; a partial or a
     discarded-findings round is exit 4. Returns only a verdict the caller may
     act on, with the ``result_blocker_reason`` that decides what it means.
@@ -638,6 +751,7 @@ def verified_verdict(
     details = blocker.details if blocker is not None else ""
     if reason in {CODEX_REVIEW_WORKTREE_MUTATED, READ_ONLY_ROLE_WROTE}:
         _round_failed("worktree_mutated", details, backend, extra=extra)
+    _fail_unread_ticket(outcome, backend)
     verdict = outcome.verdict
     if verdict is None:
         _fail_without_verdict(
@@ -682,6 +796,7 @@ def _finish_round(
                 "reviewed_sha": verdict.reviewed_sha,
                 "result_blocker_reason": reason,
                 "verdict": verdict.model_dump(mode="json"),
+                **posted_fields(outcome),
             },
             indent=2,
         )
@@ -710,8 +825,10 @@ def _finish_round(
     default=_CODEX,
     show_default=True,
     help=(
-        "Reviewer backend: codex (codex exec per role) or claude (claude -p "
-        "per role, the independent confirm for a codex loop)."
+        "Reviewer backend: codex (codex exec) or claude (claude -p, the "
+        "independent confirm for a codex loop). The task lane's "
+        "codex_review_per_role key picks one session per round (omitted or "
+        "false) or one call per reviewer role (true)."
     ),
 )
 @click.option(
@@ -740,24 +857,35 @@ def review_confirm(
     """Run one independent review round for TICKET (#2787, #2791).
 
     Runs a full review pass, with no fix loop, over --worktree on --backend
-    (codex by default) and prints JSON on stdout. Exit codes:
+    (codex by default) and prints JSON on stdout. The task's lane decides how
+    the pass runs. With codex_review_per_role omitted or false it is one
+    session (codex: one turn per shard; claude: one claude -p call) that reads
+    the ticket itself, runs one reviewer subagent per role and posts its own
+    findings comment. With codex_review_per_role: true on the lane, or a client
+    with review.engine set, it is one call per reviewer role, which posts
+    nothing. Exit codes:
 
     0: the round ran to a verdict; prints {"available": true, "backend":
     <backend>, "reviewed_sha": ..., "result_blocker_reason": ..., "verdict":
-    {...}}. A verdict is NOT a clean signal: result_blocker_reason decides what
-    may be recorded.
+    {...}}, and for a one-session round also "posted_comment_ids" (the comment
+    ids the session reported) and "post_failure_reason" (null, or why a post
+    failed or its ids could not be stored on the dev-queue row). A verdict is
+    NOT a clean signal: result_blocker_reason decides what may be recorded.
 
     3: the backend is down (causes binary_missing, backend_error, crash);
     prints {"available": false, "backend": <backend>, "cause": ..., "detail":
     ...}. The only exit that means "backend unavailable".
 
-    4: the round failed on a healthy backend (causes partial,
-    reviewers_failed, worktree_mutated, discarded_findings, and the
+    4: the round failed on a healthy backend (causes plan_missing_context,
+    partial, reviewers_failed, worktree_mutated, discarded_findings, and the
     prompt-size rejections input_too_large and file_too_large); prints
     {"available": true, "backend": <backend>, "round_failed": true, "cause":
     ..., "detail": ...}, plus actual_chars, max_chars and file when known,
     and recovery_refs when a read-only guard pinned a reviewer's write.
-    Nothing is recorded. A codex diff over the prompt limit is reviewed in
+    plan_missing_context means a one-session round could not read the ticket;
+    it is not retry-eligible, and its detail names the failed tool, the lane
+    key and what the harness must allow. Nothing is recorded on the
+    convergence ledger. A codex diff over the prompt limit is reviewed in
     per-directory shards first.
 
     2: a usage error (missing or unknown option or backend). 1: a cw error
@@ -767,9 +895,13 @@ def review_confirm(
     With a convergence ledger the round diffs from its pinned diff_base; a
     ledger with none gets the live merge-base recorded first (#2800).
 
-    The command reads the row and posts nothing: no tracker comment, no
-    dev-queue status or stage change, no session events. The review runs with
-    no deadline imposed by cw.
+    The command itself posts nothing, changes no dev-queue status or stage and
+    emits no session events. A one-session round's session posts its own
+    findings comment, and the command stores the reported comment ids on the
+    ticket's dev-queue rows, also when it exits 3 or 4; a failure to store them
+    is logged and leaves the exit code unchanged. A per-role or engine round
+    posts nothing and writes nothing to the row. The review runs with no
+    deadline imposed by cw.
     """
     task, configured_base = resolve_round_inputs(
         ticket_id=ticket_id,

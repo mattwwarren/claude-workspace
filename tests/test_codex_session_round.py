@@ -80,6 +80,7 @@ class _Ran(NamedTuple):
     runner: ScriptedCodexRunner
     posts: TurnLog
     prepared: _ReviewPassInputs
+    spec: SessionRound
 
     @property
     def stdins(self) -> list[str]:
@@ -147,9 +148,10 @@ def _run(
         name="test", workspace_path=repo, default_branch="main"
     )
     prepared = prepared or _prepare(repo)
+    spec = SessionRound(client=client, task=_task(), posts=posts)
     run = run_session_round(
         prepared,
-        session_round=SessionRound(client=client, task=_task(), posts=posts),
+        session_round=spec,
         runner=runner,
         worktree=repo,
         model=None,
@@ -159,7 +161,7 @@ def _run(
         max_prompt_chars=limit,
         owner=TurnOwner.for_task(_task()),
     )
-    return _Ran(run, runner, posts, prepared)
+    return _Ran(run, runner, posts, prepared, spec)
 
 
 def _synthesize(repo: Path, ran: _Ran) -> tuple[AutoDevResult, ReviewVerdict | None]:
@@ -540,6 +542,45 @@ class TestTurnFailures:
         reason, details = _blocker(repo, ran)
         assert reason == "plan_missing_context"
         assert "the review session could not read the ticket: gh: 401" in details
+
+    def test_the_round_says_why_it_could_not_read_the_ticket(self, repo: Path) -> None:
+        """A confirm reads the cause here, not out of a failure summary (#4702)."""
+        ran = _run(repo, answer_session_turn(ticket_read_error="gh: 401"))
+
+        detail = "the review session could not read the ticket: gh: 401"
+        assert ran.spec.ticket_errors == [detail]
+        assert ran.spec.process_failures == []
+
+    @pytest.mark.parametrize(
+        ("reply", "reasons"),
+        [
+            (CodexRunResult(1, "", "boom"), ["codex_error"]),
+            (CodexRunResult(-1, "", "", timed_out=True), ["codex_timeout"]),
+            (CodexRunResult(0, "", "", output_file_content="prose"), []),
+            (answer_session_turn({_CODE: None}), []),
+        ],
+        ids=["nonzero", "timeout", "prose", "partial"],
+    )
+    def test_the_round_says_which_turns_failed_as_a_process(
+        self, repo: Path, reply: CodexReply, reasons: list[str]
+    ) -> None:
+        ran = _run(repo, reply)
+
+        assert ran.spec.process_failures == reasons
+        assert ran.spec.ticket_errors == []
+
+    def test_a_pass_starts_with_empty_failure_lists_and_the_same_posts(
+        self, repo: Path
+    ) -> None:
+        spec = _run(repo, answer_session_turn(ticket_read_error="gh: 401")).spec
+
+        fresh = spec.for_one_pass()
+        fresh.process_failures.append("codex_error")
+
+        assert fresh.ticket_errors == []
+        assert spec.ticket_errors != []
+        assert spec.process_failures == []
+        assert fresh.posts is spec.posts
 
     @pytest.mark.parametrize(
         ("findings", "reason"),

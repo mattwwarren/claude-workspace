@@ -26,6 +26,7 @@ from cw.posted_comments import (
     has_pending_lookup,
     is_node_id,
     record_posted_comments,
+    record_reported_comments,
     report_unmarked,
     spread_posted_comments,
     ticket_rows,
@@ -332,6 +333,84 @@ def test_record_without_a_row_warns_and_names_the_ids(
         "posted comment ids not stored: no row ticket_id=T-1 session_id=sess-1"
         f" ids={NODE},{URL}" in caplog.text
     )
+
+
+def _report(*ids: str, reason: str | None = None) -> dict[str, object]:
+    return {"posted_comment_ids": list(ids), "post_failure_reason": reason}
+
+
+def _record_reported(*ids: str, reason: str | None = None) -> str | None:
+    return record_reported_comments(
+        TICKET, CLIENT, _report(*ids, reason=reason), session_id="confirm-1"
+    )
+
+
+def test_reported_ids_are_stored_on_every_row_of_the_ticket() -> None:
+    """A command has no stage result to carry its session's ids (#4702)."""
+    seed_queue([_row(status=QueueItemStatus.RUNNING), _row(_claim(OTHER_NODE))])
+
+    assert _record_reported(NODE) is None
+
+    rows = load_dev_queue().tasks
+    assert sorted(_ids(rows[0])) == sorted(_ids(rows[1])) == [NODE, OTHER_NODE]
+    sessions = {c.session_id for c in rows[0].posted_comments if c.comment_id == NODE}
+    assert sessions == {"confirm-1"}
+
+
+def test_reporting_nothing_takes_no_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _refuse() -> NoReturn:
+        msg = "no lock is needed"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr("cw.dev_queue.storage.dev_queue_lock", _refuse)
+
+    assert _record_reported() is None
+
+
+def test_a_reported_post_failure_alone_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    seed_queue([_row()])
+
+    with caplog.at_level(logging.WARNING, logger="cw.posted_comments"):
+        assert _record_reported(reason="gh: 403") is None
+
+    assert "reported a failed post ticket_id=T-1 reason=gh: 403" in caplog.text
+
+
+def test_reported_ids_without_a_row_come_back_in_the_message(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="cw.posted_comments"):
+        message = _record_reported(NODE, URL)
+
+    assert message is not None
+    assert f"{NODE}, {URL}" in message
+    assert message.startswith("posted comment ids not recorded on the dev-queue row: ")
+    (record,) = caplog.records
+    line = record.getMessage()
+    assert all(part in line for part in (TICKET, "confirm-1", NODE, URL))
+
+
+@pytest.mark.parametrize("error", [OSError("disk\nfull"), ValueError("bad store")])
+def test_a_failing_save_of_reported_ids_never_raises(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: Exception
+) -> None:
+    seed_queue([_row()])
+
+    def _fail(_store: object) -> NoReturn:
+        raise error
+
+    monkeypatch.setattr("cw.dev_queue.storage.save_dev_queue", _fail)
+
+    with caplog.at_level(logging.WARNING, logger="cw.posted_comments"):
+        message = _record_reported(NODE)
+
+    assert message is not None
+    assert NODE in message
+    assert type(error).__name__ in message
+    assert "\n" not in message
+    assert NODE in caplog.text
 
 
 def test_record_stores_even_when_route_is_refused(tmp_path: Path) -> None:

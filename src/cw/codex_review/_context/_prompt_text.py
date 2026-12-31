@@ -131,10 +131,11 @@ _OUTPUT_SCHEMA_RULES = _build_output_schema_rules(
 )
 
 # A reviewer subagent of a one-turn review session (#4603) has no output file.
+_SUBAGENT_OUTPUT_CHANNEL = (
+    "as your final message to the session that spawned you (write no file)"
+)
 _SUBAGENT_OUTPUT_SCHEMA_RULES = _build_output_schema_rules(
-    output_channel=(
-        "as your final message to the session that spawned you (write no file)"
-    ),
+    output_channel=_SUBAGENT_OUTPUT_CHANNEL,
     tool_posture=_CODEX_TOOL_POSTURE,
     limitation=_CODEX_LIMITATION,
 )
@@ -142,15 +143,25 @@ _SUBAGENT_OUTPUT_SCHEMA_RULES = _build_output_schema_rules(
 # Claude returns its document through the `--json-schema` envelope (#2808). Its
 # tools come from the user's and the branch's settings (#4595), so the posture
 # is codex's: told not to write, and cw verifies the checkout afterwards.
+_CLAUDE_TOOL_POSTURE = (
+    "Do not write; cw verifies and refuses any change. This is a review turn"
+)
+_CLAUDE_LIMITATION = "tool"
+
 _CLAUDE_OUTPUT_SCHEMA_RULES = _build_output_schema_rules(
     output_channel=(
         "as your final structured response (the `--json-schema` envelope "
         "returns it; write no file)"
     ),
-    tool_posture=(
-        "Do not write; cw verifies and refuses any change. This is a review turn"
-    ),
-    limitation="tool",
+    tool_posture=_CLAUDE_TOOL_POSTURE,
+    limitation=_CLAUDE_LIMITATION,
+)
+
+# A reviewer subagent of a one-call Claude session (#4702) has no envelope.
+_SUBAGENT_OUTPUT_SCHEMA_RULES_CLAUDE = _build_output_schema_rules(
+    output_channel=_SUBAGENT_OUTPUT_CHANNEL,
+    tool_posture=_CLAUDE_TOOL_POSTURE,
+    limitation=_CLAUDE_LIMITATION,
 )
 
 _OUTPUT_SPEC_PRECEDENCE = (
@@ -306,11 +317,23 @@ _OUTPUT_INSTRUCTIONS_SUBAGENT = (
     f"{_REVIEW_PREAMBLE}{_SUBAGENT_OUTPUT_SCHEMA_RULES}\n\n{_OUTPUT_SPEC_PRECEDENCE}"
 )
 
+_OUTPUT_INSTRUCTIONS_SUBAGENT_CLAUDE = (
+    f"{_REVIEW_PREAMBLE}{_SUBAGENT_OUTPUT_SCHEMA_RULES_CLAUDE}\n\n"
+    f"{_OUTPUT_SPEC_PRECEDENCE}"
+)
 
-def _select_output_instructions(backend: ExecutorName = "codex") -> str:
+
+def _select_output_instructions(
+    backend: ExecutorName = "codex", *, subagent: bool = False
+) -> str:
+    """How a reviewer returns its document: as a turn of its own, or a *subagent*."""
     if backend == "claude":
-        return _OUTPUT_INSTRUCTIONS_CLAUDE
-    return _OUTPUT_INSTRUCTIONS
+        return (
+            _OUTPUT_INSTRUCTIONS_SUBAGENT_CLAUDE
+            if subagent
+            else _OUTPUT_INSTRUCTIONS_CLAUDE
+        )
+    return _OUTPUT_INSTRUCTIONS_SUBAGENT if subagent else _OUTPUT_INSTRUCTIONS
 
 
 _CODEX_OUTPUT_FORMAT_ROLES: frozenset[str] = frozenset(

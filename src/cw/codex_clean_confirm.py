@@ -5,7 +5,9 @@ converged ledger at ``<worktree>/.cw/review-convergence.json``. The codex lane
 keeps its own fix loop (``run_review_with_fix_loop``), so this gate is what
 writes that ledger: the detached ``cw codex run`` driver records the clean
 codex loop round, then runs the independent Claude confirm round
-(:func:`cw.claude_review.run_claude_review`) and records it too.
+(:func:`cw.claude_review.run_claude_review`) and records it too. The confirm runs
+the way the lane's loop rounds do: as one session that reads the ticket and posts
+its own findings, or as one call per role (#4702).
 
 Two entry points, both called from
 ``cw.codex_background._review_and_confirm``:
@@ -50,7 +52,10 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from cw._git import capture_head_sha
 from cw.auto_dev_result import AutoDevResult, Blocker
-from cw.auto_dev_result.schema._vocab import REVIEW_NOT_CONVERGING_BLOCKER_REASON
+from cw.auto_dev_result.schema._vocab import (
+    PLAN_MISSING_CONTEXT_BLOCKER_REASON,
+    REVIEW_NOT_CONVERGING_BLOCKER_REASON,
+)
 from cw.claude_review import (
     CLAUDE_BACKEND_DETAILS_PREFIX,
     CLAUDE_REVIEWER_LABEL,
@@ -74,6 +79,7 @@ from cw.codex_review import (
     CODEX_MUST_FIX_FINDINGS,
     CODEX_REVIEWER_LABEL,
     STAGE3_REVIEW,
+    confirm_ticket_detail,
     make_codex_blocked,
     render_verdict_comment,
 )
@@ -120,6 +126,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.claude_review import ClaudeReviewRound, ClaudeRunner
+    from cw.codex_review import SessionRound
     from cw.models import ClientConfig, TicketTask
     from cw.review_convergence import ConvergenceLedger
     from cw.review_findings import ReviewVerdict
@@ -187,6 +194,8 @@ class _Gate:
     deadline: float | None
     #: How the confirm round obtains the ticket snapshot (#3712).
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT
+    #: Runs the confirm as one session (#4702); ``None`` runs one call per role.
+    session_round: SessionRound | None = None
     ledger: ConvergenceLedger | None = None
     tokens: list[str] = field(default_factory=list)
     #: The reconcile changed the ledger's confirm choice to the client's
@@ -554,9 +563,11 @@ def _healthy_failure_outcome(
     Nothing is recorded and no outage is counted, so the ledger stays
     ``awaiting_confirm`` and a requeue resumes at the confirm. Covers a
     partial or unparseable round, discarded findings, a timeout, an exhausted
-    budget and a reviewer that mutated the worktree (G4).
+    budget and a reviewer that mutated the worktree (G4). A session that could
+    not read the ticket (#4702) also gets what its harness must allow.
     """
-    blocker = round_.result.blocker
+    result = round_.result
+    blocker = result.blocker
     _log.warning(
         "confirm round failed on a healthy backend ticket=%s client=%s "
         "session=%s reason=%s",
@@ -565,8 +576,13 @@ def _healthy_failure_outcome(
         gate.sid,
         blocker.reason if blocker is not None else None,
     )
+    if blocker is not None and blocker.reason == PLAN_MISSING_CONTEXT_BLOCKER_REASON:
+        hinted = blocker.model_copy(
+            update={"details": confirm_ticket_detail(blocker.details)}
+        )
+        result = result.model_copy(update={"blocker": hinted})
     return CleanConfirmOutcome(
-        result=round_.result,
+        result=result,
         verdict=round_.verdict,
         reviewer_label=CLAUDE_REVIEWER_LABEL,
         fix_loop_footer=False,
@@ -628,6 +644,7 @@ def _run_confirm(
             session_id=f"{CONFIRM_SESSION_ID_PREFIX}{gate.sid}",
             settled_suppression=_settled_against(ledger),
             snapshots=gate.snapshots,
+            session_round=gate.session_round,
             tolerated=tolerated_paths(client),
         )
     except (OSError, CwError) as exc:
@@ -712,6 +729,7 @@ def apply_clean_confirm(
     result: AutoDevResult,
     verdict: ReviewVerdict | None,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
+    session_round: SessionRound | None = None,
 ) -> CleanConfirmOutcome:
     """Record the codex loop round and run the confirm (clean-mode clients only).
 
@@ -719,7 +737,8 @@ def apply_clean_confirm(
     blocking-mode client, a blocked *result* or a missing *verdict*: no ledger
     is read or written on those paths. *deadline* is the review thread's
     ``time.monotonic()`` deadline (``None``: no wall-clock budget). *snapshots*
-    reaches the confirm round's review pass unchanged.
+    reaches the confirm round's review pass unchanged, and *session_round* (#4702)
+    makes that pass one session.
     """
     base = CleanConfirmOutcome(
         result=result,
@@ -737,6 +756,7 @@ def apply_clean_confirm(
         runner=runner,
         deadline=deadline,
         snapshots=snapshots,
+        session_round=session_round,
     )
     try:
         return _gate_after_loop(gate, base, verdict)
@@ -766,6 +786,7 @@ def resume_pending_confirm(
     runner: ClaudeRunner,
     deadline: float | None,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
+    session_round: SessionRound | None = None,
 ) -> CleanConfirmOutcome | None:
     """Run only the confirm when the ledger already awaits one at HEAD.
 
@@ -784,6 +805,7 @@ def resume_pending_confirm(
         runner=runner,
         deadline=deadline,
         snapshots=snapshots,
+        session_round=session_round,
     )
     try:
         head = capture_head_sha(worktree)

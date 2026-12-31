@@ -32,8 +32,6 @@ from cw.claude_review import core as claude_review_core
 from cw.codex_clean_confirm import (
     CONFIRM_DEFER_RATIONALE,
     CleanConfirmOutcome,
-    apply_clean_confirm,
-    resume_pending_confirm,
     stop_details,
 )
 from cw.codex_clean_ledger import LOOP_DEFER_RATIONALE
@@ -52,8 +50,7 @@ from cw.codex_review import (
 from cw.dev_queue.storage import load_dev_queue
 from cw.dispatch_state import load_executor_blocked_markers
 from cw.events import read_events
-from cw.models import ClientConfig, OrchestratorEventType, QueueItemStatus
-from cw.models.client import ReviewConfig
+from cw.models import OrchestratorEventType, QueueItemStatus
 from cw.review_convergence import (
     CONFIRM_ENGINE_DEFER_RATIONALE,
     CONFIRM_ENGINE_PARK_RATIONALE,
@@ -75,7 +72,7 @@ from cw.review_convergence import (
 )
 from cw.review_engine.constants import ENGINE_ROLE
 from cw.review_findings import has_held_findings
-from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT, SnapshotContext
+from cw.ticket_snapshot import SnapshotContext
 from tests._claude_review_helpers import (
     RoleAwareClaudeRunner,
     error_envelope,
@@ -103,6 +100,18 @@ from tests._review_convergence_helpers import (
     structurally_invalid_doc_json,
     write_ledger,
 )
+from tests._shared.clean_confirm_gate import (
+    _apply,
+    _awaiting_at,
+    _client,
+    _codex,
+    _codex_ledger,
+    _head,
+    _ledger,
+    _resume,
+    confirm_repo,
+    patch_confirm_claude_on_path,
+)
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.review_builders import (
     _EVIDENCE_GAP,
@@ -119,7 +128,7 @@ if TYPE_CHECKING:
     from cw.auto_dev_result import Blocker
     from cw.codex_clean_confirm import _Gate
     from cw.models import OrchestratorEvent
-    from cw.review_convergence import ConfirmBackend, RoundFinding
+    from cw.review_convergence import ConfirmBackend
     from cw.review_findings import Finding, ReviewVerdict
 
 _MUST_FIX_SUMMARY = "feature constant is wrong"
@@ -128,59 +137,12 @@ _SHOULD_FIX_SUMMARY = "feature constant needs a name"
 
 @pytest.fixture(autouse=True)
 def _claude_on_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("cw.codex_clean_confirm._which_claude", lambda: "/x/claude")
+    patch_confirm_claude_on_path(monkeypatch)
 
 
 @pytest.fixture
 def wt(make_git_repo_with_origin: Callable[..., tuple[Path, Path]]) -> Path:
-    worktree, _origin = make_git_repo_with_origin("clean-confirm")
-    return worktree
-
-
-def _head(wt: Path) -> str:
-    return git_in(wt, "rev-parse", "HEAD")
-
-
-def _client(
-    wt: Path,
-    *,
-    convergence: str = "clean",
-    confirm: ConfirmBackend | None = None,
-    max_cycles: int | None = None,
-    default_branch: str = "main",
-    tolerated: tuple[str, ...] = (),
-) -> ClientConfig:
-    return ClientConfig(
-        name="test",
-        workspace_path=wt,
-        default_branch=default_branch,
-        review=ReviewConfig.model_validate(
-            {
-                "convergence": convergence,
-                "confirm_backend": confirm,
-                "max_cycles": max_cycles,
-                "tolerated_worktree_paths": list(tolerated),
-            }
-        ),
-    )
-
-
-def _codex(wt: Path, *, sha: str | None = None) -> tuple[AutoDevResult, ReviewVerdict]:
-    """A clean codex result and verdict at HEAD, as the fix loop returns them."""
-    result, verdict = synthesize_codex_review_result(
-        task=_task(),
-        worktree=wt,
-        documents=[_make_reviewer_doc(reviewer_role="Code Quality Reviewer")],
-        failures=[],
-        diff=_make_diff("x = 1", files={"feature.py": [1]}),
-        reviewed_sha=sha or _head(wt),
-        session_id="s-codex",
-        default_branch="main",
-        fix_loop_enabled=True,
-    )
-    assert result.blocker is None
-    assert verdict is not None
-    return result, verdict
+    return confirm_repo(make_git_repo_with_origin)
 
 
 def _clean_role(role: str) -> ClaudeRunResult:
@@ -249,73 +211,6 @@ def _discarding_role(_role: str) -> ClaudeRunResult:
     return ClaudeRunResult(
         0, review_envelope(structurally_invalid_doc_json("MUST_FIX")), ""
     )
-
-
-def _apply(
-    wt: Path,
-    client: ClientConfig,
-    runner: RoleAwareClaudeRunner,
-    *,
-    codex: tuple[AutoDevResult, ReviewVerdict | None] | None = None,
-    deadline: float | None = None,
-    snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
-) -> CleanConfirmOutcome:
-    result, verdict = codex if codex is not None else _codex(wt)
-    return apply_clean_confirm(
-        task=_task(),
-        worktree=wt,
-        client=client,
-        sid="sid-1",
-        runner=runner,
-        deadline=deadline,
-        result=result,
-        verdict=verdict,
-        snapshots=snapshots,
-    )
-
-
-def _resume(
-    wt: Path,
-    client: ClientConfig,
-    runner: RoleAwareClaudeRunner,
-    snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
-) -> CleanConfirmOutcome | None:
-    return resume_pending_confirm(
-        task=_task(),
-        worktree=wt,
-        client=client,
-        sid="sid-1",
-        runner=runner,
-        deadline=None,
-        snapshots=snapshots,
-    )
-
-
-def _ledger(wt: Path) -> ConvergenceLedger:
-    ledger = load_ledger(wt / LEDGER_RELATIVE_PATH)
-    assert ledger is not None
-    return ledger
-
-
-def _codex_ledger(
-    wt: Path, *rounds: tuple[str, list[RoundFinding]], max_cycles: int = 8
-) -> ConvergenceLedger:
-    """A codex-lane ledger for this ticket and fork point, via the real engine."""
-    ledger = fresh_ledger(
-        confirm=None,
-        loop_backend="codex",
-        fork_point=live_merge_base(wt),
-        max_cycles=max_cycles,
-    )
-    for sha, findings in rounds:
-        ledger, _ = record(ledger, *findings, sha=sha, backend="codex")
-    return ledger
-
-
-def _awaiting_at(wt: Path, sha: str) -> ConvergenceLedger:
-    ledger = _codex_ledger(wt, (sha, []))
-    assert ledger.status == "awaiting_confirm"
-    return ledger
 
 
 def _awaiting_at_head_with(

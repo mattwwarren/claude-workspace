@@ -24,7 +24,6 @@ from cw.codex_review._context._prompt_text import (
     _DECIDED_SCOPE_INSTRUCTIONS,
     _DELTA_MODE_INSTRUCTIONS,
     _MERGE_DELTA_INSTRUCTIONS,
-    _OUTPUT_INSTRUCTIONS_SUBAGENT,
     _TRANSITIVE_IMPACT_FRAMING,
     _codex_output_format_supplement,
     _select_output_instructions,
@@ -332,7 +331,10 @@ def _delivery_parts(
     preamble already forbids posting.
     """
     if subagent:
-        return [REVIEW_SUBAGENT_POSTS_RULE, _OUTPUT_INSTRUCTIONS_SUBAGENT]
+        return [
+            REVIEW_SUBAGENT_POSTS_RULE,
+            _select_output_instructions(backend, subagent=True),
+        ]
     parts: list[str] = []
     if backend == "codex" and not agent_spec_text.startswith(ENGINE_ROLE_PREAMBLE):
         parts.append(CW_POSTS_RULE)

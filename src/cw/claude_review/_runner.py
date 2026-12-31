@@ -49,10 +49,11 @@ def _which_claude() -> str | None:
 
 
 def build_claude_review_argv(*, model: str | None, schema: str) -> list[str]:
-    """Return the ``claude -p`` argv for one reviewer role.
+    """Return the ``claude -p`` argv for one reviewer role or one session round.
 
-    *schema* is the ``ReviewerFindingsDocument`` JSON schema text, passed
-    inline to ``--json-schema`` (the envelope then carries the document as
+    *schema* is the JSON schema text of the answer (``ReviewerFindingsDocument``
+    for a role, ``SessionRoundDocument`` for a session, #4702), passed inline to
+    ``--json-schema`` (the envelope then carries the document as
     ``structured_output``). ``--no-session-persistence`` keeps the round from
     leaving a session file. No flag limits tools, permissions, settings
     sources, MCP servers or slash commands: the user's and the checked-out

@@ -32,6 +32,8 @@ Concern -> module:
   ``lock_hold_clock``): ``lock_helpers`` (plugin)
 - review findings, constraints, debt records, diffs (``_make_finding``,
   ``_make_diff``): ``review_builders``
+- the codex lane's clean-mode confirm gate drivers (``_apply``, ``_resume``,
+  ``_awaiting_at``, ``confirm_repo``): ``clean_confirm_gate`` (plain helpers)
 - CLI preflight config writers and Click tree walk (``walk_click_tree``):
   ``cli_preflight``
 - git repos, origins, worktrees (``git_in``, ``make_git_repo``):
