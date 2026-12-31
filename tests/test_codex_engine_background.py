@@ -229,7 +229,7 @@ class TestStagedSentinel:
                 "cw.codex_background.load_effective_config",
                 return_value=OrchestratorConfig(),
             ),
-            patch("cw.codex_background._post_daemon_verdict_comment"),
+            patch("cw.codex_background._post_daemon_verdict_comment") as post,
         ):
             _run_codex_review_and_complete(
                 runner=engine_runner(),
@@ -250,6 +250,8 @@ class TestStagedSentinel:
             engine_repo.worktree, "merge-base", "origin/main", "HEAD"
         )
         assert persisted.commits == []
+        # An engine lane runs no one-turn session, so cw still posts (#4603).
+        post.assert_called_once()
 
     def test_a_startup_refusal_is_persisted_as_the_sessions_result(
         self, make_git_repo: Callable[..., Path], tmp_path: Path, no_real_claude: None
