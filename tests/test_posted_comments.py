@@ -392,6 +392,15 @@ def test_reported_ids_without_a_row_come_back_in_the_message(
     assert all(part in line for part in (TICKET, "confirm-1", NODE, URL))
 
 
+def test_a_failure_reason_without_a_row_loses_no_id(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="cw.posted_comments"):
+        assert _record_reported(reason="gh: 403") is None
+
+    assert len(caplog.records) == 1
+
+
 @pytest.mark.parametrize("error", [OSError("disk\nfull"), ValueError("bad store")])
 def test_a_failing_save_of_reported_ids_never_raises(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: Exception

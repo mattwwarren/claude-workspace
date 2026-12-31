@@ -789,7 +789,12 @@ class TestPosting:
         assert result.posted_comment_ids == ["IC_1", "IC_confirm"]
 
     def test_a_resumed_one_turn_confirm_is_not_enqueued(self, worktree: Path) -> None:
-        client = _client(worktree, review=ReviewConfig(convergence="clean"))
+        client = _client(
+            worktree,
+            tracker="linear",
+            operator_ids=("operator",),
+            review=ReviewConfig(convergence="clean"),
+        )
         down = SessionClaudeRunner(raw_result=ClaudeRunResult(1, "", "overloaded"))
         with patch("cw.codex_background.RealClaudeRunner", lambda: down):
             first = _background(worktree, client, _Reviewers())
@@ -813,7 +818,7 @@ class TestPosting:
                 posts=TurnLog(),
             )
 
-        assert reviewers.stdins == []
+        assert reviewers.runner.calls == []  # no loop round, no courier turn
         assert len(claude.stdins) == 1
         assert outcome.reviewer_label == "Claude"
         assert outcome.cw_posts is False

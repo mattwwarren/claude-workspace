@@ -406,6 +406,17 @@ class TestFailures:
 
 
 class TestTicket:
+    def test_the_round_prepares_subagent_prompts(self, wt: Path) -> None:
+        runner = SessionClaudeRunner()
+
+        _review(wt, runner, _spec(None, wt))
+
+        files = prompt_roles(runner.stdins[0])
+        assert "Product Manager Reviewer" in files
+        for path in files.values():
+            text = (wt / path).read_text(encoding="utf-8")
+            assert "final message to the session that spawned you" in text
+
     @pytest.mark.parametrize("submitted", [False, True])
     def test_a_round_off_github_says_when_no_snapshot_came(
         self, wt: Path, tmp_path: Path, submitted: bool
