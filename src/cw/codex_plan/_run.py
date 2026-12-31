@@ -106,6 +106,7 @@ from cw.codex_plan._resume import (
     RoundBook,
     cap_check,
     fast_path_reason,
+    restored_source_park,
     resume_gate,
     settle_fingerprint,
     source_park,
@@ -730,8 +731,7 @@ def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
         waited = round_.prior_block is not None
         parked = source_park(run, after) if waited else None
         if parked is not None:
-            draft.restore()  # the park, and the approval, are about this draft
-            return parked()
+            return restored_source_park(run, draft, parked)
         round_ = replace(
             round_,
             settlements=parsed.settlements,

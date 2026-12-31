@@ -98,11 +98,12 @@ def restore_interrupted_draft(*, client: str, ticket_id: str, worktree: Path) ->
     """Put back the draft an interrupted turn left behind; ``True`` iff it did.
 
     A record that names another worktree is dropped and touches no file. A draft
-    that differs from the record is backed up first (best-effort), so the
-    interrupted turn's text is not lost. The record goes only after the restore.
+    that differs from the record is backed up first, so the interrupted turn's
+    text is not lost. The record goes only after the restore.
 
     Raises ``OSError`` or ``ValueError`` (pydantic's ``ValidationError``) when the
-    record cannot be read or the draft cannot be written; the record then stays.
+    record cannot be read or the draft cannot be backed up or written; the record
+    then stays.
     """
     path = pre_turn_draft_path(client, ticket_id)
     try:
@@ -126,12 +127,15 @@ def put_back(draft: Path, content: bytes | None) -> None:
     """Make *draft* hold *content* again; ``None`` means there was no draft.
 
     Bytes that already match are not rewritten. Anything else on disk is backed
-    up first (best-effort), so an edit made while the turn ran is not lost.
+    up first, so an edit made while the turn ran is not lost. When no backup can
+    be made it is left as it is and ``OSError`` is raised: it is the only copy.
     """
     current = draft.read_bytes() if draft.exists() else None
     if current == content:
         return
-    rotate_backup(draft)
+    if rotate_backup(draft) is None and current is not None:
+        message = f"{draft} could not be backed up, so it was not replaced"
+        raise OSError(message)
     if content is None:
         draft.unlink()
         return

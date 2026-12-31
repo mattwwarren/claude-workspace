@@ -20,6 +20,7 @@ import pytest
 from freezegun import freeze_time
 
 from cw.codex_plan._decisions import note_answered_decisions
+from cw.codex_plan._draft_store import pre_turn_draft_path
 from cw.codex_plan._exits import _Exit
 from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
 from cw.codex_plan._reemit import REEMIT_HEADER
@@ -47,6 +48,7 @@ from cw.codex_plan._settle import DEFERRED_STUB, SettleOutcome
 from cw.codex_plan._text_turn import RevisionOutcome
 from cw.codex_plan._turn_io import (
     APPROVED_DRAFT_COMPLETED,
+    DRAFT_NOT_RESTORED_PREFIX,
     SNAPSHOT_NOT_REFRESHED,
     record_ticket_snapshot,
 )
@@ -1577,6 +1579,28 @@ def test_an_unobserved_applied_source_parks_after_the_turn_off_github(
     before = h.draft_path().read_text(encoding="utf-8")
     _off_github_turn(h, REVISED, posted=("own-post",))
     _assert_parked_after_the_turn(h, before, "comment:A")
+
+
+def test_a_source_park_over_a_draft_cw_cannot_back_up_blocks_off_github(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4601: no park over a draft that is still the turn's, and its bytes stay."""
+    h = _off_github(harness, tmp_path, monkeypatch, applied="comment:A", comments=())
+    _off_github_turn(h, REVISED, posted=("own-post",))
+    with patch("cw.codex_plan._draft_store.rotate_backup", return_value=None):
+        result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "agent_block"
+    record = pre_turn_draft_path("test", TICKET)
+    assert str(record) in result.blocker.details
+    assert record.exists()
+    assert result.plan_draft_fingerprint is None
+    assert [
+        t for t in result.friction_highlights if t.startswith(DRAFT_NOT_RESTORED_PREFIX)
+    ]
+    assert h.draft_path().read_text(encoding="utf-8").endswith(REVISED)
+    assert _revoked() == []
 
 
 def test_a_source_the_turn_reads_again_does_not_park_off_github(

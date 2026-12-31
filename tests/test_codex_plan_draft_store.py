@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 import pytest
 
@@ -128,6 +129,22 @@ def test_a_failed_restore_keeps_the_record(tmp_path: Path) -> None:
     _draft(tmp_path).mkdir(parents=True)
     with pytest.raises(OSError, match=r"plan-draft\.md"):
         _restore(tmp_path)
+    assert _record().exists()
+
+
+@pytest.mark.parametrize("before", [b"before", None], ids=["a-draft", "no-draft"])
+def test_bytes_with_no_backup_are_never_replaced(
+    tmp_path: Path, before: bytes | None
+) -> None:
+    """rotate_backup is best-effort: ``None`` leaves the only copy on disk."""
+    _save(tmp_path, before)
+    draft = _draft(tmp_path, b"the only copy")
+    with (
+        patch("cw.codex_plan._draft_store.rotate_backup", return_value=None),
+        pytest.raises(OSError, match="could not be backed up"),
+    ):
+        _restore(tmp_path)
+    assert draft.read_bytes() == b"the only copy"
     assert _record().exists()
 
 

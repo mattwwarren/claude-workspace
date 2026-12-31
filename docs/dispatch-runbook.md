@@ -5565,7 +5565,7 @@ never in it. cw, outside the turn, does everything else:
   questions file it cannot write blocks `plan_draft_unwritable`, naming the write.
   cw takes the draft over only when the turn is accepted, and otherwise puts the
   earlier draft back, keeping any differing bytes it replaces as a `.bak-` file
-  beside the draft. A review revision that gate set B refuses is put back the
+  beside the draft. Bytes it cannot back up are never replaced. A review revision that gate set B refuses is put back the
   same way, and so is one a format re-emit turns back into the reviewed plan
   (`codex_plan_artifact_missing`, unless every asked finding was disputed). It
   also keeps a copy of the pre-turn draft under
@@ -5861,7 +5861,8 @@ never in it. cw, outside the turn, does everything else:
   lines itself.
 - **Resume limitation.** The stops below that depend on a stored snapshot come
   before the turn on GitHub and after it on any other tracker, where cw puts the
-  pre-turn draft back first so the approval still refers to the draft on disk.
+  pre-turn draft back first so the approval still refers to the draft on disk
+  (`agent_block`, naming the stored copy, when it cannot be put back).
   With no readable snapshot (a failed GitHub fetch, or
   a non-GitHub tracker with no stored snapshot), the operator comments and the
   pre-flight resolutions comment and body are all unobserved and fail closed: no

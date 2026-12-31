@@ -51,6 +51,7 @@ from cw.codex_plan._decisions import (
     hardening_newer_than_approval,
     reemit_unanswered,
 )
+from cw.codex_plan._draft_store import pre_turn_draft_path
 from cw.codex_plan._exits import _Exit, _with_friction
 from cw.codex_plan._post import ASSOCIATION_UNKNOWN_HINT
 from cw.codex_plan._result import (
@@ -100,6 +101,7 @@ if TYPE_CHECKING:
     from cw.codex_plan._result import ResumeDraft
     from cw.codex_plan._run import _McpTarget, _Run
     from cw.codex_plan._tracker import TrackerObservation
+    from cw.codex_plan._turn_io import DraftTurn
     from cw.models import TicketTask
 
 #: The round cap: a park at N >= ROUND_CAP blocks instead of re-parking.
@@ -482,7 +484,7 @@ def source_park(run: _Run, state: TrackerState) -> Callable[[], _Exit] | None:
 
     For a non-GitHub round, after its turn: the applied comment or body source
     is still not observed, or the hold covers a newer marker comment. The caller
-    puts the pre-turn draft back before the call, because the park reports the
+    builds it through :func:`restored_source_park`, because the park reports the
     fingerprint of the draft on disk.
     """
     applied = run.book.block.applied
@@ -500,6 +502,27 @@ def source_park(run: _Run, state: TrackerState) -> Callable[[], _Exit] | None:
     if newest is None or newest in state.observation.granting_marker_comment_ids():
         return None
     return functools.partial(_held_park, run, newest)
+
+
+def restored_source_park(
+    run: _Run, draft: DraftTurn, park: Callable[[], _Exit]
+) -> _Exit:
+    """*park*, built over the pre-turn draft: it and the approval are about that.
+
+    A draft that cannot be put back blocks instead, naming the record that the
+    next dispatch restores it from.
+    """
+    if draft.restore():
+        return park()
+    record = pre_turn_draft_path(run.client.name, run.task.ticket_id)
+    return run.blocked(
+        STAGE_PLAN_GENERATED,
+        AGENT_BLOCK_BLOCKER_REASON,
+        "the applied resolutions source calls for a park, but the pre-turn draft "
+        f"could not be put back; it is recorded at {record} and the next PLAN "
+        "dispatch restores it",
+        retry_eligible=True,
+    )
 
 
 def _revoke_claimed_source(run: _Run, body: str) -> GateOutcome | _Exit:
