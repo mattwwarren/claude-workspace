@@ -165,6 +165,7 @@ def _run_stations(run: _Run, plan_text: str, *, binding: bool) -> StationsOutcom
         reasoning_effort=run.reasoning_effort,
         session_id=run.sid,
         binding=binding,
+        github=run.posts_to_github,
         owner=run.owner,
         report_posts=run.posts.add,
         reviewer_context=reviewer_context(run, plan_text),

@@ -152,6 +152,7 @@ def render_revision_prompt(
     ticket_id: str,
     client_name: str,
     body: str,
+    github: bool,
     findings: Sequence[str] = (),
     resolutions: str | None = None,
 ) -> str:
@@ -184,7 +185,10 @@ def render_revision_prompt(
         parts.append(
             "## Review findings to address (MUST_FIX)\n\n" + "\n".join(findings) + "\n"
         )
-    parts.append(render_posting_section(ticket_id, client_name, plan_only=True))
+    posting = render_posting_section(
+        ticket_id, client_name, plan_only=True, github=github
+    )
+    parts.append(posting)
     parts.append(f"## Current draft\n\n{body.rstrip()}\n")
     return "\n".join(parts)
 
@@ -212,6 +216,7 @@ def revise_plan(
         ticket_id=run.task.ticket_id,
         client_name=run.client.name,
         body=body,
+        github=target.github,
         findings=findings,
         resolutions=resolutions,
     )

@@ -229,6 +229,9 @@ class _Run:
     hardening: str = ""
     #: This GitHub run could not record the ticket snapshot (#4653).
     snapshot_missing: bool = False
+    #: The resolved read target is GitHub, so the stations may post there
+    #: directly (#4601). Set with the other facts of the tracker read.
+    posts_to_github: bool = True
 
     # -- events -------------------------------------------------------------
 
@@ -396,6 +399,7 @@ class _Run:
                     self.client, Harness.CODEX, self.task.ticket_id, stage=Stage.PLAN
                 ),
                 facts=facts,
+                github=target.github,
                 claimed_ids=claimed_ids(self.task),
                 resolutions_section=resolutions_section_text(
                     self.task.operator_resolutions, self.hardening, observation
@@ -813,6 +817,7 @@ def _plan(run: _Run) -> _Exit:
         run,
         hardening=hardening_text(state.observation),
         snapshot_missing=target.github and snapshot is None,
+        posts_to_github=target.github,
     )
     resume = read_resume_draft(run.worktree)
     round_ = _Round(state=state, resume=resume, target=target)

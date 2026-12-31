@@ -117,6 +117,7 @@ def _stations(
         reasoning_effort="high",
         session_id="sess-st",
         binding=binding,
+        github=True,
         owner=TEST_OWNER,
         report_posts=(posts or TurnLog()).add,
     )
@@ -542,7 +543,7 @@ class TestLaunch:
         self, role: str, output_instructions: str
     ) -> None:
         """#4601: a station posts its own MUST_FIX findings; cw posts none."""
-        posting = render_blocking_posting("T-1", "acme", role)
+        posting = render_blocking_posting("T-1", "acme", role, github=True)
         prompt = build_station_prompt(role, "SPEC TEXT", _PLAN, posting=posting)
         assert CW_POSTS_RULE not in prompt
         assert prompt.count(CODEX_SESSION_POSTS_RULE) == 1
@@ -560,7 +561,7 @@ class TestLaunch:
         roles = (PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER)
         for call, role in zip(runner.calls, roles, strict=True):
             posting = render_blocking_posting(
-                TEST_OWNER.ticket_id, TEST_OWNER.client, role
+                TEST_OWNER.ticket_id, TEST_OWNER.client, role, github=True
             )
             assert posting.rstrip() in str(call["stdin"])
 
@@ -624,6 +625,7 @@ class TestUsageRecording:
                 reasoning_effort="high",
                 session_id="sess-st",
                 binding=True,
+                github=True,
                 owner=TEST_OWNER,
                 report_posts=TurnLog().add,
             )
@@ -1540,6 +1542,7 @@ def _gated_stations(
         reasoning_effort="high",
         session_id="sess-st",
         binding=binding,
+        github=True,
         owner=TEST_OWNER,
         report_posts=TurnLog().add,
         reviewer_context=context,

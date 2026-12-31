@@ -104,7 +104,12 @@ def edit_in_place_rule(change: str) -> str:
 
 
 def render_reemit_prompt(
-    *, ticket_id: str, client_name: str, text: str, defects: FormatDefects
+    *,
+    ticket_id: str,
+    client_name: str,
+    text: str,
+    defects: FormatDefects,
+    github: bool,
 ) -> str:
     """The re-emit's stdin: the named fixes, the posting commands and the plan."""
     rules = (
@@ -119,7 +124,9 @@ def render_reemit_prompt(
         "assertion, scope statement or file.\n"
     )
     fixes = "\n".join(_fix_bullets(defects))
-    posting = render_posting_section(ticket_id, client_name, plan_only=True)
+    posting = render_posting_section(
+        ticket_id, client_name, plan_only=True, github=github
+    )
     return (
         f"{rules}\n## Fix\n\n{fixes}\n\n{posting}\n## Current plan\n\n{text.rstrip()}\n"
     )
@@ -164,6 +171,7 @@ def reemit_format(
         client_name=run.client.name,
         text=original,
         defects=defects,
+        github=target.github,
     )
     with draft_turn(
         run.worktree,

@@ -319,18 +319,29 @@ def _claimed_ids_section(claimed_ids: Collection[str]) -> str:
     return _section(CLAIMED_IDS_SECTION, f"{_CLAIMED_IDS_RULE}\n\n{ids}")
 
 
-def _post_commands(ticket_id: str, client_name: str, options: str = "") -> str:
-    """The commands that post the file ``$body``, then record the comment's id."""
+def _post_commands(
+    ticket_id: str, client_name: str, *, github: bool, options: str = ""
+) -> str:
+    """The commands that post the file ``$body``, then record the comment's id.
+
+    *github* is the run's resolved read target, not the tracker's label: a
+    target read through MCP is never offered the command that posts to GitHub.
+    """
     post = f'cw post-comment {ticket_id} -c {client_name}{options} --body-file "$body"'
     snapshot = f"cw ticket snapshot {ticket_id} -c {client_name} --json"
-    return (
+    emit = (
+        f'```bash\nout="$(mktemp -d)"\n{post} --emit-only --out-dir "$out"\n```\n\n'
+        "then post each `out_files` entry unchanged, in order, with your tracker's "
+        "create-comment tool.\n\n"
+    )
+    direct = (
         "When the tracker is GitHub, or unset:\n\n"
         f"```bash\n{post}\n```\n\n"
         "Each entry of `posted` in its output has the comment's `id`.\n\n"
         "On any other tracker:\n\n"
-        f'```bash\nout="$(mktemp -d)"\n{post} --emit-only --out-dir "$out"\n```\n\n'
-        "then post each `out_files` entry unchanged, in order, with your tracker's "
-        "create-comment tool.\n\n"
+    )
+    return (
+        f"{direct if github else ''}{emit}"
         "Then record what you posted, with one `--posted-id` per comment:\n\n"
         f"```bash\n{snapshot} --posted-id <id>\n```\n\n"
         "On a tracker other than GitHub, and on an unset one (the command then asks "
@@ -339,11 +350,13 @@ def _post_commands(ticket_id: str, client_name: str, options: str = "") -> str:
     )
 
 
-def render_posting_section(ticket_id: str, client_name: str, *, plan_only: bool) -> str:
+def render_posting_section(
+    ticket_id: str, client_name: str, *, plan_only: bool, github: bool
+) -> str:
     """How a PLAN turn posts its draft: ``cw plan-comment`` renders the comment.
 
     *plan_only* is for the revision and re-emit turns, whose questions the scan
-    turn has already posted.
+    turn has already posted. *github* is the run's resolved read target.
     """
     flag = " --plan-only" if plan_only else ""
     return (
@@ -351,22 +364,25 @@ def render_posting_section(ticket_id: str, client_name: str, *, plan_only: bool)
         "Run these after your files are written:\n\n"
         '```bash\nbody="$(mktemp)"\n'
         f'cw plan-comment {ticket_id} -c {client_name}{flag} > "$body"\n```\n\n'
-        f"{_post_commands(ticket_id, client_name)}\n\n"
+        f"{_post_commands(ticket_id, client_name, github=github)}\n\n"
         "Post nothing when your status is blocked or no_op, or when you return a "
         "blocker.\n"
     )
 
 
-def render_blocking_posting(ticket_id: str, client_name: str, role: str) -> str:
+def render_blocking_posting(
+    ticket_id: str, client_name: str, role: str, *, github: bool
+) -> str:
     """How the *role* review station posts its MUST_FIX findings."""
     options = f' --header "{BLOCKING_FINDINGS_HEADER}" --subheading "### {role}"'
+    commands = _post_commands(ticket_id, client_name, github=github, options=options)
     return (
         "## Posting\n\n"
         "Only if your document has a MUST_FIX finding: write one bullet per MUST_FIX "
         "(summary, consequence, fix) to a temporary file and post it. Otherwise post "
         "nothing. Write no file except that temporary post body, under TMPDIR.\n\n"
         '```bash\nbody="$(mktemp)"\n```\n\n'
-        f"{_post_commands(ticket_id, client_name, options)}\n"
+        f"{commands}\n"
     )
 
 
@@ -377,6 +393,7 @@ def render_plan_prompt(
     docs_root: Path,
     resume: ResumeDraft | None,
     bindings_block: str,
+    github: bool,
     facts: ResumeFacts | None = None,
     claimed_ids: Collection[str] = frozenset(),
     resolutions_section: str | None = None,
@@ -387,10 +404,10 @@ def render_plan_prompt(
     settled ids, the round counter and any unposted decision park).
     *bindings_block* is the pre-delimited ``Bindings`` block from
     :func:`cw.bindings_block.bindings_block_for`; it goes last, unwrapped, after
-    the posting commands. The turn reads the ticket itself, so *claimed_ids* are
-    listed for it. *resolutions_section* is the text of the binding pre-flight
-    resolutions, the same on every tracker; :data:`COMMENTS_GRANT_NOTHING_RULE`
-    ends it.
+    the posting commands, which follow the resolved read target (*github*). The
+    turn reads the ticket itself, so *claimed_ids* are listed for it.
+    *resolutions_section* is the text of the binding pre-flight resolutions, the
+    same on every tracker; :data:`COMMENTS_GRANT_NOTHING_RULE` ends it.
     Raises :class:`cw.contract_manifest.RenderError` when the contract cannot
     be rendered from *docs_root*. ``session_id`` is ``None``: cw, not the
     model, records the result.
@@ -411,6 +428,9 @@ def render_plan_prompt(
     if resume is not None:
         lead = (facts or ResumeFacts()).render()
         parts.append("\n" + _section(RESUME_SECTION, f"{lead}\n\n{resume.body}"))
-    parts.append("\n" + render_posting_section(ticket_id, client_name, plan_only=False))
+    posting = render_posting_section(
+        ticket_id, client_name, plan_only=False, github=github
+    )
+    parts.append("\n" + posting)
     parts.append("\n" + bindings_block)
     return "".join(parts)

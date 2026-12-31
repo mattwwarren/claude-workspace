@@ -72,6 +72,7 @@ def test_codex_plan_prompt_carries_the_context_bytes(tmp_path: Path) -> None:
         docs_root=_COMMANDS_ROOT,
         resume=None,
         bindings_block=block,
+        github=True,
     )
 
     assert prompt.endswith(block)

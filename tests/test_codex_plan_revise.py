@@ -629,6 +629,7 @@ class TestWorkingPlan:
             ticket_id=TICKET,
             client_name="test",
             body=PLAN,
+            github=True,
             findings=["- finding"],
             resolutions="- Round 1: X",
         )
@@ -643,6 +644,7 @@ class TestWorkingPlan:
             ticket_id=TICKET,
             client_name="test",
             body=PLAN,
+            github=True,
             resolutions="- Round 1: X",
         )
         assert "plan_markdown" not in prompt
@@ -654,6 +656,7 @@ class TestWorkingPlan:
             ticket_id=TICKET,
             client_name="test",
             body=PLAN,
+            github=True,
             findings=list(findings),
             resolutions="- Round 1: X",
         )

@@ -7,6 +7,7 @@ the pure helpers live in ``test_stage_verification_plan_gates.py``.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -69,6 +70,7 @@ from tests.test_codex_plan_run import (
     PLAN_TURN,
     SMALL_PLAN,
     TICKET,
+    _other_tracker,
     _priced_config,
     _with_usage,
     add_stations,
@@ -78,6 +80,7 @@ from tests.test_codex_plan_run import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from tests._tool_fakes import CodexReply
     from tests.test_codex_plan_run import Harness
@@ -199,7 +202,11 @@ def test_the_tier_bullet_requires_every_parenthetical_to_survive(
     reply = reply_tier_lines + files
     defects = FormatDefects(gates=(SCOPE_TIER_LINE_GATE,), tier="small")
     prompt = render_reemit_prompt(
-        ticket_id=TICKET, client_name="test", text=original, defects=defects
+        ticket_id=TICKET,
+        client_name="test",
+        text=original,
+        defects=defects,
+        github=True,
     )
     assert (
         "Every parenthetical on a tier line in the current plan must remain on a "
@@ -213,7 +220,11 @@ def test_the_tier_bullet_requires_every_parenthetical_to_survive(
 def test_the_re_emit_prompt_says_the_session_posts() -> None:
     defects = FormatDefects(gates=(SCOPE_TIER_LINE_GATE,), tier="small")
     prompt = render_reemit_prompt(
-        ticket_id=TICKET, client_name="test", text=NO_TIER_SMALL, defects=defects
+        ticket_id=TICKET,
+        client_name="test",
+        text=NO_TIER_SMALL,
+        defects=defects,
+        github=True,
     )
     assert CW_POSTS_RULE not in prompt
     assert prompt.count(CODEX_SESSION_POSTS_RULE) == 1
@@ -611,3 +622,30 @@ def test_a_re_emitted_run_is_not_charged_unproductive(
     )
     assert task.stage == Stage.IMPL
     assert task.unproductive_attempts == 0
+
+
+#: A ``cw post-comment`` line that posts to the ticket itself, not to part files.
+_DIRECT_POST = re.compile(r'^cw post-comment .*--body-file "\$body"$', re.MULTILINE)
+_EMIT_ONLY = '--body-file "$body" --emit-only --out-dir "$out"'
+
+
+def test_an_mcp_target_with_no_tracker_system_never_posts_to_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4601: every posting turn follows the resolved target, not the label."""
+    h = harness()
+    _other_tracker(h, tmp_path, monkeypatch, servers={"codex": "linear"}, tracker="")
+    add_turn(h.runner, PLAN, tier="small")
+    _stations(h, reviewer=[_must_fix(), _clean()])
+    _revision(h, revise_turn_result(REVISED_NO_TIER))
+    _reemit_reply(h, REVISED)
+    h.run()
+    prompts = [str(call["stdin"]) for call in h.runner.calls]
+    assert len(_revision_calls(h)) == 1
+    assert len(_reemit_calls(h)) == 1
+    assert len(_station_calls(h)) == 3
+    assert len(prompts) == 6
+    assert [bool(_DIRECT_POST.search(prompt)) for prompt in prompts] == [False] * 6
+    assert [_EMIT_ONLY in prompt for prompt in prompts] == [True] * 6

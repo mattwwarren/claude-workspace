@@ -86,7 +86,7 @@ _TICKET = "4242"
 _BLOCK = render_bindings_block(bindings_github_cli(), Harness.CODEX, ticket_id=_TICKET)
 
 
-_POSTING = render_posting_section(_TICKET, "acme", plan_only=False)
+_POSTING = render_posting_section(_TICKET, "acme", plan_only=False, github=True)
 
 
 def _prefetch(
@@ -116,6 +116,7 @@ def _render(
         docs_root=_COMMANDS_ROOT,
         resume=resume,
         bindings_block=_BLOCK,
+        github=True,
         facts=facts,
         claimed_ids=frozenset(claimed),
         resolutions_section=resolutions,
@@ -275,7 +276,7 @@ class TestRender:
         assert "--plan-only" not in _POSTING
         assert "cw post-comment" in _POSTING
         assert "Post nothing when your status is blocked or no_op" in _POSTING
-        revision = render_posting_section(_TICKET, "acme", plan_only=True)
+        revision = render_posting_section(_TICKET, "acme", plan_only=True, github=True)
         assert f'cw plan-comment {_TICKET} -c acme --plan-only > "$body"' in revision
 
     def test_an_unposted_park_is_printed_with_the_rule_that_answers_name_it(
@@ -368,6 +369,7 @@ class TestRender:
                 docs_root=tmp_path,
                 resume=None,
                 bindings_block=_BLOCK,
+                github=True,
             )
 
 

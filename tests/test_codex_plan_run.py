@@ -1402,6 +1402,7 @@ def test_an_unset_tracker_prompt_reads_and_posts_on_github(
     assert "Tracker unknown" not in prompt
     assert f"`gh issue view {TICKET} --json title,body,comments,url`" in prompt
     assert "When the tracker is GitHub, or unset:" in prompt
+    assert f'cw post-comment {TICKET} -c test --body-file "$body"\n' in prompt
     assert "On a tracker other than GitHub, and on an unset one" in prompt
     assert "on any other tracker, and on an unset one, add `--from-json -`" in prompt
 

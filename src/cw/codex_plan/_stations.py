@@ -503,6 +503,7 @@ def _run_station(
     owner: TurnOwner,
     fallback: bool,
     context: str,
+    github: bool,
     tally: _Tally,
 ) -> tuple[
     list[ReviewerFindingsDocument], list[ReviewerRunFailure], list[RejectedFinding]
@@ -528,7 +529,9 @@ def _run_station(
                 role,
                 resolution.text,
                 plan_text,
-                posting=render_blocking_posting(owner.ticket_id, owner.client, role),
+                posting=render_blocking_posting(
+                    owner.ticket_id, owner.client, role, github=github
+                ),
                 context=context,
             )
         },
@@ -569,6 +572,7 @@ def run_plan_stations(
     reasoning_effort: str | None,
     session_id: str,
     binding: bool,
+    github: bool,
     owner: TurnOwner,
     report_posts: PostSink,
     reviewer_context: str = "",
@@ -582,7 +586,8 @@ def run_plan_stations(
     stops, only on a station write the read-only guard (*owner*, #4249) did
     not verifiably restore (#4397). *reviewer_context* and *reviewer_gate*
     ledger the Plan Reviewer (#4254). *report_posts* takes each station's post
-    report as soon as its document is read.
+    report as soon as its document is read. *github* says which posting commands
+    a station is given: the run's resolved read target (#4601).
     """
     fallback = _load_agent_spec_fallback_gate(worktree)
     tally = _Tally(report_posts)
@@ -599,6 +604,7 @@ def run_plan_stations(
             owner=owner,
             fallback=fallback,
             context=reviewer_context,
+            github=github,
             tally=tally,
         )
         if is_reviewer:

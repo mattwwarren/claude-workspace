@@ -261,6 +261,7 @@ def _review(
         reasoning_effort=None,
         session_id=SID,
         binding=binding,
+        github=True,
         owner=TEST_OWNER,
         report_posts=run.posts.add,
         reviewer_context=reviewer_context(run, plan_text),
@@ -975,6 +976,7 @@ def test_gap_and_deadlock_blocks_list_open_decisions(
         ticket_id=TICKET,
         client_name="test",
         body=PLAN,
+        github=True,
         findings=list(block.must_fix),
     )
     assert prompt.startswith(REVISION_HEADER)
