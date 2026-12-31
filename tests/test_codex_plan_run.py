@@ -1481,12 +1481,20 @@ def test_an_unset_tracker_impl_context_block_reads_through_gh(
     )
 
 
-@pytest.mark.parametrize("stage", [Stage.REVIEW, Stage.FINALIZE])
-def test_an_unset_tracker_context_block_is_unchanged_off_plan(
-    harness: Callable[..., Harness], stage: Stage
+def test_an_unset_tracker_review_context_block_reads_through_gh(
+    harness: Callable[..., Harness],
 ) -> None:
-    h = harness()
-    block = _preflight_context_block(h, stage)
+    """#4603: a codex REVIEW session reads an unset tracker on GitHub too."""
+    block = _preflight_context_block(harness(), Stage.REVIEW)
+    assert block == render_bindings_block(
+        Bindings(), BindingsHarness.CODEX, ticket_id=TICKET, unset_reads_gh=True
+    )
+
+
+def test_an_unset_tracker_finalize_context_block_is_unchanged(
+    harness: Callable[..., Harness],
+) -> None:
+    block = _preflight_context_block(harness(), Stage.FINALIZE)
     assert block == render_bindings_block(
         Bindings(), BindingsHarness.CODEX, ticket_id=TICKET
     )
