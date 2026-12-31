@@ -281,6 +281,7 @@ class _ConfirmLoop:
     fix_loop_enabled: bool
     loop: partial[tuple[AutoDevResult, ReviewVerdict | None]]
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT
+    session_round: SessionRound | None = None
     tokens: list[str] = field(default_factory=list)
     consumed_round: int = 0
     run_growth: RunGrowth = field(default_factory=RunGrowth)
@@ -346,6 +347,7 @@ class _ConfirmLoop:
             result=result,
             verdict=verdict,
             snapshots=self.snapshots,
+            session_round=self.session_round,
         )
 
     def reentry(self, gated: CleanConfirmOutcome) -> ConfirmFeedback | None:
@@ -452,9 +454,9 @@ def _review_and_confirm(
     (#2807, :func:`_loop_with_feedback`) unless ``review.confirm_reentry`` is
     off.
 
-    Unless its lane is per-role or runs an engine, the loop runs one codex session
-    per round (#4603): the session posts its findings, *posts* collects the
-    comment ids, and cw posts only a Claude-built verdict.
+    Unless its lane is per-role or runs an engine, every round is one session, the
+    loop's on codex (#4603) and the confirm's on Claude (#4702): the session posts
+    its findings, *posts* collects the comment ids, and cw posts no verdict.
     """
     config = load_effective_config()
     fix_loop_enabled = _resolve_codex_fix_loop_enabled(client, task, config)
@@ -477,7 +479,9 @@ def _review_and_confirm(
     engine = engine_round_spec(client, task, worktree)
     if isinstance(engine, AutoDevResult):  # #3216: refused before any codex call
         return ReviewOutcome(engine, None, False, CODEX_REVIEWER_LABEL)
-    session_round = session_round_for(client, task, engine=engine, posts=posts)
+    session_round = session_round_for(
+        client, task, engine_configured=engine is not None, posts=posts
+    )
     # #3712: one snapshot context for the whole run; every review pass
     # refreshes the ticket snapshot through it (R10: no per-client toggle, the
     # one-line reversal is dropping ``refresh=True`` here, which also drops the
@@ -485,7 +489,8 @@ def _review_and_confirm(
     # codex turn on this stage's runner. The one context deliberately reaches
     # the codex loop, the pre-loop confirm resume and the claude confirm round
     # (via ``_ConfirmLoop``), so that round refreshes through the codex runner
-    # once per pass. The login is resolved only when the loop runs (#2633:
+    # once per pass; one-session rounds read the ticket themselves instead
+    # (``loop_snapshot_context``). The login is resolved only when the loop runs (#2633:
     # `gh api user` otherwise never needs to run).
     snapshots = context_for_client(
         client,
@@ -494,6 +499,7 @@ def _review_and_confirm(
         refresh=True,
         courier=courier_refresher(runner),
     )
+    round_snapshots = loop_snapshot_context(snapshots, session_round)
     resumed = resume_pending_confirm(
         task=task,
         worktree=worktree,
@@ -501,7 +507,8 @@ def _review_and_confirm(
         sid=sid,
         runner=RealClaudeRunner(),
         deadline=deadline,
-        snapshots=snapshots,
+        snapshots=round_snapshots,
+        session_round=session_round,
     )
     if resumed is not None:
         result, verdict = resumed.result, resumed.verdict
@@ -514,7 +521,7 @@ def _review_and_confirm(
             verdict=verdict,
             fix_loop_footer=fix_loop_enabled and resumed.fix_loop_footer,
             reviewer_label=resumed.reviewer_label,
-            cw_posts=_cw_posts(session_round, resumed.reviewer_label),
+            cw_posts=session_round is None,
         )
     # #3056: the run-level friction list the post-fix quality gates append to.
     gate_tokens: list[str] = []
@@ -540,7 +547,7 @@ def _review_and_confirm(
         growth_guard_enabled=_resolve_codex_fix_loop_growth_guard_enabled(
             client, task, config
         ),
-        snapshots=loop_snapshot_context(snapshots, session_round),
+        snapshots=round_snapshots,
         tolerated=tolerated_paths(client),
         # #2867: cycle 0 shards a diff over the codex prompt limit, or parks
         # a diff that cannot be sharded as a non-retryable agent_block.
@@ -557,7 +564,8 @@ def _review_and_confirm(
         deadline=deadline,
         fix_loop_enabled=fix_loop_enabled,
         loop=loop,
-        snapshots=snapshots,
+        snapshots=round_snapshots,
+        session_round=session_round,
     )
     gated = _loop_with_feedback(run, wall_clock_budget_seconds)
     return ReviewOutcome(
@@ -567,13 +575,8 @@ def _review_and_confirm(
         verdict=gated.verdict,
         fix_loop_footer=fix_loop_enabled and gated.fix_loop_footer,
         reviewer_label=gated.reviewer_label,
-        cw_posts=_cw_posts(session_round, gated.reviewer_label),
+        cw_posts=session_round is None,
     )
-
-
-def _cw_posts(session_round: SessionRound | None, reviewer_label: str) -> bool:
-    """False for a codex-built verdict of a session that posts for itself."""
-    return session_round is None or reviewer_label != CODEX_REVIEWER_LABEL
 
 
 def _record_verdict(

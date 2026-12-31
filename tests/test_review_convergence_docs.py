@@ -447,13 +447,25 @@ def test_confirm_exit_four_names_the_prompt_size_causes() -> None:
     for needle in (
         "`actual_chars=<n> max_chars=<m>`",
         "the backend is not at fault",
-        "each role on each shard sequentially",
+        "one session per shard",
         'NOT "restore the backend"',
         "discarded_findings",
         '"agent_block"',
         "Do not run `converge confirm-failed`",
     ):
         assert needle in bullet, needle
+
+
+def test_confirm_exit_four_names_the_unreadable_ticket() -> None:
+    """#4702: one-session rounds read the ticket, and one that cannot is exit 4."""
+    for section in (_confirm_section(), _cmd(APPENDIX)):
+        row = _row(section, "| 4 |")
+        assert "`plan_missing_context`" in row
+        assert "`input_too_large`, `file_too_large`" in row
+    contract = _row(
+        _read("docs/headless-contract.md"), "| `confirm_backend_unavailable` |"
+    )
+    assert "`plan_missing_context`" in contract
 
 
 def test_confirm_exit_zero_names_the_sharded_friction_line() -> None:
@@ -588,7 +600,7 @@ def test_headless_contract_counts_a_prompt_size_rejection_as_content_level() -> 
 def test_confirm_docstrings_name_the_prompt_size_causes() -> None:
     module_doc = confirm_cli.__doc__ or ""
     command_doc = confirm_cli.review_confirm.help or ""
-    for cause in ("input_too_large", "file_too_large"):
+    for cause in ("input_too_large", "file_too_large", "plan_missing_context"):
         assert cause in module_doc, cause
         assert cause in command_doc, cause
         # Content-level exit-4 causes, never the exit-3 outage vocabulary.

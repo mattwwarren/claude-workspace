@@ -15,12 +15,11 @@ import dataclasses
 import json
 import subprocess
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import pytest
 from click.testing import CliRunner
 
-from cw import _git
 from cw.claude_review import ClaudeRunResult
 from cw.cli import main
 from cw.cli.review.confirm import RoundOutcome
@@ -78,9 +77,15 @@ from tests._shared.autofix_repo import (
     remove_on_default,
     seed_default_branch,
 )
+from tests._shared.base_branch_builders import CLIENT_DEFAULT, ROW_BASE
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.review_builders import _EVIDENCE_GAP
-from tests.test_review_base_branch_sites import CLIENT_DEFAULT, ROW_BASE, _queued_row
+from tests._shared.session_round import (
+    SessionClaudeRunner,
+    answer_session_turn,
+    prompt_roles,
+)
+from tests.test_review_base_branch_sites import _queued_row
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -88,8 +93,9 @@ if TYPE_CHECKING:
 
     from click.testing import Result
 
-    from cw.review_convergence import ConvergenceLedger
+    from cw.review_convergence import ConfirmBackend, ConvergenceLedger
     from tests._review_convergence_helpers import GitScript
+    from tests._tool_fakes import CodexReply
 
 _CLIENT = "acme"
 _SESSION = "sess-delta"
@@ -97,11 +103,20 @@ _ARGV = ("review", "converge", "delta-confirm")
 _FROZEN = "2026-11-04T12:00:00+00:00"
 _UNAVAILABLE = 3
 _ROUND_FAILED = 4
-_ON = {"convergence": "clean"}
+_ON: dict[str, object] = {"convergence": "clean"}
+
+
+class _LedgerShape(TypedDict):
+    """The loop and confirm backends a ledger is built with."""
+
+    loop_backend: str
+    confirm: ConfirmBackend
+
+
 #: A claude-native loop confirmed by codex, and a codex loop confirmed by
 #: Claude: the rule is the same on every loop backend.
-_CODEX_CONFIRM = {"loop_backend": "claude-native", "confirm": "codex"}
-_CLAUDE_CONFIRM = {"loop_backend": "codex", "confirm": "claude"}
+_CODEX_CONFIRM: _LedgerShape = {"loop_backend": "claude-native", "confirm": "codex"}
+_CLAUDE_CONFIRM: _LedgerShape = {"loop_backend": "codex", "confirm": "claude"}
 
 needs_codex = pytest.mark.binary_on_path("codex")
 
@@ -111,6 +126,8 @@ def _harness(
     make_git_repo_with_origin: Callable[..., tuple[Path, Path]],
     monkeypatch: pytest.MonkeyPatch,
     review: dict[str, object],
+    *,
+    per_role: bool = True,
 ) -> Harness:
     harness = make_harness(
         tmp_path,
@@ -121,6 +138,7 @@ def _harness(
         session=_SESSION,
         argv=_ARGV,
         client_extra={"review": review},
+        per_role=per_role,
     )
     monkeypatch.setattr("cw.cli.review.converge_delta._utc_now_iso", lambda: _FROZEN)
     return harness
@@ -566,7 +584,7 @@ class TestCodexRound:
                 argvs.append(list(argv))
             return real(argv, *args, **kwargs)
 
-        monkeypatch.setattr(_git.subprocess, "run", _record)
+        monkeypatch.setattr("cw._git.subprocess.run", _record)
 
         result, _ = harness.invoke(harness.all_roles(_ok_result()))
 
@@ -661,6 +679,102 @@ class TestClaudeRound:
         result = harness.cli.invoke(main, harness.args("--backend", "claude"))
 
         assert result.exit_code == 2, result.output
+
+
+@pytest.fixture
+def session_harness(
+    tmp_path: Path,
+    make_git_repo_with_origin: Callable[..., tuple[Path, Path]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Harness:
+    harness = _harness(
+        tmp_path, make_git_repo_with_origin, monkeypatch, _ON, per_role=False
+    )
+    exclude_cw_dir(harness.repo)
+    return harness
+
+
+@needs_codex
+class TestSessionRound:
+    """A lane without ``codex_review_per_role``: one session per round (#4702)."""
+
+    def _codex(self, harness: Harness, reply: CodexReply) -> tuple[Result, list[str]]:
+        result, runner = harness.invoke_session(reply)
+        return result, [str(call["stdin"]) for call in runner.calls]
+
+    @pytest.mark.parametrize("backend", ["codex", "claude"])
+    def test_session_delta_round_records_delta_and_reports_posts(
+        self, session_harness: Harness, tmp_path: Path, backend: str
+    ) -> None:
+        harness = session_harness
+        shape = _CODEX_CONFIRM if backend == "codex" else _CLAUDE_CONFIRM
+        found = _resolved(harness, tmp_path, **shape)
+        if backend == "codex":
+            result, stdins = self._codex(harness, answer_session_turn())
+        else:
+            claude = SessionClaudeRunner()
+            harness.patch_session_claude(claude)
+            result = harness.cli.invoke(main, harness.args())
+            stdins = claude.stdins
+
+        assert result.exit_code == 0, result.output
+        (stdin,) = stdins
+        files = prompt_roles(stdin)
+        assert set(harness.roles) <= set(files)
+        for path in files.values():
+            text = (harness.repo / path).read_text(encoding="utf-8")
+            assert "## Conflict Resolution Review (#2980)" in text
+            assert BRANCH_ONLY_TEXT.strip() in text
+        out = _out(result)
+        assert out["decision"] == "clean"
+        assert out["posted_comment_ids"] == ["IC_1"]
+        assert out["post_failure_reason"] is None
+        assert out["resolution_files"] == [RESOLUTION_FILE]
+        last = _stored(harness).rounds[-1]
+        assert (last.kind, last.backend) == ("delta", backend)
+        assert _stored(harness).last_clean_sha == found.head
+
+    def test_session_delta_unreadable_ticket_records_nothing(
+        self, session_harness: Harness, tmp_path: Path
+    ) -> None:
+        _resolved(session_harness, tmp_path)
+        before = _ledger_bytes(session_harness)
+
+        result, _ = self._codex(
+            session_harness, answer_session_turn(ticket_read_error="gh: 401")
+        )
+
+        assert result.exit_code == _ROUND_FAILED, result.output
+        assert _out(result)["cause"] == "plan_missing_context"
+        assert _ledger_bytes(session_harness) == before
+
+    def test_session_delta_oversized_claude_prompt_still_fails_before_the_call(
+        self,
+        session_harness: Harness,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _resolved(session_harness, tmp_path, **_CLAUDE_CONFIRM)
+        monkeypatch.setattr("cw.codex_review.CODEX_MAX_PROMPT_CHARS", 10)
+        claude = SessionClaudeRunner()
+        session_harness.patch_session_claude(claude)
+
+        result = session_harness.cli.invoke(main, session_harness.args())
+
+        assert result.exit_code == _ROUND_FAILED, result.output
+        assert _out(result)["cause"] == "input_too_large"
+        assert claude.stdins == []
+
+    def test_a_per_role_round_reports_no_posts(
+        self, harness: Harness, tmp_path: Path
+    ) -> None:
+        _resolved(harness, tmp_path)
+
+        result, _ = harness.invoke(harness.all_roles(_ok_result()))
+
+        assert result.exit_code == 0, result.output
+        assert "posted_comment_ids" not in _out(result)
+        assert "post_failure_reason" not in _out(result)
 
 
 @needs_codex
@@ -758,14 +872,14 @@ class TestRefusals:
 
     @pytest.mark.parametrize("shape", _SHAPES)
     def test_head_at_the_clean_sha_is_not_confirmable(
-        self, harness: Harness, shape: dict[str, str]
+        self, harness: Harness, shape: _LedgerShape
     ) -> None:
         write_ledger(harness.repo, resolution_ledger(clean=harness.head(), **shape))
         _assert_refused(harness, "ledger_not_confirmable", _ledger_bytes(harness))
 
     @pytest.mark.parametrize("shape", _SHAPES)
     def test_a_clean_merge_is_no_resolution(
-        self, harness: Harness, tmp_path: Path, shape: dict[str, str]
+        self, harness: Harness, tmp_path: Path, shape: _LedgerShape
     ) -> None:
         found = branch_with_overlap_merge(harness.repo, tmp_path / "main-clone")
         write_ledger(harness.repo, resolution_ledger(clean=found.clean, **shape))
@@ -773,7 +887,7 @@ class TestRefusals:
 
     @pytest.mark.parametrize("shape", _SHAPES)
     def test_an_own_commit_after_the_merge_is_refused(
-        self, harness: Harness, tmp_path: Path, shape: dict[str, str]
+        self, harness: Harness, tmp_path: Path, shape: _LedgerShape
     ) -> None:
         _resolved(harness, tmp_path, **shape)
         commit_tracked_file(harness.repo, "late.py")

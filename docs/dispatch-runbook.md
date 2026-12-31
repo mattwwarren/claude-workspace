@@ -2193,28 +2193,48 @@ no codex verdict or park comment: read the decision in the session result
 (`blocker.details` on a park) or in the worktree's `.claude/review-verdict.md`
 and `.claude/review-verdict.json`, or `.claude/review-verdict-unparseable.md`
 when no reviewer returned a document. `.cw/review-findings.json` is the
-session's raw answer, not cw's verdict. A Claude confirm verdict is still posted.
+session's raw answer, not cw's verdict.
+
+A confirm round on such a lane is one session too (#4702), on whichever backend
+runs it: the Claude confirm of a codex lane in clean mode, `cw review confirm`
+and `cw review converge delta-confirm`. It posts its own findings, titled
+`Claude reviewer findings` when Claude ran it, and cw posts no Claude verdict
+either. The two commands store the reported comment ids on the ticket's
+dev-queue rows and print them.
 
 The **rendered verdict** is the text cw posts as the codex verdict comment on a
 per-role or engine lane. A one-session lane has it in
 `.claude/review-verdict.md`, and a park on a blocking or held finding carries it
 in `blocker.details` (`cw dev-queue show <T> -c <C>`).
 
-- The lane's codex configuration must allow subagents, network access, reading
-  and commenting on the ticket, and a writable temporary directory.
+- The configuration of the harness that runs the round (codex, or Claude for a
+  Claude confirm) must allow subagents, network access, reading and commenting
+  on the ticket, and a writable temporary directory. cw passes no sandbox or
+  permission flag.
+- On a tracker other than GitHub Issues, if the client sets `bindings.tickets`,
+  its `mcp` map also needs an entry for the confirm harness (`codex` or
+  `claude-native`), or the lane needs `codex_review_per_role: true`. When the map
+  has no entry for that harness, the session is told the tracker is not
+  reachable, whatever the harness allows. A client with no `bindings.tickets`
+  block needs no entry.
 - A session that times out or exits non-zero loses every reviewer of that round,
   or of that shard when the diff is split. Its event stream is
   `codex-review-session-<category>-<timestamp>-stream.jsonl` in the session's
   diagnostics directory.
 - A session that cannot read the ticket fails its reviewers with
-  `plan_missing_context`. Fix the ticket access, then requeue at REVIEW.
+  `plan_missing_context`. Fix the ticket access, then requeue at REVIEW. When it
+  was a confirm session, the ledger stays `awaiting_confirm` and records no
+  outage, so the requeue runs only the confirm; `blocker.details` names the tool
+  that failed and what the harness must allow. A bare requeue without the fix
+  fails the same way.
 - The friction line `codex review ticket snapshot not refreshed` means a round
   off GitHub recorded no fresh ticket. The review stands, but ticket constraints
   came from the stored snapshot, if any.
 - `.cw/review-roles/` holds each reviewer's prompt and
   `.cw/review-findings.json` the last session's answer. cw decides nothing from
   either file.
-- To go back to one session per reviewer, with cw posting the verdict, set
+- To go back to one session per reviewer, for loop and confirm rounds alike, with
+  cw posting the verdict of a codex REVIEW run, set
   `codex_review_per_role: true` on the lane. The key goes away with that path
   (#4609).
 
@@ -2703,7 +2723,7 @@ new fix cycle. `confirm_backend_unavailable` is uncharged, so verify the backend
 Three same-cause parks at one sha are the cap; the next failure escalates to an
 `agent_block`. A review that fails on content on a healthy backend or is rejected for prompt size (`input_too_large`, `file_too_large`) also surfaces as `agent_block`. An interrupted or stale confirmation job surfaces as `agent_block` too.
 
-**Confirm prompt-size rejections (#2864).** A confirm diff over the codex prompt limit is sharded per directory and reviewed shard by shard, so a large diff no longer fails the round. `input_too_large` or `file_too_large` is content-level and parks as `agent_block` with `actual_chars=<n> max_chars=<m>` in the details. For `file_too_large` split or shrink the named file, then requeue. `input_too_large` has two sources, and a bare requeue re-sends the same prompts and fails identically: (a) a rendered shard prompt still over the planner's limit (`CODEX_MAX_PROMPT_CHARS`), where the fix is on the input; or (b) a real codex size rejection of a prompt the planner thought fit, which means `CODEX_MAX_PROMPT_CHARS` is too high for the backend, so the fix is lowering that constant in code before the requeue, not the input. Setting `review.confirm_backend: claude` is an interim workaround that trades away other-family independence and can fail on size too; the Claude backend is not sharded.
+**Confirm prompt-size rejections (#2864).** A confirm diff over the codex prompt limit is sharded per directory and reviewed shard by shard (one session per shard, #4702; one call per role and shard on a per-role lane), so a large diff no longer fails the round. `input_too_large` or `file_too_large` is content-level and parks as `agent_block` with `actual_chars=<n> max_chars=<m>` in the details. For `file_too_large` split or shrink the named file, then requeue. `input_too_large` has two sources, and a bare requeue re-sends the same prompts and fails identically: (a) a rendered shard prompt still over the planner's limit (`CODEX_MAX_PROMPT_CHARS`), where the fix is on the input; or (b) a real codex size rejection of a prompt the planner thought fit, which means `CODEX_MAX_PROMPT_CHARS` is too high for the backend, so the fix is lowering that constant in code before the requeue, not the input. Setting `review.confirm_backend: claude` is an interim workaround that trades away other-family independence and can fail on size too; the Claude backend is not sharded.
 
 **Codex fix-loop refused-cycle recovery (#2967).** A fix cycle that parks without committing pins its edits under `refs/cw/refused-cycles/<ticket>/` (`git stash apply <ref>` restores them) and resets the worktree to HEAD (`git reset --hard HEAD`), so `cw dev-queue requeue <T> -c <C>` starts a clean cycle. The park names the ref. The clean-start refusal (`codex_fix_dirty_start`) never drops anything; the operator inspects and cleans the tree. A plain requeue is the only action needed when the park reports the changes saved and the worktree reset. When the park says cw neither saved nor discarded the changes (it names the dirty paths, and a `Failed step:` for some git failures) or could not reset the worktree, or for a non-restorable staged-set `codex_fix_scope_drift` (`Staged but not measured`, which pins no ref), the tree is still dirty and a plain requeue parks `codex_fix_dirty_start`; inspect and clean the tree first, running `git stash apply <ref>` when the park names a ref, as for the clean-start refusal.
 
@@ -2760,7 +2780,7 @@ Do not rely on `delta_confirm_eligible: true` or an autofix-only commit message 
 - **Strict-protection repos without a merge queue.** GitHub reports `BEHIND` only when the repo requires up-to-date branches. On such a client without a queue, a `BEHIND` PR cannot merge and auto-merge armed at Step 4d waits. Rule 1 is unconditional (no per-client key). The workaround is the operator's "Update branch" button: a clean merge, which never stales a ledger.
 - **False conflicts are fail-closed.** A GitHub update-branch merge, a `rerere`-resolved merge, an author-local `-X` strategy option or custom merge driver, or a git-version difference in the ort strategy can make a clean merge look hand-edited, so the tip reads stale and a normal review round runs. It is not overridable per merge, by design; the only knob, `review.default_merge_tolerance: false`, is stricter. Diagnose with `verify-tip`'s `detail` as above.
 - **`/prep-pr` has no Step 4c.5 backstop.** Its `unavailable` fallback (proceed with no merge) leaves the PR's mergeability state as the only later check.
-- **The codex lane's own post-loop reconcile stays strict.** `codex_clean_confirm` passes no tolerance right after a full codex loop reviewed HEAD, so a clean merge landing between that loop's end and its confirm round reopens the ledger: a narrow window, fail-closed.
+- **The codex lane's own post-loop reconcile stays strict.** `codex_clean_ledger` passes no tolerance right after a full codex loop reviewed HEAD, so a clean merge landing between that loop's end and its confirm round reopens the ledger: a narrow window, fail-closed.
 - **A REVIEW completion can wait a tick or more (#2994).** Behind a backlog of more than 10 checkable rows (or slow checks spending the 30 s budget) the pre-lock sweep holds the later completion events behind the dispatch cursor, logging `review_tip: N completion event(s) held for a later tick`. Their rows stay RUNNING and unchanged, and the completed-silent backstop leaves them alone while their event is pending; a later tick checks them, so it is a delay, never a decision. Nothing to do unless the line repeats every tick with the same count.
 - **The `branch_behind_main` gate runs on the consume path** (the dispatch tick and `cw dev-queue wait`), and for IMPL also on the Stop hook (#4145), which probes the session's RUNNING IMPL row before it takes the locks. REVIEW is not gated on the Stop hook, a row that is not RUNNING when the Stop hook reads it is not probed there, and harvest is not gated. The single-event settles (`cw/cli/spawn.py`, `cli/dev_queue/_settle.py`) and reconcile's sentinel recovery install no verdict, so the gate does not park there; finalize Step 4c.5 handles a conflict downstream. A park already made is held: reconcile replaying the sentinel of the session that owns a parked `branch_behind_main` row leaves the row as it is and completes the session (#4145), so only an operator action such as `cw dev-queue requeue` releases it. It probes the worktree `resolve_task_worktree` resolves: the stamped `worktree_path` or, for a dispatch-driven row, the branch-derived worktree once its checked-out branch matches the row's branch (#2990). A row whose worktree is missing or on another branch is not probed (fail open).
 - **PR attention follows the same behind policy (#2991, #2996).** `pr_hydrate` Row 1 and review-monitor's `merge_blocked` attention state are limited to DIRTY conflicts. A healthy BEHIND PR does not trigger `escalate_merge_block` or immediate review-monitor escalation; failing CI and change requests retain their `ci_failing` and `changes_requested` states while BEHIND. Neither path merges or rebases the default branch for BEHIND alone.
@@ -2944,8 +2964,8 @@ opencode lane drives the ledger from its own prompt (#2806) (below).
   which process writes `.codex/config.toml`, stays open on #2907 and #3693.
 - **`codex_convergence_ledger_error`.** A ledger, git or file step failed after
   the codex review completed. The codex verdict is posted only on a per-role or
-  engine lane, or when it is Claude-built. A lane that runs one session per
-  review round (#4603) posts no codex-built verdict; it is in
+  engine lane. A lane that runs one session per review round (#4603, #4702)
+  posts no verdict, codex-built or Claude-built; it is in
   `.claude/review-verdict.md`. A failed save
   is transient; a foreign or corrupt ledger, or a verdict that is not at HEAD,
   repeats identically, so read `blocker.details` first, fix the cause (for a
@@ -3097,7 +3117,8 @@ H2 on a clean REVIEW lane whose backend wrote no ledger carry
 
 A read-only role (a codex reviewer, plan station, engine role, aggregator or
 one-turn engine turn (`engine-turn`, #4332), the one-session codex review round
-(`codex-review-session`, #4603), the codex PLAN or FINALIZE turn, or a Claude confirm role) wrote to the
+(`codex-review-session`, #4603), the one-session Claude confirm
+(`claude-review-session`, #4702), the codex PLAN or FINALIZE turn, or a Claude confirm role) wrote to the
 worktree during its own turn. A codex PLAN turn may write `.cw/plan-draft.md` and
 `.cw/plan-questions.json` and nothing else (#4601). After a refusal cw reads
 nothing the turn wrote and restores the earlier draft, but a comment the turn
@@ -5497,9 +5518,9 @@ verdict is enqueued under the `codex-verdict` producer and the drain delivers
 it; the event fires only when nothing was enqueued (`outbox_enqueue_failed`,
 `body_too_long`, or `already_posted` for an identical retry). Read the
 artifact, and record anything the loop must obey with `cw review constrain`.
-A lane that runs one session per review round (#4603) enqueues no codex-built
-verdict, because the session posts its own findings; there the event covers only
-a Claude-built verdict. `cw doctor` reports such lanes
+A lane that runs one session per review round (#4603, #4702) enqueues no verdict,
+codex-built or Claude-built, because the session posts its own findings.
+`cw doctor` reports such lanes
 on their `harness-capabilities/<client>/<lane>/codex` row (the retired
 `tracker-mcp/<client>/<lane>/codex` row before RFC 0019 H2b, #3744).
 
@@ -8236,9 +8257,9 @@ through one codex courier turn per entry (1 to 3 turns, ADR-0023) when it has a
 codex MCP realization. A `--force` drain clears each unreachable marker and with
 it the episode's gate-record bit.
 Since RFC 0019 O3 (#3707) the codex verdict comment enqueues under
-`codex-verdict`. Since #4603 that covers a per-role or repo-engine review lane
-and a Claude confirm verdict; a session that runs a whole review round posts its
-own findings. Codex PLAN enqueues nothing since #4601 and codex FINALIZE nothing
+`codex-verdict`. Since #4603 and #4702 that covers only a per-role or repo-engine
+review lane, its Claude confirm verdict included; a session that runs a whole
+review round posts its own findings. Codex PLAN enqueues nothing since #4601 and codex FINALIZE nothing
 since #4604, because their turns post their own comments; a `codex-plan` or
 `codex-pr-link` entry queued before then still drains. A non-GitHub entry drains only through a codex MCP realization;
 without one it stays `binding_unreachable`.
@@ -8387,9 +8408,9 @@ snapshot refresh is one `codex exec` turn that writes nothing (allowlist: the bi
 snapshot document; cw computes `agent_authored` itself. See ADR-0023.
 
 When it runs: once per codex REVIEW pass on a per-role or repo-engine lane, and on
-every claude confirm round run from the codex stage. Codex PLAN, IMPL and FINALIZE
-sessions and the one-session review round read the ticket themselves (#4601,
-#4602, #4603, #4604). Never on the dispatch tick or in `reconcile()`.
+every claude confirm round such a lane runs from the codex stage. Codex PLAN, IMPL and FINALIZE
+sessions and the one-session review and confirm rounds read the ticket themselves
+(#4601, #4602, #4603, #4604, #4702). Never on the dispatch tick or in `reconcile()`.
 
 How it fails: it degrades to one `ticket.snapshot_degraded` event with reason
 `courier_unreachable` (no codex realization, the server is declared but disabled,
@@ -8398,8 +8419,8 @@ exit, no or invalid output), `refused` or `no_binding`. The stage runs on the
 last snapshot. It never parks and files no gate record. Nothing is retried.
 
 Paths that keep today's behavior (`no_binding` on a non-GitHub tracker): the CLI
-`cw review confirm` and `cw review converge delta-confirm` claude round,
-claude IMPL and claude FINALIZE.
+`cw review confirm` and `cw review converge delta-confirm` claude round on a
+per-role or engine lane (a one-session round reads the ticket itself), claude IMPL and claude FINALIZE.
 
 Reversal: there is no config switch. For REVIEW, remove `refresh=True` from the
 `context_for_client(...)` call in `cw.codex_background`. For FINALIZE,

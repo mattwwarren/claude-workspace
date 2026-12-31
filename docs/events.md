@@ -694,7 +694,7 @@ preserved edits"). No event is added and this payload is unchanged.
 **Semantics:** A read-only role wrote during its turn (#4249, RFC 0024 S1).
 Every key is always present and `correlation_id` is the ticket id. `role` is
 the raw role name (a reviewer role, a plan station, `engine-aggregator`,
-`engine-turn`, `codex-review-session` (#4603), `codex-plan`, `codex-finalize`,
+`engine-turn`, `codex-review-session` (#4603), `claude-review-session` (#4702), `codex-plan`, `codex-finalize`,
 `tracker-courier` or `capability-probe`).
 `head_before` and `head_after` are full shas; both are empty for a scratch-dir
 turn (courier, probe), and `head_after` is empty when the after-state could not
@@ -2098,8 +2098,8 @@ open enum; consumers MUST tolerate unknown values. Known values:
   to a fix agent. Orchestrator recovery is to read the rejected finding in the
   rendered verdict, under "MUST_FIX — mechanically rejected" (on a one-session
   lane, in `blocker.details` (`cw dev-queue show <T> -c <C>`) or the worktree's
-  `.claude/review-verdict.md`; on a per-role or engine lane, or for a
-  Claude-built verdict, on the posted comment), and re-run review —
+  `.claude/review-verdict.md`; on a per-role or engine lane, on the
+  posted comment, a Claude-built verdict included), and re-run review —
   `cw dev-queue requeue`, or `cw dev-queue drain`, which selects this
   disposition. See #1714.
 - `"finalize_regress_repeat"` — a companion signal (`src/cw/dispatch/
@@ -3246,8 +3246,8 @@ called by the producer only when no outbox entry was created: from
 sites in `cw.codex_background`). Codex PLAN and FINALIZE no longer call it: their
 turns post their own comments, so `kind: plan` appears only in events from before
 #4601 and `kind: pr_link` only in events from before #4604. A codex REVIEW lane
-that runs one session per round (#4603) enqueues no codex-built verdict, so it
-emits this event only for a Claude-built one. Since RFC 0019 O3 (#3707) the
+that runs one session per round (#4603, #4702) enqueues no verdict, codex-built or
+Claude-built, so only a per-role or engine lane emits this event. Since RFC 0019 O3 (#3707) the
 comment is enqueued and delivered by the outbox drain; this event is the
 producer-side "nothing enqueued" record. Before O3 it also covered the
 tracker-IO turn (#3057), now retired. Historically it was emitted whenever a

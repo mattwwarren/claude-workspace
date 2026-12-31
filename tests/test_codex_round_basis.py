@@ -2,7 +2,7 @@
 
 ``cw.codex_round_basis.derive_codex_round_basis`` runs at the two places a codex
 loop round is recorded: ``LoopRoundRecorder._compute_round`` (each dirty pass)
-and ``cw.codex_clean_confirm._record_loop_round`` (the final clean pass). This
+and ``cw.codex_clean_ledger._record_loop_round`` (the final clean pass). This
 is recording only: the tests pin what lands on the ledger, not what a pass
 reads. Git is real throughout, so every basis is derived against real shas.
 """
@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 import cw.review_convergence._basis as basis_module
+from cw._git import is_ancestor
 from cw._lock_guard import held_locks
 from cw.codex_clean_confirm import apply_clean_confirm
 from cw.codex_fix_loop import run_review_with_fix_loop
@@ -276,7 +277,7 @@ def test_ancestry_runs_with_no_lock_held(
     wt: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """ADR-0019: the git ancestry check never runs under a ledger lock."""
-    real = basis_module.is_ancestor
+    real = is_ancestor
     held_at_call: list[tuple[object, ...]] = []
 
     def _spy(worktree: Path, ancestor: str, descendant: str) -> bool | None:

@@ -51,6 +51,7 @@ from cw.codex_review._context._prompt_text import (
     _DECIDED_SCOPE_INSTRUCTIONS,
     _OUTPUT_INSTRUCTIONS_CLAUDE,
     _OUTPUT_INSTRUCTIONS_SUBAGENT,
+    _OUTPUT_INSTRUCTIONS_SUBAGENT_CLAUDE,
     _OUTPUT_SPEC_PRECEDENCE,
     _TRANSITIVE_IMPACT_RESPONSIBILITY,
 )
@@ -3443,13 +3444,22 @@ class TestSessionRoundPrompts:
     """#4603: role prompts for reviewer subagents of one review session."""
 
     def _prompts(
-        self, make_git_repo: Callable[[str], Path], *, session_round: bool
+        self,
+        make_git_repo: Callable[[str], Path],
+        *,
+        session_round: bool,
+        backend: ExecutorName = "codex",
     ) -> dict[str, str]:
         repo = make_git_repo(f"wt-session-{session_round}")
         git_in(repo, "checkout", "-b", "feature")
         commit_tracked_file(repo, "mod.py")
         prepared = _prepare_review_pass(
-            _task(), repo, "main", config_branch="main", session_round=session_round
+            _task(),
+            repo,
+            "main",
+            config_branch="main",
+            session_round=session_round,
+            backend=backend,
         )
         return prepared.prompts_by_role
 
@@ -3463,7 +3473,23 @@ class TestSessionRoundPrompts:
             assert prompt.count(REVIEW_SUBAGENT_POSTS_RULE) == 1
             assert CW_POSTS_RULE not in prompt
             assert _OUTPUT_INSTRUCTIONS_SUBAGENT in prompt
+            assert _OUTPUT_INSTRUCTIONS_SUBAGENT_CLAUDE not in prompt
             assert "`-o`" not in prompt
+
+    def test_a_claude_session_round_writes_claude_subagent_prompts(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        """#4702: a subagent has no ``--json-schema`` envelope to answer in."""
+        prompts = self._prompts(make_git_repo, session_round=True, backend="claude")
+
+        assert "Product Manager Reviewer" in prompts
+        for prompt in prompts.values():
+            assert prompt.count(REVIEW_SUBAGENT_POSTS_RULE) == 1
+            assert _OUTPUT_INSTRUCTIONS_SUBAGENT_CLAUDE in prompt
+            assert _OUTPUT_INSTRUCTIONS_SUBAGENT not in prompt
+            assert _OUTPUT_INSTRUCTIONS_CLAUDE not in prompt
+            assert "note the tool limitation" in prompt
+            assert "--json-schema" not in prompt
 
     def test_without_one_the_prompts_are_unchanged(
         self, make_git_repo: Callable[[str], Path]

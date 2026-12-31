@@ -9,9 +9,10 @@ no-progress, oscillation and ``max_cycles`` detectors see the loop's own
 cycles. The final clean pass is not recorded here: the post-loop gate
 (:func:`cw.codex_clean_confirm.apply_clean_confirm`) still records it.
 
-It reuses the gate's ledger helpers (``_Gate``, the reconcile, the diff-base
-pin, the disposition normalizer) rather than a second copy, and lives beside
-that module only because :mod:`cw.codex_clean_confirm` is already large.
+It reuses the gate's ``_Gate`` and the ledger helpers of
+:mod:`cw.codex_clean_ledger` (the reconcile, the diff-base pin) rather than a
+second copy, and lives beside the gate only because
+:mod:`cw.codex_clean_confirm` is already large.
 
 Lifecycle, per loop call (one recorder each):
 
@@ -46,13 +47,15 @@ from cw.auto_dev_result.schema._vocab import REVIEW_NOT_CONVERGING_BLOCKER_REASO
 from cw.codex_clean_confirm import (
     _BOOKKEEPING_ERRORS,
     BOOKKEEPING_FAILED_FRICTION_PREFIX,
+    _Gate,
+    stop_details,
+)
+from cw.codex_clean_ledger import (
     LEDGER_RESET_FRICTION_PREFIX,
     LOOP_DEFER_RATIONALE,
-    _Gate,
     _load_reconciled_ledger,
     _now,
     _pinned,
-    stop_details,
 )
 from cw.codex_engine_defers import record_codex_engine_defers
 from cw.codex_fix_loop.convergence import _open_finding_key

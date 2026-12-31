@@ -21,13 +21,16 @@ from cw.cli import main
 from cw.codex_review import _prepare_review_pass
 from cw.config import get_client
 from cw.dev_queue import add_ticket
-from cw.models import QueueItemStatus, Stage
+from cw.models import LaneConfig, QueueItemStatus, Stage
+from cw.ticket_snapshot import SnapshotContext
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._codex_review_helpers import _SequencedRunner, exclude_cw_dir
 from tests._shared.cli_preflight import _write_tracker_config
 from tests._shared.git_repos import git_in
+from tests._shared.session_round import SessionClaudeRunner, is_session_turn
 from tests._shared.session_seeding import _make_ticket_task
 from tests._shared.ticket_context import observed_issue_envelope
+from tests._tool_fakes import ScriptedCodexRunner
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -39,6 +42,7 @@ if TYPE_CHECKING:
     from cw.claude_review import ClaudeRunResult
     from cw.codex_runner import CodexRunResult
     from cw.models import TicketTask
+    from tests._tool_fakes import CodexReply
 
 #: ``cw review confirm``'s argv prefix, the default command.
 CONFIRM_ARGV = ("review", "confirm")
@@ -86,21 +90,38 @@ class Harness:
         self.monkeypatch.setattr("cw.codex_runner.RealCodexRunner", lambda: runner)
         return self.cli.invoke(main, self.args(*extra)), runner
 
-    def spy_run_review(
-        self, *, after: Callable[[Path], None] | None = None
-    ) -> list[dict[str, object]]:
-        """Wrap the real ``run_review``, recording each call's keyword arguments."""
-        real = codex_review.run_review
-        calls: list[dict[str, object]] = []
+    def invoke_session(
+        self, reply: CodexReply, *extra: str
+    ) -> tuple[Result, ScriptedCodexRunner]:
+        """Run the command with *reply* answering each session turn (#4702)."""
+        runner = ScriptedCodexRunner().add(is_session_turn, reply)
+        self.monkeypatch.setattr("cw.codex_runner.RealCodexRunner", lambda: runner)
+        return self.cli.invoke(main, self.args(*extra)), runner
 
-        def _spy(**kwargs: object) -> object:
+    def _recording[**P, R](
+        self,
+        real: Callable[P, R],
+        calls: list[dict[str, object]],
+        after: Callable[[Path], None] | None,
+    ) -> Callable[P, R]:
+        """*real*, recording each call's keyword arguments, then running *after*."""
+
+        def _spy(*args: P.args, **kwargs: P.kwargs) -> R:
             calls.append(dict(kwargs))
-            outcome = real(**kwargs)
+            outcome = real(*args, **kwargs)
             if after is not None:
                 after(self.repo)
             return outcome
 
-        self.monkeypatch.setattr("cw.codex_review.run_review", _spy)
+        return _spy
+
+    def spy_run_review(
+        self, *, after: Callable[[Path], None] | None = None
+    ) -> list[dict[str, object]]:
+        """Wrap the real ``run_review``, recording each call's keyword arguments."""
+        calls: list[dict[str, object]] = []
+        spy = self._recording(codex_review.run_review, calls, after)
+        self.monkeypatch.setattr("cw.codex_review.run_review", spy)
         return calls
 
     def head(self) -> str:
@@ -119,6 +140,13 @@ class Harness:
         )
         return runner
 
+    def patch_session_claude(self, runner: SessionClaudeRunner) -> None:
+        """Install *runner* as the one-session Claude backend (#4702)."""
+        self.monkeypatch.setattr("cw.claude_review.RealClaudeRunner", lambda: runner)
+        self.monkeypatch.setattr(
+            "cw.claude_review._which_claude", lambda: "/usr/bin/claude"
+        )
+
     def invoke_claude(
         self, results: Sequence[ClaudeRunResult], *extra: str
     ) -> tuple[Result, FakeClaudeRunner]:
@@ -130,17 +158,9 @@ class Harness:
         self, *, after: Callable[[Path], None] | None = None
     ) -> list[dict[str, object]]:
         """Wrap the real ``run_claude_review``, recording each call's kwargs."""
-        real = claude_review.run_claude_review
         calls: list[dict[str, object]] = []
-
-        def _spy(**kwargs: object) -> object:
-            calls.append(dict(kwargs))
-            outcome = real(**kwargs)
-            if after is not None:
-                after(self.repo)
-            return outcome
-
-        self.monkeypatch.setattr("cw.claude_review.run_claude_review", _spy)
+        spy = self._recording(claude_review.run_claude_review, calls, after)
+        self.monkeypatch.setattr("cw.claude_review.run_claude_review", spy)
         return calls
 
 
@@ -154,19 +174,27 @@ def make_harness(
     session: str,
     argv: tuple[str, ...] = CONFIRM_ARGV,
     client_extra: Mapping[str, object] | None = None,
+    per_role: bool = False,
 ) -> Harness:
     """A :class:`Harness` over a fresh pushed feature worktree.
 
     Writes the client (*client_extra* rides in its ``clients.yaml`` entry,
     e.g. a ``review`` block), adds the RUNNING REVIEW-stage dev-queue row,
-    and reads the reviewer roster the pass
-    selects.
+    and reads the reviewer roster the pass selects. *per_role* sets the lane's
+    ``codex_review_per_role`` key; without it a round is one session (#4702).
     """
     repo, _origin = make_git_repo_with_origin("wt-confirm")
     workspace = tmp_path / "ws"
     workspace.mkdir()
     write_clients_yaml(
-        ClientSpec(client, workspace_path=workspace, extra=dict(client_extra or {}))
+        ClientSpec(
+            client,
+            workspace_path=workspace,
+            lanes=[LaneConfig(name="default", codex_review_per_role=True)]
+            if per_role
+            else (),
+            extra=dict(client_extra or {}),
+        )
     )
     task = _make_ticket_task(
         ticket_id=ticket,
@@ -194,6 +222,13 @@ def make_harness(
         client=client,
         argv=argv,
     )
+
+
+def round_snapshots(call: Mapping[str, object]) -> SnapshotContext:
+    """The snapshot context a recorded review call received."""
+    snapshots = call["snapshots"]
+    assert isinstance(snapshots, SnapshotContext)
+    return snapshots
 
 
 def tolerate_paths(harness: Harness, *paths: str) -> None:

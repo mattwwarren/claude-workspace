@@ -58,6 +58,7 @@ from cw.autofix_only import SHAPE_REFUSALS, assess_autofix_round
 from cw.cli._base import handle_errors
 from cw.cli.review.commands import _utc_now_iso
 from cw.cli.review.confirm import (
+    posted_fields,
     require_backend_binary,
     resolve_round_inputs,
     run_backend_round,
@@ -327,11 +328,17 @@ def converge_delta_confirm(
     the diff runs from the files as `git merge-tree` wrote them, conflicts left
     in, to the files as the merge commit committed them. The branch's own hunks
     in those files are given as context only, and merges git wrote itself are
-    not reviewed. A clean round records a `delta` round and moves
-    `last_clean_sha` to HEAD. Findings record a `delta` round too and reopen the
-    loop (`decision: "continue"`; a SHOULD_FIX is deferred and non-gating).
-    Re-run `verify-tip` afterwards: it, not this command, decides whether the
-    tip is accepted. Fetches nothing and sets no deadline on the review.
+    not reviewed. The task's lane decides how the pass runs. With
+    codex_review_per_role omitted or false it is one session (codex: one turn
+    per shard; claude: one claude -p call) that reads the ticket itself, runs
+    one reviewer subagent per role and posts its own findings comment. With
+    codex_review_per_role: true on the lane, or a client with review.engine set,
+    it is one call per reviewer role, which posts nothing. A clean round records
+    a `delta` round and moves `last_clean_sha` to HEAD. Findings record a
+    `delta` round too and reopen the loop (`decision: "continue"`; a SHOULD_FIX
+    is deferred and non-gating). Re-run `verify-tip` afterwards: it, not this
+    command, decides whether the tip is accepted. Fetches nothing and sets no
+    deadline on the review.
 
     An autofix-only move (plain commits after the clean round whose tree equals
     what the repo's own ruff autofix commands produce from the clean sha) is
@@ -341,13 +348,24 @@ def converge_delta_confirm(
     default branch's `uv.lock`; the proof runs in a scratch worktree at the clean
     sha.
 
+    The command itself posts nothing and changes no dev-queue status or stage.
+    A one-session round's session posts its own findings comment, and the
+    command stores the reported comment ids on the ticket's dev-queue rows,
+    also when it then exits non-zero; a failure to store them is logged and
+    leaves the exit code unchanged. A per-role or engine round posts nothing and
+    writes nothing to the row.
+
     Exit codes:
 
     0: a round was recorded. Prints the round report JSON plus
-    `resolution_files` (or `autofix_files` for an autofix-only move) (read
-    `decision`; 0 does not mean clean).
+    `resolution_files` (or `autofix_files` for an autofix-only move), and for a
+    one-session round also `posted_comment_ids` (the comment ids the session
+    reported) and `post_failure_reason` (null, or why a post failed or its ids
+    could not be stored on the dev-queue row). Read `decision`; 0 does not mean
+    clean.
 
-    1: refused, or a cw error. Prints one line on stderr and writes nothing:
+    1: refused, or a cw error. Prints one line on stderr and writes nothing to
+    the ledger:
     `delta-confirm refused: <reason>`, where <reason> is one of tolerance_off
     (the client is not in clean mode with default_merge_tolerance on; the live
     client config is read, never the cw-context), ledger_not_confirmable (the
@@ -371,11 +389,14 @@ def converge_delta_confirm(
     prints {"available": false, "backend": ..., "cause": ..., "detail": ...}.
     Nothing is recorded.
 
-    4: the round failed on a healthy backend (partial, reviewers_failed,
-    worktree_mutated, discarded_findings, input_too_large, file_too_large);
-    prints {"available": true, "backend": ..., "round_failed": true, "cause":
-    ..., "detail": ...}, plus actual_chars, max_chars and file when known.
-    Nothing is recorded; the full review round is the fallback.
+    4: the round failed on a healthy backend (plan_missing_context, partial,
+    reviewers_failed, worktree_mutated, discarded_findings, input_too_large,
+    file_too_large); prints {"available": true, "backend": ..., "round_failed":
+    true, "cause": ..., "detail": ...}, plus actual_chars, max_chars and file
+    when known. plan_missing_context means a one-session round could not read
+    the ticket; it is not retry-eligible, and its detail names the failed tool,
+    the lane key and what the harness must allow. Nothing is recorded on the
+    ledger; the full review round is the fallback.
 
     2: a usage error.
     """
@@ -433,4 +454,5 @@ def converge_delta_confirm(
         AUTOFIX_FILES_KEY if plan.spec.kind == AUTOFIX_KIND else RESOLUTION_FILES_KEY
     )
     body[files_key] = list(plan.spec.paths)
+    body.update(posted_fields(outcome))
     emit_json(body)

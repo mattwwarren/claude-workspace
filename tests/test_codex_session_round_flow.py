@@ -20,7 +20,7 @@ import pytest
 
 from cw.auto_dev_result import AutoDevResult
 from cw.claude_review import ClaudeRunResult
-from cw.codex_background import _run_codex_review_and_complete
+from cw.codex_background import _review_and_confirm, _run_codex_review_and_complete
 from cw.codex_background_session import session_round_for
 from cw.codex_fix_loop import run_review_with_fix_loop
 from cw.codex_plan._turn_io import TurnLog
@@ -76,6 +76,7 @@ from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.outbox_builders import entries_for
 from tests._shared.review_builders import _make_constraint
 from tests._shared.session_round import (
+    SessionClaudeRunner,
     is_session_turn,
     prompt_roles,
     prompt_sha,
@@ -444,7 +445,8 @@ class TestParity:
             reviewers = _Reviewers(
                 {_CODE: session_doc(_CODE, _finding())}, {}, fix={"new.py": _FIXED}
             )
-            with patch("cw.codex_background.RealClaudeRunner", _claude_clean):
+            claude = _claude_clean if per_role else SessionClaudeRunner
+            with patch("cw.codex_background.RealClaudeRunner", claude):
                 result = _background(worktree, client, reviewers)
             assert result.status == "stage_complete"
             ledger = load_ledger(worktree / LEDGER_RELATIVE_PATH)
@@ -610,8 +612,9 @@ class TestLane:
         client = _client(worktree, per_role=False)
 
         with caplog.at_level(logging.INFO):
-            spec: Any = object()
-            chosen = session_round_for(client, task, engine=spec, posts=TurnLog())
+            chosen = session_round_for(
+                client, task, engine_configured=True, posts=TurnLog()
+            )
 
         assert chosen is None
         assert "codex review round mode=engine" in caplog.text
@@ -767,8 +770,80 @@ class TestPosting:
         assert (worktree / REVIEW_UNPARSEABLE_ARTIFACT_RELATIVE_PATH).exists()
         assert entries_for("test", producer="codex-verdict") == []
 
-    def test_a_claude_verdict_is_still_enqueued(self, worktree: Path) -> None:
+    def test_a_one_turn_claude_confirm_is_not_enqueued(self, worktree: Path) -> None:
+        """The confirm session posted its own findings (#4702)."""
         client = _client(worktree, review=ReviewConfig(convergence="clean"))
+        claude = SessionClaudeRunner(
+            {_CODE: session_doc(_CODE, _finding())}, posted=("IC_confirm",)
+        )
+
+        with patch("cw.codex_background.RealClaudeRunner", lambda: claude):
+            result = _background(worktree, client, _Reviewers())
+
+        assert result.blocker is not None
+        assert result.blocker.reason == "codex_must_fix_findings"
+        assert len(claude.stdins) == 1
+        assert entries_for("test", producer="codex-verdict") == []
+        text = (worktree / REVIEW_VERDICT_COMMENT_RELATIVE_PATH).read_text()
+        assert "Claude Review Verdict" in text
+        assert result.posted_comment_ids == ["IC_1", "IC_confirm"]
+
+    def test_a_resumed_one_turn_confirm_is_not_enqueued(self, worktree: Path) -> None:
+        client = _client(
+            worktree,
+            tracker="linear",
+            operator_ids=("operator",),
+            review=ReviewConfig(convergence="clean"),
+        )
+        down = SessionClaudeRunner(raw_result=ClaudeRunResult(1, "", "overloaded"))
+        with patch("cw.codex_background.RealClaudeRunner", lambda: down):
+            first = _background(worktree, client, _Reviewers())
+        assert first.blocker is not None
+        assert first.blocker.reason == "confirm_backend_unavailable"
+        task = load_dev_queue().tasks[0]
+        reviewers = _Reviewers()
+        claude = SessionClaudeRunner({_CODE: session_doc(_CODE, _finding())})
+
+        with patch("cw.codex_background.RealClaudeRunner", lambda: claude):
+            outcome = _review_and_confirm(
+                runner=reviewers.runner,
+                task=task,
+                worktree=worktree,
+                client=client,
+                wall_clock_budget_seconds=None,
+                deadline=None,
+                sid="sess-2",
+                config_model=None,
+                config_reasoning_effort=None,
+                posts=TurnLog(),
+            )
+
+        assert reviewers.runner.calls == []  # no loop round, no courier turn
+        assert len(claude.stdins) == 1
+        assert outcome.reviewer_label == "Claude"
+        assert outcome.cw_posts is False
+
+    def test_off_github_the_confirm_runs_no_courier_turn(self, worktree: Path) -> None:
+        reviewers = _Reviewers()
+        client = _client(
+            worktree,
+            tracker="linear",
+            operator_ids=("operator",),
+            review=ReviewConfig(convergence="clean"),
+        )
+        claude = SessionClaudeRunner()
+
+        with patch("cw.codex_background.RealClaudeRunner", lambda: claude):
+            result = _background(worktree, client, reviewers)
+
+        assert result.status == "stage_complete"
+        assert len(claude.stdins) == 1
+        assert len(reviewers.runner.calls) == 1
+
+    def test_a_per_role_claude_verdict_is_still_enqueued(self, worktree: Path) -> None:
+        client = _client(
+            worktree, per_role=True, review=ReviewConfig(convergence="clean")
+        )
 
         with patch("cw.codex_background.RealClaudeRunner", _claude_must_fix):
             result = _background(worktree, client, _Reviewers())

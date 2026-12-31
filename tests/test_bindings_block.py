@@ -399,13 +399,16 @@ def test_bindings_block_for_resolves_the_project_tracker(tmp_path: Path) -> None
         (Harness.CODEX, Stage.IMPL, True),
         (Harness.CODEX, Stage.REVIEW, True),
         (Harness.CODEX, Stage.FINALIZE, True),
+        (Harness.CLAUDE_NATIVE, Stage.REVIEW, True),
+        (Harness.CLAUDE_NATIVE, Stage.IMPL, False),
+        (Harness.CLAUDE_NATIVE, None, False),
         (Harness.OPENCODE, Stage.IMPL, False),
     ],
 )
 def test_the_stages_that_read_an_unset_tracker_on_github(
-    tmp_path: Path, harness: Harness, stage: Stage, reads: bool
+    tmp_path: Path, harness: Harness, stage: Stage | None, reads: bool
 ) -> None:
-    """#4601-#4604: the codex stages that read it do; every other turn blocks."""
+    """#4601-#4604, #4702: the turns that read it do; every other turn blocks."""
     client = make_client(workspace_path=tmp_path, bindings=Bindings())
     block = bindings_block_for(client, harness, _TID, stage=stage)
     assert (f"`gh issue view {_TID} --json" in block) is reads

@@ -1,4 +1,4 @@
-"""Builders for the one-turn codex review round (#4603).
+"""Builders for the one-session review round of either harness (#4603, #4702).
 
 Plain functions, no fixtures. A session turn's reply is computed from its own
 prompt: the reviewed sha and the role lines are parsed out of the stdin, so a
@@ -11,11 +11,14 @@ import json
 import re
 from typing import TYPE_CHECKING, Any
 
+from cw.claude_review import ClaudeRunResult
 from cw.codex_runner import CodexRunResult
+from tests._claude_review_helpers import review_envelope
 from tests._tool_fakes import stdin_contains
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+    from pathlib import Path
 
 _ROLE_LINE = re.compile(
     r"^- (?P<role>[^:\n]+): (?P<path>\.cw/review-roles/\S+)$", re.MULTILINE
@@ -84,15 +87,79 @@ def answer_session_turn(
 
     *docs_by_role* replaces a role's document; ``None`` leaves the role out.
     """
-    given = dict(docs_by_role or {})
 
     def _reply(_argv: list[str], stdin: str | None) -> CodexRunResult:
-        documents = [
-            given.get(role, session_doc(role))
-            for role in prompt_roles(stdin)
-            if given.get(role, {}) is not None
-        ]
+        documents = _documents(stdin, docs_by_role)
         content = turn_output(sha or prompt_sha(stdin), documents, **output)
         return CodexRunResult(0, stdout, "", output_file_content=content)
 
     return _reply
+
+
+def _documents(
+    stdin: object, docs_by_role: Mapping[str, Mapping[str, object] | None] | None
+) -> list[object]:
+    """A document per role of the prompt: the given one, else a clean one."""
+    given = dict(docs_by_role or {})
+    return [
+        given.get(role, session_doc(role))
+        for role in prompt_roles(stdin)
+        if given.get(role, {}) is not None
+    ]
+
+
+class SessionClaudeRunner:
+    """A ``ClaudeRunner`` that answers a one-session round from its own prompt.
+
+    The answer rides in the captured review envelope. *docs_by_role* replaces a
+    role's document (``None`` leaves the role out), *raw_result* replaces the
+    whole process result, and *side_effect* runs against the worktree during the
+    call. *posted*, *post_failure* and *ticket_read_error* are the answer's own
+    fields.
+    """
+
+    def __init__(
+        self,
+        docs_by_role: Mapping[str, Mapping[str, object] | None] | None = None,
+        *,
+        sha: str | None = None,
+        ticket_read_error: str | None = None,
+        posted: Sequence[str] = ("IC_1",),
+        post_failure: str | None = None,
+        returncode: int = 0,
+        raw_result: ClaudeRunResult | None = None,
+        side_effect: Callable[[Path], None] | None = None,
+    ) -> None:
+        self._docs_by_role = docs_by_role
+        self._sha = sha
+        self._report: dict[str, Any] = {
+            "ticket_read_error": ticket_read_error,
+            "posted": posted,
+            "post_failure": post_failure,
+        }
+        self._returncode = returncode
+        self._raw_result = raw_result
+        self._side_effect = side_effect
+        self.argvs: list[list[str]] = []
+        self.stdins: list[str] = []
+        self.timeouts: list[int | None] = []
+
+    def run(
+        self,
+        worktree: Path,
+        argv: list[str],
+        timeout_seconds: int | None,
+        *,
+        stdin: str,
+    ) -> ClaudeRunResult:
+        assert is_session_turn([], stdin), "a one-session round sends its own prompt"
+        self.argvs.append(list(argv))
+        self.stdins.append(stdin)
+        self.timeouts.append(timeout_seconds)
+        if self._side_effect is not None:
+            self._side_effect(worktree)
+        if self._raw_result is not None:
+            return self._raw_result
+        documents = _documents(stdin, self._docs_by_role)
+        answer = turn_output(self._sha or prompt_sha(stdin), documents, **self._report)
+        return ClaudeRunResult(self._returncode, review_envelope(answer), "")

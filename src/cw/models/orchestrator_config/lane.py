@@ -173,9 +173,10 @@ class LaneConfig(BaseModel):
     # defers to the hardcoded default-off. Recognised keys:
     # "claim_suppression". See ADR-0016.
     codex_review_tiers: dict[str, bool] | None = None
-    # True keeps this codex REVIEW lane on one codex session per reviewer role,
-    # with cw posting the verdict (#4603; removed by X3 (#4609)). None and False
-    # run one session per round. Resolved by
+    # True keeps this lane's review rounds on one call per reviewer role, with cw
+    # posting a codex REVIEW run's verdict (#4603; removed by X3 (#4609)). None and
+    # False run one session per round. Despite the name it also covers `cw review
+    # confirm` and `delta-confirm`, on both backends (#4702). Resolved by
     # cw.codex_lane_config._resolve_codex_review_per_role; no global key.
     codex_review_per_role: bool | None = None
     # Lane-level large-tier release setting (#4209): what clears finalize's

@@ -2359,7 +2359,7 @@ def test_a_bookkeeping_error_persists_the_typed_park(
     _runner, claude_patch = _patch_claude(_claude_clean)
     with (
         claude_patch,
-        patch("cw.codex_clean_confirm.save_ledger", side_effect=OSError("disk full")),
+        patch("cw.codex_clean_ledger.save_ledger", side_effect=OSError("disk full")),
         patch(
             "cw.codex_background._complete_session_as_unexpected_error"
         ) as unexpected_mock,
@@ -2509,6 +2509,7 @@ def _reentry_client(
         review=ReviewConfig(
             convergence="clean", confirm_reentry=reentry, max_cycles=max_cycles
         ),
+        lanes=[LaneConfig(name="default", codex_review_per_role=True)],
     )
 
 

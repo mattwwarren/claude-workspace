@@ -18,7 +18,7 @@ import json
 import logging
 import shutil
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -32,6 +32,7 @@ from cw.codex_review._const import (
     CODEX_BUDGET_EXHAUSTED,
     CODEX_ERROR,
     CODEX_REVIEW_UNPARSEABLE,
+    CODEX_REVIEWER_LABEL,
 )
 from cw.codex_review._role_persist import (
     KeptTurn,
@@ -78,7 +79,7 @@ if TYPE_CHECKING:
     from cw.codex_plan._turn_io import TurnLog
     from cw.codex_review._context import _ReviewPassInputs
     from cw.codex_runner import CodexRunner
-    from cw.executor_diagnostics import ExecutorFailureCategory
+    from cw.executor_diagnostics import ExecutorFailureCategory, ExecutorName
     from cw.models import ClientConfig, TicketTask
     from cw.read_only_guard import TurnOwner
 
@@ -88,6 +89,17 @@ _log = logging.getLogger(__name__)
 SNAPSHOT_NOT_REFRESHED: Final = (
     "codex review ticket snapshot not refreshed: ticket constraints came from "
     "the stored snapshot, if any"
+)
+#: What a confirm round that could not read the ticket tells the operator (#4702).
+CONFIRM_TICKET_ACCESS_HINT: Final = (
+    "A confirm session's harness must allow subagents, network access, reading and "
+    "commenting on the ticket, and a writable temporary directory; cw passes no "
+    "sandbox or permission flag. To run one call per reviewer instead, set "
+    "codex_review_per_role: true on the lane. On a tracker other than GitHub "
+    "Issues, if the client sets bindings.tickets, its mcp map also needs an entry "
+    "for the confirm harness (codex or claude-native), or the lane needs "
+    "codex_review_per_role: true. A client with no bindings.tickets block needs "
+    "no entry."
 )
 _MAX_DETAIL_CHARS: Final = 500
 _NO_DOCUMENT: Final = "no document for this role"
@@ -107,12 +119,28 @@ class SessionRound:
     """What a one-turn round needs besides the prepared pass.
 
     *posts* collects what every turn of the run reported posting; the caller
-    stamps it on the final result.
+    stamps it on the final result. *ticket_errors* and *process_failures* say why
+    a pass ended as it did: one line per answer that could not read the ticket,
+    and the reason of each turn that failed as a process.
     """
 
     client: ClientConfig
     task: TicketTask
     posts: TurnLog
+    ticket_errors: list[str] = field(default_factory=list)
+    process_failures: list[str] = field(default_factory=list)
+
+    def for_one_pass(self) -> SessionRound:
+        """This round with its own empty failure lists; *posts* stays shared."""
+        return replace(self, ticket_errors=[], process_failures=[])
+
+
+class ProcessFailure(NamedTuple):
+    """How a turn failed as a process, in the per-role path's vocabulary."""
+
+    category: ExecutorFailureCategory
+    reason: str
+    detail: str
 
 
 class _Envelope(NamedTuple):
@@ -181,6 +209,11 @@ def _raw_documents(content: str | None) -> list[object]:
     return documents if isinstance(documents, list) else []
 
 
+def confirm_ticket_detail(detail: str) -> str:
+    """*detail* of a confirm that could not read the ticket, with what to allow."""
+    return f"{detail} {CONFIRM_TICKET_ACCESS_HINT}"
+
+
 def _role_name(raw: object) -> str:
     """The reviewer a raw document names, as it is safe to show."""
     name = raw.get("reviewer_role") if isinstance(raw, dict) else None
@@ -228,7 +261,13 @@ def _unparseable(raw: object, role: str, detail: str) -> ReviewerRunFailure:
     )
 
 
-def _add_document(raw: object, role: str, outcome: _Outcome, session_id: str) -> None:
+def _add_document(
+    raw: object,
+    role: str,
+    outcome: _Outcome,
+    session_id: str,
+    backend: ExecutorName,
+) -> None:
     """Parse one roster role's document into *outcome*.
 
     The document model refuses ``failed`` with findings. Such a reviewer's
@@ -247,7 +286,7 @@ def _add_document(raw: object, role: str, outcome: _Outcome, session_id: str) ->
         return
     outcome.rejected.extend(rejected)
     _persist_codex_role_document(
-        session_id=session_id, role=role, doc=document, backend="codex"
+        session_id=session_id, role=role, doc=document, backend=backend
     )
     if failed:
         outcome.failures.append(
@@ -262,7 +301,10 @@ def _add_document(raw: object, role: str, outcome: _Outcome, session_id: str) ->
 
 
 def _role_pass(
-    raw_documents: Sequence[object], roles: Sequence[str], session_id: str
+    raw_documents: Sequence[object],
+    roles: Sequence[str],
+    session_id: str,
+    backend: ExecutorName,
 ) -> _Outcome:
     """Every raw document parsed alone; a role without one is a failure."""
     outcome = _Outcome()
@@ -277,7 +319,7 @@ def _role_pass(
             outcome.failures.append(_unparseable(raw, name, detail))
         else:
             seen.add(name)
-            _add_document(raw, name, outcome, session_id)
+            _add_document(raw, name, outcome, session_id, backend)
     outcome.failures.extend(
         ReviewerRunFailure(
             role=role, reason=CODEX_REVIEW_UNPARSEABLE, detail=_NO_DOCUMENT
@@ -290,13 +332,12 @@ def _role_pass(
     return outcome
 
 
-def _ticket_error(outcome: _Outcome, error: str, roles: Sequence[str]) -> _Outcome:
+def _ticket_error(outcome: _Outcome, detail: str, roles: Sequence[str]) -> _Outcome:
     """*outcome* of a session that could not read the ticket.
 
-    Its documents and rejects stay. Every roster role fails with the ticket
-    error in place of its own failure, whose tally it keeps.
+    Its documents and rejects stay. Every roster role fails with *detail*, the
+    ticket error, in place of its own failure, whose tally it keeps.
     """
-    detail = _clean(f"the review session could not read the ticket: {error}")
     failures: list[ReviewerRunFailure] = []
     for role in roles:
         severities: dict[str, int] = {}
@@ -318,48 +359,75 @@ def _ticket_error(outcome: _Outcome, error: str, roles: Sequence[str]) -> _Outco
     )
 
 
-def _failed_turn(turns: _Turns, kept: KeptTurn) -> _Outcome:
-    """A turn that timed out or exited non-zero."""
-    category, reason, detail = _process_failure(kept.result)
-    raw = _raw_documents(kept.result.output_file_content)
-    failures = _fail_all(turns.prepared.roles, reason, detail, raw=raw)
-    return _Outcome(failures=failures, category=category)
+def judge_answer(
+    content: str | None,
+    *,
+    failed: ProcessFailure | None,
+    roles: Sequence[str],
+    reviewed_sha: str,
+    session_id: str,
+    backend: ExecutorName,
+    session_round: SessionRound,
+    worktree: Path,
+) -> _Outcome:
+    """What a turn the read-only guard accepted produced; first match wins.
 
-
-def _judge(turns: _Turns, kept: KeptTurn) -> _Outcome:
-    """What a turn the read-only guard accepted produced; first match wins."""
-    result, posts = kept.result, turns.spec.posts
-    roles, expected = turns.prepared.roles, turns.prepared.reviewed_sha
-    content = result.output_file_content
-    clean_exit = not result.timed_out and result.returncode == 0
-    if clean_exit and content is not None:
-        atomic_write_text(turns.worktree / FINDINGS_PATH, content)
+    *content* is the turn's answer whatever harness ran it, and *failed* is set
+    only when its process timed out, did not start or exited non-zero.
+    """
+    posts = session_round.posts
+    if failed is None and content is not None:
+        atomic_write_text(worktree / FINDINGS_PATH, content)
     envelope, category = _parse_codex_output(content, validator=_validate_envelope)
     error = "" if envelope is None else (envelope.report.ticket_read_error or "")
     if envelope is not None:
         ids = envelope.report.posted_comment_ids
         reason = envelope.report.post_failure_reason
-        if clean_exit and not error.strip():
+        if failed is None and not error.strip():
             posts.report(ids, reason, label="REVIEW", expected=True)
         else:
             posts.add(ids, reason)
-    if not clean_exit:
-        return _failed_turn(turns, kept)
+    if failed is not None:
+        session_round.process_failures.append(failed.reason)
+        failures = _fail_all(
+            roles, failed.reason, failed.detail, raw=_raw_documents(content)
+        )
+        return _Outcome(failures=failures, category=failed.category)
     if envelope is None:
         category = category or "schema_mismatch"
         failures = _fail_all(
             roles, _CATEGORY_TO_REASON[category], "", raw=_raw_documents(content)
         )
         return _Outcome(failures=failures, category=category)
-    if envelope.report.reviewed_sha != expected:
+    if envelope.report.reviewed_sha != reviewed_sha:
         reported = _clean(envelope.report.reviewed_sha)
-        detail = f"the turn reviewed {reported}, not {expected}"
+        detail = f"the turn reviewed {reported}, not {reviewed_sha}"
         failures = _fail_all(
             roles, CODEX_REVIEW_UNPARSEABLE, detail, raw=envelope.documents
         )
         return _Outcome(failures=failures, category="semantic_validation_failure")
-    outcome = _role_pass(envelope.documents, roles, turns.session_id)
-    return _ticket_error(outcome, error, roles) if error.strip() else outcome
+    outcome = _role_pass(envelope.documents, roles, session_id, backend)
+    if not error.strip():
+        return outcome
+    detail = _clean(f"the review session could not read the ticket: {error}")
+    session_round.ticket_errors.append(detail)
+    return _ticket_error(outcome, detail, roles)
+
+
+def _judge(turns: _Turns, kept: KeptTurn) -> _Outcome:
+    """:func:`judge_answer` of one codex turn."""
+    result = kept.result
+    clean_exit = not result.timed_out and result.returncode == 0
+    return judge_answer(
+        result.output_file_content,
+        failed=None if clean_exit else ProcessFailure(*_process_failure(result)),
+        roles=turns.prepared.roles,
+        reviewed_sha=turns.prepared.reviewed_sha,
+        session_id=turns.session_id,
+        backend="codex",
+        session_round=turns.spec,
+        worktree=turns.worktree,
+    )
 
 
 def _refused(
@@ -428,6 +496,7 @@ def _run_turn(
         ),
         shard=shard,
         shard_count=turns.total,
+        reviewer_label=CODEX_REVIEWER_LABEL,
     )
     runner = StreamKeepingRunner(relabeled(turns.runner, role=SESSION_REVIEW_ROLE))
     # One scratch dir per turn, as run_codex_roles has one per call: no output

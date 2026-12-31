@@ -232,9 +232,9 @@ class CodexDeferralCall(NamedTuple):
 def stub_file_codex_deferrals(
     monkeypatch: pytest.MonkeyPatch,
 ) -> list[CodexDeferralCall]:
-    """Record the codex lane's defer-filing calls at both call sites (#3137).
+    """Record the codex lane's defer-filing calls at every call site (#3137).
 
-    Patches the two caller bindings, not the defining module, so a test that
+    Patches the caller bindings, not the defining module, so a test that
     imports ``cw.codex_review_debt`` directly still runs the real function.
     """
     calls: list[CodexDeferralCall] = []
@@ -260,6 +260,7 @@ def stub_file_codex_deferrals(
     for target in (
         "cw.codex_loop_rounds.file_codex_deferrals",
         "cw.codex_clean_confirm.file_codex_deferrals",
+        "cw.codex_clean_ledger.file_codex_deferrals",
     ):
         monkeypatch.setattr(target, _record)
     return calls

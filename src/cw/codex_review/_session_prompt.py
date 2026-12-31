@@ -82,7 +82,13 @@ def _reviewers_step(role_files: Mapping[str, str]) -> str:
 
 
 def _posting_step(
-    ticket_id: str, client_name: str, reviewed_sha: str, *, github: bool, shard: str
+    ticket_id: str,
+    client_name: str,
+    reviewed_sha: str,
+    *,
+    github: bool,
+    shard: str,
+    reviewer_label: str,
 ) -> str:
     return (
         "## Posting\n\n"
@@ -91,7 +97,7 @@ def _posting_step(
         "worktree:\n\n"
         '```bash\nbody="$(mktemp)"\n```\n\n'
         "It starts with these lines:\n\n"
-        "```\n## Codex reviewer findings\n\n"
+        f"```\n## {reviewer_label} reviewer findings\n\n"
         "Reviewer findings before cw's ledger; not this round's verdict.\n\n"
         f"Reviewed commit: {reviewed_sha}{shard}\n```\n\n"
         "Then, for each reviewer, its status and its findings: severity, file:line, "
@@ -111,10 +117,12 @@ def render_session_prompt(
     bindings_block: str,
     shard: int,
     shard_count: int,
+    reviewer_label: str,
 ) -> str:
     """The stdin prompt of one review turn; *shard* is 1-based.
 
     An unsharded round passes 1 and 1, and its comment names no shard.
+    *reviewer_label* (``Codex``, ``Claude``) titles the findings comment.
     """
     label = f", shard {shard}/{shard_count}" if shard_count > 1 else ""
     return "\n\n".join(
@@ -125,7 +133,12 @@ def render_session_prompt(
             _ticket_step(ticket_id, client_name),
             _reviewers_step(role_files),
             _posting_step(
-                ticket_id, client_name, reviewed_sha, github=github, shard=label
+                ticket_id,
+                client_name,
+                reviewed_sha,
+                github=github,
+                shard=label,
+                reviewer_label=reviewer_label,
             ),
             "## Answer\n\n"
             "Answer with one JSON object of the provided schema: `reviewed_sha` "

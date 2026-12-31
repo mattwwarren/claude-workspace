@@ -134,7 +134,7 @@ def resolve_loop_diff_base(worktree: Path, default_branch: str) -> str:
     *default_branch* unchanged, which is the loop's behaviour before #2823, and
     logs one WARNING.
 
-    Never fetches, mirroring ``codex_clean_confirm._fork_point``: dispatch-time
+    Never fetches, mirroring ``codex_clean_ledger._fork_point``: dispatch-time
     freshness owns the tracking ref. A failing merge-base after a good probe
     raises ``CwError`` from :func:`resolve_diff_base`.
     """

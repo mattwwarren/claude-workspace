@@ -16,13 +16,13 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from cw import codex_clean_confirm
-from cw.claude_review import ClaudeRunResult
+from cw.claude_review import ClaudeRunResult, run_claude_review
 from cw.codex_clean_confirm import apply_clean_confirm
 from cw.codex_confirm_feedback import load_confirm_feedback
 from cw.codex_review import synthesize_codex_review_result
 from cw.models import ClientConfig
 from cw.models.client import ReviewConfig
+from cw.review_convergence import resolve_diff_base, verify_diff_base
 from tests._claude_review_helpers import RoleAwareClaudeRunner, review_envelope
 from tests._codex_review_helpers import _doc_json
 from tests._review_convergence_helpers import (
@@ -90,9 +90,9 @@ class _Seen:
         self.resolve: list[str] = []
         self.verify: list[str] = []
         self.review: list[dict[str, Any]] = []
-        real_resolve = codex_clean_confirm.resolve_diff_base
-        real_verify = codex_clean_confirm.verify_diff_base
-        real_review = codex_clean_confirm.run_claude_review
+        real_resolve = resolve_diff_base
+        real_verify = verify_diff_base
+        real_review = run_claude_review
 
         def _resolve(worktree: Path, branch: str, **kwargs: Any) -> str:
             self.resolve.append(branch)
@@ -106,7 +106,7 @@ class _Seen:
             self.review.append(kwargs)
             return real_review(**kwargs)
 
-        monkeypatch.setattr("cw.codex_clean_confirm.resolve_diff_base", _resolve)
+        monkeypatch.setattr("cw.codex_clean_ledger.resolve_diff_base", _resolve)
         monkeypatch.setattr("cw.codex_clean_confirm.verify_diff_base", _verify)
         monkeypatch.setattr("cw.codex_clean_confirm.run_claude_review", _review)
 

@@ -27,16 +27,14 @@ from cw.claude_review import (
     CLAUDE_BACKEND_DETAILS_PREFIX,
     ClaudeReviewRound,
     ClaudeRunResult,
+    run_claude_review,
 )
-from cw.claude_review import core as claude_review_core
 from cw.codex_clean_confirm import (
     CONFIRM_DEFER_RATIONALE,
-    LOOP_DEFER_RATIONALE,
     CleanConfirmOutcome,
-    apply_clean_confirm,
-    resume_pending_confirm,
     stop_details,
 )
+from cw.codex_clean_ledger import LOOP_DEFER_RATIONALE, _resolved_confirm
 from cw.codex_confirm_feedback import reenter_feedback
 from cw.codex_review import (
     CODEX_CONVERGENCE_LEDGER_ERROR,
@@ -46,14 +44,14 @@ from cw.codex_review import (
     CODEX_REVIEW_WORKTREE_MUTATED,
     CODEX_REVIEWER_FAILURE_DISCARDED_FINDINGS,
     CODEX_REVIEWER_LABEL,
+    _prepare_review_pass,
     make_codex_blocked,
     synthesize_codex_review_result,
 )
 from cw.dev_queue.storage import load_dev_queue
 from cw.dispatch_state import load_executor_blocked_markers
 from cw.events import read_events
-from cw.models import ClientConfig, OrchestratorEventType, QueueItemStatus
-from cw.models.client import ReviewConfig
+from cw.models import OrchestratorEventType, QueueItemStatus
 from cw.review_convergence import (
     CONFIRM_ENGINE_DEFER_RATIONALE,
     CONFIRM_ENGINE_PARK_RATIONALE,
@@ -61,6 +59,7 @@ from cw.review_convergence import (
     ConvergenceLedger,
     SettleTarget,
     converged_across_tolerated_merge,
+    decide_confirm_verdict,
     decided_finding,
     frozen_counts_from_verdict,
     load_bound_round_verdict,
@@ -70,12 +69,13 @@ from cw.review_convergence import (
     operator_settle,
     outstanding_held,
     round_verdict_path,
+    save_ledger,
     stop_summary,
     tolerance_for_client,
 )
 from cw.review_engine.constants import ENGINE_ROLE
 from cw.review_findings import has_held_findings
-from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT, SnapshotContext
+from cw.ticket_snapshot import SnapshotContext
 from tests._claude_review_helpers import (
     RoleAwareClaudeRunner,
     error_envelope,
@@ -103,6 +103,18 @@ from tests._review_convergence_helpers import (
     structurally_invalid_doc_json,
     write_ledger,
 )
+from tests._shared.clean_confirm_gate import (
+    _apply,
+    _awaiting_at,
+    _client,
+    _codex,
+    _codex_ledger,
+    _head,
+    _ledger,
+    _resume,
+    confirm_repo,
+    patch_confirm_claude_on_path,
+)
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.review_builders import (
     _EVIDENCE_GAP,
@@ -119,7 +131,7 @@ if TYPE_CHECKING:
     from cw.auto_dev_result import Blocker
     from cw.codex_clean_confirm import _Gate
     from cw.models import OrchestratorEvent
-    from cw.review_convergence import ConfirmBackend, RoundFinding
+    from cw.review_convergence import ConfirmBackend
     from cw.review_findings import Finding, ReviewVerdict
 
 _MUST_FIX_SUMMARY = "feature constant is wrong"
@@ -128,59 +140,12 @@ _SHOULD_FIX_SUMMARY = "feature constant needs a name"
 
 @pytest.fixture(autouse=True)
 def _claude_on_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("cw.codex_clean_confirm._which_claude", lambda: "/x/claude")
+    patch_confirm_claude_on_path(monkeypatch)
 
 
 @pytest.fixture
 def wt(make_git_repo_with_origin: Callable[..., tuple[Path, Path]]) -> Path:
-    worktree, _origin = make_git_repo_with_origin("clean-confirm")
-    return worktree
-
-
-def _head(wt: Path) -> str:
-    return git_in(wt, "rev-parse", "HEAD")
-
-
-def _client(
-    wt: Path,
-    *,
-    convergence: str = "clean",
-    confirm: ConfirmBackend | None = None,
-    max_cycles: int | None = None,
-    default_branch: str = "main",
-    tolerated: tuple[str, ...] = (),
-) -> ClientConfig:
-    return ClientConfig(
-        name="test",
-        workspace_path=wt,
-        default_branch=default_branch,
-        review=ReviewConfig.model_validate(
-            {
-                "convergence": convergence,
-                "confirm_backend": confirm,
-                "max_cycles": max_cycles,
-                "tolerated_worktree_paths": list(tolerated),
-            }
-        ),
-    )
-
-
-def _codex(wt: Path, *, sha: str | None = None) -> tuple[AutoDevResult, ReviewVerdict]:
-    """A clean codex result and verdict at HEAD, as the fix loop returns them."""
-    result, verdict = synthesize_codex_review_result(
-        task=_task(),
-        worktree=wt,
-        documents=[_make_reviewer_doc(reviewer_role="Code Quality Reviewer")],
-        failures=[],
-        diff=_make_diff("x = 1", files={"feature.py": [1]}),
-        reviewed_sha=sha or _head(wt),
-        session_id="s-codex",
-        default_branch="main",
-        fix_loop_enabled=True,
-    )
-    assert result.blocker is None
-    assert verdict is not None
-    return result, verdict
+    return confirm_repo(make_git_repo_with_origin)
 
 
 def _clean_role(role: str) -> ClaudeRunResult:
@@ -249,73 +214,6 @@ def _discarding_role(_role: str) -> ClaudeRunResult:
     return ClaudeRunResult(
         0, review_envelope(structurally_invalid_doc_json("MUST_FIX")), ""
     )
-
-
-def _apply(
-    wt: Path,
-    client: ClientConfig,
-    runner: RoleAwareClaudeRunner,
-    *,
-    codex: tuple[AutoDevResult, ReviewVerdict | None] | None = None,
-    deadline: float | None = None,
-    snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
-) -> CleanConfirmOutcome:
-    result, verdict = codex if codex is not None else _codex(wt)
-    return apply_clean_confirm(
-        task=_task(),
-        worktree=wt,
-        client=client,
-        sid="sid-1",
-        runner=runner,
-        deadline=deadline,
-        result=result,
-        verdict=verdict,
-        snapshots=snapshots,
-    )
-
-
-def _resume(
-    wt: Path,
-    client: ClientConfig,
-    runner: RoleAwareClaudeRunner,
-    snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
-) -> CleanConfirmOutcome | None:
-    return resume_pending_confirm(
-        task=_task(),
-        worktree=wt,
-        client=client,
-        sid="sid-1",
-        runner=runner,
-        deadline=None,
-        snapshots=snapshots,
-    )
-
-
-def _ledger(wt: Path) -> ConvergenceLedger:
-    ledger = load_ledger(wt / LEDGER_RELATIVE_PATH)
-    assert ledger is not None
-    return ledger
-
-
-def _codex_ledger(
-    wt: Path, *rounds: tuple[str, list[RoundFinding]], max_cycles: int = 8
-) -> ConvergenceLedger:
-    """A codex-lane ledger for this ticket and fork point, via the real engine."""
-    ledger = fresh_ledger(
-        confirm=None,
-        loop_backend="codex",
-        fork_point=live_merge_base(wt),
-        max_cycles=max_cycles,
-    )
-    for sha, findings in rounds:
-        ledger, _ = record(ledger, *findings, sha=sha, backend="codex")
-    return ledger
-
-
-def _awaiting_at(wt: Path, sha: str) -> ConvergenceLedger:
-    ledger = _codex_ledger(wt, (sha, []))
-    assert ledger.status == "awaiting_confirm"
-    return ledger
 
 
 def _awaiting_at_head_with(
@@ -426,7 +324,7 @@ class TestConverge:
     def test_confirm_keeps_an_explicit_should_fix_action_blocking(
         self, wt: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        real = codex_clean_confirm.run_claude_review
+        real = run_claude_review
 
         def _explicit(**kwargs: Any) -> ClaudeReviewRound:
             round_ = real(**kwargs)
@@ -842,9 +740,7 @@ class TestLedgerStates:
         review = outcome.result.review
         assert review.rounds_run == codex[0].review.rounds_run
         assert review.rounds_run != len(foreign.rounds)
-        assert (
-            review.confirm_backend == codex_clean_confirm._resolved_confirm(client).name
-        )
+        assert review.confirm_backend == _resolved_confirm(client).name
         assert review.confirm_backend != foreign.confirm_backend
         assert not any(
             line.startswith("review_round_")
@@ -1020,7 +916,7 @@ class TestResume:
             msg = "disk full"
             raise OSError(msg)
 
-        monkeypatch.setattr("cw.codex_clean_confirm.save_ledger", _fail)
+        monkeypatch.setattr("cw.codex_clean_ledger.save_ledger", _fail)
         outcome = _resume(wt, _client(wt), RoleAwareClaudeRunner(_clean_role))
         assert outcome is not None
         assert outcome.result.blocker is not None
@@ -1646,6 +1542,18 @@ class TestMustFix:
 # ---------------------------------------------------------------------------
 
 
+def _recording_kwarg[**P, R](
+    real: Callable[P, R], name: str, seen: list[object]
+) -> Callable[P, R]:
+    """*real*, recording the keyword argument *name* of each call in *seen*."""
+
+    def _spy(*args: P.args, **kwargs: P.kwargs) -> R:
+        seen.append(kwargs[name])
+        return real(*args, **kwargs)
+
+    return _spy
+
+
 def _assert_ledger_error(
     outcome: CleanConfirmOutcome, codex: tuple[AutoDevResult, ReviewVerdict]
 ) -> None:
@@ -1669,13 +1577,15 @@ class TestBookkeeping:
             msg = "disk full"
             raise OSError(msg)
 
-        monkeypatch.setattr("cw.codex_clean_confirm.save_ledger", _fail)
+        monkeypatch.setattr("cw.codex_clean_ledger.save_ledger", _fail)
         codex = _codex(wt)
         outcome = _apply(
             wt, _client(wt), RoleAwareClaudeRunner(_clean_role), codex=codex
         )
         _assert_ledger_error(outcome, codex)
-        assert "OSError: disk full" in (outcome.result.blocker.details or "")
+        blocker = outcome.result.blocker
+        assert blocker is not None
+        assert "OSError: disk full" in (blocker.details or "")
         assert outcome.result.review.rounds_run is None
 
     @staticmethod
@@ -1738,12 +1648,14 @@ class TestBookkeeping:
         real = codex_clean_confirm._finish
         calls: list[int] = []
 
-        def _finish_once_fails(*args: object, **kwargs: object) -> AutoDevResult:
+        def _finish_once_fails(
+            gate: _Gate, result: AutoDevResult, *, park: bool
+        ) -> AutoDevResult:
             calls.append(1)
             if len(calls) == 1:
                 msg = "finalize failed"
                 raise ValueError(msg)
-            return real(*args, **kwargs)
+            return real(gate, result, park=park)
 
         monkeypatch.setattr("cw.codex_clean_confirm._finish", _finish_once_fails)
         write_ledger(wt, _awaiting_at(wt, _head(wt)))
@@ -1775,7 +1687,9 @@ class TestBookkeeping:
             codex=codex,
         )
         _assert_ledger_error(outcome, codex)
-        details = outcome.result.blocker.details or ""
+        blocker = outcome.result.blocker
+        assert blocker is not None
+        details = blocker.details or ""
         assert "merge-base" in details
         assert "origin/no-such-branch" in details
 
@@ -1794,15 +1708,10 @@ class TestSnapshotContextReachesTheConfirmPass:
     _CTX = SnapshotContext(operator_ids=("op",), operator_login="op", github=False)
 
     @staticmethod
-    def _spy_prepare(monkeypatch: pytest.MonkeyPatch) -> list[SnapshotContext]:
-        real = claude_review_core._prepare_review_pass
-        seen: list[SnapshotContext] = []
-
-        def _spy(*args: object, **kwargs: Any) -> object:
-            seen.append(kwargs["snapshots"])
-            return real(*args, **kwargs)
-
-        monkeypatch.setattr("cw.claude_review.core._prepare_review_pass", _spy)
+    def _spy_prepare(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+        seen: list[object] = []
+        spy = _recording_kwarg(_prepare_review_pass, "snapshots", seen)
+        monkeypatch.setattr("cw.claude_review.core._prepare_review_pass", spy)
         return seen
 
     def test_apply_clean_confirm_passes_the_context_through(
@@ -1835,14 +1744,9 @@ class TestToleratedPaths:
 
     @staticmethod
     def _spy_tolerated(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-        real = codex_clean_confirm.run_claude_review
         seen: list[object] = []
-
-        def _spy(**kwargs: object) -> object:
-            seen.append(kwargs["tolerated"])
-            return real(**kwargs)
-
-        monkeypatch.setattr("cw.codex_clean_confirm.run_claude_review", _spy)
+        spy = _recording_kwarg(run_claude_review, "tolerated", seen)
+        monkeypatch.setattr("cw.codex_clean_confirm.run_claude_review", spy)
         return seen
 
     def test_the_confirm_round_passes_the_client_tolerated_paths(
@@ -1871,14 +1775,9 @@ class TestDiffBasePin:
 
     @staticmethod
     def _spy_base_refs(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-        real = codex_clean_confirm.run_claude_review
         seen: list[object] = []
-
-        def _spy(**kwargs: object) -> object:
-            seen.append(kwargs["base_ref"])
-            return real(**kwargs)
-
-        monkeypatch.setattr("cw.codex_clean_confirm.run_claude_review", _spy)
+        spy = _recording_kwarg(run_claude_review, "base_ref", seen)
+        monkeypatch.setattr("cw.codex_clean_confirm.run_claude_review", spy)
         return seen
 
     def test_the_confirm_diffs_from_the_pin_after_a_merge_of_main(
@@ -1927,13 +1826,14 @@ class TestDiffBasePin:
         path = write_ledger(wt, pinned)
         before = path.read_text(encoding="utf-8")
         saves: list[object] = []
-        real = codex_clean_confirm.save_ledger
+        real = save_ledger
 
         def _counting(path: Path, ledger: ConvergenceLedger) -> None:
             saves.append(path)
             real(path, ledger)
 
         monkeypatch.setattr("cw.codex_clean_confirm.save_ledger", _counting)
+        monkeypatch.setattr("cw.codex_clean_ledger.save_ledger", _counting)
 
         _resume(wt, _client(wt), RoleAwareClaudeRunner(_timeout_role))
 
@@ -1999,12 +1899,12 @@ class TestParkFinalizationFailure:
         real = codex_clean_confirm._finish
         calls: list[int] = []
 
-        def _finish(*args: object, **kwargs: object) -> AutoDevResult:
+        def _finish(gate: _Gate, result: AutoDevResult, *, park: bool) -> AutoDevResult:
             calls.append(1)
             if len(calls) == 1:
                 msg = "friction could not be merged"
                 raise ValueError(msg)
-            return real(*args, **kwargs)
+            return real(gate, result, park=park)
 
         monkeypatch.setattr("cw.codex_clean_confirm._finish", _finish)
         return calls
@@ -2037,7 +1937,7 @@ class TestParkFinalizationFailure:
             msg = "disk full"
             raise OSError(msg)
 
-        monkeypatch.setattr("cw.codex_clean_confirm.save_ledger", _fail_save)
+        monkeypatch.setattr("cw.codex_clean_ledger.save_ledger", _fail_save)
         self._fail_first_finish(monkeypatch)
         outcome = _resume(wt, _client(wt), RoleAwareClaudeRunner(_clean_role))
         assert outcome is not None
@@ -2254,8 +2154,8 @@ class TestEngineConfirmOutcomes:
 
         blocker = outcome.result.blocker
         assert blocker is not None
-        assert blocker.reason == REVIEW_CONFIRM_MUST_FIX_BLOCKER_REASON
         assert blocker.reason != CODEX_MUST_FIX_FINDINGS
+        assert blocker.reason == REVIEW_CONFIRM_MUST_FIX_BLOCKER_REASON
         assert blocker.retry_eligible is False
         assert blocker.details.startswith(
             CLAUDE_BACKEND_DETAILS_PREFIX + "## Claude Review Verdict"
@@ -2345,7 +2245,7 @@ class TestPersistedConfirmVerdict:
     def _claude_verdict(monkeypatch: pytest.MonkeyPatch) -> list[ReviewVerdict]:
         """Capture the raw Claude verdict handed to ``decide_confirm_verdict``."""
         seen: list[ReviewVerdict] = []
-        real = codex_clean_confirm.decide_confirm_verdict
+        real = decide_confirm_verdict
 
         def _spy(
             verdict: ReviewVerdict, ledger: ConvergenceLedger, rationale: str
@@ -2474,7 +2374,7 @@ class TestEngineDeferSettlement:
             if loop:
                 filed.append([f.fingerprint or "" for f in loop])
 
-        monkeypatch.setattr("cw.codex_clean_confirm.file_codex_deferrals", _spy)
+        monkeypatch.setattr("cw.codex_clean_ledger.file_codex_deferrals", _spy)
         _seed_review_row(_task().ticket_id, "test", status=QueueItemStatus.RUNNING)
         codex = _engine_codex_with(
             wt,
@@ -2502,12 +2402,17 @@ class TestEngineDeferSettlement:
         self, wt: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         filed: list[object] = []
-        monkeypatch.setattr(
-            "cw.codex_clean_confirm.file_codex_deferrals",
-            lambda **kwargs: filed.append(
-                [f for f in kwargs["findings"] if f.rationale == LOOP_DEFER_RATIONALE]
-            ),
-        )
+        for module in ("codex_clean_confirm", "codex_clean_ledger"):
+            monkeypatch.setattr(
+                f"cw.{module}.file_codex_deferrals",
+                lambda **kwargs: filed.append(
+                    [
+                        f
+                        for f in kwargs["findings"]
+                        if f.rationale == LOOP_DEFER_RATIONALE
+                    ]
+                ),
+            )
         _seed_review_row(_task().ticket_id, "test", status=QueueItemStatus.RUNNING)
         codex = _engine_codex_with(
             wt, _engine_should_fix("cover it", "fp-c", "coverage.untested-branch")
