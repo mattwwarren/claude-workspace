@@ -72,6 +72,16 @@ def is_node_id(value: str) -> bool:
     return _NODE_ID.fullmatch(value) is not None
 
 
+def reported_claims(posted: Sequence[str]) -> tuple[frozenset[str], bool]:
+    """Reported ids not read from a row, as claims: the ids, and whether they hold.
+
+    Like a row's claims they only restrict, and one that is not a node id holds
+    comment grants under the GitHub rules.
+    """
+    ids = normalize_posted_comment_ids(list(posted))
+    return frozenset(ids), any(not is_node_id(value) for value in ids)
+
+
 def unresolved_claims(task: TicketTask) -> tuple[str, ...]:
     """The claims not in node-id form that no lookup has settled yet."""
     return tuple(

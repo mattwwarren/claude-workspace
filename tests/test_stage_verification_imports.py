@@ -111,6 +111,7 @@ _REMAINING_CODEX_MODULES = {
         "__init__",
         "_argv",
         "_decisions",
+        "_draft_store",
         "_exits",
         "_ledger_review",
         "_plan_record",
@@ -129,6 +130,7 @@ _REMAINING_CODEX_MODULES = {
         "_stations",
         "_text_turn",
         "_tracker",
+        "_turn_io",
     },
 }
 

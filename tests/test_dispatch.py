@@ -5408,7 +5408,7 @@ class TestDispatchCodexCapabilityGate:
             _counting_probe,
         )
         monkeypatch.setattr(
-            "cw.dispatch.claim.preflight_reach.resolve_executor_config",
+            "cw.executor._resolve.resolve_executor_config",
             lambda *_a, **_k: StageExecutorConfig(backend=CODEX_BACKEND),
         )
 
@@ -5473,7 +5473,7 @@ class TestDispatchCodexCapabilityGate:
             ),
         )
         monkeypatch.setattr(
-            "cw.dispatch.claim.preflight_reach.resolve_executor_config",
+            "cw.executor._resolve.resolve_executor_config",
             lambda *_a, **_k: StageExecutorConfig(backend=CODEX_BACKEND),
         )
 
@@ -5521,7 +5521,7 @@ class TestDispatchCodexCapabilityGate:
         from cw.executor import CODEX_VERSION_UNKNOWN, CodexCapabilityDiagnosis
 
         monkeypatch.setattr(
-            "cw.dispatch.claim.preflight_reach.resolve_executor_config",
+            "cw.executor._resolve.resolve_executor_config",
             lambda *_a, **_k: StageExecutorConfig(backend=CODEX_BACKEND),
         )
 
@@ -10959,7 +10959,7 @@ class TestParkPreSpawnDuplicateRunning:
             ),
         )
         monkeypatch.setattr(
-            "cw.dispatch.claim.preflight_reach.resolve_executor_config",
+            "cw.executor._resolve.resolve_executor_config",
             lambda *_a, **_k: StageExecutorConfig(backend=CODEX_BACKEND),
         )
         _worktree, row_a, row_b = _seed_duplicate_running_rows(sample_client_config)

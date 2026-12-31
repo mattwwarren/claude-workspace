@@ -15,8 +15,6 @@ The codex PLAN stations call this module around the Plan Reviewer:
   did not attribute an answer to is recorded ``open`` instead (#4256).
 - :func:`record_revision_disputes` records one revise turn's disputes and the
   ids it was asked to fix.
-- :func:`advisory_failure_lines` renders an advisory run's failure tokens for
-  the park comment.
 
 It never imports ``cw.codex_plan._exits``: the exits and the round loop both
 sit above it. Logs carry ids and exception classes only, never finding text.
@@ -25,7 +23,7 @@ sit above it. Logs carry ids and exception classes only, never finding text.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 from cw.auto_dev_result.schema._vocab import (
     PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
@@ -54,14 +52,13 @@ from cw.plan_review import (
     PLAN_DECISION_UNATTRIBUTED_PREFIX,
     PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX,
     PLAN_LEDGER_NOT_RECORDED_PREFIX,
-    PLAN_STATION_WRITE_RESTORED_PREFIX,
     PLAN_STATUS_IGNORED_PREFIX,
     kept_disputes,
 )
 from cw.plan_review import _view as view
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Sequence
 
     from cw.codex_plan._result import FindingDispute
     from cw.codex_plan._run import _Run
@@ -114,51 +111,6 @@ def reviewer_context(run: _Run, plan_text: str) -> str:
     return view.reviewer_context(ledger, plan_text, binding_resolutions(run))
 
 
-def open_finding_lines(run: _Run, *, exclude: Collection[str] = ()) -> list[str]:
-    """One line per open ledger finding, for a park comment; ``[]`` unreadable.
-
-    *exclude* names ids the comment already lists (a decision park's items).
-    """
-    try:
-        ledger = current_ledger(run.client, run.task.ticket_id)
-    except (LedgerError, OSError):
-        return []
-    return view.open_finding_lines(ledger, exclude=exclude)
-
-
-#: The tokens a park comment lists under ``### Advisory run failures`` (#4397).
-_ADVISORY_FAILURE_PREFIXES: Final = (
-    PLAN_LEDGER_NOT_RECORDED_PREFIX,
-    PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX,
-    ADVISORY_UNUSABLE_PREFIX,
-    PLAN_STATION_WRITE_RESTORED_PREFIX,
-)
-#: What the operator does about a reverted write. The guard cannot tell the
-#: station's write from an edit someone else made during the turn.
-_RECOVER_WRITE: Final = (
-    " (the write was reverted, along with any other edit made during the turn;"
-    " run `cw event tail --type read_only_role.refused` for the pinned ref and"
-    " recover anything worth keeping from it)"
-)
-
-
-def advisory_failure_lines(tokens: Sequence[str]) -> list[str]:
-    """The park comment's failure lines for one advisory run's friction *tokens*.
-
-    Every other token of the run (a delta downgrade, for one) is left out.
-    """
-    return [
-        f"- {token}"
-        + (
-            _RECOVER_WRITE
-            if token.startswith(PLAN_STATION_WRITE_RESTORED_PREFIX)
-            else ""
-        )
-        for token in tokens
-        if token.startswith(_ADVISORY_FAILURE_PREFIXES)
-    ]
-
-
 def _record(
     run: _Run, plan_text: str, stations: StationsOutcome, *, binding: bool
 ) -> tuple[PlanLedger, PlanLedger, tuple[str, ...]]:
@@ -198,7 +150,10 @@ def _record(
 def _deadlock_block(run: _Run, ledger: PlanLedger, decisions: str) -> StationBlock:
     return StationBlock(
         PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
-        view.deadlock_details(ledger, resolve_command(run), decisions),
+        # This lane posts no comment about a deadlock: the blocker carries it.
+        view.deadlock_details(
+            ledger, resolve_command(run), decisions, with_evidence=True
+        ),
         retry_eligible=False,
         role=PLAN_REVIEWER,
         must_fix=view.deadlock_entries(ledger),
@@ -338,11 +293,9 @@ def record_revision_disputes(
 
 
 __all__ = [
-    "advisory_failure_lines",
     "binding_resolutions",
     "ledger_verdict",
     "not_recorded",
-    "open_finding_lines",
     "record_revision_disputes",
     "resolve_command",
     "reviewer_context",

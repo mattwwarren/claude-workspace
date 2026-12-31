@@ -16,8 +16,6 @@ from click.testing import CliRunner
 
 from cw.cli import main
 from cw.cli.dev_queue import plan_ledger as plan_ledger_cli
-from cw.codex_plan._revise import render_blocking_findings
-from cw.codex_plan._stations import StationBlock
 from cw.events import read_events
 from cw.gh.issues import BLOCKING_FINDINGS_HEADER
 from cw.models import OrchestratorEventType, Stage
@@ -419,15 +417,8 @@ def test_record_prints_the_verdict_and_writes_the_comment(
     assert BLOCKING_FINDINGS_HEADER not in text.splitlines()
     stored = read_ledger(queue_row())
     assert stored is not None
-    lines = tuple(line for line in text.splitlines() if line.startswith("- "))
-    block = StationBlock(
-        reason="plan_review_findings",
-        details="",
-        role=_ROLE,
-        must_fix=lines,
-        retry_eligible=False,
-    )
-    assert f"{BLOCKING_FINDINGS_HEADER}\n\n{text}" == render_blocking_findings([block])
+    lines = [line for line in text.splitlines() if line.startswith("- ")]
+    assert text == f"### {_ROLE} — MUST_FIX\n\n" + "\n".join(lines) + "\n"
 
 
 def test_an_unmapped_gap_records_a_downgrade_without_a_blocking_comment(

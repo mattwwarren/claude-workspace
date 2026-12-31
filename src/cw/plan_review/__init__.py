@@ -37,12 +37,14 @@ from cw.plan_review._decisions import (
     decision_item_id,
     decision_items,
     decision_park_heading,
+    names_item,
     parse_item_id,
     parse_time,
     source_times,
 )
 from cw.plan_review._friction import (
     ADVISORY_UNUSABLE_PREFIX,
+    DECISION_PARK_UNPOSTED_PREFIX,
     PLAN_DECISION_UNATTRIBUTED_PREFIX,
     PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX,
     PLAN_DISPUTE_IGNORED_PREFIX,
@@ -104,16 +106,16 @@ from cw.plan_review._verdict import (
     reason_of,
     render_blocking_comment,
     render_blocking_sections,
-    render_deadlock_comment,
     render_deadlock_sections,
 )
-from cw.plan_review._view import OPEN_DECISIONS_HEADER
+from cw.plan_review._view import OPEN_DECISIONS_HEADER, resolve_command_text
 
 __all__ = [
     "ABSENCE_RULE_IDS",
     "ADVISORY_UNUSABLE_PREFIX",
     "ALT_OTHER",
     "CLAUDE_BARE_JSON_RULE",
+    "DECISION_PARK_UNPOSTED_PREFIX",
     "ITEM_ID",
     "LEGAL_REASONS",
     "MAX_PLAN_REVISIONS",
@@ -169,6 +171,7 @@ __all__ = [
     "downgrade_token",
     "kept_disputes",
     "marker_line",
+    "names_item",
     "next_action",
     "parse_item_id",
     "parse_plan_reviewer_output",
@@ -176,9 +179,9 @@ __all__ = [
     "reason_of",
     "render_blocking_comment",
     "render_blocking_sections",
-    "render_deadlock_comment",
     "render_deadlock_sections",
     "render_rule_list",
+    "resolve_command_text",
     "source_times",
     "unparsed_output_token",
 ]

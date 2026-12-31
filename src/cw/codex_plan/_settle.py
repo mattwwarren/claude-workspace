@@ -15,24 +15,43 @@ by a ``(part 1 of N)`` label: that first part is the park, counted once, and
 its continuation parts are joined into the newest park's item text. They are
 numbered in snapshot order (the tracker's chronological order, oldest first);
 the comment id breaks a tie only between comments with an equal ``created_at``.
+Parks with the same text count once, at the last one's position: a retried or
+rejected turn that posted its park twice does not move the ordinal.
+
+A decision park (#4256) has its ordinal on the plan ledger, whether or not its
+comment reached the ticket. :func:`effective_park_state` reads both, so an
+unposted decision park still numbers, shows its items and can be answered. An
+answer to one must name the exact item id: nobody could read a bare number on the
+ticket.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import groupby
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
-from cw.codex_plan._post import PARK_HEADER
+from cw.codex_plan._post import PARK_HEADER, render_decision_items
 from cw.gh.issues import unlabelled
 from cw.plan_fingerprint import settled_line
-from cw.plan_review import ITEM_ID, ROW_SETTLEMENT_PREFIX
+from cw.plan_ledger import park_items
+from cw.plan_review import (
+    ITEM_ID,
+    ROW_SETTLEMENT_PREFIX,
+    decision_items,
+    decision_park_heading,
+    names_item,
+    parse_time,
+)
 from cw.tracker_post import strip_trailing_marker
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Mapping, Sequence
+    from datetime import datetime
 
+    from cw.models.operator_resolution import OperatorResolution
+    from cw.plan_ledger import DecisionPark, PlanLedger
     from cw.plan_review import PlanSettlement
     from cw.ticket_snapshot import SnapshotComment, TicketSnapshot
 
@@ -46,10 +65,29 @@ _NUMBERED_LINE = re.compile(r"^(?P<number>[0-9]+)\. ")
 
 @dataclass(frozen=True)
 class ParkState:
-    """The park ordinal ``k`` and the newest park comment's body (``None``: none)."""
+    """The park ordinal ``k`` and the newest park comment's body (``None``: none).
+
+    It is also ``None`` when every item of a newer, unposted decision park is
+    resolved: no park with items to answer holds the number ``k``.
+    *decision_unposted* says the ledger's decision park is not on the ticket.
+    *unposted_decision_body* is its text when it is also the newest park; it then
+    equals *newest_body*. *highest* is set when an older park has a higher number
+    than the newest one: a decision park posted late keeps the number it had.
+    *ledger_numbered* says the ledger made ``ordinal`` differ from the count of
+    distinct parks on the ticket: one never reached it, or was posted late.
+    """
 
     ordinal: int
     newest_body: str | None
+    unposted_decision_body: str | None = None
+    decision_unposted: bool = False
+    highest: int = 0
+    ledger_numbered: bool = False
+
+    @property
+    def last_ordinal(self) -> int:
+        """The highest park number in use; the next park takes the one after it."""
+        return max(self.ordinal, self.highest)
 
     def item_block(self, number: int) -> str | None:
         """The numbered line ``<number>.`` and its sub-lines; ``None`` if absent."""
@@ -100,20 +138,137 @@ def _joined_park_body(
     return "\n".join(parts)
 
 
-def park_state(snapshot: TicketSnapshot | None) -> ParkState:
-    """Number the cw park comments of *snapshot*; ``k`` is the newest's number."""
+class _Park(NamedTuple):
+    """One distinct park on the ticket: when it was posted, and its whole text."""
+
+    created_at: str
+    body: str
+
+
+def _posted_by(
+    comment: SnapshotComment,
+    exclude_ids: Collection[str],
+    posted_before: datetime | None,
+) -> bool:
+    """Whether *comment* counts: not excluded, and older than *posted_before*.
+
+    Tracker times carry whole seconds, so the bound is cut to the second. A time
+    that cannot be read is no evidence that the comment is new.
+    """
+    if comment.id in exclude_ids:
+        return False
+    created = parse_time(comment.created_at)
+    if posted_before is None or created is None:
+        return True
+    return created < posted_before.replace(microsecond=0)
+
+
+def _posted_parks(
+    snapshot: TicketSnapshot | None,
+    exclude_ids: Collection[str],
+    posted_before: datetime | None,
+) -> list[_Park]:
+    """The distinct parks of *snapshot*, oldest first."""
     if snapshot is None:
-        return ParkState(ordinal=0, newest_body=None)
-    parks = [c for c in snapshot.comments if _is_park_comment(c)]
-    ordered = [
+        return []
+    heads = [
         comment
-        for _, run in groupby(parks, key=lambda c: c.created_at)
-        for comment in sorted(run, key=lambda c: c.id)
+        for comment in snapshot.comments
+        if _is_park_comment(comment) and _posted_by(comment, exclude_ids, posted_before)
     ]
-    if not ordered:
-        return ParkState(ordinal=0, newest_body=None)
-    newest = _joined_park_body(ordered[-1], snapshot.comments)
-    return ParkState(ordinal=len(ordered), newest_body=newest)
+    by_body: dict[str, _Park] = {}
+    for _, run in groupby(heads, key=lambda c: c.created_at):
+        for head in sorted(run, key=lambda c: c.id):
+            body = _joined_park_body(head, snapshot.comments)
+            # Dropped first, so a repeat moves to the last one's position.
+            by_body.pop(body, None)
+            by_body[body] = _Park(head.created_at, body)
+    return list(by_body.values())
+
+
+def _numbered(parks: Sequence[_Park]) -> ParkState:
+    return ParkState(ordinal=len(parks), newest_body=parks[-1].body if parks else None)
+
+
+def park_state(
+    snapshot: TicketSnapshot | None,
+    *,
+    exclude_ids: Collection[str] = frozenset(),
+    posted_before: datetime | None = None,
+) -> ParkState:
+    """Number the distinct park comments of *snapshot*; ``k`` is the newest's number.
+
+    *exclude_ids* and *posted_before* leave out the parks a turn posted itself.
+    """
+    return _numbered(_posted_parks(snapshot, exclude_ids, posted_before))
+
+
+def effective_park_state(
+    snapshot: TicketSnapshot | None,
+    ledger: PlanLedger | None,
+    *,
+    exclude_ids: Collection[str] = frozenset(),
+    posted_before: datetime | None = None,
+) -> ParkState:
+    """:func:`park_state`, corrected by the ledger's newest decision park.
+
+    That park keeps the ordinal the ledger gave it, so the item ids printed for it
+    stay valid whenever, or whether, it is posted. A scan park posted after the
+    decision park was recorded is numbered on from it: the posted count alone is
+    short by every decision park that never reached the ticket, and would give the
+    new park an ordinal whose items are already settled.
+    """
+    parks = _posted_parks(snapshot, exclude_ids, posted_before)
+    state = _ledger_corrected(parks, ledger)
+    return replace(state, ledger_numbered=state.ordinal != len(parks))
+
+
+def _ledger_corrected(parks: Sequence[_Park], ledger: PlanLedger | None) -> ParkState:
+    """The state of the posted *parks* under *ledger*'s newest decision park."""
+    base = _numbered(parks)
+    decision = ledger.decision_park if ledger is not None else None
+    if ledger is None or decision is None:
+        return base
+    heading = decision_park_heading(decision.ordinal)
+    others = [park for park in parks if heading not in park.body.splitlines()]
+    times = [parse_time(park.created_at) for park in others]
+    later = sum(at is not None and at > decision.parked_at for at in times)
+    if base.newest_body is not None and heading in base.newest_body.splitlines():
+        highest = max(base.ordinal, decision.ordinal + later)
+        return ParkState(
+            decision.ordinal,
+            base.newest_body,
+            highest=highest if highest > decision.ordinal else 0,
+        )
+    if len(others) < len(parks):
+        return ParkState(decision.ordinal + later, base.newest_body)
+    return _not_on_ticket(base, ledger, decision, later)
+
+
+def _not_on_ticket(
+    base: ParkState, ledger: PlanLedger, decision: DecisionPark, later: int
+) -> ParkState:
+    """The state under a *decision* park that no posted park is a copy of.
+
+    *later* counts the parks posted since it was recorded.
+    """
+    park = park_items(ledger, decision)
+    if park.missing:
+        return base
+    if park.answered:
+        # Answered: nothing to show, but the ordinal never goes back. An older
+        # posted park's items must not pass for this ordinal's.
+        newest = base.newest_body if later else None
+        return ParkState(decision.ordinal + later, newest)
+    if later:
+        return ParkState(
+            decision.ordinal + later, base.newest_body, decision_unposted=True
+        )
+    items = decision_items(park.records)
+    body = render_decision_items(items, decision.ordinal)
+    return ParkState(
+        decision.ordinal, body, unposted_decision_body=body, decision_unposted=True
+    )
 
 
 @dataclass(frozen=True)
@@ -178,7 +333,7 @@ def _context_rejection(
     match: re.Match[str],
     park: ParkState,
     settled_ids: Collection[str],
-    sources: Collection[str],
+    sources: Mapping[str, str],
 ) -> str | None:
     """Why *claim* fails against the park comment, the draft or the sources."""
     block = park.item_block(int(match.group("number")))
@@ -191,6 +346,10 @@ def _context_rejection(
         return "already settled"
     if claim.source not in sources:
         return "unknown source"
+    if park.unposted_decision_body is not None and not names_item(
+        sources[claim.source], claim.item_id
+    ):
+        return "the park is not on the ticket and the source does not name the item id"
     return None
 
 
@@ -198,7 +357,7 @@ def _rejection(
     claim: PlanSettlement,
     park: ParkState,
     settled_ids: Collection[str],
-    sources: Collection[str],
+    sources: Mapping[str, str],
 ) -> str | None:
     """Why *claim* is unmappable, or ``None`` when cw accepts it."""
     if park.ordinal == 0:
@@ -211,22 +370,35 @@ def _rejection(
     )
 
 
+def settlement_sources(
+    resolutions: Sequence[OperatorResolution],
+    comments: Sequence[Mapping[str, object]],
+) -> dict[str, str]:
+    """Each source a settlement may name, with its text: ``row:<round>`` or a comment.
+
+    *comments* are the binding resolutions comments the round observed.
+    """
+    sources = {f"{ROW_SETTLEMENT_PREFIX}{r.round}": r.text for r in resolutions}
+    for comment in comments:
+        body = comment.get("body")
+        sources[str(comment["id"])] = body if isinstance(body, str) else ""
+    return sources
+
+
 def validate_settlements(
     claims: Sequence[PlanSettlement],
     *,
     park: ParkState,
     settled: Sequence[str],
-    comment_ids: Collection[str],
-    row_rounds: Collection[int],
+    sources: Mapping[str, str],
 ) -> SettleOutcome:
     """Accept the claims cw can verify; the rest are unmappable.
 
-    *settled* is the draft's existing ``<item id>: <token>`` entries,
-    *comment_ids* the binding resolutions comments the round observed and
-    *row_rounds* the row resolutions' ``round`` values (``row:<round>``).
-    A claim repeating an id accepted earlier in the same turn is rejected.
+    *settled* is the draft's existing ``<item id>: <token>`` entries and
+    *sources* the texts a claim may name (:func:`settlement_sources`). The text
+    is read only against an unposted decision park. A claim repeating an id
+    accepted earlier in the same turn is rejected.
     """
-    sources = {*comment_ids, *(f"{ROW_SETTLEMENT_PREFIX}{n}" for n in row_rounds)}
     seen = _settled_ids(settled)
     accepted: list[PlanSettlement] = []
     rejected: list[tuple[PlanSettlement, str]] = []
@@ -257,7 +429,9 @@ __all__ = [
     "DEFERRED_STUB",
     "ParkState",
     "SettleOutcome",
+    "effective_park_state",
     "park_state",
+    "settlement_sources",
     "unresolved_stubs",
     "validate_settlements",
 ]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +25,7 @@ from cw.codex_plan._prompt import (
     command_docs_root,
     prefetch_ticket,
     render_plan_prompt,
+    render_posting_section,
     render_ticket_text,
     ticket_text_from_snapshot,
 )
@@ -46,6 +48,7 @@ from cw.plan_fingerprint import (
     LeadingBlock,
     render_leading_block,
 )
+from cw.plan_review import decision_park_heading
 from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
 from cw.ticket_snapshot import record_snapshot
 from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
@@ -84,6 +87,9 @@ _TICKET = "4242"
 _BLOCK = render_bindings_block(bindings_github_cli(), Harness.CODEX, ticket_id=_TICKET)
 
 
+_POSTING = render_posting_section(_TICKET, "acme", plan_only=False, github=True)
+
+
 def _prefetch(
     cwd: Path, *, claimed: tuple[str, ...] = (), held: bool = False
 ) -> prompt_module.TicketText | None:
@@ -100,18 +106,20 @@ def _snapshot_text(
 
 def _render(
     *,
-    ticket: prompt_module.TicketText | None = None,
     resume: ResumeDraft | None = None,
     facts: ResumeFacts | None = None,
+    claimed: tuple[str, ...] = (),
     resolutions: str | None = None,
 ) -> str:
     return render_plan_prompt(
         ticket_id=_TICKET,
+        client_name="acme",
         docs_root=_COMMANDS_ROOT,
-        ticket=ticket,
         resume=resume,
         bindings_block=_BLOCK,
+        github=True,
         facts=facts,
+        claimed_ids=frozenset(claimed),
         resolutions_section=resolutions,
     )
 
@@ -221,7 +229,7 @@ class TestRender:
         contract = render_stage_prompt(
             "plan", CODEX_BACKEND, docs_root=_COMMANDS_ROOT, ticket_id=_TICKET
         )
-        assert text == contract + "\n" + _BLOCK
+        assert text == f"{contract}\n{_POSTING}\n{_BLOCK}"
         preamble = text.splitlines()[0]
         assert f"ticket {_TICKET}" in preamble
         assert "<ticket-id>" not in preamble
@@ -238,15 +246,64 @@ class TestRender:
         assert "lines_actual null" in _PLAN_CODEX_ADDENDUM
 
     def test_injected_sections_follow_the_addendum(self) -> None:
-        ticket = render_ticket_text("Body with Agent tool phrase", [])
-        text = _render(ticket=ticket, resume=_resume())
-        addendum_at = text.index(_PLAN_CODEX_ADDENDUM.splitlines()[0])
-        ticket_at = text.index(f"=== BEGIN CW-INJECTED: {TICKET_SECTION} ===")
-        resume_at = text.index(f"=== BEGIN CW-INJECTED: {RESUME_SECTION} ===")
-        assert addendum_at < ticket_at < resume_at
-        assert f"=== END CW-INJECTED: {TICKET_SECTION} ===" in text
-        # The denylist guards the contract, not operator-written ticket data.
+        draft = _resume("## Summary\n\nDraft with Agent tool phrase\n")
+        text = _render(resume=draft, resolutions="R1: BOUND", claimed=("IC_1",))
+        order = [
+            _PLAN_CODEX_ADDENDUM.splitlines()[0],
+            '- "IC_1"',
+            f"=== BEGIN CW-INJECTED: {RESOLUTIONS_SECTION} ===",
+            f"=== BEGIN CW-INJECTED: {RESUME_SECTION} ===",
+            "## Posting",
+            BINDINGS_BEGIN,
+        ]
+        positions = [text.index(needle) for needle in order]
+        assert positions == sorted(positions), positions
+        # The denylist guards the contract, not the draft's own data.
         assert "Agent tool" in text
+
+    def test_the_grants_rule_excepts_a_binding_trust_report_entry(self) -> None:
+        """#4601: a literal needle, so the constant cannot be reworded unseen."""
+        section = _resolutions_section(_render(resolutions="R1: BOUND"))
+        rule = " ".join(section.split())
+        assert "trust report marks binding: true" in rule
+
+    def test_the_turn_reads_the_ticket_itself(self) -> None:
+        """#4601: cw injects no ticket text, and lists the reported ids."""
+        assert TICKET_SECTION not in _render().split(_PLAN_CODEX_ADDENDUM)[-1]
+        assert "counts as agent analysis for grants" in _render(claimed=("IC_1",))
+
+    def test_the_posting_section_renders_then_posts(self) -> None:
+        assert f'cw plan-comment {_TICKET} -c acme > "$body"' in _POSTING
+        assert "--plan-only" not in _POSTING
+        assert "cw post-comment" in _POSTING
+        assert "Post nothing when your status is blocked or no_op" in _POSTING
+        revision = render_posting_section(_TICKET, "acme", plan_only=True, github=True)
+        assert f'cw plan-comment {_TICKET} -c acme --plan-only > "$body"' in revision
+
+    def test_an_unposted_park_is_printed_with_the_rule_that_answers_name_it(
+        self,
+    ) -> None:
+        park = f"1. Which store?\n\n{decision_park_heading(2)}"
+        text = _render(
+            resume=_resume(), facts=ResumeFacts(park_ordinal=2, unposted_park=park)
+        )
+        section = text.split(f"BEGIN CW-INJECTED: {RESUME_SECTION}")[1]
+        assert park in section
+        assert "only when it names the item id: R2.A1\n\n" in section
+        without = _render(resume=_resume(), facts=ResumeFacts(park_ordinal=2))
+        assert decision_park_heading(2) not in without
+
+    def test_a_ledger_numbered_park_says_its_ordinal_stands(self) -> None:
+        marker = f"BEGIN CW-INJECTED: {RESUME_SECTION}"
+        facts = ResumeFacts(park_ordinal=3, ledger_numbered=True)
+        section = _render(resume=_resume(), facts=facts).split(marker)[1]
+        assert (
+            "park ordinal: 3 (settlement item ids: R3.A<n>/R3.P<n>)\n"
+            "cw numbered this park from its plan ledger: "
+        ) in section
+        assert "this ordinal stands whatever the ticket's" in section
+        plain = _render(resume=_resume(), facts=ResumeFacts(park_ordinal=3))
+        assert "cw numbered this park" not in plain.split(marker)[1]
 
     def test_addendum_says_cw_runs_the_stations(self) -> None:
         assert "no sub-session" in _PLAN_CODEX_ADDENDUM
@@ -309,10 +366,11 @@ class TestRender:
         with pytest.raises(RenderError):
             render_plan_prompt(
                 ticket_id=_TICKET,
+                client_name="acme",
                 docs_root=tmp_path,
-                ticket=None,
                 resume=None,
                 bindings_block=_BLOCK,
+                github=True,
             )
 
 
@@ -562,7 +620,7 @@ class TestReportedCommentLabels:
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")
-def test_the_plan_turn_labels_a_claimed_comment(
+def test_the_plan_turn_is_told_a_claimed_comment(
     harness: Callable[..., PlanHarness],
 ) -> None:
     """#4598: the row's reported ids reach the PLAN prompt."""
@@ -578,7 +636,8 @@ def test_the_plan_turn_labels_a_claimed_comment(
     add_stations(add_turn(h.runner))
     h.run()
     (call,) = h.plan_calls
-    assert f"ship it\n\n{CLAIMED_COMMENT_LABEL}\n" in str(call["stdin"])
+    assert f'- "{comment_id}"' in str(call["stdin"])
+    assert "ship it" not in str(call["stdin"])
 
 
 def _resolutions_section(prompt: str) -> str:
@@ -712,28 +771,29 @@ def test_a_linear_park_says_what_a_comment_can_do(
     assert _answer_section(text) == _RESOLVE_ONLY
 
 
-#: The whole answer section of a park, on every tracker.
-_RESOLVE_ONLY = "to answer each numbered item above on the dev-queue row"
+#: The whole answer section of a park, on every tracker, its command aside.
+_RESOLVE_ONLY = (
+    "Write your answers to a decisions file, numbered as the items above, then run "
+    "<command>. It records them on the dev-queue row (no tracker comment needed)."
+)
+_RESOLVE_COMMAND = re.compile(r"`cw dev-queue resolve [^`]* --file <decisions\.md>`")
 
 
 def _answer_section(text: str) -> str:
-    """The ``How to answer`` text with its command and closing words removed."""
+    """The ``How to answer`` text with its resolve command named ``<command>``."""
     section = text.split("### How to answer", 1)[1].split("###", 1)[0]
-    words = " ".join(section.split())
-    assert words.startswith("Run `cw dev-queue resolve ")
-    assert words.endswith(" (no tracker comment needed).")
-    return words.split("` ", 1)[1].removesuffix(" (no tracker comment needed).")
+    return _RESOLVE_COMMAND.sub("<command>", " ".join(section.split()))
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")
-def test_a_linear_decision_park_names_only_resolve(
+def test_a_linear_decision_park_names_its_item_ids(
     linear_run: Callable[..., PlanHarness],
 ) -> None:
     h = linear_run([])
     add_turn(h.runner, PLAN)
     stations(h, reviewer=[gap_and_decision()])
     assert h.run().status == "ambiguities_pending_resolution"
-    assert _answer_section(park_text(h)) == _RESOLVE_ONLY
+    assert "in order: `A1`." in park_text(h, "--decision-park")
 
 
 @pytest.mark.usefixtures("isolated_backend_layers")

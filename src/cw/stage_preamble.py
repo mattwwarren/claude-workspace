@@ -76,6 +76,20 @@ CW_POSTS_RULE: Final = (
     "including one to post before you emit your result."
 )
 
+# #4601: a codex PLAN session posts its own work, so its turns carry this in place
+# of CW_POSTS_RULE. The other codex stages still have cw post for them.
+CODEX_SESSION_POSTS_RULE: Final = (
+    "Post your own work before you end, and only your own, using the commands in "
+    "this prompt's Posting section. Post their output unchanged. Report each "
+    "comment id in posted_comment_ids (the URL when there is no id). A failed "
+    "post never changes your status and is never tracker_tool_unavailable: say "
+    "why in post_failure_reason and carry on. Every comment ends with "
+    "`<!-- cw-agent-authored -->`, which cw post-comment adds. Do not post "
+    "anything else, and do not edit, close or create anything on the tracker or "
+    "a pull request. This overrides the Bindings section and every other posting "
+    "instruction in this prompt."
+)
+
 
 def _stage_preamble(stage_value: str, ticket_id: str) -> str:
     return (

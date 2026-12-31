@@ -218,14 +218,6 @@ def render_deadlock_sections(
     return _joined(parts)
 
 
-def render_deadlock_comment(
-    resolve_command: str, entries: Sequence[str], decision_section: str
-) -> str:
-    """The ``## Blocking Review Findings`` comment of a deadlock park."""
-    body = render_deadlock_sections(resolve_command, entries, decision_section)
-    return f"{BLOCKING_FINDINGS_HEADER}\n\n{body}"
-
-
 __all__ = [
     "LEGAL_REASONS",
     "BlockingSection",
@@ -239,6 +231,5 @@ __all__ = [
     "reason_of",
     "render_blocking_comment",
     "render_blocking_sections",
-    "render_deadlock_comment",
     "render_deadlock_sections",
 ]

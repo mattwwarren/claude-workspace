@@ -39,7 +39,7 @@ from cw.codex_stage_completion import (
     stamp_session_id_on_running_task,
 )
 from cw.codex_usage import UsageAccumulator
-from cw.config import load_state, save_state
+from cw.config import load_state, mutate_state, save_state
 from cw.dev_queue import add_ticket, load_dev_queue
 from cw.dispatch_state import load_executor_blocked_markers
 from cw.exceptions import CwError
@@ -436,7 +436,7 @@ class TestFlushLateUsage:
 
         with patch(
             "cw.codex_stage_completion.mutate_state",
-            wraps=codex_stage_completion.mutate_state,
+            wraps=mutate_state,
         ) as mutate:
             flush_late_usage("sid-u", acc)
 
@@ -466,7 +466,12 @@ class TestFlushLateUsage:
 
 
 class TestRunGuardedStage:
-    def _guard(self, worktree: Path, body: Callable[[], None]) -> None:
+    def _guard(
+        self,
+        worktree: Path,
+        body: Callable[[], None],
+        decorate: Callable[[AutoDevResult], AutoDevResult] | None = None,
+    ) -> None:
         run_guarded_stage(
             client_name="test",
             task=_running_task("sid-g"),
@@ -474,6 +479,7 @@ class TestRunGuardedStage:
             sid="sid-g",
             stage_reached="stage1_plan",
             body=body,
+            decorate=decorate,
         )
 
     def test_runs_the_body_with_the_marker_held(
@@ -506,6 +512,26 @@ class TestRunGuardedStage:
         assert persisted.stage_reached == "stage1_plan"
         assert load_dev_queue().tasks[0].status is QueueItemStatus.PENDING
         assert not load_executor_blocked_markers()
+
+    def test_a_fault_result_is_decorated(
+        self, tmp_config_dir: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        """#4601: what the run already posted is on the fault's result too."""
+        _seed_session("sid-g")
+
+        def _boom() -> None:
+            message = "io"
+            raise OSError(message)
+
+        def _posted(result: AutoDevResult) -> AutoDevResult:
+            return result.model_copy(update={"posted_comment_ids": ["IC_1"]})
+
+        self._guard(make_git_repo("wt-guard"), _boom, _posted)
+
+        persisted = AutoDevResult.model_validate(load_state().sessions[0].last_result)
+        assert persisted.blocker is not None
+        assert persisted.blocker.reason == UNEXPECTED_ERROR
+        assert persisted.posted_comment_ids == ["IC_1"]
 
     def test_other_exceptions_propagate_and_still_clear_the_marker(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -572,7 +598,7 @@ class TestReExports:
             is codex_stage_completion.stamp_session_id_on_running_task
         )
         assert (
-            codex_background._complete_session_as_unexpected_error
+            vars(codex_background)["_complete_session_as_unexpected_error"]
             is codex_stage_completion.complete_session_as_unexpected_error
         )
         assert "_stamp_session_id_on_running_task" in codex_background.__all__

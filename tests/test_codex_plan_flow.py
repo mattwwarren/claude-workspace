@@ -34,6 +34,7 @@ from tests.test_codex_plan_run import (
     Harness,
     add_stations,
     add_turn,
+    park_text,
     script_gh,
 )
 
@@ -161,9 +162,8 @@ def test_a_stale_approval_reparks_quoting_both_fingerprints(
     run2 = h2.run()
     assert run2.status == "plan_pending_approval"
     assert run1.plan_draft_fingerprint != stale
-    *_, last = h2.entries()
-    assert last.entry.producer == "codex-plan"
-    comment = "".join(last.parts)
+    assert h2.entries() == []
+    comment = park_text(h2)
     assert "fingerprint mismatch" in comment
     assert stale in comment
     assert str(run2.plan_draft_fingerprint) in comment

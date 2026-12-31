@@ -22,11 +22,9 @@ from cw.auto_dev_result.schema._vocab import (
 )
 from cw.codex_plan._exits import _advisory_stations
 from cw.codex_plan._ledger_review import (
-    advisory_failure_lines,
     binding_resolutions,
     ledger_verdict,
     not_recorded,
-    open_finding_lines,
     record_revision_disputes,
     resolve_command,
     reviewer_context,
@@ -34,7 +32,6 @@ from cw.codex_plan._ledger_review import (
 )
 from cw.codex_plan._result import FindingDispute
 from cw.codex_plan._revise import REVISION_HEADER, render_revision_prompt
-from cw.codex_plan._revise import render_blocking_findings as render_blocking
 from cw.codex_plan._rounds import _unconverged
 from cw.codex_plan._run import _Run
 from cw.codex_plan._stations import (
@@ -72,6 +69,11 @@ from cw.plan_review import (
 )
 from cw.usage_flow import MUST_FIX_LINE_PREFIX, OPEN_DECISIONS_DETAILS_HEADER
 from tests._codex_review_helpers import TEST_OWNER
+from tests._shared.plan_ledger_builders import (
+    LINEAGE,
+    make_ledger,
+    make_ledger_finding,
+)
 from tests._shared.plan_round_harness import PLAN
 from tests._shared.plan_round_harness import ledger as _ledger
 from tests._shared.plan_round_harness import stations as _stations
@@ -81,9 +83,14 @@ from tests._tool_fakes import (
     station_findings_doc,
     stdin_contains,
 )
-from tests.test_codex_plan_run import MISSING_TEST_RULE, SID, Harness, add_turn, harness
-from tests.test_plan_ledger_models import LINEAGE, _record
-from tests.test_plan_ledger_models import _ledger as _build_ledger
+from tests.test_codex_plan_run import (
+    MISSING_TEST_RULE,
+    SID,
+    TICKET,
+    Harness,
+    add_turn,
+    harness,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -111,7 +118,7 @@ def _id(number: int = 1) -> str:
 
 
 def _rec(number: int = 1, **updates: object) -> LedgerFinding:
-    return _record(_id(number), **updates)
+    return make_ledger_finding(_id(number), **updates)
 
 
 def _gap(number: int = 1, **updates: object) -> LedgerFinding:
@@ -130,7 +137,7 @@ def _preset(
     **updates: object,
 ) -> PlanLedger:
     """An open lineage on the codex harness row (ticket 42, client test)."""
-    base = _build_ledger(_rec(), ticket_id="42", client="test")
+    base = make_ledger(_rec(), ticket_id="42", client="test")
     return base.model_copy(
         update={
             "findings": tuple(records),
@@ -254,7 +261,9 @@ def _review(
         reasoning_effort=None,
         session_id=SID,
         binding=binding,
+        github=True,
         owner=TEST_OWNER,
+        report_posts=run.posts.add,
         reviewer_context=reviewer_context(run, plan_text),
         reviewer_gate=reviewer_gate(run, plan_text, binding=binding),
     )
@@ -413,12 +422,11 @@ def test_resolutions_follow_the_ledger_sections(
     assert context.endswith("- Round 1: use redis")
 
 
-def test_an_untrusted_ledger_gives_an_empty_context_and_no_lines(
+def test_an_untrusted_ledger_gives_an_empty_context(
     harness: Callable[..., Harness],
 ) -> None:
     run = _run(harness(task_updates={"plan_ledger_digest": "a" * 64}))
     assert reviewer_context(run, PLAN) == ""
-    assert open_finding_lines(run) == []
 
 
 @pytest.mark.parametrize("active", [False, True])
@@ -435,29 +443,6 @@ def test_reviewer_context_shows_the_gating_severity(
     context = reviewer_context(run, PLAN)
     assert f"- {_id(1)} [{shown} gap]" in context
     assert f"- {_id(2)} [SHOULD_FIX gap]" in context
-    lines = open_finding_lines(run)
-    assert [line.split(" ", 3)[1:3] for line in lines] == [
-        [_id(1), f"[{shown}"],
-        [_id(2), "[SHOULD_FIX"],
-    ]
-
-
-def test_open_finding_lines_skip_resolved_and_record_only_records(
-    harness: Callable[..., Harness],
-) -> None:
-    h = _seeded(
-        harness,
-        _preset(
-            _gap(1, summary="Open one"),
-            _rec(2, status="resolved"),
-            _rec(3, record_only=True),
-            carried=(_rec(4, kind="decision", summary="Carried decision"),),
-        ),
-    )
-    assert open_finding_lines(_run(h)) == [
-        f"- {_id(1)} [MUST_FIX gap] Open one — c (fix: f)",
-        f"- {_id(4)} [SHOULD_FIX decision] Carried decision — c (fix: f)",
-    ]
 
 
 def test_the_reviewer_prompt_carries_the_context(
@@ -736,20 +721,18 @@ def test_a_failed_context_read_is_a_token_and_still_reviews(
     assert run.ledger_friction == [token]
 
 
-def test_the_park_lists_only_the_advisory_runs_own_failures(
+def test_an_advisory_restored_write_joins_the_earlier_friction(
     harness: Callable[..., Harness],
 ) -> None:
-    """#4397: a binding round before the park keeps its token out of the list."""
+    """#4397: the token follows a binding round's own; the outcome is unchanged."""
     run = _run(harness())
     earlier = f"{PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX}OSError"
     run.ledger_friction.append(earlier)
     restored = StationsOutcome(None, restored_roles=(PLAN_REVIEWER,))
     with patch("cw.codex_plan._exits._run_stations", return_value=restored):
-        _, failures = _advisory_stations(run, PLAN)
+        assert _advisory_stations(run, PLAN) is restored
     token = f"{PLAN_STATION_WRITE_RESTORED_PREFIX}{PLAN_REVIEWER}"
     assert run.ledger_friction == [earlier, token]
-    (line,) = failures
-    assert line.startswith(f"- {token}")
 
 
 def test_an_unusable_advisory_review_is_a_token_before_the_early_return(
@@ -768,22 +751,6 @@ def test_an_unusable_binding_review_adds_no_token(
     unusable = StationsOutcome(None, unusable=VerdictReason.REVIEWER_NOT_OK)
     assert reviewer_gate(run, PLAN, binding=True)(unusable) is None
     assert run.ledger_friction == []
-
-
-def test_the_park_lines_keep_only_the_failure_tokens() -> None:
-    kept = [
-        f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}OSError",
-        f"{PLAN_LEDGER_CONTEXT_UNAVAILABLE_PREFIX}OSError",
-        f"{ADVISORY_UNUSABLE_PREFIX}reviewer_not_ok",
-        f"{PLAN_STATION_WRITE_RESTORED_PREFIX}{PLAN_REVIEWER}",
-    ]
-    dropped = f"{PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX}{PLAN_REVIEWER} PF-1"
-    tokens = [token for each in kept for token in (dropped, each)]
-    lines = advisory_failure_lines(tokens)
-    assert lines[:3] == [f"- {token}" for token in kept[:3]]
-    (restored,) = lines[3:]
-    assert restored.startswith(f"- {kept[3]}")
-    assert "`cw event tail --type read_only_role.refused`" in restored
 
 
 def test_the_delta_downgrade_token_differs_from_the_rule_downgrade_token(
@@ -1005,12 +972,16 @@ def test_gap_and_deadlock_blocks_list_open_decisions(
     assert block.must_fix == (_gap_line(),)
     assert block.decision_section == decisions
     assert "(decision)" not in "\n".join(block.must_fix)
-    prompt = render_revision_prompt(body=PLAN, findings=list(block.must_fix))
+    prompt = render_revision_prompt(
+        ticket_id=TICKET,
+        client_name="test",
+        body=PLAN,
+        github=True,
+        findings=list(block.must_fix),
+    )
     assert prompt.startswith(REVISION_HEADER)
     assert "(decision)" not in prompt
     assert OPEN_DECISIONS_HEADER not in prompt
-    comment = render_blocking([block])
-    assert f"### {PLAN_REVIEWER} — MUST_FIX\n\n{_gap_line()}\n\n{decisions}" in comment
 
 
 def test_a_deadlock_block_lists_open_decisions_and_the_other_gaps(
@@ -1034,10 +1005,12 @@ def test_a_deadlock_block_lists_open_decisions_and_the_other_gaps(
     assert block.reason == PLAN_REVIEW_DEADLOCK_BLOCKER_REASON
     assert block.role == PLAN_REVIEWER
     assert block.retry_eligible is False
+    # The deadlocked gap carries its whole entry: cw posts no comment about it.
     assert block.details == (
         f"{PLAN_REVIEWER} deadlock on {_id(1)}. Release it with: {_RESOLVE}\n"
-        f"{_gap_line(1)}\n{_gap_line(2, 'Other gap')}\n{decisions}"
+        f"{block.must_fix[0]}\n{_gap_line(2, 'Other gap')}\n{decisions}"
     )
+    assert block.must_fix[0].startswith(f"{_gap_line(1)}\n  Reviewer evidence: e\n")
     assert block.decision_section == decisions
     assert len(block.must_fix) == 1
     assert "(decision)" not in block.must_fix[0]
@@ -1230,28 +1203,6 @@ def _gap_count(details: str) -> int:
     return sum(
         1 for line in details.splitlines() if line.startswith(MUST_FIX_LINE_PREFIX)
     )
-
-
-# --- the park comment -------------------------------------------------------------
-
-
-def test_a_park_comment_lists_the_open_ledger_findings(
-    harness: Callable[..., Harness],
-) -> None:
-    h = _seeded(
-        harness, _preset(_rec(1, summary="Open thing"), _rec(2, status="resolved"))
-    )
-    add_turn(h.runner, **_PARK_TURN)
-    _stations(h, reviewer=[reviewer_reply()])
-    result = h.run()
-    assert result.status == "ambiguities_pending_resolution"
-    (entry,) = h.entries()
-    text = "".join(entry.parts)
-    assert (
-        "### Findings still open on the ledger\n\n"
-        f"- {_id(1)} [SHOULD_FIX gap] Open thing — c (fix: f)"
-    ) in text
-    assert _id(2) not in text
 
 
 # --- record_revision_disputes -------------------------------------------------------

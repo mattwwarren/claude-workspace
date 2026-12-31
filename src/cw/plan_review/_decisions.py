@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
+from cw.gh.issues import RESOLUTIONS_MARKER
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
@@ -195,8 +197,12 @@ def answered_decision_ids(
 
 
 def _section_text(lines: Sequence[str]) -> str:
-    """Comparable section text; ``""`` when it has no letter or digit."""
-    text = _one_line("\n".join(lines)).lstrip(_ANSWER_LEAD).casefold()
+    """Comparable section text; ``""`` when it has no letter or digit.
+
+    The resolutions marker is comment metadata, so it is no part of an answer.
+    """
+    raw = "\n".join(lines).replace(RESOLUTIONS_MARKER, " ")
+    text = _one_line(raw).lstrip(_ANSWER_LEAD).casefold()
     return text if any(char.isalnum() for char in text) else ""
 
 
@@ -229,6 +235,16 @@ def _sections(
     return {
         key: [_section_text(part) for part in parts] for key, parts in found.items()
     }
+
+
+def names_item(text: str, item_id: str) -> bool:
+    """Whether *text* answers *item_id* by name: a non-empty section of its own.
+
+    A line that names another park item ends the section. A bare number, or the
+    id in the middle of a line, names nothing.
+    """
+    sections = _sections(text, {item_id: item_id}, stop=_ITEM_LINE)
+    return any(sections.get(item_id, ()))
 
 
 def _deciding(sectioned: Iterable[Mapping[str, Sequence[str]]]) -> ParkBinding:
@@ -328,6 +344,7 @@ __all__ = [
     "decision_item_id",
     "decision_items",
     "decision_park_heading",
+    "names_item",
     "parse_item_id",
     "parse_time",
     "source_times",

@@ -19,8 +19,10 @@ from tests._shared.plan_round_harness import (
     PLAN,
     REVISED,
     clean,
+    elsewhere,
     gap_and_decision,
     must_fix,
+    must_fix_in_summary,
     open_reply,
     take,
 )
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
 
 #: Round reply kinds.
 MUST_FIX_REPLY: Final = "must_fix"
+SUMMARY_MUST_FIX_REPLY: Final = "summary_must_fix"
 OPEN_REPLY: Final = "open"
 CLEAN_REPLY: Final = "clean"
 DECISION_REPLY: Final = "decision"
@@ -70,6 +73,7 @@ def reviewer_reply_for(kind: str) -> CodexReply:
     """The Plan Reviewer reply of one round kind (the same on both lanes)."""
     replies: dict[str, CodexReply] = {
         MUST_FIX_REPLY: must_fix(),
+        SUMMARY_MUST_FIX_REPLY: must_fix_in_summary(),
         OPEN_REPLY: open_reply(),
         CLEAN_REPLY: clean(),
         SOUNDNESS_MUST_FIX: clean(),
@@ -91,9 +95,9 @@ SCENARIOS: Final = (
     RoundScenario(
         "deadlock_on_an_unchanged_section",
         (
-            Round(MUST_FIX_REPLY, PLAN),
+            Round(SUMMARY_MUST_FIX_REPLY, PLAN),
             Round(OPEN_REPLY, REVISED),
-            Round(OPEN_REPLY, REVISED),
+            Round(OPEN_REPLY, elsewhere(REVISED)),
         ),
         "plan_review_deadlock",
         expected_revisions=2,

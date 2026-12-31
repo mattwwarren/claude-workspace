@@ -12,18 +12,24 @@ so a stage fault completes the session as ``unexpected_error`` at
    stored snapshot elsewhere) and a resumable draft. A resumed draft goes
    through the resume gate (:mod:`cw.codex_plan._resume`): the resolutions
    delta and its revision, then the approved-fingerprint fast path, which
-   runs no turn at all.
-3. Otherwise resolve cw's command-doc tree, prefetch the GitHub ticket and
-   render the prompt (any failure blocks ``plan_missing_context``), then
-   launch one read-only ``codex exec`` turn with no timeout (ADR-0014).
-4. Parse the ``-o`` document strictly and stamp the sentinel.
-5. The model's text, cleaned, is the plan; cw validates its settlement
-   claims, settles the tracker fingerprint, checks the deferred stubs and
-   runs the round counter and cap.
+   runs no turn at all. Off GitHub the stored snapshot may be stale, so the turn
+   always runs: an approved draft completes after it, and a park over the
+   resolutions source waits for it (#4601).
+3. Otherwise resolve cw's command-doc tree and render the prompt (any
+   failure blocks ``plan_missing_context``), then launch one ``codex exec``
+   turn with no timeout (ADR-0014). The turn reads the ticket, writes
+   ``.cw/plan-draft.md`` and ``.cw/plan-questions.json`` and posts its own
+   comment (#4601); the read-only guard refuses any other change.
+4. Parse the ``-o`` document strictly, stamp the sentinel, and take over the
+   two files (:mod:`cw.codex_plan._turn_io`). A turn cw rejects has its draft
+   put back; a comment it posted stays on the ticket.
+5. cw reads the ticket again, validates the turn's settlement claims, settles
+   the tracker fingerprint, checks the deferred stubs and runs the round
+   counter and cap.
 6. Gate set B, then the two review stations (binding on a completing exit,
    advisory on a park), then the artifacts and the fingerprint binding.
-7. Record plan decisions, complete through the door, post, and emit
-   ``session.completed``.
+7. Record plan decisions, put every turn's post report on the result, complete
+   through the door and emit ``session.completed``. cw posts nothing.
 
 Every ``blocked`` result goes through :meth:`_Run.blocked`, which emits one
 ``stage.errored`` event. The three stage events are driver-emitted, never
@@ -34,7 +40,6 @@ from __future__ import annotations
 
 import functools
 import json
-import logging
 import shutil
 import uuid
 from dataclasses import dataclass, field, replace
@@ -42,6 +47,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
 from cw.auto_dev_result.schema._vocab import (
+    AGENT_BLOCK_BLOCKER_REASON,
     AMBIGUITY_SCAN_UNCONVERGED_BLOCKER_REASON,
     DEFERRED_STUB_UNRESOLVED_BLOCKER_REASON,
     PLAN_MISSING_CONTEXT_BLOCKER_REASON,
@@ -49,7 +55,16 @@ from cw.auto_dev_result.schema._vocab import (
 from cw.backend_mcp_config import McpState, read_backend_mcp
 from cw.bindings_block import bindings_block_for, effective_tickets_system
 from cw.codex_plan._argv import require_plan_approval_argv
-from cw.codex_plan._decisions import note_answered_decisions
+from cw.codex_plan._decisions import (
+    RoundPark,
+    note_answered_decisions,
+    readable_ledger,
+    standing_park,
+)
+from cw.codex_plan._draft_store import (
+    pre_turn_draft_path,
+    restore_interrupted_draft,
+)
 from cw.codex_plan._exits import (
     _complete,
     _consolidated_block,
@@ -58,7 +73,6 @@ from cw.codex_plan._exits import (
     _park,
     _with_friction,
 )
-from cw.codex_plan._post import CommentNotes, post_plan_comment
 from cw.codex_plan._preflight import origin_sync_block
 from cw.codex_plan._prompt import (
     PLAN_TURN_SCHEMA,
@@ -70,6 +84,7 @@ from cw.codex_plan._prompt import (
 )
 from cw.codex_plan._reemit import ReemitBudget, repair_gate_set_b
 from cw.codex_plan._result import (
+    OWN_EXIT_STATUSES,
     PARK_STATUSES,
     PLAN_BLOCKED,
     PLAN_NO_OP,
@@ -82,26 +97,44 @@ from cw.codex_plan._result import (
     parse_plan_turn,
     plan_blocked,
     read_resume_draft,
+    stamp_turn_blocked,
 )
 from cw.codex_plan._resume import (
+    APPROVED_FINGERPRINT_MATCH,
     EXIT_STATUSES,
     GateOutcome,
     RoundBook,
-    TrackerState,
     cap_check,
+    fast_path_reason,
+    restored_source_park,
     resume_gate,
     settle_fingerprint,
+    source_park,
     synthesize_fast_path_result,
-    tracker_state,
     unconverged_details,
 )
 from cw.codex_plan._rounds import review_rounds
 from cw.codex_plan._settle import (
     SettleOutcome,
+    effective_park_state,
+    settlement_sources,
     unresolved_stubs,
     validate_settlements,
 )
 from cw.codex_plan._tracker import hardening_text, resolutions_section_text
+from cw.codex_plan._turn_io import (
+    PLAN_AUTHORED_PATHS,
+    TrackerState,
+    TurnLog,
+    adopt_draft,
+    complete_approved_draft,
+    draft_turn,
+    post_turn_state,
+    reconcile_questions,
+    snapshot_context,
+    tracker_snapshot,
+    tracker_state,
+)
 from cw.codex_review import (
     STAGE1_PLAN,
     _classify_turn_failure,
@@ -118,19 +151,20 @@ from cw.codex_stage_completion import (
 from cw.codex_usage import NO_USAGE, UsageAccumulator
 from cw.contract_manifest import RenderError
 from cw.dev_queue import _PRE_DISPATCH_TRACKER_MCP_REASON
-from cw.exceptions import CwError
-from cw.models import CODEX_BACKEND, OrchestratorEventType
+from cw.models import CODEX_BACKEND, OrchestratorEventType, Stage
 from cw.models.bindings import Harness, TicketsBinding
 from cw.models.enums import StageIdentifier
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.plan_questions import clear_plan_questions
 from cw.posted_comments import claim_hold, claimed_ids
 from cw.read_only_guard import PLAN_ROLE, ReadOnlyTurnRefusedError, TurnOwner
 from cw.stage_verification.plan_gates import (
+    CODEX_PLAN_ARTIFACT_MISSING,
     ApprovalCheck,
     GateFailure,
     check_large_tier_approval,
 )
-from cw.ticket_snapshot import context_for_client, record_snapshot_from_github
+from cw.ticket_snapshot import SnapshotRefusedError
 from cw.tolerated_paths import tolerated_paths
 from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 from cw.tracker_io import TrackerIoConfigError
@@ -141,42 +175,14 @@ if TYPE_CHECKING:
     from typing import Any
 
     from cw.auto_dev_result import AutoDevResult
-    from cw.codex_plan._result import ResumeDraft
+    from cw.codex_plan._result import PlanTurn, ResumeDraft
     from cw.codex_plan._tracker import TrackerObservation
+    from cw.codex_plan._turn_io import DraftTurn
     from cw.codex_runner import CodexRunner, CodexRunResult
     from cw.models import ClientConfig, TicketTask
+    from cw.plan_fingerprint import LeadingBlock
+    from cw.plan_ledger import PlanLedger
     from cw.plan_review import PlanSettlement
-    from cw.ticket_snapshot import SnapshotContext, TicketSnapshot
-
-_log = logging.getLogger(__name__)
-
-
-def _record_ticket_snapshot(
-    ticket_id: str, client_name: str, cwd: Path
-) -> TicketSnapshot | None:
-    """Fetch and record this run's GitHub snapshot; ``None`` on failure.
-
-    A failure is not fatal by itself: the run goes on without the ticket's
-    resolutions, and parks when the ticket carries their marker (#4653).
-
-    The returned snapshot is the one the resume gate reads (#3464): never the
-    row's stored snapshot, which has no freshness check and after a failed
-    fetch would be the previous round's. The PLAN prompt is still built from
-    ``prefetch_ticket``, a separate ``gh`` call, so the two can differ if the
-    issue changed between calls (named T1 limitation, source skew). Sources
-    for the log are the row (``task.ticket_id``, ``task.client``).
-    """
-    try:
-        return record_snapshot_from_github(ticket_id, client_name, cwd).snapshot
-    except (CwError, OSError):
-        _log.warning(
-            "codex plan: ticket snapshot not recorded ticket_id=%s client=%s",
-            ticket_id,
-            client_name,
-            exc_info=True,
-        )
-        return None
-
 
 #: The intake stage identifier (the ``prev_stage`` of the generated event).
 STAGE_INTAKE: Final = StageIdentifier.S0_INTAKE.value
@@ -187,7 +193,7 @@ _OUTPUT_NAME: Final = "plan-output.json"
 
 @dataclass(frozen=True)
 class _McpTarget:
-    """The turn's tracker read path: GitHub prefetch, or one MCP server."""
+    """The turn's tracker read path: GitHub, or one MCP server."""
 
     server: str | None = None
 
@@ -217,13 +223,16 @@ class _Run:
     #: Decision ids an attributed settlement answered in this dispatch
     #: (#4256); shared by every copy of the run, like ``ledger_friction``.
     answered_decisions: set[str] = field(default_factory=set)
-    #: What the park text says of the body's resolutions; set once the tracker is read.
-    approval_notes: CommentNotes = field(default_factory=CommentNotes)
+    #: What the turns reported posting (#4601); shared by every copy of the run.
+    posts: TurnLog = field(default_factory=TurnLog)
     #: The ticket's own binding resolutions (its body section or one comment),
     #: verbatim; empty when none binds. Set once the tracker is read (#4653).
     hardening: str = ""
     #: This GitHub run could not record the ticket snapshot (#4653).
     snapshot_missing: bool = False
+    #: The resolved read target is GitHub, so the stations may post there
+    #: directly (#4601). Set with the other facts of the tracker read.
+    posts_to_github: bool = True
 
     # -- events -------------------------------------------------------------
 
@@ -364,7 +373,11 @@ class _Run:
         facts: ResumeFacts,
         observation: TrackerObservation,
     ) -> str | _Exit:
-        """The rendered prompt, or a ``plan_missing_context`` block."""
+        """The rendered prompt, or a ``plan_missing_context`` block.
+
+        The turn reads the ticket itself. cw fetches it only when it has no
+        snapshot, for :meth:`unrecorded_block`.
+        """
         docs_root = command_docs_root()
         if docs_root is None:
             return self.blocked(
@@ -373,19 +386,21 @@ class _Run:
                 "cw's command-doc tree (packaged cw/data/commands or the cw "
                 "source checkout's .claude/commands) is not available",
             )
-        ticket = self.fetch_ticket() if target.github else None
-        if isinstance(ticket, _Exit):
-            return ticket
+        if target.github and self.snapshot_missing:
+            ticket = self.fetch_ticket()
+            if isinstance(ticket, _Exit):
+                return ticket
         try:
             return render_plan_prompt(
                 ticket_id=self.task.ticket_id,
+                client_name=self.client.name,
                 docs_root=docs_root,
-                ticket=ticket,
                 resume=resume,
                 bindings_block=bindings_block_for(
-                    self.client, Harness.CODEX, self.task.ticket_id
+                    self.client, Harness.CODEX, self.task.ticket_id, stage=Stage.PLAN
                 ),
                 facts=facts,
+                github=target.github,
                 claimed_ids=claimed_ids(self.task),
                 resolutions_section=resolutions_section_text(
                     self.task.operator_resolutions, self.hardening, observation
@@ -405,7 +420,7 @@ class _Run:
         *,
         schema: dict[str, Any] = PLAN_TURN_SCHEMA,
     ) -> CodexRunResult | _Exit:
-        """Launch one read-only turn (the scan, or a revision) in a fresh scratch dir.
+        """Launch one turn (the scan, or a revision) in a fresh scratch dir.
 
         *schema* is the strict ``-o`` schema: the scan's by default, the
         revision turn's for :func:`cw.codex_plan._revise.revise_plan`. The
@@ -436,11 +451,13 @@ class _Run:
     def _guarded_run(self, argv: list[str], prompt: str) -> CodexRunResult | _Exit:
         """Run one turn under the ``codex-plan`` read-only guard (#4249).
 
-        A refusal (a write, an unverifiable after-state, or a before-snapshot
-        that could not be read) is a non-retryable block with the guard's
-        reason and details; nothing the turn wrote is parsed or posted.
+        The turn may write :data:`PLAN_AUTHORED_PATHS` and nothing else. A refusal
+        (any other write, an unverifiable after-state, or a before-snapshot that
+        could not be read) is a non-retryable block with the guard's reason and
+        details. cw then parses nothing the turn wrote, but a comment the turn
+        already posted stays on the ticket.
         """
-        guard = self.owner.guard(self.worktree, PLAN_ROLE)
+        guard = self.owner.guard(self.worktree, PLAN_ROLE, authored=PLAN_AUTHORED_PATHS)
         try:
             guard.before()
             try:
@@ -469,13 +486,26 @@ class _Run:
 
 @dataclass(frozen=True)
 class _Round:
-    """What the round read before its turn: the tracker state and the draft."""
+    """What the round read: the tracker and the draft before its turn, and the
+    tracker again *after* it (``None`` when no turn ran).
+
+    *prior_block* is a non-GitHub resumed round's leading block from before the
+    resume gate; *standing* is what :func:`standing_park` made of it.
+    """
 
     state: TrackerState
     resume: ResumeDraft | None
     target: _McpTarget
     settlements: tuple[PlanSettlement, ...] = ()
     row_delta: bool = False
+    after: TrackerState | None = None
+    prior_block: LeadingBlock | None = None
+    standing: PlanLedger | None = None
+
+    @property
+    def claims_state(self) -> TrackerState:
+        """The state the turn's settlement claims are checked against."""
+        return self.after or self.state
 
 
 def _settle_claims(
@@ -484,13 +514,14 @@ def _settle_claims(
     """Validate the turn's settlement claims; accepted ones join the book."""
     if round_.resume is None:
         return result, SettleOutcome()
-    state = round_.state
+    state = round_.claims_state
     outcome = validate_settlements(
         round_.settlements,
         park=state.park,
         settled=run.book.block.settled,
-        comment_ids=state.observation.granting_marker_comment_ids(),
-        row_rounds=[resolution.round for resolution in run.task.operator_resolutions],
+        sources=settlement_sources(
+            run.task.operator_resolutions, state.observation.resolutions_comments
+        ),
     )
     run.book.update(settled=(*run.book.block.settled, *outcome.settled_entries()))
     return _with_friction(result, outcome.friction(state.park.ordinal)), outcome
@@ -513,17 +544,12 @@ def _route(
             reason=DEFERRED_STUB_UNRESOLVED_BLOCKER_REASON,
             details="deferred premise stub(s) still unresolved after the scan: "
             + "; ".join(stubs),
-            note="A deferred premise is still a PENDING stub after this scan, "
-            "so the round blocks instead of parking or completing:\n\n"
-            + "\n".join(stubs),
         )
     status = check.result.status
     if status not in PARK_STATUSES:
-        revise = functools.partial(
-            review_rounds,
-            target=round_.target,
-            park_ordinal=round_.state.park.ordinal,
-        )
+        posted = round_.claims_state.park
+        park = RoundPark(posted.last_ordinal, round_.standing, posted.decision_unposted)
+        revise = functools.partial(review_rounds, target=round_.target, park=park)
         return _complete(run, check.result, plan_text, revise=revise)
     if cap_check(run.book, status):
         details = unconverged_details(check.result, round_.state.observation)
@@ -533,8 +559,6 @@ def _route(
             check,
             reason=AMBIGUITY_SCAN_UNCONVERGED_BLOCKER_REASON,
             details=details,
-            note=f"The round cap is reached: {details}. Answer the items above, "
-            "then re-dispatch.",
         )
     evidence = outcome.evidence()
     if evidence is not None and status in EXIT_STATUSES:
@@ -556,7 +580,7 @@ def _after_turn(
         run.emit(
             OrchestratorEventType.STAGE_ERRORED, STAGE_PLAN_GENERATED, error_kind=reason
         )
-        return _Exit(result)
+        return _Exit(stamp_turn_blocked(result))
     plan_text = clean_plan_text(plan_text_raw)
     friction = [RESUME_FRICTION] if round_.resume is not None else []
     result = _with_friction(result, [*friction, *round_.state.source.friction])
@@ -567,24 +591,11 @@ def _after_turn(
         result, run.task, compute_plan_draft_fingerprint(plan_text)
     )
     settled, outcome = _settle_claims(run, check.result, round_)
-    note_answered_decisions(run, outcome, round_.state)
-    settle_fingerprint(run.book, round_.state.observation, row_delta=round_.row_delta)
+    note_answered_decisions(run, outcome, round_.claims_state)
+    # Off GitHub the pre-turn read is the stored snapshot: absent or a round old.
+    seen = round_.state if round_.target.github else round_.claims_state
+    settle_fingerprint(run.book, seen.observation, row_delta=round_.row_delta)
     return _route(run, plan_text, replace(check, result=settled), outcome, round_)
-
-
-def _tracker_snapshot(
-    run: _Run, target: _McpTarget, ctx: SnapshotContext
-) -> TicketSnapshot | None:
-    """This run's live GitHub snapshot, or the row's stored one elsewhere.
-
-    On GitHub the stored snapshot is never read: a failed live fetch is the
-    unobserved shape, not the previous round's snapshot.
-    """
-    if target.github:
-        return _record_ticket_snapshot(
-            run.task.ticket_id, run.task.client, run.client.workspace_path
-        )
-    return ctx.resolve(run.task, "plan")
 
 
 def _fast_path(run: _Run, gate: GateOutcome, round_: _Round) -> _Exit:
@@ -604,47 +615,141 @@ def _fast_path(run: _Run, gate: GateOutcome, round_: _Round) -> _Exit:
     return _after_turn(run, gate.body, result, round_)
 
 
-def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
-    """Steps 3-4: render, launch and parse the scan turn."""
-    facts = ResumeFacts(
-        park_ordinal=round_.state.park.ordinal,
+def _facts(run: _Run, round_: _Round) -> ResumeFacts:
+    park = round_.state.park
+    return ResumeFacts(
+        park_ordinal=park.ordinal,
         settled_ids=tuple(e.partition(": ")[0] for e in run.book.block.settled),
         scan_round=run.book.block.scan_round,
+        unposted_park=park.unposted_decision_body,
+        ledger_numbered=park.ledger_numbered,
     )
-    prompt = run.prompt(target, round_.resume, facts, round_.state.observation)
+
+
+def _resumes_approved(run: _Run, round_: _Round) -> bool:
+    """Whether the scan resumes a draft the row approves (off GitHub only).
+
+    On GitHub such a draft takes the fast path and no turn runs.
+    """
+    return (
+        not round_.target.github
+        and round_.resume is not None
+        and fast_path_reason(run.task, round_.resume.body) == APPROVED_FINGERPRINT_MATCH
+    )
+
+
+def _launch_scan(
+    run: _Run, target: _McpTarget, round_: _Round, *, approved: bool
+) -> PlanTurn | _Exit:
+    """Render, launch and parse the scan turn; its post report joins the log."""
+    prompt = run.prompt(
+        target, round_.resume, _facts(run, round_), round_.state.observation
+    )
     if isinstance(prompt, _Exit):
         return prompt
     turn = run.turn(prompt, target)
     if isinstance(turn, _Exit):
         return turn
+    parsed = parse_plan_turn(
+        turn.output_file_content,
+        ticket_id=run.task.ticket_id,
+        worktree=run.worktree,
+        approved_draft=approved,
+    )
     failed = run.turn_failure(turn)
     if failed is not None:
+        # A turn that failed after posting still posted: keep its report.
+        run.posts.add(parsed.posted_comment_ids, parsed.post_failure_reason)
         return failed
-    parsed = parse_plan_turn(
-        turn.output_file_content, ticket_id=run.task.ticket_id, worktree=run.worktree
-    )
     if isinstance(parsed, PlanTurnFailure):
+        run.posts.add(parsed.posted_comment_ids, parsed.post_failure_reason)
         return run.blocked(STAGE_PLAN_GENERATED, parsed.reason, parsed.details)
+    run.posts.report(
+        parsed.posted_comment_ids,
+        parsed.post_failure_reason,
+        label="PLAN",
+        expected=parsed.result.status not in OWN_EXIT_STATUSES,
+    )
     run.emit(
         OrchestratorEventType.STAGE_ENTERED,
         STAGE_PLAN_GENERATED,
         prev_stage=STAGE_INTAKE,
     )
-    round_ = replace(round_, settlements=parsed.settlements)
-    repaired = repair_gate_set_b(
-        run,
-        parsed.result,
-        parsed.plan_markdown,
-        target,
-        stage=STAGE_PLAN_GENERATED,
-    )
-    if isinstance(repaired, _Exit):
-        return repaired
-    return _after_turn(run, repaired, parsed.result, round_)
+    return parsed
+
+
+def _adopt_scan(
+    run: _Run, draft: DraftTurn, result: AutoDevResult, *, require_change: bool
+) -> tuple[str, AutoDevResult] | _Exit:
+    """The scan's draft and its questions, taken over by cw; or a block."""
+    try:
+        body = adopt_draft(
+            run.worktree, draft, book=run.book.block, require_change=require_change
+        )
+        why = "the PLAN turn left .cw/plan-draft.md missing, empty or unchanged"
+    except OSError as exc:
+        body = None
+        why = f".cw/plan-draft.md could not be rewritten ({type(exc).__name__})"
+    if body is None:
+        return run.blocked(STAGE_PLAN_GENERATED, CODEX_PLAN_ARTIFACT_MISSING, why)
+    checked = reconcile_questions(run.worktree, result)
+    if isinstance(checked, GateFailure):
+        return run.gate_blocked(checked, STAGE_PLAN_GENERATED)
+    return body, checked
+
+
+def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
+    """Steps 3-4: the scan turn, then cw's checks of what it left behind.
+
+    Every exit before ``draft.keep()`` puts the pre-turn draft back.
+    """
+    approved = _resumes_approved(run, round_)
+    with draft_turn(
+        run.worktree,
+        client=run.client.name,
+        ticket_id=run.task.ticket_id,
+        log=run.posts,
+    ) as draft:
+        clear_plan_questions(run.worktree)
+        launched = datetime.now(UTC)
+        parsed = _launch_scan(run, target, round_, approved=approved)
+        if isinstance(parsed, _Exit):
+            return parsed
+        if parsed.result.status in OWN_EXIT_STATUSES:
+            # The turn's own exit: it wrote no plan for cw to read.
+            return _after_turn(run, "", parsed.result, round_)
+        adopted = _adopt_scan(
+            run, draft, parsed.result, require_change=round_.resume is None
+        )
+        if isinstance(adopted, _Exit):
+            return adopted
+        body, result = adopted
+        if approved:
+            result = complete_approved_draft(result)
+        after = post_turn_state(run, round_, parsed.posted_comment_ids, launched)
+        run = replace(run, hardening=hardening_text(after.observation))
+        waited = round_.prior_block is not None
+        parked = source_park(run, after) if waited else None
+        if parked is not None:
+            return restored_source_park(run, draft, parked)
+        round_ = replace(
+            round_,
+            settlements=parsed.settlements,
+            after=after,
+            standing=standing_park(run, after, round_.prior_block),
+        )
+        repaired = repair_gate_set_b(
+            run, result, body, target, stage=STAGE_PLAN_GENERATED
+        )
+        if isinstance(repaired, _Exit):
+            return repaired
+        if _gate(result, repaired) is None:
+            draft.keep()
+        return _after_turn(run, repaired, result, round_)
 
 
 def _resumed(run: _Run, round_: _Round, resume: ResumeDraft) -> _Exit:
-    """The resume gate, then the fast path or the scan."""
+    """The resume gate, then the fast path (GitHub only) or the scan."""
     target = round_.target
     if run.snapshot_missing:
         # Before the gate: a delta or the fast path would act on resolutions cw
@@ -652,6 +757,9 @@ def _resumed(run: _Run, round_: _Round, resume: ResumeDraft) -> _Exit:
         ticket = run.fetch_ticket()
         if isinstance(ticket, _Exit):
             return ticket
+    if not target.github:
+        # The gate may apply a source; that is news to the decision park.
+        round_ = replace(round_, prior_block=run.book.block)
     gate = resume_gate(run, target, resume, round_.state)
     if isinstance(gate, _Exit):
         return gate
@@ -659,13 +767,40 @@ def _resumed(run: _Run, round_: _Round, resume: ResumeDraft) -> _Exit:
     round_ = replace(round_, row_delta=gate.row_delta)
     if gate.body != resume.body:
         round_ = replace(round_, resume=replace(resume, body=gate.body))
-    if gate.fast_path:
+    if gate.fast_path and target.github:
         return _fast_path(run, gate, round_)
     return _scan(run, target, round_)
 
 
+def _restore_interrupted(run: _Run) -> _Exit | None:
+    """Undo the draft edit of a driver killed mid-turn, then read its leading block.
+
+    The run's book was built from the file as the killed turn left it.
+    """
+    client, ticket_id = run.client.name, run.task.ticket_id
+    try:
+        restore_interrupted_draft(
+            client=client, ticket_id=ticket_id, worktree=run.worktree
+        )
+    except SnapshotRefusedError:
+        # No path for this id, so no record was ever written.
+        return None
+    except (OSError, ValueError) as exc:
+        return run.blocked(
+            STAGE_PLAN_GENERATED,
+            AGENT_BLOCK_BLOCKER_REASON,
+            "the draft an interrupted PLAN turn left could not be restored from "
+            f"{pre_turn_draft_path(client, ticket_id)} ({type(exc).__name__})",
+        )
+    run.book.block = on_disk_leading_block(run.worktree)
+    return None
+
+
 def _plan(run: _Run) -> _Exit:
-    """Step 0 (origin sync), steps 1-2 (tracker state, resume gate), then the scan."""
+    """Step 0 (draft restore, origin sync), steps 1-2 (tracker, gate), the scan."""
+    unrestored = _restore_interrupted(run)
+    if unrestored is not None:
+        return unrestored
     behind = origin_sync_block(
         client=run.client, worktree=run.worktree, ticket_id=run.task.ticket_id
     )
@@ -674,21 +809,15 @@ def _plan(run: _Run) -> _Exit:
     target = run.mcp_target()
     if isinstance(target, _Exit):
         return target
-    ctx = context_for_client(run.client, run.worktree, resolve_login=False)
-    if target.github:
-        # The binding-first target read the ticket from GitHub (an unset
-        # tracker included), so its live snapshot binds by the GitHub rules.
-        ctx = replace(ctx, github=True)
-    snapshot = _tracker_snapshot(run, target, ctx)
+    ctx = snapshot_context(run, target)
+    snapshot = tracker_snapshot(run, target, ctx)
     state = tracker_state(snapshot, ctx, run.task)
-    notes = CommentNotes(
-        body_association_unknown=state.observation.body_association_unknown,
-    )
+    state = replace(state, park=effective_park_state(snapshot, readable_ledger(run)))
     run = replace(
         run,
-        approval_notes=notes,
         hardening=hardening_text(state.observation),
         snapshot_missing=target.github and snapshot is None,
+        posts_to_github=target.github,
     )
     resume = read_resume_draft(run.worktree)
     round_ = _Round(state=state, resume=resume, target=target)
@@ -698,21 +827,13 @@ def _plan(run: _Run) -> _Exit:
 
 
 def _execute(run: _Run) -> None:
-    """Plan, complete through the door, post, then emit ``session.completed``."""
+    """Plan, complete through the door, then emit ``session.completed``."""
     exit_ = _plan(run)
-    result = _with_friction(exit_.result, [*run.reemit.friction, *run.ledger_friction])
+    result = run.posts.stamp(
+        _with_friction(exit_.result, [*run.reemit.friction, *run.ledger_friction])
+    )
     payload = with_usage_friction(result.model_dump(mode="json"), run.usage)
     complete_session_through_door(run.sid, payload, usage=run.usage)
-    if exit_.post_text is not None:
-        post_plan_comment(
-            task=run.task,
-            client=run.client,
-            worktree=run.worktree,
-            sid=run.sid,
-            text=exit_.post_text,
-            artifact_path=exit_.artifact_path,
-            kind=exit_.kind,
-        )
     flush_late_usage(run.sid, run.usage)
     record_event_best_effort(
         OrchestratorEventType.SESSION_COMPLETED,
@@ -764,6 +885,7 @@ def run_plan_stage_and_complete(
         stage_reached=STAGE1_PLAN,
         body=lambda: _execute(run),
         usage=usage,
+        decorate=run.posts.stamp,
     )
 
 

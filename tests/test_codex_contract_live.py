@@ -310,7 +310,7 @@ class TestPlanReviewerSchemaLive:
             worktree=repo,
             owner=TEST_OWNER,
             role=PLAN_REVIEWER,
-            prompt=build_station_prompt(PLAN_REVIEWER, "", plan),
+            prompt=build_station_prompt(PLAN_REVIEWER, "", plan, posting=""),
             model=None,
             reasoning_effort=None,
             timeout_seconds=300,

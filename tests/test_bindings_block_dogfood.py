@@ -68,10 +68,11 @@ def test_codex_plan_prompt_carries_the_context_bytes(tmp_path: Path) -> None:
     block = bindings_block_for(_client(tmp_path), Harness.CODEX, _TICKET)
     prompt = render_plan_prompt(
         ticket_id=_TICKET,
+        client_name="acme",
         docs_root=_COMMANDS_ROOT,
-        ticket=None,
         resume=None,
         bindings_block=block,
+        github=True,
     )
 
     assert prompt.endswith(block)

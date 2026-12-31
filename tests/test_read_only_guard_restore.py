@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from cw._git import git_output
 from cw.read_only_guard import (
     ReadOnlyTurnGuard,
     ReadOnlyTurnRefusedError,
@@ -54,6 +55,7 @@ def _refuse(
     *,
     tolerated: frozenset[str] = frozenset(),
     refs: list[str] | None = None,
+    authored: frozenset[str] = frozenset(),
 ) -> ReadOnlyTurnRefusedError:
     owner = TurnOwner(
         ticket_id="T-1",
@@ -61,7 +63,7 @@ def _refuse(
         tolerated=tolerated,
         recovery_refs=refs if refs is not None else [],
     )
-    guard = owner.guard(repo, _ROLE)
+    guard = owner.guard(repo, _ROLE, authored=authored)
     guard.before()
     with pytest.raises(ReadOnlyTurnRefusedError) as info:
         _run_turn(guard, turn)
@@ -80,7 +82,7 @@ def _status(repo: Path) -> str:
 
 
 def _fail_git(monkeypatch: pytest.MonkeyPatch, subcommand: str) -> None:
-    real = _restore.git_output
+    real = git_output
 
     def _fake(argv: list[str], **kwargs: Any) -> str:
         if subcommand in argv[:2]:
@@ -227,7 +229,7 @@ class TestPreserveAndStop:
     ) -> None:
         from cw.read_only_guard import _verify
 
-        real = _verify.take_snapshot
+        real = take_snapshot
         calls: list[int] = []
 
         def _racing(worktree: Path, **kwargs: Any) -> Any:
@@ -248,7 +250,7 @@ class TestPreserveAndStop:
         events: list[dict[str, Any]],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        real = _restore.take_snapshot
+        real = take_snapshot
 
         def _racing(worktree: Path, **kwargs: Any) -> Any:
             (repo / "late.txt").write_text("late", encoding="utf-8")
@@ -265,7 +267,7 @@ class TestPreserveAndStop:
         events: list[dict[str, Any]],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        real = _restore.take_snapshot
+        real = take_snapshot
 
         def _racing(worktree: Path, **kwargs: Any) -> Any:
             (repo / "kept.txt").write_text("late", encoding="utf-8")
@@ -423,6 +425,24 @@ class TestHiddenAndAuthoritativeChanges:
         assert (repo / ".cw" / "plan.md").read_text(encoding="utf-8") == "# new\n"
         assert events[0]["paths"] == [".cw/plan.md", "b.txt"]
 
+    def test_a_restore_leaves_an_authored_file_in_place(
+        self, repo: Path, events: list[dict[str, Any]]
+    ) -> None:
+        draft = repo / ".cw" / "plan-draft.md"
+        draft.parent.mkdir()
+        draft.write_text("# old\n", encoding="utf-8")
+
+        def _write() -> None:
+            draft.write_text("# authored\n", encoding="utf-8")
+            (repo / "a.py").write_text("x = 2\n", encoding="utf-8")
+
+        refused = _refuse(repo, _write, authored=frozenset({".cw/plan-draft.md"}))
+
+        assert refused.restored
+        assert (repo / "a.py").read_text(encoding="utf-8") == "x = 1\n"
+        assert draft.read_text(encoding="utf-8") == "# authored\n"
+        assert events[0]["paths"] == ["a.py"]
+
 
 class TestPinsUntrackedPathsThatHeadHas:
     def test_a_staged_deletion_plus_new_content_is_recoverable(
@@ -481,7 +501,7 @@ class TestFailedPinAndAudit:
         events: list[dict[str, Any]],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        real = _restore.git_output
+        real = git_output
 
         def _fake(argv: list[str], **kwargs: Any) -> str:
             return "" if "stash" in argv[:2] else real(argv, **kwargs)
@@ -524,7 +544,7 @@ class TestFailedPinAndAudit:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        real = _restore.git_output
+        real = git_output
 
         def _fake(argv: list[str], **kwargs: Any) -> str:
             if "update-ref" in argv[:2] or "rm" in argv[:2]:

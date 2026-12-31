@@ -10,10 +10,10 @@ Output is deterministic: roles render in :class:`Role` order, operations in
 :class:`TicketOp` order, and there are no timestamps. The BEGIN/END lines make
 "exactly one block" a plain count.
 
-A leaf module. It imports the bindings model, the tracker constants and the
-blocker vocabulary, so ``opencode_runner``, ``spawn`` and the codex prompt
-builders can import it without an import cycle. ``ClientConfig`` appears only
-in a ``TYPE_CHECKING`` import.
+A leaf module. It imports the bindings model, the stage enum, the tracker
+constants and the blocker vocabulary, so ``opencode_runner``, ``spawn`` and the
+codex prompt builders can import it without an import cycle. ``ClientConfig``
+appears only in a ``TYPE_CHECKING`` import.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from cw.models.bindings import (
     TicketOp,
     TicketsBinding,
 )
+from cw.models.enums import Stage
 from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 
 if TYPE_CHECKING:
@@ -46,6 +47,10 @@ BINDINGS_END: Final = f"=== END CW-INJECTED: {BINDINGS_SECTION} ==="
 
 #: The one line both opencode REVIEW prompts and the codex REVIEW path carry.
 REVIEW_NO_TRACKER_LINE: Final = "This stage performs no tracker operations."
+
+#: The ``(harness, stage)`` turns that read and post an unset tracker's ticket on
+#: GitHub. Everywhere else an unset tracker is told to block.
+_UNSET_READS_GH: Final = frozenset({(Harness.CODEX, Stage.PLAN)})
 
 _PLACEHOLDER_ID: Final = "<ticket-id>"
 _SAFE_RE: Final = re.compile(r"[A-Za-z0-9_.@-]+")
@@ -99,6 +104,16 @@ def _github_line(ticket_id: str) -> str:
         f"Tracker: {TRACKER_GITHUB_ISSUES}. Read: `gh issue view {ticket_id} "
         "--json title,body,comments`. Post: `gh issue comment "
         f"{ticket_id} --body-file <file>`."
+    )
+
+
+def _unset_gh_line(ticket_id: str) -> str:
+    """An unset tracker, for a stage that reads and posts it on GitHub."""
+    return (
+        "Tracker: unset, so cw reads and posts this ticket on GitHub. Read: "
+        f"`gh issue view {ticket_id} --json title,body,comments,url`. Post: the "
+        "commands under Posting. `cw ticket snapshot` does not fetch for an unset "
+        "tracker: add `--from-json -` and pass the ticket document on stdin."
     )
 
 
@@ -255,6 +270,7 @@ def render_bindings_block(
     *,
     ticket_id: str | None = None,
     tracker_system: str | None = None,
+    unset_reads_gh: bool = False,
 ) -> str:
     """The delimited bindings block for *harness*, ending in a newline.
 
@@ -262,12 +278,17 @@ def render_bindings_block(
     *tracker_system* is the project tracker (``tracking.primary.system``): the
     label fallback, and the derived tickets line when ``bindings.tickets`` is
     unset (the back-compat path for clients with no bindings).
+
+    *unset_reads_gh* is for a stage that treats an unset tracker as GitHub: with
+    neither a binding nor a project tracker it names the ``gh`` read instead of
+    telling the agent to block.
     """
     tid = ticket_id or _PLACEHOLDER_ID
-    lines = [
-        BINDINGS_BEGIN,
-        *_tickets_lines(bindings.tickets, harness, tid, tracker_system),
-    ]
+    if unset_reads_gh and bindings.tickets is None and not tracker_system:
+        tickets_lines = [_unset_gh_line(tid), _FAILURE_PARAGRAPH]
+    else:
+        tickets_lines = _tickets_lines(bindings.tickets, harness, tid, tracker_system)
+    lines = [BINDINGS_BEGIN, *tickets_lines]
     others: tuple[tuple[Role, RoleBinding | None], ...] = (
         (Role.KNOWLEDGE, bindings.knowledge),
         (Role.CODE_HOST, bindings.code_host),
@@ -282,12 +303,18 @@ def render_bindings_block(
 
 
 def bindings_block_for(
-    client: ClientConfig, harness: Harness, ticket_id: str | None
+    client: ClientConfig,
+    harness: Harness,
+    ticket_id: str | None,
+    *,
+    stage: Stage | None = None,
 ) -> str:
     """The block for *client* on *harness*, with the project tracker resolved.
 
     The one place that reads ``resolve_tracker``, so the renderer itself stays
-    config-driven.
+    config-driven. It is also where *stage* decides how an unset tracker reads
+    (:data:`_UNSET_READS_GH`), so the context key and a stage prompt that name
+    the same stage cannot disagree.
     """
     tracker_system = (
         None
@@ -299,4 +326,5 @@ def bindings_block_for(
         harness,
         ticket_id=ticket_id,
         tracker_system=tracker_system,
+        unset_reads_gh=(harness, stage) in _UNSET_READS_GH,
     )

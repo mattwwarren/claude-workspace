@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from cw.plan_ledger import (
+    DecisionPark,
     FindingKind,
     FindingStatus,
     FindingStatusReport,
@@ -23,6 +24,7 @@ from cw.plan_ledger import (
     in_delta,
     open_decisions,
     open_ids,
+    park_items,
     plan_sections,
     record_section,
     release_deadlock,
@@ -481,3 +483,37 @@ def test_an_older_or_equal_resolution_does_nothing(offset: timedelta) -> None:
     parked = _parked()
     assert release_deadlock(parked, [PARKED + offset]) is parked
     assert release_deadlock(_ledger(), [PARKED]) == _ledger()
+
+
+@pytest.mark.parametrize(
+    ("finding_ids", "missing", "answered"),
+    [
+        ((CARRIED, OPEN_1), (), False),
+        ((DONE, OPEN_2), (), False),
+        ((DONE, CARRIED_DONE), (), True),
+        (("PF-cccccccc-1", OPEN_1), ("PF-cccccccc-1",), False),
+    ],
+    ids=["ledger-order-ignored", "partly-answered", "answered", "missing"],
+)
+def test_park_items_keep_the_parks_own_numbering(
+    finding_ids: tuple[str, ...], missing: tuple[str, ...], answered: bool
+) -> None:
+    decisions = {"kind": "decision"}
+    ledger = _ledger(
+        _anchored(OPEN_1, **decisions),
+        _anchored(OPEN_2, **decisions),
+        _anchored(DONE, status="resolved", **decisions),
+        carried_obligations=(
+            _record(CARRIED, **decisions),
+            _record(CARRIED_DONE, status="resolved", **decisions),
+        ),
+    )
+    park = DecisionPark(
+        ordinal=1, parked_at=datetime(2026, 11, 1, tzinfo=UTC), finding_ids=finding_ids
+    )
+    items = park_items(ledger, park)
+    assert [record.id for record in items.records] == [
+        i for i in finding_ids if i not in missing
+    ]
+    assert items.missing == missing
+    assert items.answered is answered

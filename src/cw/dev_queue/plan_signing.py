@@ -263,12 +263,14 @@ def park_for_plan_signature(
     session: Session | None,
     *,
     unproductive: bool = True,
+    extra_breadcrumbs: str = "",
 ) -> None:
     """Park a row that holds a returned plan at ``approval_gate``. In place.
 
     Records the reviewed fingerprint and session when the plan may be signed,
     and clears them otherwise, so a later approval re-runs planning and signs
-    nothing. The caller saves the row.
+    nothing. The caller saves the row. *extra_breadcrumbs* follows the review's own
+    on the attention event.
     """
     review = returned_plan_review(task, client_cfg, session)
     if hold := task.plan_hold:
@@ -285,7 +287,9 @@ def park_for_plan_signature(
             "ticket_id": task.ticket_id,
             "claude_session_id": None,
             "paused_status": APPROVAL_GATE_REASON,
-            "breadcrumbs": review.breadcrumbs,
+            "breadcrumbs": "; ".join(
+                filter(None, (review.breadcrumbs, extra_breadcrumbs))
+            ),
             "crashed": False,
             "lane": task.lane,
         },

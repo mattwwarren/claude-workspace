@@ -10,6 +10,7 @@ envelope. Unit-level tests drive :func:`resume_gate` with a tracker state the
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -19,6 +20,7 @@ import pytest
 from freezegun import freeze_time
 
 from cw.codex_plan._decisions import note_answered_decisions
+from cw.codex_plan._draft_store import pre_turn_draft_path
 from cw.codex_plan._exits import _Exit
 from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
 from cw.codex_plan._reemit import REEMIT_HEADER
@@ -37,12 +39,19 @@ from cw.codex_plan._resume import (
     RoundBook,
     fast_path_reason,
     resume_gate,
+    source_park,
     tracker_state,
 )
 from cw.codex_plan._revise import REVISION_HEADER
-from cw.codex_plan._run import _McpTarget, _record_ticket_snapshot, _Run
+from cw.codex_plan._run import _McpTarget, _Run
 from cw.codex_plan._settle import DEFERRED_STUB, SettleOutcome
 from cw.codex_plan._text_turn import RevisionOutcome
+from cw.codex_plan._turn_io import (
+    APPROVED_DRAFT_COMPLETED,
+    DRAFT_NOT_RESTORED_PREFIX,
+    SNAPSHOT_NOT_REFRESHED,
+    record_ticket_snapshot,
+)
 from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.codex_runner import CodexRunResult
 from cw.context_queue_metadata import operator_resolutions_source
@@ -67,9 +76,13 @@ from cw.plan_review import (
     PLAN_STATION_WRITE_RESTORED_PREFIX,
 )
 from cw.ticket_snapshot import SnapshotContext, write_snapshot
+from cw.ticket_snapshot._fetch import StdinComment, StdinDocument
+from cw.ticket_snapshot._pending import append_pending
+from cw.tracker import TRACKER_LINEAR
 from tests._backend_mcp_helpers import codex_tracker_client
 from tests._review_convergence_helpers import codex_audit_fixture
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
+from tests._shared.plan_round_harness import redispatch
 from tests._shared.ticket_context import (
     _AUTHORED_BODY,
     issue_api_args,
@@ -80,6 +93,7 @@ from tests._shared.ticket_context import (
 )
 from tests._ticket_view_helpers import make_task
 from tests._tool_fakes import (
+    CodexAnswer,
     ScriptedCodexRunner,
     plan_sentinel,
     plan_turn_result,
@@ -91,13 +105,12 @@ from tests.test_codex_plan_run import (
     PLAN_TURN,
     TICKET,
     Harness,
+    _other_tracker,
     _switching,
     _writing,
     add_stations,
     add_turn,
-    failure_lines,
     harness,
-    park_text,
     stage_events,
 )
 
@@ -105,6 +118,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_plan._turn_io import TrackerState
+    from cw.ticket_snapshot import SnapshotComment
+    from tests._tool_fakes import CodexAnswer, CodexReply
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 __all__ = ["harness"]
@@ -133,6 +149,16 @@ _PARK_TURN: dict[str, Any] = {
     "next_actions": ["user_resolve_ambiguities"],
 }
 _NONE_FP = f"operator_comment=none|body_sha={compute_body_sha(_AUTHORED_BODY)}"
+
+
+_PARK_BODY = (
+    f"## Pending Verification Scan\n\n1. Which store?\n2. Which cache?\n\n"
+    f"{AGENT_COMMENT_MARKER}"
+)
+_URL_CLAIM = "https://github.com/OWNER/REPO/issues/42#issuecomment-900"
+_URL_POST = "https://linear.example/ABC-42#comment-1"
+_OLD = "2026-11-01T00:00:00Z"
+_NEW = "2026-11-02T00:00:00Z"
 
 
 # --- helpers -------------------------------------------------------------------
@@ -174,8 +200,8 @@ def _rows(*texts: str) -> dict[str, object]:
     }
 
 
-def _revision(h: Harness, text: str | CodexRunResult = REVISED) -> None:
-    reply = text if isinstance(text, CodexRunResult) else revise_turn_result(text)
+def _revision(h: Harness, text: str | CodexReply = REVISED) -> None:
+    reply = revise_turn_result(text) if isinstance(text, str) else text
     h.runner.add(stdin_contains(REVISION_HEADER), reply)
 
 
@@ -425,11 +451,7 @@ def test_the_round_cap_blocks_unconverged_through_the_consolidated_park(
     errored = [p for t, p, _ in stage_events() if t == "stage.errored"]
     assert errored[-1]["stage"] == "s1_ambiguity_scan_complete"
     assert errored[-1]["error_kind"] == "ambiguity_scan_unconverged"
-    (entry,) = h.entries()
-    assert entry.entry.marker.startswith("park-")
-    text = "".join(entry.parts)
-    assert text.startswith("## Pending Verification Scan")
-    assert "### Round blocked" in text
+    assert h.entries() == []
     assert len(h.runner.calls) == 3
     assert _book(h).scan_round == 2
 
@@ -437,7 +459,7 @@ def test_the_round_cap_blocks_unconverged_through_the_consolidated_park(
 def test_a_capped_round_keeps_its_park_when_a_station_write_is_restored(
     harness: Callable[..., Harness],
 ) -> None:
-    """#4397 R7: the round-cap block and its park comment both stand."""
+    """#4397 R7: the round-cap block stands."""
     h = harness()
     _seed(h, LeadingBlock(scan_round=2, last_evaluated=_NONE_FP, applied="none"))
     _snap(h)
@@ -450,8 +472,7 @@ def test_a_capped_round_keeps_its_park_when_a_station_write_is_restored(
     assert result.blocker.reason == "ambiguity_scan_unconverged"
     token = f"{PLAN_STATION_WRITE_RESTORED_PREFIX}Plan Reviewer"
     assert result.friction_highlights.count(token) == 1
-    (line,) = failure_lines(park_text(h))
-    assert line.startswith(f"- {token}")
+    assert h.entries() == []
 
 
 def test_a_capped_round_whose_station_write_is_not_restored_posts_nothing(
@@ -589,8 +610,7 @@ def test_a_pending_stub_blocks_before_the_cap(harness: Callable[..., Harness]) -
     assert result.blocker.reason == "deferred_stub_unresolved"
     assert result.blocker.retry_eligible is True
     assert DEFERRED_STUB in result.blocker.details
-    (entry,) = h.entries()
-    assert entry.entry.marker.startswith("park-")
+    assert h.entries() == []
 
 
 # --- delta ordering ------------------------------------------------------------
@@ -632,19 +652,110 @@ def test_a_different_marker_source_revokes_first(
     assert any(f.startswith("multi-marker: 2") for f in result.friction_highlights)
 
 
-def test_a_row_delta_with_an_equal_fingerprint_keeps_the_approval(
-    harness: Callable[..., Harness],
+def _removes_the_draft(h: Harness) -> CodexReply:
+    """A revision turn that deletes the draft and still answers."""
+
+    def reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
+        h.draft_path().unlink()
+        return revise_turn_result(None)
+
+    return reply
+
+
+@pytest.mark.parametrize(
+    "reply_for",
+    [
+        lambda _h: revise_turn_result(BODY),
+        lambda _h: revise_turn_result(None),
+        lambda _h: revise_turn_result(""),
+        _removes_the_draft,
+    ],
+    ids=["unchanged", "untouched", "empty", "removed"],
+)
+def test_a_resolutions_revision_that_changes_nothing_uses_the_attempt(
+    harness: Callable[..., Harness], reply_for: Callable[[Harness], CodexReply]
 ) -> None:
+    """#4601: the draft must change; the source is used up and never retried."""
     h = harness(task_updates={**_approve(), **_rows("use redis")})
     _seed(h, LeadingBlock(applied="none"))
     _snap(h)
-    _revision(h, BODY)
-    add_stations(h.runner)
+    _revision(h, reply_for(h))
     result = h.run()
-    assert _revoked() == []
-    assert h.plan_calls == []
-    assert result.status == "stage_complete"
     assert "Round 1: use redis" in str(_revision_calls(h)[0]["stdin"])
+    assert result.blocker is not None
+    assert result.blocker.reason == "agent_block"
+    assert "codex_plan_artifact_missing" in result.blocker.details
+    assert len(_revoked()) == 1
+    assert _book(h).attempted == ResolutionsAttempt(_row_source(), "failed")
+    assert h.draft_path().read_text(encoding="utf-8").endswith(BODY)
+    redispatch(h)
+    again = h.run()
+    assert again.blocker is not None
+    assert "was already used" in again.blocker.details
+    assert len(_revision_calls(h)) == 1
+    assert h.plan_calls == []
+
+
+def test_a_heading_only_revision_repaired_back_uses_the_attempt(
+    harness: Callable[..., Harness],
+) -> None:
+    """The re-emit restores the original draft, so nothing was revised (#4601)."""
+    h = harness(task_updates={**_approve(), **_rows("use redis")})
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    _revision(h, BODY.replace("## Non-Goals", "## Non-goals"))
+    h.runner.add(stdin_contains(REEMIT_HEADER), revise_turn_result(BODY))
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "agent_block"
+    assert "codex_plan_artifact_missing" in result.blocker.details
+    assert len(_revoked()) == 1
+    assert _book(h).attempted == ResolutionsAttempt(_row_source(), "failed")
+    assert h.draft_path().read_text(encoding="utf-8").endswith(BODY)
+
+
+def test_a_resolutions_revision_over_a_draft_cw_cannot_restore_writes_nothing(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4601: a later checkpoint would be undone by the record's own restore."""
+    h = harness(task_updates={**_approve(), **_rows("use redis")})
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    _revision(h, revise_turn_result(REVISED, returncode=3))
+    with patch("cw.codex_plan._draft_store.rotate_backup", return_value=None):
+        result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "agent_block"
+    record = pre_turn_draft_path("test", TICKET)
+    assert str(record) in result.blocker.details
+    assert record.exists()
+    assert result.plan_draft_fingerprint is None
+    assert h.draft_path().read_text(encoding="utf-8") == REVISED
+    assert _revoked() == []
+
+
+@pytest.mark.parametrize("written", [REVISED, None], ids=["wrote", "wrote-nothing"])
+@pytest.mark.parametrize("reason", ["plan_missing_context", "plan_draft_unwritable"])
+def test_a_resolutions_revision_blocker_releases_the_reservation(
+    harness: Callable[..., Harness], reason: str, written: str | None
+) -> None:
+    """#4601: a turn that could not work has not used the source's one attempt."""
+    h = harness(task_updates={**_approve(), **_rows("use redis")})
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    _revision(
+        h,
+        revise_turn_result(
+            written, blocker={"reason": reason, "details": "the write failed"}
+        ),
+    )
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == reason
+    assert result.blocker.details == "the write failed"
+    assert _book(h).attempted is None
+    assert _revoked() == []
+    assert h.draft_path().read_text(encoding="utf-8").endswith(BODY)
 
 
 def test_a_row_delta_with_a_different_fingerprint_revokes_after_revising(
@@ -753,7 +864,7 @@ def test_an_expired_lease_is_replaced(
     ids=["missing-heading", "self-verified-changed", "bookkeeping", "exit", "bad-doc"],
 )
 def test_a_failed_revision_consumes_the_attempt_and_keeps_the_draft(
-    harness: Callable[..., Harness], reply: CodexRunResult
+    harness: Callable[..., Harness], reply: CodexReply
 ) -> None:
     h = harness(task_updates={**_approve(), **_rows("use redis")})
     _seed(h, LeadingBlock(applied="none"))
@@ -769,6 +880,28 @@ def test_a_failed_revision_consumes_the_attempt_and_keeps_the_draft(
     assert book.revoked is not None
     assert h.draft_path().read_text(encoding="utf-8").endswith(BODY)
     assert len(_revoked()) == 1
+
+
+def test_a_failed_revision_turn_keeps_its_post_report(
+    harness: Callable[..., Harness],
+) -> None:
+    """A turn that posted and then exited nonzero still posted (#4601)."""
+    h = harness(task_updates={**_approve(), **_rows("use redis")})
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    reply = revise_turn_result(
+        REVISED,
+        returncode=1,
+        posted_comment_ids=("IC_revision",),
+        post_failure_reason="gh: 502",
+    )
+    _revision(h, reply)
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "agent_block"
+    assert result.posted_comment_ids == ["IC_revision"]
+    assert result.post_failure_reason == "gh: 502"
+    assert h.draft_path().read_text(encoding="utf-8").endswith(BODY)
 
 
 def test_a_body_section_delta_injects_the_section(
@@ -882,7 +1015,7 @@ def test_a_row_revision_is_checkpointed_before_a_failing_scan_turn(
     _assert_second_round_is_not_reserved(h)
 
 
-@pytest.mark.parametrize("kind", ["row", "row-equal", "non-row"])
+@pytest.mark.parametrize("kind", ["row", "row-unchanged", "non-row"])
 def test_a_failed_revision_checkpoint_fails_closed(
     harness: Callable[..., Harness], kind: str
 ) -> None:
@@ -890,7 +1023,7 @@ def test_a_failed_revision_checkpoint_fails_closed(
     h = harness(task_updates={**_approve(), **(_rows("use redis") if row else {})})
     _seed(h, LeadingBlock(applied="none"))
     _snap(h, () if row else (_marker_comment("B", "2026-11-02T00:00:00Z"),))
-    _revision(h, BODY if kind == "row-equal" else REVISED)
+    _revision(h, BODY if kind == "row-unchanged" else REVISED)
     writes: list[str] = []
 
     def flaky(*args: Any, **kwargs: Any) -> Any:
@@ -1074,14 +1207,21 @@ def test_a_stale_stored_snapshot_is_never_read_on_github(
     assert not [p for _, p, _ in stage_events() if "skipped" in p.get("stage", "")]
 
 
+_FROM_GITHUB = "cw.codex_plan._turn_io.record_snapshot_from_github"
+
+
 def test_record_ticket_snapshot_returns_the_fresh_snapshot(tmp_path: Path) -> None:
     snapshot = make_snapshot_from([])
     record = type("R", (), {"snapshot": snapshot})()
-    with patch("cw.codex_plan._run.record_snapshot_from_github", return_value=record):
-        assert _record_ticket_snapshot("42", "c", tmp_path) is snapshot
+    with patch(
+        "cw.codex_plan._turn_io.record_snapshot_from_github", return_value=record
+    ):
+        assert record_ticket_snapshot("42", "c", tmp_path) is snapshot
     for error in (CwError("x"), OSError("y")):
-        with patch("cw.codex_plan._run.record_snapshot_from_github", side_effect=error):
-            assert _record_ticket_snapshot("42", "c", tmp_path) is None
+        with patch(
+            "cw.codex_plan._turn_io.record_snapshot_from_github", side_effect=error
+        ):
+            assert record_ticket_snapshot("42", "c", tmp_path) is None
 
 
 def test_the_row_route_unblocks_an_unobserved_park(
@@ -1101,6 +1241,7 @@ def test_the_row_route_unblocks_an_unobserved_park(
 
 _MCP = SnapshotContext(operator_ids=("operator",), holds_claims=False)
 _MCP_NO_IDS = SnapshotContext(holds_claims=False)
+_HOLDS = SnapshotContext(operator_ids=("operator",), holds_claims=True)
 
 
 def _unit_run(tmp_path: Path, block: LeadingBlock) -> _Run:
@@ -1126,6 +1267,18 @@ def _resume_draft() -> ResumeDraft:
     )
 
 
+def _assert_waits_for_the_turn(run: _Run, state: TrackerState) -> None:
+    """Off GitHub the gate lets the turn run; the park is due after it (#4601)."""
+    out = resume_gate(run, _McpTarget(server="tracker"), _resume_draft(), state)
+    assert not isinstance(out, _Exit)
+    park = source_park(run, state)
+    assert park is not None
+    blocker = park().result.blocker
+    assert blocker is not None
+    assert blocker.reason == "agent_block"
+    assert blocker.retry_eligible is True
+
+
 @pytest.mark.parametrize(
     ("comment", "ctx"),
     [
@@ -1135,27 +1288,75 @@ def _resume_draft() -> ResumeDraft:
     ],
     ids=["author-conflict", "marker-gone", "unconfigured"],
 )
-def test_an_unbound_applied_comment_parks_on_a_non_github_tracker(
+def test_an_unbound_applied_comment_parks_after_the_turn_off_github(
     tmp_path: Path, comment: Any, ctx: SnapshotContext
 ) -> None:
     run = _unit_run(tmp_path, LeadingBlock(applied="comment:A"))
     state = tracker_state(make_snapshot_from([comment]), ctx, run.task)
-    out = resume_gate(run, _McpTarget(server="tracker"), _resume_draft(), state)
-    assert isinstance(out, _Exit)
-    assert out.result.blocker is not None
-    assert out.result.blocker.reason == "agent_block"
-    assert out.result.blocker.retry_eligible is True
+    _assert_waits_for_the_turn(run, state)
 
 
 @pytest.mark.parametrize("ctx", [_MCP, _MCP_NO_IDS])
-def test_an_unobserved_applied_body_parks(tmp_path: Path, ctx: SnapshotContext) -> None:
+def test_an_unobserved_applied_body_parks_after_the_turn_off_github(
+    tmp_path: Path, ctx: SnapshotContext
+) -> None:
     run = _unit_run(tmp_path, LeadingBlock(applied="body:" + "a" * 64))
     snapshot = make_snapshot_from([make_comment("B", body=f"x\n{MARKER}")])
-    state = tracker_state(snapshot, ctx, run.task)
-    out = resume_gate(run, _McpTarget(server="tracker"), _resume_draft(), state)
-    assert isinstance(out, _Exit)
-    assert out.result.blocker is not None
-    assert out.result.blocker.retry_eligible is True
+    _assert_waits_for_the_turn(run, tracker_state(snapshot, ctx, run.task))
+
+
+def test_with_no_snapshot_an_applied_comment_parks_after_the_turn_off_github(
+    tmp_path: Path,
+) -> None:
+    run = _unit_run(tmp_path, LeadingBlock(applied="comment:A"))
+    _assert_waits_for_the_turn(run, tracker_state(None, _MCP, run.task))
+
+
+@pytest.mark.parametrize(
+    ("applied", "rows"),
+    [(None, ()), ("none", ()), ("comment:A", ()), ("comment:gone", ("use redis",))],
+    ids=["bootstrap", "none", "observed", "row-is-current"],
+)
+def test_no_source_park_is_due(
+    tmp_path: Path, applied: str | None, rows: tuple[str, ...]
+) -> None:
+    run = _unit_run(tmp_path, LeadingBlock(applied=applied))
+    task = run.task.model_copy(update=_rows(*rows))
+    comment = make_comment("A", body=f"x\n{MARKER}")
+    state = tracker_state(make_snapshot_from([comment]), _MCP, task)
+    assert source_park(run, state) is None
+
+
+@pytest.mark.parametrize(
+    ("applied", "claims", "newer", "body", "parks"),
+    [
+        ("comment:IC_A", (_URL_CLAIM,), True, "", True),
+        ("comment:IC_A", (_URL_CLAIM,), False, "", False),
+        ("comment:IC_A", ("IC_A", _URL_CLAIM), True, "", False),
+        ("none", (_URL_CLAIM,), True, f"## Answers\nx\n{MARKER}", False),
+        ("none", ("IC_B",), True, "", False),
+    ],
+    ids=["newer", "applied-is-newest", "applied-claimed", "body-binds", "not-held"],
+)
+def test_a_source_park_over_a_hold_needs_a_newer_marker(
+    tmp_path: Path,
+    applied: str,
+    claims: tuple[str, ...],
+    newer: bool,
+    body: str,
+    parks: bool,
+) -> None:
+    run = _unit_run(tmp_path, LeadingBlock(applied=applied))
+    task = run.task.model_copy(update={"posted_comments": _claims(*claims)})
+    run = replace(run, task=task)
+    comments = [make_comment("IC_A", body=f"x\n{MARKER}", created_at=_OLD)]
+    if newer:
+        comments.append(make_comment("IC_B", body=f"y\n{MARKER}", created_at=_NEW))
+    if claims == ("IC_B",):
+        comments = comments[1:]
+    snapshot = make_snapshot_from(comments, body=body)
+    state = tracker_state(snapshot, _HOLDS, task)
+    assert (source_park(run, state) is not None) is parks
 
 
 @pytest.mark.parametrize("ctx", [_MCP, _MCP_NO_IDS], ids=["other-ids", "no-ids"])
@@ -1183,13 +1384,333 @@ def test_a_current_source_of_none_is_no_delta(
     assert not out.row_delta
 
 
-# --- settlement rounds ---------------------------------------------------------------
+# --- off GitHub the turn runs first (#4601) ------------------------------------------
 
 
-_PARK_BODY = (
-    f"## Pending Verification Scan\n\n1. Which store?\n2. Which cache?\n\n"
-    f"{AGENT_COMMENT_MARKER}"
+def _off_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    applied: str | None = "none",
+    comments: tuple[SnapshotComment, ...] | None = (),
+    tracker: str = TRACKER_LINEAR,
+    approval: dict[str, object] | None = None,
+    **updates: object,
+) -> Harness:
+    """An approved draft resumed on an MCP tracker, over a stored snapshot.
+
+    ``None`` for *comments* stores no snapshot at all.
+    """
+    task: dict[str, object] = {**(_approve() if approval is None else approval)}
+    task.update(updates)
+    if comments is not None:
+        stored = make_snapshot_from(
+            list(comments), ticket_id=TICKET, client="test", body=_AUTHORED_BODY
+        )
+        task["snapshot_digest"] = write_snapshot(stored)
+    h = harness(task_updates=task)
+    _other_tracker(
+        h, tmp_path, monkeypatch, servers={"codex": "linear"}, tracker=tracker
+    )
+    _seed(h, LeadingBlock(applied=applied))
+    return h
+
+
+def _off_github_turn(
+    h: Harness,
+    plan: str = BODY,
+    *,
+    submits: tuple[SnapshotComment, ...] | None = None,
+    settlements: tuple[dict[str, str], ...] = (),
+    posted: tuple[str, ...] = (),
+    **sentinel: Any,
+) -> None:
+    """The scan turn; *submits* is the ticket it leaves for cw to record."""
+    answer = plan_turn_result(
+        plan,
+        plan_sentinel(tier="large", ticket_id=TICKET, **sentinel),
+        settlements=settlements,
+        posted_comment_ids=posted,
+    )
+
+    def reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
+        if submits is not None:
+            document = StdinDocument.model_validate(
+                {
+                    "ticket_url": None,
+                    "title": "T",
+                    "body": _AUTHORED_BODY,
+                    "comments": [
+                        c.model_dump(include=set(StdinComment.model_fields))
+                        for c in submits
+                    ],
+                }
+            )
+            append_pending(
+                h.worktree,
+                client="test",
+                ticket_id=TICKET,
+                session_id=None,
+                document=document,
+            )
+        return answer
+
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+
+
+_ASKS_APPROVAL: list[dict[str, Any]] = [
+    {
+        "status": "plan_pending_approval",
+        "next_actions": ["user_approve_plan"],
+    },
+    {
+        "status": "review_pending_approval",
+        "next_actions": ["user_approve_plan"],
+        "health": {
+            "lowest_agent_confidence": "HIGH",
+            "any_incomplete_risk": False,
+            "shortcuts": [],
+            "recommendation": "PROCEED",
+            "downgrade_applied": True,
+            "fix_loop_escalated": False,
+        },
+    },
+]
+_ASK_IDS = ["plan-pending", "review-pending"]
+
+
+@pytest.mark.parametrize("reported", [{}, *_ASKS_APPROVAL], ids=["complete", *_ASK_IDS])
+def test_an_approved_unchanged_draft_completes_after_a_turn_off_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reported: dict[str, Any],
+) -> None:
+    h = _off_github(harness, tmp_path, monkeypatch)
+    _off_github_turn(h, **reported)
+    add_stations(h.runner)
+    result = h.run()
+    assert len(h.plan_calls) == 1
+    assert result.status == "stage_complete"
+    assert result.next_actions == []
+    assert result.health.downgrade_applied is False
+    assert result.plan_draft_fingerprint == compute_plan_draft_fingerprint(BODY)
+    completed = APPROVED_DRAFT_COMPLETED in result.friction_highlights
+    assert completed is bool(reported)
+    assert _row().plan_approved_at is not None
+
+
+@pytest.mark.parametrize("reported", _ASKS_APPROVAL, ids=_ASK_IDS)
+def test_an_approved_draft_the_turn_changed_parks_again_off_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reported: dict[str, Any],
+) -> None:
+    h = _off_github(harness, tmp_path, monkeypatch)
+    _off_github_turn(h, REVISED, **reported)
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == "plan_pending_approval"
+    assert any(
+        f.startswith("plan_approval_fingerprint_mismatch: ")
+        for f in result.friction_highlights
+    )
+    assert result.plan_draft_fingerprint == compute_plan_draft_fingerprint(REVISED)
+
+
+@pytest.mark.parametrize(
+    "approval",
+    [{}, {"plan_approved_at": _APPROVED_AT, "plan_approved_fingerprint": "c" * 64}],
+    ids=["no-approval", "another-plan"],
 )
+def test_an_unapproved_draft_gets_no_approval_reading_off_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    approval: dict[str, object],
+) -> None:
+    h = _off_github(harness, tmp_path, monkeypatch, approval=approval)
+    _off_github_turn(h, **_ASKS_APPROVAL[1])
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "validation_failed"
+
+
+def test_an_unapproved_draft_still_asks_for_approval_off_github(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = _off_github(harness, tmp_path, monkeypatch, approval={})
+    _off_github_turn(h, **_ASKS_APPROVAL[0])
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == "plan_pending_approval"
+    assert APPROVED_DRAFT_COMPLETED not in result.friction_highlights
+
+
+def test_a_fresh_scan_is_not_parked_over_the_hold_off_github(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """There is no draft and no approval for a source park to protect."""
+    h = _off_github(
+        harness,
+        tmp_path,
+        monkeypatch,
+        tracker="",
+        comments=(make_comment("B", body=f"y\n{MARKER}", created_at=_NEW),),
+        approval={},
+        posted_comments=_claims(_URL_CLAIM),
+    )
+    h.draft_path().unlink()
+    _off_github_turn(h, **_ASKS_APPROVAL[0])
+    add_stations(h.runner)
+    assert h.run().status == "plan_pending_approval"
+
+
+@pytest.mark.parametrize("approval", [{}, _approve()], ids=["unapproved", "approved"])
+def test_github_never_reads_a_review_status_as_an_approval_request(
+    harness: Callable[..., Harness], approval: dict[str, object]
+) -> None:
+    """With no snapshot GitHub scans an approved draft too, and reads it as today."""
+    h = harness(task_updates=approval)
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    add_turn(h.runner, BODY, tier="large", **_ASKS_APPROVAL[1])
+    with patch(_FROM_GITHUB, side_effect=CwError("no snapshot")):
+        result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "validation_failed"
+
+
+def _assert_parked_after_the_turn(h: Harness, before: str, *named: str) -> None:
+    result = h.run()
+    assert len(h.plan_calls) == 1
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "agent_block"
+    assert result.blocker.retry_eligible is True
+    assert "approval stands" in result.blocker.details
+    for text in named:
+        assert text in result.blocker.details
+    assert result.posted_comment_ids == ["own-post"]
+    assert _revoked() == []
+    assert _row().plan_approved_fingerprint is not None
+    assert h.draft_path().read_text(encoding="utf-8") == before
+    assert result.plan_draft_fingerprint == compute_plan_draft_fingerprint(before)
+
+
+@pytest.mark.parametrize("comments", [(), None], ids=["not-shown", "no-snapshot"])
+def test_an_unobserved_applied_source_parks_after_the_turn_off_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    comments: tuple[SnapshotComment, ...] | None,
+) -> None:
+    """The pre-turn draft is back, so the approval still names what is on disk."""
+    h = _off_github(
+        harness, tmp_path, monkeypatch, applied="comment:A", comments=comments
+    )
+    before = h.draft_path().read_text(encoding="utf-8")
+    _off_github_turn(h, REVISED, posted=("own-post",))
+    _assert_parked_after_the_turn(h, before, "comment:A")
+
+
+def test_a_source_park_over_a_draft_cw_cannot_back_up_blocks_off_github(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4601: no park over a draft that is still the turn's, and its bytes stay."""
+    h = _off_github(harness, tmp_path, monkeypatch, applied="comment:A", comments=())
+    _off_github_turn(h, REVISED, posted=("own-post",))
+    with patch("cw.codex_plan._draft_store.rotate_backup", return_value=None):
+        result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "agent_block"
+    record = pre_turn_draft_path("test", TICKET)
+    assert str(record) in result.blocker.details
+    assert record.exists()
+    assert result.plan_draft_fingerprint is None
+    assert [
+        t for t in result.friction_highlights if t.startswith(DRAFT_NOT_RESTORED_PREFIX)
+    ]
+    assert h.draft_path().read_text(encoding="utf-8").endswith(REVISED)
+    assert _revoked() == []
+
+
+def test_a_source_the_turn_reads_again_does_not_park_off_github(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = _off_github(harness, tmp_path, monkeypatch, applied="comment:A")
+    _off_github_turn(h, submits=(make_comment("A", body=f"x\n{MARKER}"),))
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert SNAPSHOT_NOT_REFRESHED not in result.friction_highlights
+
+
+def test_a_held_newer_marker_parks_after_the_turn_off_github(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tickets binding with no declared tracker system reads by MCP and holds."""
+    h = _off_github(
+        harness,
+        tmp_path,
+        monkeypatch,
+        tracker="",
+        applied="comment:A",
+        comments=(
+            make_comment("A", body=f"x\n{MARKER}", created_at=_OLD),
+            make_comment("B", body=f"y\n{MARKER}", created_at=_NEW),
+        ),
+        posted_comments=_claims(_URL_CLAIM),
+    )
+    before = h.draft_path().read_text(encoding="utf-8")
+    _off_github_turn(h, REVISED, posted=("own-post",))
+    _assert_parked_after_the_turn(h, before, "comment B", _URL_CLAIM)
+
+
+@freeze_time(_NOW)
+@pytest.mark.parametrize("posted", [(), (_URL_POST,)], ids=["no-id", "url"])
+def test_the_turns_own_park_does_not_move_the_answered_one_off_github(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    posted: tuple[str, ...],
+) -> None:
+    answered = (
+        make_comment("p1", body=_PARK_BODY, created_at=_OLD, agent_authored=True),
+        make_comment("c9", body=f"1: use redis\n{MARKER}", created_at=_NEW),
+    )
+    own = make_comment(
+        "p2",
+        body=_PARK_BODY.replace("Which store?", "Which queue?"),
+        created_at="2026-11-10T12:01:00Z",
+        agent_authored=True,
+    )
+    h = _off_github(
+        harness, tmp_path, monkeypatch, applied="comment:c9", comments=answered
+    )
+    claim = {"item_id": "A1", "token": "ADOPTED", "source": "c9"}
+    _off_github_turn(
+        h, submits=(*answered, own), settlements=(claim,), posted=posted, **_PARK_TURN
+    )
+    add_stations(h.runner)
+    result = h.run()
+    assert _book(h).settled == ("A1: ADOPTED",)
+    assert SNAPSHOT_NOT_REFRESHED not in result.friction_highlights
+
+
+def test_a_turn_that_submits_no_snapshot_is_friction_off_github(
+    harness: Callable[..., Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = _off_github(harness, tmp_path, monkeypatch)
+    _off_github_turn(h)
+    add_stations(h.runner)
+    assert SNAPSHOT_NOT_REFRESHED in h.run().friction_highlights
+
+
+# --- settlement rounds ---------------------------------------------------------------
 
 
 def _settling_turn(h: Harness, settlements: list[dict[str, str]]) -> None:
@@ -1230,6 +1751,45 @@ def test_an_accepted_settlement_writes_its_line_and_stamps_the_evidence(
     assert result.resolution_consumed is True
     assert result.resolution_evidence == {"comment_id": "c9", "items": ["A1"]}
     assert "park ordinal: 1" in str(h.plan_calls[0]["stdin"])
+
+
+def test_an_answer_posted_during_the_turn_can_settle_its_item(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4601: the turn reads the ticket itself, so it may read a newer answer."""
+    h = harness()
+    _settle_setup(h)
+    claim = {"item_id": "A2", "token": "ADOPTED", "source": "c10"}
+    sentinel = plan_sentinel(tier="large", ticket_id=TICKET, **_PARK_TURN)
+
+    def reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
+        _snap(
+            h,
+            (
+                ("p1", _PARK_BODY, "2026-11-01T00:00:00Z"),
+                ("c9", f"1: use redis\n{MARKER}", "2026-11-02T00:00:00Z"),
+                ("c10", f"2: use redis\n{MARKER}", "2026-11-03T00:00:00Z"),
+            ),
+        )
+        return plan_turn_result(BODY, sentinel, settlements=[claim])
+
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+    add_stations(h.runner)
+    h.run()
+    assert _book(h).settled == ("A2: ADOPTED",)
+
+
+def test_cw_fetches_no_ticket_text_when_it_has_a_snapshot(
+    harness: Callable[..., Harness],
+) -> None:
+    """The turn reads the ticket; cw's own prefetch is for a missing snapshot."""
+    h = harness()
+    _settle_setup(h)
+    _settling_turn(h, [])
+    add_stations(h.runner)
+    h.run()
+    assert h.plan_calls
+    assert not [argv for argv in h.gh.argvs() if argv[-2:] == ["--json", "body"]]
 
 
 def test_a_rejected_settlement_writes_nothing(harness: Callable[..., Harness]) -> None:
@@ -1280,10 +1840,6 @@ def test_a_row_sourced_settlement_stamps_the_row_round(
 
 
 # --- reported comments (#4598) -------------------------------------------------
-
-_URL_CLAIM = "https://github.com/OWNER/REPO/issues/42#issuecomment-900"
-_OLD = "2026-11-01T00:00:00Z"
-_NEW = "2026-11-02T00:00:00Z"
 
 
 def _claims(*ids: str) -> list[ClaimedComment]:

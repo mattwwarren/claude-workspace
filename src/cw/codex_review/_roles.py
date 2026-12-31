@@ -378,6 +378,7 @@ def _run_codex_role(
     output_schema: dict[str, Any] | None = None,
     parser: _DocumentParser | None = None,
     persist: _DocumentPersister | None = None,
+    on_failed_output: Callable[[str | None], None] | None = None,
     owner: TurnOwner,
 ) -> tuple[
     ReviewerFindingsDocument | None,
@@ -396,6 +397,11 @@ def _run_codex_role(
     schema, :func:`_parse_reviewer_document` and
     :func:`_persist_codex_role_document` for a role with its own output
     document (the codex Plan Reviewer station); ``None`` keeps each default.
+
+    *on_failed_output* (#4601) is handed the ``-o`` content of a turn that
+    passed the guard and still failed, for a caller that must read something
+    about what the turn did. It never changes the failure, and nothing here
+    parses or persists that content. ``None``: the content is not read.
 
     ``rejected`` (#2029) holds the ``findings[]`` items that could not become a
     :class:`Finding`, rescued out so their siblings survive; it is empty on
@@ -481,6 +487,8 @@ def _run_codex_role(
                 )
             return doc, None, metrics, rejected
 
+    if on_failed_output is not None:
+        on_failed_output(result.output_file_content)
     category = _classify_codex_failure(result)
     reason = _CATEGORY_TO_REASON[category]
     detail = ""
@@ -567,6 +575,7 @@ def run_codex_roles(
     output_schema: dict[str, Any] | None = None,
     parser: _DocumentParser | None = None,
     persist: _DocumentPersister | None = None,
+    on_failed_output: Callable[[str | None], None] | None = None,
     owner: TurnOwner,
 ) -> tuple[
     list[ReviewerFindingsDocument],
@@ -598,9 +607,10 @@ def run_codex_roles(
     role that failed outright contributes nothing to it — its losses are
     recorded on its own :class:`ReviewerRunFailure` tally instead.
 
-    *output_schema*, *parser* and *persist* (#4246) are forwarded to
-    :func:`_run_codex_role` and apply to every role in the call; the codex
-    Plan Reviewer station runs one role per call for that reason.
+    *output_schema*, *parser*, *persist* (#4246) and *on_failed_output* (#4601)
+    are forwarded to :func:`_run_codex_role` and apply to every role in the
+    call; the codex Plan Reviewer station runs one role per call for that
+    reason.
 
     *owner* (#4249) guards every role's turn. After the first
     ``read_only_role_wrote`` failure no further role starts (R3).
@@ -633,6 +643,7 @@ def run_codex_roles(
                 output_schema=output_schema,
                 parser=parser,
                 persist=persist,
+                on_failed_output=on_failed_output,
                 owner=owner,
             )
             metrics_by_role[role] = metrics

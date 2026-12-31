@@ -27,6 +27,13 @@ a row entry. No other ticket comment is compared with the approval.
 A requeue of an unanswered decision park (no newer resolution, no unapplied
 source, no tracker delta) re-emits that park before any of this (#4256). An
 applied comment source that only the hold hides is not unapplied (#4598).
+
+Off GitHub this module reads a stored snapshot that may be stale, and only a turn
+refreshes it (#4601). There nothing that rests on the snapshot ends the round
+before the turn: no decision park is re-emitted, and an unobserved applied source
+or a held newer marker is judged after the turn (:func:`source_park`), with the
+approval standing and the pre-turn draft back in place. A decision park nothing
+answered then keeps its number (:func:`cw.codex_plan._decisions.standing_park`).
 """
 
 from __future__ import annotations
@@ -43,8 +50,8 @@ from cw.codex_plan._decisions import (
     applied_source_claimed,
     hardening_newer_than_approval,
     reemit_unanswered,
-    stale_hardening_friction,
 )
+from cw.codex_plan._draft_store import pre_turn_draft_path
 from cw.codex_plan._exits import _Exit, _with_friction
 from cw.codex_plan._post import ASSOCIATION_UNKNOWN_HINT
 from cw.codex_plan._result import (
@@ -56,19 +63,17 @@ from cw.codex_plan._result import (
     write_plan_draft,
 )
 from cw.codex_plan._revise import revise_plan
-from cw.codex_plan._settle import park_state
 from cw.codex_plan._text_turn import refusal_block
 from cw.codex_plan._tracker import (
     BODY_SOURCE_PREFIX,
     COMMENT_SOURCE_PREFIX,
     ROW_SOURCE_PREFIX,
     SOURCE_NONE,
-    discover_resolutions_source,
     join_resolutions,
-    observe_tracker,
     source_observed,
     unbound_line,
 )
+from cw.codex_plan._turn_io import TrackerState, tracker_state
 from cw.dev_queue.approval import revoke_plan_approval
 from cw.exceptions import CwError
 from cw.plan_files import (
@@ -86,17 +91,19 @@ from cw.plan_fingerprint import (
     compute_plan_draft_fingerprint,
     is_plan_draft_fingerprint,
 )
-from cw.posted_comments import claim_hold, claimed_ids, unresolved_claims
+from cw.posted_comments import claimed_ids, unresolved_claims
 from cw.stage_verification.plan_gates import PLAN_STAGE_COMPLETE, has_approval_evidence
 from cw.ticket_snapshot import BindReason
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cw.codex_plan._result import ResumeDraft
     from cw.codex_plan._run import _McpTarget, _Run
-    from cw.codex_plan._settle import ParkState
-    from cw.codex_plan._tracker import ResolutionsSource, TrackerObservation
+    from cw.codex_plan._text_turn import RevisionOutcome
+    from cw.codex_plan._tracker import TrackerObservation
+    from cw.codex_plan._turn_io import DraftTurn
     from cw.models import TicketTask
-    from cw.ticket_snapshot import SnapshotContext, TicketSnapshot
 
 #: The round cap: a park at N >= ROUND_CAP blocks instead of re-parking.
 ROUND_CAP: Final = 2
@@ -125,33 +132,6 @@ class RoundBook:
 
     def update(self, **changes: Any) -> None:
         self.block = dataclasses.replace(self.block, **changes)
-
-
-@dataclass(frozen=True)
-class TrackerState:
-    """What the round read from the tracker and the row."""
-
-    observation: TrackerObservation
-    source: ResolutionsSource
-    park: ParkState
-
-
-def tracker_state(
-    snapshot: TicketSnapshot | None, ctx: SnapshotContext, task: TicketTask
-) -> TrackerState:
-    observation = observe_tracker(
-        snapshot,
-        ctx,
-        claimed_ids=claimed_ids(task),
-        claim_hold=claim_hold(task),
-    )
-    source = discover_resolutions_source(task.operator_resolutions, observation)
-    stale = stale_hardening_friction(task, observation)
-    return TrackerState(
-        observation=observation,
-        source=dataclasses.replace(source, friction=(*source.friction, *stale)),
-        park=park_state(snapshot),
-    )
 
 
 @dataclass(frozen=True)
@@ -315,20 +295,26 @@ def _revise_for_resolutions(
     )
     if outcome.text is not None:
         return outcome.text
+    if run.posts.unrestored:
+        # No checkpoint: the record's restore would undo it at the next dispatch,
+        # and the draft on disk has no backup.
+        return _unrestored_block(run, "the resolutions revision gave no plan")
     if outcome.backend_refusal or outcome.exit is not None:
         run.book.update(attempted=prior)
-        released = _checkpoint(run, body)
-        if released is not None:
-            return released
-        if outcome.exit is not None:
-            return outcome.exit
-        reason, details = refusal_block(
-            outcome,
-            "the resolutions revision",
-            suffix="; the reservation was released",
-        )
-        return run.blocked(STAGE_PLAN_GENERATED, reason, details, retry_eligible=True)
+        return _checkpoint(run, body) or _released_exit(run, outcome)
     return _failed_revision(run, body, source, outcome.reason)
+
+
+def _released_exit(run: _Run, outcome: RevisionOutcome) -> _Exit:
+    """The turn's own exit, or the backend refusal, once the lease is released."""
+    if outcome.exit is not None:
+        return outcome.exit
+    reason, details = refusal_block(
+        outcome,
+        "the resolutions revision",
+        suffix="; the reservation was released",
+    )
+    return run.blocked(STAGE_PLAN_GENERATED, reason, details, retry_eligible=True)
 
 
 def _failed_revision(run: _Run, body: str, source: str, why: str) -> _Exit:
@@ -478,18 +464,76 @@ def _held_park(run: _Run, newest: str) -> _Exit:
     return dataclasses.replace(exit_, result=_with_friction(exit_.result, [token]))
 
 
-def _held_gate(run: _Run, state: TrackerState) -> _Exit | None:
-    """Under the hold, with no claimed applied source: keep it, or park.
+def _newer_held_marker(applied: str | None, state: TrackerState) -> str | None:
+    """The newest marker comment, when it is not the applied source.
 
     The markers are read claim-blind: a newer one is a delta cw cannot judge yet.
     """
-    applied = run.book.block.applied
     markers = state.observation.marker_comment_ids()
     if markers and applied != f"{COMMENT_SOURCE_PREFIX}{markers[-1]}":
-        return _held_park(run, markers[-1])
+        return markers[-1]
+    return None
+
+
+def _held_gate(run: _Run, state: TrackerState) -> _Exit | None:
+    """Under the hold, with no claimed applied source: keep it, or park."""
+    applied = run.book.block.applied
+    newest = _newer_held_marker(applied, state)
+    if newest is not None:
+        return _held_park(run, newest)
     if applied is None:
         run.book.update(applied=SOURCE_NONE)
     return None
+
+
+def source_park(run: _Run, state: TrackerState) -> Callable[[], _Exit] | None:
+    """The park *state*'s resolutions source calls for, built when called.
+
+    For a non-GitHub round, after its turn: the applied comment or body source
+    is still not observed, or the hold covers a newer marker comment. The caller
+    builds it through :func:`restored_source_park`, because the park reports the
+    fingerprint of the draft on disk.
+    """
+    applied = run.book.block.applied
+    current = state.source.current
+    if current is not None and current.startswith(ROW_SOURCE_PREFIX):
+        return None
+    channel = _is_channel_source(applied)
+    if channel and not source_observed(str(applied), state.observation):
+        return functools.partial(_unobserved_park, run, str(applied), state.observation)
+    claimed = applied_source_claimed(applied, claimed_ids(run.task))
+    if current != SOURCE_NONE or not state.observation.held or claimed:
+        return None
+    newest = _newer_held_marker(applied, state)
+    # One that bound before the turn still binds, so the hold is not on it.
+    if newest is None or newest in state.observation.granting_marker_comment_ids():
+        return None
+    return functools.partial(_held_park, run, newest)
+
+
+def restored_source_park(
+    run: _Run, draft: DraftTurn, park: Callable[[], _Exit]
+) -> _Exit:
+    """*park*, built over the pre-turn draft: it and the approval are about that.
+
+    A draft that cannot be put back blocks instead, naming the record that the
+    next dispatch restores it from.
+    """
+    if draft.restore():
+        return park()
+    return _unrestored_block(run, "the applied resolutions source calls for a park")
+
+
+def _unrestored_block(run: _Run, why: str) -> _Exit:
+    """The block when a pre-turn draft could not be put back; its record stays."""
+    record = pre_turn_draft_path(run.client.name, run.task.ticket_id)
+    return run.blocked(
+        STAGE_PLAN_GENERATED,
+        AGENT_BLOCK_BLOCKER_REASON,
+        f"{why}, but the pre-turn draft could not be put back; it is recorded at "
+        f"{record} and the next PLAN dispatch restores it",
+        retry_eligible=True,
+    )
 
 
 def _revoke_claimed_source(run: _Run, body: str) -> GateOutcome | _Exit:
@@ -519,11 +563,15 @@ def _newer_than_approval(task: TicketTask, state: TrackerState, current: str) ->
 def _channel_gate(
     run: _Run, target: _McpTarget, body: str, state: TrackerState, current: str
 ) -> GateOutcome | _Exit | None:
-    """A non-row current source against the applied one; ``None``: no delta."""
+    """A non-row current source against the applied one; ``None``: no delta.
+
+    Off GitHub the two parks wait for the turn (:func:`source_park`).
+    """
     applied = run.book.block.applied
     channel = _is_channel_source(applied)
     if channel and not source_observed(str(applied), state.observation):
-        return _unobserved_park(run, str(applied), state.observation)
+        waits = not target.github
+        return None if waits else _unobserved_park(run, str(applied), state.observation)
     # A claimed applied source is revoked whatever else is held or newer.
     claimed = applied_source_claimed(applied, claimed_ids(run.task))
     if current != SOURCE_NONE:
@@ -532,7 +580,7 @@ def _channel_gate(
             return None
         return _non_row_delta(run, target, body, current)
     if state.observation.held and not claimed:
-        return _held_gate(run, state)
+        return _held_gate(run, state) if target.github else None
     if channel:
         return _revoke_claimed_source(run, body)
     if applied is None:
@@ -551,20 +599,21 @@ def resume_gate(
     differs. A comment newer than the row approval is no delta (#4654). An
     applied comment or body source that is not observed parks.
     An unanswered decision park is re-emitted first, with no turn (#4256).
+    Off GitHub neither of those two happens here: the turn runs first (#4601).
     """
-    parked = reemit_unanswered(
-        run,
-        resume.body,
-        state,
-        synthesize=functools.partial(synthesize_fast_path_result, run, resume.body),
-    )
-    if parked is not None:
-        return parked
+    if target.github:
+        parked = reemit_unanswered(
+            run,
+            state,
+            synthesize=functools.partial(synthesize_fast_path_result, run, resume.body),
+        )
+        if parked is not None:
+            return parked
     applied = run.book.block.applied
     current = state.source.current
     body = resume.body
     if current is None:
-        if _is_channel_source(applied):
+        if target.github and _is_channel_source(applied):
             return _unobserved_park(run, str(applied), state.observation)
         return GateOutcome(run, body, "resolutions_source_unobserved")
     if current.startswith(ROW_SOURCE_PREFIX):
@@ -627,6 +676,7 @@ __all__ = [
     "finish_row_delta",
     "resume_gate",
     "settle_fingerprint",
+    "source_park",
     "synthesize_fast_path_result",
     "tracker_state",
     "unconverged_details",

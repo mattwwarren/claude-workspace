@@ -25,6 +25,7 @@ from cw.executor import (
     resolve_executor,
     resolve_executor_config,
     resolve_pipeline_stages,
+    stage_runs_on_codex,
 )
 from cw.executor.core import (
     FakeFireAndForgetRunner,
@@ -40,6 +41,7 @@ from cw.executor_diagnostics import (
 )
 from cw.models import (
     CLAUDE_NATIVE_BACKEND,
+    CODEX_BACKEND,
     ClientConfig,
     CompletionReason,
     LaneConfig,
@@ -460,6 +462,39 @@ def test_resolve_executor_config_lane_override(
     config = resolve_executor_config(Stage.IMPL, task, client)
 
     assert config.model == "haiku"
+
+
+@pytest.mark.parametrize(
+    ("stage", "lane", "expected"),
+    [
+        (Stage.PLAN, "default", True),
+        (Stage.IMPL, "default", False),
+        (Stage.PLAN, "claude", False),
+    ],
+)
+def test_stage_runs_on_codex_reads_the_task_stage_and_lane(
+    tmp_config_dir: Path, tmp_path: Path, stage: Stage, lane: str, expected: bool
+) -> None:
+    client = ClientConfig(
+        name="test",
+        workspace_path=tmp_path,
+        pipeline=StagePipelineConfig(
+            executors={Stage.PLAN: StageExecutorConfig(backend=CODEX_BACKEND)}
+        ),
+        lanes=[
+            LaneConfig(
+                name="claude",
+                pipeline=StagePipelineConfig(
+                    executors={
+                        Stage.PLAN: StageExecutorConfig(backend=CLAUDE_NATIVE_BACKEND)
+                    }
+                ),
+            )
+        ],
+    )
+    task = TicketTask(ticket_id="T-1", client="test", stage=stage, lane=lane)
+
+    assert stage_runs_on_codex(task, client) is expected
 
 
 def test_resolve_executor_config_lane_missing_stage_falls_back_to_client(

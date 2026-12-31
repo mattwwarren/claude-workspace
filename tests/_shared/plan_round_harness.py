@@ -70,6 +70,19 @@ def stations(
         h.runner.add(stdin_contains(f"You are the {PLAN_REVIEWER}"), reply, times=1)
 
 
+def elsewhere(text: str) -> str:
+    """*text* changed in a section no scripted finding names."""
+    return text.replace("## Patterns Found\n\n- none", "## Patterns Found\n\n- one")
+
+
+def must_fix_in_summary() -> CodexRunResult:
+    """:func:`must_fix`, naming a line of the plan's ``## Summary`` section."""
+    lines = {"line_start": 5, "line_end": 5}
+    return station_findings_doc(
+        PLAN_REVIEWER, severity=MUST_FIX, plan_fields={**MISSING_TEST_RULE, **lines}
+    )
+
+
 def must_fix(role: str = PLAN_REVIEWER) -> CodexRunResult:
     """A station reply with one MUST_FIX finding."""
     return station_findings_doc(
@@ -86,7 +99,7 @@ def clean(role: str = PLAN_REVIEWER) -> CodexReply:
     return station_findings_doc(role)
 
 
-def revision(h: Harness, reply: CodexRunResult, *, times: int | None = None) -> None:
+def revision(h: Harness, reply: CodexReply, *, times: int | None = None) -> None:
     """Script the findings-revision turn's reply."""
     h.runner.add(stdin_contains(REVISION_HEADER), reply, times=times)
 
@@ -158,10 +171,9 @@ def decision(stored: PlanLedger) -> Any:
     return record
 
 
-def comment(h: Harness) -> str:
-    """The text of the one comment the run enqueued."""
-    (entry,) = h.entries()
-    return "".join(entry.parts)
+def assert_cw_posted_nothing(h: Harness) -> None:
+    """cw launched no post and enqueued none: a PLAN turn posts its own (#4601)."""
+    assert h.entries() == []
 
 
 def row() -> Any:
@@ -227,16 +239,18 @@ __all__ = [
     "REDISPATCHED_AT",
     "RESOLVED_AT",
     "REVISED",
+    "assert_cw_posted_nothing",
     "clean",
-    "comment",
     "conforming",
     "decision",
     "document",
+    "elsewhere",
     "errored",
     "gap",
     "gap_and_decision",
     "ledger",
     "must_fix",
+    "must_fix_in_summary",
     "open_reply",
     "redispatch",
     "revision",

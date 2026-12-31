@@ -9,6 +9,10 @@ import pytest
 from pydantic import ValidationError
 
 from cw.auto_dev_result.parse import extract_block
+from cw.auto_dev_result.schema._vocab import (
+    CODEX_PLAN_DRAFT_UNWRITABLE_BLOCKER_REASON,
+    KNOWN_BLOCKER_REASONS,
+)
 from cw.codex_plan._prompt import PLAN_TURN_SCHEMA
 from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
@@ -33,6 +37,10 @@ from cw.codex_plan._result import (
     write_plan_draft,
     write_plan_md,
 )
+from cw.codex_plan._text_turn import (
+    DISPUTING_REVISE_TURN_SCHEMA,
+    REVISE_TURN_SCHEMA,
+)
 from cw.codex_review import _CODEX_PLAN_BLOCKED_NEXT_ACTIONS
 from cw.dev_queue.lifecycle import _plan_body_signoff_ok
 from cw.plan_fingerprint import (
@@ -55,12 +63,13 @@ _SETTLED = "<!-- plan-stage-settled: A1: ADOPTED -->\n"
 _FRESH = LeadingBlock()
 
 
-def _doc(plan: str = _PLAN, sentinel: str | None = None, **extra: object) -> str:
+def _doc(sentinel: str | None = None, **extra: object) -> str:
     return json.dumps(
         {
-            "plan_markdown": plan,
             "sentinel": sentinel or plan_sentinel(),
             "settlements": [],
+            "posted_comment_ids": [],
+            "post_failure_reason": None,
             **extra,
         }
     )
@@ -84,11 +93,56 @@ def _draft(tmp_path: Path, text: str) -> Path:
     return path
 
 
+class TestApprovedDraft:
+    """Off GitHub, a turn over an approved draft may ask for either approval."""
+
+    @staticmethod
+    def _asked() -> str:
+        health = {**_payload()["health"], "downgrade_applied": True}
+        return _doc(
+            plan_sentinel(
+                status="review_pending_approval",
+                next_actions=["user_approve_plan"],
+                health=health,
+            )
+        )
+
+    def test_a_review_request_is_read_as_a_plan_request(self, tmp_path: Path) -> None:
+        parsed = parse_plan_turn(
+            self._asked(), ticket_id="T-9", worktree=tmp_path, approved_draft=True
+        )
+        assert isinstance(parsed, PlanTurn)
+        assert parsed.result.status == "plan_pending_approval"
+        assert parsed.result.health.downgrade_applied is False
+
+    def test_a_malformed_health_fails_validation(self, tmp_path: Path) -> None:
+        content = _doc(plan_sentinel(status="review_pending_approval", health=None))
+        parsed = parse_plan_turn(
+            content, ticket_id="T-9", worktree=tmp_path, approved_draft=True
+        )
+        assert isinstance(parsed, PlanTurnFailure)
+        assert parsed.reason == "validation_failed"
+
+    def test_without_the_flag_it_is_no_plan_status(self, tmp_path: Path) -> None:
+        parsed = _parse(tmp_path, self._asked())
+        assert isinstance(parsed, PlanTurnFailure)
+        assert parsed.reason == "validation_failed"
+
+    def test_another_status_is_parsed_as_usual(self, tmp_path: Path) -> None:
+        content = _doc(plan_sentinel(status="shipped"))
+        parsed = parse_plan_turn(
+            content, ticket_id="T-9", worktree=tmp_path, approved_draft=True
+        )
+        assert isinstance(parsed, PlanTurnFailure)
+        assert "'shipped'" in parsed.details
+
+
 class TestParse:
     def test_accepts_one_framed_block(self, tmp_path: Path) -> None:
         parsed = _parse(tmp_path, _doc())
         assert isinstance(parsed, PlanTurn)
-        assert parsed.plan_markdown == _PLAN
+        assert parsed.posted_comment_ids == ()
+        assert parsed.post_failure_reason is None
         assert parsed.result.status == "stage_complete"
 
     @pytest.mark.parametrize("content", [None, "", "   "])
@@ -106,7 +160,7 @@ class TestParse:
         assert [s.model_dump() for s in parsed.settlements] == [item]
 
     def test_settlements_are_required(self, tmp_path: Path) -> None:
-        content = json.dumps({"plan_markdown": _PLAN, "sentinel": plan_sentinel()})
+        content = json.dumps({"sentinel": plan_sentinel()})
         parsed = _parse(tmp_path, content)
         assert isinstance(parsed, PlanTurnFailure)
         assert parsed.reason == "no_result_emitted"
@@ -129,7 +183,8 @@ class TestParse:
 
     def test_the_strict_schema_requires_every_field(self) -> None:
         assert sorted(PLAN_TURN_SCHEMA["required"]) == [
-            "plan_markdown",
+            "post_failure_reason",
+            "posted_comment_ids",
             "sentinel",
             "settlements",
         ]
@@ -141,10 +196,58 @@ class TestParse:
         assert sorted(settlement["required"]) == ["item_id", "source", "token"]
         assert PlanTurnDocument.model_fields["settlements"].is_required()
 
-    def test_the_revise_document_is_plan_markdown_only(self) -> None:
-        assert ReviseTurnDocument.model_validate_json('{"plan_markdown": "x"}')
-        with pytest.raises(ValidationError):
-            ReviseTurnDocument.model_validate_json('{"plan_markdown": "x", "y": 1}')
+    @pytest.mark.parametrize(
+        "schema", [PLAN_TURN_SCHEMA, REVISE_TURN_SCHEMA, DISPUTING_REVISE_TURN_SCHEMA]
+    )
+    def test_no_turn_schema_asks_for_the_plan_text(
+        self, schema: dict[str, Any]
+    ) -> None:
+        """#4601: the plan is the file the turn wrote, never a document field."""
+        assert "plan_markdown" not in json.dumps(schema)
+
+    def test_the_plan_document_rejects_the_plan_text(self, tmp_path: Path) -> None:
+        parsed = _parse(tmp_path, _doc(plan_markdown=_PLAN))
+        assert isinstance(parsed, PlanTurnFailure)
+        assert parsed.reason == "no_result_emitted"
+
+    def test_the_post_report_is_carried(self, tmp_path: Path) -> None:
+        parsed = _parse(
+            tmp_path, _doc(posted_comment_ids=["IC_1"], post_failure_reason="refused")
+        )
+        assert isinstance(parsed, PlanTurn)
+        assert parsed.posted_comment_ids == ("IC_1",)
+        assert parsed.post_failure_reason == "refused"
+
+    def test_a_bad_sentinel_keeps_the_post_report(self, tmp_path: Path) -> None:
+        parsed = _parse(
+            tmp_path,
+            _doc("garbage", posted_comment_ids=["IC_1"], post_failure_reason="refused"),
+        )
+        assert isinstance(parsed, PlanTurnFailure)
+        assert parsed.reason == "validation_failed"
+        assert parsed.posted_comment_ids == ("IC_1",)
+        assert parsed.post_failure_reason == "refused"
+
+    @pytest.mark.parametrize("model", [ReviseTurnDocument, DisputingReviseDocument])
+    def test_a_revise_document_carries_a_report_or_a_blocker(
+        self, model: type[ReviseTurnDocument]
+    ) -> None:
+        blocker = {"reason": "plan_missing_context", "details": "no ticket"}
+        document = model.model_validate_json(
+            json.dumps({"blocker": blocker, "posted_comment_ids": ["IC_1"]})
+        )
+        assert document.blocker is not None
+        assert document.blocker.reason == "plan_missing_context"
+        assert document.blocker.details == "no ticket"
+        assert document.posted_comment_ids == ["IC_1"]
+        assert model.model_validate_json("{}").blocker is None
+        for bad in (
+            {"plan_markdown": "x"},
+            {"blocker": {"reason": "other", "details": "d"}},
+            {"blocker": {"reason": "plan_missing_context"}},
+        ):
+            with pytest.raises(ValidationError):
+                model.model_validate_json(json.dumps(bad))
 
     @pytest.mark.parametrize(
         ("extra", "expected"),
@@ -162,21 +265,15 @@ class TestParse:
     def test_the_disputing_revise_document_parses_with_or_without_disputes(
         self, extra: dict[str, object], expected: list[FindingDispute] | None
     ) -> None:
-        document = DisputingReviseDocument.model_validate_json(
-            json.dumps({"plan_markdown": "x", **extra})
-        )
-        assert document.plan_markdown == "x"
+        document = DisputingReviseDocument.model_validate_json(json.dumps(extra))
         assert document.disputes == expected
 
     @pytest.mark.parametrize(
         "payload",
         [
-            {"plan_markdown": "x", "y": 1},
-            {
-                "plan_markdown": "x",
-                "disputes": [{"id": "PF-1", "evidence": "e", "y": 1}],
-            },
-            {"plan_markdown": "x", "disputes": [{"id": "PF-1"}]},
+            {"y": 1},
+            {"disputes": [{"id": "PF-1", "evidence": "e", "y": 1}]},
+            {"disputes": [{"id": "PF-1"}]},
         ],
         ids=["extra-key", "extra-dispute-key", "dispute-without-evidence"],
     )
@@ -187,7 +284,7 @@ class TestParse:
             DisputingReviseDocument.model_validate_json(json.dumps(payload))
 
     def test_document_of_the_wrong_shape_is_no_result(self, tmp_path: Path) -> None:
-        parsed = _parse(tmp_path, json.dumps({"plan_markdown": "x"}))
+        parsed = _parse(tmp_path, json.dumps({"other": "x"}))
         assert isinstance(parsed, PlanTurnFailure)
         assert parsed.reason == "no_result_emitted"
 
@@ -606,3 +703,8 @@ def test_plan_blocked_carries_plan_labels(tmp_path: Path) -> None:
     assert result.next_actions == _CODEX_PLAN_BLOCKED_NEXT_ACTIONS
     assert result.blocker is not None
     assert result.blocker.retry_eligible is False
+
+
+def test_plan_draft_unwritable_is_a_known_blocker_reason() -> None:
+    assert CODEX_PLAN_DRAFT_UNWRITABLE_BLOCKER_REASON == "plan_draft_unwritable"
+    assert CODEX_PLAN_DRAFT_UNWRITABLE_BLOCKER_REASON in KNOWN_BLOCKER_REASONS

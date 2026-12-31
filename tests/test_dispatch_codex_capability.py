@@ -283,7 +283,7 @@ class TestGateTimeoutPark:
         """Timeout parks count toward the breaker exactly like unknown-version."""
         _stub_probe(monkeypatch, lambda **_kwargs: _TIMEOUT_DIAGNOSIS)
         monkeypatch.setattr(
-            "cw.dispatch.claim.preflight_reach.resolve_executor_config",
+            "cw.executor._resolve.resolve_executor_config",
             lambda *_a, **_k: StageExecutorConfig(backend=CODEX_BACKEND),
         )
 
@@ -334,7 +334,7 @@ class TestCodexUsageLimitScreen:
         held: bool,
     ) -> None:
         monkeypatch.setattr(
-            "cw.dispatch.claim.preflight_reach.resolve_executor_config",
+            "cw.executor._resolve.resolve_executor_config",
             lambda *_a, **_k: StageExecutorConfig(backend=backend),
         )
         now = datetime.now(UTC)
@@ -412,7 +412,7 @@ class TestCodexUsageLimitScreen:
         priority: list[str] | None,
     ) -> None:
         monkeypatch.setattr(
-            "cw.dispatch.claim.preflight_reach.resolve_executor_config",
+            "cw.executor._resolve.resolve_executor_config",
             lambda *_a, **_k: StageExecutorConfig(backend=CODEX_BACKEND),
         )
         add_ticket(TicketTask(ticket_id="GEN-CUL-4", client="test-client"))

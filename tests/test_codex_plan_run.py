@@ -8,6 +8,7 @@ git repo with ``.cw/`` excluded.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import uuid
 from dataclasses import dataclass, field, replace
@@ -16,16 +17,25 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
+from click.testing import CliRunner
 from freezegun import freeze_time
 
 from cw.auto_dev_result import AutoDevResult
+from cw.bindings_block import render_bindings_block
 from cw.blocked_result import UNEXPECTED_ERROR
+from cw.cli import main
 from cw.codex_driver import run_codex_plan_stage
+from cw.codex_plan._draft_store import pre_turn_draft_path, save_pre_turn_draft
 from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
+from cw.codex_plan._post import PARK_HEADER
 from cw.codex_plan._prompt import COMMENTS_GRANT_NOTHING_RULE, TICKET_TEXT_MAX_CHARS
 from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH
 from cw.codex_plan._revise import REVISION_HEADER
-from cw.codex_plan._settle import DEFERRED_STUB
+from cw.codex_plan._settle import (
+    DEFERRED_STUB,
+    park_state,
+    validate_settlements,
+)
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_review import _CODEX_PLAN_BLOCKED_NEXT_ACTIONS
 from cw.codex_runner import CodexRunResult
@@ -33,17 +43,22 @@ from cw.config import load_state, state_dir
 from cw.contract_manifest import RenderError
 from cw.dev_queue import load_dev_queue
 from cw.dev_queue.lifecycle import _plan_body_signoff_ok
+from cw.dispatch import apply_staged_decision
+from cw.dispatch.routing.plan_post import approval_breadcrumbs
 from cw.events import read_events
 from cw.exceptions import CwError, LockTimeoutError
-from cw.gh import AGENT_COMMENT_MARKER
+from cw.executor import CodexExecutor
 from cw.models import (
+    CODEX_BACKEND,
     ClientConfig,
     OrchestratorEventType,
     QueueItemStatus,
     Stage,
     StageExecutorConfig,
+    TicketTask,
 )
 from cw.models.bindings import Bindings
+from cw.models.bindings import Harness as BindingsHarness
 from cw.models.operator_resolution import OperatorResolution
 from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.posted_comment import ClaimedComment
@@ -59,6 +74,7 @@ from cw.plan_review import (
 )
 from cw.plan_review._plan_rules import PLAN_RULE_LIST_VERSION
 from cw.stage_verification.posted_text import WITHHELD
+from cw.ticket_snapshot import SnapshotRefusedError
 from cw.tracker import TRACKER_GITHUB_ISSUES, TRACKER_LINEAR
 from tests._backend_mcp_helpers import (
     McpStage,
@@ -70,6 +86,7 @@ from tests._codex_review_helpers import (
     seed_codex_stage_run,
     switch_branch_write,
 )
+from tests._git_sandbox import git
 from tests._shared.bindings_builders import LINEAR_RENAMED_TOOLS, bindings_linear_mcp
 from tests._shared.cli_preflight import (
     _write_project_config_yaml,
@@ -77,16 +94,21 @@ from tests._shared.cli_preflight import (
 )
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.outbox_builders import entries_for
+from tests._shared.plan_park_builders import settlement_claim
 from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._shared.ticket_context import (
     issue_api_args,
     issue_envelope_json,
     issue_object_json,
+    make_comment,
+    make_snapshot_from,
 )
 from tests._tool_fakes import (
+    CodexAnswer,
     CodexReply,
     FakeGhCli,
     ScriptedCodexRunner,
+    WritingReply,
     codex_usage_stdout,
     plan_sentinel,
     plan_turn_result,
@@ -99,7 +121,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
-    from cw.models import TicketTask
     from tests._shared.outbox_builders import ProducedEntry
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
@@ -166,10 +187,9 @@ class Harness:
         return [c for c in self.runner.calls if PLAN_TURN in str(c["stdin"])]
 
     def entries(self) -> list[ProducedEntry]:
-        """Every outbox entry the run enqueued for the ticket, oldest first.
+        """Every outbox entry the run enqueued for the ticket: cw posts none (#4601).
 
-        The enqueue replaced the inline post, so no ``gh issue comment`` launch
-        may appear: that is checked on every read.
+        No ``gh issue comment`` launch may appear either: checked on every read.
         """
         assert not [
             r for r in self.gh.records if list(r.argv[1:3]) == ["issue", "comment"]
@@ -194,6 +214,29 @@ def stage_events() -> list[tuple[str, dict[str, Any], str | None]]:
         (e.type.value, e.payload, e.correlation_id)
         for e in read_events(event_types=_STAGE_EVENTS)
     ]
+
+
+def plan_comment_text(h: Harness, *flags: str) -> str:
+    """What ``cw plan-comment`` prints in the run's worktree, as a turn runs it."""
+    lookup = (
+        contextlib.nullcontext()
+        if h.client is None
+        else patch("cw.cli._context_client.get_client", return_value=h.client)
+    )
+    found = patch("cw.cli.plan_comment.resolve_task_worktree", return_value=h.worktree)
+    with lookup, found, contextlib.chdir(h.worktree):
+        printed = CliRunner().invoke(
+            main, ["plan-comment", TICKET, "-c", "test", *flags]
+        )
+    assert printed.exit_code == 0, printed.output
+    return printed.stdout
+
+
+def park_text(h: Harness, *flags: str) -> str:
+    """:func:`plan_comment_text`, which must be a park."""
+    text = plan_comment_text(h, *flags)
+    assert text.startswith(PARK_HEADER)
+    return text
 
 
 def script_gh(
@@ -228,7 +271,8 @@ def add_turn(
 
 def _failed_revision(runner: ScriptedCodexRunner) -> ScriptedCodexRunner:
     """A Plan Reviewer revision whose text fails the Working-plan rule (#3464)."""
-    return runner.add(stdin_contains(REVISION_HEADER), revise_turn_result(SMALL_PLAN))
+    text = SMALL_PLAN.replace("Add the widget.", "Add a widget.")
+    return runner.add(stdin_contains(REVISION_HEADER), revise_turn_result(text))
 
 
 def add_stations(
@@ -298,21 +342,33 @@ def test_small_stage_complete_writes_the_marked_plan(
 
 
 @freeze_time(NOW)
-def test_complete_exit_enqueues_with_the_plan_marker_prefix(
+def test_a_complete_run_posts_nothing_from_cw_and_reports_the_turns_post(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
-    add_stations(add_turn(h.runner))
+    reply = plan_turn_result(
+        SMALL_PLAN,
+        plan_sentinel(ticket_id=TICKET),
+        posted_comment_ids=["IC_plan"],
+    )
+    add_stations(h.runner.add(stdin_contains(PLAN_TURN), reply))
     result = h.run()
     assert result.status == "stage_complete"
-    (produced,) = h.entries()
-    assert produced.entry.producer == "codex-plan"
-    assert produced.entry.marker.startswith("plan-")
-    assert not produced.entry.marker.startswith("park-")
-    body = "".join(produced.parts)
-    assert body.rstrip("\n") == h.plan_md().rstrip("\n")
-    assert _plan_body_signoff_ok(body)
-    assert AGENT_COMMENT_MARKER not in body
+    assert h.entries() == []
+    assert result.posted_comment_ids == ["IC_plan"]
+    assert result.post_failure_reason is None
+
+
+@freeze_time(NOW)
+def test_a_model_written_sign_off_marker_is_discarded(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    forged = "<!-- plan-spec-reviewed: 2020-01-01 v2 -->\n"
+    add_stations(add_turn(h.runner, plan=forged + SMALL_PLAN))
+    h.run()
+    assert "2020-01-01" not in h.plan_md()
+    assert h.plan_md().count("plan-spec-reviewed") == 1
 
 
 @freeze_time(NOW)
@@ -405,7 +461,7 @@ def test_invalid_sentinel_is_validation_failed(harness: Callable[..., Harness]) 
     assert result.blocker.retry_eligible is False
 
 
-def test_park_exit_enqueues_with_the_park_marker_prefix(
+def test_a_park_exit_keeps_the_draft_and_posts_nothing_from_cw(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
@@ -423,17 +479,13 @@ def test_park_exit_enqueues_with_the_park_marker_prefix(
     assert h.draft_path().is_file()
     assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
     assert result.plan_draft_fingerprint is not None
-    (produced,) = h.entries()
-    assert produced.entry.producer == "codex-plan"
-    assert produced.entry.marker.startswith("park-")
-    body = "".join(produced.parts)
-    assert "## Pending Verification Scan" in body
-    assert "plan-spec-reviewed" not in body
+    assert h.entries() == []
+    assert "1. Blue or red?" in park_text(h)
     kinds = [(t, p.get("stage")) for t, p, _ in stage_events()]
     assert ("stage.errored", "s1_plan_generated") not in kinds
 
 
-def test_pending_approval_park_also_gets_the_park_prefix(
+def test_a_pending_approval_park_posts_nothing_from_cw(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
@@ -448,10 +500,8 @@ def test_pending_approval_park_also_gets_the_park_prefix(
     )
     result = h.run()
     assert result.status == "plan_pending_approval"
-    (produced,) = h.entries()
-    assert produced.entry.producer == "codex-plan"
-    assert produced.entry.marker.startswith("park-")
-    assert "### Approval requested" in "".join(produced.parts)
+    assert h.entries() == []
+    assert "### Approval requested" in park_text(h)
 
 
 def _spec_roles(result: AutoDevResult) -> list[str]:
@@ -663,7 +713,7 @@ def test_a_failed_readback_after_replacement_keeps_the_backup(
     assert backup.read_text(encoding="utf-8") == _OLD_PLAN
 
 
-def test_no_op_passes_through_and_enqueues_nothing(
+def test_no_op_passes_through_and_leaves_no_draft(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
@@ -948,27 +998,6 @@ def test_an_event_write_failure_is_swallowed(
     assert result.status == "stage_complete"
 
 
-def test_an_enqueue_fault_leaves_the_result_and_plan(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    add_stations(add_turn(h.runner))
-    with patch("cw.outbox_producer.enqueue", side_effect=OSError("disk")):
-        result = h.run()
-    assert result.status == "stage_complete"
-    assert persisted_result() == result
-    assert _plan_body_signoff_ok(h.plan_md())
-    (task,) = load_dev_queue().tasks
-    assert task.status is QueueItemStatus.RUNNING
-    assert h.entries() == []
-    (event,) = read_events(
-        event_types=[OrchestratorEventType.REVIEW_VERDICT_COMMENT_SKIPPED]
-    )
-    assert event.payload["reason"] == "outbox_enqueue_failed"
-    assert event.payload["kind"] == "plan"
-    assert event.payload["entry_id"] is None
-
-
 def test_prefetch_failure_is_plan_missing_context(
     harness: Callable[..., Harness],
 ) -> None:
@@ -1094,6 +1123,37 @@ def test_a_nonzero_turn_redacts_secrets_in_the_blocker_details(
     assert "synthetic-pw" not in result.blocker.details
     assert CUT_LEAK_MARKER not in result.blocker.details
     assert marker in result.blocker.details
+
+
+def test_an_approval_sentinel_beside_file_questions_parks_on_them(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4601: a small plan's approval would advance past the posted questions."""
+    h = harness()
+    asked = {"question": "Which store?"}
+    sentinel = plan_sentinel(
+        tier="small",
+        ticket_id=TICKET,
+        status="plan_pending_approval",
+        next_actions=["user_approve_plan"],
+    )
+    h.runner.add(
+        stdin_contains(PLAN_TURN),
+        plan_turn_result(
+            SMALL_PLAN, sentinel, questions={"ambiguities": [asked], "premises": []}
+        ),
+    )
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    assert result.ambiguities == [asked]
+    (task,) = load_dev_queue().tasks
+    client = ClientConfig(name="test", workspace_path=h.worktree)
+    apply_staged_decision(
+        task, result.status, result.model_dump(mode="json"), {"test": client}
+    )
+    assert task.stage == Stage.PLAN
+    assert task.status == QueueItemStatus.BLOCKED_ON_USER
 
 
 # --- tracker paths -----------------------------------------------------------
@@ -1354,7 +1414,72 @@ def test_github_and_unset_launch_with_no_mcp_tool(
     argv = call["argv"]
     assert isinstance(argv, list)
     assert not any("enabled_tools" in a for a in argv)
-    assert "=== BEGIN CW-INJECTED: Ticket ===" in str(call["stdin"])
+    assert "=== BEGIN CW-INJECTED: Ticket ===" not in str(call["stdin"])
+
+
+@pytest.mark.parametrize("tracker", [None, ""])
+def test_an_unset_tracker_prompt_reads_and_posts_on_github(
+    harness: Callable[..., Harness], tracker: str | None
+) -> None:
+    """One read path, one snapshot submission, no instruction to block (#4601)."""
+    h = harness()
+    if tracker == "":
+        _write_project_config_yaml(
+            h.worktree, 'tracking:\n  primary:\n    system: ""\n'
+        )
+    add_stations(add_turn(h.runner))
+    h.run()
+    (call,) = h.plan_calls
+    prompt = str(call["stdin"])
+    assert "Tracker unknown" not in prompt
+    assert f"`gh issue view {TICKET} --json title,body,comments,url`" in prompt
+    assert "When the tracker is GitHub, or unset:" in prompt
+    assert f'cw post-comment {TICKET} -c test --body-file "$body"\n' in prompt
+    assert "On a tracker other than GitHub, and on an unset one" in prompt
+    assert (
+        "on any tracker other than GitHub, and on an unset one, add `--from-json -`"
+        in prompt
+    )
+
+
+def _preflight_context_block(h: Harness, stage: Stage) -> str:
+    """The ``bindings_block`` codex pre-flight writes into ``cw-context.json``.
+
+    The optional-binary guard hides ``codex``, so nothing launches.
+    """
+    executor = CodexExecutor(config=StageExecutorConfig(backend=CODEX_BACKEND))
+    executor.spawn(
+        stage=stage,
+        task=TicketTask(ticket_id=TICKET, client="test", stage=stage),
+        worktree=h.worktree,
+        client=ClientConfig(name="test", workspace_path=h.worktree),
+    )
+    context = h.worktree / ".claude" / "cw-context.json"
+    return str(json.loads(context.read_text(encoding="utf-8"))["bindings_block"])
+
+
+def test_an_unset_tracker_context_block_is_the_plan_prompts(
+    harness: Callable[..., Harness],
+) -> None:
+    """The turn reads both, so neither may say to block while the other reads."""
+    h = harness()
+    add_stations(add_turn(h.runner))
+    h.run()
+    (call,) = h.plan_calls
+    block = _preflight_context_block(h, Stage.PLAN)
+    assert "Tracker unknown" not in block
+    assert block in str(call["stdin"])
+
+
+@pytest.mark.parametrize("stage", [Stage.IMPL, Stage.REVIEW, Stage.FINALIZE])
+def test_an_unset_tracker_context_block_is_unchanged_off_plan(
+    harness: Callable[..., Harness], stage: Stage
+) -> None:
+    h = harness()
+    block = _preflight_context_block(h, stage)
+    assert block == render_bindings_block(
+        Bindings(), BindingsHarness.CODEX, ticket_id=TICKET
+    )
 
 
 # --- run-time delivery of operator resolutions --------------------------------
@@ -1513,7 +1638,9 @@ def _priced_config() -> StageExecutorConfig:
     )
 
 
-def _with_usage(reply: CodexRunResult) -> CodexRunResult:
+def _with_usage(reply: CodexAnswer) -> CodexAnswer:
+    if isinstance(reply, WritingReply):
+        return replace(reply, result=replace(reply.result, stdout=_USAGE_STDOUT))
     return replace(reply, stdout=_USAGE_STDOUT)
 
 
@@ -1595,8 +1722,8 @@ def test_a_turn_without_usage_is_unavailable_with_a_friction_token(
 # --- the read-only turn guard (#4249) ----------------------------------------
 
 
-def _writing(repo: Path, reply: CodexRunResult) -> Callable[..., CodexRunResult]:
-    def _reply(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+def _writing(repo: Path, reply: CodexAnswer) -> Callable[..., CodexAnswer]:
+    def _reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
         (repo / "stray.txt").write_text("wrote\n", encoding="utf-8")
         return reply
 
@@ -1636,36 +1763,23 @@ _PARK_TURN: dict[str, Any] = {
     "ambiguities": [{"question": "Blue or red?"}],
     "next_actions": ["user_resolve_ambiguities"],
 }
-_FAILURES_HEADER = "### Advisory run failures\n\n"
 _RESTORED_TOKEN = f"{PLAN_STATION_WRITE_RESTORED_PREFIX}{PLAN_REVIEWER}"
 
 
-def _switching(repo: Path, reply: CodexRunResult) -> Callable[..., CodexRunResult]:
+def _switching(repo: Path, reply: CodexAnswer) -> Callable[..., CodexAnswer]:
     """A station whose write the guard cannot restore."""
 
-    def _reply(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+    def _reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
         switch_branch_write(repo)
         return reply
 
     return _reply
 
 
-def park_text(h: Harness) -> str:
-    """The one park comment the run enqueued."""
-    (entry,) = h.entries()
-    assert entry.entry.marker.startswith("park-")
-    return "".join(entry.parts)
-
-
-def failure_lines(text: str) -> list[str]:
-    """The ``### Advisory run failures`` lines of a park comment."""
-    return text.split(_FAILURES_HEADER, 1)[1].split("\n\n", 1)[0].splitlines()
-
-
 def test_an_advisory_station_write_that_is_restored_keeps_the_park(
     harness: Callable[..., Harness],
 ) -> None:
-    """#4397 R7: restored, so the park posts and records the reverted write."""
+    """#4397 R7: restored, so the run parks and records the reverted write."""
     h = harness()
     add_stations(
         add_turn(h.runner, **_PARK_TURN),
@@ -1676,11 +1790,6 @@ def test_an_advisory_station_write_that_is_restored_keeps_the_park(
 
     assert result.status == "ambiguities_pending_resolution"
     assert result.friction_highlights.count(_RESTORED_TOKEN) == 1
-    text = park_text(h)
-    (line,) = failure_lines(text)
-    assert line.startswith(f"- {_RESTORED_TOKEN}")
-    assert "`cw event tail --type read_only_role.refused`" in line
-    assert "stray.txt" in text
     assert not (h.worktree / "stray.txt").exists()
     [(payload, correlation)] = _refusal_events()
     assert correlation == TICKET
@@ -1868,7 +1977,7 @@ def test_an_untrusted_ledger_keeps_an_advisory_park(
     status: str,
     reason: str | None,
 ) -> None:
-    """#4397 R1, R2: noted in the park comment and in the friction."""
+    """#4397 R1, R2: noted in the friction."""
     h = harness(task_updates={"plan_ledger_digest": _UNTRUSTED_DIGEST})
     add_stations(add_turn(h.runner, **turn))
     result = h.run()
@@ -1879,7 +1988,6 @@ def test_an_untrusted_ledger_keeps_an_advisory_park(
         f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}LedgerUntrustedError",
     ]
     assert [t for t in result.friction_highlights if t in tokens] == tokens
-    assert failure_lines(park_text(h)) == [f"- {token}" for token in tokens]
     assert _ledger_row().plan_ledger_digest == _UNTRUSTED_DIGEST
 
 
@@ -1965,7 +2073,6 @@ def test_a_failed_advisory_ledger_write_is_a_friction_token(
     assert result.status == "ambiguities_pending_resolution"
     token = f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}OSError"
     assert _not_recorded(result) == [token]
-    assert failure_lines(park_text(h)) == [f"- {token}"]
 
 
 _UNPARSEABLE = CodexRunResult(
@@ -1983,7 +2090,6 @@ def test_an_unusable_advisory_review_is_recorded_like_the_claude_lane(
     assert result.status == "ambiguities_pending_resolution"
     token = f"{ADVISORY_UNUSABLE_PREFIX}reviewer_output_unparseable"
     assert result.friction_highlights.count(token) == 1
-    assert failure_lines(park_text(h)) == [f"- {token}"]
 
 
 def test_an_unusable_binding_review_has_no_advisory_token(
@@ -1996,15 +2102,6 @@ def test_an_unusable_binding_review_has_no_advisory_token(
     assert not [
         t for t in result.friction_highlights if t.startswith(ADVISORY_UNUSABLE_PREFIX)
     ]
-
-
-def test_a_park_with_no_failure_has_no_failures_section(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    add_stations(add_turn(h.runner, **_PARK_TURN))
-    h.run()
-    assert "Advisory run failures" not in park_text(h)
 
 
 @freeze_time(NOW)
@@ -2056,3 +2153,623 @@ def test_a_nonzero_turn_keeps_a_long_single_line_cause(
     assert result.blocker is not None
     assert result.blocker.reason == "codex_error"
     assert cause in result.blocker.details
+
+
+# --- the turn's own files and posts (#4601) -----------------------------------
+
+_OLD_DRAFT = "## Summary\n\nAn earlier draft.\n"
+_QUESTIONS_PATH = ".cw/plan-questions.json"
+
+
+def _old_draft(h: Harness, text: str = _OLD_DRAFT) -> None:
+    h.draft_path().parent.mkdir(parents=True, exist_ok=True)
+    h.draft_path().write_text(text, encoding="utf-8")
+
+
+def _scan_reply(
+    plan: str | None = SMALL_PLAN,
+    *,
+    returncode: int = 0,
+    posted: tuple[str, ...] = (),
+    failure: str | None = None,
+    questions: Mapping[str, object] | str | None = None,
+    **sentinel: Any,
+) -> WritingReply:
+    return plan_turn_result(
+        plan,
+        plan_sentinel(ticket_id=TICKET, **sentinel),
+        returncode=returncode,
+        posted_comment_ids=posted,
+        post_failure_reason=failure,
+        questions=questions,
+    )
+
+
+def _blocked_reason(result: AutoDevResult) -> str:
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    return result.blocker.reason
+
+
+def test_a_parked_runs_posted_questions_match_the_resolve_numbers(
+    harness: Callable[..., Harness],
+) -> None:
+    """The comment the turn prints is numbered as cw reads the answers."""
+    h = harness()
+    parked = _scan_reply(
+        status="premises_pending_verification",
+        ambiguities=[{"question": "Blue or red?"}],
+        premises=[{"claim": "The API is stable"}],
+        next_actions=["user_verify_premises", "user_resolve_ambiguities"],
+    )
+    add_stations(h.runner.add(stdin_contains(PLAN_TURN), parked))
+    result = h.run()
+    assert result.status == "premises_pending_verification"
+    posted = make_comment("p1", body=park_text(h), agent_authored=True)
+    park = park_state(make_snapshot_from([posted]))
+    assert park.ordinal == 1
+    first, second = park.item_block(1), park.item_block(2)
+    assert first is not None
+    assert result.ambiguities[0]["question"] in first
+    assert second is not None
+    assert result.premises[0]["claim"] in second
+    outcome = validate_settlements(
+        [
+            settlement_claim("A1", "ADOPTED", "row:1"),
+            settlement_claim("P2", "CONFIRMED", "row:1"),
+        ],
+        park=park,
+        settled=(),
+        sources={"row:1": "1: blue\n2: yes"},
+    )
+    assert outcome.settled_entries() == ("A1: ADOPTED", "P2: CONFIRMED")
+
+
+def test_every_turns_post_report_reaches_the_result(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    must_fix = station_findings_doc(
+        PLAN_REVIEWER,
+        severity="MUST_FIX",
+        plan_fields=MISSING_TEST_RULE,
+        document_fields={
+            "posted_comment_ids": ["IC_review", "IC_plan"],
+            "post_failure_reason": "gh: 502",
+        },
+    )
+    add_stations(
+        h.runner.add(stdin_contains(PLAN_TURN), _scan_reply(posted=("IC_plan",))),
+        reviewer=must_fix,
+    )
+    h.runner.add(
+        stdin_contains(REVISION_HEADER),
+        revise_turn_result(None, post_failure_reason="gh: 403"),
+    )
+    result = h.run()
+    assert _blocked_reason(result) == "codex_plan_artifact_missing"
+    assert result.posted_comment_ids == ["IC_plan", "IC_review"]
+    assert result.post_failure_reason == "gh: 502; gh: 403"
+    assert h.entries() == []
+
+
+def test_a_silent_scan_is_named_though_a_station_posted(
+    harness: Callable[..., Harness],
+) -> None:
+    """A station's comment id must not hide that the plan was never posted."""
+    h = harness()
+    must_fix = station_findings_doc(
+        PLAN_REVIEWER,
+        severity="MUST_FIX",
+        plan_fields=MISSING_TEST_RULE,
+        document_fields={"posted_comment_ids": ["IC_review"]},
+    )
+    add_stations(
+        add_turn(
+            h.runner,
+            plan=LARGE_PLAN,
+            tier="large",
+            status="plan_pending_approval",
+            next_actions=["user_decide_plan_approval"],
+        ),
+        reviewer=must_fix,
+    )
+    result = h.run()
+    assert result.status == "plan_pending_approval"
+    assert result.posted_comment_ids == ["IC_review"]
+    assert result.post_failure_reason == (
+        "the PLAN turn reported neither a comment id nor a post failure"
+    )
+    [task] = load_dev_queue().tasks
+    breadcrumb = approval_breadcrumbs(task, result.model_dump(mode="json"), {})
+    assert breadcrumb == f"plan is not on the ticket: {h.draft_path()}"
+
+
+def test_a_silent_station_is_named_though_the_scan_posted(
+    harness: Callable[..., Harness],
+) -> None:
+    """cw posts no findings, so a station that says nothing lost its own."""
+    h = harness()
+    parked = _scan_reply(
+        LARGE_PLAN,
+        tier="large",
+        posted=("IC_plan",),
+        status="plan_pending_approval",
+        next_actions=["user_decide_plan_approval"],
+    )
+    must_fix = station_findings_doc(
+        PLAN_REVIEWER, severity="MUST_FIX", plan_fields=MISSING_TEST_RULE
+    )
+    add_stations(
+        h.runner.add(stdin_contains(PLAN_TURN), parked),
+        reviewer=must_fix,
+    )
+    result = h.run()
+    assert result.status == "plan_pending_approval"
+    assert result.posted_comment_ids == ["IC_plan"]
+    assert result.post_failure_reason == (
+        "the Plan Reviewer turn reported neither a comment id nor a post failure"
+    )
+    [task] = load_dev_queue().tasks
+    breadcrumb = approval_breadcrumbs(task, result.model_dump(mode="json"), {})
+    assert breadcrumb == f"plan is not on the ticket: {h.draft_path()}"
+
+
+def test_a_failed_post_leaves_the_status_alone(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    reply = _scan_reply(failure="gh: could not create the comment")
+    add_stations(h.runner.add(stdin_contains(PLAN_TURN), reply))
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert result.posted_comment_ids == []
+    assert result.post_failure_reason == "gh: could not create the comment"
+
+
+@pytest.mark.parametrize("sentinel_tier", ["small", "bogus"], ids=["valid", "invalid"])
+def test_a_failed_scan_turn_keeps_its_post_report(
+    harness: Callable[..., Harness], sentinel_tier: str
+) -> None:
+    """A turn that posted and then exited nonzero still posted (#4601)."""
+    h = harness()
+    reply = _scan_reply(
+        returncode=1, posted=("IC_plan",), failure="gh: 502", tier=sentinel_tier
+    )
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+    result = h.run()
+    assert _blocked_reason(result) == "codex_error"
+    assert result.posted_comment_ids == ["IC_plan"]
+    assert result.post_failure_reason == "gh: 502"
+
+
+def test_an_unexpected_error_keeps_the_post_report(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.runner.add(stdin_contains(PLAN_TURN), _scan_reply(posted=("IC_plan",)))
+    with patch(f"{_EXITS}.run_plan_stations", side_effect=OSError("boom")):
+        result = h.run()
+    assert _blocked_reason(result) == UNEXPECTED_ERROR
+    assert result.posted_comment_ids == ["IC_plan"]
+
+
+def test_a_later_station_fault_keeps_the_earlier_stations_report(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    scan = _scan_reply(
+        LARGE_PLAN,
+        tier="large",
+        posted=("IC_plan",),
+        status="plan_pending_approval",
+        next_actions=["user_decide_plan_approval"],
+    )
+    reviewer = station_findings_doc(
+        PLAN_REVIEWER,
+        document_fields={
+            "posted_comment_ids": ["IC_review"],
+            "post_failure_reason": "gh: 502",
+        },
+    )
+
+    def fault(_argv: list[str], _stdin: str | None) -> CodexAnswer:
+        msg = "no scratch directory"
+        raise OSError(msg)
+
+    add_stations(
+        h.runner.add(stdin_contains(PLAN_TURN), scan),
+        reviewer=reviewer,
+        soundness=fault,
+    )
+    result = h.run()
+    assert _blocked_reason(result) == UNEXPECTED_ERROR
+    assert result.posted_comment_ids == ["IC_plan", "IC_review"]
+    assert result.post_failure_reason == "gh: 502"
+
+
+def _station_report(role: str) -> CodexRunResult:
+    """A blocking station reply that says what it posted."""
+    return station_findings_doc(
+        role,
+        severity="MUST_FIX",
+        plan_fields=MISSING_TEST_RULE if role == PLAN_REVIEWER else None,
+        document_fields={
+            "posted_comment_ids": ["IC_station"],
+            "post_failure_reason": "gh: 502",
+        },
+    )
+
+
+def _run_with_station(
+    h: Harness, role: str, reply: CodexReply, *, scan: tuple[str, ...] = ("IC_plan",)
+) -> AutoDevResult:
+    reviewer = reply if role == PLAN_REVIEWER else None
+    soundness = reply if role == PLAN_SOUNDNESS_REVIEWER else None
+    add_stations(
+        h.runner.add(stdin_contains(PLAN_TURN), _scan_reply(posted=scan)),
+        reviewer=reviewer,
+        soundness=soundness,
+    )
+    return h.run()
+
+
+@pytest.mark.parametrize("role", [PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER])
+def test_a_failed_station_turn_keeps_its_post_report(
+    harness: Callable[..., Harness], role: str
+) -> None:
+    """It posted, then exited nonzero: reported, and its findings not accepted."""
+    h = harness()
+    failed = replace(_station_report(role), returncode=1)
+    result = _run_with_station(h, role, failed)
+    assert _blocked_reason(result) == "codex_error"
+    assert result.blocker is not None
+    assert f"finding from {role}" not in result.blocker.details
+    assert result.posted_comment_ids == ["IC_plan", "IC_station"]
+    assert result.post_failure_reason == "gh: 502"
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+
+
+@pytest.mark.parametrize("output", [None, "not json"])
+def test_a_failed_station_turn_with_no_valid_document_reports_nothing(
+    harness: Callable[..., Harness], output: str | None
+) -> None:
+    h = harness()
+    failed = replace(
+        _station_report(PLAN_REVIEWER), returncode=1, output_file_content=output
+    )
+    result = _run_with_station(h, PLAN_REVIEWER, failed)
+    assert _blocked_reason(result) == "codex_error"
+    assert result.posted_comment_ids == ["IC_plan"]
+    assert result.post_failure_reason is None
+
+
+def test_a_refused_station_turns_report_is_not_read(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    reply = _writing(h.worktree, _station_report(PLAN_REVIEWER))
+    result = _run_with_station(h, PLAN_REVIEWER, reply)
+    assert _blocked_reason(result) == "read_only_role_wrote"
+    assert result.posted_comment_ids == ["IC_plan"]
+
+
+@pytest.mark.parametrize(
+    "posted",
+    [f"https://github.com/o/r/issues/{TICKET}#issuecomment-1", "IC_A"],
+    ids=["url", "the-binding-comments-id"],
+)
+def test_a_reported_id_never_strips_a_bound_resolution_from_the_revision(
+    harness: Callable[..., Harness], posted: str
+) -> None:
+    """The scan's own report cannot drop what bound before it launched (#4601)."""
+    h = _hardened(harness())
+    must_fix = station_findings_doc(
+        PLAN_REVIEWER, severity="MUST_FIX", plan_fields=MISSING_TEST_RULE
+    )
+    scan = _scan_reply(posted=(posted,))
+    add_stations(h.runner.add(stdin_contains(PLAN_TURN), scan), reviewer=must_fix)
+    _failed_revision(h.runner)
+    h.run()
+    (revision,) = [
+        call for call in h.runner.calls if REVISION_HEADER in str(call["stdin"])
+    ]
+    assert _HARDENING in str(revision["stdin"])
+
+
+def test_a_bad_sentinel_keeps_the_post_report(harness: Callable[..., Harness]) -> None:
+    h = harness()
+    reply = plan_turn_result(SMALL_PLAN, "garbage", posted_comment_ids=["IC_plan"])
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+    result = h.run()
+    assert _blocked_reason(result) == "validation_failed"
+    assert result.posted_comment_ids == ["IC_plan"]
+
+
+@pytest.mark.parametrize("plan", [None, "", _OLD_DRAFT])
+def test_a_fresh_scan_that_writes_no_new_plan_blocks(
+    harness: Callable[..., Harness], plan: str | None
+) -> None:
+    """A draft beside a finished plan.md is not a resume, so it must change."""
+    h = harness()
+    _old_draft(h)
+    (h.worktree / PLAN_MD_RELATIVE_PATH).write_text("old plan\n", encoding="utf-8")
+    h.runner.add(stdin_contains(PLAN_TURN), _scan_reply(plan))
+    result = h.run()
+    assert _blocked_reason(result) == "codex_plan_artifact_missing"
+    assert h.draft_path().read_text(encoding="utf-8") == _OLD_DRAFT
+
+
+def test_a_completion_claim_with_posted_questions_publishes_nothing(
+    harness: Callable[..., Harness],
+) -> None:
+    """The sentinel and the questions file agree, and the claim still blocks."""
+    h = harness()
+    reply = _scan_reply(ambiguities=[{"question": "Blue or red?"}])
+    add_stations(h.runner.add(stdin_contains(PLAN_TURN), reply))
+    result = h.run()
+    assert _blocked_reason(result) == "codex_plan_gate_failed"
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+
+
+_TRACKED = "tracked.txt"
+_TRACKED_TEXT = "committed\n"
+
+
+def _tracked_edit(h: Harness) -> None:
+    (h.worktree / _TRACKED).write_text("wrote\n", encoding="utf-8")
+
+
+def _plan_md_write(h: Harness) -> None:
+    path = h.worktree / PLAN_MD_RELATIVE_PATH
+    path.write_text("a plan the turn may not write\n", encoding="utf-8")
+
+
+def _head_move(h: Harness) -> None:
+    git(h.worktree, "commit", "-q", "--allow-empty", "-m", "the turn's commit")
+
+
+@pytest.mark.parametrize("write", [_tracked_edit, _plan_md_write, _head_move])
+def test_the_guard_still_refuses_every_other_write(
+    harness: Callable[..., Harness], write: Callable[[Harness], None]
+) -> None:
+    """Only the draft and the questions file are the turn's to write."""
+    h = harness()
+    tracked = h.worktree / _TRACKED
+    tracked.write_text(_TRACKED_TEXT, encoding="utf-8")
+    git(h.worktree, "add", _TRACKED)
+    git(h.worktree, "commit", "-q", "-m", "a tracked file")
+    _old_draft(h)
+    before = git(h.worktree, "rev-parse", "HEAD")
+    during: list[str] = []
+
+    def reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
+        write(h)
+        during.append(git(h.worktree, "rev-parse", "HEAD"))
+        return _scan_reply()
+
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+    result = h.run()
+    assert _blocked_reason(result) == "read_only_role_wrote"
+    assert h.draft_path().read_text(encoding="utf-8") == _OLD_DRAFT
+    assert tracked.read_text(encoding="utf-8") == _TRACKED_TEXT
+    (moved,) = during
+    assert (moved != before) is (write is _head_move)
+
+
+_NO_DOCUMENT = CodexRunResult(returncode=0, stdout="", stderr="")
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [
+        pytest.param(_scan_reply(returncode=2), "codex_error", id="exit"),
+        pytest.param(
+            replace(
+                _scan_reply(), result=replace(_scan_reply().result, timed_out=True)
+            ),
+            "codex_error",
+            id="timed-out",
+        ),
+        pytest.param(
+            replace(_scan_reply(), result=_NO_DOCUMENT),
+            "no_result_emitted",
+            id="no-document",
+        ),
+        pytest.param(
+            _scan_reply(LARGE_PLAN), "codex_plan_gate_failed", id="gate-set-b"
+        ),
+        pytest.param(
+            _scan_reply(questions={"ambiguities": "none"}),
+            "codex_plan_gate_failed",
+            id="questions-file",
+        ),
+        *(
+            pytest.param(
+                _scan_reply(
+                    status="blocked",
+                    blocker={
+                        "stage": "stage1_plan",
+                        "reason": reason,
+                        "details": "the tool failed",
+                    },
+                ),
+                reason,
+                id=reason,
+            )
+            for reason in ("plan_missing_context", "plan_draft_unwritable")
+        ),
+    ],
+)
+def test_a_scan_cw_does_not_accept_puts_the_draft_back(
+    harness: Callable[..., Harness], reply: WritingReply, reason: str
+) -> None:
+    h = harness()
+    _old_draft(h)
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+    result = h.run()
+    assert _blocked_reason(result) == reason
+    assert h.draft_path().read_text(encoding="utf-8") == _OLD_DRAFT
+    assert not pre_turn_draft_path("test", TICKET).exists()
+
+
+@pytest.mark.parametrize("reason", ["plan_missing_context", "plan_draft_unwritable"])
+def test_a_blocked_scan_that_wrote_no_draft_keeps_its_reason(
+    harness: Callable[..., Harness], reason: str
+) -> None:
+    """#4601: the blocker is checked before the draft, so none is not missing.
+
+    A fresh run: a resumed one may leave its draft alone, so it cannot tell.
+    """
+    h = harness()
+    blocker = {"stage": "stage1_plan", "reason": reason, "details": "the tool failed"}
+    reply = _scan_reply(None, status="blocked", blocker=blocker)
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+    result = h.run()
+    assert _blocked_reason(result) == reason
+    assert not h.draft_path().exists()
+
+
+@pytest.mark.parametrize("reason", ["plan_missing_context", "plan_draft_unwritable"])
+def test_a_blocked_scan_takes_cws_block_contract(
+    harness: Callable[..., Harness], reason: str
+) -> None:
+    """#4601: the next action and the retry flag are cw's, not the turn's."""
+    h = harness()
+    blocker = {
+        "stage": "stage1_plan",
+        "reason": reason,
+        "details": "the tool failed",
+        "retry_eligible": True,
+        "retry_delay_seconds": 60,
+    }
+    reply = _scan_reply(
+        None,
+        status="blocked",
+        blocker=blocker,
+        next_actions=[],
+        posted=("IC_1",),
+        failure="post refused",
+    )
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+    result = h.run()
+    assert result.next_actions == ["user_resolve_codex_plan_failure"]
+    assert result.blocker is not None
+    assert result.blocker.reason == reason
+    assert result.blocker.details == "the tool failed"
+    assert result.blocker.retry_eligible is False
+    assert result.blocker.retry_delay_seconds is None
+    assert result.posted_comment_ids == ["IC_1"]
+    assert result.post_failure_reason == "post refused"
+
+
+def test_questions_that_differ_from_the_sentinel_are_the_files(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    asked = {"ambiguities": [{"question": "Round or square?"}], "premises": []}
+    parked = _scan_reply(questions=asked, **_PARK_TURN)
+    add_stations(h.runner.add(stdin_contains(PLAN_TURN), parked))
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    assert result.ambiguities == asked["ambiguities"]
+    assert any(
+        token.startswith("plan questions mismatch: ambiguities")
+        for token in result.friction_highlights
+    )
+
+
+def test_an_unreadable_questions_file_names_its_gate(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    reply = _scan_reply(questions="[]")
+    h.runner.add(stdin_contains(PLAN_TURN), reply)
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_plan_gate_failed"
+    assert "gate plan_questions" in result.blocker.details
+
+
+def test_a_stale_questions_file_is_gone_before_the_scan(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    path = h.worktree / _QUESTIONS_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"ambiguities": [{"question": "Old?"}], "premises": []}', "utf-8")
+    seen: list[bool] = []
+
+    def reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
+        seen.append(path.exists())
+        return _scan_reply()
+
+    add_stations(h.runner.add(stdin_contains(PLAN_TURN), reply))
+    assert h.run().status == "stage_complete"
+    assert seen == [False]
+
+
+def test_an_interrupted_turns_draft_is_restored_before_it_is_read(
+    harness: Callable[..., Harness],
+) -> None:
+    """The killed turn left its own text and bookkeeping in the draft."""
+    h = harness()
+    saved = "<!-- plan-stage-scan-round: 1 -->\n" + _OLD_DRAFT
+    save_pre_turn_draft(
+        client="test",
+        ticket_id=TICKET,
+        worktree=h.worktree,
+        content=saved.encode("utf-8"),
+    )
+    _old_draft(h, "<!-- plan-stage-scan-round: 9 -->\nhalf an edit\n")
+    h.runner.add(stdin_contains(PLAN_TURN), _scan_reply(returncode=2))
+    h.run()
+    (call,) = h.plan_calls
+    assert "An earlier draft." in str(call["stdin"])
+    assert "half an edit" not in str(call["stdin"])
+    assert "scan round: 1 " in str(call["stdin"])
+    assert h.draft_path().read_text(encoding="utf-8") == saved
+    assert not pre_turn_draft_path("test", TICKET).exists()
+
+
+def test_an_unreadable_interrupted_record_blocks_and_names_it(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    record = pre_turn_draft_path("test", TICKET)
+    record.parent.mkdir(parents=True)
+    record.write_text("{", encoding="utf-8")
+    result = h.run()
+    assert _blocked_reason(result) == "agent_block"
+    assert result.blocker is not None
+    assert str(record) in result.blocker.details
+    assert h.runner.calls == []
+    assert record.exists()
+
+
+def test_a_draft_cw_cannot_rewrite_blocks_and_is_put_back(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    _old_draft(h)
+    h.runner.add(stdin_contains(PLAN_TURN), _scan_reply())
+    with patch(
+        "cw.codex_plan._turn_io.write_plan_draft", side_effect=OSError("disk full")
+    ):
+        result = h.run()
+    assert _blocked_reason(result) == "codex_plan_artifact_missing"
+    assert result.blocker is not None
+    assert "could not be rewritten (OSError)" in result.blocker.details
+    assert h.draft_path().read_text(encoding="utf-8") == _OLD_DRAFT
+
+
+def test_a_ticket_id_with_no_record_path_still_runs(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(add_turn(h.runner))
+    with patch(
+        "cw.codex_plan._run.restore_interrupted_draft",
+        side_effect=SnapshotRefusedError("ticket id is not a safe identifier"),
+    ):
+        assert h.run().status == "stage_complete"

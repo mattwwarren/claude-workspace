@@ -1,490 +1,207 @@
-"""Tests for cw.codex_plan._post: the plan and park comment post (#3060 R9)."""
+"""Tests for cw.codex_plan._post: the plan and park comment text (#3060 R9, #4601)."""
 
 from __future__ import annotations
 
-import json
-import subprocess
-from datetime import date
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
-from unittest.mock import patch
 
 import pytest
 
-from cw.auto_dev_result.parse import extract_block
 from cw.codex_plan._post import (
     ASSOCIATION_UNKNOWN_HINT,
     PARK_HEADER,
+    PLAN_POST_HEADER,
     CommentNotes,
-    PlanCommentKind,
-    post_plan_comment,
+    compose_plan_post,
+    render_decision_items,
     render_park_comment,
 )
-from cw.codex_plan._result import stamp_plan_result
-from cw.codex_plan._stations import stamp_markers
-from cw.dev_queue.lifecycle import _plan_body_signoff_ok
-from cw.events import read_events
-from cw.gh import AGENT_COMMENT_MARKER
-from cw.models import OrchestratorEventType
-from cw.models.client import OutboxConfig
-from cw.outbox_producer import content_marker
-from cw.tracker_post import PART_TEXT_CHARS
-from tests._backend_mcp_helpers import codex_tracker_client
-from tests._shared.outbox_builders import entries_for
+from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.plan_questions import PlanQuestions
+from cw.plan_review import decision_park_heading
 from tests._shared.session_seeding import _make_ticket_task
-from tests._tool_fakes import plan_sentinel
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
-    from cw.auto_dev_result import AutoDevResult
-    from cw.models import ClientConfig
-
-pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
+    from cw.models import TicketTask
 
 _TICKET = "GEN-7"
-_DAY = date(2026, 1, 2)
-_PLAN = "## Summary\n\nThe plan.\n\n**Scope tier:** small\n"
-_EVENT_TYPES = [
-    OrchestratorEventType.REVIEW_VERDICT_COMMENT_POSTED,
-    OrchestratorEventType.REVIEW_VERDICT_COMMENT_SKIPPED,
-    OrchestratorEventType.REVIEW_VERDICT_COMMENT_UNVERIFIED,
-]
+_SMALL = "## Summary\n\nThe plan.\n\n**Scope tier:** small\n"
+_LARGE = _SMALL.replace("small", "large")
+_QUESTION = {"question": "Which store?", "recommendation": "(a)"}
+_PREMISE = {"claim": "The API is stable"}
+_NONE = PlanQuestions(ambiguities=[], premises=[])
+_ASKED = PlanQuestions(ambiguities=[_QUESTION], premises=[_PREMISE])
 
 
-def _result(tmp_path: Path, **overrides: Any) -> AutoDevResult:
-    block = extract_block(plan_sentinel(**overrides))
-    assert block is not None
-    return stamp_plan_result(json.loads(block), ticket_id=_TICKET, worktree=tmp_path)
-
-
-def _events() -> list[dict[str, Any]]:
-    return [
-        {"type": event.type.value, **event.payload}
-        for event in read_events(event_types=_EVENT_TYPES)
-    ]
-
-
-def _worktree(tmp_path: Path) -> Path:
-    worktree = tmp_path / "wt"
-    (worktree / ".cw").mkdir(parents=True, exist_ok=True)
-    return worktree
-
-
-def _post(
-    client: ClientConfig,
-    worktree: Path,
-    text: str,
-    *,
-    kind: PlanCommentKind = "plan",
-    artifact: str = "plan.md",
-) -> None:
-    artifact_path = worktree / ".cw" / artifact
-    artifact_path.write_text(text, encoding="utf-8")
-    post_plan_comment(
-        task=_make_ticket_task(ticket_id=_TICKET, client=client.name),
-        client=client,
-        worktree=worktree,
-        sid="sess-p",
-        text=text,
-        artifact_path=artifact_path,
-        kind=kind,
-    )
-
-
-def _no_gh(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
-    """Make any ``gh`` launch fail the test; the enqueue never shells out."""
-    launches: list[list[str]] = []
-
-    def _run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
-        if argv[0] == "gh":
-            launches.append(argv)
-        return subprocess.CompletedProcess(argv, 128, b"", b"")
-
-    monkeypatch.setattr("cw.gh._sp.run", _run)
-    return launches
-
-
-class TestEnqueue:
-    def test_stamped_plan_enqueues_with_the_plan_marker(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        client = codex_tracker_client(tmp_path)
-        worktree = _worktree(tmp_path)
-        launches = _no_gh(monkeypatch)
-        stamped = stamp_markers(_PLAN, today=_DAY)
-        _post(client, worktree, stamped)
-        (produced,) = entries_for(client.name, ticket=_TICKET)
-        assert produced.entry.producer == "codex-plan"
-        assert produced.entry.marker == content_marker("plan", "".join(produced.parts))
-        assert produced.entry.operator_authored is False
-        (body,) = produced.parts
-        assert _plan_body_signoff_ok(body)
-        assert AGENT_COMMENT_MARKER not in body
-        assert launches == []
-        assert _events() == []
-
-    def test_park_enqueues_with_the_park_marker(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        client = codex_tracker_client(tmp_path)
-        worktree = _worktree(tmp_path)
-        launches = _no_gh(monkeypatch)
-        text = f"{PARK_HEADER}\n\nNo open ambiguities or premises.\n"
-        _post(client, worktree, text, kind="park", artifact="plan-draft.md")
-        (produced,) = entries_for(client.name, ticket=_TICKET)
-        assert produced.entry.producer == "codex-plan"
-        assert produced.entry.marker == content_marker("park", "".join(produced.parts))
-        assert launches == []
-
-    def test_the_prefix_separates_a_plan_from_a_park_of_the_same_text(
-        self, tmp_path: Path
-    ) -> None:
-        client = codex_tracker_client(tmp_path)
-        worktree = _worktree(tmp_path)
-        _post(client, worktree, _PLAN)
-        _post(client, worktree, _PLAN, kind="park")
-        plan, park = entries_for(client.name, ticket=_TICKET)
-        assert plan.entry.marker.startswith("plan-")
-        assert park.entry.marker.startswith("park-")
-        assert plan.entry.marker.split("-", 1)[1] == park.entry.marker.split("-", 1)[1]
-        assert _events() == []
-
-    def test_blocking_enqueues_with_the_blocking_marker(self, tmp_path: Path) -> None:
-        client = codex_tracker_client(tmp_path)
-        worktree = _worktree(tmp_path)
-        text = "## Blocking Review Findings\n\n### Plan Reviewer — MUST_FIX\n\n- x\n"
-        _post(client, worktree, text, kind="blocking", artifact="plan-draft.md")
-        (produced,) = entries_for(client.name, ticket=_TICKET)
-        assert produced.entry.marker == content_marker(
-            "blocking", "".join(produced.parts)
-        )
-        assert not produced.entry.marker.startswith("plan-")
-
-    def test_long_plan_splits_with_markers_in_part_one_only(
-        self, tmp_path: Path
-    ) -> None:
-        client = codex_tracker_client(tmp_path)
-        worktree = _worktree(tmp_path)
-        long_plan = _PLAN + "\n".join(f"- line {i} " + "w" * 80 for i in range(1500))
-        stamped = stamp_markers(long_plan, today=_DAY)
-        assert len(stamped) > PART_TEXT_CHARS
-        _post(client, worktree, stamped)
-        (produced,) = entries_for(client.name, ticket=_TICKET)
-        parts = produced.parts
-        assert len(parts) > 1
-        assert "(part 1 of " in parts[0]
-        assert _plan_body_signoff_ok(parts[0])
-        assert all("plan-spec-reviewed" not in part for part in parts[1:])
-        assert all(AGENT_COMMENT_MARKER not in part for part in parts)
-
-    def test_unplannable_text_is_skipped(self, tmp_path: Path) -> None:
-        client = codex_tracker_client(tmp_path)
-        worktree = _worktree(tmp_path)
-        with patch(
-            "cw.codex_stage_post.plan_prose_parts", side_effect=ValueError("no plan")
-        ):
-            _post(client, worktree, _PLAN)
-        (event,) = _events()
-        assert event["type"] == "review.verdict_comment_skipped"
-        assert event["reason"] == "plan_refused"
-        assert event["kind"] == "plan"
-        assert entries_for(client.name) == []
-
-    def test_a_raised_fault_is_caught(self, tmp_path: Path) -> None:
-        client = codex_tracker_client(tmp_path)
-        worktree = _worktree(tmp_path)
-        with patch("cw.codex_stage_post.enqueue_prose", side_effect=OSError("disk")):
-            _post(client, worktree, _PLAN)
-        assert _events() == []
-
-    def test_an_enqueue_failure_is_skipped_with_a_null_entry_id(
-        self, tmp_path: Path
-    ) -> None:
-        client = codex_tracker_client(tmp_path)
-        worktree = _worktree(tmp_path)
-        with patch("cw.outbox_producer.enqueue", side_effect=OSError("disk")):
-            _post(client, worktree, _PLAN)
-        (event,) = _events()
-        assert event["type"] == "review.verdict_comment_skipped"
-        assert event["reason"] == "outbox_enqueue_failed"
-        assert event["entry_id"] is None
-        assert event["tracker"] == "github-issues"
-        assert event["session_id"] == "sess-p"
-        assert event["artifact_path"] == str(worktree / ".cw" / "plan.md")
-
-    def test_a_duplicate_is_skipped_as_already_posted(self, tmp_path: Path) -> None:
-        client = codex_tracker_client(tmp_path)
-        worktree = _worktree(tmp_path)
-        _post(client, worktree, _PLAN)
-        _post(client, worktree, _PLAN)
-        (produced,) = entries_for(client.name, ticket=_TICKET)
-        (event,) = _events()
-        assert event["reason"] == "already_posted"
-        assert event["entry_id"] == produced.entry.id
-
-    def test_an_enabled_false_client_still_enqueues(self, tmp_path: Path) -> None:
-        client = codex_tracker_client(tmp_path).model_copy(
-            update={"outbox": OutboxConfig(enabled=False)}
-        )
-        _post(client, _worktree(tmp_path), _PLAN)
-        assert len(entries_for(client.name, ticket=_TICKET)) == 1
-        assert _events() == []
+def _park(**overrides: Any) -> str:
+    fields: dict[str, Any] = {
+        "ticket_id": _TICKET,
+        "client_name": "acme",
+        "ambiguities": [_QUESTION],
+        "premises": [_PREMISE],
+        "tier": "small",
+        "fingerprint": "d" * 64,
+        "approved_fingerprint": None,
+        "draft_body": "DRAFT BODY",
+        **overrides,
+    }
+    return render_park_comment(**fields)
 
 
 class TestParkComment:
-    def test_ambiguity_park_for_small_plan_does_not_request_approval(
-        self, tmp_path: Path
-    ) -> None:
-        result = _result(
-            tmp_path,
-            tier="small",
-            status="ambiguities_pending_resolution",
-            ambiguities=[{"question": "Which store?"}],
-            next_actions=["user_resolve_ambiguities"],
-            plan_draft_fingerprint=None,
+    def test_the_sections_are_in_order(self) -> None:
+        text = _park(tier="large", approved_fingerprint="e" * 64)
+        assert text.startswith(f"{PARK_HEADER}\n\nDraft fingerprint: `{'d' * 64}`\n\n")
+        parts = (
+            "1. Which store?\n   - recommendation: (a)\n2. The API is stable",
+            "### How to answer",
+            "### Approval requested",
+            "### Draft plan (unreviewed — context only)\n\nDRAFT BODY\n",
         )
-        text = render_park_comment(
-            ticket_id=_TICKET,
-            client_name="acme",
-            result=result,
-            draft_body="DRAFT BODY",
-            approved_fingerprint=None,
-            advisory_findings=[],
-        )
+        positions = [text.index(part) for part in parts]
+        assert positions == sorted(positions)
+        assert "e" * 64 in text
+        assert "auto-dev-preflight-resolutions" not in text
+
+    def test_a_small_plan_requests_no_approval(self) -> None:
+        text = _park()
         assert "### How to answer" in text
         assert "### Approval requested" not in text
 
-    def test_a_capped_park_carries_its_note_after_the_items(
-        self, tmp_path: Path
-    ) -> None:
-        result = _result(
-            tmp_path,
-            tier="small",
-            status="ambiguities_pending_resolution",
-            ambiguities=[{"question": "Which store?"}],
-            next_actions=["user_resolve_ambiguities"],
-            plan_draft_fingerprint=None,
-        )
-        text = render_park_comment(
-            ticket_id=_TICKET,
-            client_name="acme",
-            result=result,
-            draft_body="DRAFT BODY",
-            approved_fingerprint=None,
-            advisory_findings=[],
-            note="The round cap (2) is reached.",
-        )
-        items = text.index("1. Which store?")
-        note = text.index("### Round blocked\n\nThe round cap (2) is reached.")
-        assert items < note < text.index("### How to answer")
-
-    def test_ambiguities_park_comment(self, tmp_path: Path) -> None:
-        result = _result(
-            tmp_path,
-            tier="large",
-            status="ambiguities_pending_resolution",
-            ambiguities=[{"question": "Which store?", "recommendation": "(a)"}],
-            premises=[{"claim": "The API is stable"}],
-            next_actions=["user_resolve_ambiguities"],
-            plan_draft_fingerprint=None,
-        )
-        result = result.model_copy(update={"plan_draft_fingerprint": "d" * 64})
-        text = render_park_comment(
-            ticket_id=_TICKET,
-            client_name="acme",
-            result=result,
-            draft_body="DRAFT BODY",
-            approved_fingerprint="e" * 64,
-            advisory_findings=["- Plan Reviewer [SHOULD_FIX] tighten it"],
-        )
-        assert text.startswith(PARK_HEADER)
-        assert "1. Which store?" in text
-        assert "   - recommendation: (a)" in text
-        assert "2. The API is stable" in text
-        assert "### How to answer" in text
-        assert f"cw dev-queue resolve {_TICKET} -c acme" in text
-        assert "### Advisory plan-review findings" in text
-        assert "### Approval requested" in text
-        assert "d" * 64 in text
-        assert "e" * 64 in text
-        assert "### Draft plan (unreviewed — context only)\n\nDRAFT BODY" in text
-        assert "auto-dev-preflight-resolutions" not in text
-
-    def test_a_park_comment_lists_open_findings_after_the_advisory_section(
-        self, tmp_path: Path
-    ) -> None:
-        result = _result(tmp_path, tier="large", status="plan_pending_approval")
-        open_line = "- PF-1-a [MUST_FIX gap] Missing test — it breaks (fix: add it)"
-        text = render_park_comment(
-            ticket_id=_TICKET,
-            client_name="acme",
-            result=result,
-            draft_body="DRAFT",
-            approved_fingerprint=None,
-            advisory_findings=["- Plan Reviewer [SHOULD_FIX] tighten it"],
-            open_findings=[open_line, "- PF-1-b [SHOULD_FIX gap] Second"],
-        )
-        header = "### Findings still open on the ledger\n\n"
-        assert f"{header}{open_line}\n- PF-1-b [SHOULD_FIX gap] Second" in text
-        assert (
-            text.index("### Advisory plan-review findings")
-            < text.index(header)
-            < text.index("### Approval requested")
-            < text.index("### Draft plan")
-        )
-
-    def test_a_park_comment_without_open_findings_has_no_ledger_section(
-        self, tmp_path: Path
-    ) -> None:
-        result = _result(tmp_path, tier="large", status="plan_pending_approval")
-        text = render_park_comment(
-            ticket_id=_TICKET,
-            client_name="acme",
-            result=result,
-            draft_body="DRAFT",
-            approved_fingerprint=None,
-            advisory_findings=[],
-        )
-        assert "Findings still open on the ledger" not in text
-        assert "Advisory run failures" not in text
-
-    def test_a_park_comment_lists_advisory_failures_before_the_approval(
-        self, tmp_path: Path
-    ) -> None:
-        """#4397 R2."""
-        result = _result(tmp_path, tier="large", status="plan_pending_approval")
-        failures = ["- plan_ledger_not_recorded: OSError", "- second"]
-        text = render_park_comment(
-            ticket_id=_TICKET,
-            client_name="acme",
-            result=result,
-            draft_body="DRAFT",
-            approved_fingerprint=None,
-            advisory_findings=["- Plan Reviewer [SHOULD_FIX] tighten it"],
-            open_findings=["- PF-1-b [SHOULD_FIX gap] Second"],
-            advisory_failures=failures,
-        )
-        section = "### Advisory run failures\n\n" + "\n".join(failures) + "\n\n"
-        assert section in text
-        assert (
-            text.index("### Findings still open on the ledger")
-            < text.index(section)
-            < text.index("### Approval requested")
-        )
-
-    def test_approval_park_without_items(self, tmp_path: Path) -> None:
-        result = _result(tmp_path, tier="large", status="plan_pending_approval")
-        text = render_park_comment(
-            ticket_id=_TICKET,
-            client_name="acme",
-            result=result,
-            draft_body="DRAFT",
-            approved_fingerprint=None,
-            advisory_findings=[],
-            mismatch=True,
-        )
+    def test_an_approval_park_without_items(self) -> None:
+        text = _park(tier="large", ambiguities=[], premises=[], mismatch=True)
         assert "No open ambiguities or premises." in text
         assert "### How to answer" not in text
         assert "fingerprint mismatch" in text
         assert "approved fingerprint: `none`" in text
 
-    def test_approval_section_names_the_row_command_and_no_comment_route(
-        self, tmp_path: Path
-    ) -> None:
-        result = _result(tmp_path, tier="large", status="plan_pending_approval")
-        text = render_park_comment(
-            ticket_id=_TICKET,
-            client_name="acme",
-            result=result,
-            draft_body="DRAFT",
-            approved_fingerprint=None,
-            advisory_findings=[],
-        )
+    def test_approval_section_names_the_row_command_and_no_comment_route(self) -> None:
+        text = _park(tier="large", ambiguities=[], premises=[])
         section = text.split("### Approval requested", 1)[1]
         assert f"Run `cw dev-queue approve {_TICKET} -c acme`" in section
         assert "No ticket comment approves a plan." in section
+        assert "fingerprint mismatch" not in section
         assert "auto-dev-comment-approval" not in text
-        assert "operator_ids" not in text
-        assert "alternate" not in section
 
-    def _park(self, tmp_path: Path, notes: CommentNotes, status: str) -> str:
-        items = status != "plan_pending_approval"
-        result = _result(
-            tmp_path,
-            tier="large",
-            status=status,
-            ambiguities=[{"question": "Which store?"}] if items else [],
-            next_actions=["user_resolve_ambiguities" if items else "user_approve_plan"],
-        )
-        return render_park_comment(
-            ticket_id=_TICKET,
-            client_name="acme",
-            result=result,
-            draft_body="DRAFT",
-            approved_fingerprint=None,
-            advisory_findings=[],
-            comments=notes,
-        )
-
-    def test_how_to_answer_names_only_the_resolve_command(self, tmp_path: Path) -> None:
-        text = self._park(tmp_path, CommentNotes(), "ambiguities_pending_resolution")
-        section = text.split("### How to answer", 1)[1].split("###", 1)[0]
+    def test_how_to_answer_names_only_the_resolve_command(self) -> None:
+        section = _park().split("### How to answer", 1)[1].split("###", 1)[0]
         assert section.strip() == (
-            f"Run `cw dev-queue resolve {_TICKET} -c acme` to answer each numbered "
-            "item above on the dev-queue row (no tracker comment needed)."
+            "Write your answers to a decisions file, numbered as the items above, "
+            f"then run `cw dev-queue resolve {_TICKET} -c acme --file <decisions.md>`. "
+            "It records them on the dev-queue row (no tracker comment needed)."
         )
-        hinted = CommentNotes(body_association_unknown=True)
-        text = self._park(tmp_path, hinted, "ambiguities_pending_resolution")
+        hinted = _park(comments=CommentNotes(body_association_unknown=True))
         assert (
             "The ticket body's Pre-flight Resolutions section did not bind: "
-            f"{ASSOCIATION_UNKNOWN_HINT}." in text
+            f"{ASSOCIATION_UNKNOWN_HINT}." in hinted
         )
-        assert "auto-dev-preflight-resolutions" not in text
 
-    def test_park_post_names_the_draft(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_a_decision_park_lists_the_exact_item_ids(self) -> None:
+        items = [_QUESTION, {"question": "Which cache?"}]
+        text = _park(tier="large", ambiguities=items, premises=[], decision_ordinal=2)
+        assert f"2. Which cache?\n\n{decision_park_heading(2)}\n" in text
+        section = text.split("### How to answer", 1)[1].split("###", 1)[0]
+        assert "in order: `R2.A1`, `R2.A2`." in section
+        command = f"cw dev-queue resolve {_TICKET} -c acme --file <decisions.md>"
+        assert f"`{command}`" in section
+        assert "### Approval requested" not in text
+
+    def test_the_first_decision_park_uses_bare_ids(self) -> None:
+        text = _park(premises=[], decision_ordinal=1)
+        assert "in order: `A1`." in text
+
+    def test_decision_items_are_the_comments_own_text(self) -> None:
+        text = render_decision_items([_QUESTION], 1)
+        assert text.startswith("1. Which store?")
+        assert text.endswith(f"\n\n{decision_park_heading(1)}")
+        assert text in _park(premises=[], decision_ordinal=1)
+
+
+def _row(approved: str | None = None) -> TicketTask:
+    task = _make_ticket_task(ticket_id=_TICKET, client="acme")
+    if approved is None:
+        return task
+    return task.model_copy(
+        update={
+            "plan_approved_at": datetime(2026, 11, 1, tzinfo=UTC),
+            "plan_approved_fingerprint": approved,
+        }
+    )
+
+
+def _compose(
+    draft: str,
+    questions: PlanQuestions = _NONE,
+    *,
+    row: TicketTask | None = None,
+    plan_only: bool = False,
+) -> str:
+    return compose_plan_post(
+        ticket_id=_TICKET,
+        client_name="acme",
+        draft_text=draft,
+        questions=questions,
+        row=row,
+        plan_only=plan_only,
+        comments=CommentNotes(),
+    )
+
+
+class TestComposePlanPost:
+    @pytest.mark.parametrize("draft", [_SMALL, _LARGE])
+    def test_open_questions_give_a_park(self, draft: str) -> None:
+        text = _compose(draft, _ASKED)
+        assert text.startswith(PARK_HEADER)
+        assert "2. The API is stable" in text
+        assert ("### Approval requested" in text) is (draft is _LARGE)
+
+    def test_a_small_draft_with_nothing_open_is_a_plan_post(self) -> None:
+        text = _compose(_SMALL)
+        fingerprint = compute_plan_draft_fingerprint(_SMALL)
+        assert text == (
+            f"{PLAN_POST_HEADER}\n\nDraft fingerprint: `{fingerprint}`\n\n{_SMALL}"
+        )
+
+    @pytest.mark.parametrize("row", [None, _row()], ids=["no-row", "unapproved"])
+    def test_an_unapproved_large_draft_asks_for_approval(
+        self, row: TicketTask | None
     ) -> None:
-        client = codex_tracker_client(tmp_path)
-        worktree = _worktree(tmp_path)
-        with patch("cw.outbox_producer.enqueue", side_effect=OSError("disk")):
-            _post(
-                client,
-                worktree,
-                "## Pending Verification Scan\n",
-                kind="park",
-                artifact="plan-draft.md",
-            )
-        (event,) = _events()
-        assert event["artifact_path"] == str(worktree / ".cw" / "plan-draft.md")
+        text = _compose(_LARGE, row=row)
+        assert text.startswith(PARK_HEADER)
+        assert "### Approval requested" in text
+        assert "fingerprint mismatch" not in text
 
-    def test_absent_artifact_is_null(self, tmp_path: Path) -> None:
-        client = codex_tracker_client(tmp_path)
-        worktree = _worktree(tmp_path)
-        with patch("cw.outbox_producer.enqueue", side_effect=OSError("disk")):
-            post_plan_comment(
-                task=_make_ticket_task(ticket_id=_TICKET, client=client.name),
-                client=client,
-                worktree=worktree,
-                sid="sess-p",
-                text=_PLAN,
-                artifact_path=worktree / ".cw" / "missing.md",
-                kind="plan",
-            )
-        (event,) = _events()
-        assert event["artifact_path"] is None
+    def test_an_approved_large_draft_is_a_plan_post(self) -> None:
+        row = _row(compute_plan_draft_fingerprint(_LARGE))
+        text = _compose(_LARGE, row=row)
+        assert text.startswith(PLAN_POST_HEADER)
+        assert "### Approval requested" not in text
 
-    def test_free_standing_artifact_path_null(self, tmp_path: Path) -> None:
-        client = codex_tracker_client(tmp_path)
-        worktree = _worktree(tmp_path)
-        with patch("cw.outbox_producer.enqueue", side_effect=OSError("disk")):
-            post_plan_comment(
-                task=_make_ticket_task(ticket_id=_TICKET, client=client.name),
-                client=client,
-                worktree=worktree,
-                sid="sess-p",
-                text=_PLAN,
-                artifact_path=None,
-                kind="plan",
-            )
-        (event,) = _events()
-        assert event["artifact_path"] is None
+    def test_an_approved_large_draft_with_questions_asks_for_no_approval(self) -> None:
+        row = _row(compute_plan_draft_fingerprint(_LARGE))
+        text = _compose(_LARGE, _ASKED, row=row)
+        assert text.startswith(PARK_HEADER)
+        assert "### Approval requested" not in text
+
+    @pytest.mark.parametrize("plan_only", [False, True])
+    def test_a_changed_large_draft_shows_both_fingerprints(
+        self, plan_only: bool
+    ) -> None:
+        text = _compose(_LARGE, row=_row("c" * 64), plan_only=plan_only)
+        assert text.startswith(PLAN_POST_HEADER if plan_only else PARK_HEADER)
+        assert "fingerprint mismatch" in text
+        assert "c" * 64 in text
+        assert compute_plan_draft_fingerprint(_LARGE) in text
+
+    def test_plan_only_is_never_a_park(self) -> None:
+        text = _compose(_SMALL, _ASKED, plan_only=True)
+        assert text.startswith(PLAN_POST_HEADER)
+        assert PARK_HEADER not in text
+        assert "Which store?" not in text
+
+    def test_the_bookkeeping_and_the_sign_off_markers_are_not_posted(self) -> None:
+        leading = (
+            "<!-- plan-stage-scan-round: 2 -->\n"
+            "<!-- plan-spec-reviewed: 2020-01-01 v2 -->\n"
+        )
+        assert _compose(leading + _SMALL) == _compose(_SMALL)

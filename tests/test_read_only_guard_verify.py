@@ -24,6 +24,7 @@ from cw.read_only_guard import (
     TurnOwner,
     _restore,
     _verify,
+    take_snapshot,
 )
 from cw.read_only_guard._verify import format_details
 from cw.review_findings import ReviewerRunFailure
@@ -84,7 +85,7 @@ class TestVerify:
     def test_a_clean_turn_passes_and_records_nothing(
         self, repo: Path, events: list[Any], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        real = _verify.take_snapshot
+        real = take_snapshot
         calls = 0
 
         def counted(worktree: Path, **kwargs: Any) -> Any:
@@ -193,6 +194,33 @@ class TestVerify:
         assert "paths=.cw/plan.md" in info.value.details
         assert (repo / ".cw" / "plan.md").read_text(encoding="utf-8") == "# rewritten\n"
         assert events[0][1]["why_not"] == "artifact_only"
+
+    def test_an_authored_file_passes_and_another_artifact_is_refused(
+        self, repo: Path, events: list[Any]
+    ) -> None:
+        (repo / ".cw").mkdir()
+        authored = frozenset({".cw/plan-draft.md"})
+        guard = _OWNER.guard(repo, _ROLE, authored=authored)
+        guard.before()
+        (repo / ".cw" / "plan-draft.md").write_text("# draft\n", encoding="utf-8")
+        guard.verify()
+        assert events == []
+        (repo / ".cw" / "plan.md").write_text("# plan\n", encoding="utf-8")
+        with pytest.raises(ReadOnlyTurnRefusedError) as info:
+            guard.verify()
+        assert "paths=.cw/plan.md" in info.value.details
+        # The two after-snapshots agree on what was authored: not "unstable".
+        assert events[0][1]["why_not"] == "artifact_only"
+
+    def test_a_draft_write_is_refused_by_default(
+        self, repo: Path, events: list[Any]
+    ) -> None:
+        (repo / ".cw").mkdir()
+        refused = _refused(
+            repo,
+            lambda: (repo / ".cw" / "plan-draft.md").write_text("# d\n", "utf-8"),
+        )
+        assert "paths=.cw/plan-draft.md" in refused.details
 
     def test_an_ignored_cache_file_and_other_cw_files_are_not_a_change(
         self, repo: Path, events: list[Any]
@@ -461,4 +489,5 @@ class TestScratchGuard:
 def test_for_task_reads_ticket_and_client() -> None:
     task = TicketTask(ticket_id="T-9", client="C-9")
     owner = TurnOwner.for_task(task, tolerated=frozenset({"x"}))
-    assert (owner.ticket_id, owner.client, owner.tolerated) == ("T-9", "C-9", {"x"})
+    assert (owner.ticket_id, owner.client) == ("T-9", "C-9")
+    assert owner.tolerated == {"x"}

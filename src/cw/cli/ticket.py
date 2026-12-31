@@ -28,12 +28,16 @@ from typing import TYPE_CHECKING
 import click
 
 from cw._hook_context import _read_cw_context
-from cw.auto_dev_result.schema._validators import normalize_posted_comment_ids
 from cw.cli._base import handle_errors, main
-from cw.config import get_client
+from cw.cli._context_client import resolve_context_client
 from cw.dev_queue import load_dev_queue
 from cw.exceptions import CwError, LockTimeoutError
-from cw.posted_comments import claim_hold, claimed_ids, is_node_id, ticket_rows
+from cw.posted_comments import (
+    claim_hold,
+    claimed_ids,
+    reported_claims,
+    ticket_rows,
+)
 from cw.ticket_snapshot import (
     SnapshotRowMovedError,
     append_pending,
@@ -67,7 +71,6 @@ _log = logging.getLogger("cw.ticket_snapshot")
 
 _ISSUE_NUMBER_RE = re.compile(r"#?\d+")
 _CONTEXT_SESSION_KEY = "session_id"
-_CONTEXT_CLIENT_KEY = "client"
 #: cw's state could not take the record; the run reports trust all the same.
 _UNRECORDED_ERRORS = (OSError, LockTimeoutError, SnapshotRowMovedError)
 
@@ -75,23 +78,6 @@ _UNRECORDED_ERRORS = (OSError, LockTimeoutError, SnapshotRowMovedError)
 @main.group("ticket", help="Snapshot a ticket into the digest-keyed store.")
 def ticket_group() -> None:
     """Ticket snapshot commands (RFC 0019 T1)."""
-
-
-def _resolve_client(
-    client_name: str | None, context: dict[str, object] | None
-) -> ClientConfig:
-    """``-c``, else ``client`` from cw-context.json; a usage error otherwise."""
-    name = client_name
-    if name is None and context is not None:
-        ctx_client = context.get(_CONTEXT_CLIENT_KEY)
-        name = ctx_client if isinstance(ctx_client, str) and ctx_client else None
-    if name is None:
-        msg = "no client: pass -c/--client or run from a cw worktree"
-        raise click.UsageError(msg)
-    try:
-        return get_client(name)
-    except CwError as exc:
-        raise click.UsageError(str(exc)) from exc
 
 
 def _snapshot_for(
@@ -154,8 +140,7 @@ def _row_claims(snapshot: TicketSnapshot) -> _Claims:
 
 def _posted_claims(posted: Sequence[str]) -> _Claims:
     """``--posted-id`` as claims: they can only stop a comment from binding."""
-    ids = normalize_posted_comment_ids(list(posted))
-    return _Claims(frozenset(ids), any(not is_node_id(value) for value in ids))
+    return _Claims(*reported_claims(posted))
 
 
 @dataclass(frozen=True)
@@ -350,7 +335,7 @@ def snapshot_cmd(
     """Snapshot TICKET, stamp the row's digest, and render the context file."""
     cwd = Path.cwd()
     context = _read_cw_context(str(cwd))
-    client = _resolve_client(client_name, context)
+    client = resolve_context_client(client_name, context)
     # Listed before the fetch: a submission left meanwhile keeps its new name.
     left_before = [] if from_json is not None else list_pending(cwd)
     snapshot, document = _snapshot_for(ticket, client, from_json)

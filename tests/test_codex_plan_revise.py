@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import json
+import re
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
 
+from cw.atomic import atomic_write_bytes, atomic_write_text
+from cw.codex_plan._draft_store import pre_turn_draft_path
 from cw.codex_plan._exits import _Exit
 from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
+from cw.codex_plan._reemit import REEMIT_HEADER
 from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
     STAGE_PLAN_REVIEWED,
@@ -25,6 +30,7 @@ from cw.codex_plan._revise import (
     render_revision_prompt,
 )
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
+from cw.codex_plan._turn_io import DRAFT_NOT_RESTORED_PREFIX as DRAFT_NOT_RESTORED
 from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.codex_runner import CodexRunResult
 from cw.models.operator_resolution import OperatorResolution
@@ -32,7 +38,7 @@ from cw.plan_fingerprint import (
     compute_plan_draft_fingerprint,
 )
 from cw.plan_review import PLAN_RULE_DOWNGRADE_FRICTION_PREFIX
-from cw.stage_preamble import CW_POSTS_RULE
+from cw.stage_preamble import CODEX_SESSION_POSTS_RULE, CW_POSTS_RULE
 from tests._review_convergence_helpers import codex_audit_fixture
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.plan_round_harness import (
@@ -43,7 +49,9 @@ from tests._shared.plan_round_harness import (
     REVISED,
     conforming,
     document,
+    redispatch,
     snapshot,
+    take,
 )
 from tests._shared.plan_round_harness import (
     clean as _clean,
@@ -68,21 +76,30 @@ from tests._shared.plan_round_harness import (
 )
 from tests._shared.review_builders import reviewer_reply
 from tests._tool_fakes import (
+    plan_sentinel,
+    plan_turn_result,
     revise_turn_result,
     station_findings_doc,
+    stdin_contains,
 )
 from tests.test_codex_plan_run import (
     PLAN_TURN,
+    TICKET,
     Harness,
     add_turn,
     harness,
 )
 
+_RESULT = "cw.codex_plan._result"
+_STORE = "cw.codex_plan._draft_store"
+
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_plan._run import _Run
+    from tests._tool_fakes import CodexAnswer, CodexReply
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 __all__ = ["harness"]
@@ -114,7 +131,7 @@ def test_a_revision_that_clears_the_finding_completes(
     assert len(h.plan_calls) == 1
 
 
-def test_a_persisting_must_fix_posts_the_blocking_findings(
+def test_a_persisting_must_fix_blocks_and_cw_posts_nothing(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
@@ -136,11 +153,7 @@ def test_a_persisting_must_fix_posts_the_blocking_findings(
     )
     assert "Add widget take 2." in h.draft_path().read_text(encoding="utf-8")
     assert f"blocking findings posted: {PLAN_REVIEWER}" in result.friction_highlights
-    (entry,) = h.entries()
-    assert entry.entry.marker.startswith("blocking-")
-    text = "".join(entry.parts)
-    assert text.startswith("## Blocking Review Findings\n\n")
-    assert f"### {PLAN_REVIEWER} — MUST_FIX" in text
+    assert h.entries() == []
     assert _errored()[-1]["error_kind"] == "plan_review_unconverged"
     assert _errored()[-1]["stage"] == "s1_plan_reviewed"
 
@@ -155,8 +168,8 @@ def test_a_soundness_must_fix_blocks_at_once_with_no_revision(
     assert result.blocker is not None
     assert result.blocker.reason == "plan_unsound"
     assert _revision_calls(h) == []
-    (entry,) = h.entries()
-    assert f"### {PLAN_SOUNDNESS_REVIEWER} — MUST_FIX" in "".join(entry.parts)
+    assert PLAN_SOUNDNESS_REVIEWER in result.blocker.details
+    assert h.entries() == []
     assert _errored()[-1]["error_kind"] == "plan_unsound"
 
 
@@ -177,13 +190,13 @@ def test_a_non_must_fix_block_takes_no_revision_and_posts_nothing(
     "reply",
     [
         revise_turn_result(PLAN.replace("## Non-Goals", "## Goals")),
-        revise_turn_result(""),
-        revise_turn_result(PLAN, returncode=3),
+        revise_turn_result(REVISED, returncode=3),
+        replace(revise_turn_result(REVISED), result=CodexRunResult(0, "", "")),
     ],
-    ids=["missing-heading", "empty", "exit"],
+    ids=["missing-heading", "exit", "no-document"],
 )
 def test_an_invalid_revision_keeps_the_draft(
-    harness: Callable[..., Harness], reply: CodexRunResult
+    harness: Callable[..., Harness], reply: CodexReply
 ) -> None:
     h = harness()
     add_turn(h.runner, PLAN)
@@ -196,16 +209,184 @@ def test_an_invalid_revision_keeps_the_draft(
     assert _errored()[-1]["error_kind"] == "plan_revision_failed"
 
 
-def test_a_revised_tier_mismatch_fails_gate_set_b(
-    harness: Callable[..., Harness],
+@pytest.mark.parametrize(
+    "reply",
+    [revise_turn_result(None), revise_turn_result(PLAN), revise_turn_result("")],
+    ids=["untouched", "unchanged", "empty"],
+)
+def test_a_revision_that_changes_nothing_is_a_missing_artifact(
+    harness: Callable[..., Harness], reply: CodexReply
 ) -> None:
+    """#4601: the plan is the file, so an unchanged one is not a revision."""
     h = harness()
     add_turn(h.runner, PLAN)
     _stations(h, reviewer=[_must_fix()])
-    _revision(h, revise_turn_result(PLAN.replace("small", "large")))
+    _revision(h, reply)
     result = h.run()
     assert result.blocker is not None
-    assert result.blocker.reason == "codex_plan_gate_failed"
+    assert result.blocker.reason == "codex_plan_artifact_missing"
+    assert h.draft_path().read_text(encoding="utf-8").endswith(PLAN)
+    assert _errored()[-1]["error_kind"] == "codex_plan_artifact_missing"
+
+
+@pytest.mark.parametrize("evidence", [None, "   "], ids=["one-missing", "blank"])
+def test_a_partly_disputed_unchanged_draft_is_a_missing_artifact(
+    harness: Callable[..., Harness], evidence: str | None
+) -> None:
+    """#4601: only a dispute of every asked finding may leave the draft as it is."""
+
+    def reply(_argv: list[str], stdin: str | None) -> CodexAnswer:
+        ids = re.findall(r"\[MUST_FIX\] (PF-\S+)", stdin or "")
+        assert len(ids) == 2
+        disputes = [{"id": ids[0], "evidence": "the plan already says so"}]
+        if evidence is not None:
+            disputes.append({"id": ids[1], "evidence": evidence})
+        return revise_turn_result(PLAN, disputes=disputes)
+
+    h = harness()
+    add_turn(h.runner, PLAN)
+    two = document(_must_fix())
+    second = dict(two["findings"][0], summary="Another gap")
+    two["findings"].append(second)
+    _stations(
+        h,
+        reviewer=[CodexRunResult(0, "", "", output_file_content=json.dumps(two))],
+    )
+    _revision(h, reply)
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_plan_artifact_missing"
+
+
+@pytest.mark.parametrize("written", [REVISED, None], ids=["wrote", "wrote-nothing"])
+@pytest.mark.parametrize("reason", ["plan_missing_context", "plan_draft_unwritable"])
+def test_a_revision_blocker_blocks_with_its_own_reason(
+    harness: Callable[..., Harness], reason: str, written: str | None
+) -> None:
+    """#4601: the blocker is checked before the draft, so none is not missing."""
+    h = harness()
+    add_turn(h.runner, PLAN)
+    _stations(h, reviewer=[_must_fix()])
+    blocker = {"reason": reason, "details": "read-only file system"}
+    _revision(h, revise_turn_result(written, blocker=blocker))
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == reason
+    assert result.blocker.details == "read-only file system"
+    assert h.draft_path().read_text(encoding="utf-8").endswith(PLAN)
+
+
+#: The MUST_FIX station these runs script reports no post of its own.
+_SILENT_STATION = (
+    "the Plan Reviewer turn reported neither a comment id nor a post failure"
+)
+
+
+@pytest.mark.parametrize(
+    ("ids", "failure"),
+    [
+        (
+            [],
+            f"{_SILENT_STATION}; "
+            "the revision turn reported neither a comment id nor a post failure",
+        ),
+        (["IC_rev"], _SILENT_STATION),
+    ],
+    ids=["silent", "reported"],
+)
+def test_an_accepted_revision_must_report_its_post(
+    harness: Callable[..., Harness], ids: list[str], failure: str
+) -> None:
+    """#4601: else the scan's comment id would hide an unposted revision."""
+    h = harness()
+    sentinel = plan_sentinel(tier="small", ticket_id=TICKET)
+    h.runner.add(
+        stdin_contains(PLAN_TURN),
+        plan_turn_result(PLAN, sentinel, posted_comment_ids=["IC_scan"]),
+    )
+    _stations(h, reviewer=[_must_fix(), reviewer_reply()])
+    _revision(h, revise_turn_result(REVISED, posted_comment_ids=ids))
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert result.posted_comment_ids == ["IC_scan", *ids]
+    assert result.post_failure_reason == failure
+
+
+@pytest.mark.parametrize(
+    "rejected",
+    [
+        # A tier line that disagrees with the sentinel: the gate itself refuses.
+        PLAN.replace("small", "large"),
+        # No tier line: the re-emit is tried, and leaves the draft as it was.
+        PLAN.replace("**Scope tier:** small", ""),
+    ],
+    ids=["gate", "re-emit"],
+)
+def test_a_revised_tier_mismatch_fails_gate_set_b(
+    harness: Callable[..., Harness], rejected: str
+) -> None:
+    """#4601: the reviewed draft is put back, so no rejected text is resumed."""
+    h = harness()
+    add_turn(h.runner, PLAN)
+    _stations(h, reviewer=[_must_fix()])
+    _revision(h, revise_turn_result(rejected))
+    h.runner.add(stdin_contains(REEMIT_HEADER), revise_turn_result(None))
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason in {
+        "codex_plan_gate_failed",
+        "codex_plan_artifact_missing",
+    }
+    draft = h.draft_path().read_bytes()
+    assert draft.endswith(PLAN.encode())
+    assert b"large" not in draft
+    fingerprint = compute_plan_draft_fingerprint(draft.decode())
+    assert result.plan_draft_fingerprint == fingerprint
+
+
+def test_a_rollback_that_fails_is_redone_by_the_next_dispatch(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4601: the reviewed draft's record stays until the draft is back on disk."""
+    h = harness()
+    add_turn(h.runner, PLAN, times=1)
+    _stations(h, reviewer=[_must_fix()])
+    revised = False
+
+    def reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
+        nonlocal revised
+        revised = True
+        return revise_turn_result(PLAN.replace("small", "large"))
+
+    def refusing(write: Callable[..., None]) -> Callable[..., None]:
+        def _write(path: Path, data: str | bytes, **kwargs: object) -> None:
+            text = data.decode() if isinstance(data, bytes) else data
+            if revised and path.name == "plan-draft.md" and text.endswith(PLAN):
+                message = "read-only file system"
+                raise OSError(message)
+            write(path, data, **kwargs)
+
+        return _write
+
+    _revision(h, reply)
+    with (
+        patch(f"{_RESULT}.atomic_write_text", refusing(atomic_write_text)),
+        patch(f"{_STORE}.atomic_write_bytes", refusing(atomic_write_bytes)),
+    ):
+        first = h.run()
+    assert first.status == "blocked"
+    assert first.plan_draft_fingerprint is None
+    assert [t for t in first.friction_highlights if t.startswith(DRAFT_NOT_RESTORED)]
+    assert b"large" in h.draft_path().read_bytes()
+    assert pre_turn_draft_path("test", TICKET).exists()
+
+    redispatch(h)
+    h.runner.add(stdin_contains(PLAN_TURN), plan_turn_result(None, "", returncode=2))
+    h.run()
+    resumed = str(h.plan_calls[-1]["stdin"])
+    assert "**Scope tier:** small" in resumed
+    assert "**Scope tier:** large" not in resumed
+    assert h.draft_path().read_text(encoding="utf-8").endswith(PLAN)
 
 
 def test_a_revised_large_plan_parks_for_fresh_approval(
@@ -254,21 +435,6 @@ def test_a_usage_limit_in_the_revision_blocks_as_such(
     assert result.blocker.details.startswith(
         f"the plan revision turn hit a codex usage limit: {USAGE_LIMIT_MESSAGE}"
     )
-
-
-def test_the_comment_enqueue_fault_is_swallowed(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    add_turn(h.runner, PLAN)
-    still_open = reviewer_reply(default_status="open")
-    _stations(h, reviewer=[_must_fix(), still_open, still_open])
-    _revision(h, revise_turn_result(REVISED))
-    with patch("cw.outbox_producer.enqueue", side_effect=OSError("disk")) as enqueue:
-        result = h.run()
-    assert result.blocker is not None
-    assert result.blocker.reason == "plan_review_deadlock"
-    assert enqueue.called
 
 
 def test_row_resolutions_are_injected_into_the_revision(
@@ -367,12 +533,13 @@ def test_a_persisting_must_fix_records_both_rounds(
     h = harness()
     add_turn(h.runner, PLAN)
     still_open = reviewer_reply(default_status="open", severity=_MUST_FIX)
-    _stations(h, reviewer=[_gap_with_downgrade(), still_open, still_open])
-    _revision(h, revise_turn_result(REVISED))
+    _stations(h, reviewer=[_gap_with_downgrade(), still_open, still_open, still_open])
+    for index in range(3):
+        _revision(h, revise_turn_result(take(index)), times=1)
     result = h.run()
     assert result.blocker is not None
-    assert result.blocker.reason == "plan_review_deadlock"
-    assert len(_downgrade_tokens(result)) == 3
+    assert result.blocker.reason == "plan_review_unconverged"
+    assert len(_downgrade_tokens(result)) == 4
     assert _spec_roles(result) == [PLAN_REVIEWER]
 
 
@@ -415,7 +582,7 @@ def _refused_reemit(run: _Run, *_args: object, **_kwargs: object) -> _Exit:
 
 def _reemit_exit(h: Harness) -> AbstractContextManager[object]:
     _stations(h, reviewer=[_gap_with_downgrade()])
-    _revision(h, revise_turn_result(PLAN))
+    _revision(h, revise_turn_result(REVISED))
     return patch("cw.codex_plan._rounds.repair_gate_set_b", side_effect=_refused_reemit)
 
 
@@ -512,28 +679,44 @@ class TestWorkingPlan:
 
     def test_the_prompt_carries_the_resolutions_and_findings(self) -> None:
         prompt = render_revision_prompt(
-            body=PLAN, findings=["- finding"], resolutions="- Round 1: X"
+            ticket_id=TICKET,
+            client_name="test",
+            body=PLAN,
+            github=True,
+            findings=["- finding"],
+            resolutions="- Round 1: X",
         )
         assert prompt.startswith(REVISION_HEADER)
         assert "## Binding Pre-flight Resolutions\n\n- Round 1: X" in prompt
         assert "## Review findings to address (MUST_FIX)\n\n- finding" in prompt
-        assert "Return one JSON object with two fields." in prompt
         assert "disputes: a list of {id, evidence}" in prompt
         assert PLAN_TURN not in prompt
 
-    def test_a_prompt_without_findings_keeps_one_field(self) -> None:
-        prompt = render_revision_prompt(body=PLAN, resolutions="- Round 1: X")
-        assert "with one string field, plan_markdown" in prompt
+    def test_a_prompt_without_findings_offers_no_dispute(self) -> None:
+        prompt = render_revision_prompt(
+            ticket_id=TICKET,
+            client_name="test",
+            body=PLAN,
+            github=True,
+            resolutions="- Round 1: X",
+        )
+        assert "plan_markdown" not in prompt
         assert "disputes" not in prompt
 
     @pytest.mark.parametrize("findings", [(), ("- finding",)])
-    def test_the_prompt_says_once_that_cw_posts(
-        self, findings: tuple[str, ...]
-    ) -> None:
+    def test_the_prompt_says_the_session_posts(self, findings: tuple[str, ...]) -> None:
         prompt = render_revision_prompt(
-            body=PLAN, findings=list(findings), resolutions="- Round 1: X"
+            ticket_id=TICKET,
+            client_name="test",
+            body=PLAN,
+            github=True,
+            findings=list(findings),
+            resolutions="- Round 1: X",
         )
-        assert prompt.count(CW_POSTS_RULE) == 1
+        assert CW_POSTS_RULE not in prompt
+        assert prompt.count(CODEX_SESSION_POSTS_RULE) == 1
+        assert f"cw plan-comment {TICKET} -c test --plan-only" in prompt
+        assert "Edit .cw/plan-draft.md in place." in prompt
 
 
 def test_a_revision_records_both_rounds(harness: Callable[..., Harness]) -> None:

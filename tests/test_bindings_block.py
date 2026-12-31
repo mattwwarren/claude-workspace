@@ -127,6 +127,27 @@ def test_unset_renders_no_failure_paragraph_and_no_other_line() -> None:
     assert body == [_UNSET]
 
 
+def test_a_stage_that_reads_an_unset_tracker_through_gh_says_how() -> None:
+    """codex PLAN on an unset tracker reads and posts on GitHub (#4601)."""
+    text = render_bindings_block(
+        Bindings(), Harness.CODEX, ticket_id=_TID, unset_reads_gh=True
+    )
+    assert _UNSET not in text
+    assert f"`gh issue view {_TID} --json title,body,comments,url`" in text
+    assert "`--from-json -`" in text
+    assert _FAILURE_TAIL in text
+
+
+@pytest.mark.parametrize("tracker_system", ["github-issues", "linear"])
+def test_reading_unset_through_gh_changes_no_set_tracker(tracker_system: str) -> None:
+    assert render_bindings_block(
+        Bindings(),
+        Harness.CODEX,
+        tracker_system=tracker_system,
+        unset_reads_gh=True,
+    ) == render_bindings_block(Bindings(), Harness.CODEX, tracker_system=tracker_system)
+
+
 def test_review_no_tracker_line_is_the_moved_literal() -> None:
     assert REVIEW_NO_TRACKER_LINE == "This stage performs no tracker operations."
 

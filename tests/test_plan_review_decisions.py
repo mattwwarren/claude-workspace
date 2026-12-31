@@ -21,6 +21,7 @@ from cw.plan_review import (
     decision_item_id,
     decision_items,
     decision_park_heading,
+    names_item,
     parse_item_id,
     source_times,
 )
@@ -430,3 +431,27 @@ def test_a_newer_answer_decides_a_conflicted_advisory_finding() -> None:
     newer = _resolution("PF-x-4: (b)", at=_AFTER + timedelta(hours=1), round_=2)
     bound = _bind_advisory(_advisory_decision(), newer, older)
     assert bound == _expect({"PF-x-4"}, set())
+
+
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ("R2.A1: use redis", True),
+        ("  - **R2.A1**: use redis", True),
+        ("### R2.A1\n\nuse redis", True),
+        ("1. R2.A1 use redis", True),
+        ("R2.A1", False),
+        ("R2.A1:\nR2.A2: use disk", False),
+        ("R2.A10: use redis", False),
+        ("A1: use redis", False),
+        ("see R2.A1: use redis", False),
+        ("", False),
+        # #4601: the resolutions marker is metadata, never an item's answer.
+        ("R2.A1:\n<!-- auto-dev-preflight-resolutions -->", False),
+        ("R2.A1: <!-- auto-dev-preflight-resolutions -->", False),
+        ("R2.A1: use redis\n<!-- auto-dev-preflight-resolutions -->", True),
+        ("R2.A1: use redis <!-- auto-dev-preflight-resolutions -->", True),
+    ],
+)
+def test_names_item_needs_the_exact_id_and_an_answer(text: str, named: bool) -> None:
+    assert names_item(text, "R2.A1") is named

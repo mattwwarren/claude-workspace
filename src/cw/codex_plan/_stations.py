@@ -16,7 +16,8 @@ friction token. cw stamps each sign-off marker only from its station's clean
 verdict; the model is never asked to stamp one. On a completing exit the
 stations are binding (a non-clean verdict blocks, and the soundness station
 does not run after a blocking Plan Reviewer); on a park exit they are
-advisory, and their findings ride in the park comment.
+advisory. A station posts its own MUST_FIX findings to the ticket (#4601) and
+reports the comment ids on its document.
 
 From #4254 the Plan Reviewer is ledgered: the caller passes the ledger's
 context (inserted before the output instructions) and a reviewer gate, which
@@ -45,6 +46,7 @@ from cw.codex_plan._plan_record import (
     spec_record,
     station_friction,
 )
+from cw.codex_plan._prompt import render_blocking_posting
 from cw.codex_plan._soundness_schema import (
     PLAN_SOUNDNESS_OUTPUT_SCHEMA,
     parse_plan_soundness_output,
@@ -78,12 +80,13 @@ from cw.plan_review._plan_schema import (
     PlanStationDocument,
     parse_plan_reviewer_output,
 )
+from cw.plan_review._post_report import PostReportFields, expected_post_failure
 from cw.plan_review._verdict import VerdictReason
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
-from cw.stage_preamble import CW_POSTS_RULE
+from cw.stage_preamble import CODEX_SESSION_POSTS_RULE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from datetime import date
     from pathlib import Path
 
@@ -234,12 +237,24 @@ if TYPE_CHECKING:
     #: The Plan Reviewer's ledger hook (#4254): records the reviewer-only
     #: outcome and returns the ledger's verdict, or ``None``.
     ReviewerGate = Callable[[StationsOutcome], StationBlock | None]
+    #: Takes one station's report of what it posted and why a post failed, as
+    #: it is received, so a later station's fault cannot lose it (#4601).
+    PostSink = Callable[[Sequence[str], str | None], None]
+    #: A station's ``-o`` parser.
+    StationParser = Callable[
+        [str | None],
+        tuple[ReviewerFindingsDocument, list[RejectedFinding]] | None,
+    ]
 
 
 def build_station_prompt(
-    role: str, spec: str, plan_text: str, *, context: str = ""
+    role: str, spec: str, plan_text: str, *, posting: str, context: str = ""
 ) -> str:
     """The station's prompt: its agent spec, the plan, then the output rules.
+
+    *posting* is the station's Posting section
+    (:func:`cw.codex_plan._prompt.render_blocking_posting`); empty: the station
+    is given no post commands, and no rule that names them.
 
     *context* (the findings ledger, #4254) goes between the plan and the
     output rules, for the Plan Reviewer only.
@@ -252,13 +267,16 @@ def build_station_prompt(
         else PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS
     )
     ledger = f"{context.rstrip()}\n\n" if is_reviewer and context.strip() else ""
+    rule = f" {CODEX_SESSION_POSTS_RULE}" if posting else ""
+    # After the instructions, whose "you write no files" it makes an exception to.
+    commands = f"\n\n{posting.rstrip()}\n" if posting else ""
     return (
         f"You are the {role}, reviewing an implementation plan before any code "
         "is written. This is one turn. Do not write; cw verifies and refuses any "
-        f"change. {CW_POSTS_RULE}\n\n"
+        f"change.{rule}\n\n"
         f"## Agent Specification\n\n{spec_section}\n\n"
         f"## Plan Under Review\n\n{plan_text.rstrip()}\n\n"
-        f"{ledger}{instructions}"
+        f"{ledger}{instructions}{commands}"
     )
 
 
@@ -407,12 +425,41 @@ def _classify(
 class _Tally:
     """What the station loop has accumulated so far."""
 
+    report_posts: PostSink
     findings: list[str] = field(default_factory=list)
     assessments: list[PlanFindingAssessment] = field(default_factory=list)
     records: list[SpecRecord] = field(default_factory=list)
     reviewer: _ReviewerRecord = field(default_factory=_ReviewerRecord)
     waived_documents: list[str] = field(default_factory=list)
     restored_roles: list[str] = field(default_factory=list)
+
+    def add_posts(self, role: str, document: ReviewerFindingsDocument) -> None:
+        """Pass on the document's own report of what the *role* station posted.
+
+        A station is told to post only when its document has a MUST_FIX finding,
+        so only such a document's silence is a post failure.
+        """
+        if not isinstance(document, PostReportFields):
+            return
+        failure = document.post_failure_reason
+        if any(finding.severity == _MUST_FIX for finding in document.findings):
+            failure = expected_post_failure(
+                document.posted_comment_ids, failure, label=role
+            )
+        self.report_posts(document.posted_comment_ids, failure)
+
+    def add_failed_posts(self, parse: StationParser, content: str | None) -> None:
+        """Keep the post report of a turn that posted and then failed (#4601).
+
+        Only the report: the turn's findings are not accepted, and its silence
+        is not named a post failure.
+        """
+        parsed = parse(content)
+        if parsed is None:
+            return
+        document, _ = parsed
+        if isinstance(document, PostReportFields):
+            self.report_posts(document.posted_comment_ids, document.post_failure_reason)
 
     def outcome(self, block: StationBlock | None) -> StationsOutcome:
         return StationsOutcome(
@@ -456,6 +503,7 @@ def _run_station(
     owner: TurnOwner,
     fallback: bool,
     context: str,
+    github: bool,
     tally: _Tally,
 ) -> tuple[
     list[ReviewerFindingsDocument], list[ReviewerRunFailure], list[RejectedFinding]
@@ -471,13 +519,20 @@ def _run_station(
     record = spec_record(role, resolution.text, resolution.status.source)
     tally.records.append(record)
     is_reviewer = role == PLAN_REVIEWER
+    parser = parse_plan_reviewer_output if is_reviewer else parse_plan_soundness_output
     documents, failures, _metrics, rejected = run_codex_roles(
         runner=relabeled(runner, UsageStage.PLAN_STATION),
         worktree=worktree,
         roles=[role],
         prompts_by_role={
             role: build_station_prompt(
-                role, resolution.text, plan_text, context=context
+                role,
+                resolution.text,
+                plan_text,
+                posting=render_blocking_posting(
+                    owner.ticket_id, owner.client, role, github=github
+                ),
+                context=context,
             )
         },
         model=model,
@@ -491,9 +546,7 @@ def _run_station(
         output_schema=(
             PLAN_REVIEWER_OUTPUT_SCHEMA if is_reviewer else PLAN_SOUNDNESS_OUTPUT_SCHEMA
         ),
-        parser=(
-            parse_plan_reviewer_output if is_reviewer else parse_plan_soundness_output
-        ),
+        parser=parser,
         persist=(
             functools.partial(
                 persist_plan_reviewer_document, plan_text=plan_text, spec=record
@@ -501,10 +554,12 @@ def _run_station(
             if is_reviewer
             else None
         ),
+        on_failed_output=functools.partial(tally.add_failed_posts, parser),
         owner=owner,
     )
     for document in documents:
         tally.assessments.extend(assess_document(document, plan_text))
+        tally.add_posts(role, document)
     return documents, failures, rejected
 
 
@@ -517,7 +572,9 @@ def run_plan_stations(
     reasoning_effort: str | None,
     session_id: str,
     binding: bool,
+    github: bool,
     owner: TurnOwner,
+    report_posts: PostSink,
     reviewer_context: str = "",
     reviewer_gate: ReviewerGate | None = None,
 ) -> StationsOutcome:
@@ -528,10 +585,12 @@ def run_plan_stations(
     runs and only its findings are kept; the outcome blocks, and the loop
     stops, only on a station write the read-only guard (*owner*, #4249) did
     not verifiably restore (#4397). *reviewer_context* and *reviewer_gate*
-    ledger the Plan Reviewer (#4254).
+    ledger the Plan Reviewer (#4254). *report_posts* takes each station's post
+    report as soon as its document is read. *github* says which posting commands
+    a station is given: the run's resolved read target (#4601).
     """
     fallback = _load_agent_spec_fallback_gate(worktree)
-    tally = _Tally()
+    tally = _Tally(report_posts)
     for role in PLAN_STATIONS:
         is_reviewer = role == PLAN_REVIEWER
         documents, failures, rejected = _run_station(
@@ -545,6 +604,7 @@ def run_plan_stations(
             owner=owner,
             fallback=fallback,
             context=reviewer_context,
+            github=github,
             tally=tally,
         )
         if is_reviewer:

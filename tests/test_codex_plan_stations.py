@@ -18,6 +18,7 @@ from cw.auto_dev_result.schema._vocab import (
     PLAN_UNSOUND_BLOCKER_REASON,
 )
 from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX, SpecRecord
+from cw.codex_plan._prompt import render_blocking_posting
 from cw.codex_plan._result import (
     PLAN_SOUNDNESS_MARKER_VERSION,
     PLAN_SPEC_MARKER_VERSION,
@@ -36,6 +37,7 @@ from cw.codex_plan._stations import (
     run_plan_stations,
     stamp_markers,
 )
+from cw.codex_plan._turn_io import TurnLog
 from cw.codex_review import (
     CODEX_ERROR,
     CODEX_MODEL_CAPACITY,
@@ -74,7 +76,7 @@ from cw.plan_review._plan_schema import (
 )
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.read_only_guard import _verify as guard_verify
-from cw.stage_preamble import CW_POSTS_RULE
+from cw.stage_preamble import CODEX_SESSION_POSTS_RULE, CW_POSTS_RULE
 from tests._codex_review_helpers import (
     TEST_OWNER,
     _finding_payload,
@@ -100,7 +102,11 @@ _TODAY = date(2026, 11, 10)
 
 
 def _stations(
-    runner: ScriptedCodexRunner, worktree: Path, *, binding: bool = True
+    runner: ScriptedCodexRunner,
+    worktree: Path,
+    *,
+    binding: bool = True,
+    posts: TurnLog | None = None,
 ) -> StationsOutcome:
     return run_plan_stations(
         runner=runner,
@@ -111,7 +117,9 @@ def _stations(
         reasoning_effort="high",
         session_id="sess-st",
         binding=binding,
+        github=True,
         owner=TEST_OWNER,
+        report_posts=(posts or TurnLog()).add,
     )
 
 
@@ -512,7 +520,7 @@ class TestLaunch:
             assert argv[-2:] == ["-m", "gpt-plan"]
 
     def test_prompt_never_asks_for_a_marker(self) -> None:
-        prompt = build_station_prompt(PLAN_REVIEWER, "SPEC TEXT", _PLAN)
+        prompt = build_station_prompt(PLAN_REVIEWER, "SPEC TEXT", _PLAN, posting="")
         assert "SPEC TEXT" in prompt
         assert _PLAN.rstrip() in prompt
         assert "plan-spec-reviewed" not in prompt
@@ -520,7 +528,7 @@ class TestLaunch:
 
     def test_prompt_tells_the_station_not_to_write(self) -> None:
         # #4253: cw passes no --sandbox, so the prompt states the rule.
-        prompt = build_station_prompt(PLAN_REVIEWER, "SPEC TEXT", _PLAN)
+        prompt = build_station_prompt(PLAN_REVIEWER, "SPEC TEXT", _PLAN, posting="")
         assert "Do not write; cw verifies and refuses any change." in prompt
         assert "read-only" not in prompt
 
@@ -531,15 +539,39 @@ class TestLaunch:
             (PLAN_SOUNDNESS_REVIEWER, PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS),
         ],
     )
-    def test_prompt_says_once_that_cw_posts(
+    def test_prompt_ends_with_the_stations_own_posting_rules(
         self, role: str, output_instructions: str
     ) -> None:
-        prompt = build_station_prompt(role, "SPEC TEXT", _PLAN)
-        assert prompt.count(CW_POSTS_RULE) == 1
-        assert prompt.endswith(output_instructions)
+        """#4601: a station posts its own MUST_FIX findings; cw posts none."""
+        posting = render_blocking_posting("T-1", "acme", role, github=True)
+        prompt = build_station_prompt(role, "SPEC TEXT", _PLAN, posting=posting)
+        assert CW_POSTS_RULE not in prompt
+        assert prompt.count(CODEX_SESSION_POSTS_RULE) == 1
+        assert prompt.endswith(f"{output_instructions}\n\n{posting.rstrip()}\n")
+        assert '--header "## Blocking Review Findings"' in posting
+        assert f'--subheading "### {role}"' in posting
+        assert "Only if your document has a MUST_FIX finding" in posting
+
+    def test_each_station_is_launched_with_its_posting_section(
+        self, tmp_path: Path
+    ) -> None:
+        """cw posts no blocking finding, so the launch must carry this."""
+        runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
+        _stations(runner, tmp_path)
+        roles = (PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER)
+        for call, role in zip(runner.calls, roles, strict=True):
+            posting = render_blocking_posting(
+                TEST_OWNER.ticket_id, TEST_OWNER.client, role, github=True
+            )
+            assert posting.rstrip() in str(call["stdin"])
+
+    def test_no_posting_section_means_no_post_rule(self) -> None:
+        prompt = build_station_prompt(PLAN_REVIEWER, "SPEC TEXT", _PLAN, posting="")
+        assert CODEX_SESSION_POSTS_RULE not in prompt
+        assert prompt.endswith(PLAN_REVIEWER_OUTPUT_INSTRUCTIONS)
 
     def test_missing_spec_is_named(self) -> None:
-        prompt = build_station_prompt(PLAN_REVIEWER, "  ", _PLAN)
+        prompt = build_station_prompt(PLAN_REVIEWER, "  ", _PLAN, posting="")
         assert "no agent specification was found" in prompt
 
 
@@ -593,7 +625,9 @@ class TestUsageRecording:
                 reasoning_effort="high",
                 session_id="sess-st",
                 binding=True,
+                github=True,
                 owner=TEST_OWNER,
+                report_posts=TurnLog().add,
             )
 
         # The scripted stations return no usage, so each completed turn warns
@@ -802,8 +836,10 @@ class TestPlanReviewerSchema:
         assert "degraded_causes" not in reviewer_props
 
     def test_only_the_plan_reviewer_prompt_lists_the_closed_rules(self) -> None:
-        reviewer = build_station_prompt(PLAN_REVIEWER, "SPEC", _PLAN)
-        soundness = build_station_prompt(PLAN_SOUNDNESS_REVIEWER, "SPEC", _PLAN)
+        reviewer = build_station_prompt(PLAN_REVIEWER, "SPEC", _PLAN, posting="")
+        soundness = build_station_prompt(
+            PLAN_SOUNDNESS_REVIEWER, "SPEC", _PLAN, posting=""
+        )
         for rule_id, rule in PLAN_RULES.items():
             assert f"\n- {rule_id}: {rule.bullet_prefix}\n" in reviewer
         assert "authoritative" in reviewer
@@ -1319,6 +1355,70 @@ class TestReviewerRecord:
         assert carried.spec_records == (*prior.spec_records, *current.spec_records)
 
 
+class TestPostReports:
+    """#4601: what each station posted reaches the run's log."""
+
+    def test_both_stations_reports_are_collected(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(
+                PLAN_REVIEWER, document_fields={"posted_comment_ids": ["IC_1"]}
+            ),
+            station_findings_doc(
+                PLAN_SOUNDNESS_REVIEWER,
+                document_fields={
+                    "posted_comment_ids": ["IC_2"],
+                    "post_failure_reason": "no network",
+                },
+            ),
+        )
+        posts = TurnLog()
+        _stations(runner, tmp_path, binding=False, posts=posts)
+        assert posts.ids == ["IC_1", "IC_2"]
+        assert posts.failures == ["no network"]
+
+    def test_a_blocking_station_still_reports_its_post(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(
+                PLAN_REVIEWER,
+                severity="MUST_FIX",
+                document_fields={"posted_comment_ids": ["IC_1"]},
+            ),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        posts = TurnLog()
+        outcome = _stations(runner, tmp_path, posts=posts)
+        assert outcome.block is not None
+        assert posts.ids == ["IC_1"]
+        assert posts.failures == []
+
+    @pytest.mark.parametrize("binding", [True, False])
+    @pytest.mark.parametrize("role", PLAN_STATIONS)
+    def test_a_silent_must_fix_station_is_a_post_failure(
+        self, tmp_path: Path, role: str, *, binding: bool
+    ) -> None:
+        replies = {station: _clean(station) for station in PLAN_STATIONS}
+        replies[role] = station_findings_doc(role, severity="MUST_FIX")
+        runner = _runner(replies[PLAN_REVIEWER], replies[PLAN_SOUNDNESS_REVIEWER])
+        posts = TurnLog()
+        outcome = _stations(runner, tmp_path, binding=binding, posts=posts)
+        assert posts.failures == [
+            f"the {role} turn reported neither a comment id nor a post failure"
+        ]
+        assert outcome.clean is not binding
+
+    def test_a_silent_station_with_no_must_fix_is_no_failure(
+        self, tmp_path: Path
+    ) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severity="SHOULD_FIX"),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        posts = TurnLog()
+        _stations(runner, tmp_path, posts=posts)
+        assert posts.ids == []
+        assert posts.failures == []
+
+
 def _soundness(**document_fields: object) -> CodexRunResult:
     return station_findings_doc(
         PLAN_SOUNDNESS_REVIEWER,
@@ -1442,7 +1542,9 @@ def _gated_stations(
         reasoning_effort="high",
         session_id="sess-st",
         binding=binding,
+        github=True,
         owner=TEST_OWNER,
+        report_posts=TurnLog().add,
         reviewer_context=context,
         reviewer_gate=gate,
     )
@@ -1568,7 +1670,9 @@ class TestStatusParser:
 class TestReviewerContext:
     def test_the_context_sits_between_the_plan_and_the_output_rules(self) -> None:
         context = "## Findings Ledger\n\n### Open findings\n\n(none)"
-        prompt = build_station_prompt(PLAN_REVIEWER, "SPEC", _PLAN, context=context)
+        prompt = build_station_prompt(
+            PLAN_REVIEWER, "SPEC", _PLAN, context=context, posting=""
+        )
         assert (
             prompt.index("## Plan Under Review")
             < prompt.index("## Findings Ledger")
@@ -1579,18 +1683,22 @@ class TestReviewerContext:
 
     def test_the_soundness_prompt_ignores_the_context(self) -> None:
         with_context = build_station_prompt(
-            PLAN_SOUNDNESS_REVIEWER, "SPEC", _PLAN, context="## Findings Ledger"
+            PLAN_SOUNDNESS_REVIEWER,
+            "SPEC",
+            _PLAN,
+            context="## Findings Ledger",
+            posting="",
         )
         assert with_context == build_station_prompt(
-            PLAN_SOUNDNESS_REVIEWER, "SPEC", _PLAN
+            PLAN_SOUNDNESS_REVIEWER, "SPEC", _PLAN, posting=""
         )
         assert "Findings Ledger" not in with_context
 
     @pytest.mark.parametrize("context", ["", "  \n"])
     def test_an_empty_context_leaves_the_prompt_unchanged(self, context: str) -> None:
         assert build_station_prompt(
-            PLAN_REVIEWER, "SPEC", _PLAN, context=context
-        ) == build_station_prompt(PLAN_REVIEWER, "SPEC", _PLAN)
+            PLAN_REVIEWER, "SPEC", _PLAN, context=context, posting=""
+        ) == build_station_prompt(PLAN_REVIEWER, "SPEC", _PLAN, posting="")
 
     def test_the_reviewer_instructions_end_with_the_ledger_instructions(self) -> None:
         assert PLAN_REVIEWER_OUTPUT_INSTRUCTIONS.endswith(

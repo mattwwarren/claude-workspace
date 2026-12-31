@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Sequence
     from datetime import datetime
 
+    from cw.plan_ledger._models import DecisionPark
     from cw.review_findings import Severity
 
 #: Post-revision reviews of an unchanged section that deadlock a gap.
@@ -403,6 +404,20 @@ def blocking_gaps(ledger: PlanLedger) -> tuple[LedgerFinding, ...]:
     )
 
 
+def new_must_fix(before: PlanLedger, after: PlanLedger) -> tuple[LedgerFinding, ...]:
+    """The findings *after* holds and *before* did not, filed as MUST_FIX.
+
+    The severity is the one the reviewer filed: on an unchanged plan the delta
+    rule carries every new gap below the gating bar.
+    """
+    known = {record.id for record in before.findings}
+    return tuple(
+        record
+        for record in after.findings
+        if record.id not in known and record.original_severity == _MUST_FIX
+    )
+
+
 def open_decisions(ledger: PlanLedger) -> tuple[LedgerFinding, ...]:
     """Every unresolved decision, carried ones included, at any severity."""
     return tuple(
@@ -410,6 +425,31 @@ def open_decisions(ledger: PlanLedger) -> tuple[LedgerFinding, ...]:
         for record in _records(ledger)
         if record.status is not FindingStatus.RESOLVED
         and record.kind is FindingKind.DECISION
+    )
+
+
+@dataclass(frozen=True)
+class ParkItems:
+    """A decision park's records, in the order its item numbers name them.
+
+    *missing* are the park's ids the ledger holds no record for; *records* then
+    lacks them, so it numbers the park only when *missing* is empty. *answered*:
+    none of the park's findings is still an open decision.
+    """
+
+    records: tuple[LedgerFinding, ...]
+    missing: tuple[str, ...]
+    answered: bool
+
+
+def park_items(ledger: PlanLedger, park: DecisionPark) -> ParkItems:
+    """*park* looked up in *ledger*, answered items included: they keep numbers."""
+    records = {r.id: r for r in (*ledger.findings, *ledger.carried_obligations)}
+    still_open = {record.id for record in open_decisions(ledger)}
+    return ParkItems(
+        records=tuple(records[i] for i in park.finding_ids if i in records),
+        missing=tuple(i for i in park.finding_ids if i not in records),
+        answered=not still_open.intersection(park.finding_ids),
     )
 
 
