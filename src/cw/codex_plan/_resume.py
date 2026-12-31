@@ -100,6 +100,7 @@ if TYPE_CHECKING:
 
     from cw.codex_plan._result import ResumeDraft
     from cw.codex_plan._run import _McpTarget, _Run
+    from cw.codex_plan._text_turn import RevisionOutcome
     from cw.codex_plan._tracker import TrackerObservation
     from cw.codex_plan._turn_io import DraftTurn
     from cw.models import TicketTask
@@ -294,20 +295,26 @@ def _revise_for_resolutions(
     )
     if outcome.text is not None:
         return outcome.text
+    if run.posts.unrestored:
+        # No checkpoint: the record's restore would undo it at the next dispatch,
+        # and the draft on disk has no backup.
+        return _unrestored_block(run, "the resolutions revision gave no plan")
     if outcome.backend_refusal or outcome.exit is not None:
         run.book.update(attempted=prior)
-        released = _checkpoint(run, body)
-        if released is not None:
-            return released
-        if outcome.exit is not None:
-            return outcome.exit
-        reason, details = refusal_block(
-            outcome,
-            "the resolutions revision",
-            suffix="; the reservation was released",
-        )
-        return run.blocked(STAGE_PLAN_GENERATED, reason, details, retry_eligible=True)
+        return _checkpoint(run, body) or _released_exit(run, outcome)
     return _failed_revision(run, body, source, outcome.reason)
+
+
+def _released_exit(run: _Run, outcome: RevisionOutcome) -> _Exit:
+    """The turn's own exit, or the backend refusal, once the lease is released."""
+    if outcome.exit is not None:
+        return outcome.exit
+    reason, details = refusal_block(
+        outcome,
+        "the resolutions revision",
+        suffix="; the reservation was released",
+    )
+    return run.blocked(STAGE_PLAN_GENERATED, reason, details, retry_eligible=True)
 
 
 def _failed_revision(run: _Run, body: str, source: str, why: str) -> _Exit:
@@ -514,13 +521,17 @@ def restored_source_park(
     """
     if draft.restore():
         return park()
+    return _unrestored_block(run, "the applied resolutions source calls for a park")
+
+
+def _unrestored_block(run: _Run, why: str) -> _Exit:
+    """The block when a pre-turn draft could not be put back; its record stays."""
     record = pre_turn_draft_path(run.client.name, run.task.ticket_id)
     return run.blocked(
         STAGE_PLAN_GENERATED,
         AGENT_BLOCK_BLOCKER_REASON,
-        "the applied resolutions source calls for a park, but the pre-turn draft "
-        f"could not be put back; it is recorded at {record} and the next PLAN "
-        "dispatch restores it",
+        f"{why}, but the pre-turn draft could not be put back; it is recorded at "
+        f"{record} and the next PLAN dispatch restores it",
         retry_eligible=True,
     )
 

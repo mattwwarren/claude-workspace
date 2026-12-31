@@ -5572,7 +5572,9 @@ never in it. cw, outside the turn, does everything else:
   `state_dir()/plan_turn_drafts/`, so when the driver is killed mid-turn the next
   dispatch restores that draft first. A draft cw cannot put back keeps that copy
   for the next dispatch too: the result carries no `plan_draft_fingerprint` and
-  the friction token `plan pre-turn draft not restored: ...`. When the questions file and the sentinel
+  the friction token `plan pre-turn draft not restored: ...`. A resolutions
+  revision that gave no plan then blocks `agent_block` without recording the
+  attempt or revoking the approval, like a killed turn. When the questions file and the sentinel
   disagree, the file wins, because the posted item numbers come from it; the
   friction token is `plan questions mismatch: ...`. A request for approval
   (`plan_pending_approval` or `review_pending_approval`) beside a listed question

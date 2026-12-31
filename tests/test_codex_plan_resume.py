@@ -714,6 +714,26 @@ def test_a_heading_only_revision_repaired_back_uses_the_attempt(
     assert h.draft_path().read_text(encoding="utf-8").endswith(BODY)
 
 
+def test_a_resolutions_revision_over_a_draft_cw_cannot_restore_writes_nothing(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4601: a later checkpoint would be undone by the record's own restore."""
+    h = harness(task_updates={**_approve(), **_rows("use redis")})
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    _revision(h, revise_turn_result(REVISED, returncode=3))
+    with patch("cw.codex_plan._draft_store.rotate_backup", return_value=None):
+        result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "agent_block"
+    record = pre_turn_draft_path("test", TICKET)
+    assert str(record) in result.blocker.details
+    assert record.exists()
+    assert result.plan_draft_fingerprint is None
+    assert h.draft_path().read_text(encoding="utf-8") == REVISED
+    assert _revoked() == []
+
+
 @pytest.mark.parametrize("written", [REVISED, None], ids=["wrote", "wrote-nothing"])
 @pytest.mark.parametrize("reason", ["plan_missing_context", "plan_draft_unwritable"])
 def test_a_resolutions_revision_blocker_releases_the_reservation(
