@@ -791,7 +791,7 @@ elements:
   impl.pre-stage-detector-guard-resume-dispositions:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_resume.py, symbol: resume_disposition}, note: "the four dispositions (proceed, resume, advance) as a pure table; the #2794 finalize-findings carve-out is not mirrored because the codex turn reads every comment itself; an adopted merge always resumes, never advances"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_resume.py, symbol: resume_disposition}, note: "the four dispositions (proceed, resume, advance) as a pure table; the #2794 finalize-findings carve-out is mirrored as the exception in the codex IMPL addendum, since the codex turn reads the comments itself; an adopted merge always resumes, never advances"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   impl.staleness-regress-check-run-before-applying:
     cells:
