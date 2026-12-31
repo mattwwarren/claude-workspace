@@ -1093,9 +1093,18 @@ sandbox.
 
   cw passes no sandbox or approval flag to make any of this work. The review
   stations stay read-only in the checkout and post their own `MUST_FIX` findings.
-- IMPL and fix turns edit files, so the sandbox codex selects must allow
-  writing the worktree. Set `sandbox_mode` in your codex configuration before
-  upgrading if codex's default would not.
+- The IMPL turn edits files, reads the ticket itself and posts its own comment
+  (#4602), so your codex configuration must give it:
+  - a writable dispatch worktree;
+  - read access to the ticket: `gh` with network access on GitHub, the tracker's
+    MCP server elsewhere. A ticket it cannot read stops the stage with
+    `plan_missing_context`, naming the tool that failed;
+  - network access, a writable temporary directory and the tracker's
+    create-comment operation, for posting. A failed post does not stop the
+    stage; it is recorded in `post_failure_reason`.
+- Fix turns edit files, so the sandbox codex selects must allow writing the
+  worktree. Set `sandbox_mode` in your codex configuration before upgrading if
+  codex's default would not.
 - The one-turn engine turn (#4332) is the exception among the read-only roles:
   the skill must write `.cw/review-engine/<round-id>/summary.json`, so a
   read-only sandbox blocks that write and the round ends as `engine_no_summary`.
