@@ -15,6 +15,10 @@ import without a cycle); with no courier it resolves to ``no_binding`` and runs
 on its last snapshot. The courier raises :class:`RefreshError` for
 ``turn_failed``, ``courier_unreachable``, ``refused`` and ``no_binding``.
 
+A one-turn codex review round (#4603) reads such a ticket itself and submits what
+it read. :func:`refreshed_since` tells whether it did; a round that submitted
+nothing records ``turn_failed`` too.
+
 Never called from the dispatch tick or ``reconcile()`` (pinned by
 ``tests/test_refresh_never_on_tick.py``).
 """
@@ -40,6 +44,7 @@ from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from datetime import datetime
     from pathlib import Path
 
     from cw.models import ClientConfig, TicketTask
@@ -51,8 +56,9 @@ if TYPE_CHECKING:
 _log = logging.getLogger("cw.ticket_snapshot")
 
 #: The closed refresh-failure vocabulary (R6). ``gh_failed`` is GitHub-only;
-#: ``turn_failed`` and ``courier_unreachable`` come only from the MCP courier
-#: (#3760), which shares ``no_binding``, ``refused`` and ``cap`` with the rest.
+#: ``courier_unreachable`` comes only from the MCP courier (#3760), which shares
+#: ``no_binding``, ``refused`` and ``cap`` with the rest. ``turn_failed`` comes from
+#: the courier and from a one-turn review round that submitted no ticket (#4603).
 RefreshReason = Literal[
     "gh_failed",
     "cap",
@@ -234,6 +240,30 @@ def read_for_stage(task: TicketTask, stage: str) -> TicketSnapshot | None:
     """
     row = _row_of(task)
     return None if row is None else _read_or_degrade(row, stage=stage)
+
+
+def refreshed_since(task: TicketTask, since: datetime, *, stage: str) -> bool:
+    """Whether the current row's snapshot was fetched at or after *since* (#4603).
+
+    Fetches nothing. ``False`` for a row that exists records exactly one
+    ``ticket.snapshot_degraded``, split as :func:`snapshot_for_stage` splits it:
+    ``read_untrusted`` for no digest or a failed trust read, ``refresh_failed``
+    with ``turn_failed`` for a readable but older snapshot. Snapshots carry whole
+    seconds, so *since* is compared without its fraction.
+    """
+    row = _row_of(task)
+    if row is None:
+        return False
+    if row.snapshot_digest is None:
+        emit_degraded(row, kind="read_untrusted", reason="missing", stage=stage)
+        return False
+    snapshot = _read_or_degrade(row, stage=stage)
+    if snapshot is None:
+        return False
+    if snapshot.fetched_at >= since.replace(microsecond=0):
+        return True
+    emit_degraded(row, kind="refresh_failed", reason="turn_failed", stage=stage)
+    return False
 
 
 def snapshot_for_stage(

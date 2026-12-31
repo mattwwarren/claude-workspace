@@ -7,6 +7,8 @@ and the consumers that used to import the heavy thread module now import the lea
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from cw import codex_background, codex_lane_config
@@ -64,7 +66,9 @@ def test_per_role_review_is_a_lane_setting_only(
 ) -> None:
     """#4603: one session per round unless the task's own lane opts out."""
     client = ClientConfig(
-        name="test", lanes=[LaneConfig(name=lane, codex_review_per_role=value)]
+        name="test",
+        workspace_path=Path("/unused"),
+        lanes=[LaneConfig(name=lane, codex_review_per_role=value)],
     )
     task = TicketTask(ticket_id="T-1", client="test", stage=Stage.REVIEW)
     assert codex_lane_config._resolve_codex_review_per_role(client, task) is expected

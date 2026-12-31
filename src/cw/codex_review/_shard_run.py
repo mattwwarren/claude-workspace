@@ -263,7 +263,8 @@ def shard_coverage(
     """One :class:`ShardRecord` per shard, from its plan and its result.
 
     A shard is ``reviewed`` only when every roster role returned a non-failed
-    document for it; a failure or a ``failed`` document leaves it unreviewed.
+    document for it; a failure or a ``failed`` document leaves it unreviewed. A
+    role can have both: a failed reviewer's findings are kept (#4603).
     """
     records: list[ShardRecord] = []
     for plan, result in zip(plans, results, strict=True):
@@ -272,6 +273,7 @@ def shard_coverage(
             for role in roles
             if role in result.docs_by_role
             and result.docs_by_role[role].status != "failed"
+            and role not in {failure.role for failure in result.failures}
         ]
         records.append(
             ShardRecord(

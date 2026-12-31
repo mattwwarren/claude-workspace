@@ -119,12 +119,24 @@ def _build_output_schema_rules(
 # Codex writes its document to the `-o` file, in whatever sandbox the
 # developer's codex configuration selects (#4253); the turn is told not to
 # write, and cw verifies the checkout afterwards.
+_CODEX_TOOL_POSTURE = (
+    "Do not write; cw verifies and refuses any change. This is a review turn"
+)
+_CODEX_LIMITATION = "sandbox"
+
 _OUTPUT_SCHEMA_RULES = _build_output_schema_rules(
     output_channel="to the output file (`-o`)",
-    tool_posture=(
-        "Do not write; cw verifies and refuses any change. This is a review turn"
+    tool_posture=_CODEX_TOOL_POSTURE,
+    limitation=_CODEX_LIMITATION,
+)
+
+# A reviewer subagent of a one-turn review session (#4603) has no output file.
+_SUBAGENT_OUTPUT_SCHEMA_RULES = _build_output_schema_rules(
+    output_channel=(
+        "as your final message to the session that spawned you (write no file)"
     ),
-    limitation="sandbox",
+    tool_posture=_CODEX_TOOL_POSTURE,
+    limitation=_CODEX_LIMITATION,
 )
 
 # Claude returns its document through the `--json-schema` envelope (#2808). Its
@@ -288,6 +300,10 @@ _OUTPUT_INSTRUCTIONS = (
 
 _OUTPUT_INSTRUCTIONS_CLAUDE = (
     f"{_REVIEW_PREAMBLE}{_CLAUDE_OUTPUT_SCHEMA_RULES}\n\n{_OUTPUT_SPEC_PRECEDENCE}"
+)
+
+_OUTPUT_INSTRUCTIONS_SUBAGENT = (
+    f"{_REVIEW_PREAMBLE}{_SUBAGENT_OUTPUT_SCHEMA_RULES}\n\n{_OUTPUT_SPEC_PRECEDENCE}"
 )
 
 

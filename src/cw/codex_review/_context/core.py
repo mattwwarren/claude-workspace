@@ -358,6 +358,7 @@ def _prepare_review_pass(
     resolution: ResolutionSpec | None = None,
     engine_roster: EngineRoster | None = None,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
+    session_round: bool = False,
 ) -> _ReviewPassInputs:
     """Assemble one review pass's inputs: capture diff, select roles, build prompts.
 
@@ -418,6 +419,10 @@ def _prepare_review_pass(
     the per-pass refresh: that reversal is removing ``refresh=True`` from the
     ``context_for_client(...)`` calls (the non-refreshing context then reads
     the stored snapshot); the stage-entry refresh stays.
+
+    ``session_round`` (#4603) prepares a one-turn round: the prompts are for
+    reviewer subagents, and the session reads the ticket itself, so the Product
+    Manager reviewer runs whether or not a snapshot is stored.
     """
     if resolution is not None and delta_from_sha is not None:
         msg = "resolution and delta_from_sha are mutually exclusive"
@@ -474,7 +479,7 @@ def _prepare_review_pass(
         scope_tier=scope_tier,
         categories=categories,
         mutates_persisted_state=mutates_persisted_state,
-        has_ticket_context=ticket_text is not None,
+        has_ticket_context=ticket_text is not None or session_round,
         # #2086: whole-branch size on every pass, so the roster is stable
         # across fix-loop rounds; an engine roster ignores it, so skip it.
         large_diff=engine_roster is None and _measure_large_diff(worktree, base_branch),
@@ -500,6 +505,7 @@ def _prepare_review_pass(
         branch_context=branch_context,
         decided_scope_text=decided_scope_text,
         plan_obligations_text=review_obligations_text(task),
+        subagent=session_round,
     )
     prompts_by_role = render_prompts(diff, changed_files)
     return _ReviewPassInputs(

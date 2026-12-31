@@ -88,9 +88,11 @@ from cw.ticket_snapshot._refresh import (
     REFRESH_REASONS,
     RefreshError,
     RefreshReason,
+    is_github,
     read_current,
     read_for_stage,
     refresh_snapshot,
+    refreshed_since,
     snapshot_for_stage,
 )
 from cw.ticket_snapshot._render import (
@@ -138,6 +140,7 @@ __all__ = [
     "ingest_for_events",
     "ingest_for_session",
     "ingest_pending",
+    "is_github",
     "keep_failed",
     "list_pending",
     "normalize_ticket_id",
@@ -150,6 +153,7 @@ __all__ = [
     "record_snapshot_from_github",
     "record_submission",
     "refresh_snapshot",
+    "refreshed_since",
     "remove_pending",
     "render_context",
     "render_for_task",

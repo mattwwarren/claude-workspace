@@ -13,20 +13,21 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
-from cw.codex_review._session_prompt import FINDINGS_PATH, ROLE_PROMPT_DIR
-from cw.codex_review._session_round import (
-    SNAPSHOT_NOT_REFRESHED,
-    run_session_round,
-    session_round_schema,
-)
 
 from cw.bindings_block import bindings_block_for
 from cw.codex_plan._turn_io import TurnLog
 from cw.codex_post_commands import post_commands
 from cw.codex_review import (
+    CODEX_BUDGET_EXHAUSTED,
     SessionRound,
     _prepare_review_pass,
     synthesize_codex_review_result,
+)
+from cw.codex_review._session_prompt import FINDINGS_PATH, ROLE_PROMPT_DIR
+from cw.codex_review._session_round import (
+    SNAPSHOT_NOT_REFRESHED,
+    run_session_round,
+    session_round_schema,
 )
 from cw.codex_review._shard import plan_prompt_shards
 from cw.codex_runner import CodexRunResult
@@ -69,7 +70,7 @@ if TYPE_CHECKING:
 _SID = "s-round"
 _ROUND = "cw.codex_review._session_round"
 _CODE = "Code Quality Reviewer"
-_TESTS = "Test Reviewer"
+_TESTS = "SysAdmin Reviewer"
 _STREAM = codex_usage_stdout(input_tokens=5, output_tokens=2)
 
 
@@ -674,7 +675,7 @@ class TestShards:
 
         (call,) = ran.runner.calls
         assert call["timeout"] == 100
-        assert set(ran.reasons.values()) == {"codex_budget_exhausted"}
+        assert set(ran.reasons.values()) == {CODEX_BUDGET_EXHAUSTED}
         assert ran.run.coverage[0].reviewed is True
         assert ran.run.coverage[1].reviewed is False
 

@@ -24,6 +24,7 @@ from cw.codex_review._context._prompt_text import (
     _DECIDED_SCOPE_INSTRUCTIONS,
     _DELTA_MODE_INSTRUCTIONS,
     _MERGE_DELTA_INSTRUCTIONS,
+    _OUTPUT_INSTRUCTIONS_SUBAGENT,
     _TRANSITIVE_IMPACT_FRAMING,
     _codex_output_format_supplement,
     _select_output_instructions,
@@ -36,7 +37,7 @@ from cw.review_finding_dispositions import (
     split_disposition_key,
 )
 from cw.review_findings import ReviewerFindingsDocument, parse_reviewer_document
-from cw.stage_preamble import CW_POSTS_RULE
+from cw.stage_preamble import CW_POSTS_RULE, REVIEW_SUBAGENT_POSTS_RULE
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -219,6 +220,7 @@ def _build_reviewer_prompt(
     operator_constraints_text: str | None = None,
     decided_scope_text: str | None = None,
     plan_obligations_text: str | None = None,
+    subagent: bool = False,
 ) -> str:
     """Materialize one reviewer's full prompt, inlining every needed section.
 
@@ -266,6 +268,9 @@ def _build_reviewer_prompt(
     the ticket (or the line saying the list could not be read), placed right
     after the approved plan as ``## Open Plan Obligations``. Same safe-default
     convention: ``None`` or empty leaves the prompt byte-identical.
+
+    *subagent* (#4603) writes the prompt for a reviewer subagent of a one-turn
+    review session: see :func:`_delivery_parts`.
     """
     changed = list(changed_files)
     parts = [
@@ -311,14 +316,28 @@ def _build_reviewer_prompt(
     parts.append("## Changed Files\n" + "\n".join(changed))
     parts.append(f"## Diff\n{diff.text}")
     parts.extend(_branch_context_section(changed, branch_context or {}))
-    # Only a codex turn has cw post for it (#4594). An engine role's preamble
-    # already forbids posting.
-    if backend == "codex" and not agent_spec_text.startswith(ENGINE_ROLE_PREAMBLE):
-        parts.append(CW_POSTS_RULE)
-    parts.append(_select_output_instructions(backend))
+    parts.extend(_delivery_parts(backend, agent_spec_text, subagent=subagent))
     if delta_mode:
         parts.append(_DELTA_MODE_INSTRUCTIONS)
     return "\n\n".join(parts)
+
+
+def _delivery_parts(
+    backend: ExecutorName, agent_spec_text: str, *, subagent: bool
+) -> list[str]:
+    """The posting rule, if any, then how to return the document.
+
+    A *subagent* (#4603) answers the session that spawned it, which also posts.
+    Otherwise only a codex turn has cw post for it (#4594), and an engine role's
+    preamble already forbids posting.
+    """
+    if subagent:
+        return [REVIEW_SUBAGENT_POSTS_RULE, _OUTPUT_INSTRUCTIONS_SUBAGENT]
+    parts: list[str] = []
+    if backend == "codex" and not agent_spec_text.startswith(ENGINE_ROLE_PREAMBLE):
+        parts.append(CW_POSTS_RULE)
+    parts.append(_select_output_instructions(backend))
+    return parts
 
 
 def _plan_parts(plan_text: str | None, plan_obligations_text: str | None) -> list[str]:
@@ -378,6 +397,7 @@ def _render_role_prompts(
     branch_context: Mapping[str, str] | None = None,
     decided_scope_text: str | None = None,
     plan_obligations_text: str | None = None,
+    subagent: bool = False,
 ) -> dict[str, str]:
     """Every role's prompt over *diff* and *changed_files* (#2864).
 
@@ -408,6 +428,7 @@ def _render_role_prompts(
             operator_constraints_text=operator_constraints_text,
             decided_scope_text=decided_scope_text,
             plan_obligations_text=plan_obligations_text,
+            subagent=subagent,
         )
         for role in roles
     }
