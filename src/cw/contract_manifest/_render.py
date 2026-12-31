@@ -160,11 +160,11 @@ _PLAN_CODEX_ADDENDUM = (
     "3. Read .claude/cw-context.json for queue_metadata (operator_resolutions, "
     "plan_approved_at, plan_approved_fingerprint, plan_source, plan_return): "
     "use jq, or cat the file if jq is absent.\n"
-    "4. Read the ticket body and comments yourself: with `gh issue view` on "
-    "GitHub or an unset tracker, and with the tickets operations named in the "
-    '"Bindings" section injected below on any other tracker. Then run `cw ticket '
-    "snapshot <ticket> -c <client> --json` (on any other tracker, and on an unset "
-    "one, add `--from-json -` and pass, on "
+    "4. Read the ticket body and comments yourself, with exactly the read that "
+    'the "Bindings" section injected below names, whether that is a command or '
+    "tracker MCP operations. Then run `cw ticket snapshot <ticket> -c <client> "
+    "--json` (on any tracker other than GitHub, and on an unset one, add "
+    "`--from-json -` and pass, on "
     "stdin, {ticket_url, title, body, comments: [{id, author_id, author, "
     "created_at, body, minimized}]}). Its trust report says what binds. If you "
     "cannot read the ticket, stop with status blocked and reason "

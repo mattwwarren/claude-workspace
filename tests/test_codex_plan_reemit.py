@@ -655,7 +655,7 @@ def test_an_mcp_target_with_no_tracker_system_never_posts_to_github(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#4601: every posting turn follows the resolved target, not the label."""
+    """#4601: the read and every posting turn follow the target, not the label."""
     h = harness()
     _other_tracker(h, tmp_path, monkeypatch, servers={"codex": "linear"}, tracker="")
     add_turn(h.runner, PLAN, tier="small")
@@ -670,3 +670,9 @@ def test_an_mcp_target_with_no_tracker_system_never_posts_to_github(
     assert len(prompts) == 6
     assert [bool(_DIRECT_POST.search(prompt)) for prompt in prompts] == [False] * 6
     assert [_EMIT_ONLY in prompt for prompt in prompts] == [True] * 6
+    scan = prompts[0]
+    read_item = re.search(r"^4\. Read the ticket .*$", scan, re.MULTILINE)
+    assert read_item is not None
+    assert "gh issue view" not in read_item.group()
+    assert f"gh issue view {TICKET}" not in scan
+    assert "No shell command reaches this tracker." in scan

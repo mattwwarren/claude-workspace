@@ -1010,6 +1010,13 @@ def test_plan_addendum_names_the_bindings_section_not_a_tool() -> None:
     assert "get_issue" not in addendum
 
 
+def test_plan_addendum_takes_the_read_path_from_the_bindings_section() -> None:
+    """#4601: an unset tracker can be MCP-bound, so item 4 picks no read command."""
+    addendum = render_module._PLAN_CODEX_ADDENDUM
+    assert "gh issue view" not in addendum
+    assert "on an unset one, add `--from-json -`" in addendum
+
+
 def test_finalize_render_drops_the_ci_wait_block() -> None:
     """The codex FINALIZE render drops the Stage 5 CI wait block (#3544)."""
     ids = {
