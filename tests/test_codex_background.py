@@ -32,12 +32,7 @@ from cw.codex_background import (
     _DEFAULT_CODEX_REVIEW_TIER_ENABLED,
     CodexFixLoopResolution,
     _default_background,
-    _resolve_claim_tier_enabled,
     _resolve_codex_fix_loop,
-    _resolve_codex_fix_loop_enabled,
-    _resolve_codex_fix_loop_growth_guard_enabled,
-    _resolve_codex_fix_loop_stall_cycles,
-    _resolve_disposition_drift_check_enabled,
     _run_codex_review_and_complete,
     _stamp_session_id_on_running_task,
     _start_daemon_thread,
@@ -47,6 +42,13 @@ from cw.codex_clean_confirm import CleanConfirmOutcome
 from cw.codex_fix_loop.convergence import _open_finding_key
 from cw.codex_fix_loop.divergence import _DIVERGENCE_STALL_CYCLES
 from cw.codex_fix_loop.rounds import CycleRound
+from cw.codex_lane_config import (
+    _resolve_claim_tier_enabled,
+    _resolve_codex_fix_loop_enabled,
+    _resolve_codex_fix_loop_growth_guard_enabled,
+    _resolve_codex_fix_loop_stall_cycles,
+    _resolve_disposition_drift_check_enabled,
+)
 from cw.codex_loop_rounds import LoopRoundRecorder
 from cw.codex_review import (
     _CODEX_REVIEW_BLOCKED_NEXT_ACTIONS,
@@ -58,6 +60,7 @@ from cw.codex_review import (
     CODEX_REVIEWER_LABEL,
     CODEX_UNPUSHED_AT_EXIT,
     make_codex_blocked,
+    render_verdict_comment,
     synthesize_codex_review_result,
 )
 from cw.codex_review_persist import (
@@ -106,7 +109,7 @@ from cw.stage_verification.growth import (
     DEFAULT_GROWTH_BUDGET_LINES,
     RunGrowth,
 )
-from cw.ticket_snapshot import _binding
+from cw.ticket_snapshot import _binding, context_for_client
 from cw.ticket_snapshot._refresh import read_for_stage
 from tests._claude_review_helpers import RoleAwareClaudeRunner, review_envelope
 from tests._codex_review_helpers import _doc_json, _finding_payload, _loop_verdict
@@ -123,7 +126,7 @@ from tests._shared.review_builders import _make_diff, _make_finding, _make_revie
 from tests._shared.session_seeding import _make_daemon_session
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Mapping
 
     from cw.codex_runner import CodexRunResult
     from cw.review_findings import ReviewVerdict
@@ -391,7 +394,7 @@ def _run(
     )
 
 
-def _assert_enqueue_context(kwargs: dict[str, object], worktree: Path) -> None:
+def _assert_enqueue_context(kwargs: Mapping[str, object], worktree: Path) -> None:
     """#3707: both post sites pass the client and no runner or worktree (no turn)."""
     assert kwargs["client"] == _client(worktree)
     assert "runner" not in kwargs
@@ -1437,7 +1440,7 @@ def _run_with_config(
         workspace_path=tmp_worktree,
         default_branch="main",
         lanes=list(lanes),
-        **({} if review is None else {"review": review}),
+        review=ReviewConfig() if review is None else review,
     )
     with (
         patch("cw.codex_background.load_effective_config", return_value=config),
@@ -1930,7 +1933,7 @@ def test_new_knob_defaults_match_fix_loop_constants() -> None:
 
 
 def _login_mock() -> MagicMock:
-    login = _binding.resolve_operator_login
+    login = vars(_binding)["resolve_operator_login"]
     assert isinstance(login, MagicMock)
     return login
 
@@ -2086,7 +2089,7 @@ def _claude_must_fix(role: str) -> ClaudeRunResult:
 def _patch_claude(
     respond: Callable[[str], ClaudeRunResult],
     side_effect: Callable[[Path], None] | None = None,
-) -> tuple[RoleAwareClaudeRunner, object]:
+) -> tuple[RoleAwareClaudeRunner, contextlib.AbstractContextManager[object]]:
     runner = RoleAwareClaudeRunner(respond, side_effect=side_effect)
     return runner, patch("cw.codex_background.RealClaudeRunner", return_value=runner)
 
@@ -3160,7 +3163,7 @@ def test_a_recorder_stop_parks_review_not_converging_without_reentry(
     worktree, _origin = make_git_repo_with_origin("wt-bg-observer-stop")
     with patch(
         "cw.codex_background.render_verdict_comment",
-        wraps=codex_background.render_verdict_comment,
+        wraps=render_verdict_comment,
     ) as render_mock:
         persisted, loop_mock = _run_reentry(
             worktree,
@@ -3556,7 +3559,7 @@ def test_the_review_stage_builds_one_refreshing_context_with_a_courier(
     with (
         patch(
             "cw.codex_background.context_for_client",
-            wraps=codex_background.context_for_client,
+            wraps=context_for_client,
         ) as ctx_spy,
         patch(
             "cw.codex_background.load_effective_config",

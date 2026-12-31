@@ -15,7 +15,6 @@ from cw.codex_fix_loop._driver import (
     _record_cycle0_snapshot,
 )
 from cw.codex_fix_loop.constraints import (
-    RESOLUTIONS_MARKER,
     SECTION_HEADING,
     SECTION_MAX_CHARS,
     constraint_breach,
@@ -29,6 +28,7 @@ from cw.codex_fix_loop.constraints import (
     with_row_constraints,
 )
 from cw.codex_review import CODEX_FIX_CONSTRAINT_VIOLATION
+from cw.gh.issues import RESOLUTIONS_MARKER
 from cw.models.operator_constraint import (
     OperatorConstraint,
     render_constraint_entries,

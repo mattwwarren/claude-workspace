@@ -222,7 +222,7 @@ class TestPass:
         assert checkpoint.basis.mode == "delta"
         assert checkpoint.basis.prior_head == engine_repo.head
         assert second.prepared is not None
-        assert second.prepared.delta_changed_files == {"src/b.py"}
+        assert second.prepared.delta_changed_files == frozenset({"src/b.py"})
 
         path = round_input_path(engine_paths(moved.worktree, "next").round_dir)
         prepared = EngineRoundInput.model_validate_json(path.read_bytes())

@@ -26,7 +26,7 @@ from cw.executor_diagnostics import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 
@@ -365,8 +365,10 @@ def test_persist_diagnostics_bundle_filename_derives_from_category_and_timestamp
     )
     stem = _stem("aider", failure)
     assert (bundle / f"{stem}.json").exists()
+    # Typed loosely: a checked call could not pass the removed kwarg.
+    untyped_call: Callable[..., object] = persist_diagnostics_bundle
     with pytest.raises(TypeError):
-        persist_diagnostics_bundle(
+        untyped_call(
             session_id="sess-stem",
             role_slug="aider",
             reason="nonzero_exit",

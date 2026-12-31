@@ -37,14 +37,9 @@ def test_moved_name_is_same_object_on_both_modules(name: str) -> None:
 
 
 def test_consumers_import_the_leaf_module() -> None:
-    assert (
-        codex_boot._resolve_codex_fix_loop_enabled
-        is codex_lane_config._resolve_codex_fix_loop_enabled
-    )
-    assert (
-        local._resolve_codex_fix_loop_enabled
-        is codex_lane_config._resolve_codex_fix_loop_enabled
-    )
+    name = "_resolve_codex_fix_loop_enabled"
+    for consumer in (codex_boot, local):
+        assert getattr(consumer, name) is getattr(codex_lane_config, name)
 
 
 def test_leaf_module_is_listed_in_its_own_all() -> None:
