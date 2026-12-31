@@ -8,7 +8,7 @@ recording only: it changes nothing a pass reads.
 
 It runs at the two places a codex built-in loop round is recorded
 (:meth:`cw.codex_loop_rounds.LoopRoundRecorder._compute_round` and
-:func:`cw.codex_clean_confirm._record_loop_round`). Rules for a caller:
+:func:`cw.codex_clean_ledger._record_loop_round`). Rules for a caller:
 
 - Pass the ledger after ``_pinned``, so the stored ``diff_base`` is the live one.
 - Never call it inside ``ledger_transaction``: the ancestry check runs git

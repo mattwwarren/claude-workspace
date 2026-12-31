@@ -31,12 +31,12 @@ from cw.claude_review import (
 from cw.claude_review import core as claude_review_core
 from cw.codex_clean_confirm import (
     CONFIRM_DEFER_RATIONALE,
-    LOOP_DEFER_RATIONALE,
     CleanConfirmOutcome,
     apply_clean_confirm,
     resume_pending_confirm,
     stop_details,
 )
+from cw.codex_clean_ledger import LOOP_DEFER_RATIONALE
 from cw.codex_confirm_feedback import reenter_feedback
 from cw.codex_review import (
     CODEX_CONVERGENCE_LEDGER_ERROR,
@@ -1020,7 +1020,7 @@ class TestResume:
             msg = "disk full"
             raise OSError(msg)
 
-        monkeypatch.setattr("cw.codex_clean_confirm.save_ledger", _fail)
+        monkeypatch.setattr("cw.codex_clean_ledger.save_ledger", _fail)
         outcome = _resume(wt, _client(wt), RoleAwareClaudeRunner(_clean_role))
         assert outcome is not None
         assert outcome.result.blocker is not None
@@ -1669,7 +1669,7 @@ class TestBookkeeping:
             msg = "disk full"
             raise OSError(msg)
 
-        monkeypatch.setattr("cw.codex_clean_confirm.save_ledger", _fail)
+        monkeypatch.setattr("cw.codex_clean_ledger.save_ledger", _fail)
         codex = _codex(wt)
         outcome = _apply(
             wt, _client(wt), RoleAwareClaudeRunner(_clean_role), codex=codex
@@ -1934,6 +1934,7 @@ class TestDiffBasePin:
             real(path, ledger)
 
         monkeypatch.setattr("cw.codex_clean_confirm.save_ledger", _counting)
+        monkeypatch.setattr("cw.codex_clean_ledger.save_ledger", _counting)
 
         _resume(wt, _client(wt), RoleAwareClaudeRunner(_timeout_role))
 
@@ -2037,7 +2038,7 @@ class TestParkFinalizationFailure:
             msg = "disk full"
             raise OSError(msg)
 
-        monkeypatch.setattr("cw.codex_clean_confirm.save_ledger", _fail_save)
+        monkeypatch.setattr("cw.codex_clean_ledger.save_ledger", _fail_save)
         self._fail_first_finish(monkeypatch)
         outcome = _resume(wt, _client(wt), RoleAwareClaudeRunner(_clean_role))
         assert outcome is not None
@@ -2474,7 +2475,7 @@ class TestEngineDeferSettlement:
             if loop:
                 filed.append([f.fingerprint or "" for f in loop])
 
-        monkeypatch.setattr("cw.codex_clean_confirm.file_codex_deferrals", _spy)
+        monkeypatch.setattr("cw.codex_clean_ledger.file_codex_deferrals", _spy)
         _seed_review_row(_task().ticket_id, "test", status=QueueItemStatus.RUNNING)
         codex = _engine_codex_with(
             wt,
@@ -2502,12 +2503,17 @@ class TestEngineDeferSettlement:
         self, wt: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         filed: list[object] = []
-        monkeypatch.setattr(
-            "cw.codex_clean_confirm.file_codex_deferrals",
-            lambda **kwargs: filed.append(
-                [f for f in kwargs["findings"] if f.rationale == LOOP_DEFER_RATIONALE]
-            ),
-        )
+        for module in ("codex_clean_confirm", "codex_clean_ledger"):
+            monkeypatch.setattr(
+                f"cw.{module}.file_codex_deferrals",
+                lambda **kwargs: filed.append(
+                    [
+                        f
+                        for f in kwargs["findings"]
+                        if f.rationale == LOOP_DEFER_RATIONALE
+                    ]
+                ),
+            )
         _seed_review_row(_task().ticket_id, "test", status=QueueItemStatus.RUNNING)
         codex = _engine_codex_with(
             wt, _engine_should_fix("cover it", "fp-c", "coverage.untested-branch")

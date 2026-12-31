@@ -2,7 +2,7 @@
 
 ``cw.codex_round_basis.derive_codex_round_basis`` runs at the two places a codex
 loop round is recorded: ``LoopRoundRecorder._compute_round`` (each dirty pass)
-and ``cw.codex_clean_confirm._record_loop_round`` (the final clean pass). This
+and ``cw.codex_clean_ledger._record_loop_round`` (the final clean pass). This
 is recording only: the tests pin what lands on the ledger, not what a pass
 reads. Git is real throughout, so every basis is derived against real shas.
 """

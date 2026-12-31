@@ -14,7 +14,8 @@ import pytest
 
 from cw import codex_loop_rounds
 from cw.auto_dev_result.schema._vocab import REVIEW_NOT_CONVERGING_BLOCKER_REASON
-from cw.codex_clean_confirm import LOOP_DEFER_RATIONALE, apply_clean_confirm
+from cw.codex_clean_confirm import apply_clean_confirm
+from cw.codex_clean_ledger import LOOP_DEFER_RATIONALE
 from cw.codex_fix_loop import run_review_with_fix_loop
 from cw.codex_fix_loop.convergence import _open_finding_key
 from cw.codex_fix_loop.rounds import CycleRound

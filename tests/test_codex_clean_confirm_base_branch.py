@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from cw import codex_clean_confirm
+from cw import codex_clean_confirm, codex_clean_ledger
 from cw.claude_review import ClaudeRunResult
 from cw.codex_clean_confirm import apply_clean_confirm
 from cw.codex_confirm_feedback import load_confirm_feedback
@@ -90,7 +90,7 @@ class _Seen:
         self.resolve: list[str] = []
         self.verify: list[str] = []
         self.review: list[dict[str, Any]] = []
-        real_resolve = codex_clean_confirm.resolve_diff_base
+        real_resolve = codex_clean_ledger.resolve_diff_base
         real_verify = codex_clean_confirm.verify_diff_base
         real_review = codex_clean_confirm.run_claude_review
 
@@ -106,7 +106,7 @@ class _Seen:
             self.review.append(kwargs)
             return real_review(**kwargs)
 
-        monkeypatch.setattr("cw.codex_clean_confirm.resolve_diff_base", _resolve)
+        monkeypatch.setattr("cw.codex_clean_ledger.resolve_diff_base", _resolve)
         monkeypatch.setattr("cw.codex_clean_confirm.verify_diff_base", _verify)
         monkeypatch.setattr("cw.codex_clean_confirm.run_claude_review", _review)
 

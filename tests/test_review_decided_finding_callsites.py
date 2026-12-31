@@ -41,7 +41,8 @@ import pytest
 from cw.cli.review.converge import _apply_defer_should_fix
 from cw.cli.review.converge_confirm import prepare_engine_confirm
 from cw.cli.review.converge_delta import delta_defer_rationale
-from cw.codex_clean_confirm import CONFIRM_DEFER_RATIONALE, LOOP_DEFER_RATIONALE
+from cw.codex_clean_confirm import CONFIRM_DEFER_RATIONALE
+from cw.codex_clean_ledger import LOOP_DEFER_RATIONALE
 from cw.codex_engine_defers import engine_defer_findings
 from cw.codex_fix_loop.rounds import CycleRound
 from cw.codex_loop_rounds import _round_findings

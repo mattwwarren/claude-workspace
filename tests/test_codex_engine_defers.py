@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from cw.codex_clean_confirm import LOOP_DEFER_RATIONALE
+from cw.codex_clean_ledger import LOOP_DEFER_RATIONALE
 from cw.codex_engine_defers import engine_defer_findings, record_codex_engine_defers
 from cw.dev_queue.storage import load_dev_queue
 from cw.models import QueueItemStatus
