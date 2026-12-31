@@ -40,7 +40,13 @@ from cw.config import load_state
 from cw.dev_queue import load_dev_queue
 from cw.events import read_events
 from cw.gh.issues import RESOLUTIONS_MARKER
-from cw.models import ClientConfig, LaneConfig, OrchestratorEventType
+from cw.models import (
+    ClientConfig,
+    LaneConfig,
+    OrchestratorEventType,
+    Stage,
+    TicketTask,
+)
 from cw.models.client import ReviewConfig
 from cw.review_convergence import LEDGER_RELATIVE_PATH, load_ledger
 from cw.review_finding_dispositions import FindingDisposition, _disposition_key
@@ -50,6 +56,7 @@ from cw.ticket_snapshot import (
     SnapshotContext,
     StdinDocument,
     append_pending,
+    refreshed_since,
     write_snapshot,
 )
 from tests._claude_review_helpers import RoleAwareClaudeRunner, review_envelope
@@ -84,7 +91,6 @@ from tests._tool_fakes import ScriptedCodexRunner, WritingReply
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from cw.models import TicketTask
     from cw.review_findings import ReviewVerdict
     from cw.ticket_snapshot import TicketSnapshot
 
@@ -696,6 +702,39 @@ class TestTicketRead:
 
         assert SNAPSHOT_NOT_REFRESHED not in result.friction_highlights
         assert _degraded() == []
+
+
+class TestRefreshedSince:
+    """The freshness check itself, over a stand-in row and snapshot."""
+
+    _TASK = TicketTask(ticket_id="T-1", client="test", stage=Stage.REVIEW)
+    _SINCE = datetime(2026, 1, 1, 12, 0, 5, 900_000, tzinfo=UTC)
+
+    def test_no_row_is_not_fresh(self) -> None:
+        assert not refreshed_since(self._TASK, self._SINCE, stage="review")
+        assert _degraded() == []
+
+    @pytest.mark.parametrize(
+        ("second", "fresh"), [(5, True), (4, False), (None, False)]
+    )
+    def test_the_fetch_is_compared_in_whole_seconds(
+        self, monkeypatch: pytest.MonkeyPatch, second: int | None, fresh: bool
+    ) -> None:
+        row = self._TASK.model_copy(update={"snapshot_digest": "d"})
+        read = (
+            None
+            if second is None
+            else _resolutions(
+                fetched_at=datetime(2026, 1, 1, 12, 0, second, tzinfo=UTC)
+            )
+        )
+        monkeypatch.setattr("cw.ticket_snapshot._refresh._row_of", lambda _task: row)
+        monkeypatch.setattr(
+            "cw.ticket_snapshot._refresh._read_or_degrade",
+            lambda _row, **_kwargs: read,
+        )
+
+        assert refreshed_since(self._TASK, self._SINCE, stage="review") is fresh
 
 
 def _degraded() -> list[tuple[object, object]]:

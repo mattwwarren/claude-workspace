@@ -391,6 +391,16 @@ class TestDocuments:
         assert failure.discarded_finding_severities == {"MUST_FIX": 1}
         assert len(ran.run.documents) == len(prepared.roles)
 
+    def test_a_document_without_a_name_is_shown_as_unnamed(self, repo: Path) -> None:
+        prepared = _prepare(repo)
+        documents = [session_doc(role) for role in prepared.roles]
+        documents.append(session_doc(" ", _must_fix()))
+        content = turn_output(prepared.reviewed_sha, documents)
+
+        ran = _run(repo, CodexRunResult(0, "", "", output_file_content=content))
+
+        assert [f.role for f in ran.run.failures] == ["unnamed reviewer"]
+
     def test_a_document_that_is_no_object_is_a_failure(self, repo: Path) -> None:
         prepared = _prepare(repo)
         documents: list[object] = [session_doc(role) for role in prepared.roles]
@@ -475,6 +485,45 @@ class TestTurnFailures:
         (stream,) = _streams()
         assert f"-{category}-" in stream.name
 
+    @pytest.mark.parametrize("returncode", [1, 0], ids=["non-zero", "no-sha"])
+    def test_an_unused_answer_leaves_its_tally(
+        self, repo: Path, returncode: int
+    ) -> None:
+        content = json.dumps({"documents": [session_doc(_CODE, _must_fix())]})
+
+        ran = _run(
+            repo, CodexRunResult(returncode, "", "", output_file_content=content)
+        )
+
+        counts = {f.role: f.discarded_finding_count for f in ran.run.failures}
+        assert counts == {**dict.fromkeys(ran.prepared.roles, 0), _CODE: 1}
+        assert not (repo / FINDINGS_PATH).exists() or returncode == 0
+
+    def test_a_blank_ticket_error_is_none(self, repo: Path) -> None:
+        ran = _run(repo, answer_session_turn(ticket_read_error=" "))
+
+        assert ran.run.failures == []
+
+    def test_a_ticket_error_keeps_the_tally_of_lost_documents(self, repo: Path) -> None:
+        prepared = _prepare(repo)
+        unusable = {**session_doc(_CODE, _must_fix()), "status": "splendid"}
+        content = turn_output(
+            prepared.reviewed_sha,
+            [unusable, session_doc("Nobody", _must_fix())],
+            ticket_read_error="gh: 401",
+        )
+
+        ran = _run(repo, CodexRunResult(0, "", "", output_file_content=content))
+
+        counts = {f.role: f.discarded_finding_count for f in ran.run.failures}
+        assert counts == {
+            **dict.fromkeys(ran.prepared.roles, 0),
+            _CODE: 1,
+            "Nobody": 1,
+        }
+        assert ran.reasons[_CODE] == "plan_missing_context"
+        assert ran.reasons["Nobody"] == "codex_review_unparseable"
+
     def test_an_unreadable_ticket_fails_every_role(self, repo: Path) -> None:
         def _reply(_argv: list[str], stdin: str | None) -> CodexRunResult:
             content = turn_output(
@@ -521,9 +570,15 @@ class TestTurnFailures:
     def test_a_tracked_write_is_refused_and_restored(self, repo: Path) -> None:
         def _reply(argv: list[str], stdin: str | None) -> CodexRunResult:
             (repo / "new.py").write_text("changed\n", encoding="utf-8")
-            return answer_session_turn(stdout=_STREAM)(argv, stdin)
+            docs = {_CODE: session_doc(_CODE, _must_fix())}
+            return answer_session_turn(docs, stdout=_STREAM)(argv, stdin)
 
         ran = _run(repo, _reply)
+
+        assert ran.posts.ids == ["IC_1"]
+        assert {f.role for f in ran.run.failures if f.discarded_finding_count} == {
+            _CODE
+        }
 
         assert ran.reasons == dict.fromkeys(ran.prepared.roles, READ_ONLY_ROLE_WROTE)
         assert all(f.restored for f in ran.run.failures)
@@ -624,6 +679,18 @@ class TestShards:
         assert len(ran.runner.calls) == 1
         assert set(ran.reasons.values()) == {READ_ONLY_ROLE_WROTE}
 
+    def test_a_ticket_error_stops_the_later_shards(self, shard_repo: Path) -> None:
+        prepared = _prepare(shard_repo)
+
+        ran = _run(
+            shard_repo,
+            answer_session_turn(ticket_read_error="gh: 401"),
+            limit=_limit(prepared),
+            prepared=prepared,
+        )
+
+        assert len(ran.runner.calls) == 1
+
     @pytest.mark.parametrize("blocking", [True, False])
     def test_a_ticket_error_on_the_second_shard_keeps_the_first(
         self, shard_repo: Path, blocking: bool
@@ -659,7 +726,10 @@ class TestShards:
             assert "shard 2/" in details
 
     def test_one_deadline_covers_every_shard(
-        self, shard_repo: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        shard_repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         prepared = _prepare(shard_repo)
         now = [0.0]
@@ -676,12 +746,15 @@ class TestShards:
         (call,) = ran.runner.calls
         assert call["timeout"] == 100
         assert set(ran.reasons.values()) == {CODEX_BUDGET_EXHAUSTED}
+        assert "turn skipped: budget exhausted ticket=T-1 shard=2/" in caplog.text
         assert ran.run.coverage[0].reviewed is True
         assert ran.run.coverage[1].reviewed is False
 
 
 class TestDiagnostics:
-    def test_a_failed_turn_leaves_its_redacted_stream(self, repo: Path) -> None:
+    def test_a_failed_turn_leaves_its_redacted_stream(
+        self, repo: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
         secret = "sk-" + "a" * 30
         stdout = f'{{"type":"item","text":"{secret} kept"}}\n'
 
@@ -692,6 +765,10 @@ class TestDiagnostics:
         text = stream.read_text(encoding="utf-8")
         assert "kept" in text
         assert secret not in text
+        assert (
+            "codex turn failed role=codex-review-session category=nonzero_exit"
+            f" bundle={stream.parent}"
+        ) in caplog.text
 
     def test_a_timed_out_turn_leaves_its_partial_stream(self, repo: Path) -> None:
         _run(
