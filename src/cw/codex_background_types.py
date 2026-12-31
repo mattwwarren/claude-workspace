@@ -20,13 +20,16 @@ class ReviewOutcome(NamedTuple):
 
     ``fix_loop_footer`` is whether the posted verdict may carry the codex fix
     loop's "available" wording: the lane's fix loop is enabled AND the verdict
-    is the codex-built one. ``reviewer_label`` is presentation only.
+    is the codex-built one. ``reviewer_label`` is presentation only. ``cw_posts``
+    is False when the review session posted its own findings (#4603), so cw
+    enqueues no verdict comment.
     """
 
     result: AutoDevResult
     verdict: ReviewVerdict | None
     fix_loop_footer: bool
     reviewer_label: str
+    cw_posts: bool = True
 
 
 class LoopKwargs(TypedDict, total=False):

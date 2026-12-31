@@ -10,19 +10,18 @@ from __future__ import annotations
 import json
 import logging
 import re
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
-from cw.codex_background_session import session_round_for
-from cw.codex_review._session_prompt import ROLE_PROMPT_DIR
-from cw.codex_review._session_round import SNAPSHOT_NOT_REFRESHED
 
 from cw.auto_dev_result import AutoDevResult
 from cw.claude_review import ClaudeRunResult
 from cw.codex_background import _run_codex_review_and_complete
+from cw.codex_background_session import session_round_for
 from cw.codex_fix_loop import run_review_with_fix_loop
 from cw.codex_plan._turn_io import TurnLog
 from cw.codex_review import (
@@ -30,6 +29,8 @@ from cw.codex_review import (
     run_review,
     synthesize_codex_review_result,
 )
+from cw.codex_review._session_prompt import ROLE_PROMPT_DIR
+from cw.codex_review._session_round import SNAPSHOT_NOT_REFRESHED
 from cw.codex_review_persist import (
     REVIEW_UNPARSEABLE_ARTIFACT_RELATIVE_PATH,
     REVIEW_VERDICT_COMMENT_RELATIVE_PATH,
@@ -38,6 +39,7 @@ from cw.codex_runner import CodexRunResult
 from cw.config import load_state
 from cw.dev_queue import load_dev_queue
 from cw.events import read_events
+from cw.gh.issues import RESOLUTIONS_MARKER
 from cw.models import ClientConfig, LaneConfig, OrchestratorEventType
 from cw.models.client import ReviewConfig
 from cw.review_convergence import LEDGER_RELATIVE_PATH, load_ledger
@@ -87,7 +89,7 @@ if TYPE_CHECKING:
     from cw.ticket_snapshot import TicketSnapshot
 
 _CODE = "Code Quality Reviewer"
-_TESTS = "Test Reviewer"
+_TESTS = "SysAdmin Reviewer"
 _PM = "Product Manager Reviewer"
 _ROLE_LINE = re.compile(r"\A# Reviewer Role: (.+)")
 _FIXED = "def fixed():\n    return 1\n"
@@ -288,6 +290,7 @@ def _settled(finding: Mapping[str, object], sha: str) -> dict[str, FindingDispos
             recorded_at="2026-08-16T00:00:00Z",
             actor="octocat",
             reviewed_sha=sha,
+            summary=str(finding["summary"]),
         )
     }
 
@@ -325,7 +328,7 @@ class TestParity:
         settled: bool,
         blocker: str | None,
     ) -> None:
-        write_context_json(worktree, {"title": "T", "body": "B"})
+        write_context_json(worktree, {"ticket_title": "T", "ticket_body": "B"})
         updates: dict[str, object] = {}
         if settled:
             head = git_in(worktree, "rev-parse", "HEAD")
@@ -365,7 +368,7 @@ class TestParity:
         outcomes = []
         for name in ("per-role", "one-turn"):
             worktree = _worktree(make_worktree_with_change, f"wt-{name}")
-            write_context_json(worktree, {"title": "T", "body": "B"})
+            write_context_json(worktree, {"ticket_title": "T", "ticket_body": "B"})
             task = _seed(worktree)
             reviewers = _Reviewers(
                 {_CODE: session_doc(_CODE, _finding())}, {}, fix={"new.py": _FIXED}
@@ -378,10 +381,12 @@ class TestParity:
             result, verdict = _loop(worktree, task, reviewers, session_round=session)
             assert result.status == "stage_complete"
             outcome = _outcome(result, verdict)
-            # The accepted list names the head each path reviewed.
+            review = result.review.model_dump(mode="json")
+            # Each path has its own worktree, so its own reviewed head.
             outcomes.append(
                 {
                     **outcome,
+                    "review": {**review, "reviewed_sha": None},
                     "accepted": None,
                     "commits": git_in(worktree, "rev-list", "--count", "main..HEAD"),
                 }
@@ -422,7 +427,7 @@ class TestParity:
         rounds = []
         for per_role in (True, False):
             worktree = _worktree(make_worktree_with_change, f"wt-clean-{per_role}")
-            write_context_json(worktree, {"title": "T", "body": "B"})
+            write_context_json(worktree, {"ticket_title": "T", "ticket_body": "B"})
             client = _client(
                 worktree,
                 fix_loop=True,
@@ -439,7 +444,7 @@ class TestParity:
             assert ledger is not None
             rounds.append(
                 [
-                    (r.kind, r.backend, len(r.findings), sorted(r.roster))
+                    (r.kind, r.backend, r.new_accepted, sorted(r.roster))
                     for r in ledger.rounds
                 ]
             )
@@ -471,6 +476,14 @@ def _claude_clean() -> RoleAwareClaudeRunner:
     )
 
 
+def _claude_must_fix() -> RoleAwareClaudeRunner:
+    return RoleAwareClaudeRunner(
+        lambda role: ClaudeRunResult(
+            0, review_envelope(_doc_json(role=role, findings=[_finding()])), ""
+        )
+    )
+
+
 def _loop(
     worktree: Path,
     task: TicketTask,
@@ -497,7 +510,8 @@ def _loop(
 
 
 def _resolutions(author: str = SERVED_LOGIN, **overrides: Any) -> TicketSnapshot:
-    body = f"## Pre-flight Resolutions (operator)\n\n1. {_CONSTRAINT}"
+    heading = "## Pre-flight Resolutions (operator)"
+    body = f"{RESOLUTIONS_MARKER}\n{heading}\n\n1. {_CONSTRAINT}"
     return make_snapshot_from([make_comment(body=body, author_id=author)], **overrides)
 
 
@@ -717,10 +731,11 @@ class TestPosting:
     def test_a_claude_verdict_is_still_enqueued(self, worktree: Path) -> None:
         client = _client(worktree, review=ReviewConfig(convergence="clean"))
 
-        with patch("cw.codex_background.RealClaudeRunner", _claude_clean):
+        with patch("cw.codex_background.RealClaudeRunner", _claude_must_fix):
             result = _background(worktree, client, _Reviewers())
 
-        assert result.status == "stage_complete"
+        assert result.blocker is not None
+        assert result.blocker.reason == "codex_must_fix_findings"
         (entry,) = entries_for("test", producer="codex-verdict")
         assert "Claude Review Verdict" in entry.parts[0]
 
@@ -758,7 +773,7 @@ class TestPostedIds:
         commit_tracked_file(worktree, "late.py")
         with patch(
             "cw.codex_background.push_and_verify_head",
-            return_value=(False, "push refused"),
+            side_effect=subprocess.CalledProcessError(1, "git push"),
         ):
             result = self._run(worktree, fix_loop=True)
 
