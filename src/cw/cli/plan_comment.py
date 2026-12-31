@@ -30,7 +30,7 @@ from cw.plan_fingerprint import (
     PLAN_DRAFT_RELATIVE_PATH,
     compute_plan_draft_fingerprint,
 )
-from cw.plan_ledger import current_ledger, open_decisions
+from cw.plan_ledger import current_ledger, park_items
 from cw.plan_questions import PlanQuestionsError, read_plan_questions
 from cw.plan_review import decision_items
 from cw.posted_comments import claim_hold, claimed_ids
@@ -103,15 +103,13 @@ def _decision_park_comment(
         raise click.ClickException(msg)
     ledger = current_ledger(cfg, ticket)
     park = ledger.decision_park
-    still_open = {record.id for record in open_decisions(ledger)}
-    if park is None or not still_open.intersection(park.finding_ids):
+    items = None if park is None else park_items(ledger, park)
+    if park is None or items is None or items.answered:
         msg = f"{ticket} has no open decision park"
         raise click.ClickException(msg)
-    # Every item, answered ones included: the numbers are positional.
-    records = {r.id: r for r in (*ledger.findings, *ledger.carried_obligations)}
-    missing = [finding for finding in park.finding_ids if finding not in records]
-    if missing:
-        msg = f"the decision park names findings the ledger lacks: {', '.join(missing)}"
+    if items.missing:
+        names = ", ".join(items.missing)
+        msg = f"the decision park names findings the ledger lacks: {names}"
         raise click.ClickException(msg)
     worktree = resolve_task_worktree(row, cfg)
     if worktree is None:
@@ -121,7 +119,7 @@ def _decision_park_comment(
     return render_park_comment(
         ticket_id=ticket,
         client_name=cfg.name,
-        ambiguities=decision_items([records[f] for f in park.finding_ids]),
+        ambiguities=decision_items(items.records),
         premises=[],
         tier=None,
         fingerprint=compute_plan_draft_fingerprint(body),

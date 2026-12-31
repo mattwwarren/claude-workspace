@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 from cw.codex_plan._post import PARK_HEADER, render_decision_items
 from cw.gh.issues import unlabelled
 from cw.plan_fingerprint import settled_line
-from cw.plan_ledger import open_decisions
+from cw.plan_ledger import park_items
 from cw.plan_review import (
     ITEM_ID,
     ROW_SETTLEMENT_PREFIX,
@@ -252,12 +252,10 @@ def _not_on_ticket(
 
     *later* counts the parks posted since it was recorded.
     """
-    # Every record, not only the open ones: the item numbers are positional.
-    records = {r.id: r for r in (*ledger.findings, *ledger.carried_obligations)}
-    if any(finding_id not in records for finding_id in decision.finding_ids):
+    park = park_items(ledger, decision)
+    if park.missing:
         return base
-    still_open = {record.id for record in open_decisions(ledger)}
-    if not still_open.intersection(decision.finding_ids):
+    if park.answered:
         # Answered: nothing to show, but the ordinal never goes back. An older
         # posted park's items must not pass for this ordinal's.
         newest = base.newest_body if later else None
@@ -266,7 +264,7 @@ def _not_on_ticket(
         return ParkState(
             decision.ordinal + later, base.newest_body, decision_unposted=True
         )
-    items = decision_items([records[finding_id] for finding_id in decision.finding_ids])
+    items = decision_items(park.records)
     body = render_decision_items(items, decision.ordinal)
     return ParkState(
         decision.ordinal, body, unposted_decision_body=body, decision_unposted=True
