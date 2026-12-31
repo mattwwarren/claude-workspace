@@ -36,6 +36,7 @@ from cw.codex_review import (
     STAGE1_PLAN,
     make_codex_blocked,
 )
+from cw.dev_queue.gates import REVIEW_PENDING_APPROVAL_STATUS
 from cw.dev_queue.lifecycle import (
     _PLAN_SOUNDNESS_MARKER,
     _PLAN_SOUNDNESS_MARKER_VERSION,
@@ -94,8 +95,6 @@ PLAN_AMBIGUITIES_PENDING: Final = "ambiguities_pending_resolution"
 PLAN_PREMISES_PENDING: Final = "premises_pending_verification"
 PLAN_NO_OP: Final = "no_op"
 PLAN_BLOCKED: Final = "blocked"
-#: Not a PLAN status: read as one only for an approved draft (``parse_plan_turn``).
-REVIEW_PENDING_APPROVAL: Final = "review_pending_approval"
 
 #: The stage identifiers the driver's PLAN stage events carry.
 STAGE_PLAN_GENERATED: Final = StageIdentifier.S1_PLAN_GENERATED.value
@@ -348,7 +347,8 @@ def _as_plan_approval(payload: dict[str, Any]) -> dict[str, Any]:
 
     The schema allows ``health.downgrade_applied`` only with the former.
     """
-    if payload.get("status") != REVIEW_PENDING_APPROVAL:
+    # Not a PLAN status: read as one only for an approved draft (#4601).
+    if payload.get("status") != REVIEW_PENDING_APPROVAL_STATUS:
         return payload
     read = {**payload, "status": PLAN_PENDING_APPROVAL}
     health = read.get("health")
