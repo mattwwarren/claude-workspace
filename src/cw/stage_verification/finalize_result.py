@@ -1,8 +1,8 @@
 """The FINALIZE turn's document, cw's blocks, and the cw-built results (#3062).
 
 cw, never the model, emits the FINALIZE sentinel (RFC 0018 C3 R10): the turn
-returns a strict three-field document (PR title, PR body and operator-override
-section text) and nothing else; cw copies the adjudication section from the
+writes its text to files and returns a strict report (its status, a blocker and
+the comments it posted, #4604); cw copies the adjudication section from the
 deferred-findings artifact (#3543). Every result is
 built here from cw's own measurements: ``schema_version``, ``ticket_id``,
 ``stage_reached``, ``worktree_path``, ``branch``, ``fork_point_sha``,
@@ -20,15 +20,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from cw.auto_dev_result import AutoDevResult
-from cw.auto_dev_result.parse import (
-    BLOCKER_REASON_NO_RESULT_EMITTED,
-    BLOCKER_REASON_VALIDATION_FAILED,
-)
+from cw.auto_dev_result.parse import BLOCKER_REASON_NO_RESULT_EMITTED
 from cw.auto_dev_result.schema._vocab import (
     AGENT_BLOCK_BLOCKER_REASON,
     CODEX_MUST_FIX_FINDINGS,
@@ -39,6 +36,7 @@ from cw.codex_review import (
     make_codex_blocked,
 )
 from cw.dev_queue.gates import FINALIZE_PARK_STAGE_REACHED
+from cw.plan_review._post_report import PostReportFields
 from cw.unavailability import classify_unavailability as _classify
 
 if TYPE_CHECKING:
@@ -128,14 +126,25 @@ _PROCEED_HEALTH: Final[dict[str, object]] = {
 }
 
 
-class FinalizeTurnDocument(BaseModel):
-    """The FINALIZE turn's ``-o`` document: the judgement text only."""
+class FinalizeTurnBlocker(BaseModel):
+    """Why a FINALIZE turn could not describe the PR (#4604)."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
-    pr_title: str
-    pr_body: str
-    override_section: str
+    reason: Literal["plan_missing_context", "validation_failed"]
+    details: str
+
+
+class FinalizeTurnDocument(PostReportFields):
+    """The FINALIZE turn's ``-o`` document: its outcome and its post report.
+
+    The title, description and override text are in the files the turn writes.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    status: Literal["stage_complete", "blocked"]
+    blocker: FinalizeTurnBlocker | None
 
 
 @dataclass(frozen=True)
@@ -174,24 +183,19 @@ def parse_finalize_turn(content: str | None) -> FinalizeTurnDocument | FinalizeB
     """Parse the ``-o`` *content* strictly.
 
     A missing, empty, non-document or extra-key document is
-    ``no_result_emitted``; an empty ``pr_title`` is ``validation_failed``.
+    ``no_result_emitted``. The caller checks the text files.
     """
     if content is None or not content.strip():
         return FinalizeBlock(
             BLOCKER_REASON_NO_RESULT_EMITTED, "the FINALIZE turn wrote no -o document"
         )
     try:
-        document = FinalizeTurnDocument.model_validate_json(content)
+        return FinalizeTurnDocument.model_validate_json(content)
     except ValidationError as exc:
         return FinalizeBlock(
             BLOCKER_REASON_NO_RESULT_EMITTED,
-            f"the -o document is not the three-field FINALIZE object: {exc}",
+            f"the -o document is not the FINALIZE report object: {exc}",
         )
-    if not document.pr_title.strip():
-        return FinalizeBlock(
-            BLOCKER_REASON_VALIDATION_FAILED, "the turn returned an empty pr_title"
-        )
-    return document
 
 
 def compose_pr_title(title: str, ticket_id: str) -> str:

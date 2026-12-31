@@ -12,35 +12,42 @@ returns the claimed row to PENDING. The ordered flow:
    ``pr_already_terminal``), with the live-identity bind on a found PR.
 3. Step 4.0 / 4.0b, the fence.
 4. Create path: the merge gate, the quality gates, the default-branch probe,
-   the ahead-push, the one read-only turn, ``gh pr create`` (its body already
-   carries the adjudication copied from the deferred-findings artifact and the
-   override, leads with ``Closes #<n>`` for a GitHub-numeric ticket id and, unless
-   the lane opted in, carries the review-monitor exclude marker, #3940) and
-   the bind. Reuse path: the quality gates and, only when
-   overridden, the turn that writes the override section.
+   the ahead-push, ``gh pr create`` with a placeholder description (its body
+   carries the description-pending marker, #4604, the adjudication copied from
+   the deferred-findings artifact and the override, leads with ``Closes #<n>``
+   for a GitHub-numeric ticket id and, unless the lane opted in, carries the
+   review-monitor exclude marker, #3940), the bind and the one turn, which reads
+   the ticket, writes the title and description and posts the PR link. Reuse
+   path: the quality gates and the turn, only when the description is still
+   pending or the run is overridden.
 5. Mergeability, then Step 4d (``run_review_artifacts``: the review-debt
-   re-file, the UI-evidence gate and the one PR-body write of adjudication,
+   re-file, the UI-evidence gate and the one PR write of title, description,
+   adjudication,
    override and sign-off, then the debt-ticket link; a reuse run also stamps
    the review-monitor exclude marker unless the lane opted in, #3940), the fence again
    (immediately before the arm), the seam check, the arm and the verification.
    A recognised arm refusal is repaired at most once per kind; a pushed repair
    is re-fenced before the re-arm (#3939).
    A UI-evidence hold skips the arm and reads the PR's armed state instead.
-6. Stage events, the cw-stamped sentinel through the door, the PR-link post
-   and ``session.completed``.
+6. Stage events, the cw-stamped sentinel through the door and
+   ``session.completed``.
 
 Every subprocess runs before the door, so none runs under ``sessions_lock``
 (ADR-0019). Every step is idempotent behind the Detector Guard, so a
-requeued or boot-orphaned run reuses its PR (R6).
+requeued or boot-orphaned run reuses its PR (R6). A run that ends after the
+create reports that PR unarmed in ``pr_info``, and its unapplied description
+stays marked pending for the requeue (#4604).
 
 Step 5's ship tail (:func:`_arm_and_ship` and its helpers) lives in
-:mod:`cw.codex_finalize._ship` (#4174); this module keeps the ordered flow.
+:mod:`cw.codex_finalize._ship` (#4174) and step 4's turn (:func:`describe`) in
+:mod:`cw.codex_finalize._describe` (#4604); this module keeps the ordered flow.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import uuid
 from dataclasses import dataclass, field, replace
@@ -48,17 +55,15 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from cw._git import git_output
-from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
-from cw.bindings_block import bindings_block_for, reads_through_gh
+from cw.auto_dev_result import AutoDevResult
 from cw.branch_git_facts import git_facts
 from cw.codex_finalize._argv import require_finalize_approval_argv
-from cw.codex_finalize._post import post_pr_link_comment
+from cw.codex_finalize._describe import describe, note_link_not_posted
 from cw.codex_finalize._prompt import (
-    FINALIZE_DOCS,
+    FINALIZE_AUTHORED_PATHS,
     FINALIZE_TURN_SCHEMA,
     PLAN_RELATIVE,
     read_artifact,
-    render_finalize_prompt,
 )
 from cw.codex_finalize._ship import (
     STAGE_PR_CREATED,
@@ -69,13 +74,13 @@ from cw.codex_finalize._ship import (
     _ignore_paths,
     _shipped,
     _with_conflict_info,
+    apply_before_park,
 )
-from cw.codex_plan._prompt import command_docs_root, ticket_text_from_snapshot
+from cw.codex_plan._turn_io import TurnLog
 from cw.codex_review import (
     STAGE4A_MERGE_GATE,
     STAGE4B_PR_CREATE,
     STAGE5_POST_CREATE,
-    _classify_turn_failure,
     _codex_scratch_dir,
 )
 from cw.codex_review_signals import record_event_best_effort
@@ -89,12 +94,9 @@ from cw.codex_stage_completion import (
 )
 from cw.codex_stage_facts import resolve_plan_source
 from cw.codex_usage import NO_USAGE, UsageAccumulator
-from cw.contract_manifest import RenderError
 from cw.models import OrchestratorEventType
-from cw.models.bindings import Harness
 from cw.models.branch import resolve_base_branch, resolve_feature_branch
 from cw.models.enums import StageIdentifier
-from cw.posted_comments import claim_hold, claimed_ids
 from cw.read_only_guard import FINALIZE_ROLE, ReadOnlyTurnRefusedError, TurnOwner
 from cw.review_adjudication import (
     DEFERRED_FINDINGS_RELATIVE_PATH,
@@ -128,21 +130,24 @@ from cw.stage_verification.finalize_pr import (
     push_ahead,
 )
 from cw.stage_verification.finalize_result import (
+    DESCRIPTION_PENDING_MARKER,
+    OPERATOR_UNAVAILABLE,
     PRIOR_PIPELINE_PR_OPEN,
     FinalizeBlock,
     FinalizeFacts,
-    FinalizeTurnDocument,
     compose_pr_title,
     finalize_blocked,
     finalize_merge_gate_blocked,
-    parse_finalize_turn,
+    has_pending_description,
     with_closes_trailer,
     with_review_monitor_exclusion,
 )
-from cw.stage_verification.finalize_review_artifacts import adjudication_section
-from cw.ticket_snapshot import snapshot_for_stage
+from cw.stage_verification.finalize_review_artifacts import (
+    PrText,
+    adjudication_section,
+    read_pr_body_and_head,
+)
 from cw.tolerated_paths import tolerated_paths
-from cw.tracker_io import courier_refresher
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -159,6 +164,23 @@ STAGE_REVIEW_COMPLETE: Final = StageIdentifier.S3_REVIEW_COMPLETE.value
 _SCHEMA_NAME: Final = "finalize-schema.json"
 _OUTPUT_NAME: Final = "finalize-output.json"
 _BODY_NAME: Final = "pr-body.md"
+
+#: The placeholder a PR is created with, until the turn's text replaces it (#4604).
+_PENDING_NOTE: Final = (
+    "Description pending: the codex FINALIZE turn has not written it yet."
+)
+#: The create title of a branch with no readable commit subject.
+_PLACEHOLDER_TITLE: Final = "chore: description pending"
+_SCOPED_SUBJECT: Final = re.compile(r"(?:feat|fix)\(")
+
+#: Why a run with no turn did not post the PR link; reported, never a block.
+_LINK_UNRECORDED: Final = (
+    "there is no record the PR link was posted, and no FINALIZE turn ran to post it"
+)
+_LINK_MERGED: Final = (
+    "the PR link was not posted: the pull request was already merged, so no "
+    "FINALIZE turn ran"
+)
 
 Payload = dict[str, Any]
 
@@ -180,6 +202,8 @@ class _State:
     ci_head: str = ""
     # A pre-arm conflict merge spent the union repair for this run (#3939).
     conflict_merged: bool = False
+    # The turn's title and description, until a PR write takes them (#4604).
+    description: PrText | None = None
 
     def stamped(self) -> FinalizeFacts:
         """The facts with the accumulated friction."""
@@ -202,12 +226,27 @@ class _Run:
     # The resolved FINALIZE opt-in (#3940): true keeps the review-monitor
     # exclude marker off the PR body.
     review_monitor_opt_in: bool = False
+    # What the turn reported posting; stamped on the result, whatever it is.
+    posts: TurnLog = field(default_factory=TurnLog)
+    # The ``pr_info`` of a PR this run created or is completing; empty before.
+    unarmed: dict[str, object] = field(default_factory=dict)
 
     # Both codex executors carry this; their _Run classes differ only in harness.
     @property
     def base_branch(self) -> str:
         """The row's merge target: its base, else the client default (S3b)."""
         return resolve_base_branch(self.client, self.task)
+
+    def hold_unarmed(self, number: int, url: str) -> None:
+        """From here on, an exit that does not ship reports this PR unarmed (#4604)."""
+        self.unarmed.update(
+            {"number": number, "url": url, "base": self.base_branch}
+            | {"auto_merge": False}
+        )
+
+    def unarmed_extras(self) -> dict[str, object]:
+        """The payload keys of an exit that does not pass :meth:`blocked`."""
+        return {"pr_info": dict(self.unarmed)} if self.unarmed else {}
 
     def emit(
         self,
@@ -236,9 +275,16 @@ class _Run:
         state: _State | None,
         stage: StageReached | None = None,
     ) -> Payload:
-        """A cw-built blocked exit; emits its one ``stage.errored``."""
+        """A cw-built blocked exit; emits its one ``stage.errored``.
+
+        Once this run holds a PR, ``pr_info`` names it with ``auto_merge`` false
+        whatever the block is (#4604 R4), a block after a successful arm included.
+        """
         if stage is not None:
             block = replace(block, stage=stage)
+        if self.unarmed:
+            known = {**self.unarmed, **(block.pr_info or {}), "auto_merge": False}
+            block = replace(block, pr_info=known)
         payload = finalize_blocked(
             block,
             ticket_id=self.task.ticket_id,
@@ -253,11 +299,15 @@ class _Run:
         )
         return payload
 
-    def turn(self, prompt: str, scratch: Path) -> CodexRunResult:
-        """Launch the one read-only FINALIZE turn, with no timeout (ADR-0014).
+    def turn(
+        self, prompt: str, scratch: Path
+    ) -> tuple[CodexRunResult, FinalizeBlock | None]:
+        """Launch the one FINALIZE turn, with no timeout (ADR-0014).
 
-        The launch runs under the ``codex-finalize`` read-only guard (#4249);
-        a refusal propagates as ``ReadOnlyTurnRefusedError``.
+        The launch runs under the ``codex-finalize`` read-only guard (#4249),
+        which allows only the description files. A write it refuses comes back as
+        a block beside the result, whose post report still counts (#4604); a
+        refusal with no result raises ``ReadOnlyTurnRefusedError``.
         """
         schema = scratch / _SCHEMA_NAME
         schema.write_text(json.dumps(FINALIZE_TURN_SCHEMA), encoding="utf-8")
@@ -269,108 +319,34 @@ class _Run:
         )
         require_finalize_approval_argv(argv)
         owner = TurnOwner.for_task(self.task, tolerated=tolerated_paths(self.client))
-        guard = owner.guard(self.worktree, FINALIZE_ROLE)
+        guard = owner.guard(
+            self.worktree, FINALIZE_ROLE, authored=FINALIZE_AUTHORED_PATHS
+        )
         guard.before()
+        result: CodexRunResult | None = None
         try:
-            return self.runner.run(self.worktree, argv, None, stdin=prompt)
-        finally:
-            guard.verify()
+            try:
+                result = self.runner.run(self.worktree, argv, None, stdin=prompt)
+            finally:
+                guard.verify()
+        except ReadOnlyTurnRefusedError as exc:
+            if result is None:
+                raise
+            return result, FinalizeBlock(exc.reason, exc.details, retry_eligible=False)
+        return result, None
 
 
-def _turn_failure(run: CodexRunResult) -> FinalizeBlock | None:
-    """A failed launch: usage limit, model capacity (both retryable) or error.
+def _pr_body(state: _State, worktree: Path, *, monitor_opt_in: bool) -> str:
+    """The create-time body: the pending marker, the adjudication, the override.
 
-    Classified by the shared :func:`~cw.codex_review._classify_turn_failure`,
-    which carries codex's message into the details (#4171).
-    """
-    failed = _classify_turn_failure(run, label="FINALIZE")
-    if failed is None:
-        return None
-    return FinalizeBlock(
-        failed.reason, failed.details, retry_eligible=failed.retry_eligible
-    )
-
-
-def _branch_facts(state: _State) -> str:
-    git = state.facts.git
-    commits = "\n".join(f"- {sha}" for sha in git["commits"]) or "- (none)"
-    return (
-        f"branch: {state.branch}\n"
-        f"fork_point: {git['fork_point'] or '(unresolved)'}\n"
-        f"head: {state.head}\n"
-        f"files changed: {git['files']}\n"
-        f"lines changed: {git['lines_actual']}\n"
-        f"commits (newest first):\n{commits}"
-    )
-
-
-def _document(
-    run: _Run, state: _State, scratch: Path
-) -> FinalizeTurnDocument | FinalizeBlock:
-    """Render the prompt, run the read-only turn and parse its document."""
-    docs_root = command_docs_root(FINALIZE_DOCS)
-    if docs_root is None:
-        return FinalizeBlock(
-            PLAN_MISSING_CONTEXT_BLOCKER_REASON,
-            "cw's command-doc tree (packaged cw/data/commands or the cw source "
-            "checkout's .claude/commands) is not available",
-        )
-    # FINALIZE reads the snapshot: a refresh failure keeps the last one, and no
-    # usable snapshot means no ticket text, never a block (RFC 0019 T2).
-    snapshot = snapshot_for_stage(
-        run.task,
-        run.client,
-        run.worktree,
-        stage="finalize",
-        courier=courier_refresher(run.runner),
-    )
-    ticket = (
-        ticket_text_from_snapshot(
-            snapshot,
-            claimed_ids=claimed_ids(run.task),
-            held=reads_through_gh(run.client) and claim_hold(run.task),
-        )
-        if snapshot is not None
-        else None
-    )
-    try:
-        prompt = render_finalize_prompt(
-            ticket_id=run.task.ticket_id,
-            docs_root=docs_root,
-            worktree=run.worktree,
-            ticket=ticket,
-            branch_facts=_branch_facts(state),
-            override_json=state.override_json,
-            bindings_block=bindings_block_for(
-                run.client, Harness.CODEX, run.task.ticket_id
-            ),
-        )
-    except RenderError as exc:
-        return FinalizeBlock(
-            PLAN_MISSING_CONTEXT_BLOCKER_REASON, f"render failed: {exc}"
-        )
-    try:
-        turn = run.turn(prompt, scratch)
-    except ReadOnlyTurnRefusedError as exc:
-        return FinalizeBlock(exc.reason, exc.details, retry_eligible=False)
-    failed = _turn_failure(turn)
-    if failed is not None:
-        return failed
-    return parse_finalize_turn(turn.output_file_content)
-
-
-def _pr_body(
-    doc: FinalizeTurnDocument, state: _State, worktree: Path, *, monitor_opt_in: bool
-) -> str:
-    """The create-time body: the description, the copied adjudication, the override.
-
+    Step 4d replaces the marker and its note with the turn's description (#4604).
     cw copies the adjudication from the artifact (the model does not write it),
     so every exit after the create, a CI-deferred park included, keeps it.
     Step 4d replaces both sections in place on the PR. Unless the lane opted
     in, the review-monitor exclude marker leads the body (after ``Closes``), so
     it is atomic with ``gh pr create`` (#3940).
     """
-    body = doc.pr_body.rstrip()
+    body = f"{DESCRIPTION_PENDING_MARKER}\n{_PENDING_NOTE}"
     section = adjudication_section(worktree / DEFERRED_FINDINGS_RELATIVE_PATH)
     if section:
         body = apply_body_section(body, section, heading=REVIEW_ADJUDICATION_HEADING)
@@ -479,72 +455,113 @@ def _deferred_park(run: _Run, state: _State, bound: BoundPr) -> FinalizeBlock | 
     return release_ci_hold(run.worktree, ci_pr_info(ctx), head=state.head)
 
 
+def _create_title(run: _Run, state: _State) -> str:
+    """The title ``gh pr create`` gets, before the turn writes the real one (#4604).
+
+    The first scoped ``feat(``/``fix(`` subject on the branch, else the first
+    subject: a title check that runs only on ``opened`` sees this one.
+    """
+    fork_point = state.facts.git["fork_point"]
+    subjects: list[str] = []
+    if fork_point:
+        log = ["log", "--reverse", "--no-merges", "--format=%s"]
+        subjects = git_output(
+            [*log, f"{fork_point}..{state.head}"], cwd=run.worktree
+        ).splitlines()
+    scoped = (s for s in subjects if _SCOPED_SUBJECT.match(s))
+    first = next(scoped, subjects[0] if subjects else _PLACEHOLDER_TITLE)
+    return compose_pr_title(first, run.task.ticket_id)
+
+
 def _create(run: _Run, state: _State, scratch: Path) -> Payload:
-    """The no-PR path: prelude, the turn, ``gh pr create`` and the bind."""
+    """The no-PR path: prelude, ``gh pr create``, the bind and the turn."""
     stopped = _create_prelude(run, state)
     if stopped is not None:
         return stopped
-    doc = _document(run, state, scratch)
-    if isinstance(doc, FinalizeBlock):
-        return run.blocked(doc, state, STAGE4B_PR_CREATE)
-    if state.override_json is not None:
-        state.override_section = doc.override_section or state.override_json
+    # The turn has not run: the placeholder carries the override as recorded.
+    state.override_section = state.override_json
     body_file = scratch / _BODY_NAME
     body_file.write_text(
-        _pr_body(doc, state, run.worktree, monitor_opt_in=run.review_monitor_opt_in),
+        _pr_body(state, run.worktree, monitor_opt_in=run.review_monitor_opt_in),
         encoding="utf-8",
     )
     created = create_pr_for(
         run.worktree,
         base=run.base_branch,
         branch=state.branch,
-        title=compose_pr_title(doc.pr_title, run.task.ticket_id),
+        title=_create_title(run, state),
         body_file=body_file,
     )
     if isinstance(created, FinalizeBlock):
         return run.blocked(created, state, STAGE4B_PR_CREATE)
+    run.hold_unarmed(*created)
     bound = _bind(run, state, created[0], created[1], require_head=True)
     if isinstance(bound, FinalizeBlock):
         return run.blocked(bound, state, STAGE5_POST_CREATE)
-    if state.deferred:
-        parked = _deferred_park(run, state, bound)
-        if parked is not None:
-            return run.blocked(parked, state, STAGE5_POST_CREATE)
-    return _arm_and_ship(run, state, bound, scratch, created=True)
+    block = describe(run, state, bound, scratch, apply_text=True)
+    if block is None and state.deferred:
+        block = _deferred_park(run, state, bound)
+        if block is not None:
+            apply_before_park(run, state, bound, scratch, created=True)
+    if block is not None:
+        return run.blocked(block, state, STAGE5_POST_CREATE)
+    return _arm_and_ship(
+        run, state, bound, scratch, created=True, resolve_conflicts=True
+    )
 
 
-def _override_turn(run: _Run, state: _State, scratch: Path) -> FinalizeBlock | None:
-    """Reuse path, overridden only: the turn that writes the override section.
+def _describe_reused(
+    run: _Run, state: _State, bound: BoundPr, scratch: Path
+) -> tuple[bool, FinalizeBlock | None]:
+    """The reuse path's probe and turn: ``(description was pending, block)``.
 
-    Step 4d writes it into the PR body with the other cw-written sections.
+    A pending description means an earlier run created the PR and its turn did not
+    finish, so this run completes the create: a base conflict is left to the
+    mergeability step, which may resolve it. Otherwise the PR's text is not cw's,
+    and only an overridden run has a turn.
     """
-    doc = _document(run, state, scratch)
-    if isinstance(doc, FinalizeBlock):
-        return doc
-    state.override_section = doc.override_section or state.override_json
-    return None
-
-
-def _reuse(run: _Run, state: _State, bound: BoundPr, scratch: Path) -> Payload:
-    """The OPEN-PR path: gates, probe, override turn, then Step 4d and the arm."""
-    block = _gates(run, state, "reuse", pr=bound)
-    if block is None:
+    current, _head = read_pr_body_and_head(bound.url, cwd=run.worktree)
+    if current is None:
+        return False, FinalizeBlock(
+            OPERATOR_UNAVAILABLE,
+            "could not read the PR body, so cw cannot tell whether its description "
+            "is pending",
+            retry_eligible=True,
+        )
+    pending = has_pending_description(current)
+    if pending:
+        run.hold_unarmed(bound.number, bound.url)
+    else:
         block, friction = probe_default(
             run.worktree, base_branch=run.base_branch, pr_exists=True
         )
         state.friction.extend(friction)
         if block is not None:
-            block = _with_conflict_info(run, block, bound)
-    if block is None and state.override_json is not None:
-        block = _override_turn(run, state, scratch)
+            return False, _with_conflict_info(run, block, bound)
+    if pending or state.override_json is not None:
+        return pending, describe(run, state, bound, scratch, apply_text=pending)
+    note_link_not_posted(run, bound, _LINK_UNRECORDED)
+    return False, None
+
+
+def _reuse(run: _Run, state: _State, bound: BoundPr, scratch: Path) -> Payload:
+    """The OPEN-PR path: gates, probe or turn, then Step 4d and the arm."""
+    pending = False
+    block = _gates(run, state, "reuse", pr=bound)
+    if block is None:
+        pending, block = _describe_reused(run, state, bound, scratch)
     if block is None:
         # A hold left by a headless create must not strand this pass's arm.
         block = release_ci_hold(
             run.worktree, ci_pr_info(_ci_context(run, state, bound)), head=state.head
         )
+        if block is not None:
+            apply_before_park(run, state, bound, scratch, created=False)
     if block is not None:
         return run.blocked(block, state, STAGE5_POST_CREATE)
-    return _arm_and_ship(run, state, bound, scratch, created=False)
+    return _arm_and_ship(
+        run, state, bound, scratch, created=False, resolve_conflicts=pending
+    )
 
 
 def _found(run: _Run, state: _State, found: DetectedPr, scratch: Path) -> Payload:
@@ -554,6 +571,7 @@ def _found(run: _Run, state: _State, found: DetectedPr, scratch: Path) -> Payloa
     if isinstance(bound, FinalizeBlock):
         return run.blocked(bound, state, STAGE5_POST_CREATE)
     if merged:
+        note_link_not_posted(run, bound, _LINK_MERGED)
         return _shipped(run, state, bound, auto_merge=True)
     park = _fence(run, state)
     if park is not None:
@@ -607,15 +625,23 @@ def _finalize(run: _Run, scratch: Path) -> Payload:
     return _create(run, state, scratch)
 
 
+def _stamped(run: _Run, payload: Payload) -> Payload:
+    """*payload* with the turn's post report (``pr_info`` is not a result field)."""
+    rest = {key: value for key, value in payload.items() if key != "pr_info"}
+    result = run.posts.stamp(AutoDevResult.model_validate(rest))
+    kept = {"pr_info": payload["pr_info"]} if "pr_info" in payload else {}
+    return {**result.model_dump(mode="json"), **kept}
+
+
 def _execute(run: _Run) -> None:
-    """Run the flow, complete through the door, post the link, then complete."""
+    """Run the flow, complete through the door, then report the completion."""
     scratch = _codex_scratch_dir(uuid.uuid4().hex)
     scratch.mkdir(parents=True, exist_ok=True)
     try:
         payload = _finalize(run, scratch)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    payload = with_usage_friction(payload, run.usage)
+    payload = with_usage_friction(_stamped(run, payload), run.usage)
     try:
         complete_session_through_door(run.sid, payload, usage=run.usage)
     except STAGE_FAULTS:
@@ -628,16 +654,6 @@ def _execute(run: _Run) -> None:
             exc_info=True,
         )
         complete_session_through_door(run.sid, payload, usage=run.usage)
-    pr = payload.get("pr")
-    if payload.get("status") == "shipped" and isinstance(pr, dict):
-        post_pr_link_comment(
-            task=run.task,
-            client=run.client,
-            worktree=run.worktree,
-            sid=run.sid,
-            pr_url=str(pr.get("url")),
-            plan_source=str(payload.get("plan_source")),
-        )
     flush_late_usage(run.sid, run.usage)
     record_event_best_effort(
         OrchestratorEventType.SESSION_COMPLETED,
@@ -690,6 +706,8 @@ def run_finalize_stage_and_complete(
         stage_reached=STAGE4A_MERGE_GATE,
         body=lambda: _execute(run),
         usage=usage,
+        decorate=run.posts.stamp,
+        extras=run.unarmed_extras,
     )
 
 

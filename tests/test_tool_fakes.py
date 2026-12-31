@@ -32,6 +32,7 @@ from tests._shared.source_scan import mentions_identifier
 from tests._tool_fakes import (
     ARM_VIEW_ARMED,
     ARM_VIEW_OPEN,
+    FINALIZE_COMMENT_ID,
     GH_UNAUTHENTICATED,
     AbsentToolCli,
     FakeCwCli,
@@ -39,6 +40,7 @@ from tests._tool_fakes import (
     FakeGhCli,
     FakeGhComment,
     FakePostCommentGh,
+    FinalizeGhCli,
     GhReply,
     ReadyGh,
     RecordingShim,
@@ -50,6 +52,7 @@ from tests._tool_fakes import (
     fake_opencode_cli,
     fake_pre_commit_cli,
     fake_uv_cli,
+    finalize_describe_reply,
     finalize_document,
     finalize_turn_result,
     gh_calls,
@@ -116,6 +119,8 @@ _SHARED_NAMES = frozenset(
         "codex_usage_stdout",
         "finalize_document",
         "finalize_turn_result",
+        "finalize_describe_reply",
+        "FinalizeGhCli",
         "stub_prep_pr_finalize",
         "stub_cw_cli",
         "stub_uv_by_cwd",
@@ -736,6 +741,8 @@ class TestNoPrivateDuplicate:
             "codex_usage_stdout",
             "finalize_document",
             "finalize_turn_result",
+            "finalize_describe_reply",
+            "FinalizeGhCli",
             "stub_prep_pr_finalize",
             "stub_cw_cli",
         } <= defined
@@ -1015,19 +1022,19 @@ class TestScriptedCodexRunner:
 class TestFinalizeFakes:
     """The codex FINALIZE executor's shared fakes (#3062)."""
 
-    _FIELDS = ("pr_title", "pr_body", "override_section")
+    _FIELDS = ("posted_comment_ids", "post_failure_reason", "status", "blocker")
 
-    def test_finalize_document_is_the_strict_three_field_object(self) -> None:
+    def test_finalize_document_is_the_strict_four_field_report(self) -> None:
         doc = json.loads(finalize_document())
 
         assert tuple(doc) == self._FIELDS
-        assert doc["pr_title"]
+        assert doc["posted_comment_ids"] == [FINALIZE_COMMENT_ID]
         assert FinalizeTurnDocument.model_validate_json(finalize_document())
 
     def test_finalize_document_overrides_replace_and_extend(self) -> None:
-        doc = json.loads(finalize_document(pr_title="t", extra="x"))
+        doc = json.loads(finalize_document(status="blocked", extra="x"))
 
-        assert doc["pr_title"] == "t"
+        assert doc["status"] == "blocked"
         assert doc["extra"] == "x"
 
     def test_finalize_turn_result_defaults_to_the_default_document(self) -> None:
@@ -1043,6 +1050,44 @@ class TestFinalizeFakes:
 
         assert (result.returncode, result.stderr) == (2, "boom")
         assert result.output_file_content == "{}"
+
+    def test_finalize_describe_reply_writes_only_the_given_files(
+        self, tmp_path: Path
+    ) -> None:
+        reply = finalize_describe_reply(title="t", body=None, override="o")
+
+        result = reply.play(tmp_path)
+
+        assert result.output_file_content == finalize_document()
+        written = {p.name: p.read_text() for p in (tmp_path / ".cw").iterdir()}
+        assert written == {"finalize-pr-title.txt": "t", "finalize-override.md": "o"}
+
+    def test_finalize_gh_reads_back_the_body_cw_wrote(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gh = FinalizeGhCli(body="first", head="h")
+        gh.install(monkeypatch)
+        view = ["gh", "pr", "view", "u", "--json", "body,headRefOid"]
+        body = tmp_path / "b.md"
+
+        def _read() -> object:
+            done = subprocess.run(view, capture_output=True, text=True, check=False)
+            return json.loads(done.stdout)["body"]
+
+        def _write(verb: str, text: str) -> None:
+            body.write_text(text, encoding="utf-8")
+            subprocess.run(["gh", "pr", verb, "--body-file", str(body)], check=False)
+
+        assert _read() == "first"
+        gh.reply("pr", "create").reply("pr", "edit", returncode=1)
+        _write("create", "created")
+        _write("edit", "refused")
+        assert _read() == "created"
+        gh.reply("pr", "edit")
+        _write("edit", "edited")
+        assert _read() == "edited"
+        gh.reply("pr", "view", "u", stdout='{"body": "scripted"}')
+        assert _read() == "scripted"
 
     def test_stub_prep_pr_finalize_exits_scripted_codes_and_logs_calls(
         self, tmp_path: Path

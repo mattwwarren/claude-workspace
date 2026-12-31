@@ -1,9 +1,10 @@
 """Pins for the codex IMPL and FINALIZE run-module splits (#4174).
 
 ``cw.codex_impl._run`` was split into ``_pre_turn`` and ``_post_turn``, and the
-ship tail of ``cw.codex_finalize._run`` moved to ``_ship``. Tests patch the
-names below by module path, and a patch is only meaningful on the module whose
-function bodies read the name. ``monkeypatch.setattr`` and ``mock.patch`` fail
+ship tail of ``cw.codex_finalize._run`` moved to ``_ship``; its turn moved to
+``_describe`` (#4604). Tests patch the names below by module path, and a patch is
+only meaningful on the module whose function bodies read the name.
+``monkeypatch.setattr`` and ``mock.patch`` fail
 loudly on a missing attribute, but a name bound in two modules lets a patch on
 the wrong one pass silently. These pins fail when a name gains or loses a
 reader, so a stale patch target cannot go vacuous unnoticed.
@@ -59,10 +60,10 @@ _LOOKUP_SITES: Final[dict[str, dict[str, frozenset[str]]]] = {
     },
     _FINALIZE: {
         "git_facts": frozenset({"_run"}),
-        "command_docs_root": frozenset({"_run"}),
-        "render_finalize_prompt": frozenset({"_run"}),
+        "command_docs_root": frozenset({"_describe"}),
+        "render_finalize_prompt": frozenset({"_describe"}),
+        "record_pr_link_posted": frozenset({"_describe"}),
         "complete_session_through_door": frozenset({"_run"}),
-        "post_pr_link_comment": frozenset({"_run"}),
         "detect_branch_pr": frozenset({"_run"}),
         "run_merge_gate": frozenset({"_run"}),
         "probe_default": frozenset({"_run"}),
@@ -87,6 +88,7 @@ _NO_RUNTIME_RUN_IMPORT: Final = (
     "cw.codex_impl._post",
     "cw.codex_impl._type_gate",
     "cw.codex_impl._gate_repair",
+    "cw.codex_finalize._describe",
     "cw.codex_finalize._ship",
 )
 
@@ -94,6 +96,7 @@ _NO_RUNTIME_RUN_IMPORT: Final = (
 _NEW_MODULES: Final = (
     "cw.codex_impl._pre_turn",
     "cw.codex_impl._post_turn",
+    "cw.codex_finalize._describe",
     "cw.codex_finalize._ship",
 )
 

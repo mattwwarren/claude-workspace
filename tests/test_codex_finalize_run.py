@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,11 +21,11 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from cw import codex_stage_completion
 from cw.auto_dev_result import AutoDevResult
 from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_finalize_stage
 from cw.codex_finalize import _run
-from cw.codex_finalize._prompt import render_finalize_prompt
 from cw.codex_finalize._ship import _context
 from cw.codex_review import _CODEX_FINALIZE_BLOCKED_NEXT_ACTIONS
 from cw.codex_runner import CodexRunResult
@@ -37,27 +38,21 @@ from cw.models import (
     ClientConfig,
     OrchestratorEventType,
     QueueItemStatus,
-    Stage,
     StageExecutorConfig,
 )
 from cw.models.client import ReviewConfig
 from cw.models.orchestrator_config.stage import ModelPrice
-from cw.models.posted_comment import ClaimedComment
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
-from cw.posted_comments import CLAIMED_COMMENT_LABEL
 from cw.stage_verification import finalize_changelog_repair as repair
 from cw.stage_verification.finalize_arm import FREEZE_PREFIX
 from cw.stage_verification.finalize_changelog_repair import MergeabilityOutcome
 from cw.stage_verification.finalize_ci_evidence import CiContext
 from cw.stage_verification.finalize_pr import push_ahead
 from cw.stage_verification.finalize_result import (
+    DESCRIPTION_PENDING_MARKER,
     REVIEW_MONITOR_EXCLUDE_MARKER,
     with_review_monitor_exclusion,
 )
-from cw.ticket_snapshot import normalize_ticket_id, write_snapshot
-from cw.tracker import TRACKER_LINEAR
-from cw.tracker_io._prompt import REFRESH_TURN_MARKER
-from tests._backend_mcp_helpers import codex_tracker_client, stage_mcp_config
 from tests._codex_review_helpers import (
     fresh_finalize_repo,
     install_home_prep_pr_state,
@@ -65,38 +60,30 @@ from tests._codex_review_helpers import (
     seed_codex_finalize_run,
 )
 from tests._shared.base_branch_builders import ROW_BASE, push_epic_base
-from tests._shared.bindings_builders import bindings_linear_mcp
-from tests._shared.cli_preflight import _write_tracker_config
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.git_repos import commit_tracked_file, git_in
-from tests._shared.outbox_builders import entries_for
 from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
-from tests._shared.ticket_context import (
-    make_comment,
-    make_snapshot,
-    make_snapshot_from,
-)
 from tests._tool_fakes import (
+    FINALIZE_COMMENT_ID,
+    CodexAnswer,
     FakeCwCli,
     FakeGhCli,
+    FinalizeGhCli,
     GhReply,
     ScriptedCodexRunner,
     ScriptStub,
     codex_usage_stdout,
-    finalize_document,
-    finalize_turn_result,
+    finalize_describe_reply,
     signoff_render_echo,
     stdin_contains,
     stub_cw_cli,
     stub_prep_pr_finalize,
-    tracker_io_refresh_result,
 )
 from tests.test_codex_plan_run import SID, TICKET, persisted_result, script_gh
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from tests._backend_mcp_helpers import McpStage
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 
@@ -109,7 +96,6 @@ FINALIZE_TURN = "Codex FINALIZE addendum"
 PLAN = "## Summary\n\nAdd the widget.\n\n**Scope tier:** small\n"
 LARGE_PLAN = PLAN.replace("small", "large")
 TITLE = "Add the widget"
-_SNAPSHOT_BODY = "Authored test ticket body."
 BODY = "## Summary\n\nAdds the widget.\n"
 
 _BLOCKING = GhReply(0, json.dumps({"convergence": "blocking"}), "")
@@ -168,7 +154,7 @@ class Harness:
     worktree: Path
     origin: Path
     runner: ScriptedCodexRunner
-    gh: FakeGhCli
+    gh: FinalizeGhCli
     arm: ScriptStub
     gates: Any
     head: str
@@ -177,6 +163,7 @@ class Harness:
     cw_replies: dict[str, Any] = field(default_factory=dict)
     cw: FakeCwCli = field(default_factory=lambda: FakeCwCli({}))
     order: list[str] = field(default_factory=list)
+    handed: list[dict[str, Any]] = field(default_factory=list)
 
     def set_cw(self, prefix: str, reply: Any) -> Harness:
         """(Re)script one ``cw`` CLI prefix; a list is consumed in order."""
@@ -185,43 +172,84 @@ class Harness:
         return self
 
     def run(self) -> AutoDevResult:
-        if self.client is None:
+        door = "complete_session_through_door"
+
+        def _recording(real: Callable[..., None]) -> Callable[..., None]:
+            def _record(sid: str, payload: dict[str, Any], **kwargs: Any) -> None:
+                self.handed.append(payload)
+                real(sid, payload, **kwargs)
+
+            return _record
+
+        client = (
+            nullcontext()
+            if self.client is None
+            else patch("cw.codex_driver.get_client", return_value=self.client)
+        )
+        # The normal exit and the stage guard's fault exit each hold the name.
+        with (
+            client,
+            patch.object(_run, door, _recording(getattr(_run, door))),
+            patch.object(
+                codex_stage_completion,
+                door,
+                _recording(getattr(codex_stage_completion, door)),
+            ),
+        ):
             run_codex_finalize_stage(
                 ticket_id=TICKET,
                 session_id=SID,
                 wall_clock_budget_seconds=None,
                 runner=self.runner,
             )
-        else:
-            with patch("cw.codex_driver.get_client", return_value=self.client):
-                run_codex_finalize_stage(
-                    ticket_id=TICKET,
-                    session_id=SID,
-                    wall_clock_budget_seconds=None,
-                    runner=self.runner,
-                )
         return persisted_result()
 
     def raw(self) -> dict[str, Any]:
-        """The persisted result as the door stored it (``pr_info`` and all)."""
-        last = load_state().sessions[0].last_result
-        assert last is not None
-        return dict(last)
+        """The last payload handed to the completion door.
+
+        It carries ``pr_info``; the door stores the validated result without it.
+        """
+        return self.handed[-1]
 
     def turn(
         self,
         document: str | None = None,
         *,
+        title: str | None = TITLE,
+        body: str | None = BODY,
+        override: str | None = None,
         result: CodexRunResult | None = None,
+        during: Callable[[], object] | None = None,
     ) -> Harness:
-        """Script the one read-only turn (recorded in :attr:`order`)."""
-        reply = result or finalize_turn_result(document)
+        """Script the one FINALIZE turn (recorded in :attr:`order`).
 
-        def _answer(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+        *result* is a turn that writes no file; *during* runs while it does.
+        """
+        reply = result or finalize_describe_reply(
+            document, title=title, body=body, override=override
+        )
+
+        def _answer(_argv: list[str], _stdin: str | None) -> CodexAnswer:
             self.order.append("turn")
+            if during is not None:
+                during()
             return reply
 
         self.runner.add(stdin_contains(FINALIZE_TURN), _answer)
+        return self
+
+    def reseed(self, **updates: object) -> Harness:
+        """Requeue the row: a fresh session and RUNNING row, no scripted turn.
+
+        The stored link record is not kept; pass ``pr_link_posted_url`` for it.
+        """
+        self.runner = ScriptedCodexRunner()
+        seed_codex_finalize_run(
+            worktree=self.worktree,
+            ticket_id=TICKET,
+            session_id=SID,
+            task_updates={"plan_source": "generated", **updates},
+        )
         return self
 
     @property
@@ -233,6 +261,9 @@ class Harness:
 
     def created(self) -> list[Any]:
         return [r for r in self.gh.records if r.argv[1:3] == ["pr", "create"]]
+
+    def edits(self) -> list[Any]:
+        return [r for r in self.gh.records if r.argv[1:3] == ["pr", "edit"]]
 
     def origin_tip(self) -> str:
         return git_in(self.origin, "rev-parse", BRANCH)
@@ -299,16 +330,6 @@ def _script_default_gh(gh: FakeGhCli, head: str) -> None:
         ),
     )
     gh.reply("pr", "checks", PR_URL, stdout="[]")
-    gh.reply(
-        "pr",
-        "view",
-        PR_URL,
-        "--json",
-        "body,headRefOid",
-        stdout=json.dumps(
-            {"body": with_review_monitor_exclusion(BODY), "headRefOid": head}
-        ),
-    )
 
 
 @pytest.fixture
@@ -327,17 +348,11 @@ def harness(
         gates: tuple[tuple[str, str, float], ...] = (("lint", "true", 5.0),),
         unpushed: int = 0,
         branch: str = BRANCH,
-        seed_snapshot: bool = True,
     ) -> Harness:
         worktree, origin = fresh_finalize_repo(
             make_git_repo, "wt-finalize", branch, unpushed_commits=unpushed
         )
         updates: dict[str, object] = {"plan_source": "generated"}
-        if seed_snapshot:
-            # FINALIZE reads the stage-entry snapshot: seed one the row carries.
-            updates["snapshot_digest"] = write_snapshot(
-                make_snapshot(ticket_id=normalize_ticket_id(TICKET), client="test")
-            )
         if branch != BRANCH:
             updates["branch"] = branch
         updates.update(task_updates or {})
@@ -353,7 +368,8 @@ def harness(
         head = git_in(worktree, "rev-parse", "HEAD")
         stub = install_home_prep_pr_state(tmp_path / "gate-state", *gates)
         arm = stub_prep_pr_finalize(Path.home())
-        gh = FakeGhCli().install(monkeypatch)
+        gh = FinalizeGhCli(body=with_review_monitor_exclusion(BODY), head=head)
+        gh.install(monkeypatch)
         _script_default_gh(gh, head)
         h = Harness(
             worktree=worktree,
@@ -419,6 +435,20 @@ def _assert_nothing_created(h: Harness, tip_before: str | None = None) -> None:
         assert h.origin_tip() == tip_before
 
 
+def _assert_created_unarmed(h: Harness, result: AutoDevResult, reason: str) -> None:
+    """A FINALIZE turn failure: the PR exists, untouched and unarmed (#4604)."""
+    _assert_block(result, reason, stage="stage5_post_create")
+    assert len(h.created()) == 1
+    assert h.edits() == []
+    assert h.arm.calls() == []
+    assert h.raw()["pr_info"] == {
+        "number": PR_NUMBER,
+        "url": PR_URL,
+        "base": "main",
+        "auto_merge": False,
+    }
+
+
 # --- AC1: the create path ------------------------------------------------------
 
 
@@ -427,7 +457,7 @@ def test_a_shipped_result_carries_what_the_red_pr_sweep_selects_on(
 ) -> None:
     """The shipped result carries the PR URL the red-PR sweep reads (#3544)."""
     h = harness()
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     result = h.run()
     assert result.status == "shipped"
     assert _extract_pr_url(h.raw()) == PR_URL
@@ -437,7 +467,7 @@ def test_create_path_creates_arms_through_the_script_and_ships(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     head = h.head
     result = h.run()
     assert result.status == "shipped"
@@ -450,6 +480,8 @@ def test_create_path_creates_arms_through_the_script_and_ships(
     assert result.branch == BRANCH
     assert result.plan_source == "generated"
     assert result.scope.tier == "small"
+    assert result.posted_comment_ids == [FINALIZE_COMMENT_ID]
+    assert result.post_failure_reason is None
     (call,) = h.created()
     assert call.argv[1:] == [
         "pr",
@@ -459,13 +491,19 @@ def test_create_path_creates_arms_through_the_script_and_ships(
         "--head",
         BRANCH,
         "--title",
-        f"{TITLE} (#{TICKET})",
+        f"add feature.py (#{TICKET})",
         "--body-file",
         call.argv[-1],
     ]
     assert "--draft" not in call.argv
     assert call.body_file == (
-        f"Closes #{TICKET}\n\n{REVIEW_MONITOR_EXCLUDE_MARKER}\n\n{BODY}"
+        f"Closes #{TICKET}\n\n{REVIEW_MONITOR_EXCLUDE_MARKER}\n\n"
+        f"{DESCRIPTION_PENDING_MARKER}\n{_run._PENDING_NOTE}\n"
+    )
+    (edit,) = h.edits()
+    assert edit.argv[edit.argv.index("--title") + 1] == f"{TITLE} (#{TICKET})"
+    assert edit.body_file.rstrip() == (
+        f"Closes #{TICKET}\n\n{REVIEW_MONITOR_EXCLUDE_MARKER}\n\n{BODY}".rstrip()
     )
     assert [c[0] for c in h.arm.calls()] == ["check-automerge-allowed", "arm-automerge"]
     assert h.arm.calls()[1][1:] == [
@@ -521,8 +559,8 @@ def test_the_fence_and_the_steps_run_in_the_documented_order_and_the_fence_twice
         "run_finalize_quality_gates",
         "probe_default",
         "push_ahead",
-        "turn",
         "create_pr_for",
+        "turn",
         "run_review_artifacts",
         "run_approval_fence",
         "check_automerge_allowed",
@@ -606,9 +644,9 @@ def test_a_free_text_title_gets_no_ticket_suffix(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
-    h.turn(finalize_document(pr_title="x" * 90))
+    h.turn(title="x" * 90)
     h.run()
-    (call,) = h.created()
+    (call,) = h.edits()
     title = call.argv[call.argv.index("--title") + 1]
     assert len(title) <= 72
     assert title.endswith(f"(#{TICKET})")
@@ -808,7 +846,7 @@ def test_the_reuse_path_with_an_override_edits_the_operator_override_section(
     _override_script(
         0, json.dumps({"status": "overridden", "reason": "operator said so"})
     )
-    h.turn(finalize_document(override_section="## Operator override\n\nWaived: ok.\n"))
+    h.turn(override="## Operator override\n\nWaived: ok.\n")
     result = h.run()
     assert result.status == "shipped"
     assert "must_fix_operator_override" in result.friction_highlights
@@ -818,6 +856,7 @@ def test_the_reuse_path_with_an_override_edits_the_operator_override_section(
     assert edit.body_file is not None
     assert "Waived: ok." in edit.body_file
     assert "old" not in edit.body_file
+    assert "--title" not in edit.argv
     assert h.created() == []
 
 
@@ -826,17 +865,16 @@ def test_the_create_path_with_an_override_puts_the_section_in_the_body(
 ) -> None:
     h = harness()
     _override_script(0, json.dumps({"status": "overridden", "reason": "r"}))
-    h.turn(
-        finalize_document(
-            pr_body=BODY,
-            override_section="## Operator override\n\nWaived: ok.\n",
-        )
-    )
+    h.turn(override="## Operator override\n\nWaived: ok.\n")
     h.run()
     (call,) = h.created()
     assert call.body_file is not None
     assert call.body_file.count("## Operator override") == 1
-    assert "Waived: ok." in call.body_file
+    assert '"reason": "r"' in call.body_file
+    (edit,) = h.edits()
+    assert edit.body_file.count("## Operator override") == 1
+    assert "Waived: ok." in edit.body_file
+    assert '"reason": "r"' not in edit.body_file
 
 
 def test_the_create_path_normalises_a_cased_override_heading(
@@ -844,14 +882,9 @@ def test_the_create_path_normalises_a_cased_override_heading(
 ) -> None:
     h = harness()
     _override_script(0, json.dumps({"status": "overridden", "reason": "r"}))
-    h.turn(
-        finalize_document(
-            pr_body=BODY,
-            override_section="## Operator Override\n\nWaived: ok.\n",
-        )
-    )
+    h.turn(override="## Operator Override\n\nWaived: ok.\n")
     h.run()
-    (call,) = h.created()
+    (call,) = h.edits()
     assert call.body_file is not None
     assert call.body_file.endswith("\n\n## Operator override\n\nWaived: ok.\n")
     assert "## Operator Override" not in call.body_file
@@ -1507,7 +1540,7 @@ def test_an_epic_child_repair_hands_the_repaired_head_to_arm(
 ) -> None:
     """The #3861 repair's new head reaches the arm; its friction reaches the result."""
     h, base = _based(harness, ROW_BASE)
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     # A real, diffable commit (HEAD does not move): Step 4d diffs the repaired head.
     repaired_head = git_in(
         h.worktree, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "repair"
@@ -1553,15 +1586,14 @@ def test_a_missing_document_is_no_result_emitted(
         )
     )
     result = h.run()
-    _assert_block(result, "no_result_emitted", stage="stage4b_pr_create")
-    assert h.created() == []
+    _assert_created_unarmed(h, result, "no_result_emitted")
 
 
 def test_an_empty_title_is_validation_failed(harness: Callable[..., Harness]) -> None:
     h = harness()
-    h.turn(finalize_document(pr_title="  "))
+    h.turn(title="  ")
     result = h.run()
-    _assert_block(result, "validation_failed", stage="stage4b_pr_create")
+    _assert_created_unarmed(h, result, "validation_failed")
 
 
 def test_model_capacity_is_retry_eligible(harness: Callable[..., Harness]) -> None:
@@ -1576,46 +1608,38 @@ def test_model_capacity_is_retry_eligible(harness: Callable[..., Harness]) -> No
     )
     h.turn(result=capacity)
     result = h.run()
-    _assert_block(result, "codex_model_capacity", stage="stage4b_pr_create")
+    _assert_created_unarmed(h, result, "codex_model_capacity")
     assert result.blocker is not None
     assert result.blocker.retry_eligible is True
-    assert h.created() == []
 
 
-def test_a_usage_limit_blocks_before_any_pr_work(
+def test_a_usage_limit_leaves_the_created_pr_unarmed(
     harness: Callable[..., Harness],
 ) -> None:
-    """#4171: retryable ``codex_usage_limit``, codex's message, no PR created."""
+    """#4171: retryable ``codex_usage_limit``, with codex's message."""
     h = harness()
     h.turn(result=usage_limit_result())
     result = h.run()
-    _assert_block(result, "codex_usage_limit", stage="stage4b_pr_create")
+    _assert_created_unarmed(h, result, "codex_usage_limit")
     assert result.blocker is not None
     assert result.blocker.retry_eligible is True
     assert result.blocker.details.startswith(
         f"the FINALIZE turn hit a codex usage limit: {USAGE_LIMIT_MESSAGE}"
     )
-    assert h.created() == []
 
 
-def test_a_turn_that_writes_creates_no_pr_and_is_restored(
+def test_a_turn_that_writes_leaves_the_pr_unarmed_and_is_restored(
     harness: Callable[..., Harness],
 ) -> None:
     """#4249: the FINALIZE turn runs under the ``codex-finalize`` guard."""
     h = harness()
-    reply = finalize_turn_result(finalize_document(pr_title=TITLE, pr_body=BODY))
-
-    def _writes(_argv: list[str], _stdin: str | None) -> CodexRunResult:
-        (h.worktree / "stray.txt").write_text("wrote\n", encoding="utf-8")
-        return reply
-
-    h.runner.add(stdin_contains(FINALIZE_TURN), _writes)
+    stray = h.worktree / "stray.txt"
+    h.turn(during=lambda: stray.write_text("wrote\n", encoding="utf-8"))
     result = h.run()
-    _assert_block(result, "read_only_role_wrote", stage="stage4b_pr_create")
+    _assert_created_unarmed(h, result, "read_only_role_wrote")
     assert result.blocker is not None
     assert result.blocker.retry_eligible is False
-    _assert_nothing_created(h)
-    assert not (h.worktree / "stray.txt").exists()
+    assert not stray.exists()
     [event] = _events([OrchestratorEventType.READ_ONLY_ROLE_REFUSED])
     assert event[1]["role"] == "codex-finalize"
     assert event[1]["client"] == "test"
@@ -1625,7 +1649,7 @@ def test_a_turn_failure_is_codex_error(harness: Callable[..., Harness]) -> None:
     h = harness()
     h.turn(result=CodexRunResult(returncode=2, stdout="", stderr="exploded"))
     result = h.run()
-    _assert_block(result, "codex_error", stage="stage4b_pr_create")
+    _assert_created_unarmed(h, result, "codex_error")
     assert result.blocker is not None
     assert "exploded" in result.blocker.details
 
@@ -1637,7 +1661,7 @@ def test_a_secret_straddling_the_turn_failure_cut_never_reaches_the_details(
     h = harness()
     h.turn(result=CodexRunResult(returncode=2, stdout="", stderr=secret))
     result = h.run()
-    _assert_block(result, "codex_error", stage="stage4b_pr_create")
+    _assert_created_unarmed(h, result, "codex_error")
     assert result.blocker is not None
     assert CUT_LEAK_MARKER not in result.blocker.details
     assert marker in result.blocker.details
@@ -1647,11 +1671,10 @@ def test_docs_root_missing_blocks_plan_missing_context(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
-    with patch("cw.codex_finalize._run.command_docs_root", return_value=None):
+    with patch("cw.codex_finalize._describe.command_docs_root", return_value=None):
         result = h.run()
-    _assert_block(result, "plan_missing_context", stage="stage4b_pr_create")
+    _assert_created_unarmed(h, result, "plan_missing_context")
     assert h.runner.calls == []
-    assert h.created() == []
 
 
 def test_a_render_error_is_plan_missing_context(
@@ -1661,11 +1684,11 @@ def test_a_render_error_is_plan_missing_context(
 
     h = harness()
     with patch(
-        "cw.codex_finalize._run.render_finalize_prompt",
+        "cw.codex_finalize._describe.render_finalize_prompt",
         side_effect=RenderError("bad doc"),
     ):
         result = h.run()
-    _assert_block(result, "plan_missing_context", stage="stage4b_pr_create")
+    _assert_created_unarmed(h, result, "plan_missing_context")
     assert "bad doc" in str(result.blocker)
     assert h.runner.calls == []
 
@@ -1721,7 +1744,12 @@ def test_an_arm_refusal_blocks_automerge_not_armed_with_pr_info(
     assert result.blocker.retry_eligible is True
     assert "refusing: .github/workflows" in result.blocker.details
     (payload,) = handed
-    assert payload["pr_info"] == {"number": PR_NUMBER, "url": PR_URL}
+    assert payload["pr_info"] == {
+        "number": PR_NUMBER,
+        "url": PR_URL,
+        "base": "main",
+        "auto_merge": False,
+    }
     assert payload["pr"] is None
 
 
@@ -1814,36 +1842,33 @@ def test_an_unarmed_pr_that_cw_claimed_armed_becomes_blocked(
 
 
 @pytest.mark.parametrize(
-    ("reply", "needle"),
+    ("reply", "needle", "arm_names"),
     [
         (
             ("pr", "view", PR_URL, "--json", "body,headRefOid"),
             "could not read the PR body",
+            [],
         ),
-        (("pr", "edit"), "could not write the PR body review sections"),
+        (("pr", "edit"), "could not write the PR body review sections", ["ci-hold"]),
     ],
 )
 def test_an_override_edit_failure_blocks_without_arming(
-    harness: Callable[..., Harness], reply: tuple[str, ...], needle: str
+    harness: Callable[..., Harness],
+    reply: tuple[str, ...],
+    needle: str,
+    arm_names: list[str],
 ) -> None:
     h = harness()
     h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("OPEN"))
-    h.gh.reply(
-        "pr",
-        "view",
-        PR_URL,
-        "--json",
-        "body,headRefOid",
-        stdout=json.dumps({"body": "x", "headRefOid": h.head}),
-    )
+    h.gh.body = "x"
     _override_script(0, json.dumps({"status": "overridden"}))
     h.turn()
     h.gh.reply(*reply, returncode=1)
     result = h.run()
     _assert_block(result, "operator_unavailable", stage="stage5_post_create")
     assert needle in str(result.blocker)
-    # The view and the edit run after release_ci_hold, so the release is logged.
-    assert _arm_names(h) == ["ci-hold"]
+    # The body is read before the turn (#4604); the edit runs after release_ci_hold.
+    assert _arm_names(h) == arm_names
 
 
 def test_an_override_turn_failure_on_reuse_blocks(
@@ -1858,61 +1883,6 @@ def test_an_override_turn_failure_on_reuse_blocks(
     assert h.arm.calls() == []
 
 
-# --- AC4: the PR-link comment ---------------------------------------------------
-
-
-def test_the_pr_link_is_enqueued_for_a_github_ticket_after_the_door(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    h.turn()
-    result = h.run()
-    assert result.status == "shipped"
-    assert [r for r in h.gh.records if r.argv[1:3] == ["issue", "comment"]] == []
-    (produced,) = entries_for("test", ticket=TICKET, producer="codex-pr-link")
-    assert PR_URL in "".join(produced.parts)
-    assert comment_events() == []
-
-
-def test_the_comment_is_posted_after_the_session_is_completed(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    h.turn()
-    seen: list[str] = []
-
-    def _watch(*_a: object, **_k: object) -> None:
-        session = load_state().sessions[0]
-        seen.append("persisted" if session.last_result else "pending")
-
-    with patch("cw.codex_finalize._run.post_pr_link_comment", side_effect=_watch):
-        h.run()
-    assert seen == ["persisted"]
-
-
-def test_a_blocked_run_posts_no_comment(harness: Callable[..., Harness]) -> None:
-    h = harness()
-    _override_script(1, "x")
-    h.run()
-    assert [r for r in h.gh.records if r.argv[1:3] == ["issue", "comment"]] == []
-    assert comment_events() == []
-
-
-def test_a_free_text_ticket_skips_the_comment_with_a_reason(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness(task_updates={"plan_source": "free_text"})
-    h.turn()
-    result = h.run()
-    assert result.status == "shipped"
-    assert result.plan_source == "free_text"
-    assert [r for r in h.gh.records if r.argv[1:3] == ["issue", "comment"]] == []
-    (event,) = comment_events()
-    assert event[0] == "review.verdict_comment_skipped"
-    assert event[1]["reason"] == "free_text_ticket"
-    assert event[1]["kind"] == "pr_link"
-
-
 def test_an_absent_plan_source_is_friction_and_the_run_still_ships(
     harness: Callable[..., Harness],
 ) -> None:
@@ -1924,173 +1894,6 @@ def test_an_absent_plan_source_is_friction_and_the_run_still_ships(
     assert any(
         f.startswith("codex_plan_source_none") for f in result.friction_highlights
     )
-
-
-def _linear_client(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worktree: Path, state: McpStage
-) -> ClientConfig:
-    client = codex_tracker_client(tmp_path, {"codex": "linear"})
-    _write_tracker_config(client.workspace_path, TRACKER_LINEAR)
-    stage_mcp_config(monkeypatch, tmp_path, "codex", state)
-    return client.model_copy(update={"name": "test"})
-
-
-def test_a_non_github_tracker_enqueues_the_link_without_a_tracker_io_turn(
-    harness: Callable[..., Harness],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    h = harness()
-    h.client = _linear_client(tmp_path, monkeypatch, h.worktree, "enabled")
-    h.turn()
-    result = h.run()
-    assert result.status == "shipped"
-    assert [r for r in h.gh.records if r.argv[1:3] == ["issue", "comment"]] == []
-    assert h.gh_argvs("issue", "view") == []
-    assert _SNAPSHOT_BODY in str(h.turns[0]["stdin"])
-    (produced,) = entries_for("test", ticket=TICKET, producer="codex-pr-link")
-    assert PR_URL in "".join(produced.parts)
-    assert len(h.runner.calls) == 1
-    assert not [e for e in comment_events() if e[0] == "review.verdict_comment_posted"]
-
-
-def _ticket_kwarg(spy: Mock) -> object:
-    (call,) = spy.call_args_list
-    return call.kwargs["ticket"]
-
-
-@pytest.mark.parametrize("digest", [None, "0" * 64], ids=["no-digest", "untrusted"])
-def test_no_usable_snapshot_continues_with_no_ticket_text_and_never_blocks(
-    harness: Callable[..., Harness], digest: str | None
-) -> None:
-    h = harness(seed_snapshot=False, task_updates={"snapshot_digest": digest})
-    h.turn()
-    with patch(
-        "cw.codex_finalize._run.render_finalize_prompt",
-        wraps=render_finalize_prompt,
-    ) as spy:
-        result = h.run()
-    assert result.status == "shipped"
-    assert _ticket_kwarg(spy) is None
-    assert _SNAPSHOT_BODY not in str(h.turns[0]["stdin"])
-    degraded = _events([OrchestratorEventType.TICKET_SNAPSHOT_DEGRADED])
-    assert [e[1]["kind"] for e in degraded] == ["read_untrusted"]
-    assert degraded[0][1]["stage"] == "finalize"
-
-
-def test_a_failed_refresh_continues_on_the_last_snapshot_with_one_degraded_event(
-    harness: Callable[..., Harness], tmp_path: Path
-) -> None:
-    h = harness()
-    client = codex_tracker_client(tmp_path, None)
-    _write_tracker_config(client.workspace_path, "github-issues")
-    h.client = client.model_copy(update={"name": "test"})
-    h.turn()
-    result = h.run()
-    assert result.status == "shipped"
-    assert _SNAPSHOT_BODY in str(h.turns[0]["stdin"])
-    (degraded,) = _events([OrchestratorEventType.TICKET_SNAPSHOT_DEGRADED])
-    assert degraded[1]["kind"] == "refresh_failed"
-    assert degraded[1]["reason"] == "gh_failed"
-
-
-def _courier_client(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: McpStage = "enabled"
-) -> ClientConfig:
-    """A Linear client with a codex MCP binding and one operator id (#3760)."""
-    client = codex_tracker_client(tmp_path, None)
-    _write_tracker_config(client.workspace_path, TRACKER_LINEAR)
-    stage_mcp_config(monkeypatch, tmp_path, "codex", state)
-    return client.model_copy(
-        update={
-            "name": "test",
-            "bindings": bindings_linear_mcp(operator_ids=["operator-1"]),
-        }
-    )
-
-
-def _refresh_reply(**kwargs: Any) -> CodexRunResult:
-    return CodexRunResult(
-        0, "", "", output_file_content=tracker_io_refresh_result(**kwargs)
-    )
-
-
-def _refresh_calls(h: Harness) -> list[dict[str, object]]:
-    return [c for c in h.runner.calls if REFRESH_TURN_MARKER in str(c["stdin"])]
-
-
-def _argv_of(call: dict[str, object]) -> list[str]:
-    argv = call["argv"]
-    assert isinstance(argv, list)
-    return [str(a) for a in argv]
-
-
-@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
-def test_an_mcp_finalize_refreshes_through_a_courier_turn_before_the_finalize_turn(
-    harness: Callable[..., Harness],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    h = harness()
-    h.client = _courier_client(tmp_path, monkeypatch)
-    h.turn()
-    h.runner.add(
-        stdin_contains(REFRESH_TURN_MARKER), _refresh_reply(body="COURIER-BODY-3760")
-    )
-
-    result = h.run()
-
-    assert result.status == "shipped"
-    (refresh,) = _refresh_calls(h)
-    (turn,) = h.turns
-    assert h.runner.calls.index(refresh) < h.runner.calls.index(turn)
-    assert "COURIER-BODY-3760" in str(turn["stdin"])
-    assert _events([OrchestratorEventType.TICKET_SNAPSHOT_DEGRADED]) == []
-
-
-@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
-def test_the_finalize_refresh_does_not_depend_on_the_stage_having_the_tracker_mcp(
-    harness: Callable[..., Harness],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    h = harness()
-    h.client = _courier_client(tmp_path, monkeypatch)
-    h.turn()
-    h.runner.add(stdin_contains(REFRESH_TURN_MARKER), _refresh_reply())
-
-    h.run()
-
-    (refresh,) = _refresh_calls(h)
-    (turn,) = h.turns
-    assert 'mcp_servers.linear.enabled_tools=["get_issue","list_comments"]' in _argv_of(
-        refresh
-    )
-    assert not any("mcp_servers" in arg for arg in _argv_of(turn))
-
-
-@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
-def test_a_failed_courier_refresh_finalizes_on_the_last_snapshot(
-    harness: Callable[..., Harness],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    h = harness()
-    h.client = _courier_client(tmp_path, monkeypatch)
-    h.turn()
-    h.runner.add(
-        stdin_contains(REFRESH_TURN_MARKER),
-        CodexRunResult(0, "", "", output_file_content=None, timed_out=True),
-    )
-
-    result = h.run()
-
-    assert result.status == "shipped"
-    assert _SNAPSHOT_BODY in str(h.turns[0]["stdin"])
-    (degraded,) = _events([OrchestratorEventType.TICKET_SNAPSHOT_DEGRADED])
-    assert degraded[1]["kind"] == "refresh_failed"
-    assert degraded[1]["reason"] == "turn_failed"
-    assert degraded[1]["stage"] == "finalize"
 
 
 # --- the door and the guard -----------------------------------------------------
@@ -2190,11 +1993,15 @@ def test_recorded_usage_is_persisted_for_the_finalize_turn(
 ) -> None:
     """#3063: the FINALIZE turn records under the configured model and prices it."""
     h = harness()
+    described = finalize_describe_reply(title=TITLE, body=BODY)
     reply = replace(
-        finalize_turn_result(finalize_document(pr_title=TITLE, pr_body=BODY)),
-        stdout=codex_usage_stdout(input_tokens=1000, output_tokens=100),
+        described,
+        result=replace(
+            described.result,
+            stdout=codex_usage_stdout(input_tokens=1000, output_tokens=100),
+        ),
     )
-    h.turn(result=reply)
+    h.runner.add(stdin_contains(FINALIZE_TURN), reply)
     config = StageExecutorConfig(
         backend="codex", model="gpt-x", model_prices={"gpt-x": _PRICE}
     )
@@ -2217,7 +2024,7 @@ def test_a_finalize_turn_without_usage_is_unavailable_with_a_friction_token(
     harness: Callable[..., Harness], caplog: pytest.LogCaptureFixture
 ) -> None:
     h = harness()
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     with caplog.at_level("WARNING", logger="cw.codex_usage"):
         result = h.run()
 
@@ -2247,18 +2054,7 @@ def _gates_ran(tmp_path: Path) -> list[str]:
 
 def _run_handing(h: Harness) -> tuple[AutoDevResult, dict[str, Any]]:
     """Run, also returning the payload handed to the door (it carries ``pr_info``)."""
-    from cw.codex_stage_completion import complete_session_through_door as real
-
-    handed: list[dict[str, Any]] = []
-
-    def _spy(sid: str, payload: dict[str, Any], **kwargs: Any) -> None:
-        handed.append(payload)
-        real(sid, payload, **kwargs)
-
-    with patch("cw.codex_finalize._run.complete_session_through_door", _spy):
-        result = h.run()
-    (payload,) = handed
-    return result, payload
+    return h.run(), h.raw()
 
 
 def _arm_names(h: Harness) -> list[str]:
@@ -2290,7 +2086,7 @@ def test_a_deferred_gate_creates_the_pr_unarmed_and_parks(
 ) -> None:
     h = harness(gates=_logged_gate(tmp_path, "lint")).trace()
     h.gates.defer(("lint", ("ci-lint",)))
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     result, payload = _run_handing(h)
     _assert_block(
         result,
@@ -2321,8 +2117,8 @@ def test_a_deferred_gate_creates_the_pr_unarmed_and_parks(
         "run_finalize_quality_gates",
         "probe_default",
         "push_ahead",
-        "turn",
         "create_pr_for",
+        "turn",
     ]
     mergeability = h.gh_argvs(
         "pr", "view", PR_URL, "--json", "mergeable,mergeStateStatus"
@@ -2336,7 +2132,7 @@ def test_a_deferred_gate_required_on_the_base_releases_the_hold_and_arms(
     h = harness(gates=_logged_gate(tmp_path, "lint", "fmt"))
     h.gates.defer(("lint", ("ci-lint",)))
     h.gates.reuse_plan(required=(("lint", ("ci-lint",)),), pending=("lint",))
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     result = h.run()
     assert result.status == "shipped"
     assert result.pr is not None
@@ -2436,7 +2232,7 @@ def test_a_create_without_a_map_behaves_exactly_as_before(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
     h = harness(gates=_logged_gate(tmp_path, "lint"))
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     result = h.run()
     assert result.status == "shipped"
     assert result.pr is not None
@@ -2699,7 +2495,7 @@ def test_a_create_on_required_checks_re_arms_a_moved_head_without_re_reading(
     h = harness(gates=_logged_gate(tmp_path, "lint"))
     h.gates.defer(*_LINT)
     h.gates.reuse_plan(required=_LINT, pending=("lint",))
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     _refuse_then_move(h, lambda: None)
     result = h.run()
     assert result.status == "shipped"
@@ -2755,7 +2551,7 @@ def test_the_create_path_targets_the_rows_base_throughout(
     harness: Callable[..., Harness], row_base: str | None
 ) -> None:
     h, base = _based(harness, row_base)
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     facts, gate, probe, gates = (
         _spy(h, "git_facts"),
         _spy(h, "run_merge_gate"),
@@ -2851,25 +2647,3 @@ def test_an_inventory_without_base_ref_name_fails_closed(
     assert result.blocker is not None
     assert "open-PR inventory failed" in result.blocker.details
     assert h.created() == []
-
-
-def test_the_ticket_text_labels_a_claimed_comment(
-    harness: Callable[..., Harness],
-) -> None:
-    """#4598: the row's reported ids reach the FINALIZE prompt."""
-    comment_id = "IC_kwDORXDxKc8AAAAB5JTa6A"
-    digest = write_snapshot(
-        make_snapshot_from(
-            [make_comment(comment_id, body="ship it")],
-            ticket_id=normalize_ticket_id(TICKET),
-            client="test",
-        )
-    )
-    claim = ClaimedComment(comment_id=comment_id, session_id="s-0", stage=Stage.REVIEW)
-    h = harness(
-        seed_snapshot=False,
-        task_updates={"snapshot_digest": digest, "posted_comments": [claim]},
-    )
-    h.turn()
-    h.run()
-    assert f"ship it\n\n{CLAIMED_COMMENT_LABEL}\n" in str(h.turns[0]["stdin"])

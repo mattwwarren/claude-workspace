@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from cw.changelog_sync import ChangelogSync, SyncState
+from cw.codex_runner import CodexRunResult
 from cw.stage_verification import finalize_changelog_repair as repair
 from cw.stage_verification import finalize_conflict_resolve as resolve
 from cw.stage_verification.finalize_arm import (
@@ -32,7 +33,7 @@ from cw.stage_verification.finalize_result import (
     AUTOMERGE_NOT_ARMED,
     MERGE_CONFLICT_POST_PUSH,
     FinalizeBlock,
-    with_review_monitor_exclusion,
+    has_pending_description,
 )
 from tests._codex_review_helpers import (
     install_home_prep_pr_state,
@@ -50,16 +51,12 @@ from tests._shared.git_repos import (
 from tests._shared.scope_grant_builders import install_real_guard_script
 from tests._tool_fakes import (
     GhReply,
-    finalize_turn_result,
-    stdin_contains,
     stub_prep_pr_finalize,
 )
 from tests.test_codex_finalize_run import (
     _CLEAN,
     _PARK_MISSING,
-    BODY,
     BRANCH,
-    FINALIZE_TURN,
     LARGE_PLAN,
     PR_NUMBER,
     PR_URL,
@@ -76,8 +73,6 @@ from tests.test_codex_finalize_run import (
 if TYPE_CHECKING:
     from collections.abc import Callable
     from types import ModuleType
-
-    from cw.codex_runner import CodexRunResult
 
 __all__ = ["harness"]
 
@@ -103,16 +98,7 @@ def _script_head(h: Harness, head: str, base: str = "main") -> None:
         _BIND,
         stdout=_view(headRefOid=head, baseRefName=base),
     )
-    h.gh.reply(
-        "pr",
-        "view",
-        PR_URL,
-        "--json",
-        "body,headRefOid",
-        stdout=json.dumps(
-            {"body": with_review_monitor_exclusion(BODY), "headRefOid": head}
-        ),
-    )
+    h.gh.head = head
     h.gh.reply(
         "pr",
         "view",
@@ -151,13 +137,8 @@ def _branch_commit(h: Harness, name: str, content: str) -> None:
 
 def _racing_turn(h: Harness, tmp_path: Path, name: str, theirs: str) -> None:
     """The turn pushes a sibling commit to origin/main, then answers."""
-    reply = finalize_turn_result(None)
-
-    def _answer(_argv: list[str], _stdin: str | None) -> CodexRunResult:
-        push_commit_to_origin(h.origin, "main", tmp_path / "side", name, theirs)
-        return reply
-
-    h.runner.add(stdin_contains(FINALIZE_TURN), _answer)
+    side = tmp_path / "side"
+    h.turn(during=lambda: push_commit_to_origin(h.origin, "main", side, name, theirs))
 
 
 def _logging_gates(tmp_path: Path, command: str = "true") -> Path:
@@ -317,14 +298,12 @@ def test_a_refused_changelog_repair_is_never_followed_by_a_merge(
     log = _logging_gates(tmp_path)
     head, tip = h.local_head(), h.origin_tip()
     # The base moves while the turn runs, so a bare merge would have work to do.
-    reply = finalize_turn_result(None)
-
-    def _answer(_argv: list[str], _stdin: str | None) -> CodexRunResult:
-        side = tmp_path / "side"
-        push_commit_to_origin(h.origin, ROW_BASE, side, "sibling.py", "x = 1\n")
-        return reply
-
-    h.runner.add(stdin_contains(FINALIZE_TURN), _answer)
+    side = tmp_path / "side"
+    h.turn(
+        during=lambda: push_commit_to_origin(
+            h.origin, ROW_BASE, side, "sibling.py", "x = 1\n"
+        )
+    )
     _merge_view(h, "CONFLICTING", "DIRTY")
 
     def _refused(*_a: Any, **_k: Any) -> ChangelogSync:
@@ -413,7 +392,8 @@ def test_a_dirty_reused_pr_makes_no_merge_and_says_so(
     assert result.blocker is not None
     assert result.blocker.reason == MERGE_CONFLICT_POST_PUSH
     assert result.blocker.details.endswith(
-        "; no merge attempted: cw resolves only on a run that created the PR"
+        "; no merge attempted: cw resolves only on a run that created the PR or "
+        "found its description pending"
     )
     assert payload["pr_info"] == _PR_INFO
     assert h.local_head() == head
@@ -513,7 +493,7 @@ def test_a_ready_call_that_does_not_finish_parks_with_auto_merge_false(
     assert "arm-automerge" not in [c[0] for c in h.arm.calls()]
 
 
-def test_an_unreadable_mergeability_view_carries_no_conflict_pr_info(
+def test_an_unreadable_mergeability_view_reports_the_created_pr_unarmed(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
@@ -524,7 +504,40 @@ def test_an_unreadable_mergeability_view_carries_no_conflict_pr_info(
 
     assert result.blocker is not None
     assert result.blocker.reason == "operator_unavailable"
-    assert "pr_info" not in payload
+    assert payload["pr_info"] == _PR_INFO
+
+
+def test_a_requeue_after_a_failed_turn_resolves_a_base_conflict_and_ships(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    """#4604: the requeue completes the create, so the resolver may merge."""
+    install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
+    h = harness()
+    seed_shared_base(h.worktree, BRANCH, _DOC, "base\n")
+    _branch_commit(h, _DOC, "base\nours\n")
+    h.turn(result=CodexRunResult(returncode=2, stdout="", stderr="boom"))
+    assert h.run().status == "blocked"
+    assert has_pending_description(h.gh.body)
+    assert h.arm.calls() == []
+
+    push_commit_to_origin(h.origin, "main", tmp_path / "s", _DOC, "base\ntheirs\n")
+    h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("OPEN"))
+    _merge_view(h, "CONFLICTING", "DIRTY")
+    _publish_rescripts(h)
+    h.reseed().turn()
+
+    result = h.run()
+
+    assert result.status == "shipped"
+    assert len(h.created()) == 1
+    assert resolve.AUTO_RESOLVED_TRAILER in git_in(
+        h.worktree, "log", "-1", "--format=%B"
+    )
+    assert resolve.SEMANTIC_RESOLVED in result.friction_highlights
+    arm_argv = h.arm.calls()[-1]
+    assert arm_argv[0] == "arm-automerge"
+    assert arm_argv[arm_argv.index("--head-sha") + 1] == h.local_head()
+    assert not has_pending_description(h.gh.body)
 
 
 _FREEZE_REFUSAL = f"{FREEZE_PREFIX} the release-cut freeze holds this PR"

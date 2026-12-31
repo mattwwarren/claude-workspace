@@ -28,11 +28,10 @@ from cw.models import (
 )
 from cw.models.orchestrator_config.lane import LaneConfig
 from cw.stage_verification.finalize_result import (
+    DESCRIPTION_PENDING_MARKER,
     REVIEW_MONITOR_EXCLUDE_MARKER,
-    FinalizeTurnDocument,
 )
 from tests import _review_monitor_helpers as helpers
-from tests._tool_fakes import finalize_document
 from tests.test_codex_finalize_run import (
     BODY,
     BRANCH,
@@ -53,6 +52,7 @@ __all__ = ["harness"]
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 
 _MARKER = REVIEW_MONITOR_EXCLUDE_MARKER
+_PLACEHOLDER = f"{DESCRIPTION_PENDING_MARKER}\n{_run._PENDING_NOTE}\n"
 _LANE = "codex-lane"
 _SEARCH = ("gh", "search", "prs")
 _EXCLUDE_LINE = re.compile(rf"^{re.escape(_MARKER)}[ \t\r]*$", re.MULTILINE)
@@ -127,11 +127,12 @@ def test_the_default_create_body_carries_the_marker(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     assert h.run().status == "shipped"
     body = _created_body(h)
-    assert body == f"Closes #{TICKET}\n\n{_MARKER}\n\n{BODY}"
-    assert _edits(h) == []
+    assert body == f"Closes #{TICKET}\n\n{_MARKER}\n\n{_PLACEHOLDER}"
+    (edit,) = _edits(h)
+    assert len(_EXCLUDE_LINE.findall(edit)) == 1
 
 
 def test_a_ci_deferred_park_still_carries_the_marker(
@@ -139,7 +140,7 @@ def test_a_ci_deferred_park_still_carries_the_marker(
 ) -> None:
     h = harness(gates=_logged_gate(tmp_path, "lint"))
     h.gates.defer(("lint", ("ci-lint",)))
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     assert h.run().status == "blocked"
     assert _marked(_created_body(h))
     assert h.arm.calls() == []
@@ -149,22 +150,16 @@ def test_a_non_numeric_ticket_id_still_gets_the_marker() -> None:
     state = SimpleNamespace(
         override_section=None, facts=SimpleNamespace(ticket_id="ENG-7")
     )
-    doc = FinalizeTurnDocument(pr_title="t", pr_body=BODY, override_section="")
-    body = _run._pr_body(
-        doc, cast("Any", state), Path("/nonexistent"), monitor_opt_in=False
-    )
-    assert body == f"{_MARKER}\n\n{BODY}"
+    body = _run._pr_body(cast("Any", state), Path("/nonexistent"), monitor_opt_in=False)
+    assert body == f"{_MARKER}\n\n{_PLACEHOLDER}"
 
 
 def test_the_opt_in_omits_the_marker_from_a_non_numeric_ticket_body() -> None:
     state = SimpleNamespace(
         override_section=None, facts=SimpleNamespace(ticket_id="ENG-7")
     )
-    doc = FinalizeTurnDocument(pr_title="t", pr_body=BODY, override_section="")
-    body = _run._pr_body(
-        doc, cast("Any", state), Path("/nonexistent"), monitor_opt_in=True
-    )
-    assert body == BODY
+    body = _run._pr_body(cast("Any", state), Path("/nonexistent"), monitor_opt_in=True)
+    assert body == _PLACEHOLDER
 
 
 def test_a_client_level_opt_in_omits_the_marker(
@@ -172,9 +167,11 @@ def test_a_client_level_opt_in_omits_the_marker(
 ) -> None:
     h = harness()
     h.client = _client(h, client_opt_in=True)
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     assert h.run().status == "shipped"
-    assert _created_body(h) == f"Closes #{TICKET}\n\n{BODY}"
+    assert _created_body(h) == f"Closes #{TICKET}\n\n{_PLACEHOLDER}"
+    (edit,) = _edits(h)
+    assert not _marked(edit)
 
 
 def test_a_lane_level_opt_in_omits_the_marker(
@@ -182,7 +179,7 @@ def test_a_lane_level_opt_in_omits_the_marker(
 ) -> None:
     h = harness(task_updates={"lane": _LANE})
     h.client = _client(h, lane_opt_in=True)
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     assert h.run().status == "shipped"
     assert not _marked(_created_body(h))
 
@@ -192,7 +189,7 @@ def test_a_lane_finalize_block_replaces_the_clients_opt_in(
 ) -> None:
     h = harness(task_updates={"lane": _LANE})
     h.client = _client(h, client_opt_in=True, lane_opt_in=False)
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     assert h.run().status == "shipped"
     assert _marked(_created_body(h))
 
@@ -238,26 +235,22 @@ def test_an_opted_in_reuse_run_never_removes_a_marker(
     assert _edits(h) == []
 
 
-def test_an_unreadable_body_ships_with_the_unverified_friction(
-    harness: Callable[..., Harness],
+@pytest.mark.parametrize("opt_in", [False, True])
+def test_a_reuse_run_with_an_unreadable_body_blocks_before_the_arm(
+    harness: Callable[..., Harness], opt_in: bool
 ) -> None:
+    """#4604: cw cannot tell whether the description is still pending."""
     h = harness()
+    h.client = _client(h, client_opt_in=opt_in)
     _reuse(h, None)
     result = h.run()
-    assert result.status == "shipped"
-    assert "review_monitor_exclusion_unverified" in result.friction_highlights
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "operator_unavailable"
+    assert result.blocker.retry_eligible is True
+    assert "could not read the PR body" in result.blocker.details
     assert _edits(h) == []
-
-
-def test_an_opted_in_unreadable_body_has_no_unverified_friction(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    h.client = _client(h, client_opt_in=True)
-    _reuse(h, None)
-    result = h.run()
-    assert result.status == "shipped"
-    assert "review_monitor_exclusion_unverified" not in result.friction_highlights
+    assert h.arm.calls() == []
 
 
 def test_a_failed_stamp_edit_blocks_before_the_arm(
@@ -277,34 +270,26 @@ def test_a_failed_stamp_edit_blocks_before_the_arm(
 def test_a_created_run_does_not_stamp_again(
     harness: Callable[..., Harness],
 ) -> None:
-    """The create body already carries the marker, so Step 4d adds no edit."""
+    """The description edit carries the marker once, not a second copy."""
     h = harness()
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
-    # The Step 4d read sees the body the PR was created with.
-    h.gh.reply(
-        "pr",
-        "view",
-        PR_URL,
-        "--json",
-        "body,headRefOid",
-        stdout=json.dumps(
-            {"body": f"Closes #{TICKET}\n\n{_MARKER}\n\n{BODY}", "headRefOid": h.head}
-        ),
-    )
+    h.turn()
     assert h.run().status == "shipped"
-    assert _edits(h) == []
+    (edit,) = _edits(h)
+    assert len(_EXCLUDE_LINE.findall(edit)) == 1
 
 
-def test_a_created_run_with_an_unreadable_body_has_no_unverified_friction(
+def test_a_created_run_with_an_unreadable_body_blocks(
     harness: Callable[..., Harness],
 ) -> None:
-    """The create body carries the marker, so a failed Step 4d read verifies nothing."""
+    """The description cannot be written over a body cw did not read."""
     h = harness()
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     h.gh.reply("pr", "view", PR_URL, "--json", "body,headRefOid", returncode=1)
     result = h.run()
-    assert result.status == "shipped"
-    assert "review_monitor_exclusion_unverified" not in result.friction_highlights
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert "description" in result.blocker.details
+    assert h.arm.calls() == []
     assert _marked(_created_body(h))
 
 
@@ -327,7 +312,7 @@ def test_the_default_created_body_is_excluded_by_discovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     h = harness()
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     assert h.run().status == "shipped"
     result = _discover(monkeypatch, _created_body(h))
     assert result["excluded"] == [9]
@@ -341,7 +326,7 @@ def test_an_opted_in_created_body_is_registered_by_discovery(
 ) -> None:
     h = harness()
     h.client = _client(h, client_opt_in=True)
-    h.turn(finalize_document(pr_title=TITLE, pr_body=BODY))
+    h.turn()
     assert h.run().status == "shipped"
     result = _discover(monkeypatch, _created_body(h))
     assert result["registered"] == [9]
