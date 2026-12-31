@@ -34,6 +34,8 @@ from cw.codex_review._diff import _capture_head_sha
 from cw.codex_review._engine_aggregate import run_codex_aggregator
 from cw.codex_review._engine_completion import run_completion_check
 from cw.codex_review._engine_turn import run_codex_engine_turn
+from cw.codex_review._role_persist import StreamKeepingRunner, persist_turn_stream
+from cw.codex_review._roles import stream_failure_category
 from cw.codex_review._shard_run import ShardedRun
 from cw.codex_review._verdict import (
     make_codex_blocked,
@@ -494,6 +496,31 @@ def _checked_summary(
     return outcome
 
 
+def _keeping_stream[T](
+    outcome: T | _Failure,
+    inputs: EnginePassInputs,
+    role: str,
+    runner: StreamKeepingRunner,
+    *,
+    refused: bool = False,
+) -> T | _Failure:
+    """*outcome*, after a failed turn's event stream was persisted (#4603).
+
+    The blocker details do not change: the bundle path is logged. *refused* is a
+    read-only guard refusal, whose turn itself may have exited cleanly.
+    """
+    if isinstance(outcome, _Failure) and runner.kept is not None:
+        persist_turn_stream(
+            session_id=inputs.session_id,
+            role=role,
+            category="runtime_error"
+            if refused
+            else stream_failure_category(runner.kept.result),
+            turn=runner.kept,
+        )
+    return outcome
+
+
 def _run_aggregation(
     spec: EngineRoundSpec,
     inputs: EnginePassInputs,
@@ -508,9 +535,10 @@ def _run_aggregation(
     non-retryable, with the guard's reason and details. A usage limit (#4171)
     parks it retryable as ``codex_usage_limit``.
     """
+    runner = StreamKeepingRunner(relabeled(inputs.runner, UsageStage.ENGINE_AGGREGATE))
     try:
         failure: SummaryFailure | None = run_codex_aggregator(
-            runner=relabeled(inputs.runner, UsageStage.ENGINE_AGGREGATE),
+            runner=runner,
             worktree=inputs.worktree,
             head_sha=loaded.head,
             aggregation_prompt=manifest.aggregation_prompt
@@ -526,11 +554,11 @@ def _run_aggregation(
             owner=inputs.owner,
         )
     except ReadOnlyTurnRefusedError as exc:
-        return _park(inputs, cycle, exc.reason, exc.details)
+        parked = _park(inputs, cycle, exc.reason, exc.details)
+        return _keeping_stream(parked, inputs, AGGREGATOR_ROLE, runner, refused=True)
     limited = _turn_usage_limit(inputs, cycle, AGGREGATOR_ROLE, failure)
-    if limited is not None:
-        return limited
-    return _checked_summary(spec, inputs, cycle, loaded, failure)
+    outcome = limited or _checked_summary(spec, inputs, cycle, loaded, failure)
+    return _keeping_stream(outcome, inputs, AGGREGATOR_ROLE, runner)
 
 
 def _run_manifest_turns(
@@ -565,9 +593,10 @@ def _run_one_turn(
     claude-native; on the manifest path cw writes the summary, so the same
     failure there is an environment fault and stays non-retryable.
     """
+    runner = StreamKeepingRunner(relabeled(inputs.runner, UsageStage.ENGINE_TURN))
     try:
         failure = run_codex_engine_turn(
-            runner=relabeled(inputs.runner, UsageStage.ENGINE_TURN),
+            runner=runner,
             worktree=inputs.worktree,
             skill_md=loaded.skill_md,
             args_line=loaded.args_line,
@@ -578,11 +607,10 @@ def _run_one_turn(
             owner=inputs.owner,
         )
     except ReadOnlyTurnRefusedError as exc:
-        return _park(inputs, cycle, exc.reason, exc.details)
+        parked = _park(inputs, cycle, exc.reason, exc.details)
+        return _keeping_stream(parked, inputs, ENGINE_TURN_ROLE, runner, refused=True)
     limited = _turn_usage_limit(inputs, cycle, ENGINE_TURN_ROLE, failure)
-    if limited is not None:
-        return limited
-    validated = _checked_summary(
+    checked = limited or _checked_summary(
         spec,
         inputs,
         cycle,
@@ -590,6 +618,7 @@ def _run_one_turn(
         failure,
         also_retryable=frozenset({EngineRoundFailure.ENGINE_NO_SUMMARY}),
     )
+    validated = _keeping_stream(checked, inputs, ENGINE_TURN_ROLE, runner)
     if isinstance(validated, _Failure):
         return validated
     return validated, ShardedRun([], [], {}, [], [])

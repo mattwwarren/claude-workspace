@@ -194,6 +194,14 @@ class CodexRunResult:
     # exits. None when the flag was absent, the file was never written, or
     # it could not be read (issue #1203).
     output_file_content: str | None = None
+    # What a timed-out process had printed when it was killed (#4603), for the
+    # diagnostics only: stdout stays "" so nothing parses a cut-off stream.
+    partial_stdout: str = ""
+
+
+def _partial_text(captured: bytes | None) -> str:
+    """A killed process's captured bytes as text (bytes even in text mode)."""
+    return (captured or b"").decode("utf-8", errors="replace")
 
 
 def _read_output_file(argv: list[str]) -> str | None:
@@ -310,13 +318,17 @@ class RealCodexRunner:
             )
         try:
             stdout, stderr = proc.communicate(input=stdin, timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             proc.kill()
             # __exit__ closes the pipes without reading them (a grandchild may
             # still hold the write ends), then reaps the child.
             with proc:
                 return CodexRunResult(
-                    returncode=-1, stdout="", stderr="", timed_out=True
+                    returncode=-1,
+                    stdout="",
+                    stderr="",
+                    timed_out=True,
+                    partial_stdout=_partial_text(exc.stdout),
                 )
         return CodexRunResult(
             returncode=proc.returncode,

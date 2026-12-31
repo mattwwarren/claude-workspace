@@ -314,6 +314,17 @@ def _process_failure(
     return category, reason, detail
 
 
+def stream_failure_category(result: CodexRunResult) -> ExecutorFailureCategory:
+    """The bundle category of a one-turn round that failed (#4603).
+
+    A turn that exited cleanly failed on what it left behind: no ``-o`` file is
+    ``missing_output``, an unusable one ``schema_mismatch``.
+    """
+    if result.timed_out or result.returncode != 0:
+        return _classify_codex_failure(result)
+    return "missing_output" if result.output_file_content is None else "schema_mismatch"
+
+
 def _process_failure_reason(result: CodexRunResult) -> str:
     """The failure reason of a timed-out or non-zero codex *result*.
 
