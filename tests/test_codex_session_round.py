@@ -568,6 +568,18 @@ class TestTurnFailures:
         if reason == "codex_review_partial":
             assert "gh: 401" in details
 
+    def test_rejects_beside_a_ticket_error_still_block(self, repo: Path) -> None:
+        reply = answer_session_turn(
+            {_CODE: session_doc(_CODE, _invalid_must_fix())},
+            ticket_read_error="gh: 401",
+        )
+
+        ran = _run(repo, reply)
+
+        assert len(ran.run.pre_validation_rejected) == 1
+        reason, _details = _blocker(repo, ran)
+        assert reason == "codex_must_fix_mechanically_rejected"
+
     def test_a_tracked_write_is_refused_and_restored(self, repo: Path) -> None:
         def _reply(argv: list[str], stdin: str | None) -> CodexRunResult:
             (repo / "new.py").write_text("changed\n", encoding="utf-8")
