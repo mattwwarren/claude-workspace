@@ -90,6 +90,8 @@ _ACCESS = (
     "network access",
     "reading and commenting on the ticket",
     "a writable temporary directory",
+    "bindings.tickets.mcp also needs an entry for the confirm harness",
+    "(codex or claude-native)",
 )
 
 needs_codex = pytest.mark.binary_on_path("codex")

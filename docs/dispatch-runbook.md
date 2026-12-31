@@ -2211,6 +2211,10 @@ in `blocker.details` (`cw dev-queue show <T> -c <C>`).
   Claude confirm) must allow subagents, network access, reading and commenting
   on the ticket, and a writable temporary directory. cw passes no sandbox or
   permission flag.
+- On a tracker other than GitHub Issues, a confirm round also needs a
+  `bindings.tickets.mcp` entry for its harness (`codex` or `claude-native`), or
+  the lane needs `codex_review_per_role: true`. With no entry the session is told
+  the tracker is not reachable, whatever the harness allows.
 - A session that times out or exits non-zero loses every reviewer of that round,
   or of that shard when the diff is split. Its event stream is
   `codex-review-session-<category>-<timestamp>-stream.jsonl` in the session's

@@ -1289,6 +1289,10 @@ The configuration of the harness that runs the round (codex, or Claude for a
 Claude confirm) must allow subagents, network access, reading and commenting on
 the ticket, and a writable temporary directory. cw passes no sandbox, approval or
 permission flag. A round that cannot read the ticket fails `plan_missing_context`.
+On a tracker other than GitHub Issues, a confirm round also needs a
+`bindings.tickets.mcp` entry for its harness (`codex` or `claude-native`), or the
+lane needs `codex_review_per_role: true`. With no entry the session is told the
+tracker is not reachable, whatever the harness allows.
 
 A session that fails loses every reviewer of its shard. To keep one call per
 reviewer, with cw posting the verdict of a codex REVIEW run, set the lane key.

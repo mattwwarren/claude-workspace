@@ -95,7 +95,9 @@ CONFIRM_TICKET_ACCESS_HINT: Final = (
     "A confirm session's harness must allow subagents, network access, reading and "
     "commenting on the ticket, and a writable temporary directory; cw passes no "
     "sandbox or permission flag. To run one call per reviewer instead, set "
-    "codex_review_per_role: true on the lane."
+    "codex_review_per_role: true on the lane. On a tracker other than GitHub "
+    "Issues, bindings.tickets.mcp also needs an entry for the confirm harness "
+    "(codex or claude-native), or the lane needs codex_review_per_role: true."
 )
 _MAX_DETAIL_CHARS: Final = 500
 _NO_DOCUMENT: Final = "no document for this role"
