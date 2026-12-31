@@ -20,13 +20,12 @@ The command docs come from cw's own copy via
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Any, Final
 
 from cw.codex_fix_loop.commit import _render_allowed_files
 from cw.codex_impl._result import ImplTurnDocument
 from cw.codex_plan._prompt import _claimed_ids_section, _section
-from cw.codex_post_commands import post_commands
+from cw.codex_post_commands import post_commands, release_lines
 from cw.contract_manifest import render_stage_prompt
 from cw.contract_manifest._render import _STAGE_DOCS
 from cw.models import CODEX_BACKEND, Stage
@@ -161,12 +160,7 @@ def _release_lines(task: TicketTask, worktree: Path) -> list[str]:
     """
     if read_regressed_into_stage(worktree):
         return []
-    return [
-        f"- {release.recipe}, released {release.released_at.isoformat()}, on "
-        f"{json.dumps(release.predicate_snapshot, sort_keys=True)}"
-        for release in task.gate_releases
-        if release.from_stage is Stage.PLAN
-    ]
+    return release_lines(task.gate_releases, from_stage=Stage.PLAN)
 
 
 def _posting_section(

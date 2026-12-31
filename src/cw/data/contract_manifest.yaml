@@ -1496,7 +1496,7 @@ elements:
   finalize.post-ship-pipeline-bookkeeping:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_finalize/_ship.py, symbol: _arm_and_ship}, note: "ship-tail work in _arm_and_ship (review artifacts, arm, verification); PR-link comment: src/cw/codex_finalize/_post.py::post_pr_link_comment; arm-refusal repairs run in _arm_repairing (#3939); cw does not move the shipped ticket's state, by operator ruling (#3938)"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_finalize/_ship.py, symbol: _arm_and_ship}, note: "ship-tail work in _arm_and_ship (review artifacts, arm, verification); the session posts the PR-link comment, in the turn src/cw/codex_finalize/_describe.py::describe runs (#4604); arm-refusal repairs run in _arm_repairing (#3939); cw does not move the shipped ticket's state, by operator ruling (#3938)"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   finalize.gate-ui-evidence:
     cells:
@@ -1536,12 +1536,12 @@ elements:
   finalize.gate-release-mention:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: deferred, ref: {kind: ticket, number: 4604}, note: "cw posts the codex PR-link comment without the release until RFC 0028 P4; the row and context carry it until then"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_finalize/_prompt.py, symbol: render_finalize_posting}, note: "cw puts one line per review release in the Posting section and the turn carries them in its one comment"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   finalize.post-to-linear:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_finalize/_post.py, symbol: post_pr_link_comment}}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_finalize/_describe.py, symbol: describe}}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   finalize.wait-for-ci:
     cells:

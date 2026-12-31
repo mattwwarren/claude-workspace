@@ -1471,32 +1471,14 @@ def test_an_unset_tracker_context_block_is_the_plan_prompts(
     assert block in str(call["stdin"])
 
 
-def test_an_unset_tracker_impl_context_block_reads_through_gh(
-    harness: Callable[..., Harness],
+@pytest.mark.parametrize("stage", [Stage.IMPL, Stage.REVIEW, Stage.FINALIZE])
+def test_an_unset_tracker_context_block_reads_through_gh(
+    harness: Callable[..., Harness], stage: Stage
 ) -> None:
-    """#4602: codex IMPL reads an unset tracker on GitHub, as codex PLAN does."""
-    block = _preflight_context_block(harness(), Stage.IMPL)
+    """#4602-#4604: these turns read an unset tracker on GitHub, as PLAN does."""
+    block = _preflight_context_block(harness(), stage)
     assert block == render_bindings_block(
         Bindings(), BindingsHarness.CODEX, ticket_id=TICKET, unset_reads_gh=True
-    )
-
-
-def test_an_unset_tracker_review_context_block_reads_through_gh(
-    harness: Callable[..., Harness],
-) -> None:
-    """#4603: a codex REVIEW session reads an unset tracker on GitHub too."""
-    block = _preflight_context_block(harness(), Stage.REVIEW)
-    assert block == render_bindings_block(
-        Bindings(), BindingsHarness.CODEX, ticket_id=TICKET, unset_reads_gh=True
-    )
-
-
-def test_an_unset_tracker_finalize_context_block_is_unchanged(
-    harness: Callable[..., Harness],
-) -> None:
-    block = _preflight_context_block(harness(), Stage.FINALIZE)
-    assert block == render_bindings_block(
-        Bindings(), BindingsHarness.CODEX, ticket_id=TICKET
     )
 
 

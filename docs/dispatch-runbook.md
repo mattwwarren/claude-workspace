@@ -6264,11 +6264,11 @@ and whether the pre-flight resolutions marker survives on Linear. The tests
 cover the row-delivered and the comment channel and never assert survival.
 
 **Codex FINALIZE (#3062, RFC 0018 C3).** A lane whose FINALIZE stage resolves
-to `codex` runs `cw codex run --stage finalize`: one `codex exec` turn, told
-not to write (a fixed argv with no `--sandbox`, no knob, no cw timer, ADR-0014) that returns only the
-judgement text (PR title, PR body and the operator override section). The turn
-never edits, stages, commits, pushes or runs `gh`.
-cw does every mechanical or ordering-critical step in Python:
+to `codex` runs `cw codex run --stage finalize`: cw creates the pull request with
+a placeholder description, then runs one `codex exec` turn (a fixed argv with no
+`--sandbox`, no knob, no cw timer, ADR-0014) that describes it and posts its link
+(#4604). The turn changes no tracked file and never commits, pushes or edits the PR.
+See "The FINALIZE turn" below. cw does every mechanical or ordering-critical step in Python:
 
 - **Guards, in order.** The MUST_FIX override check, the tier resolution
   (`scope_tier_unresolvable` when it cannot be resolved), the checked-out
@@ -6286,19 +6286,53 @@ cw does every mechanical or ordering-critical step in Python:
   gate; nothing is pushed), the default-branch merge probe
   (`merge_conflict_post_push`; cw never merges before the push), the push with
   origin verification (`push_auth_failed` or `impl_not_pushed`), `gh pr
-  create`, the mergeability check (with one semantic auto-resolve attempt on
+  create`, the live bind, the FINALIZE turn, the mergeability check (with one semantic auto-resolve attempt on
   a conflict), Step 4d (below), then the arm through `prep_pr_finalize.py` with
   a read-back (`automerge_not_armed`). The reuse path runs the quality gates,
-  then the same live bind, probe, Step 4d, arm and verification. The reuse
-  path never runs the semantic auto-resolve. The turn document has three
-  fields: cw copies the `## Review adjudication` section from
-  `.cw/deferred-findings.md` itself (so a CI-deferred park keeps it in the
-  created body), and the reuse path runs a turn only when a must-fix override
-  needs its section written.
+  then the same live bind, probe, Step 4d, arm and verification. It runs a turn
+  only when the PR's description is still pending or a must-fix override needs its
+  section written. It skips the probe and may run the semantic auto-resolve only
+  when the description is pending. cw copies the `## Review adjudication` section
+  from `.cw/deferred-findings.md` itself, so a CI-deferred park keeps it in the
+  created body.
+- **The FINALIZE turn (#4604).**
+  - *Create.* cw titles the PR with the branch's first `feat(` or `fix(` commit
+    subject, else its first subject. The body carries the line
+    `<!-- cw-finalize: description-pending -->`, a note, and every section cw
+    writes itself.
+  - *Turn.* The session reads the ticket itself, writes
+    `.cw/finalize-pr-title.txt`, `.cw/finalize-pr-body.md` and, on an overridden
+    run, `.cw/finalize-override.md`, then posts one comment whose first line is
+    `PR: <url>`. That comment also names a review approval that a gate recipe
+    released. The codex sandbox must allow writing `.cw/` and a temporary
+    directory, network access, and reading and commenting on the ticket.
+  - *Apply.* cw writes the title and description in one `gh pr edit` at Step 4d, or
+    before it parks on a CI-evidence, mergeability, debt or CI-hold block. It never
+    arms a PR whose description it could not write. On a park, a failed write adds
+    friction `pr_description_not_applied` and the park keeps its own reason.
+  - *Failure.* A failed, refused or blocked turn, or a missing title or
+    description, blocks at `stage5_post_create`. The PR stays open, unarmed and
+    marked pending. `cw dev-queue requeue <T> -c <C> --stage finalize` runs a new
+    turn on the same PR.
+  - *The link.* cw records the posted link on the row (`pr_link_posted_url`) and
+    does not ask for a second comment on the same PR. A failed post never blocks:
+    `post_failure_reason` says why. When the row could not be written, the friction
+    is `pr_link_record_failed` and a later run may post the link again.
+  - *Taking the text over.* Removing the pending line hands both the title and the
+    description to whoever removed it: cw then writes neither, during that run
+    (friction `pr_description_marker_removed`) or later. Set the title as well.
+  - *Unreadable body.* A reuse run that cannot read the PR body blocks
+    `operator_unavailable` (retry-eligible), because it cannot tell whether the
+    description is pending.
+  - *Switching harness.* claude-native and opencode FINALIZE do not know the
+    pending line. Switching a lane's finalize executor while a marked PR is parked
+    can arm the placeholder text. Write the title and description first, then
+    remove the line.
 - **Step 4d (#3543).** After mergeability and before the second fence, cw runs,
   in order: the UI-file diff, `cw review debt file` (the re-file gate), one
   `gh pr view --json body,headRefOid`, the UI-evidence judgement, one
-  `gh pr edit` that writes the adjudication, the operator override and the
+  `gh pr edit` that writes the title and description (when pending), the
+  adjudication, the operator override and the
   `cw review signoff render` result, then `cw review debt link-pr`. A
   re-run over a body that already carries the sections and the review-monitor
   exclude marker (#3940, see "review-monitor and non-Claude lanes" below)
@@ -6340,11 +6374,11 @@ cw does every mechanical or ordering-critical step in Python:
     retryable); a check timeout blocks retryable `operator_unavailable`. An
     unreadable read-back blocks `operator_unavailable`.
   - *Failed body read.* It blocks only when something depends on it: UI files
-    hold the arm (above); a pending adjudication or override write blocks
+    hold the arm (above); a pending description, adjudication or override write blocks
     `operator_unavailable` (retry-eligible, nothing written); when only the
     sign-off is left cw ships with friction
     `friction: review_signoff: skipped_pr_head_unreadable`. A failed write
-    blocks when it carried an adjudication or override section, and is friction
+    blocks when it carried a description, adjudication or override section, and is friction
     (`review_signoff_write_failed`) when only the sign-off differed.
   - *Linear (MCP) lanes.* A codex lane has no agent that can file the payloads
     `cw review debt file` emits for an MCP tracker, so a run with unfiled
@@ -6362,9 +6396,8 @@ cw does every mechanical or ordering-critical step in Python:
     it exits 0, `cw dev-queue requeue <T> -c <C> --stage finalize`.
 - **Result.** cw stamps the sentinel (`stage_reached`, `branch`, `commits`,
   `pr`, `review`, `scope.tier`, `plan_source`), takes `pr.auto_merge` from the
-  verified PR head, never from the model, emits the stage events and posts the
-  PR-link comment (`kind: pr_link`). A failure of either post is friction,
-  not a block.
+  verified PR head, never from the model, and emits the stage events. The turn, not
+  cw, posts the PR-link comment.
 - **After ship (#3544).** The finalize review-findings comment does not apply:
   its only trigger is a `/prep-pr` ship-it BLOCK, which codex FINALIZE never
   runs. Otherwise:
@@ -6390,7 +6423,7 @@ cw does every mechanical or ordering-critical step in Python:
     non-default-base row gets the line but no closure, and
     `pr_is_merged_for_ticket` can still answer "not merged" for it.
   - cw does not move the state of the ticket it ships, on Linear or any other
-    tracker, by operator ruling (#3938). cw posts the PR link; moving the ticket
+    tracker, by operator ruling (#3938). The turn posts the PR link; moving the ticket
     is left to the executing agent or the tracker's own integration.
   - Two known differences, no code change: `s4_pr_created` is emitted at flow
     start, before a PR exists, and there is no explicit "store pipeline state"
@@ -6424,7 +6457,9 @@ cw does every mechanical or ordering-critical step in Python:
 **Codex FINALIZE conflicts, base-state classifier and adopted rows (#3542).**
 Everything below is cw-run Python; no codex turn is launched.
 
-- **Semantic auto-resolve (Step 4c.5).** Only on a run that created the PR,
+- **Semantic auto-resolve (Step 4c.5).** Only on a run that created the PR, or a
+  reuse run that found its description pending (#4604; that run also skips the
+  default-branch probe, so a base conflict reaches this step),
   only when the post-push mergeability check parked
   `merge_conflict_post_push`, and only when the #3861 CHANGELOG-union repair
   did not move HEAD (there is still at most one conflict merge; the #3190
@@ -8186,12 +8221,12 @@ the client's `bindings.tickets` tracker when that binding has `cli: gh`, or
 through one codex courier turn per entry (1 to 3 turns, ADR-0023) when it has a
 codex MCP realization. A `--force` drain clears each unreachable marker and with
 it the episode's gate-record bit.
-Since RFC 0019 O3 (#3707) the codex verdict and PR-link comments enqueue
-under `codex-verdict` and `codex-pr-link`. Since #4603 `codex-verdict` covers a
-per-role or repo-engine review lane and a Claude confirm verdict; a session that
-runs a whole review round posts its own findings. Codex PLAN enqueues nothing since
-#4601, because its turn posts its own comment; a `codex-plan` entry queued before
-then still drains. A non-GitHub entry drains only through a codex MCP realization;
+Since RFC 0019 O3 (#3707) the codex verdict comment enqueues under
+`codex-verdict`. Since #4603 that covers a per-role or repo-engine review lane
+and a Claude confirm verdict; a session that runs a whole review round posts its
+own findings. Codex PLAN enqueues nothing since #4601 and codex FINALIZE nothing
+since #4604, because their turns post their own comments; a `codex-plan` or
+`codex-pr-link` entry queued before then still drains. A non-GitHub entry drains only through a codex MCP realization;
 without one it stays `binding_unreachable`.
 Since RFC 0028 P5 (#4605) `cw dev-queue approve`, `cw dev-queue resolve`,
 `cw review settle` and the gate recipes queue nothing. The three commands print
@@ -8337,10 +8372,10 @@ snapshot refresh is one `codex exec` turn that writes nothing (allowlist: the bi
 `get` and `list_comments` tools only), not a `gh` call. Its result is the ticket
 snapshot document; cw computes `agent_authored` itself. See ADR-0023.
 
-When it runs: once per codex REVIEW pass on a per-role or repo-engine lane, on
-every claude confirm round run from the codex stage, and at codex FINALIZE stage
-entry. Codex PLAN and IMPL sessions and the one-session review round read the
-ticket themselves (#4601, #4602, #4603). Never on the dispatch tick or in `reconcile()`.
+When it runs: once per codex REVIEW pass on a per-role or repo-engine lane, and on
+every claude confirm round run from the codex stage. Codex PLAN, IMPL and FINALIZE
+sessions and the one-session review round read the ticket themselves (#4601,
+#4602, #4603, #4604). Never on the dispatch tick or in `reconcile()`.
 
 How it fails: it degrades to one `ticket.snapshot_degraded` event with reason
 `courier_unreachable` (no codex realization, the server is declared but disabled,

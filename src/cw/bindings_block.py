@@ -52,11 +52,8 @@ REVIEW_NO_TRACKER_LINE: Final = "This stage performs no tracker operations."
 #: GitHub (codex REVIEW: the one-turn round, #4603). Everywhere else an unset
 #: tracker is told to block.
 _UNSET_READS_GH: Final = frozenset(
-    {
-        (Harness.CODEX, Stage.PLAN),
-        (Harness.CODEX, Stage.IMPL),
-        (Harness.CODEX, Stage.REVIEW),
-    }
+    (Harness.CODEX, stage)
+    for stage in (Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE)
 )
 
 _PLACEHOLDER_ID: Final = "<ticket-id>"

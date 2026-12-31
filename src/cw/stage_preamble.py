@@ -76,9 +76,9 @@ CW_POSTS_RULE: Final = (
     "including one to post before you emit your result."
 )
 
-# #4601-#4603: codex PLAN, IMPL and one-turn REVIEW sessions post their own work,
-# so their turns carry this in place of CW_POSTS_RULE. cw still posts for codex
-# FINALIZE and for a per-role or engine REVIEW lane.
+# #4601-#4604: codex PLAN, IMPL, one-turn REVIEW and FINALIZE sessions post their
+# own work, so their turns carry this in place of CW_POSTS_RULE. cw still posts
+# for a per-role or engine REVIEW lane.
 CODEX_SESSION_POSTS_RULE: Final = (
     "Post your own work before you end, and only your own, using the commands in "
     "this prompt's Posting section. Post their output unchanged. Report each "

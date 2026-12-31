@@ -112,17 +112,22 @@ def edit_pr_body(
     pr_ref: str,
     *,
     body_file: Path,
+    title: str | None = None,
     timeout: int = _POST_COMMENT_TIMEOUT_SECONDS,
     cwd: Path | None = None,
 ) -> _sp.CompletedProcess[str] | None:
     """Replace *pr_ref*'s body via ``gh pr edit --body-file`` (#3062).
 
+    A *title* is written by the same call (#4604); ``None`` leaves the title.
     Policy-free: returns the completed subprocess or None if it could not
     run or timed out.
     """
+    argv = ["gh", "pr", "edit", pr_ref, "--body-file", str(body_file)]
+    if title is not None:
+        argv += ["--title", title]
     try:
         return _sp.run(
-            ["gh", "pr", "edit", pr_ref, "--body-file", str(body_file)],
+            argv,
             capture_output=True,
             text=True,
             timeout=timeout,

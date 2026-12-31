@@ -23,14 +23,22 @@ from cw.review_adjudication import (
     render_deferred_findings_md,
 )
 from cw.stage_verification.finalize_pr import OVERRIDE_HEADING
+from cw.stage_verification.finalize_result import (
+    DESCRIPTION_PENDING_MARKER,
+    has_pending_description,
+)
 from cw.stage_verification.finalize_review_artifacts import (
+    DESCRIPTION_MARKER_GONE,
+    DESCRIPTION_NOT_APPLIED,
     ArtifactsOutcome,
     PrTarget,
+    PrText,
     adjudication_section,
     link_debt_tickets,
     render_signoff,
     run_debt_refile,
     run_review_artifacts,
+    write_description,
     write_pr_body,
 )
 from tests._review_debt_helpers import write_deferred_findings
@@ -54,6 +62,9 @@ _TICKET = "42"
 _CLIENT = "acme"
 _HEAD = "a" * 40
 _BODY = "## Summary\n\nAdds the widget.\n"
+_PENDING = f"{DESCRIPTION_PENDING_MARKER}\nDescription pending: not written yet.\n"
+_TITLE = "feat(widget): add it (#42)"
+_DESCRIPTION = "## Summary\n\nAdds the described widget."
 _UI = "frontends/app/X.tsx"
 _HEAD_FIELDS = "headRefName,headRefOid,baseRefName,state,autoMergeRequest"
 _COMPLETE = GhReply(0, json.dumps({"status": "complete", "unticketed": 0}))
@@ -147,6 +158,16 @@ class Rig:
         return [
             r.body_file or "" for r in self.gh.records if r.argv[1:3] == ["pr", "edit"]
         ]
+
+    def titles(self) -> list[str | None]:
+        """Each edit's ``--title``; ``None`` for an edit without one."""
+        argvs = [r.argv for r in self.gh.records if r.argv[1:3] == ["pr", "edit"]]
+        return [a[a.index("--title") + 1] if "--title" in a else None for a in argvs]
+
+    def described(self, body: str | None = None) -> Rig:
+        """A pending PR body plus the turn's text to replace it with."""
+        self.view(_PENDING if body is None else body)
+        return self.with_target(description=PrText(_TITLE, _DESCRIPTION))
 
     def with_target(self, **changes: Any) -> Rig:
         self.target = replace(self.target, **changes)
@@ -599,6 +620,163 @@ class TestWritePrBody:
 
 
 _MARKER = "<!-- cw-review-monitor: exclude -->"
+
+
+class TestDescription:
+    """The FINALIZE turn's title and description replace the placeholder (#4604)."""
+
+    def _write(self, rig: Rig, current: str | None, section: str = "") -> Any:
+        return write_pr_body(
+            rig.target, current=current, pr_head=_HEAD, section=section
+        )
+
+    def test_one_edit_writes_the_title_and_the_composed_body(self, rig: Rig) -> None:
+        rig.described().with_target(
+            override_section=f"{OVERRIDE_HEADING}\n\nwaived\n",
+            stamp_monitor_exclusion=True,
+        )
+        out = self._write(rig, _PENDING, _render_adjudication(_defer()))
+        assert out == ArtifactsOutcome()
+        assert rig.titles() == [_TITLE]
+        (edit,) = rig.edits()
+        assert not has_pending_description(edit)
+        assert "Description pending" not in edit
+        order = [
+            f"Closes #{_TICKET}",
+            _MARKER,
+            "Adds the described widget.",
+            REVIEW_ADJUDICATION_HEADING,
+            OVERRIDE_HEADING,
+        ]
+        assert [edit.count(part) for part in order] == [1] * len(order)
+        assert sorted(order, key=edit.index) == order
+
+    def test_the_sections_on_the_pr_are_carried_over(self, rig: Rig) -> None:
+        current = (
+            f"{_PENDING}\n{REVIEW_ADJUDICATION_HEADING}\n\nold finding\n\n"
+            f"{OVERRIDE_HEADING}\n\nold waiver\n"
+        )
+        rig.described(current)
+        self._write(rig, current)
+        (edit,) = rig.edits()
+        assert "Adds the described widget." in edit
+        assert "old finding" in edit
+        assert "old waiver" in edit
+
+    @pytest.mark.parametrize("marked", [True, False])
+    def test_an_opted_in_lane_keeps_only_a_marker_the_body_had(
+        self, rig: Rig, marked: bool
+    ) -> None:
+        current = f"{_MARKER}\n\n{_PENDING}" if marked else _PENDING
+        rig.described(current)
+        self._write(rig, current)
+        (edit,) = rig.edits()
+        assert (_MARKER in edit) is marked
+
+    def test_an_unchanged_verdict_from_the_signoff_still_edits(self, rig: Rig) -> None:
+        rig.described().script_cw(_RENDER, GhReply(3, "", ""))
+        assert self._write(rig, _PENDING).block is None
+        assert rig.titles() == [_TITLE]
+        assert "Adds the described widget." in rig.edits()[0]
+
+    def test_a_failed_write_blocks(self, rig: Rig) -> None:
+        rig.described().gh.reply("pr", "edit", returncode=1, stderr="boom")
+        block = self._write(rig, _PENDING).block
+        assert block is not None
+        assert block.reason == "operator_unavailable"
+        assert block.retry_eligible is True
+        assert block.details == "could not write the PR title and description"
+
+    def test_an_unread_body_blocks_naming_the_description(self, rig: Rig) -> None:
+        rig.described()
+        block = self._write(rig, None, _render_adjudication(_defer())).block
+        assert block is not None
+        assert block.reason == "operator_unavailable"
+        assert "description and review adjudication" in block.details
+        assert rig.edits() == []
+
+    def test_a_removed_marker_keeps_the_other_writers_text(
+        self, rig: Rig, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        rig.described(_BODY)
+        out = self._write(rig, _BODY, _render_adjudication(_defer()))
+        assert out.block is None
+        assert out.friction == (DESCRIPTION_MARKER_GONE,)
+        assert rig.titles() == [None]
+        (edit,) = rig.edits()
+        assert edit.startswith(_BODY.rstrip())
+        assert REVIEW_ADJUDICATION_HEADING in edit
+        assert "Closes" not in edit
+        assert "marker gone" in caplog.text
+
+    def test_a_removed_marker_with_nothing_to_write_makes_no_edit(
+        self, rig: Rig
+    ) -> None:
+        rig.described(_BODY)
+        assert self._write(rig, _BODY).friction == (DESCRIPTION_MARKER_GONE,)
+        assert rig.edits() == []
+
+    def test_a_removed_marker_and_a_failed_section_write_blocks(self, rig: Rig) -> None:
+        rig.described(_BODY).gh.reply("pr", "edit", returncode=1)
+        out = self._write(rig, _BODY, _render_adjudication(_defer()))
+        assert out.block is not None
+        assert out.block.details == "could not write the PR body review sections"
+        assert out.friction[0] == DESCRIPTION_MARKER_GONE
+
+    def test_write_description_reads_the_body_and_the_artifact(self, rig: Rig) -> None:
+        rig.described().artifact(_defer(summary="deferred one"))
+        assert write_description(rig.target).block is None
+        assert rig.titles() == [_TITLE]
+        assert "deferred one" in rig.edits()[0]
+
+    def test_write_description_keeps_the_text_of_an_unmarked_body(
+        self, rig: Rig
+    ) -> None:
+        rig.described(_BODY)
+        assert write_description(rig.target).friction == (DESCRIPTION_MARKER_GONE,)
+        assert rig.titles() == []
+
+    def test_the_ui_check_reads_the_description_not_the_placeholder(
+        self, rig: Rig
+    ) -> None:
+        _ui_commit(rig)
+        rig.described().with_target(
+            description=PrText(_TITLE, "Shot: ![after](https://x/y.png)")
+        )
+        assert rig.run().hold_automerge is False
+
+    def test_the_ui_check_reads_the_pr_text_when_the_marker_is_gone(
+        self, rig: Rig
+    ) -> None:
+        _ui_commit(rig)
+        rig.described(_BODY).with_target(
+            description=PrText(_TITLE, "Shot: ![after](https://x/y.png)")
+        )
+        assert rig.run().hold_automerge is True
+
+    def test_a_debt_block_still_writes_the_description(self, rig: Rig) -> None:
+        rig.described().script_cw(_DEBT_FILE, GhReply(1, "{}"))
+        out = rig.run()
+        assert out.block is not None
+        assert out.block.reason == "review_debt_unfiled"
+        assert rig.titles() == [_TITLE]
+        assert DESCRIPTION_NOT_APPLIED not in out.friction
+
+    def test_a_debt_block_stands_when_the_description_write_fails(
+        self, rig: Rig, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        rig.described().script_cw(_DEBT_FILE, GhReply(1, "{}"))
+        rig.gh.reply("pr", "edit", returncode=1)
+        out = rig.run()
+        assert out.block is not None
+        assert out.block.reason == "review_debt_unfiled"
+        assert out.friction[-1] == DESCRIPTION_NOT_APPLIED
+        assert "PR description not applied" in caplog.text
+
+    def test_a_debt_block_without_a_description_writes_nothing(self, rig: Rig) -> None:
+        rig.script_cw(_DEBT_FILE, GhReply(1, "{}"))
+        assert rig.run().block is not None
+        assert rig.edits() == []
 
 
 class TestMonitorExclusionStamp:

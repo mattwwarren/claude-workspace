@@ -307,8 +307,8 @@ optional and takes:
   preflight (RFC 0019 H2b, #3744; formerly the tracker-MCP gate described
   under `tracker_mcp_gate` above). With `preflight.enabled`, a PENDING row
   whose stage needs the tickets binding (`STAGE_NEEDS`: claude-native and
-  opencode PLAN/IMPL, codex PLAN; codex IMPL reads the ticket inside its turn and
-  is not checked, codex FINALIZE reads the snapshot) parks `BLOCKED_ON_USER` before
+  opencode PLAN/IMPL, codex PLAN; codex IMPL and codex FINALIZE read the ticket
+  inside their turn and are not checked) parks `BLOCKED_ON_USER` before
   claim when its harness verifiably cannot reach it: `binding_unreachable`
   (plugin or server absent or disabled), `binding_unbound` (codex on a
   non-GitHub tracker with no usable `mcp.codex.server`) or
@@ -384,15 +384,16 @@ cw renders one delimited `Bindings` block per client and harness, from the
 It tells the agent how to read and post on the `tickets` system and which
 system plays each other role. The block is written into each worktree's
 `.claude/cw-context.json` as `bindings_block` (schema v21), and inlined into
-the codex PLAN/IMPL/FINALIZE prompts and the opencode PLAN/IMPL prompts, so
-the context key and the prompt carry the same bytes. REVIEW stages carry no block.
+the codex PLAN/IMPL/FINALIZE prompts, the one-session codex REVIEW prompt (#4603)
+and the opencode PLAN/IMPL prompts, so the context key and the prompt carry the
+same bytes. Every other REVIEW prompt carries no block.
 
 A client with no `bindings` is read from the project tracker: `github-issues`
 gets the `gh` lines, any other system gets the generic MCP line with no tool
-names, and no tracker at all gets "Tracker unknown". Codex PLAN and codex IMPL are
-the exceptions: they treat an unset tracker as GitHub, so their block names the
+names, and no tracker at all gets "Tracker unknown". The codex stages
+are the exceptions: they treat an unset tracker as GitHub, so their block names the
 `gh issue view` read, the posting commands, and `--from-json -` for
-`cw ticket snapshot`, which does not fetch for an unset tracker (#4601, #4602). That
+`cw ticket snapshot`, which does not fetch for an unset tracker (#4601 to #4604). That
 holds for both the context key and the prompt.
 
 **Migrated `tracker_mcp_gate` on a GitHub-tracker client.** A leftover gate on
@@ -990,10 +991,13 @@ The tracker courier (the short turn that reads or posts ticket comments on a
 non-GitHub tracker) is the one exception: it still loads only the tracker's
 server and the tools it needs.
 
-A stage turn may therefore hold tracker write tools. PLAN, its review stations and
-IMPL post their own ticket comments with them (#4601, #4602). They need network
-access, a writable temporary directory, and read and comment access to the ticket.
-The IMPL gate repair turn is told not to post. Every other stage's prompt says that
+A stage turn may therefore hold tracker write tools. PLAN, its review stations,
+IMPL, the one-session review round and FINALIZE post their own ticket comments
+with them (#4601 to #4604).
+They need network access, a writable temporary directory, and read and comment
+access to the ticket. FINALIZE must also be able to write `.cw/` in the dispatch
+worktree, where it leaves the pull request's title and description.
+The IMPL gate repair turn is told not to post. Every other turn's prompt says that
 cw posts the comments, and that anything the turn posts anyway must end with the
 `<!-- cw-agent-authored -->` line. This is an instruction, not a block.
 

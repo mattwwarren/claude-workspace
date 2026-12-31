@@ -1977,6 +1977,24 @@ class TestEditPrBody:
         assert edit_pr_body("9", body_file=Path("/b")) is sentinel
         assert captured == [["gh", "pr", "edit", "9", "--body-file", "/b"]]
 
+    def test_a_title_is_edited_in_the_same_call(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: list[list[str]] = []
+
+        def _fake_run(args: list[str], **_kwargs: object) -> Any:
+            captured.append(list(args))
+            return _make_run_result(0, "")
+
+        monkeypatch.setattr("cw.gh._sp.run", _fake_run)
+        edit_pr_body("9", body_file=Path("/b"), title="feat: widget (#9)")
+        assert captured == [
+            [
+                *("gh", "pr", "edit", "9", "--body-file", "/b"),
+                *("--title", "feat: widget (#9)"),
+            ]
+        ]
+
     def test_timeout_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("cw.gh._sp.run", _raise_timeout)
         assert edit_pr_body("9", body_file=Path("/b")) is None

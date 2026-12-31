@@ -53,7 +53,7 @@ def test_an_unknown_key_from_a_newer_cw_is_ignored() -> None:
 def test_migrate_fills_gate_releases_on_a_v70_row() -> None:
     migrated = migrate_dev_queue(_raw())
 
-    assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 71
+    assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 72
     assert migrated["tasks"][0][GATE_RELEASES_KEY] == []
 
 

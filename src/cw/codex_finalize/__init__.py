@@ -1,18 +1,19 @@
 """The codex FINALIZE stage executor (#3062, RFC 0018 C3).
 
 ``cw codex run --stage finalize`` runs :func:`run_finalize_stage_and_complete`.
-The hybrid design: one ``codex exec`` turn, told to write nothing, returns a
-strict ``-o`` document with the judgement text only (PR title, PR body and
-operator-override section text); cw does every mechanical or ordering-critical
-step in Python, outside the turn: the MUST_FIX override check, the
-Detector Guard, Step 4.0/4.0b (re-run immediately before the arm), the Step
-4a merge gate, the quality gates, the push, PR create or reuse, the
-mergeability check, Step 4d (the review-debt re-file, the adjudication, override
-and sign-off sections of the PR body, the debt-ticket link and the UI-evidence
-gate), the arm via ``prep_pr_finalize.py`` and its verification,
+The hybrid design: cw creates the pull request with a placeholder description, then
+one ``codex exec`` turn reads the ticket, writes the judgement text (PR title, PR
+description and operator-override section) to files under ``.cw/``, posts the PR
+link on the ticket and returns a strict ``-o`` report (#4604); cw does every
+mechanical or ordering-critical step in Python, outside the turn: the MUST_FIX
+override check, the Detector Guard, Step 4.0/4.0b (re-run immediately before the
+arm), the Step 4a merge gate, the quality gates, the push, PR create or reuse, the
+mergeability check, Step 4d (the review-debt re-file, the title, description,
+adjudication, override and sign-off sections of the PR, the debt-ticket link and
+the UI-evidence gate), the arm via ``prep_pr_finalize.py`` and its verification,
 the review-monitor exclude marker in the PR body (``with_review_monitor_exclusion``,
 unless ``pipeline.executors.finalize.review_monitor_opt_in`` is true, #3940),
-the PR-link comment, the cw-stamped sentinel and the stage events.
+the cw-stamped sentinel and the stage events.
 
 Submodules:
 
@@ -31,7 +32,7 @@ Submodules:
   release-cut freeze and the arm-time union sync, #3939).
 - ``cw.stage_verification.finalize_review_artifacts`` and
   ``cw.stage_verification.finalize_ui_evidence`` — Step 4d (#3543).
-- ``_post`` — the PR-link comment.
+- ``_describe`` — the turn: its prompt, its post report and the text it wrote.
 - ``_ship`` — the ship tail: mergeability, Step 4d, the arm, the verification
   and the shipped payload (#4174).
 - ``_run`` — the ordered flow.

@@ -347,11 +347,17 @@ from cw.models.enums import Stage
 #      re-saves the queue drops the list, and the next stage's comment no longer
 #      names the release (the gate.auto_approved event keeps it). Take the next
 #      free number at merge if another PR takes v71 first.
+# v72: added TicketTask.pr_link_posted_url (GitHub #4604, RFC 0028 P4) — the PR
+#      whose link a codex FINALIZE session posted. A `| None` field with a None
+#      default and no migration filler, so a pre-v72 row loads null. DOWNGRADE
+#      HAZARD: an older cw that re-saves the queue drops the field, and the next
+#      FINALIZE turn posts the PR link a second time. Take the next free number at
+#      merge if another PR takes v72 first.
 # #4331 (no version bump): removed TicketTask.review_engine_allows; a row
 #      carrying it loads and the key is dropped at the next save.
 # #4506 (no version bump): OperatorResolution.parked_session_id; an older cw
 #      drops it on save and the decision re-parks as before.
-DEV_QUEUE_SCHEMA_VERSION = 71
+DEV_QUEUE_SCHEMA_VERSION = 72
 # Provenance of a v48 review approval: the human `approve` or the gate recipe.
 ReviewApproverKind = Literal["operator", "recipe"]
 DEFAULT_LANE: str = "default"

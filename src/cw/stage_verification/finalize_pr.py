@@ -474,6 +474,12 @@ def _heading_spans(text: str, heading: str) -> list[tuple[int, int]]:
     ]
 
 
+def body_region(body: str, heading: str) -> str:
+    """The first *heading* region of *body*, or ``""`` when it has none."""
+    spans = _heading_spans(body, heading)
+    return body[slice(*spans[0])] if spans else ""
+
+
 def _signoff_spans(text: str) -> list[tuple[int, int]]:
     """Each sign-off block, with an unterminated start running to the end."""
     # Why not reuse ``review_signoff._remove_sections``: it keeps the text after
@@ -510,8 +516,10 @@ def strip_cw_regions(body: str) -> str:
 
     Removes every ``## Review adjudication`` region, every ``## Operator
     override`` region and every sign-off block (a start marker with no end runs
-    to the end of the body; a lone end marker line is dropped alone). The result
-    feeds the UI-evidence media check only and is never written back to the PR.
+    to the end of the body; a lone end marker line is dropped alone). It serves
+    the UI-evidence media check, whose copy is never written back to the PR, and
+    cleans the description a codex FINALIZE turn wrote before cw composes the PR
+    body from it (#4604), so the turn cannot supply a cw section.
     All spans are collected on one LF-normalised text and deleted together, so
     removing one region cannot shift another.
     """

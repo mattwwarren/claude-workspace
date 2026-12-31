@@ -203,8 +203,8 @@ def _observe(
 _CAPTURED: dict[str, dict[str, object]] = (
     json.loads(_FIXTURE.read_text(encoding="utf-8")) if _FIXTURE.exists() else {}
 )
-#: codex FINALIZE reads the ticket snapshot (RFC 0019 T2): the tickets binding is
-#: not needed, so it is never read, parked or warned about. The one intended
+#: codex FINALIZE reads the ticket inside its turn (#4604): the tickets binding is
+#: not needed before it, so it is never read, parked or warned about. The one intended
 #: divergence from the old gate's capture.
 _NOT_NEEDED: dict[str, object] = {"hit": None, "reads": 0, "warnings": 0}
 

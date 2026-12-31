@@ -1058,12 +1058,9 @@ _CODEX_STAGE_TICKETS: dict[str, int] = {}
 #: The C3 ticket (#3062, codex FINALIZE executor); no cell may defer to it once
 #: it lands. Its finalize-stage cells are implemented,
 #: not-applicable, or deferred to one of its follow-ups. #3544 closed its two
-#: deferred cells; only the gate-release mention defers now.
+#: deferred cells and #4604 the gate-release mention; none defers now.
 _C3_TICKET = 3062
-#: RFC 0028 P4 (codex FINALIZE posts its own comment): its gate-release mention
-#: waits for it (#4605).
-_CODEX_FINALIZE_TICKET_IO = 4604
-_CODEX_FINALIZE_FOLLOW_UPS = frozenset({_CODEX_FINALIZE_TICKET_IO})
+_CODEX_FINALIZE_FOLLOW_UPS: frozenset[int] = frozenset()
 #: The C1 ticket (#3060, codex PLAN executor); no cell may defer to it once it
 #: lands. Its plan-stage cells are implemented, not-applicable,
 #: or deferred to one of its follow-ups: #3912 (the Stage-0 dependency check) and
@@ -1840,8 +1837,13 @@ _C3_CODE_CELLS = {
         "_arm_and_ship",
     ),
     "finalize.post-to-linear": (
-        "src/cw/codex_finalize/_post.py",
-        "post_pr_link_comment",
+        "src/cw/codex_finalize/_describe.py",
+        "describe",
+    ),
+    # #4604: the session's PR-link comment names a review gate release.
+    "finalize.gate-release-mention": (
+        "src/cw/codex_finalize/_prompt.py",
+        "render_finalize_posting",
     ),
     "finalize.stage-4-5-completion": (
         "src/cw/codex_finalize/_run.py",
@@ -1972,9 +1974,9 @@ def test_codex_finalize_code_cell_table_is_exactly_the_code_cells() -> None:
         )
     }
     assert code_cells == set(_C3_CODE_CELLS)
-    assert len(_C3_CODE_CELLS) == 48
+    assert len(_C3_CODE_CELLS) == 49
     implemented = set(elements_with(CODEX_BACKEND, "implemented"))
-    assert len(implemented & set(_C3_CODE_CELLS)) == 48
+    assert len(implemented & set(_C3_CODE_CELLS)) == 49
 
 
 @pytest.mark.parametrize("element_id", sorted(_C3_CODE_CELLS))
@@ -1998,7 +2000,6 @@ def test_codex_finalize_follow_up_cells_cover_the_follow_up_tickets() -> None:
         if isinstance(cell, DeferredDisposition):
             by_ticket[cell.ref.number] = by_ticket.get(cell.ref.number, 0) + 1
     assert set(by_ticket) == _CODEX_FINALIZE_FOLLOW_UPS
-    assert sum(by_ticket.values()) == 1
 
 
 def test_no_codex_cell_defers_to_3544() -> None:
@@ -2083,21 +2084,9 @@ def test_codex_finalize_cell_counts() -> None:
             assert not isinstance(cell, str), element_id
             counts[cell.disposition] = counts.get(cell.disposition, 0) + 1
     assert counts == {
-        "implemented": 48,
+        "implemented": 49,
         "not-applicable": 45,
-        "deferred": 1,
     }
-
-
-def test_the_finalize_gate_release_mention_defers_on_codex_to_its_ticket_io() -> None:
-    """RFC 0028 P4 gives the codex FINALIZE session its own comment (#4605)."""
-    element_id = "finalize.gate-release-mention"
-    cell = _real_cell(element_id, CODEX_BACKEND)
-    assert isinstance(cell, DeferredDisposition)
-    assert cell.ref.number == _CODEX_FINALIZE_TICKET_IO
-    native = _real_cell(element_id, "claude-native")
-    assert not isinstance(native, str)
-    assert native.disposition == "implemented"
 
 
 def test_the_codex_impl_comment_covers_a_plan_gate_release() -> None:
@@ -2601,7 +2590,7 @@ def test_the_post_ship_cell_names_its_ruling_and_its_arm_repairs() -> None:
     assert isinstance(cell, ImplementedDisposition)
     assert cell.note is not None
     for needle in (
-        "post_pr_link_comment",
+        "src/cw/codex_finalize/_describe.py::describe",
         "#3938",
         "#3939",
         "_arm_repairing",

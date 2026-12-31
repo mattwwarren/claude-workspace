@@ -19,6 +19,9 @@ name: Changelog Gate
 # check never clears without a fresh push. Without `unlabeled`, revoking the
 # label leaves a stale *passing* check on a PR that no longer qualifies.
 #
+# `edited` re-runs the gate on a retitle: codex FINALIZE creates its PR with a
+# commit subject and writes the real title afterwards (#4604).
+#
 # There is deliberately no trigger-level `paths:` filter — this follows
 # pr-events.yml's established "always trigger, decide inside the script" idiom.
 # A `paths:`-filtered required check is also permanently pending on PRs that
@@ -26,7 +29,7 @@ name: Changelog Gate
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
 
 jobs:
   gate-changelog:

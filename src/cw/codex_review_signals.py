@@ -59,7 +59,8 @@ COMMON_TURN_FAULTS: tuple[type[Exception], ...] = (
 
 #: Which comment a skip dropped: a parsed verdict, an unparseable one, the
 #: codex PLAN executor's plan or park comment (``plan``, #3060), or the codex
-#: FINALIZE executor's PR-link comment (``pr_link``, #3062).
+#: FINALIZE executor's PR-link comment (``pr_link``, #3062). Those two turns post
+#: their own comments now (#4601, #4604), so only old events carry the last two.
 VerdictCommentKind = Literal["verdict", "unparseable", "plan", "pr_link"]
 
 

@@ -27,7 +27,6 @@ from cw.codex_plan._prompt import (
     render_plan_prompt,
     render_posting_section,
     render_ticket_text,
-    ticket_text_from_snapshot,
 )
 from cw.codex_plan._result import ResumeDraft
 from cw.codex_plan._settle import DEFERRED_STUB
@@ -75,7 +74,7 @@ from tests.test_codex_plan_run import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from cw.ticket_snapshot import SnapshotComment, TicketSnapshot
+    from cw.ticket_snapshot import SnapshotComment
     from tests.test_codex_plan_run import Harness as PlanHarness
 
 __all__ = ["harness"]
@@ -94,14 +93,6 @@ def _prefetch(
     cwd: Path, *, claimed: tuple[str, ...] = (), held: bool = False
 ) -> prompt_module.TicketText | None:
     return prefetch_ticket(_TICKET, cwd=cwd, claimed_ids=frozenset(claimed), held=held)
-
-
-def _snapshot_text(
-    snapshot: TicketSnapshot, *, claimed: tuple[str, ...] = (), held: bool = False
-) -> prompt_module.TicketText:
-    return ticket_text_from_snapshot(
-        snapshot, claimed_ids=frozenset(claimed), held=held
-    )
 
 
 def _render(
@@ -418,18 +409,6 @@ class TestTicketText:
         assert "adopt parity" in rendered.text
         assert "agent analysis" not in rendered.text
 
-    def test_the_snapshot_path_labels_the_same_comments(self) -> None:
-        comments = [
-            make_comment("c1", body="OPERATOR NOTE", author_id="op"),
-            make_comment(
-                "c2", body=f"AGENT NOTE\n{AGENT_COMMENT_MARKER}", author_id="bot"
-            ),
-        ]
-        text = _snapshot_text(make_snapshot_from(comments)).text
-        assert text.count(AGENT_ANALYSIS_LABEL) == 1
-        assert text.index("AGENT NOTE") < text.index(AGENT_ANALYSIS_LABEL)
-        assert text.index("OPERATOR NOTE") < text.index("AGENT NOTE")
-
     def test_oldest_comments_are_dropped_first(self) -> None:
         comments = [
             {"author": {"login": "op"}, "body": f"COMMENT-{i} " + "x" * 400}
@@ -476,58 +455,6 @@ class TestTicketText:
         rendered = render_ticket_text("body", comments)
         assert rendered.comments_dropped >= 1
         assert len(rendered.text) <= TICKET_TEXT_MAX_CHARS
-
-
-class TestTicketTextFromSnapshot:
-    """RFC 0019 T2: the snapshot-fed ticket text for IMPL and FINALIZE."""
-
-    def test_renders_the_display_author_never_the_author_id(self) -> None:
-        comment = make_comment(
-            "c1", body="STEERING", author_id="uid-1234", author="Dana Display"
-        )
-        snapshot = make_snapshot_from([comment], body="THE BODY")
-        text = _snapshot_text(snapshot).text
-        assert "THE BODY" in text
-        assert "### Comment by Dana Display at 2026-11-18T12:00:00Z" in text
-        assert "uid-1234" not in text
-
-    def test_keeps_every_comment_agent_authored_ones_included(self) -> None:
-        comments = [
-            make_comment("c1", body="OPERATOR NOTE", author_id="op"),
-            make_comment("c2", body="AGENT NOTE", author_id="bot", agent_authored=True),
-            make_comment("c3", body="CONFLICTED", author_id="x", author_conflict=True),
-        ]
-        rendered = _snapshot_text(make_snapshot_from(comments))
-        assert rendered.comments_total == 3
-        assert rendered.comments_dropped == 0
-        for body in ("OPERATOR NOTE", "AGENT NOTE", "CONFLICTED"):
-            assert body in rendered.text
-        order = [rendered.text.index(b) for b in ("OPERATOR NOTE", "AGENT NOTE")]
-        assert order == sorted(order)
-
-    def test_a_missing_display_author_renders_unknown(self) -> None:
-        comment = make_comment("c1", body="X", author_id=None).model_copy(
-            update={"author": None}
-        )
-        text = _snapshot_text(make_snapshot_from([comment])).text
-        assert "### Comment by unknown at" in text
-
-    def test_shares_the_cap_with_render_ticket_text(self) -> None:
-        big = "z" * (TICKET_TEXT_MAX_CHARS // 2)
-        comments = [make_comment(f"c{n}", body=big) for n in range(3)]
-        snapshot = make_snapshot_from(comments, body="body")
-        rendered = _snapshot_text(snapshot)
-        assert rendered.comments_dropped >= 1
-        assert rendered.comments_total == 3
-        assert len(rendered.text) <= TICKET_TEXT_MAX_CHARS
-        live = render_ticket_text(
-            "body",
-            [
-                {"author": c.author, "created_at": c.created_at, "body": c.body}
-                for c in comments
-            ],
-        )
-        assert rendered == live
 
 
 class TestPrefetch:
@@ -594,15 +521,6 @@ class TestReportedCommentLabels:
         assert text.count(HELD_COMMENT_LABEL) == 2
         assert CLAIMED_COMMENT_LABEL not in text
         assert text.count(AGENT_ANALYSIS_LABEL) == 1
-
-    def test_the_snapshot_text_matches_by_id(self) -> None:
-        snapshot = make_snapshot_from(
-            [make_comment("IC_op"), make_comment(self._CLAIMED, body="REPORTED")]
-        )
-        text = _snapshot_text(snapshot, claimed=(self._CLAIMED,)).text
-        assert f"REPORTED\n\n{CLAIMED_COMMENT_LABEL}\n" in text
-        assert text.count(CLAIMED_COMMENT_LABEL) == 1
-        assert _snapshot_text(snapshot, held=True).text.count(HELD_COMMENT_LABEL) == 2
 
     def test_the_prefetched_text_carries_the_labels(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
