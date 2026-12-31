@@ -557,7 +557,9 @@ def run_session_round(
     if launched:
         _check_snapshot(session_round, round_start)
     if plans:
-        return merge_shard_results(prepared.roles, plans[: len(results)], results)
+        # A stopped round still records the shards it never ran, as unreviewed.
+        results += [_ShardResult({}, [], {}, []) for _ in plans[len(results) :]]
+        return merge_shard_results(prepared.roles, plans, results)
     (only,) = results
     documents = [only.docs_by_role[r] for r in prepared.roles if r in only.docs_by_role]
     return ShardedRun(documents, only.failures, {}, only.rejected, coverage=[])

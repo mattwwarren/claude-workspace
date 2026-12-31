@@ -21,6 +21,7 @@ from cw.codex_review import (
     CODEX_BUDGET_EXHAUSTED,
     SessionRound,
     _prepare_review_pass,
+    run_review,
     synthesize_codex_review_result,
 )
 from cw.codex_review._session_prompt import FINDINGS_PATH, ROLE_PROMPT_DIR
@@ -724,6 +725,44 @@ class TestShards:
         else:
             assert reason == "codex_review_partial"
             assert "shard 2/" in details
+
+    def test_shards_a_stopped_round_never_ran_are_recorded_unreviewed(
+        self, shard_repo: Path
+    ) -> None:
+        prepared = _prepare(shard_repo)
+        overhead, costs = _shard_limit_inputs(prepared)
+        limit = overhead + max(costs.values())
+        plans = plan_prompt_shards(prepared, limit)
+        assert len(plans) >= 3
+        runner = ScriptedCodexRunner()
+        runner.add(is_session_turn, answer_session_turn(), times=1)
+        runner.add(is_session_turn, answer_session_turn(ticket_read_error="gh: 401"))
+        client = ClientConfig(
+            name="test", workspace_path=shard_repo, default_branch="main"
+        )
+
+        _result, verdict = run_review(
+            runner=runner,
+            task=_task(),
+            worktree=shard_repo,
+            default_branch="main",
+            base_branch="main",
+            model=None,
+            reasoning_effort=None,
+            wall_clock_budget_seconds=None,
+            session_id=_SID,
+            fix_loop_enabled=False,
+            max_prompt_chars=limit,
+            session_round=SessionRound(client=client, task=_task(), posts=TurnLog()),
+        )
+
+        assert len(runner.calls) == 2
+        assert verdict is not None
+        assert len(verdict.shards) == len(plans)
+        assert [s.reviewed for s in verdict.shards] == [True] + [False] * (
+            len(plans) - 1
+        )
+        assert [s.files for s in verdict.shards] == [list(p.files) for p in plans]
 
     def test_one_deadline_covers_every_shard(
         self,
