@@ -474,6 +474,27 @@ def test_a_revision_missing_its_tier_line_is_re_emitted(
     ]
 
 
+def test_a_re_emit_that_puts_the_reviewed_plan_back_is_no_revision(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4601: the unchanged check runs on the text left after the format repair."""
+    h = harness()
+    add_turn(h.runner, PLAN, tier="small")
+    _stations(h, reviewer=[_must_fix(), _clean()])
+    _revision(h, revise_turn_result(NO_TIER_PLAN))
+    _reemit_reply(h, PLAN)
+    result = h.run()
+    assert len(_reemit_calls(h)) == 1
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == CODEX_PLAN_ARTIFACT_MISSING
+    reviewers = [
+        c for c in h.runner.calls if f"You are the {PLAN_REVIEWER}" in str(c["stdin"])
+    ]
+    assert len(reviewers) == 1
+    assert h.draft_path().read_text(encoding="utf-8").endswith(PLAN)
+
+
 def test_a_revision_with_a_misformatted_heading_is_re_emitted(
     harness: Callable[..., Harness],
 ) -> None:

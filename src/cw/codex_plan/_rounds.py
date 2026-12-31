@@ -49,6 +49,7 @@ from cw.codex_plan._reemit import repair_gate_set_b
 from cw.codex_plan._result import (
     PARK_STATUSES,
     STAGE_PLAN_REVIEWED,
+    draft_body,
     draft_fingerprint_on_disk,
 )
 from cw.codex_plan._revise import (
@@ -57,7 +58,11 @@ from cw.codex_plan._revise import (
     revise_plan,
 )
 from cw.codex_plan._stations import PLAN_REVIEWER, StationBlock
-from cw.codex_plan._text_turn import refusal_block
+from cw.codex_plan._text_turn import (
+    disputes_every,
+    refusal_block,
+    unchanged_draft_outcome,
+)
 from cw.codex_review import CODEX_ERROR
 from cw.exceptions import CwError
 from cw.plan_fingerprint import (
@@ -75,8 +80,11 @@ from cw.stage_verification.plan_gates import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_plan._decisions import RoundPark
+    from cw.codex_plan._result import FindingDispute
     from cw.codex_plan._run import _McpTarget, _Run
     from cw.codex_plan._stations import StationsOutcome
     from cw.codex_plan._text_turn import RevisionOutcome
@@ -172,22 +180,13 @@ def _with_reviewed_draft(run: _Run, exit_: _Exit, reviewed: str) -> _Exit:
     return _Exit(exit_.result.model_copy(update=update))
 
 
-def _after_revision(
-    run: _Run,
-    result: AutoDevResult,
-    revised: str,
-    target: _McpTarget,
-    *,
-    reviewed: str,
-    prior: StationsOutcome,
-) -> tuple[str, StationsOutcome] | _Exit:
-    """Checkpoint, format repair, gate set B, the approval check, then the stations.
+def _gated_revision(
+    run: _Run, result: AutoDevResult, revised: str, target: _McpTarget
+) -> str | _Exit:
+    """Checkpoint *revised*, repair its format, then gate set B.
 
-    A row approval of the pre-revision plan does not cover a revised one, which
-    parks here. A re-emitted text is checkpointed again before
-    the gates run on it. A gate set B refusal puts *reviewed*, the draft the
-    stations blocked, back on disk. Every exit, and the returned outcome,
-    carries *prior*'s station records (#4246).
+    Returns the text the gates accept, else the block that rejects the revision.
+    A re-emitted text is checkpointed again before the gates run on it.
     """
     fingerprint = _write_draft_best_effort(run, revised)
     repaired = repair_gate_set_b(
@@ -199,15 +198,48 @@ def _after_revision(
         fingerprint=fingerprint,
     )
     if isinstance(repaired, _Exit):
-        rejected = _with_reviewed_draft(run, repaired, reviewed)
-        return _with_station_record(rejected, prior)
+        return repaired
     if repaired != revised:
-        revised = repaired
-        _write_draft_best_effort(run, revised)
-    failure = _gate(result, revised)
+        _write_draft_best_effort(run, repaired)
+    failure = _gate(result, repaired)
     if failure is not None:
-        blocked = run.gate_blocked(failure, STAGE_PLAN_REVIEWED)
-        rejected = _with_reviewed_draft(run, blocked, reviewed)
+        return run.gate_blocked(failure, STAGE_PLAN_REVIEWED)
+    return repaired
+
+
+def _after_revision(
+    run: _Run,
+    result: AutoDevResult,
+    text: str,
+    target: _McpTarget,
+    *,
+    reviewed: str,
+    disputes: Sequence[FindingDispute],
+    asked_ids: Sequence[str],
+    prior: StationsOutcome,
+) -> tuple[str, StationsOutcome] | _Exit:
+    """Gate set B, the unchanged check, the approval check, then the stations.
+
+    The unchanged check runs on the text the repair left, which can be *reviewed*
+    again: only a dispute of every one of *asked_ids* may leave the plan as it
+    was. A rejected revision puts *reviewed*, the draft the stations blocked,
+    back on disk. A row approval of the pre-revision plan does not cover a
+    revised one, which parks here. Every exit, and the returned outcome, carries
+    *prior*'s station records (#4246).
+    """
+    revised = _gated_revision(run, result, text, target)
+    if (
+        isinstance(revised, str)
+        and draft_body(revised) == draft_body(reviewed)
+        and not disputes_every(asked_ids, disputes)
+    ):
+        revised = run.blocked(
+            STAGE_PLAN_REVIEWED,
+            CODEX_PLAN_ARTIFACT_MISSING,
+            unchanged_draft_outcome("revision").reason,
+        )
+    if isinstance(revised, _Exit):
+        rejected = _with_reviewed_draft(run, revised, reviewed)
         return _with_station_record(rejected, prior)
     check = check_large_tier_approval(
         result, run.task, compute_plan_draft_fingerprint(revised)
@@ -290,7 +322,14 @@ def _revise_once(
         )
         return _with_station_record(exit_, stations)
     return _after_revision(
-        run, result, outcome.text, target, reviewed=plan_text, prior=stations
+        run,
+        result,
+        outcome.text,
+        target,
+        reviewed=plan_text,
+        disputes=outcome.disputes,
+        asked_ids=block.asked_ids,
+        prior=stations,
     )
 
 
