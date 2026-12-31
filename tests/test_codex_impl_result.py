@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -52,7 +52,7 @@ def _facts(**overrides: Any) -> GitFacts:
         "lines_actual": 31,
     }
     facts.update(overrides)
-    return GitFacts(**facts)
+    return cast("GitFacts", facts)
 
 
 def _payload(**overrides: Any) -> dict[str, Any]:
@@ -101,7 +101,9 @@ def test_impl_turn_document_forbids_extra_and_requires_a_string_sentinel() -> No
 def test_impl_turn_document_normalizes_the_post_report(
     report: dict[str, object], ids: list[str], failure: str | None
 ) -> None:
-    document = ImplTurnDocument.model_validate_json(_doc(**report))
+    document = ImplTurnDocument.model_validate_json(
+        json.dumps({"sentinel": impl_sentinel(), **report})
+    )
     assert document.posted_comment_ids == ids
     assert document.post_failure_reason == failure
 
