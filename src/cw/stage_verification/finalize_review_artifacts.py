@@ -8,16 +8,17 @@ the doc names through :func:`~cw.stage_verification.finalize_gates.run_cw_cli`.
 
 :func:`run_review_artifacts` runs on the create and the reuse path, after
 mergeability and before the re-fence and the arm: UI files, the debt re-file,
-one read of the PR body and head, the UI judgement, one PR-body write
-(adjudication, override, sign-off), then the debt-ticket link. The UI-evidence
+one read of the PR body and head, the UI judgement, one PR write (the title and
+description of a PR created with a placeholder, #4604, then adjudication,
+override and sign-off), then the debt-ticket link. The UI-evidence
 media check reads a copy of the body without cw's own sections
 (:func:`~cw.stage_verification.finalize_pr.strip_cw_regions`), so finding text
 is never mistaken for a screenshot.
 
 A failed PR-body read blocks only when something needs it: UI files hold the
-arm, an adjudication or override write blocks ``operator_unavailable``, and a
-run with only the sign-off to write ships with friction. cw never writes a PR
-body it did not read, and never disarms auto-merge.
+arm, a description, adjudication or override write blocks
+``operator_unavailable``, and a run with only the sign-off to write ships with
+friction. cw never writes a PR body it did not read, and never disarms auto-merge.
 
 No codex imports: any executor can call this.
 """
@@ -27,7 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final
 
 from cw.atomic import atomic_write_text
@@ -44,8 +45,10 @@ from cw.review_debt_filing import debt_entry, is_fixture_entry
 from cw.review_signoff import friction_line
 from cw.stage_verification.finalize_gates import run_cw_cli
 from cw.stage_verification.finalize_pr import (
+    OVERRIDE_HEADING,
     apply_body_section,
     apply_override_section,
+    body_region,
     heading_matches,
     strip_cw_regions,
 )
@@ -54,6 +57,8 @@ from cw.stage_verification.finalize_result import (
     REVIEW_DEBT_UNFILED,
     STAGE4_REVIEW_DEBT,
     FinalizeBlock,
+    has_pending_description,
+    with_closes_trailer,
     with_review_monitor_exclusion,
 )
 from cw.stage_verification.finalize_ui_evidence import (
@@ -69,17 +74,27 @@ if TYPE_CHECKING:
     from cw.review_adjudication import Adjudication
 
 __all__ = [
+    "DESCRIPTION_MARKER_GONE",
+    "DESCRIPTION_NOT_APPLIED",
     "ArtifactsOutcome",
     "PrTarget",
+    "PrText",
     "adjudication_section",
     "link_debt_tickets",
+    "read_pr_body_and_head",
     "render_signoff",
     "run_debt_refile",
     "run_review_artifacts",
+    "write_description",
     "write_pr_body",
 ]
 
 _log = logging.getLogger(__name__)
+
+#: Friction of a run that ended without its title and description on the PR (#4604).
+DESCRIPTION_NOT_APPLIED: Final = "pr_description_not_applied"
+#: Friction when another writer removed the description-pending marker first.
+DESCRIPTION_MARKER_GONE: Final = "pr_description_marker_removed"
 
 _GH_TIMEOUT: Final = 30
 _FRICTION_PREFIX: Final = "friction: "
@@ -94,6 +109,14 @@ _BODY_FINAL: Final = "pr-body.final.md"
 _SIGNOFF_WRITE_FAILED: Final = "review_signoff_write_failed"
 _LINK_FAILED: Final = "review_debt_link: cli_failed"
 _MONITOR_EXCLUSION_UNVERIFIED: Final = "review_monitor_exclusion_unverified"
+
+
+@dataclass(frozen=True)
+class PrText:
+    """The title and description a FINALIZE turn wrote for the PR (#4604)."""
+
+    title: str
+    body: str
 
 
 @dataclass(frozen=True)
@@ -113,6 +136,8 @@ class PrTarget:
     # A reuse run of a lane that did not opt in to review-monitor adds the
     # exclude marker to a body that lacks it (#3940).
     stamp_monitor_exclusion: bool = False
+    # The text that replaces a description-pending placeholder (#4604).
+    description: PrText | None = None
 
 
 @dataclass(frozen=True)
@@ -351,6 +376,7 @@ def _unread_block(target: PrTarget, section: str) -> FinalizeBlock | None:
     needed = [
         name
         for name, present in (
+            ("description", target.description is not None),
             ("review adjudication", bool(section)),
             ("operator override", bool(target.override_section)),
         )
@@ -366,49 +392,105 @@ def _unread_block(target: PrTarget, section: str) -> FinalizeBlock | None:
     )
 
 
-def write_pr_body(
-    target: PrTarget, *, current: str | None, pr_head: str, section: str
-) -> ArtifactsOutcome:
-    """One PR-body write: adjudication, override, then the sign-off.
-
-    *current* is the body as read (``None`` for a failed read) and *section*
-    the adjudication text to write (``""`` keeps whatever the body has). When
-    the target asks for it, the review-monitor exclude marker is stamped onto
-    the body first, so it counts as a section change: a failed write blocks
-    (an unread body adds the ``review_monitor_exclusion_unverified`` friction
-    instead). A
-    failed write blocks when an adjudication or override section was meant to
-    land; one that carried only the sign-off is friction.
-    """
-    if current is None:
-        _log.warning(
-            "finalize artifacts: PR body unreadable ticket=%s pr=%s",
-            target.ticket_id,
-            target.pr_number,
-        )
-        block = _unread_block(target, section)
-        if block is not None:
-            return ArtifactsOutcome(block=block)
-        unread = [friction_line("skipped_pr_head_unreadable")]
-        if target.stamp_monitor_exclusion:
-            unread.append(_MONITOR_EXCLUSION_UNVERIFIED)
-        return ArtifactsOutcome(friction=tuple(unread))
-    composed = current
+def _unread_outcome(target: PrTarget, section: str) -> ArtifactsOutcome:
+    """What a failed PR-body read means: a block when something needed the body."""
+    _log.warning(
+        "finalize artifacts: PR body unreadable ticket=%s pr=%s",
+        target.ticket_id,
+        target.pr_number,
+    )
+    block = _unread_block(target, section)
+    if block is not None:
+        return ArtifactsOutcome(block=block)
+    unread = [friction_line("skipped_pr_head_unreadable")]
     if target.stamp_monitor_exclusion:
-        composed = with_review_monitor_exclusion(composed)
-        if composed != current:
+        unread.append(_MONITOR_EXCLUSION_UNVERIFIED)
+    return ArtifactsOutcome(friction=tuple(unread))
+
+
+def _described_body(description: PrText, current: str) -> str:
+    """The description, with the cw sections *current* already carries."""
+    composed = description.body
+    for heading in (REVIEW_ADJUDICATION_HEADING, OVERRIDE_HEADING):
+        kept = body_region(current, heading)
+        if kept:
+            composed = apply_body_section(composed, kept, heading=heading)
+    return composed
+
+
+def _compose_body(target: PrTarget, current: str, section: str) -> str:
+    """The body to write, before the sign-off (see :func:`write_pr_body`)."""
+    described = target.description is not None
+    composed = current
+    if target.description is not None:
+        composed = _described_body(target.description, current)
+    # A described body starts afresh, so a marker the PR already had is kept.
+    keeps_marker = described and with_review_monitor_exclusion(current) == current
+    if target.stamp_monitor_exclusion or keeps_marker:
+        stamped = with_review_monitor_exclusion(composed)
+        if stamped != composed:
             _log.info(
                 "finalize artifacts: adding the review-monitor exclude marker "
                 "ticket=%s pr=%s",
                 target.ticket_id,
                 target.pr_number,
             )
+        composed = stamped
     if section:
         composed = apply_body_section(
             composed, section, heading=REVIEW_ADJUDICATION_HEADING
         )
     if target.override_section:
         composed = apply_override_section(composed, target.override_section)
+    return with_closes_trailer(composed, target.ticket_id) if described else composed
+
+
+def write_pr_body(
+    target: PrTarget, *, current: str | None, pr_head: str, section: str
+) -> ArtifactsOutcome:
+    """One PR write: title and description, adjudication, override, sign-off.
+
+    *current* is the body as read (``None`` for a failed read) and *section*
+    the adjudication text to write (``""`` keeps whatever the body has). When
+    the target asks for it, the review-monitor exclude marker is stamped onto
+    the body first, so it counts as a section change: a failed write blocks
+    (an unread body adds the ``review_monitor_exclusion_unverified`` friction
+    instead). A failed write blocks when a description, adjudication or override
+    was meant to land; one that carried only the sign-off is friction.
+
+    The description-pending marker is tested again here (#4604): the turn has no
+    timeout, so another writer may have replaced the placeholder since cw decided
+    to describe the PR. With the marker gone their title and text stay, and only
+    cw's own sections are written.
+    """
+    if (
+        target.description is None
+        or current is None
+        or has_pending_description(current)
+    ):
+        return _write_body(target, current=current, pr_head=pr_head, section=section)
+    _log.warning(
+        "finalize artifacts: description-pending marker gone, keeping the PR text "
+        "ticket=%s pr=%s",
+        target.ticket_id,
+        target.pr_number,
+    )
+    written = _write_body(
+        replace(target, description=None),
+        current=current,
+        pr_head=pr_head,
+        section=section,
+    )
+    return replace(written, friction=(DESCRIPTION_MARKER_GONE, *written.friction))
+
+
+def _write_body(
+    target: PrTarget, *, current: str | None, pr_head: str, section: str
+) -> ArtifactsOutcome:
+    """Compose, render the sign-off and make the one ``gh pr edit``."""
+    if current is None:
+        return _unread_outcome(target, section)
+    composed = _compose_body(target, current, section)
     sections_changed = _normalized(composed) != _normalized(current)
     current_file = target.scratch / _BODY_CURRENT
     composed_file = target.scratch / _BODY_COMPOSED
@@ -417,23 +499,39 @@ def write_pr_body(
     new, friction = render_signoff(
         target, composed=composed_file, current=current_file, pr_head=pr_head
     )
-    if new is None or _normalized(new) == _normalized(current):
+    description = target.description
+    if description is None and (
+        new is None or _normalized(new) == _normalized(current)
+    ):
         return ArtifactsOutcome(friction=friction)
     final_file = target.scratch / _BODY_FINAL
-    final_file.write_text(new, encoding="utf-8")
-    done = edit_pr_body(target.pr_url, body_file=final_file, cwd=target.worktree)
+    final_file.write_text(composed if new is None else new, encoding="utf-8")
+    done = edit_pr_body(
+        target.pr_url,
+        body_file=final_file,
+        title=description.title if description is not None else None,
+        cwd=target.worktree,
+    )
     if done is not None and done.returncode == 0:
         return ArtifactsOutcome(friction=friction)
-    if sections_changed:
-        return ArtifactsOutcome(
-            block=FinalizeBlock(
-                OPERATOR_UNAVAILABLE,
-                "could not write the PR body review sections",
-                retry_eligible=True,
-            ),
-            friction=friction,
-        )
-    return ArtifactsOutcome(friction=(*friction, _SIGNOFF_WRITE_FAILED))
+    if description is None and not sections_changed:
+        return ArtifactsOutcome(friction=(*friction, _SIGNOFF_WRITE_FAILED))
+    what = "body review sections" if description is None else "title and description"
+    return ArtifactsOutcome(
+        block=FinalizeBlock(
+            OPERATOR_UNAVAILABLE,
+            f"could not write the PR {what}",
+            retry_eligible=True,
+        ),
+        friction=friction,
+    )
+
+
+def write_description(target: PrTarget) -> ArtifactsOutcome:
+    """Write the target's title and description outside Step 4d (a park, #4604)."""
+    section = adjudication_section(target.worktree / DEFERRED_FINDINGS_RELATIVE_PATH)
+    current, pr_head = read_pr_body_and_head(target.pr_url, cwd=target.worktree)
+    return write_pr_body(target, current=current, pr_head=pr_head, section=section)
 
 
 def link_debt_tickets(target: PrTarget) -> tuple[str, ...]:
@@ -463,19 +561,43 @@ def link_debt_tickets(target: PrTarget) -> tuple[str, ...]:
     return friction
 
 
-def _read_pr(target: PrTarget) -> tuple[str | None, str]:
+def read_pr_body_and_head(pr_url: str, *, cwd: Path) -> tuple[str | None, str]:
     """``(body, head)`` from one ``gh pr view``; ``(None, "")`` when it failed."""
     view = fetch_pr_view(
-        target.pr_url,
+        pr_url,
         timeout=_GH_TIMEOUT,
         fields="body,headRefOid",
-        cwd=target.worktree,
+        cwd=cwd,
     )
     body = view.get("body") if view is not None else None
     if view is None or not isinstance(body, str):
         return None, ""
     head = view.get("headRefOid")
     return body, head if isinstance(head, str) else ""
+
+
+def _media_text(target: PrTarget, current: str | None) -> str | None:
+    """The text the UI-evidence check reads: what stays on the PR after the write."""
+    if current is None:
+        return None
+    if target.description is not None and has_pending_description(current):
+        return strip_cw_regions(target.description.body)
+    return strip_cw_regions(current)
+
+
+def _describe_blocked_pr(target: PrTarget) -> tuple[str, ...]:
+    """A debt block's PR still gets its description; friction only (#4604)."""
+    if target.description is None:
+        return ()
+    written = write_description(target)
+    if written.block is None:
+        return written.friction
+    _log.warning(
+        "finalize artifacts: PR description not applied ticket=%s pr=%s",
+        target.ticket_id,
+        target.pr_number,
+    )
+    return (*written.friction, DESCRIPTION_NOT_APPLIED)
 
 
 def run_review_artifacts(target: PrTarget) -> ArtifactsOutcome:
@@ -486,13 +608,16 @@ def run_review_artifacts(target: PrTarget) -> ArtifactsOutcome:
     debt = run_debt_refile(target)
     if debt.block is not None:
         return ArtifactsOutcome(
-            block=debt.block, friction=(*ui_files.friction, *debt.friction)
+            block=debt.block,
+            friction=(
+                *ui_files.friction,
+                *debt.friction,
+                *_describe_blocked_pr(target),
+            ),
         )
     section = adjudication_section(target.worktree / DEFERRED_FINDINGS_RELATIVE_PATH)
-    current, pr_head = _read_pr(target)
-    ui = check_ui_evidence(
-        ui_files, body=None if current is None else strip_cw_regions(current)
-    )
+    current, pr_head = read_pr_body_and_head(target.pr_url, cwd=target.worktree)
+    ui = check_ui_evidence(ui_files, body=_media_text(target, current))
     if ui.hold:
         _log.info(
             "finalize artifacts: UI evidence holds the arm ticket=%s pr=%s",

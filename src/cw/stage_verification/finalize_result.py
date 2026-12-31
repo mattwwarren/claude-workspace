@@ -100,10 +100,18 @@ PR_TITLE_MAX_CHARS: Final = 72
 #: must not import ``cw``); tests pin the three together.
 REVIEW_MONITOR_EXCLUDE_MARKER: Final = "<!-- cw-review-monitor: exclude -->"
 
+#: The whole-line PR-body marker of a pull request cw created before the codex
+#: FINALIZE turn described it (#4604). While it is there cw owns the title and
+#: the description; once it is gone, whoever removed it does.
+DESCRIPTION_PENDING_MARKER: Final = "<!-- cw-finalize: description-pending -->"
+
 _SCHEMA_VERSION: Final = 4
 _NUMERIC_TICKET: Final = re.compile(r"[0-9]+")
 _MONITOR_EXCLUDE_LINE: Final = re.compile(
     rf"^{re.escape(REVIEW_MONITOR_EXCLUDE_MARKER)}[ \t\r]*$", re.MULTILINE
+)
+_DESCRIPTION_PENDING_LINE: Final = re.compile(
+    rf"^{re.escape(DESCRIPTION_PENDING_MARKER)}[ \t\r]*$", re.MULTILINE
 )
 _ZERO_REVIEW: Final[dict[str, int]] = {
     "must_fix_initial": 0,
@@ -233,6 +241,16 @@ def with_review_monitor_exclusion(body: str) -> str:
     if _MONITOR_EXCLUDE_LINE.search(body):
         return body
     return f"{REVIEW_MONITOR_EXCLUDE_MARKER}\n\n{body}"
+
+
+def has_pending_description(body: str) -> bool:
+    """True when *body* carries the description-pending marker as a whole line."""
+    return _DESCRIPTION_PENDING_LINE.search(body) is not None
+
+
+def without_pending_marker(text: str) -> str:
+    """*text* with every description-pending marker line emptied."""
+    return _DESCRIPTION_PENDING_LINE.sub("", text)
 
 
 def _scope(facts: FinalizeFacts, tier: ScopeTier | None = None) -> dict[str, Any]:
