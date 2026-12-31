@@ -163,6 +163,11 @@ class Session(BaseModel):
     # RFC 0005 A1 — dormant; tracks which pipeline stage spawned this session.
     # None for sessions not spawned by the staged pipeline (GitHub #612).
     stage: Stage | None = None
+    # #4674: cw version of the process that spawned the worker, stamped at both
+    # construction sites. Never default this to the running version: a row
+    # loaded without the key would claim the reader's version. None is unknown.
+    # Defaulted, so no schema bump.
+    cw_version: str | None = None
     # RFC 0005 F3 — process-liveness handle for a fire-and-forget opencode or
     # codex subprocess (a persisted "aider" backend value is legacy, #3995). Set
     # when the executor's spawn() launches the process and leaves the session

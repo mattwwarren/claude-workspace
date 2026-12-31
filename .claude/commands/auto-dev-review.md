@@ -363,7 +363,7 @@ Reached only from the Engine branch pointer in Step 3a: `converge config` report
 <!-- el: review.consult-voided-findings-record-cw-review-check-voided -->
 3.5. **Consult the voided-findings record — `cw review check-voided`.** An operator who settled a finding settled it on the ticket's dev-queue row, with `cw review settle` or `cw review converge operator-settle`; a re-review re-deriving it must not re-park the ticket. Assemble `{"verdict": <the verdict step 3 just printed>, "ticket_id": "<ticket id>"}` and run it. cw reads the row itself, so pass no comment: a ticket comment settles nothing. The orchestrator records a settle with `cw review settle`; never post a settle block yourself. Inside a cw session the client comes from `.claude/cw-context.json`; outside one pass `-c <client>`:
    ```bash
-   printf '%s' "$CHECK_VOIDED_INPUT" | cw review check-voided -
+   printf '%s' "$CHECK_VOIDED_INPUT" | cw review check-voided - >.cw/check-voided.json && cat .cw/check-voided.json
    ```
    Then:
    - **Use the printed `verdict` as the working set for the rest of Checkpoint 3a**, not step 3's raw consolidate output. Suppressed findings are stamped `disposition: "rejected"` and have already left `must_fix`/`blocking`.
@@ -373,7 +373,7 @@ Reached only from the Engine branch pointer in Step 3a: `converge config` report
 <!-- el: review.clean-mode-only-cw-review-converge-suppress -->
 3.6. **Clean mode only (#2787) — `cw review converge suppress`.** Run it on step 3.5's printed `verdict`, after `check-voided` and before any bucket sort, so a finding the ledger already settled (by adjudication or by an operator `operator-settle`) is stamped rather than re-litigated:
    ```bash
-   printf '%s' "$CHECK_VOIDED_VERDICT" | cw review converge suppress -
+   jq '{verdict: .verdict}' .cw/check-voided.json | cw review converge suppress - && rm -f .cw/check-voided.json
    ```
    Use the printed `verdict` as the working set from here on and append its `adjudications` to `ADJUDICATIONS`. A resurfaced settled finding is stamped, not removed, so it stays in `.accepted` with outcome `reject` or `defer` and its stored rationale; `must_fix` and `blocking` are recomputed from the unstamped remainder. Bucket-sort only the findings that arrive unstamped. A non-zero exit is a hard pipeline error, same as step 3.
 

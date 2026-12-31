@@ -66,16 +66,23 @@ PENDING; the slot is skipped for this tick. The orchestrator runs
 
 A dev-queue worker session was spawned for a claimed ticket.
 
-**Emitter:** the dispatch claim loop in `cw.dispatch`.
+**Emitters:** the dispatch claim loop in `cw.dispatch`, and the fix-agent
+dispatch (`cw.reconcile.review_recipes.fix_agent`).
 
 ```json
 {
   "ticket_id": "<str>",
   "client": "<str>",
   "session_id": "<str>",
-  "lane": "<str>"
+  "lane": "<str>",
+  "cw_version": "<str>"
 }
 ```
+
+`cw_version` (#4674) is the version of the cw process that spawned the worker,
+the same value stored on the session. Events written before #4674 lack the key,
+which means unknown. A source tree with no installed distribution reports
+`0.0.0+unknown`.
 
 ### `session.completed`
 

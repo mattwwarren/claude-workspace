@@ -20,6 +20,7 @@ import json
 import logging
 from typing import TYPE_CHECKING
 
+from cw import CW_VERSION_KEY, __version__
 from cw.events import record_event
 from cw.exceptions import (
     BaseMergeConflictError,
@@ -390,6 +391,7 @@ def dispatch_fix_agent(
             "client": client.name,
             "session_id": session_id,
             "lane": lane,
+            CW_VERSION_KEY: __version__,
         },
         correlation_id=ticket_id,
     )

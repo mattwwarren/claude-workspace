@@ -29,6 +29,7 @@ import pytest
 from freezegun import freeze_time
 from pydantic import ValidationError
 
+from cw import __version__
 from cw.config import dev_queue_lock as _dev_queue_lock_path
 from cw.config import (
     dispatch_loop_lock_file,
@@ -5949,6 +5950,7 @@ def test_dispatch_fix_agent_records_session_spawned_event(
         "client": client.name,
         "session_id": session_id,
         "lane": "default",
+        "cw_version": __version__,
     }
     # Guards the exact regression R24 names: a ClientConfig object here would
     # break event JSON serialization and this package's identity convention.

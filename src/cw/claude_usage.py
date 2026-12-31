@@ -17,6 +17,11 @@ Token mapping follows ``cw.claude_review._roles._usage_metrics``:
 as ``cached_input_tokens`` and the cache write as ``cache_write_input_tokens``
 (both subsets of ``input_tokens``). The figure is therefore dominated by cache
 reads and is not a billing proxy. No dollar cost is ever produced.
+
+``effort_levels`` (#4674) names the distinct top-level ``effort`` strings on the
+main transcript's assistant records, synthetic records and subagents excluded.
+Only what the transcript says is recorded: an empty list is unknown, and a level
+is named even when no record carried usable usage.
 """
 
 from __future__ import annotations
@@ -62,6 +67,7 @@ class _Scan:
         self.anonymous: list[_Turn | None] = []
         self.start_context: int | None = None
         self.start_decided = False
+        self.efforts: set[str] = set()
 
     def turns(self) -> list[_Turn | None]:
         return [*self.by_id.values(), *self.anonymous]
@@ -127,6 +133,9 @@ def _scan_line(scan: _Scan, record: dict[str, object]) -> None:
     model = message.get("model")
     if model == _SYNTHETIC_MODEL:
         return
+    effort = record.get("effort")
+    if isinstance(effort, str) and effort:
+        scan.efforts.add(effort)
     raw_usage = message.get("usage")
     usage = raw_usage if isinstance(raw_usage, dict) else None
     if usage is not None and not scan.start_decided:
@@ -219,6 +228,7 @@ def read_transcript_usage(
         unavailable_reason=UsageUnavailableReason.NO_USAGE_BLOCK,
         subagents=_by_model(sub_turns),
         subagent_transcripts=sub_readable,
+        effort_levels=sorted(main.efforts),
     )
     if not counted:
         return base

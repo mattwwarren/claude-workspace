@@ -1,4 +1,4 @@
-"""Read a committed flow object and compare like-for-like figures."""
+"""Read a saved flow baseline and compare like-for-like figures."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
+from pydantic_core import from_json
 
 from cw.exceptions import CwError
 from cw.usage_flow import FlowTokens, lower_bounds
@@ -22,6 +23,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.usage_flow import FlowReport
+
+_UNOPENABLE = "a file that cannot be opened"
+_NOT_JSON = "content that is not valid JSON"
+_NOT_OBJECT = "JSON that is not an object"
 
 
 class _Fields(BaseModel):
@@ -70,6 +75,55 @@ class _Flow(_Fields):
     per_accepted_plan: _Spend
 
 
+class _SavedReport(_Fields):
+    """A saved ``--flow --json`` report; only its ``flow`` object is read."""
+
+    flow: _Flow
+
+
+def _rejected(found: str) -> CwError:
+    """What was found and what is accepted, never the path or file contents."""
+    msg = (
+        f"cannot read flow baseline: found {found}; expected the file written by"
+        " `cw usage-report --flow --json`, or its flow object alone, at flow"
+        " schema_version 1 or 2"
+    )
+    return CwError(msg)
+
+
+def _read_flow(path: Path) -> _Flow:
+    """The flow object of a saved report, or the file's own top-level object.
+
+    Models validate the raw bytes: strict mode accepts ISO timestamps in JSON
+    mode only, not from a parsed dict or behind a ``mode="before"`` validator.
+    """
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        raise _rejected(_UNOPENABLE) from None
+    try:
+        document: object = from_json(raw)
+    except ValueError:
+        raise _rejected(_NOT_JSON) from None
+    if not isinstance(document, dict):
+        raise _rejected(_NOT_OBJECT)
+    nested = "flow" in document
+    try:
+        flow = (
+            _SavedReport.model_validate_json(raw).flow
+            if nested
+            else _Flow.model_validate_json(raw)
+        )
+    except ValidationError:
+        found = (
+            "an object whose flow key is not a valid flow object"
+            if nested
+            else "an object with no flow key that is not a flow object either"
+        )
+        raise _rejected(found) from None
+    return flow
+
+
 @dataclass(frozen=True)
 class FlowBaseline:
     """Only the fields needed for the comparison."""
@@ -86,12 +140,8 @@ class FlowBaseline:
 
 
 def load_baseline(path: Path) -> FlowBaseline:
-    """Read the flow section, keeping paths and validation inputs private."""
-    try:
-        obj = _Flow.model_validate_json(path.read_bytes())
-    except (OSError, ValidationError):
-        msg = "cannot read flow baseline (expected flow schema_version 1 or 2)"
-        raise CwError(msg) from None
+    """Read a saved report or flow object, keeping paths and inputs private."""
+    obj = _read_flow(path)
     totals = obj.totals
     spend = obj.per_accepted_plan
     return FlowBaseline(

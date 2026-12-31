@@ -5225,6 +5225,30 @@ def test_spawn_create_impl_default_session_id_is_generated(
     assert load_state().find_by_name_or_id(session_id) is not None
 
 
+def test_spawn_create_impl_stamps_the_spawning_cw_version(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    make_git_repo: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stored session names the cw version that spawned it (#4674)."""
+    from cw.spawn import spawn_create_impl
+
+    monkeypatch.setattr("cw.spawn.__version__", "9.9.9")
+
+    session_id = spawn_create_impl(
+        client=_make_client(tmp_path),
+        worktree=make_git_repo("worktree-cw-version"),
+        prompt="Do the thing.",
+        label=None,
+        native_daemon=FakeNativeDaemonClient(),
+    )
+
+    session = load_state().find_by_name_or_id(session_id)
+    assert session is not None
+    assert session.cw_version == "9.9.9"
+
+
 # ---------------------------------------------------------------------------
 # Tests for #766 — workspace_path in cw-context.json (forbidden main-checkout)
 # ---------------------------------------------------------------------------

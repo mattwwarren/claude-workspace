@@ -167,6 +167,39 @@ class TestReconciliation:
         )
 
 
+class TestRunGroups:
+    def test_json_groups_by_version_and_effort_with_legacy_rows_under_null(
+        self, tmp_config_dir: Path
+    ) -> None:
+        _seed_sessions(
+            _sess(
+                "new",
+                _make_usage(by_model={"m": _tot(20, 5)}, effort_levels=["high"]),
+                cw_version="1.2.0",
+            ),
+            _sess("legacy", _make_usage(by_model={"m": _tot(10, 1)})),
+        )
+        raw = json.loads(state_file().read_text())
+        [legacy] = [s for s in raw["sessions"] if s["id"] == "legacy"]
+        legacy.pop("cw_version", None)
+        legacy["usage"].pop("effort_levels", None)
+        state_file().write_text(json.dumps(raw))
+
+        payload = _json()
+
+        assert payload["identifiers_included"] is False
+        for key, name, known in (
+            ("by_cw_version", "cw_version", "1.2.0"),
+            ("by_effort", "effort", "high"),
+        ):
+            rows = payload[key]
+            assert isinstance(rows, list)
+            assert [
+                (r[name], r["sessions"], r["counted_sessions"], r["total_tokens"])
+                for r in rows
+            ] == [(known, 1, 1, 25), (None, 1, 1, 11)]
+
+
 class TestWindowFlags:
     def test_days_flag(self, tmp_config_dir: Path) -> None:
         _seed_sessions(
@@ -677,6 +710,37 @@ class TestFlowBaseline:
         assert result.exit_code == 1
         assert "flow baseline" in result.output
         assert "secret-dir" not in result.output
+
+    def test_help_names_the_file_to_pass(self) -> None:
+        command = main.get_command(click.Context(main), "usage-report")
+        assert command is not None
+        option = next(p for p in command.params if p.name == "flow_baseline")
+        assert isinstance(option, click.Option)
+        assert option.help == (
+            "Compare with a saved baseline: the file written by --flow --json, or"
+            " its flow object alone. Needs --flow."
+        )
+
+    def test_a_saved_report_loads_unedited(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        _seed_flow_state()
+        saved = _run("--flow", "--json", *_FLOW_WINDOW)
+        assert saved.exit_code == 0, saved.output
+        path = tmp_path / "base.json"
+        path.write_text(saved.stdout)
+
+        flow = _obj(
+            _json("--flow", "--flow-baseline", str(path), *_FLOW_WINDOW)["flow"]
+        )
+
+        comparison = _obj(flow["comparison"])
+        assert comparison["baseline"] == {
+            "schema_version": 2,
+            "window": flow["window"],
+        }
+        accepted = _obj(_obj(comparison["figures"])["accepted_plans"])
+        assert accepted["baseline"] == accepted["current"]
 
     def test_saved_baseline(self, tmp_config_dir: Path) -> None:
         _seed_flow_state()

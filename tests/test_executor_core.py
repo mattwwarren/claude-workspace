@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
+from cw import __version__
 from cw.auto_dev_result import AutoDevResult
 from cw.blocked_result import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR, make_blocked
 from cw.config import load_state
@@ -1181,6 +1182,7 @@ def test_spawn_fire_and_forget_passes_created_session_to_preflight_fn(
     [sess] = seen
     assert sess.id == sid
     assert sess.name == f"test/{AUTO_DEV_LABEL_PREFIX}{_FAF_TICKET}"
+    assert sess.cw_version == __version__
 
 
 def test_spawn_fire_and_forget_preflight_fn_raises_reraises_and_completes(

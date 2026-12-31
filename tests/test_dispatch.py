@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, ClassVar, get_args
 import pytest
 import yaml
 
+from cw import __version__
 from cw import dispatch_loop_identity as dli
 from cw._lock_guard import LockRank, is_rank_held
 from cw.auto_dev_result import (
@@ -343,6 +344,23 @@ class TestDispatchTickSpawnsSession:
 
         # Native daemon should have been called
         assert len(daemon.spawn_calls) == 1
+
+    def test_dispatch_tick_records_the_cw_version(
+        self,
+        sample_client_config: ClientConfig,
+        simple_config: OrchestratorConfig,
+    ) -> None:
+        """The spawn event and the stored session name this cw version (#4674)."""
+        write_clients_yaml(sample_client_config)
+        add_ticket(TicketTask(ticket_id="GEN-101", client="test-client"))
+
+        dispatch_tick(simple_config, native_daemon=FakeNativeDaemonClient())
+
+        [event] = read_events(event_types=[OrchestratorEventType.SESSION_SPAWNED])
+        [session] = load_state().sessions
+        assert event.payload["session_id"] == session.id
+        assert event.payload["cw_version"] == __version__
+        assert session.cw_version == __version__
 
     def test_dispatch_tick_appends_headless_flag(
         self,
