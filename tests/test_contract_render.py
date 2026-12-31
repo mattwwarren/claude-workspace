@@ -333,23 +333,15 @@ def test_plan_impl_and_finalize_each_carry_their_own_codex_addendum() -> None:
     assert "Codex FINALIZE addendum" not in impl
 
 
-def test_the_codex_finalize_prompt_says_once_that_cw_posts() -> None:
-    """#4594: codex stages load the user's tracker tools; cw does the posting."""
-    prompt = render_stage_prompt("finalize", CODEX_BACKEND, docs_root=_COMMANDS_ROOT)
-    assert prompt.count(CW_POSTS_RULE) == 1
-    assert CODEX_SESSION_POSTS_RULE not in prompt
-    # Claude and opencode stages post for themselves, so the shared preamble
-    # must not carry it.
-    assert CW_POSTS_RULE not in _stage_preamble("finalize", "T-1")
-
-
-@pytest.mark.parametrize("stage", ["plan", "impl"])
+@pytest.mark.parametrize("stage", ["plan", "impl", "finalize"])
 def test_a_codex_session_that_posts_is_told_so_once(stage: str) -> None:
-    """#4601, #4602: PLAN and IMPL turns post their own work; cw posts none."""
+    """#4601, #4602, #4604: these turns post their own work; cw posts none."""
     prompt = render_stage_prompt(stage, CODEX_BACKEND, docs_root=_COMMANDS_ROOT)
     assert prompt.count(CODEX_SESSION_POSTS_RULE) == 1
     assert CW_POSTS_RULE not in prompt
+    # Claude and opencode stages post for themselves without either rule.
     assert CODEX_SESSION_POSTS_RULE not in _stage_preamble(stage, "T-1")
+    assert CW_POSTS_RULE not in _stage_preamble(stage, "T-1")
     assert AGENT_COMMENT_MARKER in CODEX_SESSION_POSTS_RULE
     assert "never tracker_tool_unavailable" in CODEX_SESSION_POSTS_RULE
 
@@ -521,9 +513,19 @@ def test_finalize_addendum_overrides_the_remaining_claude_machinery() -> None:
         ".claude/commands/auto-dev-finalize-appendix.md",
         ".claude/commands/auto-dev.md",
         "are not available in this turn",
-        "pr_title, pr_body and override_section",
+        "Change no tracked file",
+        "Write only the files named in the Description files section",
+        "cw has already created the pull request named below",
+        "conventional-commit type",
+        "read the ticket body and comments yourself",
+        "cw ticket snapshot",
+        "blocker reason plan_missing_context",
+        ".cw/context.json is not the ticket read",
+        "status (stage_complete or blocked)",
+        "posted_comment_ids and post_failure_reason",
+        "never in this object",
         "Stage 5",
-        "PR-link comment",
+        "post the PR link as the Posting section says",
         "Closes #<ticket-id>",
         "cw does not register codex PRs",
         "must not run `review_monitor.py register`",
