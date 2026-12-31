@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 import pytest
-from cw.codex_review._session_round import run_session_round
 
 from cw.codex_finalize._run import _Run as _FinalizeRun
 from cw.codex_fix_loop import run_review_with_fix_loop
@@ -26,6 +25,7 @@ from cw.codex_review import SessionRound, _prepare_review_pass
 from cw.codex_review._engine_aggregate import run_codex_aggregator
 from cw.codex_review._engine_turn import run_codex_engine_turn
 from cw.codex_review._roles import run_codex_roles
+from cw.codex_review._session_round import run_session_round
 from cw.codex_runner import FakeCodexRunner
 from cw.models.orchestrator_config.constants import CODEX_BACKEND
 from tests._backend_mcp_helpers import codex_tracker_client, stage_mcp_config
