@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 import pytest
 
+from cw.atomic import atomic_write_bytes, atomic_write_text
+from cw.codex_plan._draft_store import pre_turn_draft_path
 from cw.codex_plan._exits import _Exit
 from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
 from cw.codex_plan._reemit import REEMIT_HEADER
@@ -28,6 +30,7 @@ from cw.codex_plan._revise import (
     render_revision_prompt,
 )
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
+from cw.codex_plan._turn_io import DRAFT_NOT_RESTORED_PREFIX as DRAFT_NOT_RESTORED
 from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.codex_runner import CodexRunResult
 from cw.models.operator_resolution import OperatorResolution
@@ -46,6 +49,7 @@ from tests._shared.plan_round_harness import (
     REVISED,
     conforming,
     document,
+    redispatch,
     snapshot,
     take,
 )
@@ -86,8 +90,12 @@ from tests.test_codex_plan_run import (
     harness,
 )
 
+_RESULT = "cw.codex_plan._result"
+_STORE = "cw.codex_plan._draft_store"
+
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_plan._run import _Run
@@ -334,6 +342,51 @@ def test_a_revised_tier_mismatch_fails_gate_set_b(
     assert b"large" not in draft
     fingerprint = compute_plan_draft_fingerprint(draft.decode())
     assert result.plan_draft_fingerprint == fingerprint
+
+
+def test_a_rollback_that_fails_is_redone_by_the_next_dispatch(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4601: the reviewed draft's record stays until the draft is back on disk."""
+    h = harness()
+    add_turn(h.runner, PLAN, times=1)
+    _stations(h, reviewer=[_must_fix()])
+    revised = False
+
+    def reply(_argv: list[str], _stdin: str | None) -> CodexAnswer:
+        nonlocal revised
+        revised = True
+        return revise_turn_result(PLAN.replace("small", "large"))
+
+    def refusing(write: Callable[..., None]) -> Callable[..., None]:
+        def _write(path: Path, data: str | bytes, **kwargs: object) -> None:
+            text = data.decode() if isinstance(data, bytes) else data
+            if revised and path.name == "plan-draft.md" and text.endswith(PLAN):
+                message = "read-only file system"
+                raise OSError(message)
+            write(path, data, **kwargs)
+
+        return _write
+
+    _revision(h, reply)
+    with (
+        patch(f"{_RESULT}.atomic_write_text", refusing(atomic_write_text)),
+        patch(f"{_STORE}.atomic_write_bytes", refusing(atomic_write_bytes)),
+    ):
+        first = h.run()
+    assert first.status == "blocked"
+    assert first.plan_draft_fingerprint is None
+    assert [t for t in first.friction_highlights if t.startswith(DRAFT_NOT_RESTORED)]
+    assert b"large" in h.draft_path().read_bytes()
+    assert pre_turn_draft_path("test", TICKET).exists()
+
+    redispatch(h)
+    h.runner.add(stdin_contains(PLAN_TURN), plan_turn_result(None, "", returncode=2))
+    h.run()
+    resumed = str(h.plan_calls[-1]["stdin"])
+    assert "**Scope tier:** small" in resumed
+    assert "**Scope tier:** large" not in resumed
+    assert h.draft_path().read_text(encoding="utf-8").endswith(PLAN)
 
 
 def test_a_revised_large_plan_parks_for_fresh_approval(

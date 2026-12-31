@@ -54,7 +54,10 @@ from cw.codex_plan._tracker import (
     observe_tracker,
 )
 from cw.exceptions import CwError
-from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH
+from cw.plan_fingerprint import (
+    PLAN_DRAFT_FINGERPRINT_KEY,
+    PLAN_DRAFT_RELATIVE_PATH,
+)
 from cw.plan_questions import (
     PLAN_QUESTIONS_RELATIVE_PATH,
     PlanQuestions,
@@ -100,6 +103,7 @@ SNAPSHOT_NOT_REFRESHED: Final = (
 )
 QUESTIONS_MISMATCH_PREFIX: Final = "plan questions mismatch: "
 APPROVAL_WITH_QUESTIONS_PREFIX: Final = "plan approval status read as "
+DRAFT_NOT_RESTORED_PREFIX: Final = "plan pre-turn draft not restored: "
 _VERIFY_NEXT_ACTION: Final = "user_verify_premises"
 APPROVED_DRAFT_COMPLETED: Final = (
     "plan approval status read as stage_complete: the resumed draft is approved"
@@ -113,6 +117,8 @@ class TurnLog:
     ids: list[str] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
     friction: list[str] = field(default_factory=list)
+    #: The last restore of a pre-turn draft failed: what is on disk was rejected.
+    unrestored: bool = False
 
     def add(self, ids: Sequence[str], *failures: str | None) -> None:
         """Record one turn's post report."""
@@ -140,13 +146,14 @@ class TurnLog:
         failures = dict.fromkeys(
             reason for reason in map(normalize_post_failure_reason, reasons) if reason
         )
-        return result.model_copy(
-            update={
-                "posted_comment_ids": list(ids),
-                "post_failure_reason": "; ".join(failures) or None,
-                "friction_highlights": [*result.friction_highlights, *self.friction],
-            }
-        )
+        update: dict[str, object] = {
+            "posted_comment_ids": list(ids),
+            "post_failure_reason": "; ".join(failures) or None,
+            "friction_highlights": [*result.friction_highlights, *self.friction],
+        }
+        if self.unrestored:
+            update[PLAN_DRAFT_FINGERPRINT_KEY] = None
+        return result.model_copy(update=update)
 
 
 @dataclass
@@ -157,17 +164,36 @@ class DraftTurn:
     client: str
     ticket_id: str
     before: bytes | None
+    log: TurnLog
     owned: bool = False
     kept: bool = False
+    failed: bool = False
 
     def keep(self) -> None:
         """Accept the turn's draft; nothing puts the old one back after this."""
         self.kept = True
         self._clear()
 
-    def restore(self) -> None:
-        """Put the pre-turn draft back, or remove the file when there was none."""
-        put_back(self.path, self.before)
+    def restore(self) -> bool:
+        """Put the pre-turn draft back, or remove the file when there was none.
+
+        ``False`` when the draft could not be written: the failure goes on the
+        result and the record stays, so the next dispatch restores it.
+        """
+        try:
+            put_back(self.path, self.before)
+        except OSError as exc:
+            _log.warning(
+                "plan draft: pre-turn draft not restored client=%s ticket_id=%s",
+                self.client,
+                self.ticket_id,
+                exc_info=True,
+            )
+            self.log.note(f"{DRAFT_NOT_RESTORED_PREFIX}{type(exc).__name__}")
+            self.log.unrestored = self.failed = True
+            return False
+        self.log.unrestored = self.failed = False
+        return True
 
     def holds(self, body: str) -> bool:
         """Whether *body* is the pre-turn draft's body, cw's own lines aside."""
@@ -176,10 +202,10 @@ class DraftTurn:
 
     def close(self) -> None:
         """End the turn: restore unless accepted, and only then drop the record."""
-        if self.kept:
+        if self.kept or self.failed:
             return
-        self.restore()
-        self._clear()
+        if self.restore():
+            self._clear()
 
     def _clear(self) -> None:
         if self.owned:
@@ -202,7 +228,9 @@ def draft_turn(
         before = path.read_bytes()
     except FileNotFoundError:
         before = None
-    turn = DraftTurn(path=path, client=client, ticket_id=ticket_id, before=before)
+    turn = DraftTurn(
+        path=path, client=client, ticket_id=ticket_id, before=before, log=log
+    )
     try:
         turn.owned = save_pre_turn_draft(
             client=client, ticket_id=ticket_id, worktree=worktree, content=before
@@ -487,6 +515,7 @@ __all__ = [
     "APPROVAL_WITH_QUESTIONS_PREFIX",
     "APPROVED_DRAFT_COMPLETED",
     "DRAFT_NOT_PERSISTED_PREFIX",
+    "DRAFT_NOT_RESTORED_PREFIX",
     "PLAN_AUTHORED_PATHS",
     "QUESTIONS_MISMATCH_PREFIX",
     "SNAPSHOT_NOT_REFRESHED",

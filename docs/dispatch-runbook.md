@@ -5566,9 +5566,13 @@ never in it. cw, outside the turn, does everything else:
   cw takes the draft over only when the turn is accepted, and otherwise puts the
   earlier draft back, keeping any differing bytes it replaces as a `.bak-` file
   beside the draft. A review revision that gate set B refuses is put back the
-  same way. It also keeps a copy of the pre-turn draft under
+  same way, and so is one a format re-emit turns back into the reviewed plan
+  (`codex_plan_artifact_missing`, unless every asked finding was disputed). It
+  also keeps a copy of the pre-turn draft under
   `state_dir()/plan_turn_drafts/`, so when the driver is killed mid-turn the next
-  dispatch restores that draft first. When the questions file and the sentinel
+  dispatch restores that draft first. A draft cw cannot put back keeps that copy
+  for the next dispatch too: the result carries no `plan_draft_fingerprint` and
+  the friction token `plan pre-turn draft not restored: ...`. When the questions file and the sentinel
   disagree, the file wins, because the posted item numbers come from it; the
   friction token is `plan questions mismatch: ...`. A request for approval
   (`plan_pending_approval` or `review_pending_approval`) beside a listed question

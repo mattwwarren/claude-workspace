@@ -63,6 +63,7 @@ from cw.codex_plan._text_turn import (
     refusal_block,
     unchanged_draft_outcome,
 )
+from cw.codex_plan._turn_io import draft_turn
 from cw.codex_review import CODEX_ERROR
 from cw.exceptions import CwError
 from cw.plan_fingerprint import (
@@ -88,6 +89,7 @@ if TYPE_CHECKING:
     from cw.codex_plan._run import _McpTarget, _Run
     from cw.codex_plan._stations import StationsOutcome
     from cw.codex_plan._text_turn import RevisionOutcome
+    from cw.codex_plan._turn_io import DraftTurn
     from cw.plan_ledger import PlanLedger
 
 
@@ -169,13 +171,15 @@ def _terminal(
     return _with_station_record(exit_, stations)
 
 
-def _with_reviewed_draft(run: _Run, exit_: _Exit, reviewed: str) -> _Exit:
-    """*exit_*, which rejects the revision, with the *reviewed* draft put back.
+def _with_reviewed_draft(run: _Run, exit_: _Exit, held: DraftTurn) -> _Exit:
+    """*exit_*, which rejects the revision, with the reviewed draft put back.
 
     No rejected text is left for the next dispatch to resume, and the result's
-    fingerprint is that of the draft left on disk (#4601).
+    fingerprint is that of the draft left on disk. A draft that cannot be put
+    back keeps *held*'s record, and the result is stamped with no fingerprint
+    (#4601).
     """
-    _write_draft_best_effort(run, reviewed)
+    held.restore()
     update = {PLAN_DRAFT_FINGERPRINT_KEY: draft_fingerprint_on_disk(run.worktree)}
     return _Exit(exit_.result.model_copy(update=update))
 
@@ -207,7 +211,7 @@ def _gated_revision(
     return repaired
 
 
-def _after_revision(
+def _accepted_revision(
     run: _Run,
     result: AutoDevResult,
     text: str,
@@ -216,16 +220,12 @@ def _after_revision(
     reviewed: str,
     disputes: Sequence[FindingDispute],
     asked_ids: Sequence[str],
-    prior: StationsOutcome,
-) -> tuple[str, StationsOutcome] | _Exit:
-    """Gate set B, the unchanged check, the approval check, then the stations.
+) -> str | _Exit:
+    """The revised text gate set B and the unchanged check accept, else the block.
 
     The unchanged check runs on the text the repair left, which can be *reviewed*
     again: only a dispute of every one of *asked_ids* may leave the plan as it
-    was. A rejected revision puts *reviewed*, the draft the stations blocked,
-    back on disk. A row approval of the pre-revision plan does not cover a
-    revised one, which parks here. Every exit, and the returned outcome, carries
-    *prior*'s station records (#4246).
+    was.
     """
     revised = _gated_revision(run, result, text, target)
     if (
@@ -233,14 +233,23 @@ def _after_revision(
         and draft_body(revised) == draft_body(reviewed)
         and not disputes_every(asked_ids, disputes)
     ):
-        revised = run.blocked(
+        return run.blocked(
             STAGE_PLAN_REVIEWED,
             CODEX_PLAN_ARTIFACT_MISSING,
             unchanged_draft_outcome("revision").reason,
         )
-    if isinstance(revised, _Exit):
-        rejected = _with_reviewed_draft(run, revised, reviewed)
-        return _with_station_record(rejected, prior)
+    return revised
+
+
+def _after_revision(
+    run: _Run, result: AutoDevResult, revised: str, *, prior: StationsOutcome
+) -> tuple[str, StationsOutcome] | _Exit:
+    """The approval check on an accepted revision, then the stations.
+
+    A row approval of the pre-revision plan does not cover a revised one, which
+    parks here. Every exit, and the returned outcome, carries *prior*'s station
+    records (#4246).
+    """
     check = check_large_tier_approval(
         result, run.task, compute_plan_draft_fingerprint(revised)
     )
@@ -289,7 +298,9 @@ def _revise_once(
 ) -> tuple[str, StationsOutcome] | _Exit:
     """One findings revision of *block*, its ledger record, then the stations.
 
-    The turn edits the draft in place, so the reviewed text is written first.
+    The turn edits the draft in place, so the reviewed text is written first. Its
+    recovery record is held until gate set B accepts the revision: the revision
+    turn's own record ends with the turn.
     """
     if _write_draft_best_effort(run, plan_text) is None:
         exit_ = run.blocked(
@@ -299,38 +310,49 @@ def _revise_once(
             "revision ran",
         )
         return _with_station_record(exit_, stations)
-    outcome = revise_plan(
-        run,
-        target,
-        body=plan_text,
-        findings=block.must_fix,
-        resolutions=binding_resolutions(run),
-        sentinel_tier=result.scope.tier,
-        asked_ids=block.asked_ids,
-    )
-    if outcome.text is None:
-        exit_ = _failed_revision(run, plan_text, block, outcome)
-        return _with_station_record(exit_, stations)
-    try:
-        record_revision_disputes(run, block.asked_ids, outcome.disputes)
-    except (CwError, OSError) as exc:
-        exit_ = run.blocked(
-            STAGE_PLAN_REVIEWED,
-            CODEX_ERROR,
-            f"plan ledger not recorded: {type(exc).__name__}",
-            plan_draft_fingerprint=_write_draft_best_effort(run, outcome.text),
+    with draft_turn(
+        run.worktree,
+        client=run.client.name,
+        ticket_id=run.task.ticket_id,
+        log=run.posts,
+    ) as held:
+        outcome = revise_plan(
+            run,
+            target,
+            body=plan_text,
+            findings=block.must_fix,
+            resolutions=binding_resolutions(run),
+            sentinel_tier=result.scope.tier,
+            asked_ids=block.asked_ids,
         )
-        return _with_station_record(exit_, stations)
-    return _after_revision(
-        run,
-        result,
-        outcome.text,
-        target,
-        reviewed=plan_text,
-        disputes=outcome.disputes,
-        asked_ids=block.asked_ids,
-        prior=stations,
-    )
+        if outcome.text is None:
+            exit_ = _failed_revision(run, plan_text, block, outcome)
+            return _with_station_record(exit_, stations)
+        try:
+            record_revision_disputes(run, block.asked_ids, outcome.disputes)
+        except (CwError, OSError) as exc:
+            held.keep()
+            exit_ = run.blocked(
+                STAGE_PLAN_REVIEWED,
+                CODEX_ERROR,
+                f"plan ledger not recorded: {type(exc).__name__}",
+                plan_draft_fingerprint=_write_draft_best_effort(run, outcome.text),
+            )
+            return _with_station_record(exit_, stations)
+        revised = _accepted_revision(
+            run,
+            result,
+            outcome.text,
+            target,
+            reviewed=plan_text,
+            disputes=outcome.disputes,
+            asked_ids=block.asked_ids,
+        )
+        if isinstance(revised, _Exit):
+            rejected = _with_reviewed_draft(run, revised, held)
+            return _with_station_record(rejected, stations)
+        held.keep()
+    return _after_revision(run, result, revised, prior=stations)
 
 
 def review_rounds(
