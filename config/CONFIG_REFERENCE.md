@@ -1242,8 +1242,8 @@ backend. Declare its server name under `bindings.tickets.mcp.codex.server`
 (the deprecated `tracker_mcp_gate.servers.codex` still migrates). The report
 for it is the lane's `harness-capabilities/<client>/<lane>/codex` row (the
 retired `tracker-mcp/<client>/<lane>/codex` before #3744). Daemon-only tracker writes
-go through the outbox (RFC 0019 O3, #3707): codex comments are enqueued and the
-drain delivers them. The retired tracker-IO agent turn is described in
+go through the outbox (RFC 0019 O3, #3707): the codex comments cw itself posts
+are enqueued and the drain delivers them. The retired tracker-IO agent turn is described in
 `docs/dispatch-runbook.md` under "Tracker-IO turn (#3057, RFC 0018 A2)".
 
 **Smoke probe.** An opt-in operator probe runs one codex create and resume, and
@@ -1274,6 +1274,11 @@ re-reviews included, as one codex session. The session reads the ticket, spawns
 one reviewer subagent per role, posts one comment with their findings and
 returns every reviewer's document. cw builds the verdict from those documents
 and posts none itself. A diff over the prompt limit runs one session per shard.
+
+The **rendered verdict** is the text cw posts as the codex verdict comment on a
+per-role or engine lane. A one-session lane has it in
+`.claude/review-verdict.md`, and a park on a blocking or held finding carries it
+in `blocker.details`.
 
 The lane's codex configuration must allow subagents, network access, reading and
 commenting on the ticket, and a writable temporary directory. cw passes no
@@ -1608,7 +1613,8 @@ honoured only when it carries the full provenance set — the finding's
 identity, an `actor`, a UTC `recorded_at`, a `reviewed_sha` and a non-empty
 rationale — which in practice means it was produced by `cw review settle`, the
 only supported producer. A marker posted as a ticket comment settles nothing; a record
-short of that set is ignored and reported on the review comment. No
+short of that set is ignored and reported in the rendered verdict
+([Codex Review Round](#codex-review-round-4603)). No
 configuration turns this off.
 
 A second, fuzzy **claim tier** matches a same-file MUST_FIX against a ledger
@@ -1689,7 +1695,7 @@ it was granted for. The drift check is what stops that from being silent: on
 every review pass, a record that matches a finding is compared at its own
 `reviewed_sha` against the sha being reviewed, for that finding's file. If the
 file changed, the record is **not applied** for that pass — the finding keeps
-blocking, the posted comment reports it under "Settled findings re-raised (the
+blocking, the rendered verdict reports it under "Settled findings re-raised (the
 code moved)", and a `review.finding_disposition_stale` event records it.
 
 The ledger entry is **not expired**. It stays, and still applies on any pass
@@ -2999,8 +3005,9 @@ grounded in tracked files from day one — sets this to `false`.
 
 **Provenance either way:** which source resolved for each role (`repo`,
 `global`, or `none`) is recorded per-role on the review verdict
-(`ReviewVerdict.agent_spec_status`) and always rendered into the posted
-verdict comment — either `_Agent specs loaded for all N reviewer role(s)._`
+(`ReviewVerdict.agent_spec_status`) and always rendered into the verdict (the
+posted verdict comment or, on a lane that runs one session per review round
+(#4603), `.claude/review-verdict.md`) — either `_Agent specs loaded for all N reviewer role(s)._`
 or an `**AGENT SPEC(S) UNSPECIFIED**` / `**ALL AGENT SPECS UNSPECIFIED**`
 line naming the affected role(s), regardless of whether the gate is on or
 off.

@@ -2195,6 +2195,11 @@ and `.claude/review-verdict.json`, or `.claude/review-verdict-unparseable.md`
 when no reviewer returned a document. `.cw/review-findings.json` is the
 session's raw answer, not cw's verdict. A Claude confirm verdict is still posted.
 
+The **rendered verdict** is the text cw posts as the codex verdict comment on a
+per-role or engine lane. A one-session lane has it in
+`.claude/review-verdict.md`, and a park on a blocking or held finding carries it
+in `blocker.details` (`cw dev-queue show <T> -c <C>`).
+
 - The lane's codex configuration must allow subagents, network access, reading
   and commenting on the ticket, and a writable temporary directory.
 - A session that times out or exits non-zero loses every reviewer of that round,
@@ -2284,14 +2289,14 @@ provenance set** — the finding's identity, an `actor`, a `recorded_at` that
 parses as a UTC instant, a `reviewed_sha`, and a non-empty rationale. A record
 missing any of those is ignored (never applied as a suppression, and never
 rendered into the reviewer's "previously adjudicated" prompt block), logged at
-WARNING, and reported on the review comment under **"Disposition records
+WARNING, and reported in the rendered verdict (#4603) under **"Disposition records
 refused (no provenance)"** so you can see that something tried to suppress a
 finding and was refused. This applies to `ACCEPTED` entries too.
 
 A marker or queue row written before #2210 carries none of that provenance. It
 still loads — the fields are optional, so history is not lost — but it is no
 longer applied: the finding it used to suppress will re-appear, with the
-refusal reported on the comment. Re-settle it with `cw review settle`.
+refusal reported in the rendered verdict. Re-settle it with `cw review settle`.
 
 The same goes for a record minted before the key bound the verbatim summary
 (#2210 review round 3): its key is the two-part `file::normalized summary`
@@ -2308,19 +2313,20 @@ finding you had legitimately settled. Now the ledger write itself rejects an
 under-provenanced record: it can neither add a key nor evict a valid entry for
 the same key, whatever its `recorded_at` says. You will see it as one WARNING in
 the review log (`refusing a finding disposition ... ticket=<T>, key=<K>`) and
-in the comment's refused-records section; the prior entry keeps applying. Only
+in the rendered verdict's refused-records section; the prior entry keeps applying. Only
 `cw review settle` output replaces an existing entry, and only when the new
 record is itself valid and no older than the one it replaces.
 
-**Render the marker, don't write it (#2210).** Every blocking codex
-review comment now prints a `### Settle a finding` section with one
+**Render the marker, don't write it (#2210).** Every blocking codex rendered
+verdict (the posted comment or, on a one-session lane, `blocker.details` and
+`.claude/review-verdict.md`) prints a `### Settle a finding` section with one
 ready-to-paste JSON payload per blocking finding, carrying the finding's
 verbatim `file` and `summary` — which are the record's whole identity — plus
 the `reviewed_sha` it was raised against, so nothing needs normalizing or
 editing:
 
 ```bash
-# Save the payload from the review comment to settle.json, then run this
+# Save the payload from the rendered verdict to settle.json, then run this
 # (the command refuses only inside a dispatch worker; see below):
 uv run cw review settle settle.json \
   --reason "intentional tradeoff, see ADR-0012" \
@@ -2551,7 +2557,7 @@ resolves `false` refuses to arm its claim tier at all.
 A reviewer that believes a settled decision is now wrong sets
 `contests_adjudication` on the finding to what changed, quoting the changed
 code. A non-blank value removes the finding from the ledger's match set on
-**both** tiers, so it stays blocking, and the review comment labels it
+**both** tiers, so it stays blocking, and the rendered verdict labels it
 `_(contests prior adjudication — …)_`.
 
 Two caveats worth knowing before you trust one:
@@ -2635,7 +2641,7 @@ cw event tail --type review.finding_disposition_reverted --json
 that matches a finding is checked for drift: did that file change between the
 sha the record was settled against and the sha being reviewed? If it did, the
 record is **not applied** for that pass. The finding keeps blocking, the
-posted comment reports it under "Settled findings re-raised (the code moved)"
+rendered verdict reports it under "Settled findings re-raised (the code moved)"
 with both shas, and an event records it:
 
 ```bash
@@ -3177,7 +3183,7 @@ tracks it.
 
 A review reads `.claude/review-extras.md`, `.claude/review-policy.md` and `.claude/sensitive-files.yml` (and the alternate `.github/sensitive-files.yml`) from the default branch, never from the reviewed branch's working tree, so a branch cannot weaken the review of itself. The ref is the one the review diff uses: `origin/<default-branch>` when it resolves, otherwise the local `<default-branch>`. cw never fetches for this, so a stale tracking ref is stale configuration; the verdict names the ref and its 7-character commit so it can be audited.
 
-A posted review comment carries one of these lines when the configuration matters, and none when the default branch holds none of the files and the branch edits none (shown for default branch `main`):
+A rendered review verdict carries one of these lines when the configuration matters, and none when the default branch holds none of the files and the branch edits none (shown for default branch `main`):
 
 ```
 **REVIEW CONFIGURATION UNAVAILABLE** — neither `origin/main` nor `main` resolves in this worktree, so `.claude/review-extras.md`, `.claude/review-policy.md` and the sensitive-files manifests were treated as absent: no repository review configuration was applied to this review.
@@ -5062,7 +5068,8 @@ there is no `operator-settle` payload.
   Claude-native lane keeps its older ordering, where Step 3b fixes of unmarked
   findings may run before the park.
 - Dismiss a contest you reject with `cw review settle` (the payload is in the
-  comment), then `cw dev-queue requeue <T> -c <client>`. A re-litigation and a
+  verdict comment; on a one-session lane, in `blocker.details` and
+  `.claude/review-verdict.md`), then `cw dev-queue requeue <T> -c <client>`. A re-litigation and a
   real contest look the same mechanically; settle the re-litigation.
 - Uphold a contest by fixing the decision yourself (change the code or plan by
   hand), then settle the reviewer's re-raise as `REJECTED` so it does not park
@@ -5071,7 +5078,8 @@ there is no `operator-settle` payload.
   only by the prompts and the marker; nothing mechanical catches it.
 
 **Park: `review_operator_actionable` from an evidence gap (#3793).** Recognise it
-by the headline `OPERATOR EVIDENCE REQUIRED —` in the verdict comment. A gap hold
+by the headline `OPERATOR EVIDENCE REQUIRED —` in the verdict comment (on a
+one-session lane, in `blocker.details` and `.claude/review-verdict.md`). A gap hold
 parks only the unverifiable finding. Reproduced MUST_FIX findings in the same
 verdict are fixed first, and the park lands once the loop converges. The
 loop-exhausted park (`codex_must_fix_findings`) still lists the gap findings.
@@ -5088,7 +5096,7 @@ never by `--regress`. A Claude-native blocking-mode park that posts no
 #3762 note above), so settle the finding or provide the capability.
 
 A finding with no diff anchor (`file: N/A`) has no fingerprint key, so the
-verdict comment prints no settle payload for it and `cw review settle` cannot
+rendered verdict prints no settle payload for it and `cw review settle` cannot
 dismiss it. Release it by supplying the missing capability and requeueing.
 A repo-engine `coverage.*` or `acceptance.*` finding can carry the marker
 (#3822). It is held, not deferred, and `cw review converge operator-settle
@@ -5521,8 +5529,8 @@ Setup, per client:
   per-ticket operator action, and the operator must check the ticket and the
   outbox entry's `outbox.entry_*` events before relying on a successful post.
   The prompt and model-echoed ticket id check are consistency checks only.
-  (Since RFC 0019 O3, #3707, no cw producer calls this turn: codex comments are
-  enqueued and the outbox drain delivers them. O2b replaces the turn. See
+  (Since RFC 0019 O3, #3707, no cw producer calls this turn: the codex comments
+  cw itself posts are enqueued and the outbox drain delivers them. O2b replaces the turn. See
   [Outbox drain](#outbox-drain).)
 
 Outcomes, by `reason` (historical: since O3 no producer emits these, see the
