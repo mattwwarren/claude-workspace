@@ -477,7 +477,9 @@ def _review_and_confirm(
     engine = engine_round_spec(client, task, worktree)
     if isinstance(engine, AutoDevResult):  # #3216: refused before any codex call
         return ReviewOutcome(engine, None, False, CODEX_REVIEWER_LABEL)
-    session_round = session_round_for(client, task, engine=engine, posts=posts)
+    session_round = session_round_for(
+        client, task, engine_configured=engine is not None, posts=posts
+    )
     # #3712: one snapshot context for the whole run; every review pass
     # refreshes the ticket snapshot through it (R10: no per-client toggle, the
     # one-line reversal is dropping ``refresh=True`` here, which also drops the

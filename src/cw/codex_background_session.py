@@ -16,7 +16,6 @@ from cw.ticket_snapshot import read_for_stage
 
 if TYPE_CHECKING:
     from cw.codex_plan._turn_io import TurnLog
-    from cw.codex_review._engine_round import EngineRoundSpec
     from cw.models import ClientConfig, TicketTask
     from cw.ticket_snapshot import SnapshotContext
 
@@ -27,7 +26,7 @@ def session_round_for(
     client: ClientConfig,
     task: TicketTask,
     *,
-    engine: EngineRoundSpec | None,
+    engine_configured: bool,
     posts: TurnLog,
 ) -> SessionRound | None:
     """The one-turn round *task*'s lane runs; ``None`` for the other two modes.
@@ -35,7 +34,7 @@ def session_round_for(
     A repo review engine wins over the lane key. *posts* collects what the
     session's turns report posting.
     """
-    if engine is not None:
+    if engine_configured:
         mode = "engine"
     elif _resolve_codex_review_per_role(client, task):
         mode = "per_role"

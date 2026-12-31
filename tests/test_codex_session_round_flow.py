@@ -610,8 +610,9 @@ class TestLane:
         client = _client(worktree, per_role=False)
 
         with caplog.at_level(logging.INFO):
-            spec: Any = object()
-            chosen = session_round_for(client, task, engine=spec, posts=TurnLog())
+            chosen = session_round_for(
+                client, task, engine_configured=True, posts=TurnLog()
+            )
 
         assert chosen is None
         assert "codex review round mode=engine" in caplog.text
