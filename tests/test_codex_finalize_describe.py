@@ -21,6 +21,7 @@ from cw.codex_finalize import _run
 from cw.codex_finalize._describe import PR_LINK_RECORD_FAILED
 from cw.codex_finalize._prompt import (
     BODY_RELATIVE,
+    FINALIZE_AUTHORED_PATHS,
     OVERRIDE_RELATIVE,
     TITLE_RELATIVE,
 )
@@ -31,6 +32,7 @@ from cw.exceptions import CwError
 from cw.models import OrchestratorEventType, Stage
 from cw.models.gate_release import GateRelease
 from cw.models.posted_comment import ClaimedComment
+from cw.read_only_guard import TurnOwner
 from cw.review_adjudication import REVIEW_ADJUDICATION_HEADING, Adjudication
 from cw.stage_verification.finalize_pr import OVERRIDE_HEADING
 from cw.stage_verification.finalize_result import (
@@ -353,6 +355,34 @@ def test_a_guard_that_cannot_read_the_checkout_never_launches(
     assert h.runner.calls == []
 
 
+def test_the_guard_leaves_only_the_description_files_to_the_turn(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.turn()
+    real = TurnOwner.guard
+    with patch.object(TurnOwner, "guard", autospec=True, side_effect=real) as guard:
+        assert h.run().status == "shipped"
+    (call,) = [c for c in guard.call_args_list if c.args[2] == _run.FINALIZE_ROLE]
+    assert call.kwargs["authored"] == FINALIZE_AUTHORED_PATHS
+
+
+def test_a_write_by_a_launch_that_raised_is_a_refusal_with_no_report(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+
+    def _raise() -> None:
+        (h.worktree / "stray.txt").write_text("x", encoding="utf-8")
+        message = "launch died"
+        raise OSError(message)
+
+    h.turn(during=_raise)
+    result = h.run()
+    _assert_created_unarmed(h, result, "read_only_role_wrote")
+    assert result.posted_comment_ids == []
+
+
 def test_a_failed_turn_still_stamps_what_it_posted(
     harness: Callable[..., Harness],
 ) -> None:
@@ -600,9 +630,46 @@ def test_an_override_turn_that_writes_no_section_falls_back_to_the_json(
     h = _open(harness(), BODY)
     _override_script(0, json.dumps({"status": "overridden", "reason": "op said"}))
     h.turn()
-    assert h.run().status == "shipped"
+    result = h.run()
+    assert result.status == "shipped"
     assert _titles(h) == [None]
     assert '"reason": "op said"' in h.gh.body
+    # The PR never had the marker, so nothing was dropped at the write.
+    assert DESCRIPTION_MARKER_GONE not in result.friction_highlights
+
+
+def test_an_override_file_with_no_override_is_ignored(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.turn(override=f"{OVERRIDE_HEADING}\n\nInvented waiver.\n")
+    assert h.run().status == "shipped"
+    assert "Invented waiver" not in h.gh.body
+
+
+def test_a_blocked_unmarked_reuse_leaves_the_pr_and_its_state_alone(
+    harness: Callable[..., Harness],
+) -> None:
+    h = _open(harness(), BODY)
+    h.gh.reply(*_MERGE_VIEW, returncode=1)
+    _assert_block(h.run(), "operator_unavailable", stage=_POST_STAGE)
+    assert h.edits() == []
+    assert "pr_info" not in h.raw()
+
+
+def test_a_dropped_monitor_marker_is_written_with_the_description(
+    harness: Callable[..., Harness],
+) -> None:
+    """Someone removed the exclude line but left the description pending."""
+    h = harness()
+
+    def _drop() -> None:
+        h.gh.body = h.gh.body.replace(f"{REVIEW_MONITOR_EXCLUDE_MARKER}\n\n", "")
+
+    h.turn(during=_drop)
+    assert h.run().status == "shipped"
+    assert REVIEW_MONITOR_EXCLUDE_MARKER in h.gh.body
+    assert not has_pending_description(h.gh.body)
 
 
 # --- the ticket comment --------------------------------------------------------------

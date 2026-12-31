@@ -1067,11 +1067,15 @@ class TestFinalizeFakes:
     ) -> None:
         gh = FinalizeGhCli(body="first", head="h")
         gh.install(monkeypatch)
-        view = ["gh", "pr", "view", "u", "--json", "body,headRefOid"]
         body = tmp_path / "b.md"
 
         def _read() -> object:
-            done = subprocess.run(view, capture_output=True, text=True, check=False)
+            done = subprocess.run(
+                ["gh", "pr", "view", "u", "--json", "body,headRefOid"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
             return json.loads(done.stdout)["body"]
 
         def _write(verb: str, text: str) -> None:
