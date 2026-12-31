@@ -1,6 +1,7 @@
-"""Step 4c.5's semantic auto-resolve for the codex FINALIZE create path (#3542).
+"""Step 4c.5's semantic auto-resolve for the codex FINALIZE stage (#3542).
 
-Reached only on a run that created the PR, when the post-push mergeability
+Reached only on a run that created the PR, or that found its description pending
+and is completing the create (#4604), when the post-push mergeability
 check parked ``merge_conflict_post_push`` and the CHANGELOG-union repair made
 no merge. cw runs everything itself and launches no codex turn: one
 ``git merge --no-edit origin/<base>``, the deterministic
