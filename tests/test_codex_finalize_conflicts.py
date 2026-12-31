@@ -592,6 +592,32 @@ def test_a_reused_pr_repairs_a_merge_freeze_too(
     )
 
 
+def test_a_fence_park_after_an_arm_repair_reports_the_unarmed_pr(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4604: the re-fence inside the arm repair parks after the PR exists."""
+    h = harness().turn().trace()
+    h.arm = stub_prep_pr_finalize(Path.home(), arm_refusals=(_FREEZE_REFUSAL,))
+    h.monkeypatch.setattr(repair, "sync_changelog", moving_changelog_sync([]))
+    _publish_rescripts(h, module=repair)
+    ok = GhReply(0, "{}", "")
+    stale = GhReply(1, json.dumps({"reason": "commits_after_clean_round"}), "")
+    h.set_cw("review converge config", _CLEAN)
+    # Before create, before the first arm, then the re-fence at the moved head.
+    h.set_cw("review converge verify-tip", [ok, ok, stale])
+
+    result, payload = _run_handing(h)
+
+    assert result.status == "review_pending_approval"
+    assert len(_arm_calls(h)) == 1
+    assert payload["pr_info"] == {
+        "number": PR_NUMBER,
+        "url": PR_URL,
+        "base": "main",
+        "auto_merge": False,
+    }
+
+
 def test_a_clean_freeze_sync_re_arms_once_without_a_push(
     harness: Callable[..., Harness],
 ) -> None:
