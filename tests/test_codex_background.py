@@ -1994,7 +1994,11 @@ def test_disabled_fix_loop_does_not_resolve_operator_login(
     fix_loop_mock = _run_with_config(
         make_git_repo("wt-bg-nologin"),
         sid="bg-nologin",
-        lanes=[LaneConfig(name="trial", codex_fix_loop_enabled=False)],
+        lanes=[
+            LaneConfig(
+                name="trial", codex_fix_loop_enabled=False, codex_review_per_role=True
+            )
+        ],
         config=OrchestratorConfig(),
     )
 
@@ -2057,6 +2061,7 @@ def _clean_client(worktree: Path) -> ClientConfig:
         workspace_path=worktree,
         default_branch="main",
         review=ReviewConfig(convergence="clean"),
+        lanes=[LaneConfig(name="default", codex_review_per_role=True)],
     )
 
 
@@ -3535,6 +3540,7 @@ def test_the_review_stage_builds_one_refreshing_context_with_a_courier(
         workspace_path=worktree,
         default_branch="main",
         bindings=bindings_linear_mcp(operator_ids=["op-1"]),
+        lanes=[LaneConfig(name="default", codex_review_per_role=True)],
     )
     runner = ScriptedCodexRunner().add(
         stdin_contains(REFRESH_TURN_MARKER),
