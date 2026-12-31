@@ -2937,7 +2937,10 @@ opencode lane drives the ledger from its own prompt (#2806) (below).
   the file to its committed content, then requeue finalize. The root cause,
   which process writes `.codex/config.toml`, stays open on #2907 and #3693.
 - **`codex_convergence_ledger_error`.** A ledger, git or file step failed after
-  the codex review completed. The codex verdict is still posted. A failed save
+  the codex review completed. The codex verdict is posted only on a per-role or
+  engine lane, or when it is Claude-built. A lane that runs one session per
+  review round (#4603) posts no codex-built verdict; it is in
+  `.claude/review-verdict.md`. A failed save
   is transient; a foreign or corrupt ledger, or a verdict that is not at HEAD,
   repeats identically, so read `blocker.details` first, fix the cause (for a
   foreign ledger, move `.cw/review-convergence.json` aside), then `cw dev-queue
