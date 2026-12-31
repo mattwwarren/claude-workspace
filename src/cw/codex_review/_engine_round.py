@@ -441,6 +441,7 @@ def _run_roles(
         session_id=inputs.session_id,
         max_prompt_chars=inputs.max_prompt_chars,
         owner=inputs.owner,
+        keep_stream=True,
     )
     refused = next((f for f in run.failures if f.reason == READ_ONLY_ROLE_WROTE), None)
     if refused is not None:

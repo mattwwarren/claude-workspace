@@ -47,6 +47,7 @@ def run_prepared_roles(
     max_prompt_chars: int | None,
     owner: TurnOwner,
     session_round: SessionRound | None = None,
+    keep_stream: bool = False,
 ) -> ShardedRun:
     """Run every role of *prepared*, sharded when over *max_prompt_chars* (#2864).
 
@@ -65,6 +66,10 @@ def run_prepared_roles(
     *session_round* (#4603) runs the round as one codex session instead
     (:func:`~cw.codex_review._session_round.run_session_round`); *prepared* must
     then have been prepared with ``session_round=True``.
+
+    *keep_stream* (#4603) makes each failed role turn keep its event stream.
+    Only a repo review engine sets it: per-role lanes keep their bundles
+    unchanged.
     """
     if session_round is not None:
         return run_session_round(
@@ -95,6 +100,7 @@ def run_prepared_roles(
             wall_clock_budget_seconds=wall_clock_budget_seconds,
             session_id=session_id,
             owner=owner,
+            keep_stream=keep_stream,
         )
     documents, failures, metrics_by_role, rejected = run_codex_roles(
         runner=runner,
@@ -106,6 +112,7 @@ def run_prepared_roles(
         wall_clock_budget_seconds=wall_clock_budget_seconds,
         session_id=session_id,
         owner=owner,
+        keep_stream=keep_stream,
     )
     return ShardedRun(documents, failures, metrics_by_role, rejected, coverage=[])
 

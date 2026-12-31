@@ -28,10 +28,12 @@ Each failure writes up to four files, all prefixed
 - `<role-slug>-<category>-<timestamp>-output.json` — a raw, **unredacted**
   copy of the executor's structured output scratch file, when present.
 - `<role-slug>-<category>-<timestamp>-stream.jsonl` — the codex event stream of
-  a failed turn that carries several roles (#4603), **sanitized** and limited to
-  its last 1,000,000 characters. Lines that name a secret are withheld. Written
-  for three slugs only: `codex-review-session` (the one-session review round),
-  `engine-turn` and `engine-aggregator`. A successful turn writes none.
+  a failed turn (#4603), **sanitized** and limited to its last 1,000,000
+  characters. Lines that name a secret are withheld, here and from the `.json`
+  record's stdout excerpt. Written for `codex-review-session` (the one-session
+  review round), `engine-turn`, `engine-aggregator` and a repo review engine's
+  role turns (that role's slug). A successful turn writes none, and neither does
+  a role turn on a per-role review lane.
 
 `<role-slug>` is the reviewer role for codex (e.g. `code-quality-reviewer`), or
 `opencode` for an opencode run. Bundles written by the removed aider backend

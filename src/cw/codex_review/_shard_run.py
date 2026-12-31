@@ -102,6 +102,7 @@ def run_sharded_roles(
     wall_clock_budget_seconds: int | None,
     session_id: str,
     owner: TurnOwner,
+    keep_stream: bool = False,
 ) -> ShardedRun:
     """Run every role over every shard in *plans*, in order, and merge them.
 
@@ -128,6 +129,7 @@ def run_sharded_roles(
             wall_clock_budget_seconds=_remaining_seconds(deadline),
             session_id=session_id,
             owner=owner,
+            keep_stream=keep_stream,
         )
         results.append(
             _ShardResult(

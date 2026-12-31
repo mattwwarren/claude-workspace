@@ -43,13 +43,27 @@ def _persist_codex_role_diagnostics(
     duration_seconds: float,
     schema_path: Path,
     output_path: Path,
+    keep_stream: bool = False,
 ) -> None:
     """Build the typed :class:`ExecutorFailure` and write its diagnostics bundle.
 
     *category* is classified once by the caller (``_run_codex_role``) and
     threaded through here rather than re-derived via a second
     ``_classify_codex_failure(result)`` call (#1330 item 5).
+
+    *keep_stream* (#4603) is an engine lane's role turn, whose bundle also
+    keeps the event stream (:func:`persist_turn_stream`).
     """
+    if keep_stream:
+        persist_turn_stream(
+            session_id=session_id,
+            role=role,
+            category=category,
+            turn=KeptTurn(result, argv, duration_seconds),
+            schema_path=schema_path,
+            output_path=output_path,
+        )
+        return
     failure = build_executor_failure(
         category=category,
         executor_name="codex",

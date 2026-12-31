@@ -1751,8 +1751,8 @@ its own turn is refused by its read-only guard first and parks the round as
 `read_only_role_wrote`, #4249), for `engine_completion_check_failed`, and for
 non-transient role or aggregation failures.
 
-A failed aggregation turn or one-turn engine turn keeps its codex event stream,
-redacted and bounded, as `<role>-<category>-<timestamp>-stream.jsonl` in the
+A failed role turn, aggregation turn or one-turn engine turn keeps its codex
+event stream, redacted and bounded, as `<role>-<category>-<timestamp>-stream.jsonl` in the
 session's diagnostics directory (#4603; see `docs/diagnostics-retention.md`).
 
 A completion check whose result carries a stale head or round id is reported as

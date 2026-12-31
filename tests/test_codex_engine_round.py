@@ -1031,6 +1031,70 @@ class TestPromptTooLarge:
         assert _stdins(runner) == []
 
 
+class TestRoleStream:
+    """#4603: a failed engine role turn keeps its redacted event stream."""
+
+    @staticmethod
+    def _streams() -> list[Path]:
+        return sorted(diagnostics_bundle_dir("s-engine").glob("*-stream.jsonl"))
+
+    @pytest.mark.parametrize(
+        ("reply", "category"),
+        [
+            (
+                CodexRunResult(-1, "", "", timed_out=True, partial_stdout="kept\n"),
+                "timeout",
+            ),
+            (CodexRunResult(1, "kept\n", "boom"), "nonzero_exit"),
+            (
+                CodexRunResult(0, "kept\n", "", output_file_content="{not json"),
+                "invalid_json",
+            ),
+        ],
+        ids=["timeout", "nonzero", "invalid-json"],
+    )
+    def test_a_failed_role_keeps_its_stream(
+        self, engine_repo: EngineRepo, reply: CodexRunResult, category: str
+    ) -> None:
+        run_pass(engine_repo, engine_runner(security=reply))
+
+        (stream,) = self._streams()
+        assert stream.name.startswith(f"security-{category}-")
+        assert stream.read_text(encoding="utf-8") == "kept"
+
+    def test_a_secret_line_reaches_neither_bundle_file(
+        self, engine_repo: EngineRepo
+    ) -> None:
+        reply = CodexRunResult(1, "api_key = hunter2\nkept\n", "boom")
+
+        run_pass(engine_repo, engine_runner(security=reply))
+
+        (stream,) = self._streams()
+        bundle = stream.with_name(stream.name.replace("-stream.jsonl", ".json"))
+        for path in (stream, bundle):
+            text = path.read_text(encoding="utf-8")
+            assert "kept" in text
+            assert "hunter2" not in text
+
+    def test_a_refused_role_keeps_its_stream(self, engine_repo: EngineRepo) -> None:
+        def _edits(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+            (engine_repo.worktree / "src" / "a.py").write_text("x = 2\n")
+            return dataclasses.replace(_ok_result("security"), stdout="kept\n")
+
+        run_pass(engine_repo, engine_runner(security=_edits))
+
+        (stream,) = self._streams()
+        assert stream.name.startswith("security-runtime_error-")
+
+    def test_good_roles_keep_none(self, engine_repo: EngineRepo) -> None:
+        reply = dataclasses.replace(_ok_result("security"), stdout="{}\n")
+
+        outcome = run_pass(engine_repo, engine_runner(security=reply))
+
+        assert outcome.result.status == "stage_complete"
+        assert self._streams() == []
+
+
 class TestAggregatorStream:
     """#4603: a failed aggregation turn keeps its redacted event stream."""
 
