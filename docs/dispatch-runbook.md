@@ -2189,8 +2189,11 @@ A codex REVIEW lane runs each review round, fix-loop re-reviews included, as one
 codex session. It reads the ticket, spawns one reviewer subagent per role, posts
 one comment titled `Codex reviewer findings` and returns every reviewer's
 document. cw builds the verdict from them, runs the fix loop as before and posts
-no codex verdict or park comment: read the decision in the session result or in
-the worktree's `.cw/` review files. A Claude confirm verdict is still posted.
+no codex verdict or park comment: read the decision in the session result
+(`blocker.details` on a park) or in the worktree's `.claude/review-verdict.md`
+and `.claude/review-verdict.json`, or `.claude/review-verdict-unparseable.md`
+when no reviewer returned a document. `.cw/review-findings.json` is the
+session's raw answer, not cw's verdict. A Claude confirm verdict is still posted.
 
 - The lane's codex configuration must allow subagents, network access, reading
   and commenting on the ticket, and a writable temporary directory.
