@@ -22,6 +22,7 @@ from cw.codex_review import _prepare_review_pass
 from cw.config import get_client
 from cw.dev_queue import add_ticket
 from cw.models import LaneConfig, QueueItemStatus, Stage
+from cw.ticket_snapshot import SnapshotContext
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._codex_review_helpers import _SequencedRunner, exclude_cw_dir
 from tests._shared.cli_preflight import _write_tracker_config
@@ -97,21 +98,30 @@ class Harness:
         self.monkeypatch.setattr("cw.codex_runner.RealCodexRunner", lambda: runner)
         return self.cli.invoke(main, self.args(*extra)), runner
 
-    def spy_run_review(
-        self, *, after: Callable[[Path], None] | None = None
-    ) -> list[dict[str, object]]:
-        """Wrap the real ``run_review``, recording each call's keyword arguments."""
-        real = codex_review.run_review
-        calls: list[dict[str, object]] = []
+    def _recording[**P, R](
+        self,
+        real: Callable[P, R],
+        calls: list[dict[str, object]],
+        after: Callable[[Path], None] | None,
+    ) -> Callable[P, R]:
+        """*real*, recording each call's keyword arguments, then running *after*."""
 
-        def _spy(**kwargs: object) -> object:
+        def _spy(*args: P.args, **kwargs: P.kwargs) -> R:
             calls.append(dict(kwargs))
-            outcome = real(**kwargs)
+            outcome = real(*args, **kwargs)
             if after is not None:
                 after(self.repo)
             return outcome
 
-        self.monkeypatch.setattr("cw.codex_review.run_review", _spy)
+        return _spy
+
+    def spy_run_review(
+        self, *, after: Callable[[Path], None] | None = None
+    ) -> list[dict[str, object]]:
+        """Wrap the real ``run_review``, recording each call's keyword arguments."""
+        calls: list[dict[str, object]] = []
+        spy = self._recording(codex_review.run_review, calls, after)
+        self.monkeypatch.setattr("cw.codex_review.run_review", spy)
         return calls
 
     def head(self) -> str:
@@ -148,17 +158,9 @@ class Harness:
         self, *, after: Callable[[Path], None] | None = None
     ) -> list[dict[str, object]]:
         """Wrap the real ``run_claude_review``, recording each call's kwargs."""
-        real = claude_review.run_claude_review
         calls: list[dict[str, object]] = []
-
-        def _spy(**kwargs: object) -> object:
-            calls.append(dict(kwargs))
-            outcome = real(**kwargs)
-            if after is not None:
-                after(self.repo)
-            return outcome
-
-        self.monkeypatch.setattr("cw.claude_review.run_claude_review", _spy)
+        spy = self._recording(claude_review.run_claude_review, calls, after)
+        self.monkeypatch.setattr("cw.claude_review.run_claude_review", spy)
         return calls
 
 
@@ -220,6 +222,13 @@ def make_harness(
         client=client,
         argv=argv,
     )
+
+
+def round_snapshots(call: Mapping[str, object]) -> SnapshotContext:
+    """The snapshot context a recorded review call received."""
+    snapshots = call["snapshots"]
+    assert isinstance(snapshots, SnapshotContext)
+    return snapshots
 
 
 def tolerate_paths(harness: Harness, *paths: str) -> None:

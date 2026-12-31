@@ -38,7 +38,12 @@ from tests._codex_review_helpers import (
     _stem_content,
     exclude_cw_dir,
 )
-from tests._review_confirm_harness import Harness, github_tracked, make_harness
+from tests._review_confirm_harness import (
+    Harness,
+    github_tracked,
+    make_harness,
+    round_snapshots,
+)
 from tests._review_convergence_helpers import (
     fresh_ledger,
     live_merge_base,
@@ -61,9 +66,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from click.testing import Result
-    from cw.models.queue import DevQueueStore
 
-    from cw.models import TicketTask
+    from cw.models import DevQueueStore, TicketTask
 
 _CLIENT = "acme"
 _TICKET = "T-4702"
@@ -229,7 +233,7 @@ class TestCodexRound:
 
         assert result.exit_code == 0, result.output
         assert asked
-        assert calls[0]["snapshots"].github is True
+        assert round_snapshots(calls[0]).github is True
 
     def test_unreadable_ticket_exits_4_plan_missing_context(
         self, harness: Harness

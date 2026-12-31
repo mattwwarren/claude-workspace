@@ -27,14 +27,14 @@ from cw.claude_review import (
     CLAUDE_BACKEND_DETAILS_PREFIX,
     ClaudeReviewRound,
     ClaudeRunResult,
+    run_claude_review,
 )
-from cw.claude_review import core as claude_review_core
 from cw.codex_clean_confirm import (
     CONFIRM_DEFER_RATIONALE,
     CleanConfirmOutcome,
     stop_details,
 )
-from cw.codex_clean_ledger import LOOP_DEFER_RATIONALE
+from cw.codex_clean_ledger import LOOP_DEFER_RATIONALE, _resolved_confirm
 from cw.codex_confirm_feedback import reenter_feedback
 from cw.codex_review import (
     CODEX_CONVERGENCE_LEDGER_ERROR,
@@ -44,6 +44,7 @@ from cw.codex_review import (
     CODEX_REVIEW_WORKTREE_MUTATED,
     CODEX_REVIEWER_FAILURE_DISCARDED_FINDINGS,
     CODEX_REVIEWER_LABEL,
+    _prepare_review_pass,
     make_codex_blocked,
     synthesize_codex_review_result,
 )
@@ -58,6 +59,7 @@ from cw.review_convergence import (
     ConvergenceLedger,
     SettleTarget,
     converged_across_tolerated_merge,
+    decide_confirm_verdict,
     decided_finding,
     frozen_counts_from_verdict,
     load_bound_round_verdict,
@@ -67,6 +69,7 @@ from cw.review_convergence import (
     operator_settle,
     outstanding_held,
     round_verdict_path,
+    save_ledger,
     stop_summary,
     tolerance_for_client,
 )
@@ -321,7 +324,7 @@ class TestConverge:
     def test_confirm_keeps_an_explicit_should_fix_action_blocking(
         self, wt: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        real = codex_clean_confirm.run_claude_review
+        real = run_claude_review
 
         def _explicit(**kwargs: Any) -> ClaudeReviewRound:
             round_ = real(**kwargs)
@@ -737,9 +740,7 @@ class TestLedgerStates:
         review = outcome.result.review
         assert review.rounds_run == codex[0].review.rounds_run
         assert review.rounds_run != len(foreign.rounds)
-        assert (
-            review.confirm_backend == codex_clean_confirm._resolved_confirm(client).name
-        )
+        assert review.confirm_backend == _resolved_confirm(client).name
         assert review.confirm_backend != foreign.confirm_backend
         assert not any(
             line.startswith("review_round_")
@@ -1541,6 +1542,18 @@ class TestMustFix:
 # ---------------------------------------------------------------------------
 
 
+def _recording_kwarg[**P, R](
+    real: Callable[P, R], name: str, seen: list[object]
+) -> Callable[P, R]:
+    """*real*, recording the keyword argument *name* of each call in *seen*."""
+
+    def _spy(*args: P.args, **kwargs: P.kwargs) -> R:
+        seen.append(kwargs[name])
+        return real(*args, **kwargs)
+
+    return _spy
+
+
 def _assert_ledger_error(
     outcome: CleanConfirmOutcome, codex: tuple[AutoDevResult, ReviewVerdict]
 ) -> None:
@@ -1570,7 +1583,9 @@ class TestBookkeeping:
             wt, _client(wt), RoleAwareClaudeRunner(_clean_role), codex=codex
         )
         _assert_ledger_error(outcome, codex)
-        assert "OSError: disk full" in (outcome.result.blocker.details or "")
+        blocker = outcome.result.blocker
+        assert blocker is not None
+        assert "OSError: disk full" in (blocker.details or "")
         assert outcome.result.review.rounds_run is None
 
     @staticmethod
@@ -1633,12 +1648,14 @@ class TestBookkeeping:
         real = codex_clean_confirm._finish
         calls: list[int] = []
 
-        def _finish_once_fails(*args: object, **kwargs: object) -> AutoDevResult:
+        def _finish_once_fails(
+            gate: _Gate, result: AutoDevResult, *, park: bool
+        ) -> AutoDevResult:
             calls.append(1)
             if len(calls) == 1:
                 msg = "finalize failed"
                 raise ValueError(msg)
-            return real(*args, **kwargs)
+            return real(gate, result, park=park)
 
         monkeypatch.setattr("cw.codex_clean_confirm._finish", _finish_once_fails)
         write_ledger(wt, _awaiting_at(wt, _head(wt)))
@@ -1670,7 +1687,9 @@ class TestBookkeeping:
             codex=codex,
         )
         _assert_ledger_error(outcome, codex)
-        details = outcome.result.blocker.details or ""
+        blocker = outcome.result.blocker
+        assert blocker is not None
+        details = blocker.details or ""
         assert "merge-base" in details
         assert "origin/no-such-branch" in details
 
@@ -1689,15 +1708,10 @@ class TestSnapshotContextReachesTheConfirmPass:
     _CTX = SnapshotContext(operator_ids=("op",), operator_login="op", github=False)
 
     @staticmethod
-    def _spy_prepare(monkeypatch: pytest.MonkeyPatch) -> list[SnapshotContext]:
-        real = claude_review_core._prepare_review_pass
-        seen: list[SnapshotContext] = []
-
-        def _spy(*args: object, **kwargs: Any) -> object:
-            seen.append(kwargs["snapshots"])
-            return real(*args, **kwargs)
-
-        monkeypatch.setattr("cw.claude_review.core._prepare_review_pass", _spy)
+    def _spy_prepare(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+        seen: list[object] = []
+        spy = _recording_kwarg(_prepare_review_pass, "snapshots", seen)
+        monkeypatch.setattr("cw.claude_review.core._prepare_review_pass", spy)
         return seen
 
     def test_apply_clean_confirm_passes_the_context_through(
@@ -1730,14 +1744,9 @@ class TestToleratedPaths:
 
     @staticmethod
     def _spy_tolerated(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-        real = codex_clean_confirm.run_claude_review
         seen: list[object] = []
-
-        def _spy(**kwargs: object) -> object:
-            seen.append(kwargs["tolerated"])
-            return real(**kwargs)
-
-        monkeypatch.setattr("cw.codex_clean_confirm.run_claude_review", _spy)
+        spy = _recording_kwarg(run_claude_review, "tolerated", seen)
+        monkeypatch.setattr("cw.codex_clean_confirm.run_claude_review", spy)
         return seen
 
     def test_the_confirm_round_passes_the_client_tolerated_paths(
@@ -1766,14 +1775,9 @@ class TestDiffBasePin:
 
     @staticmethod
     def _spy_base_refs(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-        real = codex_clean_confirm.run_claude_review
         seen: list[object] = []
-
-        def _spy(**kwargs: object) -> object:
-            seen.append(kwargs["base_ref"])
-            return real(**kwargs)
-
-        monkeypatch.setattr("cw.codex_clean_confirm.run_claude_review", _spy)
+        spy = _recording_kwarg(run_claude_review, "base_ref", seen)
+        monkeypatch.setattr("cw.codex_clean_confirm.run_claude_review", spy)
         return seen
 
     def test_the_confirm_diffs_from_the_pin_after_a_merge_of_main(
@@ -1822,7 +1826,7 @@ class TestDiffBasePin:
         path = write_ledger(wt, pinned)
         before = path.read_text(encoding="utf-8")
         saves: list[object] = []
-        real = codex_clean_confirm.save_ledger
+        real = save_ledger
 
         def _counting(path: Path, ledger: ConvergenceLedger) -> None:
             saves.append(path)
@@ -1895,12 +1899,12 @@ class TestParkFinalizationFailure:
         real = codex_clean_confirm._finish
         calls: list[int] = []
 
-        def _finish(*args: object, **kwargs: object) -> AutoDevResult:
+        def _finish(gate: _Gate, result: AutoDevResult, *, park: bool) -> AutoDevResult:
             calls.append(1)
             if len(calls) == 1:
                 msg = "friction could not be merged"
                 raise ValueError(msg)
-            return real(*args, **kwargs)
+            return real(gate, result, park=park)
 
         monkeypatch.setattr("cw.codex_clean_confirm._finish", _finish)
         return calls
@@ -2150,8 +2154,8 @@ class TestEngineConfirmOutcomes:
 
         blocker = outcome.result.blocker
         assert blocker is not None
-        assert blocker.reason == REVIEW_CONFIRM_MUST_FIX_BLOCKER_REASON
         assert blocker.reason != CODEX_MUST_FIX_FINDINGS
+        assert blocker.reason == REVIEW_CONFIRM_MUST_FIX_BLOCKER_REASON
         assert blocker.retry_eligible is False
         assert blocker.details.startswith(
             CLAUDE_BACKEND_DETAILS_PREFIX + "## Claude Review Verdict"
@@ -2241,7 +2245,7 @@ class TestPersistedConfirmVerdict:
     def _claude_verdict(monkeypatch: pytest.MonkeyPatch) -> list[ReviewVerdict]:
         """Capture the raw Claude verdict handed to ``decide_confirm_verdict``."""
         seen: list[ReviewVerdict] = []
-        real = codex_clean_confirm.decide_confirm_verdict
+        real = decide_confirm_verdict
 
         def _spy(
             verdict: ReviewVerdict, ledger: ConvergenceLedger, rationale: str

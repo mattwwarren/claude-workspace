@@ -15,12 +15,11 @@ import dataclasses
 import json
 import subprocess
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import pytest
 from click.testing import CliRunner
 
-from cw import _git
 from cw.claude_review import ClaudeRunResult
 from cw.cli import main
 from cw.cli.review.confirm import RoundOutcome
@@ -78,6 +77,7 @@ from tests._shared.autofix_repo import (
     remove_on_default,
     seed_default_branch,
 )
+from tests._shared.base_branch_builders import CLIENT_DEFAULT, ROW_BASE
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.review_builders import _EVIDENCE_GAP
 from tests._shared.session_round import (
@@ -85,7 +85,7 @@ from tests._shared.session_round import (
     answer_session_turn,
     prompt_roles,
 )
-from tests.test_review_base_branch_sites import CLIENT_DEFAULT, ROW_BASE, _queued_row
+from tests.test_review_base_branch_sites import _queued_row
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -93,7 +93,7 @@ if TYPE_CHECKING:
 
     from click.testing import Result
 
-    from cw.review_convergence import ConvergenceLedger
+    from cw.review_convergence import ConfirmBackend, ConvergenceLedger
     from tests._review_convergence_helpers import GitScript
     from tests._tool_fakes import CodexReply
 
@@ -103,11 +103,20 @@ _ARGV = ("review", "converge", "delta-confirm")
 _FROZEN = "2026-11-04T12:00:00+00:00"
 _UNAVAILABLE = 3
 _ROUND_FAILED = 4
-_ON = {"convergence": "clean"}
+_ON: dict[str, object] = {"convergence": "clean"}
+
+
+class _LedgerShape(TypedDict):
+    """The loop and confirm backends a ledger is built with."""
+
+    loop_backend: str
+    confirm: ConfirmBackend
+
+
 #: A claude-native loop confirmed by codex, and a codex loop confirmed by
 #: Claude: the rule is the same on every loop backend.
-_CODEX_CONFIRM = {"loop_backend": "claude-native", "confirm": "codex"}
-_CLAUDE_CONFIRM = {"loop_backend": "codex", "confirm": "claude"}
+_CODEX_CONFIRM: _LedgerShape = {"loop_backend": "claude-native", "confirm": "codex"}
+_CLAUDE_CONFIRM: _LedgerShape = {"loop_backend": "codex", "confirm": "claude"}
 
 needs_codex = pytest.mark.binary_on_path("codex")
 
@@ -575,7 +584,7 @@ class TestCodexRound:
                 argvs.append(list(argv))
             return real(argv, *args, **kwargs)
 
-        monkeypatch.setattr(_git.subprocess, "run", _record)
+        monkeypatch.setattr("cw._git.subprocess.run", _record)
 
         result, _ = harness.invoke(harness.all_roles(_ok_result()))
 
@@ -863,14 +872,14 @@ class TestRefusals:
 
     @pytest.mark.parametrize("shape", _SHAPES)
     def test_head_at_the_clean_sha_is_not_confirmable(
-        self, harness: Harness, shape: dict[str, str]
+        self, harness: Harness, shape: _LedgerShape
     ) -> None:
         write_ledger(harness.repo, resolution_ledger(clean=harness.head(), **shape))
         _assert_refused(harness, "ledger_not_confirmable", _ledger_bytes(harness))
 
     @pytest.mark.parametrize("shape", _SHAPES)
     def test_a_clean_merge_is_no_resolution(
-        self, harness: Harness, tmp_path: Path, shape: dict[str, str]
+        self, harness: Harness, tmp_path: Path, shape: _LedgerShape
     ) -> None:
         found = branch_with_overlap_merge(harness.repo, tmp_path / "main-clone")
         write_ledger(harness.repo, resolution_ledger(clean=found.clean, **shape))
@@ -878,7 +887,7 @@ class TestRefusals:
 
     @pytest.mark.parametrize("shape", _SHAPES)
     def test_an_own_commit_after_the_merge_is_refused(
-        self, harness: Harness, tmp_path: Path, shape: dict[str, str]
+        self, harness: Harness, tmp_path: Path, shape: _LedgerShape
     ) -> None:
         _resolved(harness, tmp_path, **shape)
         commit_tracked_file(harness.repo, "late.py")

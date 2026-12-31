@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from cw.review_findings import Severity
+    from cw.review_findings._models import Disposition
 
 _SRC = Path(__file__).resolve().parent.parent / "src" / "cw"
 _COVERAGE = "coverage.untested-branch"
@@ -455,7 +456,7 @@ def _gap_item(
     rule_id: str | None,
     *,
     severity: Severity = "MUST_FIX",
-    disposition: str = "operator_actionable",
+    disposition: Disposition = "operator_actionable",
     gapped: bool = True,
 ) -> AcceptedFinding:
     finding = (

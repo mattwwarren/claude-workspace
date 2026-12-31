@@ -58,7 +58,7 @@ from cw.review_convergence import (
     load_ledger,
 )
 from cw.review_findings import ReviewVerdict
-from cw.ticket_snapshot import SnapshotContext, read_for_stage
+from cw.ticket_snapshot import SnapshotContext, context_for_client, read_for_stage
 from tests._claude_review_helpers import (
     error_envelope,
     review_envelope,
@@ -79,6 +79,7 @@ from tests._review_confirm_harness import (
     Harness,
     github_tracked,
     make_harness,
+    round_snapshots,
     tolerate_paths,
 )
 from tests._review_convergence_helpers import (
@@ -106,6 +107,9 @@ if TYPE_CHECKING:
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_review import _ReviewPassInputs
     from cw.codex_review._shard import _ShardPlan
+    from cw.review_findings import CapturedDiff
+
+    type _CapturedDiff = tuple[CapturedDiff, str, list[str]]
 
 _CLIENT = "acme"
 _TICKET = "T-2787"
@@ -121,6 +125,20 @@ _ROW_BASE = "epic/x"  # distinct from the client default ("main")
 
 #: Makes ``codex`` look present on PATH (a deterministic ``/usr/bin/codex``).
 needs_codex = pytest.mark.binary_on_path("codex")
+
+
+def _installed_capture_diff() -> Callable[[Path, str], _CapturedDiff]:
+    """What the review pass calls to capture its diff right now.
+
+    Read from the module's namespace, where the confirm's diff-base adapter puts
+    its own, so an installed adapter is what comes back.
+    """
+    from cw.codex_review._context import core as review_context
+
+    installed: Callable[[Path, str], _CapturedDiff] = review_context.__dict__[
+        "_capture_diff"
+    ]
+    return installed
 
 
 def _capacity() -> CodexRunResult:
@@ -1104,10 +1122,8 @@ def test_ledger_diff_base_is_diff_base_not_scope_branch(
     seen: list[dict[str, object]] = []
 
     def _stub(**kwargs: object) -> object:
-        from cw.codex_review._context import core as review_context
-
         seen.append(dict(kwargs))
-        review_context._capture_diff(harness.repo, "develop")
+        _installed_capture_diff()(harness.repo, "develop")
         raise OSError(_STOP)
 
     harness.monkeypatch.setattr("cw.codex_review.run_review", _stub)
@@ -1653,9 +1669,7 @@ def test_loop_and_confirm_capture_the_same_diff_after_main_was_merged(
     codex_texts: list[str] = []
 
     def _codex_stub(**_kwargs: object) -> object:
-        from cw.codex_review._context import core as review_context
-
-        captured, _sha, _files = review_context._capture_diff(harness.repo, "main")
+        captured, _sha, _files = _installed_capture_diff()(harness.repo, "main")
         codex_texts.append(captured.text)
         raise OSError(_STOP)
 
@@ -1855,15 +1869,13 @@ _DELTA = ResolutionSpec(
 def test_run_round_threads_a_resolution_and_skips_the_diff_base_adapter(
     harness: Harness,
 ) -> None:
-    from cw.codex_review._context import core as review_context
-
-    original = review_context._capture_diff
+    original = _installed_capture_diff()
     seen: list[dict[str, object]] = []
     adapters: list[object] = []
 
     def _stub(**kwargs: object) -> object:
         seen.append(dict(kwargs))
-        adapters.append(review_context._capture_diff)
+        adapters.append(_installed_capture_diff())
         raise OSError(_STOP)
 
     harness.monkeypatch.setattr("cw.codex_review.run_review", _stub)
@@ -1883,21 +1895,19 @@ def test_run_round_threads_a_resolution_and_skips_the_diff_base_adapter(
     assert raised.value.exit_code == _UNAVAILABLE
     assert seen[0]["resolution"] == _DELTA
     assert adapters == [original]
-    assert review_context._capture_diff is original
+    assert _installed_capture_diff() is original
 
 
 def test_run_round_without_a_resolution_installs_and_restores_the_adapter(
     harness: Harness,
 ) -> None:
-    from cw.codex_review._context import core as review_context
-
-    original = review_context._capture_diff
+    original = _installed_capture_diff()
     adapters: list[object] = []
     seen: list[dict[str, object]] = []
 
     def _stub(**kwargs: object) -> object:
         seen.append(dict(kwargs))
-        adapters.append(review_context._capture_diff)
+        adapters.append(_installed_capture_diff())
         raise OSError(_STOP)
 
     harness.monkeypatch.setattr("cw.codex_review.run_review", _stub)
@@ -1915,7 +1925,7 @@ def test_run_round_without_a_resolution_installs_and_restores_the_adapter(
 
     assert seen[0]["resolution"] is None
     assert adapters != [original]
-    assert review_context._capture_diff is original
+    assert _installed_capture_diff() is original
 
 
 def test_run_claude_round_threads_a_resolution(harness: Harness) -> None:
@@ -2069,15 +2079,14 @@ def test_delta_round_default_builds_a_refreshing_snapshot_context(
     _backend_round("codex", harness, delta=_DELTA)
 
     [seen] = calls["codex"]
-    snapshots = seen["snapshots"]
-    assert snapshots.resolve is not read_for_stage
+    assert round_snapshots(seen).resolve is not read_for_stage
 
 
 def _record_context_builds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> list[dict[str, object]]:
     """Wrap ``confirm_cli.context_for_client`` with a recorder of its kwargs."""
-    real = confirm_cli.context_for_client
+    real = context_for_client
     seen: list[dict[str, object]] = []
 
     def _wrapped(*args: Any, **kwargs: Any) -> object:
@@ -2327,7 +2336,7 @@ def test_github_tracked_confirm_refreshes_once_and_binds_the_refreshed_comment(
 
     assert result.exit_code == 0, result.output
     assert asked == [_TICKET]
-    assert calls[0]["snapshots"].github is True
+    assert round_snapshots(calls[0]).github is True
     prompts = [str(call["stdin"]) for call in runner.calls]
     assert any("Round-2 plan approved by the orchestrator" in p for p in prompts)
 
@@ -2346,7 +2355,7 @@ def test_non_github_confirm_does_not_refresh(harness: Harness) -> None:
 
     assert result.exit_code == 0, result.output
     assert fetches == []
-    assert calls[0]["snapshots"].github is False
+    assert round_snapshots(calls[0]).github is False
     # The row has no snapshot: one degraded read, and the pass still ran.
     (event,) = read_events(event_types=[OrchestratorEventType.TICKET_SNAPSHOT_DEGRADED])
     assert event.payload["kind"] == "read_untrusted"
