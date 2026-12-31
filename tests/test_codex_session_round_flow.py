@@ -53,6 +53,7 @@ from cw.review_finding_dispositions import FindingDisposition, _disposition_key
 from cw.review_findings import REVIEW_VERDICT_JSON_RELATIVE_PATH
 from cw.stage_preamble import CW_POSTS_RULE, REVIEW_SUBAGENT_POSTS_RULE
 from cw.ticket_snapshot import (
+    DEFAULT_SNAPSHOT_CONTEXT,
     SnapshotContext,
     StdinDocument,
     append_pending,
@@ -496,9 +497,8 @@ def _loop(
     reviewers: _Reviewers,
     *,
     session_round: SessionRound | None,
-    snapshots: SnapshotContext | None = None,
+    snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
 ) -> tuple[AutoDevResult, ReviewVerdict | None]:
-    extra = {} if snapshots is None else {"snapshots": snapshots}
     return run_review_with_fix_loop(
         runner=reviewers.runner,
         task=task,
@@ -511,7 +511,7 @@ def _loop(
         session_id="sess-1",
         fix_loop_enabled=True,
         session_round=session_round,
-        **extra,
+        snapshots=snapshots,
     )
 
 
