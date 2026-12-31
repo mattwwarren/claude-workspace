@@ -43,6 +43,7 @@ from cw.config import load_state, state_dir
 from cw.contract_manifest import RenderError
 from cw.dev_queue import load_dev_queue
 from cw.dev_queue.lifecycle import _plan_body_signoff_ok
+from cw.dispatch import apply_staged_decision
 from cw.dispatch.routing.plan_post import approval_breadcrumbs
 from cw.events import read_events
 from cw.exceptions import CwError, LockTimeoutError
@@ -1122,6 +1123,37 @@ def test_a_nonzero_turn_redacts_secrets_in_the_blocker_details(
     assert "synthetic-pw" not in result.blocker.details
     assert CUT_LEAK_MARKER not in result.blocker.details
     assert marker in result.blocker.details
+
+
+def test_an_approval_sentinel_beside_file_questions_parks_on_them(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4601: a small plan's approval would advance past the posted questions."""
+    h = harness()
+    asked = {"question": "Which store?"}
+    sentinel = plan_sentinel(
+        tier="small",
+        ticket_id=TICKET,
+        status="plan_pending_approval",
+        next_actions=["user_approve_plan"],
+    )
+    h.runner.add(
+        stdin_contains(PLAN_TURN),
+        plan_turn_result(
+            SMALL_PLAN, sentinel, questions={"ambiguities": [asked], "premises": []}
+        ),
+    )
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    assert result.ambiguities == [asked]
+    (task,) = load_dev_queue().tasks
+    client = ClientConfig(name="test", workspace_path=h.worktree)
+    apply_staged_decision(
+        task, result.status, result.model_dump(mode="json"), {"test": client}
+    )
+    assert task.stage == Stage.PLAN
+    assert task.status == QueueItemStatus.BLOCKED_ON_USER
 
 
 # --- tracker paths -----------------------------------------------------------

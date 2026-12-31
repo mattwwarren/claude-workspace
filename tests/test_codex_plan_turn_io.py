@@ -21,6 +21,7 @@ from cw.codex_plan._post import PARK_HEADER
 from cw.codex_plan._resume import source_park
 from cw.codex_plan._run import _McpTarget, _Round, _Run
 from cw.codex_plan._turn_io import (
+    APPROVAL_WITH_QUESTIONS_PREFIX,
     APPROVED_DRAFT_COMPLETED,
     DRAFT_NOT_PERSISTED_PREFIX,
     QUESTIONS_MISMATCH_PREFIX,
@@ -367,6 +368,68 @@ class TestReconcileQuestions:
             "gate plan_questions: .cw/plan-questions.json lists questions beside a "
             "stage_complete sentinel"
         )
+
+
+class TestApprovalBesideQuestions:
+    """A request for approval cannot stand beside a question the file lists."""
+
+    @pytest.mark.parametrize("repeated", [False, True], ids=["file-only", "both"])
+    @pytest.mark.parametrize(
+        ("ambiguities", "premises", "status", "actions"),
+        [
+            (
+                [_ASKED],
+                [],
+                "ambiguities_pending_resolution",
+                ["user_resolve_ambiguities"],
+            ),
+            (
+                [],
+                [_PREMISE],
+                "premises_pending_verification",
+                ["user_verify_premises"],
+            ),
+            (
+                [_ASKED],
+                [_PREMISE],
+                "premises_pending_verification",
+                ["user_verify_premises", "user_resolve_ambiguities"],
+            ),
+        ],
+        ids=["ambiguity", "premise", "both-kinds"],
+    )
+    @pytest.mark.parametrize(
+        "approval", ["plan_pending_approval", "review_pending_approval"]
+    )
+    def test_the_status_follows_the_open_items(
+        self,
+        tmp_path: Path,
+        approval: str,
+        ambiguities: list[dict[str, str]],
+        premises: list[dict[str, str]],
+        status: str,
+        actions: list[str],
+        repeated: bool,
+    ) -> None:
+        _listed(tmp_path, ambiguities, premises)
+        lists: dict[str, Any] = (
+            {"ambiguities": ambiguities, "premises": premises} if repeated else {}
+        )
+        asked = _result(status=approval, next_actions=["user_approve_plan"], **lists)
+        reconciled = reconcile_questions(tmp_path, asked)
+        assert isinstance(reconciled, AutoDevResult)
+        assert reconciled.status == status
+        assert reconciled.next_actions == actions
+        assert reconciled.ambiguities == ambiguities
+        assert reconciled.premises == premises
+        token = f"{APPROVAL_WITH_QUESTIONS_PREFIX}{status}"
+        assert [t for t in reconciled.friction_highlights if t.startswith(token)]
+
+    def test_an_approval_with_no_question_stands(self, tmp_path: Path) -> None:
+        asked = _result(
+            status="plan_pending_approval", next_actions=["user_approve_plan"]
+        )
+        assert reconcile_questions(tmp_path, asked) is asked
 
 
 class TestCompleteApprovedDraft:

@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Final
 from pydantic import ValidationError
 
 from cw.atomic import atomic_write_bytes
-from cw.auto_dev_result import AutoDevResult
+from cw.auto_dev_result import SCOPE_GATED_APPROVAL_STATUSES, AutoDevResult
 from cw.auto_dev_result.schema._validators import (
     normalize_post_failure_reason,
     normalize_posted_comment_ids,
@@ -40,7 +40,13 @@ from cw.codex_plan._draft_store import (
     put_back,
     save_pre_turn_draft,
 )
-from cw.codex_plan._result import clean_plan_text, draft_body, write_plan_draft
+from cw.codex_plan._result import (
+    PLAN_AMBIGUITIES_PENDING,
+    PLAN_PREMISES_PENDING,
+    clean_plan_text,
+    draft_body,
+    write_plan_draft,
+)
 from cw.codex_plan._settle import effective_park_state, park_state
 from cw.codex_plan._tracker import (
     discover_resolutions_source,
@@ -51,10 +57,12 @@ from cw.exceptions import CwError
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH
 from cw.plan_questions import (
     PLAN_QUESTIONS_RELATIVE_PATH,
+    PlanQuestions,
     PlanQuestionsError,
     questions_mismatch,
     read_plan_questions,
 )
+from cw.plan_review import RESOLVE_NEXT_ACTION
 from cw.plan_review._post_report import expected_post_failure
 from cw.posted_comments import claim_hold, claimed_ids, reported_claims
 from cw.stage_verification.plan_gates import (
@@ -91,6 +99,8 @@ SNAPSHOT_NOT_REFRESHED: Final = (
     "stored snapshot"
 )
 QUESTIONS_MISMATCH_PREFIX: Final = "plan questions mismatch: "
+APPROVAL_WITH_QUESTIONS_PREFIX: Final = "plan approval status read as "
+_VERIFY_NEXT_ACTION: Final = "user_verify_premises"
 APPROVED_DRAFT_COMPLETED: Final = (
     "plan approval status read as stage_complete: the resumed draft is approved"
 )
@@ -249,16 +259,51 @@ def _questions_failure(why: str) -> GateFailure:
     return GateFailure(CODEX_PLAN_GATE_FAILED, f"gate plan_questions: {why}")
 
 
+def _pending_park(questions: PlanQuestions) -> tuple[str, list[str]]:
+    """The pending status and next actions *questions*' open items call for."""
+    if not questions.premises:
+        return PLAN_AMBIGUITIES_PENDING, [RESOLVE_NEXT_ACTION]
+    also = [RESOLVE_NEXT_ACTION] if questions.ambiguities else []
+    return PLAN_PREMISES_PENDING, [_VERIFY_NEXT_ACTION, *also]
+
+
+def _listed_updates(
+    questions: PlanQuestions, result: AutoDevResult
+) -> tuple[dict[str, object], list[str]]:
+    """What the questions file changes on *result*, and the tokens that say so."""
+    updates: dict[str, object] = {}
+    tokens: list[str] = []
+    differing = questions_mismatch(
+        questions, ambiguities=result.ambiguities, premises=result.premises
+    )
+    if differing is not None:
+        updates.update(ambiguities=questions.ambiguities, premises=questions.premises)
+        tokens.append(
+            f"{QUESTIONS_MISMATCH_PREFIX}{differing} taken from "
+            f"{PLAN_QUESTIONS_RELATIVE_PATH}"
+        )
+    asked = questions.ambiguities or questions.premises
+    if asked and result.status in SCOPE_GATED_APPROVAL_STATUSES:
+        status, actions = _pending_park(questions)
+        updates.update(status=status, next_actions=actions)
+        tokens.append(
+            f"{APPROVAL_WITH_QUESTIONS_PREFIX}{status}: "
+            f"{PLAN_QUESTIONS_RELATIVE_PATH} lists open items"
+        )
+    return updates, tokens
+
+
 def reconcile_questions(
     worktree: Path, result: AutoDevResult
 ) -> AutoDevResult | GateFailure:
     """*result* with the questions the turn's comment was numbered from.
 
     The posted text comes from the questions file, so on a mismatch the file's
-    lists replace the sentinel's and a friction token says so. A file that cannot
-    be used, a pending status it leaves without an item, and a ``stage_complete``
-    beside any listed question (the sentinel's own repeat of it included) are
-    each a refused gate.
+    lists replace the sentinel's and a friction token says so. A request for
+    approval beside a listed question becomes the park on that question: dispatch
+    can advance an approval with no answer. A file that cannot be used, a pending
+    status it leaves without an item, and a ``stage_complete`` beside any listed
+    question (the sentinel's own repeat of it included) are each a refused gate.
     """
     try:
         questions = read_plan_questions(worktree)
@@ -270,26 +315,16 @@ def reconcile_questions(
             f"{PLAN_QUESTIONS_RELATIVE_PATH} lists questions beside a "
             "stage_complete sentinel"
         )
-    differing = questions_mismatch(
-        questions, ambiguities=result.ambiguities, premises=result.premises
-    )
-    if differing is None:
+    updates, tokens = _listed_updates(questions, result)
+    if not updates:
         return result
-    token = (
-        f"{QUESTIONS_MISMATCH_PREFIX}{differing} taken from "
-        f"{PLAN_QUESTIONS_RELATIVE_PATH}"
-    )
     payload = result.model_dump(mode="json")
-    payload.update(
-        ambiguities=questions.ambiguities,
-        premises=questions.premises,
-        friction_highlights=[*result.friction_highlights, token],
-    )
+    payload.update(updates, friction_highlights=[*result.friction_highlights, *tokens])
     try:
         return AutoDevResult.model_validate(payload)
     except ValidationError as exc:
         return _questions_failure(
-            f"the {differing} of {PLAN_QUESTIONS_RELATIVE_PATH} do not fit status "
+            f"the lists of {PLAN_QUESTIONS_RELATIVE_PATH} do not fit status "
             f"{result.status}: {exc.errors()[0]['msg']}"
         )
 
@@ -449,6 +484,7 @@ def post_turn_state(
 
 
 __all__ = [
+    "APPROVAL_WITH_QUESTIONS_PREFIX",
     "APPROVED_DRAFT_COMPLETED",
     "DRAFT_NOT_PERSISTED_PREFIX",
     "PLAN_AUTHORED_PATHS",

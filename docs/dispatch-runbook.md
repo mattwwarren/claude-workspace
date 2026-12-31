@@ -5570,8 +5570,12 @@ never in it. cw, outside the turn, does everything else:
   `state_dir()/plan_turn_drafts/`, so when the driver is killed mid-turn the next
   dispatch restores that draft first. When the questions file and the sentinel
   disagree, the file wins, because the posted item numbers come from it; the
-  friction token is `plan questions mismatch: ...`. A `stage_complete` beside any
-  listed question is refused instead (`codex_plan_gate_failed`, gate
+  friction token is `plan questions mismatch: ...`. A request for approval
+  (`plan_pending_approval` or `review_pending_approval`) beside a listed question
+  is read as the matching `ambiguities_pending_resolution` or
+  `premises_pending_verification` park, so dispatch cannot advance it unanswered
+  (friction token `plan approval status read as ...`). A `stage_complete` beside
+  any listed question is refused instead (`codex_plan_gate_failed`, gate
   `plan_questions`).
 - **Gates and stations.** cw parses the sentinel strictly and stamps its own
   fields (`stage1_plan`, null branch/fork point/PR, `lines_actual` null, the
