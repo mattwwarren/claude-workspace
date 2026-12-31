@@ -3,7 +3,7 @@
 :func:`resume_note` is the body of the ``Resume (existing branch work)`` prompt
 section: where HEAD is, the commits already on the branch, why the guard judged it
 stale, and the files of an adopted unconcluded merge. It lists no ticket comment:
-the prompt's Ticket section carries them all as context (#4654).
+the turn reads the ticket and its comments itself (#4602).
 :func:`advance_payload` is the cw-built sentinel for the ``advance`` disposition,
 where no turn runs: it vouches for nothing, so its health is as pessimistic as
 that of the git-synthesised result the removed local executor built
@@ -25,6 +25,13 @@ if TYPE_CHECKING:
 
 _MAX_LISTED_COMMITS: Final = 20
 _SHA_PREFIX_CHARS: Final = 12
+#: A complete branch on a tracker where cw completes nothing without a turn (#4602).
+_FORMER_ADVANCE_NOTE: Final = (
+    "HEAD is already marked impl-complete. On this tracker cw does not complete "
+    "the stage without a turn, so read the ticket and change files only where the "
+    "approved plan's work is not in place. If it is all in place, changing nothing "
+    "is a valid completion."
+)
 
 
 def _commit_lines(commits: tuple[str, ...]) -> str:
@@ -57,6 +64,8 @@ def resume_note(plan: ReentryPlan, facts: GitFacts, branch_files: Iterable[str])
     if staleness is not None and staleness.stale:
         why = ", ".join(staleness.reasons)
         lines.append(f"Why the earlier completion no longer stands: {why}.")
+    if plan.former_advance:
+        lines.append(_FORMER_ADVANCE_NOTE)
     if plan.merge is not None:
         conflicted = "\n".join(
             f"- {path}" for path in sorted(plan.merge.outcome.conflicted)

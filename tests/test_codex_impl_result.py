@@ -20,6 +20,7 @@ from cw.codex_impl._result import (
     IMPL_COMPLETE_TRAILER,
     IMPL_NOT_PUSHED,
     IMPL_STATUSES,
+    ImplTurn,
     ImplTurnDocument,
     ImplTurnFailure,
     impl_blocked,
@@ -74,8 +75,8 @@ def _stamp(tmp_path: Path, payload: dict[str, Any], **kw: Any) -> AutoDevResult:
     return stamp_impl_result(payload, **args)
 
 
-def _doc(sentinel: str | None = None) -> str:
-    return json.dumps({"sentinel": sentinel or impl_sentinel()})
+def _doc(sentinel: str | None = None, **report: object) -> str:
+    return json.dumps({"sentinel": sentinel or impl_sentinel(), **report})
 
 
 def test_impl_turn_document_forbids_extra_and_requires_a_string_sentinel() -> None:
@@ -88,11 +89,30 @@ def test_impl_turn_document_forbids_extra_and_requires_a_string_sentinel() -> No
         ImplTurnDocument.model_validate_json("{}")
 
 
+@pytest.mark.parametrize(
+    ("report", "ids", "failure"),
+    [
+        ({}, [], None),
+        ({"posted_comment_ids": None, "post_failure_reason": None}, [], None),
+        ({"posted_comment_ids": [12, "IC_x"]}, ["12", "IC_x"], None),
+        ({"post_failure_reason": "gh exited 1"}, [], "gh exited 1"),
+    ],
+)
+def test_impl_turn_document_normalizes_the_post_report(
+    report: dict[str, object], ids: list[str], failure: str | None
+) -> None:
+    document = ImplTurnDocument.model_validate_json(_doc(**report))
+    assert document.posted_comment_ids == ids
+    assert document.post_failure_reason == failure
+
+
 class TestParse:
     def test_accepts_one_framed_block(self) -> None:
-        parsed = parse_impl_turn(_doc())
-        assert isinstance(parsed, dict)
-        assert parsed["status"] == "stage_complete"
+        parsed = parse_impl_turn(_doc(posted_comment_ids=["c1"]))
+        assert isinstance(parsed, ImplTurn)
+        assert parsed.payload["status"] == "stage_complete"
+        assert parsed.report.posted_comment_ids == ["c1"]
+        assert parsed.report.post_failure_reason is None
 
     @pytest.mark.parametrize("content", [None, "", "  \n", '{"sentinel": 1}', "nope"])
     def test_missing_or_malformed_document_is_no_result(
@@ -101,6 +121,8 @@ class TestParse:
         parsed = parse_impl_turn(content)
         assert isinstance(parsed, ImplTurnFailure)
         assert parsed.reason == "no_result_emitted"
+        assert parsed.report.posted_comment_ids == []
+        assert parsed.report.post_failure_reason is None
 
     @pytest.mark.parametrize(
         "sentinel",
@@ -115,15 +137,20 @@ class TestParse:
         ],
     )
     def test_bad_sentinel_is_validation_failed(self, sentinel: str) -> None:
-        parsed = parse_impl_turn(_doc(sentinel))
+        parsed = parse_impl_turn(
+            _doc(sentinel, posted_comment_ids=["c1"], post_failure_reason="second")
+        )
         assert isinstance(parsed, ImplTurnFailure)
         assert parsed.reason == "validation_failed"
+        # The comment is on the ticket whatever the sentinel looks like.
+        assert parsed.report.posted_comment_ids == ["c1"]
+        assert parsed.report.post_failure_reason == "second"
 
     def test_blocked_status_is_accepted(self) -> None:
         sentinel = impl_sentinel(status="blocked")
         parsed = parse_impl_turn(_doc(sentinel))
-        assert isinstance(parsed, dict)
-        assert parsed["status"] == "blocked"
+        assert isinstance(parsed, ImplTurn)
+        assert parsed.payload["status"] == "blocked"
 
 
 class TestStamp:

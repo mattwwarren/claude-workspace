@@ -1,8 +1,8 @@
 """Refresh a row's snapshot at stage entry, and fall back when that fails.
 
 RFC 0019 T2 (#3712), R6 and R9. Later stages run on the snapshot: REVIEW (per
-pass), codex IMPL and codex FINALIZE call :func:`snapshot_for_stage`, which
-refreshes the snapshot from the tracker, and on any failure falls back to the
+pass) and codex FINALIZE call :func:`snapshot_for_stage`, which refreshes the
+snapshot from the tracker, and on any failure falls back to the
 snapshot the queue row carries NOW (never the stale in-memory task). A stage
 never parks because a refresh failed. Exactly one ``ticket.snapshot_degraded``
 event is recorded per degraded call; it is deliberately not forwarded to the

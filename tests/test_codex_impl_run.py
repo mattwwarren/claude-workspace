@@ -24,6 +24,7 @@ import pytest
 from freezegun import freeze_time
 
 from cw.auto_dev_result import AutoDevResult
+from cw.bindings_block import BINDINGS_BEGIN
 from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_impl_stage
 from cw.codex_fix_loop.cycle_restore import REF_ROOT
@@ -46,11 +47,12 @@ from cw.models import (
     Stage,
     StageExecutorConfig,
 )
+from cw.models.bindings import Bindings
 from cw.models.client import ReviewConfig
 from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.review_feedback import ReviewFeedback
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
-from cw.outbox import OutboxRole
+from cw.outbox import OutboxRole, list_entries
 from cw.scope_grants import review_policy_fingerprint
 from cw.stage_verification.impl_block import ImplBlock, RefusalKind
 from cw.stage_verification.impl_feedback import ProbeOutcome, probe_default_branch
@@ -59,12 +61,10 @@ from cw.stage_verification.push import SYNTHETIC_MISMATCH_PREFIX
 from cw.ticket_snapshot import (
     TicketSnapshot,
     normalize_ticket_id,
-    snapshot_for_stage,
     write_snapshot,
 )
 from cw.tracker import TRACKER_LINEAR
 from cw.tracker_io._argv import build_tracker_io_argv, comment_tools_for
-from cw.tracker_io._prompt import REFRESH_TURN_MARKER
 from tests._backend_mcp_helpers import codex_tracker_client, stage_mcp_config
 from tests._codex_review_helpers import (
     _autofix_outcomes,
@@ -102,7 +102,7 @@ from tests._shared.plan_ledger_builders import (
 from tests._shared.review_builders import _make_finding, write_review_verdict_envelope
 from tests._shared.scope_grant_builders import GRANT_SLUG, make_grant
 from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
-from tests._shared.ticket_context import make_comment, make_snapshot, make_snapshot_from
+from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._ticket_view_helpers import events_of
 from tests._tool_fakes import (
     FakeGhCli,
@@ -112,7 +112,6 @@ from tests._tool_fakes import (
     impl_sentinel,
     impl_turn_result,
     stdin_contains,
-    tracker_io_refresh_result,
 )
 from tests.test_codex_plan_run import (
     SID,
@@ -263,19 +262,14 @@ def harness(
         branch: str = BRANCH,
         gh_head: str | None = None,
         snapshot: TicketSnapshot | None = None,
-        seed_snapshot: bool = True,
     ) -> Harness:
         if repair:
             worktree, origin = make_git_repo_with_origin("wt-impl", branch=branch)
         else:
             worktree, origin = fresh_impl_repo(make_git_repo, "wt-impl", branch)
         updates: dict[str, object] = {"plan_source": "generated"}
-        if seed_snapshot:
-            # IMPL runs on the stage-entry snapshot: seed one the row carries.
-            updates["snapshot_digest"] = write_snapshot(
-                snapshot
-                or make_snapshot(ticket_id=normalize_ticket_id(TICKET), client="test")
-            )
+        if snapshot is not None:
+            updates["snapshot_digest"] = write_snapshot(snapshot)
         if repair:
             updates["branch"] = branch
             updates["review_feedback"] = ReviewFeedback(
@@ -530,33 +524,21 @@ def _tracked_client(tmp_path: Path, system: str, **update: object) -> ClientConf
     return client.model_copy(update={"name": "test", **update})
 
 
-def test_linear_impl_completes_from_the_snapshot_with_no_mcp(
-    harness: Callable[..., Harness], tmp_path: Path
-) -> None:
-    h = harness()
-    h.turn()
-    h.client = _tracked_client(tmp_path, TRACKER_LINEAR)
-    result = h.run()
-    assert result.status == "stage_complete"
-    (call,) = h.impl_calls
-    assert "Authored test ticket body." in str(call["stdin"])
-    assert h.gh.calls == []
-    refresh_events = events_of(OrchestratorEventType.TICKET_SNAPSHOT_DEGRADED)
-    assert [e.payload["reason"] for e in refresh_events] == ["no_binding"]
-
-
-def _courier_client(tmp_path: Path) -> ClientConfig:
-    """A Linear client with a codex MCP binding and one operator id (#3760)."""
+def _linear_client(tmp_path: Path) -> ClientConfig:
+    """A Linear client with a codex MCP binding and one operator id."""
     client = _tracked_client(tmp_path, TRACKER_LINEAR)
     return client.model_copy(
         update={"bindings": bindings_linear_mcp(operator_ids=["operator-1"])}
     )
 
 
-def _refresh_reply(**kwargs: Any) -> CodexRunResult:
-    return CodexRunResult(
-        0, "", "", output_file_content=tracker_io_refresh_result(**kwargs)
+def _unnamed_mcp_client(tmp_path: Path) -> ClientConfig:
+    """A codex MCP binding that names no system, on a repo with no tracker."""
+    client = codex_tracker_client(tmp_path, None)
+    bindings = Bindings.model_validate(
+        {"tickets": {"mcp": {"codex": {"server": "tracker"}}}}
     )
+    return client.model_copy(update={"name": "test", "bindings": bindings})
 
 
 def _argv_of(call: dict[str, object]) -> list[str]:
@@ -565,149 +547,85 @@ def _argv_of(call: dict[str, object]) -> list[str]:
     return [str(a) for a in argv]
 
 
-def _refresh_calls(h: Harness) -> list[dict[str, object]]:
-    return [c for c in h.runner.calls if REFRESH_TURN_MARKER in str(c["stdin"])]
+def _tracker_client(tmp_path: Path, tracker: str) -> ClientConfig | None:
+    """The client of one tracker case; ``None`` keeps the harness's unset one."""
+    if tracker == "unset":
+        return None
+    if tracker == "unnamed-mcp":
+        return _unnamed_mcp_client(tmp_path)
+    if tracker == TRACKER_LINEAR:
+        return _linear_client(tmp_path)
+    return _tracked_client(tmp_path, tracker)
 
 
 @pytest.mark.usefixtures("project_walk_stops_at_state_dir")
-def test_an_mcp_impl_refreshes_through_a_courier_turn_before_the_impl_turn(
-    harness: Callable[..., Harness],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("tracker", ["github-issues", "unset", TRACKER_LINEAR])
+def test_impl_launches_with_no_stored_snapshot_and_no_courier(
+    harness: Callable[..., Harness], tmp_path: Path, tracker: str
 ) -> None:
-    stage_mcp_config(monkeypatch, tmp_path, "codex", "enabled")
+    """#4602: the turn reads the ticket, so cw needs and fetches none first."""
     h = harness()
+    assert load_dev_queue().tasks[0].snapshot_digest is None
     h.turn()
-    h.runner.add(
-        stdin_contains(REFRESH_TURN_MARKER),
-        _refresh_reply(body="COURIER-BODY-3760"),
-    )
-    h.client = _courier_client(tmp_path)
-
+    h.client = _tracker_client(tmp_path, tracker)
     result = h.run()
-
-    assert result.status == "stage_complete"
-    (refresh,) = _refresh_calls(h)
-    (impl,) = h.impl_calls
-    assert h.runner.calls.index(refresh) < h.runner.calls.index(impl)
-    assert "COURIER-BODY-3760" in str(impl["stdin"])
+    assert result.status == "stage_complete", result.blocker and result.blocker.details
+    assert len(h.runner.calls) == 1
+    assert h.runner.calls == h.impl_calls
     assert events_of(OrchestratorEventType.TICKET_SNAPSHOT_DEGRADED) == []
 
 
 @pytest.mark.usefixtures("project_walk_stops_at_state_dir")
-def test_the_refresh_does_not_depend_on_the_impl_harness_having_the_tracker_mcp(
-    harness: Callable[..., Harness],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("tracker", "direct"),
+    [
+        ("github-issues", True),
+        ("unset", True),
+        (TRACKER_LINEAR, False),
+        ("unnamed-mcp", False),
+    ],
+)
+def test_the_posting_commands_match_the_bindings_section(
+    harness: Callable[..., Harness], tmp_path: Path, tracker: str, direct: bool
 ) -> None:
-    stage_mcp_config(monkeypatch, tmp_path, "codex", "enabled")
+    """An MCP target is never offered the post to GitHub, named system or not."""
     h = harness()
     h.turn()
-    h.runner.add(stdin_contains(REFRESH_TURN_MARKER), _refresh_reply())
-    h.client = _courier_client(tmp_path)
-
+    h.client = _tracker_client(tmp_path, tracker)
     h.run()
+    prompt = _impl_prompt(h)
+    posting, bindings = prompt[prompt.index("\n## Posting\n") :].split(BINDINGS_BEGIN)
+    assert ("When the tracker is GitHub, or unset" in posting) is direct
+    assert ("gh issue view" in bindings) is direct
+    assert ("MCP tools exposed in this session" in bindings) is not direct
 
-    (refresh,) = _refresh_calls(h)
-    (impl,) = h.impl_calls
-    refresh_argv = _argv_of(refresh)
-    impl_argv = _argv_of(impl)
-    assert (
-        'mcp_servers.linear.enabled_tools=["get_issue","list_comments"]' in refresh_argv
+
+def test_a_turn_that_cannot_read_the_ticket_blocks_with_its_own_reason(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    start = h.head()
+    h.turn(
+        status="blocked",
+        blocker={
+            "stage": "stage2_impl",
+            "reason": "plan_missing_context",
+            "details": "`gh issue view` failed: HTTP 401",
+            "retry_eligible": False,
+            "retry_delay_seconds": None,
+        },
     )
-    assert not any("mcp_servers" in arg for arg in impl_argv)
-
-
-@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
-def test_a_failed_courier_refresh_continues_on_the_last_snapshot(
-    harness: Callable[..., Harness],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stage_mcp_config(monkeypatch, tmp_path, "codex", "enabled")
-    h = harness()
-    h.turn()
-    h.runner.add(
-        stdin_contains(REFRESH_TURN_MARKER),
-        CodexRunResult(0, "", "", output_file_content=None, timed_out=True),
-    )
-    h.client = _courier_client(tmp_path)
-
-    result = h.run()
-
-    assert result.status == "stage_complete"
-    (impl,) = h.impl_calls
-    assert "Authored test ticket body." in str(impl["stdin"])
-    (degraded,) = events_of(OrchestratorEventType.TICKET_SNAPSHOT_DEGRADED)
-    assert degraded.payload["kind"] == "refresh_failed"
-    assert degraded.payload["reason"] == "turn_failed"
-    assert degraded.payload["stage"] == "impl"
-
-
-def test_the_snapshot_refresh_runs_before_the_guards(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    h.turn()
-    order: list[str] = []
-    real_snapshot, real_guards = snapshot_for_stage, impl_pre_turn._guards
-
-    def _snapshot(*args: Any, **kwargs: Any) -> object:
-        order.append("snapshot")
-        return real_snapshot(*args, **kwargs)
-
-    def _guards(run: Any) -> object:
-        order.append("guards")
-        return real_guards(run)
-
-    with (
-        patch("cw.codex_impl._pre_turn.snapshot_for_stage", _snapshot),
-        patch("cw.codex_impl._pre_turn._guards", _guards),
-    ):
-        h.run()
-    assert order[:2] == ["snapshot", "guards"]
-
-
-def test_a_failed_refresh_continues_on_the_last_snapshot_with_one_degraded_event(
-    harness: Callable[..., Harness], tmp_path: Path
-) -> None:
-    h = harness()
-    h.turn()
-    h.client = _tracked_client(tmp_path, "github-issues")
-    result = h.run()
-    assert result.status == "stage_complete"
-    (call,) = h.impl_calls
-    assert "Authored test ticket body." in str(call["stdin"])
-    (degraded,) = events_of(OrchestratorEventType.TICKET_SNAPSHOT_DEGRADED)
-    assert degraded.payload["kind"] == "refresh_failed"
-    assert degraded.payload["reason"] == "gh_failed"
-    assert degraded.payload["stage"] == "impl"
-
-
-def test_a_row_without_a_snapshot_digest_blocks_plan_missing_context(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness(seed_snapshot=False)
     result = h.run()
     _assert_block(result, "plan_missing_context")
     assert result.blocker is not None
-    assert "no usable ticket snapshot" in result.blocker.details
-    assert "gh could not fetch" not in result.blocker.details
-    assert h.runner.calls == []
-    assert h.impl_calls == []
-
-
-def test_a_snapshot_that_fails_the_trust_read_blocks_plan_missing_context(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness(task_updates={"snapshot_digest": "0" * 64})
-    result = h.run()
-    _assert_block(result, "plan_missing_context")
-    assert result.blocker is not None
-    assert "no usable ticket snapshot" in result.blocker.details
-    assert h.runner.calls == []
-    (degraded,) = events_of(OrchestratorEventType.TICKET_SNAPSHOT_DEGRADED)
-    assert degraded.payload["kind"] == "read_untrusted"
+    assert "gh issue view" in result.blocker.details
+    assert_clean_after_refusal(h.worktree, start)
+    row = load_dev_queue().tasks[0]
+    client = ClientConfig(name="test", workspace_path=h.worktree)
+    apply_staged_decision(
+        row, result.status, result.model_dump(mode="json"), {"test": client}
+    )
+    assert row.stage == Stage.IMPL
 
 
 @pytest.mark.usefixtures("project_walk_stops_at_state_dir")
@@ -722,20 +640,10 @@ def test_an_approved_plan_comment_with_no_copy_and_no_outbox_blocks_plan_missing
     )
     h = harness(plan=None, snapshot=snapshot)
     h.turn()
-    # The courier refresh (#3760) returns the same operator comment.
-    h.runner.add(
-        stdin_contains(REFRESH_TURN_MARKER),
-        _refresh_reply(
-            comments=[{"id": "p1", "author_id": "operator-1", "body": approved}]
-        ),
-    )
-    client = _tracked_client(tmp_path, TRACKER_LINEAR)
-    h.client = client.model_copy(
-        update={"bindings": bindings_linear_mcp(operator_ids=["operator-1"])}
-    )
+    h.client = _linear_client(tmp_path)
     result = h.run()
     _assert_block(result, "plan_missing")
-    assert h.impl_calls == []
+    assert h.runner.calls == []
     assert not (h.worktree / ".cw" / "plan.md").exists()
     assert not [f for f in result.friction_highlights if "plan_recovered" in f]
 
@@ -1950,6 +1858,199 @@ def test_no_tracker_post_of_any_kind(harness: Callable[..., Harness]) -> None:
     assert [r for r in h.gh.records if "comment" in r.argv] == []
 
 
+def test_a_cw_refusal_posts_nothing(harness: Callable[..., Harness]) -> None:
+    """#4602: only the turn posts; a block cw builds leaves no comment."""
+    h = harness()
+    h.turn(files={"src/cw/other.py": "OTHER = 1\n"})
+    _assert_block(h.run(), "codex_fix_scope_drift")
+    assert [r for r in h.gh.records if "comment" in r.argv] == []
+    assert list_entries("test") == []
+
+
+# --- what the turn reports posting (#4602) --------------------------------------
+
+_POST_IDS = ["IC_one"]
+_POST_FAILURE = "the second part was refused"
+
+
+def _reported(sentinel: str | None = None, *, returncode: int = 0) -> CodexRunResult:
+    """A turn that posted one comment and lost another."""
+    return impl_turn_result(
+        sentinel if sentinel is not None else impl_sentinel(ticket_id=TICKET),
+        returncode,
+        posted_comment_ids=_POST_IDS,
+        post_failure_reason=_POST_FAILURE,
+    )
+
+
+_MODEL_BLOCK = impl_sentinel(
+    ticket_id=TICKET,
+    status="blocked",
+    blocker={
+        "stage": "stage2_impl",
+        "reason": "impl_failed",
+        "details": "cannot do it",
+        "retry_eligible": False,
+        "retry_delay_seconds": None,
+    },
+)
+
+
+@pytest.mark.parametrize(
+    ("files", "reply", "gate", "reason"),
+    [
+        (None, _reported(), "true", None),
+        (None, _reported(_MODEL_BLOCK), "true", "impl_failed"),
+        (None, _reported(), "exit 1", "impl_failed"),
+        ({"stray.py": "x\n"}, _reported(), "true", "codex_fix_scope_drift"),
+        ({}, _reported(), "true", "empty_diff_no_commits"),
+        (None, _reported("no block"), "true", "validation_failed"),
+        (None, _reported(returncode=2), "true", "codex_error"),
+    ],
+    ids=[
+        "completion",
+        "model-block",
+        "red-gate",
+        "fence-drift",
+        "empty-diff",
+        "invalid-sentinel",
+        "failed-launch-with-a-document",
+    ],
+)
+def test_the_post_report_is_stamped_on_every_turn_outcome(
+    harness: Callable[..., Harness],
+    files: dict[str, str] | None,
+    reply: CodexRunResult,
+    gate: str,
+    reason: str | None,
+) -> None:
+    h = harness(gates=(("lint", gate, 5.0),))
+    h.turn(files, result=reply)
+    result = h.run()
+    assert (result.blocker.reason if result.blocker else None) == reason
+    assert result.posted_comment_ids == _POST_IDS
+    assert result.post_failure_reason == _POST_FAILURE
+
+
+def test_the_post_report_is_stamped_on_a_moved_head(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+
+    def _commits(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+        commit_tracked_file(h.worktree, "mine.py")
+        return _reported()
+
+    h.runner.add(stdin_contains(IMPL_TURN), _commits)
+    result = h.run()
+    _assert_block(result, "codex_fix_scope_drift")
+    assert result.posted_comment_ids == _POST_IDS
+    assert result.post_failure_reason == _POST_FAILURE
+
+
+@pytest.mark.parametrize(
+    ("target", "reason"),
+    [
+        ("_git_commit", "codex_error"),
+        ("push_and_verify_head", "impl_not_pushed"),
+        ("_commit", UNEXPECTED_ERROR),
+    ],
+)
+def test_the_post_report_is_stamped_on_a_failed_delivery(
+    harness: Callable[..., Harness], target: str, reason: str
+) -> None:
+    h = harness()
+    h.turn(result=_reported())
+    failed = subprocess.CalledProcessError(1, "git", stderr="refused")
+    with patch(f"cw.codex_impl._post_turn.{target}", side_effect=failed):
+        result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == reason
+    assert result.posted_comment_ids == _POST_IDS
+    assert result.post_failure_reason == _POST_FAILURE
+
+
+def test_a_turn_silent_about_its_post_records_a_failed_one(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    sentinel = impl_sentinel(ticket_id=TICKET)
+    h.turn(result=impl_turn_result(sentinel, posted_comment_ids=()))
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert result.posted_comment_ids == []
+    assert result.post_failure_reason == (
+        "the IMPL turn reported neither a comment id nor a post failure"
+    )
+
+
+@pytest.mark.parametrize("document", [True, False])
+def test_a_failed_launch_that_reports_no_post_invents_no_failure(
+    harness: Callable[..., Harness], document: bool
+) -> None:
+    h = harness()
+    reply = CodexRunResult(returncode=2, stdout="", stderr="x")
+    if document:
+        sentinel = impl_sentinel(ticket_id=TICKET)
+        reply = impl_turn_result(sentinel, 2, posted_comment_ids=())
+    h.turn(result=reply)
+    result = h.run()
+    _assert_block(result, "codex_error")
+    assert result.posted_comment_ids == []
+    assert result.post_failure_reason is None
+
+
+def test_a_failed_post_leaves_the_stage_complete_and_the_row_advances(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    sentinel = impl_sentinel(ticket_id=TICKET)
+    h.turn(
+        result=impl_turn_result(
+            sentinel, posted_comment_ids=(), post_failure_reason="HTTP 403"
+        )
+    )
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert result.post_failure_reason == "HTTP 403"
+    assert h.origin_tip() == h.head()
+    row = load_dev_queue().tasks[0]
+    client = ClientConfig(name="test", workspace_path=h.worktree)
+    apply_staged_decision(
+        row, result.status, result.model_dump(mode="json"), {"test": client}
+    )
+    assert row.stage == Stage.REVIEW
+
+
+def test_a_pending_submission_is_ingested_after_the_turn(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.turn()
+    seen: list[tuple[int, Path, dict[str, object]]] = []
+
+    def _ingest(worktree: Path, **kwargs: object) -> None:
+        seen.append((len(h.impl_calls), worktree, kwargs))
+
+    with patch("cw.codex_impl._run.ingest_pending", _ingest):
+        assert h.run().status == "stage_complete"
+    ((turns, worktree, kwargs),) = seen
+    assert turns == 1
+    assert worktree == h.worktree
+    assert kwargs == {
+        "client": get_client("test"),
+        "ticket_id": TICKET,
+        "allow_fetch": True,
+    }
+
+
+def test_nothing_is_ingested_when_no_turn_runs(harness: Callable[..., Harness]) -> None:
+    h = harness(plan=None)
+    with patch("cw.codex_impl._run.ingest_pending") as ingest:
+        _assert_block(h.run(), "plan_missing")
+    ingest.assert_not_called()
+
+
 def test_impl_stage_complete_through_the_door_advances_the_row_to_review_not_terminal(
     harness: Callable[..., Harness],
 ) -> None:
@@ -2178,40 +2279,6 @@ def test_a_repair_conflict_merges_the_rows_base_and_names_it_in_the_prompt(
 # --- plan recovery and the identity diagnostic on Linear (#3530) ----------------
 
 _APPROVED_LINEAR_PLAN = "<!-- plan-spec-reviewed: 2026-11-19 -->\n" + PLAN
-
-
-@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
-@pytest.mark.parametrize("mode", ["disabled", "unbound"])
-def test_an_unreachable_courier_server_degrades_and_runs_on_the_last_snapshot(
-    harness: Callable[..., Harness],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    mode: str,
-) -> None:
-    h = harness()
-    h.turn()
-    if mode == "disabled":
-        stage_mcp_config(monkeypatch, tmp_path, "codex", "disabled")
-        h.client = _courier_client(tmp_path)
-    else:
-        h.client = _tracked_client(tmp_path, TRACKER_LINEAR).model_copy(
-            update={
-                "bindings": bindings_linear_mcp(
-                    harnesses=("opencode",), operator_ids=["operator-1"]
-                )
-            }
-        )
-
-    result = h.run()
-
-    assert result.status == "stage_complete"
-    assert _refresh_calls(h) == []
-    (impl,) = h.impl_calls
-    assert "Authored test ticket body." in str(impl["stdin"])
-    (degraded,) = events_of(OrchestratorEventType.TICKET_SNAPSHOT_DEGRADED)
-    assert degraded.payload["kind"] == "refresh_failed"
-    assert degraded.payload["reason"] == "courier_unreachable"
-    assert degraded.payload["stage"] == "impl"
 
 
 @pytest.mark.usefixtures("project_walk_stops_at_state_dir")

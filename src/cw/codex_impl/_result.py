@@ -1,7 +1,8 @@
 """The IMPL turn's output document, the cw-stamped sentinel, and blocked results.
 
 cw, never the model, emits the IMPL sentinel (#3061 R4): the turn returns a
-strict ``{sentinel}`` document, the framed sentinel is parsed with the strict
+strict document holding the framed sentinel and what the turn posted on the
+ticket (#4602), the sentinel is parsed with the strict
 :class:`~cw.auto_dev_result.AutoDevResult` validation (never the lenient
 ``parse_stdout``), and every field cw owns is stamped over the model's. The
 REVIEW stamper (``stamp_stage_facts``) is not used: its fix-cycle commit
@@ -15,10 +16,10 @@ one cw commit and push; the model's claims about them are overwritten.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import ConfigDict, ValidationError
 
 from cw.auto_dev_result import AutoDevResult, Blocker
 from cw.auto_dev_result.parse import (
@@ -35,6 +36,7 @@ from cw.codex_review import (
     STAGE2_IMPL,
     make_codex_blocked,
 )
+from cw.plan_review._post_report import PostReportFields
 from cw.stage_verification.impl_block import (
     IMPL_BLOCKED,
 )
@@ -62,8 +64,8 @@ _SENTINEL_OPEN: Final = "<<<AUTO_DEV_RESULT"
 _SCHEMA_VERSION: Final = 4
 
 
-class ImplTurnDocument(BaseModel):
-    """The IMPL turn's ``-o`` document: the framed sentinel."""
+class ImplTurnDocument(PostReportFields):
+    """The IMPL turn's ``-o`` document: the framed sentinel and the post report."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
@@ -71,11 +73,24 @@ class ImplTurnDocument(BaseModel):
 
 
 @dataclass(frozen=True)
+class ImplTurn:
+    """A parsed turn: the model's sentinel payload and what it reported posting."""
+
+    payload: dict[str, Any]
+    report: PostReportFields
+
+
+@dataclass(frozen=True)
 class ImplTurnFailure:
-    """Why a turn's output could not become a result (a blocked reason)."""
+    """Why a turn's output could not become a result (a blocked reason).
+
+    The report is set when the document parsed and only its sentinel did not: the
+    comment is on the ticket all the same.
+    """
 
     reason: str
     details: str
+    report: PostReportFields = field(default_factory=PostReportFields)
 
 
 def _sentinel_payload(sentinel: str) -> dict[str, Any] | str:
@@ -95,8 +110,8 @@ def _sentinel_payload(sentinel: str) -> dict[str, Any] | str:
     return payload
 
 
-def parse_impl_turn(content: str | None) -> dict[str, Any] | ImplTurnFailure:
-    """Parse the ``-o`` *content* strictly into the model's sentinel payload.
+def parse_impl_turn(content: str | None) -> ImplTurn | ImplTurnFailure:
+    """Parse the ``-o`` *content* strictly into the sentinel payload and post report.
 
     A missing, empty or invalid document is ``no_result_emitted``; a sentinel
     that is not exactly one framed block, is not JSON, or carries a status
@@ -110,16 +125,16 @@ def parse_impl_turn(content: str | None) -> dict[str, Any] | ImplTurnFailure:
     try:
         document = ImplTurnDocument.model_validate_json(content)
     except ValidationError as exc:
-        details = f"the -o document is not a {{sentinel}} object: {exc}"
+        details = f"the -o document does not match the IMPL turn schema: {exc}"
         return ImplTurnFailure(BLOCKER_REASON_NO_RESULT_EMITTED, details)
     payload = _sentinel_payload(document.sentinel)
     if isinstance(payload, str):
-        return ImplTurnFailure(BLOCKER_REASON_VALIDATION_FAILED, payload)
+        return ImplTurnFailure(BLOCKER_REASON_VALIDATION_FAILED, payload, document)
     status = payload.get("status")
     if not isinstance(status, str) or status not in IMPL_STATUSES:
         details = f"status {status!r} is not an impl-stage status"
-        return ImplTurnFailure(BLOCKER_REASON_VALIDATION_FAILED, details)
-    return payload
+        return ImplTurnFailure(BLOCKER_REASON_VALIDATION_FAILED, details, document)
+    return ImplTurn(payload, document)
 
 
 _REPAIR: Final = "cw repaired the IMPL result: "

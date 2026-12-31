@@ -1754,14 +1754,24 @@ def impl_sentinel(**overrides: object) -> str:
 
 
 def impl_turn_result(
-    sentinel: str, returncode: int = 0, stderr: str = ""
+    sentinel: str,
+    returncode: int = 0,
+    stderr: str = "",
+    *,
+    posted_comment_ids: Sequence[str] = ("1",),
+    post_failure_reason: str | None = None,
 ) -> CodexRunResult:
-    """An IMPL turn's result: the ``{sentinel}`` ``-o`` document."""
+    """An IMPL turn's result: the ``-o`` document, sentinel and post report."""
+    document = {
+        "sentinel": sentinel,
+        "posted_comment_ids": list(posted_comment_ids),
+        "post_failure_reason": post_failure_reason,
+    }
     return CodexRunResult(
         returncode=returncode,
         stdout="",
         stderr=stderr,
-        output_file_content=json.dumps({"sentinel": sentinel}),
+        output_file_content=json.dumps(document),
     )
 
 

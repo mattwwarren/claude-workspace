@@ -1,12 +1,12 @@
 """The codex IMPL executor (#3061, RFC 0018 C2).
 
-One write-capable ``codex exec`` turn edits the ticket worktree and returns a
-framed sentinel; it never stages, commits or pushes. cw, outside the turn, does
-everything else: the file fence and growth guard, gate 1 (empty diff), gate 2
-(plan scope conformance), the repo's quality gates, gate 4 (ruff and mypy on
-the touched Python files, #3531), the one commit (carrying
-the ``Auto-Dev-Stage: impl-complete`` trailer), the push and tip verification,
-the cw-stamped sentinel, the stage events and the completion door.
+One write-capable ``codex exec`` turn reads the ticket, edits the ticket worktree,
+posts its own comment (#4602) and returns a framed sentinel; it never stages,
+commits or pushes. cw, outside the turn, does everything else: the file fence and
+growth guard, gate 1 (empty diff), gate 2 (plan scope conformance), the repo's
+quality gates, gate 4 (ruff and mypy on the touched Python files, #3531), the one
+commit (carrying the ``Auto-Dev-Stage: impl-complete`` trailer), the push and tip
+verification, the cw-stamped sentinel, the stage events and the completion door.
 
 Modules: :mod:`._argv` (the launch policy check), :mod:`._prompt` (the rendered
 prompt and its injected sections), :mod:`._result` (the turn document, the stamper,

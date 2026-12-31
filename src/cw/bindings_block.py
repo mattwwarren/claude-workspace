@@ -50,7 +50,9 @@ REVIEW_NO_TRACKER_LINE: Final = "This stage performs no tracker operations."
 
 #: The ``(harness, stage)`` turns that read and post an unset tracker's ticket on
 #: GitHub. Everywhere else an unset tracker is told to block.
-_UNSET_READS_GH: Final = frozenset({(Harness.CODEX, Stage.PLAN)})
+_UNSET_READS_GH: Final = frozenset(
+    {(Harness.CODEX, Stage.PLAN), (Harness.CODEX, Stage.IMPL)}
+)
 
 _PLACEHOLDER_ID: Final = "<ticket-id>"
 _SAFE_RE: Final = re.compile(r"[A-Za-z0-9_.@-]+")
@@ -138,6 +140,20 @@ def reads_through_gh(client: ClientConfig) -> bool:
         client.bindings.tickets, resolve_tracker(client.workspace_path) or None
     )
     return system in (None, TRACKER_GITHUB_ISSUES)
+
+
+def tickets_on_github(client: ClientConfig) -> bool:
+    """Whether a codex session reads and posts *client*'s tickets on GitHub.
+
+    :func:`reads_through_gh`, except for a tickets binding that names no system on
+    a repo with no tracker: the bindings block sends that one to its MCP tools, and
+    codex PLAN's ``mcp_target`` does too. An unset tracker with no binding is GitHub.
+    """
+    tickets = client.bindings.tickets
+    system = effective_tickets_system(
+        tickets, resolve_tracker(client.workspace_path) or None
+    )
+    return reads_through_gh(client) and (tickets is None or system is not None)
 
 
 def _label(tickets: TicketsBinding | None, tracker_system: str | None) -> str | None:

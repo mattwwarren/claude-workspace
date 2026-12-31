@@ -1471,7 +1471,17 @@ def test_an_unset_tracker_context_block_is_the_plan_prompts(
     assert block in str(call["stdin"])
 
 
-@pytest.mark.parametrize("stage", [Stage.IMPL, Stage.REVIEW, Stage.FINALIZE])
+def test_an_unset_tracker_impl_context_block_reads_through_gh(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4602: codex IMPL reads an unset tracker on GitHub, as codex PLAN does."""
+    block = _preflight_context_block(harness(), Stage.IMPL)
+    assert block == render_bindings_block(
+        Bindings(), BindingsHarness.CODEX, ticket_id=TICKET, unset_reads_gh=True
+    )
+
+
+@pytest.mark.parametrize("stage", [Stage.REVIEW, Stage.FINALIZE])
 def test_an_unset_tracker_context_block_is_unchanged_off_plan(
     harness: Callable[..., Harness], stage: Stage
 ) -> None:

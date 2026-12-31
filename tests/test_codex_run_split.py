@@ -38,7 +38,7 @@ _LOOKUP_SITES: Final[dict[str, dict[str, frozenset[str]]]] = {
         "render_impl_prompt": frozenset({"_run"}),
         "_resolve_repo_slug": frozenset({"_pre_turn"}),
         "approved_extra": frozenset({"_pre_turn"}),
-        "snapshot_for_stage": frozenset({"_pre_turn"}),
+        "ingest_pending": frozenset({"_run"}),
         "_guards": frozenset({"_pre_turn"}),
         "merge_default_on_conflict": frozenset({"_pre_turn"}),
         "check_on_branch": frozenset({"_pre_turn"}),
