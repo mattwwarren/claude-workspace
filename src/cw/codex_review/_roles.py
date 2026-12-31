@@ -294,21 +294,32 @@ def _refined_nonzero_reason(result: CodexRunResult) -> tuple[str | None, str]:
     return None, _role_message_detail(result)
 
 
-def _process_failure_reason(result: CodexRunResult) -> str:
-    """The failure reason of a timed-out or non-zero codex *result*.
+def _process_failure(
+    result: CodexRunResult,
+) -> tuple[ExecutorFailureCategory, str, str]:
+    """The ``(category, reason, detail)`` of a failed codex *result*.
 
     Classify, map through ``_CATEGORY_TO_REASON``, then refine a
-    ``nonzero_exit`` to a usage-limit, capacity or input-too-large reason.
-    Shared by the engine aggregation turn and the one-turn engine round;
-    :func:`_run_codex_role` keeps its own sequence because it also needs the
-    category and the detail.
+    ``nonzero_exit`` to a usage-limit, capacity or input-too-large reason
+    (#1836, #2864). Only the reason is refined: the category stays
+    ``nonzero_exit``, so the shared ``ExecutorFailureCategory`` taxonomy and the
+    diagnostics bundle keyed by it are untouched.
     """
     category = _classify_codex_failure(result)
     reason = _CATEGORY_TO_REASON[category]
     if category == "nonzero_exit":
-        refined, _ = _refined_nonzero_reason(result)
-        reason = refined or reason
-    return reason
+        refined, detail = _refined_nonzero_reason(result)
+        return category, refined or reason, detail
+    detail = _role_message_detail(result) if category == "timeout" else ""
+    return category, reason, detail
+
+
+def _process_failure_reason(result: CodexRunResult) -> str:
+    """The failure reason of a timed-out or non-zero codex *result*.
+
+    Shared by the engine aggregation turn and the one-turn engine round.
+    """
+    return _process_failure(result)[1]
 
 
 def _run_codex_with_audit_degrade(
@@ -489,17 +500,7 @@ def _run_codex_role(
 
     if on_failed_output is not None:
         on_failed_output(result.output_file_content)
-    category = _classify_codex_failure(result)
-    reason = _CATEGORY_TO_REASON[category]
-    detail = ""
-    if category == "nonzero_exit":
-        # #1836, #2864: override the coarse reason only. *category* stays
-        # "nonzero_exit" so the shared ExecutorFailureCategory taxonomy (and
-        # the diagnostics bundle keyed by it) is untouched.
-        refined, detail = _refined_nonzero_reason(result)
-        reason = refined or reason
-    elif category == "timeout":
-        detail = _role_message_detail(result)
+    category, reason, detail = _process_failure(result)
     # #2029: only a schema mismatch had a readable payload to lose findings
     # from. A timeout or spawn error produced no output document at all, so
     # "nothing to tally" and "tallied nothing" stay distinguishable.
