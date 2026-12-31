@@ -14,12 +14,15 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 import pytest
+from cw.codex_review._session_round import run_session_round
 
 from cw.codex_finalize._run import _Run as _FinalizeRun
 from cw.codex_fix_loop import run_review_with_fix_loop
 from cw.codex_impl._run import _Run as _ImplRun
 from cw.codex_plan._run import _McpTarget
 from cw.codex_plan._run import _Run as _PlanRun
+from cw.codex_plan._turn_io import TurnLog
+from cw.codex_review import SessionRound, _prepare_review_pass
 from cw.codex_review._engine_aggregate import run_codex_aggregator
 from cw.codex_review._engine_turn import run_codex_engine_turn
 from cw.codex_review._roles import run_codex_roles
@@ -149,6 +152,27 @@ def _aggregator(launch: _Launch) -> None:
     )
 
 
+def _session_round(launch: _Launch) -> None:
+    worktree = _worktree(launch.make_git_repo, "wt-launch-session")
+    task = _task()
+    run_session_round(
+        _prepare_review_pass(
+            task, worktree, "main", config_branch="main", session_round=True
+        ),
+        session_round=SessionRound(
+            client=codex_tracker_client(launch.tmp_path), task=task, posts=TurnLog()
+        ),
+        runner=launch.runner,
+        worktree=worktree,
+        model=launch.model,
+        reasoning_effort=launch.effort,
+        wall_clock_budget_seconds=None,
+        session_id="s-launch-session",
+        max_prompt_chars=None,
+        owner=TEST_OWNER,
+    )
+
+
 def _fix(launch: _Launch) -> None:
     run_review_with_fix_loop(
         runner=launch.runner,
@@ -174,6 +198,7 @@ _CALLERS: Final[dict[tuple[str, str], Callable[[_Launch], None]]] = {
     ("codex_review/_roles.py", "_run_codex_role"): _role,
     ("codex_review/_engine_turn.py", "run_codex_engine_turn"): _engine_turn,
     ("codex_review/_engine_aggregate.py", "_run_turn"): _aggregator,
+    ("codex_review/_session_round.py", "_run_turn"): _session_round,
     _FIX_SITE: _fix,
 }
 

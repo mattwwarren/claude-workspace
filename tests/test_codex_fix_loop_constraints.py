@@ -9,7 +9,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from cw.auto_dev_result import OperatorConstraintsSource
-from cw.codex_fix_loop._driver import _load_comment_constraints, _loop_inputs
+from cw.codex_fix_loop._driver import (
+    _load_comment_constraints,
+    _loop_inputs,
+    _record_cycle0_snapshot,
+)
 from cw.codex_fix_loop.constraints import (
     RESOLUTIONS_MARKER,
     SECTION_HEADING,
@@ -53,7 +57,7 @@ if TYPE_CHECKING:
     from cw.codex_fix_loop.constraints import ConstraintViolation, OperatorConstraints
     from cw.models import TicketTask
     from cw.stage_verification.fence import FenceBreach
-    from cw.ticket_snapshot import SnapshotComment
+    from cw.ticket_snapshot import SnapshotComment, TicketSnapshot
 
 _LOGIN = "operator-login"
 _RESOLUTIONS_HEADER = "## Pre-flight Resolutions (operator)"
@@ -1123,3 +1127,18 @@ def test_an_unset_tracker_binds_no_comment_and_a_row_entry_still_constrains(
 def test_a_stored_github_snapshot_without_associations_binds_nothing() -> None:
     old = [c.model_copy(update={"author_association": None}) for c in (_OLDER, _NEWER)]
     assert _loaded(old, _GITHUB) is None
+
+
+def test_the_latest_cycle0_read_is_kept() -> None:
+    """#4603: a session round reads again after its turn; the loop binds that."""
+    first, second = snapshot_of([]), make_snapshot_from([make_comment()])
+    reads = iter([first, second])
+    seen: list[TicketSnapshot | None] = []
+    ctx = _record_cycle0_snapshot(
+        SnapshotContext(resolve=lambda _task, _stage: next(reads)), seen
+    )
+
+    for _ in range(2):
+        ctx.resolve(_make_ticket_task(), "review")
+
+    assert seen == [second]

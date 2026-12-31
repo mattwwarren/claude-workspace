@@ -347,7 +347,13 @@ def _minus_stage_facts(
 
 
 def _client(worktree: Path) -> ClientConfig:
-    return ClientConfig(name="test", workspace_path=worktree, default_branch="main")
+    """A per-role lane (#4603): cw posts the codex verdict, as these tests check."""
+    return ClientConfig(
+        name="test",
+        workspace_path=worktree,
+        default_branch="main",
+        lanes=[LaneConfig(name="default", codex_review_per_role=True)],
+    )
 
 
 class _UnusedRunner:

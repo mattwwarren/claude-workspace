@@ -20,6 +20,7 @@ from cw.claude_review import ClaudeRunResult
 from cw.claude_review._runner import FakeClaudeRunner, RealClaudeRunner
 from cw.codex_background import _review_and_confirm, _run_codex_review_and_complete
 from cw.codex_background_types import ReviewOutcome
+from cw.codex_plan._turn_io import TurnLog
 from cw.config import load_state, save_state
 from cw.models import ClientConfig, CwState, OrchestratorConfig, Stage, TicketTask
 from cw.models.client import ReviewConfig
@@ -108,6 +109,7 @@ def _review(
         sid="bg-engine",
         config_model=None,
         config_reasoning_effort=None,
+        posts=TurnLog(),
     )
 
 

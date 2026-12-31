@@ -37,6 +37,7 @@ from cw.codex_review._shard_run import (
     merge_shard_metrics,
     merge_shard_results,
     run_sharded_roles,
+    shard_coverage,
 )
 from cw.codex_runner import FakeCodexRunner
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
@@ -626,3 +627,14 @@ class TestGuardRefusalStopsTheRound:
         assert [record.index for record in run.coverage] == [1]
         [failure] = run.failures
         assert failure.reason == READ_ONLY_ROLE_WROTE
+
+
+def test_a_role_with_a_document_and_a_failure_is_not_reviewed() -> None:
+    """#4603: a failed reviewer's findings are kept, its shard is not covered."""
+    failure = ReviewerRunFailure(role="Role A", reason="codex_error")
+    result = _ShardResult({role: _doc(role) for role in _ROLES}, [failure], {}, [])
+
+    (record,) = shard_coverage(_ROLES, [_plan(1, ["a.py"])], [result])
+
+    assert record.roles_reviewed == ["Role B"]
+    assert record.reviewed is False

@@ -262,6 +262,18 @@ def test_run_codex_timeout(tmp_path: Path) -> None:
     assert result.timed_out is True
 
 
+def test_run_codex_timeout_keeps_the_partial_stdout_apart(tmp_path: Path) -> None:
+    """#4603: what a killed turn printed is kept, and ``stdout`` stays empty."""
+    script = (
+        "import sys, time; sys.stdout.buffer.write(b'half \\xff'); "
+        "sys.stdout.flush(); time.sleep(60)"
+    )
+    result = RealCodexRunner().run(tmp_path, [sys.executable, "-c", script], 3)
+    assert result.timed_out is True
+    assert result.stdout == ""
+    assert result.partial_stdout == "half \ufffd"
+
+
 def test_run_codex_timeout_closes_pipes_and_reaps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
