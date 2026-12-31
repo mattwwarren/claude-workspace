@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.141.0] - 2026-12-31
+
 ### Changed
 
 - **A codex PLAN session now reads the ticket, writes the plan and posts it itself.** cw no longer puts the ticket in the prompt and posts no plan, park or findings comment. The turn writes `.cw/plan-draft.md` and `.cw/plan-questions.json`, posts the result and reports the comment ids. Each comment carries the fingerprint of the draft it shows. A failed post does not stop the stage; the attention event says when a plan awaiting approval is not on the ticket and where to read it (#4601).
