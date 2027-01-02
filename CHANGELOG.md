@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Claude confirmation and Codex review now share the `cw-stage-review` skill for single-session REVIEW rounds.** cw looks first in the worktree's `.claude/skills`, then in `~/.claude/skills`, then in the cw package or editable checkout. The first directory it finds must contain valid copies of both `SKILL.md` and `references/posting.md`. If the skill is missing or either file is missing or invalid, cw stops before launch and reports the cause with `codex_review_unparseable` (#4718).
+
 ## [1.141.0] - 2026-12-31
 
 ### Changed
