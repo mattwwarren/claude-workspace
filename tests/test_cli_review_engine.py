@@ -14,11 +14,15 @@ from click.testing import CliRunner, Result
 from cw.cli import main
 from cw.cli.review.engine import MAX_VALIDATE_ERROR_LINES
 from cw.events import inbox_path
+from cw.models.engine_round import summary_sha256
 from cw.models.review_engine_summary import (
     MAX_ENGINE_EVIDENCE_LENGTH,
     MAX_ENGINE_SUMMARY_BYTES,
 )
 from cw.review_engine.constants import ENGINE_ROLE
+from cw.review_engine.materialize import materialize_skill
+from cw.review_engine.prior import round_input_path
+from cw.review_engine_summary_io import load_review_engine_summary
 from tests._review_engine_helpers import (
     EngineRepo,
     StubEngine,
@@ -34,6 +38,8 @@ from tests._review_engine_helpers import (
     write_summary,
 )
 from tests._review_engine_helpers import invoke as invoke_cw
+from tests._shared.engine_round_helpers import SKILL, spec_for
+from tests._shared.git_repos import commit_tracked_file
 from tests._shared.workflow_text import _norm
 
 if TYPE_CHECKING:
@@ -245,6 +251,17 @@ def test_engine_group_help() -> None:
     help_text = _norm(result.output)
     assert "Validate and inspect repo review engine summaries (RFC 0017)." in help_text
     assert "validate" in help_text
+    assert "preview" in help_text
+
+
+def test_preview_help() -> None:
+    result = invoke_cw("review", "engine", "preview", "--help")
+    assert result.exit_code == 0
+    assert (
+        "Validate a materialized engine round without recording it. "
+        "Print the summary and its SHA-256 digest as JSON. "
+        "Exit 0 for a validated PASS or FAIL verdict and nonzero on rejection."
+    ) in _norm(result.output)
 
 
 def test_validate_help() -> None:
@@ -407,7 +424,107 @@ def test_record_exit_1_without_workspace(repo: EngineRepo) -> None:
     assert _record(repo).exit_code == 1
 
 
-_ENGINE_COMMANDS = {"validate", "materialize", "record"}
+_ENGINE_COMMANDS = {"validate", "materialize", "record", "preview"}
+
+
+def _preview(repo: EngineRepo) -> Result:
+    def evidence() -> dict[Path, bytes]:
+        paths = [*(repo.worktree / ".cw").rglob("*"), inbox_path()]
+        return {p: p.read_bytes() for p in paths if p.is_file()}
+
+    before = evidence()
+    result = invoke_cw(
+        "review",
+        "engine",
+        "preview",
+        "--round-id",
+        _ROUND,
+        "--expect-head",
+        repo.head,
+        "--skill",
+        SKILL,
+    )
+    assert evidence() == before
+    return result
+
+
+@pytest.mark.parametrize(
+    ("case", "error"),
+    [
+        ("pass", None),
+        ("fail", None),
+        ("delta", None),
+        ("delta-fail", None),
+        ("missing", "engine round input"),
+        ("malformed", "engine round input"),
+        ("stale", "engine_head_mismatch"),
+        ("moved", "engine_head_mismatch"),
+        ("dirty", "engine_worktree_mutated"),
+        ("counts", "engine_summary_invalid"),
+        ("verdict", "engine_summary_invalid"),
+        ("partial", "engine_coverage_incomplete"),
+        ("changed", "acceptance_ids_changed_or_duplicated"),
+        ("duplicate", "acceptance_ids_changed_or_duplicated"),
+    ],
+)
+def test_preview(
+    repo: EngineRepo, monkeypatch: pytest.MonkeyPatch, case: str, error: str | None
+) -> None:
+    monkeypatch.chdir(repo.worktree)
+    _init_round(repo)
+    round_data = materialize_skill(
+        repo.worktree,
+        round_id=_ROUND,
+        expect_head=repo.head,
+        context=spec_for(repo).context,
+        diff_base=repo.diff_base,
+        backend="codex",
+    )
+    path = round_input_path(round_data.summary_path.parent)
+    summary = make_summary([engine_finding("MUST_FIX")] if case == "delta-fail" else [])
+    if case in ("delta", "delta-fail", "changed", "duplicate"):
+        setup = json.loads(path.read_bytes())
+        setup.update(
+            basis={"mode": "delta", "prior_head": repo.diff_base}, acceptance_ids=["ac"]
+        )
+        path.write_text(json.dumps(setup))
+        summary["acceptance"] = [
+            {
+                "id": "other" if case == "changed" else "ac",
+                "status": "PASS",
+                "evidence": None,
+            }
+        ] * (2 if case == "duplicate" else 1)
+    elif case == "missing":
+        path.unlink()
+    elif case == "malformed":
+        path.write_text("{}")
+    elif case == "moved":
+        commit_tracked_file(repo.worktree, "src/b.py", "x=2")
+    elif case == "stale":
+        summary["head_sha"] = "b" * 40
+    elif case == "partial":
+        summary["coverage"] = "PARTIAL"
+    elif case in ("fail", "counts", "verdict"):
+        summary = make_summary([engine_finding("MUST_FIX")])
+        if case != "fail":
+            summary[case] = make_summary()[case]
+    output = StubEngine(repo).run(_ROUND, summary, mutate=case == "dirty")
+    result = _preview(repo)
+    if error:
+        assert result.exit_code != 0
+        assert not result.stdout
+        assert error in result.stderr
+    else:
+        assert result.exit_code == 0, result.output
+        assert not result.stderr
+        typed = load_review_engine_summary(output)
+        assert json.loads(result.stdout) == {
+            "summary": typed.model_dump(mode="json"),
+            "summary_sha256": summary_sha256(typed),
+        }
+
+
 _ENGINE_REFERENCE = re.compile(r"cw review engine ([a-z][a-z-]*)")
 _REPO_SRC = Path(__file__).resolve().parents[1] / "src" / "cw"
 
@@ -453,7 +570,7 @@ _MANIFEST_OK = "review engine manifest valid: manifest_version=1 backends=codex 
 def _stub_copy(tmp_path: Path, **manifest_overrides: object) -> Path:
     """A copy of the stub engine directory; returns its manifest path."""
     return (
-        copy_engine_fixture(tmp_path, _STUB_ENGINE, **manifest_overrides)
+        copy_engine_fixture(tmp_path, _STUB_ENGINE, name="engine", **manifest_overrides)
         / "cw-engine.json"
     )
 

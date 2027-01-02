@@ -17,10 +17,15 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from cw.codex_fix_loop import _driver, commit, review_pass, run_review_with_fix_loop
-from cw.codex_review import make_codex_blocked
+from cw.codex_review import (
+    _prepare_review_pass,
+    make_codex_blocked,
+    synthesize_codex_review_result,
+)
 from cw.codex_review._engine_round import EnginePassOutcome, EngineRoundSpec
 from cw.codex_runner import FakeCodexRunner
 from cw.review_engine.context import EngineContext
+from cw.stage_verification.fence import check_fix_fence
 from tests._codex_review_helpers import (
     _EditingRunner,
     _must_fix_in,
@@ -78,7 +83,7 @@ class _Spies:
         monkeypatch.setattr(module, name, _spy)
 
     def _spy_prepare(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        real = review_pass._prepare_review_pass
+        real = _prepare_review_pass
 
         def _spy(*args: Any, **kwargs: Any) -> object:
             self.prepare.append(
@@ -93,7 +98,7 @@ class _Spies:
         monkeypatch.setattr(review_pass, "_prepare_review_pass", _spy)
 
     def _spy_synthesize(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        real = review_pass.synthesize_codex_review_result
+        real = synthesize_codex_review_result
 
         def _spy(**kwargs: Any) -> object:
             self.synthesize.append(kwargs["default_branch"])
@@ -102,7 +107,7 @@ class _Spies:
         monkeypatch.setattr(review_pass, "synthesize_codex_review_result", _spy)
 
     def _spy_fence(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        real = commit.check_fix_fence
+        real = check_fix_fence
 
         def _spy(*args: Any, **kwargs: Any) -> object:
             self.fence.append(kwargs["base_branch"])
@@ -125,7 +130,7 @@ def _fix(worktree: Path) -> None:
 
 
 def _drive(repo: Path, *, base_branch: str) -> None:
-    prepared = review_pass._prepare_review_pass(
+    prepared = _prepare_review_pass(
         _task(),
         repo,
         base_branch,
@@ -186,11 +191,12 @@ class TestLoopCarriers:
 
 def _engine_spec() -> EngineRoundSpec:
     return EngineRoundSpec(
+        mode="roles",
         context=EngineContext(
             skill="engine skill",
             ticket_id="T-1",
             default_branch=TRUST_ROOT,
-        )
+        ),
     )
 
 

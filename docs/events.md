@@ -2098,7 +2098,7 @@ open enum; consumers MUST tolerate unknown values. Known values:
   to a fix agent. Orchestrator recovery is to read the rejected finding in the
   rendered verdict, under "MUST_FIX — mechanically rejected" (on a one-session
   lane, in `blocker.details` (`cw dev-queue show <T> -c <C>`) or the worktree's
-  `.claude/review-verdict.md`; on a per-role or engine lane, on the
+  `.claude/review-verdict.md`; on a per-role or manifest lane, on the
   posted comment, a Claude-built verdict included), and re-run review —
   `cw dev-queue requeue`, or `cw dev-queue drain`, which selects this
   disposition. See #1714.
@@ -3247,7 +3247,9 @@ sites in `cw.codex_background`). Codex PLAN and FINALIZE no longer call it: thei
 turns post their own comments, so `kind: plan` appears only in events from before
 #4601 and `kind: pr_link` only in events from before #4604. A codex REVIEW lane
 that runs one session per round (#4603, #4702) enqueues no verdict, codex-built or
-Claude-built, so only a per-role or engine lane emits this event. Since RFC 0019 O3 (#3707) the
+Claude-built. This also applies to an engine skill without a manifest (#4712).
+The session reports delivery errors in `post_failure_reason`.
+Only a per-role or manifest lane emits this event. Since RFC 0019 O3 (#3707) the
 comment is enqueued and delivered by the outbox drain; this event is the
 producer-side "nothing enqueued" record. Before O3 it also covered the
 tracker-IO turn (#3057), now retired. Historically it was emitted whenever a

@@ -196,7 +196,7 @@
     "remove_when": "Shared skill owns selection, preserving shipped RFC 0029 policy and deterministic tools.",
     "sites": {
       "src/cw/cli/review/confirm.py::_run_round": "42704d14c7039c7f3c1a",
-      "src/cw/cli/review/confirm.py::_session_round_of": "92b7dfcbe3161814e4e1",
+      "src/cw/cli/review/confirm.py::_session_round_of": "d573b8165eee02ece486",
       "src/cw/cli/review/confirm.py::run_backend_round": "5fe2a6cb986e88879c57",
       "src/cw/cli/review/converge_roster.py::converge_roster": "18e0e61a8b18f8fc5c45",
       "src/cw/cli/review/converge_roster.py::delta_category_roles": "5d615261ae6aafeecfac"
@@ -210,7 +210,7 @@
     "scope": "Built-in roster, session, shared Claude/Codex role instructions, adjudication, posting and round obligations",
     "remove_when": "The REVIEW skill covers each round obligation. Per-role and shard callers require #4608 proof before #4609 retirement.",
     "sites": {
-      "src/cw/codex_fix_loop/review_pass.py::_review_cycle_zero": "f464d63caa1a24036e36",
+      "src/cw/codex_fix_loop/review_pass.py::_review_cycle_zero": "d29417d4a2890c4b95b7",
       "src/cw/codex_fix_loop/review_pass.py::_run_engine_pass": "6c336274d83cef69a13f",
       "src/cw/codex_review/_context/_agent_spec.py::_REVIEWER_ROLE_AGENT_FILES": "17ca777b8b1951dc7df4",
       "src/cw/codex_review/_context/_file_selection.py::_full_scope_roles": "e283f8a7ad7c06307a2d",
@@ -232,8 +232,8 @@
       "src/cw/codex_review/_context/core.py::_prepare_review_pass": "a2923f908a8a71fb4a87",
       "src/cw/codex_review/_session_prompt.py::_posting_step": "a160a556a772e9044f69",
       "src/cw/codex_review/_session_prompt.py::_reviewers_step": "60f1d92342596ac265ff",
-      "src/cw/codex_review/_session_prompt.py::_ticket_step": "77fa2f5ec7fadf3baa75",
-      "src/cw/codex_review/_session_prompt.py::render_session_prompt": "7effc392b1d188886003",
+      "src/cw/codex_review/_session_prompt.py::_ticket_step": "8f84e0aebd41ca79e9fb",
+      "src/cw/codex_review/_session_prompt.py::render_session_prompt": "396002d292dd9366d575",
       "src/cw/codex_review/_session_round.py::_run_turn": "8bfa85d5abfda2c018b2",
       "src/cw/codex_review/_shard_run.py::run_sharded_roles": "dcdf2d6cc54871edfcd1"
     },
@@ -298,10 +298,11 @@
       "src/cw/codex_review/_engine_round.py::_prepare": "768931dc4ac82ae38fb4",
       "src/cw/codex_review/_engine_round.py::_run_aggregation": "d70f15e780115174de1a",
       "src/cw/codex_review/_engine_round.py::_run_manifest_turns": "f1bdb0e5d83d28f0464e",
-      "src/cw/codex_review/_engine_round.py::_run_one_turn": "19279649206d69f9e8de",
+      "src/cw/codex_review/_engine_round.py::_run_one_turn": "3306d90b828002b29a83",
       "src/cw/codex_review/_engine_round.py::_run_roles": "425070b1848a398bc68e",
       "src/cw/codex_review/_engine_round.py::run_engine_pass": "851239f318258b21275a",
-      "src/cw/codex_review/_engine_turn.py::run_codex_engine_turn": "3fc67b9d2f09ab493097",
+      "src/cw/codex_review/_engine_turn.py::run_codex_engine_turn": "b7ef447ce98489d13d6b",
+      "src/cw/codex_review/_session_prompt.py::render_engine_prompt": "986e26b612fb87d3ceae",
       "src/cw/review_engine/aggregate.py::render_aggregation_envelope": "7f90e2d6b60897927c8a"
     },
     "deferred": {}
@@ -321,7 +322,7 @@
       "src/cw/codex_fix_loop/commit.py::_repair_standing_sections": "7264dbdc54d7b7a96944",
       "src/cw/codex_fix_loop/commit.py::_run_fix_and_commit": "8e98f8c594e3e904c755",
       "src/cw/codex_fix_loop/commit.py::_run_repair_turn": "933dbf63dc17c274ba42",
-      "src/cw/codex_fix_loop/review_pass.py::_rereview": "1a6299afd0a3629a0bcb"
+      "src/cw/codex_fix_loop/review_pass.py::_rereview": "3d48398808f0a34ea360"
     },
     "deferred": {
       "orch.fix-dispatch-failures-carry-no-blocker-reason": 3318,
@@ -344,7 +345,7 @@
     "sites": {
       "src/cw/codex_background.py::_review_and_confirm": "22a005a4da41abf2200f",
       "src/cw/codex_background.py::_run_codex_review_and_complete": "464e2ea228a7f9497280",
-      "src/cw/codex_background_session.py::session_round_for": "351ea114eb4f92099bb2",
+      "src/cw/codex_background_session.py::session_round_for": "61605b3a6a704ddc650b",
       "src/cw/codex_clean_confirm.py::_run_confirm": "93804e7351d526079627",
       "src/cw/codex_review/core.py::run_prepared_roles": "7f437e19fbb55ce6ade6",
       "src/cw/codex_review/core.py::run_review": "fe869abbfedaa70e254d"

@@ -115,6 +115,7 @@ def _rereview(
         return _run_engine_pass(
             engine,
             EnginePassInputs(
+                session_round=session_round,
                 runner=runner,
                 task=task,
                 worktree=worktree,
@@ -306,6 +307,7 @@ def _review_cycle_zero(
         outcome = _run_engine_pass(
             engine,
             EnginePassInputs(
+                session_round=session_round,
                 runner=runner,
                 task=task,
                 worktree=worktree,

@@ -63,7 +63,7 @@ elements:
   orch.tracker-post-seam:
     cells:
       claude-native: {disposition: implemented, note: "cw dev-queue approve, cw dev-queue resolve and cw review settle print their comment and post and queue nothing; the orchestrator session posts the printed text with its own tracker tool"}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/outbox_producer.py, symbol: enqueue_prose}, note: "on a per-role or engine lane the verdict, a Claude confirm verdict included, is enqueued to the outbox (raw, one part) and the drain delivers it; on a one-turn lane (#4603, #4702) the session posts its findings itself and cw enqueues no verdict; a refused or duplicate enqueue records review.verdict_comment_skipped, delivery reports outbox.entry_* events"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/outbox_producer.py, symbol: enqueue_prose}, note: "on a per-role or manifest lane the verdict, a Claude confirm verdict included, is enqueued to the outbox (raw, one part) and the drain delivers it; on a one-turn lane (#4603, #4702, #4712) the session posts its findings or validated engine result and cw enqueues no verdict; a refused or duplicate enqueue records review.verdict_comment_skipped, delivery reports outbox.entry_* events"}
       opencode: {disposition: implemented, ref: {kind: prompt, stage: plan, needle: tracker_tool_unavailable}, note: "a raw tracker operation from the prompt, not cw post-comment; S3 makes a missing or failed write loud"}
   orch.comment-provenance-rule:
     cells:
@@ -1011,7 +1011,7 @@ elements:
   review.blocking-findings-comment-rule:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_review_persist.py, symbol: _post_daemon_verdict_comment}, note: "per-role and engine path: the codex verdict comment carries the blocking findings and is enqueued to the outbox (codex-verdict producer) for the drain to deliver; on a one-turn lane (#4603) the session posts the findings"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_review_persist.py, symbol: _post_daemon_verdict_comment}, note: "per-role and manifest path: the codex verdict comment carries the blocking findings and is enqueued to the outbox (codex-verdict producer) for the drain to deliver; on a one-turn lane (#4603, #4712) the session posts its findings or validated engine result"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "opencode REVIEW performs no tracker operations (S3 one-liner); the blocking-findings comment is not carried"}
   review.spec-citation-cross-check:
     cells:
@@ -1217,7 +1217,7 @@ elements:
   review.blocking-findings-comment-rule-body-shape:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_review_persist.py, symbol: _post_daemon_verdict_comment}, note: "per-role and engine path: the enqueued verdict text is stored raw (redacted=false) and delivered verbatim by the drain; on a one-turn lane (#4603) the session posts the findings"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_review_persist.py, symbol: _post_daemon_verdict_comment}, note: "per-role and manifest path: the enqueued verdict text is stored raw (redacted=false) and delivered verbatim by the drain; on a one-turn lane (#4603, #4712) the session posts its findings or validated engine result"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "opencode REVIEW performs no tracker operations (S3 one-liner); the blocking-findings comment is not carried"}
   review.third-trigger-plan-deviation-exit:
     cells:

@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex REVIEW now reads the ticket and posts the validated engine verdict in the same session when the repository skill has no manifest. Full and delta rounds use no ticket courier or verdict outbox. A failed read blocks review. A failed post is reported without rerunning the review (#4712).
+
 ## [1.141.0] - 2026-12-31
 
 ### Changed

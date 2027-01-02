@@ -35,7 +35,11 @@ from typing import TYPE_CHECKING
 from cw._git import capture_head_sha
 from cw.auto_dev_result import AutoDevResult
 from cw.claude_review import RealClaudeRunner
-from cw.codex_background_session import loop_snapshot_context, session_round_for
+from cw.codex_background_session import (
+    active_session,
+    loop_snapshot_context,
+    session_round_for,
+)
 from cw.codex_background_types import LoopKwargs, ReviewOutcome
 from cw.codex_clean_confirm import apply_clean_confirm, resume_pending_confirm
 from cw.codex_confirm_feedback import (
@@ -104,6 +108,7 @@ if TYPE_CHECKING:
     from cw.codex_clean_confirm import CleanConfirmOutcome
     from cw.codex_confirm_feedback import ConfirmFeedback
     from cw.codex_review import SessionRound
+    from cw.codex_review._engine_round import EngineRoundSpec
     from cw.codex_runner import CodexRunner
     from cw.models import ClientConfig, TicketTask
     from cw.review_findings import AcceptedFinding, ReviewVerdict
@@ -282,6 +287,7 @@ class _ConfirmLoop:
     loop: partial[tuple[AutoDevResult, ReviewVerdict | None]]
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT
     session_round: SessionRound | None = None
+    engine: EngineRoundSpec | None = None
     tokens: list[str] = field(default_factory=list)
     consumed_round: int = 0
     run_growth: RunGrowth = field(default_factory=RunGrowth)
@@ -347,7 +353,7 @@ class _ConfirmLoop:
             result=result,
             verdict=verdict,
             snapshots=self.snapshots,
-            session_round=self.session_round,
+            session_round=active_session(self.session_round, self.engine),
         )
 
     def reentry(self, gated: CleanConfirmOutcome) -> ConfirmFeedback | None:
@@ -478,7 +484,7 @@ def _review_and_confirm(
     )
     engine = engine_round_spec(client, task, worktree)
     if isinstance(engine, AutoDevResult):  # #3216: refused before any codex call
-        return ReviewOutcome(engine, None, False, CODEX_REVIEWER_LABEL)
+        return ReviewOutcome(engine, None, False, CODEX_REVIEWER_LABEL, cw_posts=False)
     session_round = session_round_for(
         client, task, engine_configured=engine is not None, posts=posts
     )
@@ -499,7 +505,7 @@ def _review_and_confirm(
         refresh=True,
         courier=courier_refresher(runner),
     )
-    round_snapshots = loop_snapshot_context(snapshots, session_round)
+    round_snapshots = loop_snapshot_context(snapshots, session_round, engine)
     resumed = resume_pending_confirm(
         task=task,
         worktree=worktree,
@@ -508,7 +514,7 @@ def _review_and_confirm(
         runner=RealClaudeRunner(),
         deadline=deadline,
         snapshots=round_snapshots,
-        session_round=session_round,
+        session_round=active_session(session_round, engine),
     )
     if resumed is not None:
         result, verdict = resumed.result, resumed.verdict
@@ -521,7 +527,7 @@ def _review_and_confirm(
             verdict=verdict,
             fix_loop_footer=fix_loop_enabled and resumed.fix_loop_footer,
             reviewer_label=resumed.reviewer_label,
-            cw_posts=session_round is None,
+            cw_posts=active_session(session_round, engine) is None,
         )
     # #3056: the run-level friction list the post-fix quality gates append to.
     gate_tokens: list[str] = []
@@ -564,6 +570,7 @@ def _review_and_confirm(
         deadline=deadline,
         fix_loop_enabled=fix_loop_enabled,
         loop=loop,
+        engine=engine,
         snapshots=round_snapshots,
         session_round=session_round,
     )
@@ -575,7 +582,7 @@ def _review_and_confirm(
         verdict=gated.verdict,
         fix_loop_footer=fix_loop_enabled and gated.fix_loop_footer,
         reviewer_label=gated.reviewer_label,
-        cw_posts=session_round is None,
+        cw_posts=active_session(session_round, engine) is None,
     )
 
 

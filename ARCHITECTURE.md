@@ -349,8 +349,12 @@ shared scan as guarded or a write role, so an unguarded new launch fails CI.
 gets its argv from `cw.codex_runner.build_codex_exec_argv` and runs under the
 developer's own Codex configuration, MCP servers and tools included. cw adds
 only the output plumbing and a model or effort the operator set. The fix prompt
-and the per-role and engine review prompts say that cw posts the tracker
-comments (`cw.stage_preamble.CW_POSTS_RULE`). The PLAN turns, the plan stations,
+and built-in per-role review prompts leave posting to cw
+(`cw.stage_preamble.CW_POSTS_RULE`). Manifest roles and aggregation never post.
+Without a manifest the REVIEW session reads the ticket and posts the validated
+engine result for the pinned commit (#4712). The read-only skill writes only
+its summary. cw verifies the summary against the preview digest before synthesis.
+The PLAN turns, the plan stations,
 the IMPL turn, the one-session review round and the FINALIZE turn post their own
 (`CODEX_SESSION_POSTS_RULE`, #4601 to #4604), and cw posts nothing for those turns. The IMPL gate repair turn is told not to post. The
 tracker courier (`cw.tracker_io`) is the one exception: it builds its own

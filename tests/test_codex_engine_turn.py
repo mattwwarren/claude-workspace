@@ -9,6 +9,7 @@ stub engine stands in for it inside the guarded turn), and cw only validates it.
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 import sys
 from pathlib import Path
@@ -33,7 +34,7 @@ from cw.review_engine.constants import (
 )
 from cw.review_engine.materialize import engine_paths
 from cw.review_engine.prior import DELTA_INSTRUCTIONS, round_input_path
-from cw.stage_preamble import CW_POSTS_RULE
+from cw.stage_preamble import CODEX_SESSION_POSTS_RULE, CW_POSTS_RULE
 from tests._review_engine_helpers import (
     EngineRepo,
     StubEngine,
@@ -47,9 +48,11 @@ from tests._shared.engine_round_helpers import (
     ENGINE_ROUND_LOGGER,
     ROUND_ID,
     blocked_details,
+    engine_report,
     inputs_for,
     run_pass,
     seed_delta_round,
+    spec_for,
 )
 from tests._shared.git_repos import git_in
 from tests._tool_fakes import ScriptedCodexRunner, codex_usage_stdout, stdin_contains
@@ -84,12 +87,14 @@ def _turn(
     exit_code: int = 0,
     mutate: bool = False,
     skip: bool = False,
+    output: str | None = "auto",
 ) -> Callable[[list[str], str | None], CodexRunResult]:
     """A turn that, like the skill, writes the summary file while it runs."""
 
     def _reply(_argv: list[str], _stdin: str | None) -> CodexRunResult:
-        StubEngine(repo).run(round_id, summary, mutate=mutate, skip=skip)
-        return CodexRunResult(exit_code, "", "")
+        path = StubEngine(repo).run(round_id, summary, mutate=mutate, skip=skip)
+        content = engine_report(repo, path) if output == "auto" else output
+        return CodexRunResult(exit_code, "", "", output_file_content=content)
 
     return _reply
 
@@ -127,6 +132,18 @@ class TestOneTurnRound:
 
         def skill(argv: list[str], stdin: str | None) -> CodexRunResult:
             scratch = Path(argv[-1])
+            schema = Path(argv[argv.index("--output-schema") + 1])
+            assert schema.parent == scratch
+            assert Path(argv[argv.index("-o") + 1]).parent == scratch
+            document = json.loads(schema.read_bytes())
+            assert document["additionalProperties"] is False
+            assert set(document["required"]) == {
+                "reviewed_sha",
+                "ticket_read_error",
+                "summary_sha256",
+                "posted_comment_ids",
+                "post_failure_reason",
+            }
             assert scratch == engine_tmpdir.get()
             assert stdin
             assert f"scratch_dir={scratch}" in stdin
@@ -207,13 +224,33 @@ class TestOneTurnRound:
             f"summary_path={paths.summary_path.resolve()} "
             f"base_dir={paths.skill_dir.resolve()}"
         )
-        assert _stdin(runner) == (
+        prompt = _stdin(runner)
+        inline = (
             f"{ENGINE_PREAMBLE}\n\n"
             f"{ENGINE_SKILL_INSTRUCTION.format(skill_md=skill_md)}\n\n"
             f"scratch_dir={_argv(runner)[-1]}\n\n"
             f"{args_line}"
         )
-        # The preamble already forbids posting, so CW_POSTS_RULE is not added.
+        order = [
+            "Read the ticket body",
+            "cw ticket snapshot",
+            inline,
+            "cw review engine preview",
+            "## Posting",
+            CODEX_SESSION_POSTS_RULE,
+            "cw post-comment",
+            "## Answer",
+        ]
+        positions = [prompt.index(part) for part in order]
+        assert positions == sorted(positions)
+        assert (
+            f"--round-id {ROUND_ID} --expect-head {skill_repo.head} --skill repo-review"
+            in prompt
+        )
+        assert "On rejection skip Posting entirely" in prompt
+        assert "## Posting (only after a successful preview)" in prompt
+        assert "summary_sha256" in prompt
+        assert "--posted-id" in prompt
         assert "post anything" in _stdin(runner)
         assert CW_POSTS_RULE not in _stdin(runner)
 
@@ -222,7 +259,7 @@ class TestOneTurnRound:
         [(None, None, _BASE_ARGV), ("gpt-x", "high", _PINNED_ARGV)],
         ids=["unpinned", "pinned"],
     )
-    def test_the_argv_carries_no_schema_or_output(
+    def test_the_argv_carries_schema_and_output(
         self,
         skill_repo: EngineRepo,
         model: str | None,
@@ -236,8 +273,55 @@ class TestOneTurnRound:
 
         run_pass(skill_repo, runner, inputs=inputs)
 
-        assert _argv(runner)[:-1] == [*expected, "--add-dir"]
+        argv = _argv(runner)
+        scratch = Path(argv[-1])
+        prefix = expected.index("-m") if model else len(expected)
+        assert argv[:-1] == [
+            *expected[:prefix],
+            "--output-schema",
+            str(scratch / "schema.json"),
+            "-o",
+            str(scratch / "output.json"),
+            *expected[prefix:],
+            "--add-dir",
+        ]
         assert set(_AUDIT_ARGV_FLAGS) <= set(expected)
+
+    @pytest.mark.parametrize("github", [True, False])
+    def test_github_and_unset_read_bindings(
+        self, skill_repo: EngineRepo, github: bool
+    ) -> None:
+        from tests._shared.cli_preflight import _write_tracker_config
+
+        runner = _runner(_turn(skill_repo))
+        inputs = inputs_for(skill_repo, runner)
+        assert inputs.session_round is not None
+        if github:
+            root = skill_repo.worktree.parent / "github"
+            root.mkdir()
+            _write_tracker_config(root, "github-issues")
+            inputs.session_round.client.workspace_path = root
+        run_pass(skill_repo, runner, inputs=inputs)
+        prompt = _stdin(runner)
+        fields = "title,body,comments" if github else "title,body,comments,url"
+        assert f"gh issue view {skill_repo.ticket} --json {fields}`" in prompt
+        assert "When the tracker is GitHub, or unset" in prompt
+
+    def test_audit_fallback_keeps_report_paths(self, skill_repo: EngineRepo) -> None:
+        def reply(argv: list[str], stdin: str | None) -> CodexRunResult:
+            if "--ephemeral" in argv:
+                return CodexRunResult(
+                    2, "", "error: unexpected argument '--ephemeral' found"
+                )
+            return _turn(skill_repo)(argv, stdin)
+
+        runner = _runner(reply)
+        assert run_pass(skill_repo, runner).result.status == "stage_complete"
+        first, second = runner.calls
+        assert first["stdin"] == second["stdin"]
+        argv = first["argv"]
+        assert isinstance(argv, list)
+        assert second["argv"] == [arg for arg in argv if arg not in _AUDIT_ARGV_FLAGS]
 
     def test_the_turn_runs_in_the_worktree_under_the_wall_clock_budget(
         self, skill_repo: EngineRepo
@@ -286,9 +370,12 @@ class TestOneTurnRound:
         assert checkpoint.basis.mode == "delta"
         assert checkpoint.basis.prior_head == skill_repo.head
         path = round_input_path(engine_paths(moved.worktree, "next").round_dir)
-        assert _stdin(second_runner).endswith(
+        setup = json.loads(path.read_bytes())
+        assert setup["acceptance_ids"] == ["ac-1"]
+        assert setup["basis"]["prior_head"] == skill_repo.head
+        assert (
             f"\n\nRead the CW review input at {str(path)!r}. {DELTA_INSTRUCTIONS}"
-        )
+        ) in _stdin(second_runner)
 
     def test_a_command_layout_skill_runs_the_same_way(
         self, make_git_repo: Callable[..., Path]
@@ -330,7 +417,9 @@ class TestOneTurnRound:
         self, skill_repo: EngineRepo, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.INFO, logger=ENGINE_ROUND_LOGGER):
-            run_pass(skill_repo, _runner(_turn(skill_repo)))
+            spec = spec_for(skill_repo)
+            spec.mode = "skill"
+            run_pass(skill_repo, _runner(_turn(skill_repo)), spec=spec)
 
         (info,) = [
             r.getMessage() for r in caplog.records if r.name == ENGINE_ROUND_LOGGER
@@ -338,7 +427,96 @@ class TestOneTurnRound:
         assert "roles=0" in info
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("reviewed_sha", "wrong"),
+        ("reviewed_sha", 123),
+        ("reviewed_sha", "omit"),
+        ("ticket_read_error", True),
+        ("ticket_read_error", "omit"),
+        ("summary_sha256", None),
+        ("summary_sha256", "omit"),
+        ("summary_sha256", 42),
+        ("summary_sha256", "B" * 64),
+        ("summary_sha256", "1" * 63),
+        ("summary_sha256", "1" * 64),
+        ("status", "stage_complete"),
+        ("documents", []),
+    ],
+)
+def test_bad_report_salvages_only_delivery(
+    skill_repo: EngineRepo, field: str, value: object
+) -> None:
+    report = json.loads(
+        engine_report(
+            skill_repo,
+            StubEngine(skill_repo).run(ROUND_ID),
+            posted_comment_ids=["IC_partial", "", "IC_partial"],
+            post_failure_reason="part two failed",
+        )
+    )
+    if value == "omit":
+        del report[field]
+    else:
+        report[field] = value
+    runner = _runner(_turn(skill_repo, output=json.dumps(report)))
+    inputs = inputs_for(skill_repo, runner)
+    result = run_pass(skill_repo, runner, inputs=inputs)
+    assert (
+        blocked_details(result, retry=False)
+        == "engine_turn_failed: codex_review_unparseable"
+    )
+    assert inputs.session_round is not None
+    assert inputs.session_round.posts.ids == ["IC_partial"]
+    assert inputs.session_round.posts.failures == ["part two failed"]
+    assert result.verdict is None
+
+
+@pytest.mark.parametrize("output", [None, "", "not json", "[]"])
+def test_no_claim_from_unreadable_output(
+    skill_repo: EngineRepo, output: str | None
+) -> None:
+    runner = _runner(_turn(skill_repo, output=output))
+    inputs = inputs_for(skill_repo, runner)
+    result = run_pass(skill_repo, runner, inputs=inputs)
+    assert (
+        blocked_details(result, retry=False)
+        == "engine_turn_failed: codex_review_unparseable"
+    )
+    assert inputs.session_round is not None
+    assert not inputs.session_round.posts.ids
+
+
+@pytest.mark.parametrize("mutate", [True, False])
+def test_failure_precedence_and_claims(skill_repo: EngineRepo, mutate: bool) -> None:
+    output = json.dumps(
+        {
+            "ticket_read_error": "ignored",
+            "posted_comment_ids": ["IC_partial"],
+            "post_failure_reason": "part two failed",
+        }
+    )
+    runner = _runner(_turn(skill_repo, mutate=mutate, exit_code=1, output=output))
+    inputs = inputs_for(skill_repo, runner)
+    result = run_pass(skill_repo, runner, inputs=inputs)
+    assert inputs.session_round is not None
+    assert inputs.session_round.posts.ids == ["IC_partial"]
+    assert inputs.session_round.posts.failures == ["part two failed"]
+    if mutate:
+        blocked_details(result, reason=READ_ONLY_ROLE_WROTE, retry=False)
+    else:
+        assert blocked_details(result, retry=False) == "engine_turn_failed: codex_error"
+
+
 class TestOneTurnFailures:
+    def test_no_session_no_launch(self, skill_repo: EngineRepo) -> None:
+        runner = _runner(_turn(skill_repo))
+        inputs = dataclasses.replace(inputs_for(skill_repo, runner), session_round=None)
+        result = run_pass(skill_repo, runner, inputs=inputs)
+        blocked_details(result, reason="plan_missing_context", retry=False)
+        assert runner.calls == []
+
     def test_exit_zero_with_no_summary_is_retryable_engine_no_summary(
         self, skill_repo: EngineRepo
     ) -> None:
@@ -468,14 +646,25 @@ class TestTurnStream:
         ("kwargs", "category"),
         [
             ({"exit_code": 1}, "nonzero_exit"),
-            ({"skip": True}, "missing_output"),
+            ({"output": None}, "missing_output"),
+            ({"output": " "}, "empty_output"),
+            ({"output": "{"}, "invalid_json"),
+            ({"skip": True}, "schema_mismatch"),
             (
                 {"summary": make_summary([_MUST_FIX], verdict="PASS")},
-                "missing_output",
+                "schema_mismatch",
             ),
             ({"mutate": True}, "runtime_error"),
         ],
-        ids=["nonzero", "no-summary", "invalid-summary", "refused"],
+        ids=[
+            "nonzero",
+            "missing",
+            "empty",
+            "json",
+            "no-summary",
+            "invalid-summary",
+            "refused",
+        ],
     )
     def test_a_failed_turn_keeps_its_stream(
         self, skill_repo: EngineRepo, kwargs: dict[str, Any], category: str

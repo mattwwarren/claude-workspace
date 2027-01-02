@@ -120,11 +120,12 @@ class TestEngineRoundSpec:
         outcome = _spec_or_block(repo, client)
 
         assert outcome == EngineRoundSpec(
+            mode="roles",
             context=EngineContext(
                 skill=_SKILL,
                 ticket_id=repo.ticket,
                 default_branch="main",
-            )
+            ),
         )
 
     def test_an_absent_manifest_returns_the_engine_context(
@@ -136,11 +137,12 @@ class TestEngineRoundSpec:
         outcome = _spec_or_block(repo, _client(repo))
 
         assert outcome == EngineRoundSpec(
+            mode="skill",
             context=EngineContext(
                 skill=_SKILL,
                 ticket_id=repo.ticket,
                 default_branch="main",
-            )
+            ),
         )
 
     def test_a_single_file_command_layout_returns_the_engine_context(

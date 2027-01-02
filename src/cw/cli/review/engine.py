@@ -14,6 +14,9 @@ manifest_version=1 backends=codex roles=<n>``, plus `` completion_check=<path>``
 when the manifest sets that optional key; a rejection renders the same stderr
 lines under the same cap. ``--kind summary`` is the default.
 
+``preview`` validates the materialized round for a Codex session and returns
+the summary and digest without recording a verdict.
+
 ``materialize`` and ``record`` (#3039) are the commands the Claude-native
 review stage sequences. Each prints one JSON object and maps its exit code as
 ``cw.review_engine.constants`` documents: 0 ok, 3 a recorded round failure, 1 a
@@ -27,6 +30,7 @@ stderr format, so it does not use ``handle_errors``.
 from __future__ import annotations
 
 import json
+import subprocess
 from dataclasses import asdict
 from pathlib import Path
 
@@ -35,6 +39,7 @@ import click
 from cw.cli._base import handle_errors
 from cw.cli.review._group import review
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH
+from cw.models.engine_round import EngineRoundInput, summary_sha256
 from cw.review_engine.constants import (
     ENGINE_ROLE,
     EXIT_ROUND_FAILED,
@@ -42,13 +47,20 @@ from cw.review_engine.constants import (
 )
 from cw.review_engine.context import EngineContext, read_engine_context
 from cw.review_engine.materialize import (
+    EnginePreconditionError,
     MaterializeError,
     check_round_id,
+    engine_paths,
     materialize_skill,
 )
 from cw.review_engine.prior import render_delta_instructions, round_input_path
 from cw.review_engine.record import record_engine_round
 from cw.review_engine.skill import SkillResolutionError
+from cw.review_engine.validate import (
+    SummaryFailure,
+    engine_precheck,
+    validate_engine_summary,
+)
 from cw.review_engine_manifest_io import EngineManifestError, load_engine_manifest
 from cw.review_engine_summary_io import EngineSummaryError, load_review_engine_summary
 from cw.review_findings import ReviewerRunFailure
@@ -138,6 +150,51 @@ def validate(kind: str, file_path: Path) -> None:
             click.echo(rendered, err=True)
         raise click.exceptions.Exit(1) from exc
     click.echo(line)
+
+
+_PREVIEW_HELP = (
+    "Validate a materialized engine round without recording it. "
+    "Print the summary and its SHA-256 digest as JSON. "
+    "Exit 0 for a validated PASS or FAIL verdict and nonzero on rejection."
+)
+
+
+@engine.command(name="preview", help=_PREVIEW_HELP)
+@click.option("--round-id", required=True)
+@click.option("--expect-head", required=True)
+@click.option("--skill", required=True)
+def preview(round_id: str, expect_head: str, skill: str) -> None:
+    worktree = Path.cwd()
+    try:
+        paths = engine_paths(worktree, round_id)
+        setup = EngineRoundInput.model_validate_json(
+            round_input_path(paths.round_dir).read_bytes()
+        )
+    except EnginePreconditionError as exc:
+        raise click.ClickException(str(exc)) from exc
+    except (OSError, ValueError) as exc:
+        message = "engine round input could not be read"
+        raise click.ClickException(message) from exc
+
+    try:
+        validated = engine_precheck(worktree, expect_head) or validate_engine_summary(
+            paths.summary_path,
+            expect_head=expect_head,
+            skill=skill,
+            setup=setup,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if isinstance(validated, SummaryFailure):
+        raise click.ClickException(validated.detail)
+    click.echo(
+        json.dumps(
+            {
+                "summary": validated.summary.model_dump(mode="json"),
+                "summary_sha256": summary_sha256(validated.summary),
+            }
+        )
+    )
 
 
 def _context_path(worktree: Path, context_path: Path) -> Path:

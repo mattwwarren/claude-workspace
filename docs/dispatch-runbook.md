@@ -2185,7 +2185,7 @@ and keeps the findings of the others.
 
 ### One codex session per review round (#4603)
 
-A codex REVIEW lane runs each review round, fix-loop re-reviews included, as one
+By default a built-in codex REVIEW lane runs each review round, fix-loop re-reviews included, as one
 codex session. It reads the ticket, spawns one reviewer subagent per role, posts
 one comment titled `Codex reviewer findings` and returns every reviewer's
 document. cw builds the verdict from them, runs the fix loop as before and posts
@@ -2203,7 +2203,7 @@ either. The two commands store the reported comment ids on the ticket's
 dev-queue rows and print them.
 
 The **rendered verdict** is the text cw posts as the codex verdict comment on a
-per-role or engine lane. A one-session lane has it in
+per-role or manifest lane. A one-session lane has it in
 `.claude/review-verdict.md`, and a park on a blocking or held finding carries it
 in `blocker.details` (`cw dev-queue show <T> -c <C>`).
 
@@ -2964,7 +2964,7 @@ opencode lane drives the ledger from its own prompt (#2806) (below).
   which process writes `.codex/config.toml`, stays open on #2907 and #3693.
 - **`codex_convergence_ledger_error`.** A ledger, git or file step failed after
   the codex review completed. The codex verdict is posted only on a per-role or
-  engine lane. A lane that runs one session per review round (#4603, #4702)
+  manifest lane. A lane that runs one session per review round (#4603, #4702)
   posts no verdict, codex-built or Claude-built; it is in
   `.claude/review-verdict.md`. A failed save
   is transient; a foreign or corrupt ledger, or a verdict that is not at HEAD,
@@ -5222,6 +5222,18 @@ parked as `no_codex_manifest` earlier is released by `cw dev-queue requeue
 <T> -c <C>` alone, with no config change.
 
 **Troubleshoot the one-turn engine round (#4332).**
+
+- Without a manifest, the session reads the ticket, runs the skill and posts
+  the validated engine result before ledger and confirmation (#4712). Check
+  `post_failure_reason` and `posted_comment_ids` for failed or partial delivery.
+  No outbox entry or courier turn is expected. Do not rerun review for a failed post.
+- For `plan_missing_context`, restore access to the named ticket tool before
+  requeueing. For `engine_turn_failed: codex_review_unparseable`, inspect the
+  retained stream and the session report for missing output, a stale SHA or
+  a digest mismatch. A changed summary after preview cannot advance review.
+- The lane key does not override the engine mode. Background confirmation
+  follows that mode, including on resume. Standalone confirm commands on
+  engine clients keep their per-role behavior.
 
 - `engine_turn_failed: <reason>` with `codex_timeout` or `codex_model_capacity`
   is transient and retried; `codex_error` and `codex_input_too_large` are not.
@@ -8257,7 +8269,7 @@ through one codex courier turn per entry (1 to 3 turns, ADR-0023) when it has a
 codex MCP realization. A `--force` drain clears each unreachable marker and with
 it the episode's gate-record bit.
 Since RFC 0019 O3 (#3707) the codex verdict comment enqueues under
-`codex-verdict`. Since #4603 and #4702 that covers only a per-role or repo-engine
+`codex-verdict`. Since #4603 and #4702 that covers only a per-role or manifest
 review lane, its Claude confirm verdict included; a session that runs a whole
 review round posts its own findings. Codex PLAN enqueues nothing since #4601 and codex FINALIZE nothing
 since #4604, because their turns post their own comments; a `codex-plan` or
@@ -8407,7 +8419,7 @@ snapshot refresh is one `codex exec` turn that writes nothing (allowlist: the bi
 `get` and `list_comments` tools only), not a `gh` call. Its result is the ticket
 snapshot document; cw computes `agent_authored` itself. See ADR-0023.
 
-When it runs: once per codex REVIEW pass on a per-role or repo-engine lane, and on
+When it runs: once per codex REVIEW pass on a per-role or manifest lane, and on
 every claude confirm round such a lane runs from the codex stage. Codex PLAN, IMPL and FINALIZE
 sessions and the one-session review and confirm rounds read the ticket themselves
 (#4601, #4602, #4603, #4604, #4702). Never on the dispatch tick or in `reconcile()`.

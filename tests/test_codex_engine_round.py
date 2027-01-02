@@ -82,6 +82,7 @@ from tests._shared.engine_round_helpers import (
     _aggregation,
     aggregator_stdins,
     blocked_details,
+    engine_report,
     engine_runner,
     inputs_for,
     run_pass,
@@ -739,15 +740,14 @@ class TestDiffBaseAndMaterialize:
         assert outcome.prepared is None
 
     def test_an_unresolvable_default_branch_is_retryable_agent_block(
-        self, engine_repo: EngineRepo
+        self, engine_repo: EngineRepo, caplog: pytest.LogCaptureFixture
     ) -> None:
         runner = engine_runner()
-
-        outcome = run_pass(
-            engine_repo,
-            runner,
-            spec=spec_for(engine_repo, default_branch="nonexistent"),
-        )
+        spec = spec_for(engine_repo, default_branch="nonexistent")
+        with caplog.at_level(logging.INFO, logger=ENGINE_ROUND_LOGGER):
+            outcome = run_pass(engine_repo, runner, spec=spec)
+        assert spec.mode == "roles"
+        assert "codex engine mode changed" not in caplog.text
 
         assert blocked_details(outcome, retry=True) == FRICTION[
             EngineRoundFailure.ENGINE_UNRESOLVABLE
@@ -892,7 +892,10 @@ class TestManifestAtRoundTime:
         )
 
     def test_a_manifest_deleted_after_the_start_check_runs_one_turn(
-        self, engine_repo: EngineRepo, monkeypatch: pytest.MonkeyPatch
+        self,
+        engine_repo: EngineRepo,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """#4332: a round-time absent manifest runs the one-turn round."""
         real = materialize_skill
@@ -924,17 +927,67 @@ class TestManifestAtRoundTime:
         def _skill_writes_the_summary(
             _argv: list[str], _stdin: str | None
         ) -> CodexRunResult:
-            StubEngine(engine_repo).run(ROUND_ID)
-            return CodexRunResult(0, "", "")
+            path = StubEngine(engine_repo).run(ROUND_ID)
+            return CodexRunResult(
+                0, "", "", output_file_content=engine_report(engine_repo, path)
+            )
 
         runner = ScriptedCodexRunner().add(
             stdin_contains(ENGINE_PREAMBLE), _skill_writes_the_summary
         )
 
-        outcome = run_pass(engine_repo, runner)
-
-        assert outcome.result.status == "stage_complete"
+        self._transition(engine_repo, runner, caplog, "roles", "skill")
         assert len(runner.calls) == 1
+
+    def test_manifest_appears(
+        self, engine_repo: EngineRepo, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        runner = engine_runner()
+        self._transition(engine_repo, runner, caplog, "skill", "roles")
+        assert len(runner.calls) == 3
+
+    @staticmethod
+    def _transition(
+        repo: EngineRepo,
+        runner: ScriptedCodexRunner,
+        caplog: pytest.LogCaptureFixture,
+        previous: str,
+        current: str,
+    ) -> None:
+        from cw.codex_background_session import active_session, loop_snapshot_context
+        from cw.ticket_snapshot import SnapshotContext
+
+        spec = spec_for(repo)
+        if previous == "skill":
+            spec.mode = "skill"
+        inputs = inputs_for(repo, runner)
+        session = inputs.session_round
+        assert session is not None
+        refresh = MagicMock(return_value=None)
+        context = loop_snapshot_context(SnapshotContext(resolve=refresh), session, spec)
+        with caplog.at_level(logging.INFO, logger=ENGINE_ROUND_LOGGER):
+            outcome = run_pass(
+                repo,
+                runner,
+                cycle=2,
+                spec=spec,
+                inputs=dataclasses.replace(inputs, snapshots=context),
+            )
+        assert outcome.result.status == "stage_complete"
+        assert spec.mode == current
+        assert (active_session(session, spec) is session) == (current == "skill")
+        assert session.posts.ids == (["IC_engine"] if current == "skill" else [])
+        assert refresh.call_count == int(current == "roles")
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == ENGINE_ROUND_LOGGER
+            and r.levelno == logging.INFO
+            and "mode changed" in r.getMessage()
+        ] == [
+            f"codex engine mode changed ticket={repo.ticket} cycle=2 "
+            f"previous={previous} current={current}"
+        ]
 
 
 class TestFullDiffReview:

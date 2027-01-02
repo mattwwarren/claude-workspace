@@ -154,7 +154,7 @@ class _DeltaSpy:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.prepared: list[_ReviewPassInputs] = []
-        real = review_pass._prepare_review_pass
+        real = _prepare_review_pass
 
         def _spy(*args: Any, **kwargs: Any) -> _ReviewPassInputs:
             prepared = real(*args, **kwargs)
@@ -589,11 +589,12 @@ _ENGINE_STUB = Path(__file__).parent / "fixtures" / "review_engine_stub"
 
 def _engine_spec(repo: EngineRepo) -> EngineRoundSpec:
     return EngineRoundSpec(
+        mode="roles",
         context=EngineContext(
             skill="repo-review",
             ticket_id=repo.ticket,
             default_branch="main",
-        )
+        ),
     )
 
 
@@ -649,14 +650,11 @@ class TestEngineRereviewPromptTooLarge:
         assert "cycle 2" in details
         assert "a requeue restarts at cycle 0" in details
         exc = ReviewInputTooLargeError(actual_chars=0, max_chars=10)
-        assert (
-            details.split(": ", 1)[0]
-            == (
-                review_pass._input_too_large_block(
-                    _task(), repo.worktree, exc, cycle=2
-                ).blocker.details.split(": ", 1)[0]
-            )
+        expected = review_pass._input_too_large_block(
+            _task(), repo.worktree, exc, cycle=2
         )
+        assert expected.blocker is not None
+        assert details.split(": ", 1)[0] == expected.blocker.details.split(": ", 1)[0]
         assert runner.calls == []
         (warning,) = [
             r.getMessage()
@@ -685,11 +683,11 @@ class TestEngineRereviewPromptTooLarge:
         assert verdict is None
         assert result.blocker is not None
         assert result.blocker.retry_eligible is False
-        assert result.blocker.details == (
-            review_pass._input_too_large_block(
-                _task(), repo.worktree, exc, cycle=1
-            ).blocker.details
+        expected = review_pass._input_too_large_block(
+            _task(), repo.worktree, exc, cycle=1
         )
+        assert expected.blocker is not None
+        assert result.blocker.details == expected.blocker.details
         for fragment in ("file_too_large", "huge/blob.py", "cycle 1", _RESTART_CLAUSE):
             assert fragment in result.blocker.details
 

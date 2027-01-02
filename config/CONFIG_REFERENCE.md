@@ -189,7 +189,15 @@ review:
   (`docs/headless-contract.md` section 12.14): one `codex exec` per declared
   role, then one read-only aggregation turn. With no manifest (#4332, RFC 0025
   A1, section 12.10): one `codex exec` turn that reads the skill and writes the
-  summary itself. Either way a round reviews the prior head when the ledger
+  summary itself. The surrounding session reads the ticket and posts the
+  validated engine verdict for the pinned commit (#4712). This applies with
+  either value of `codex_review_per_role` and when omitted. Allow the session
+  to read and comment on the ticket via the configured tracker. A failed read
+  blocks with `plan_missing_context`. A failed post sets `post_failure_reason`
+  and leaves the review decision unchanged. The session uses
+  `cw review engine preview` before posting. cw independently validates the
+  summary and checks its digest before making any ledger decision.
+  Either way a round reviews the prior head when the ledger
   supports a delta (section 12.10), or the full branch diff otherwise.
   A codex lane whose manifest is invalid or does not declare codex, and every
   opencode REVIEW lane, parks its REVIEW rows as
@@ -1269,7 +1277,7 @@ Recommended models per stage:
 
 ### Codex Review Round (#4603)
 
-A `review` stage with `backend: codex` runs each review round, fix-loop
+By default a built-in `review` stage with `backend: codex` runs each round, fix-loop
 re-reviews included, as one codex session. The session reads the ticket, spawns
 one reviewer subagent per role, posts one comment with their findings and
 returns every reviewer's document. cw builds the verdict from those documents
@@ -1281,7 +1289,7 @@ both backends (`codex` and `claude`) and whichever backend the lane's `review`
 stage uses. A Claude confirm is one `claude -p` call and is never sharded.
 
 The **rendered verdict** is the text cw posts as the codex verdict comment on a
-per-role or engine lane. A one-session lane has it in
+per-role or manifest lane. A one-session lane has it in
 `.claude/review-verdict.md`, and a park on a blocking or held finding carries it
 in `blocker.details`.
 
@@ -1311,7 +1319,9 @@ clients:
 
 The key is lane-only: there is no global default and no per-ticket override. It
 is temporary and is removed with the per-reviewer path (#4609). A lane with a repo
-review engine ignores it. The start of each review logs the choice as
+review engine ignores it. The background confirm follows the engine mode.
+A skill uses a session and manifest roles keep per-role confirmation. Standalone
+confirm commands on engine clients still use per-role confirmation. The start of each review logs the choice as
 `codex review round mode=one_turn|per_role|engine`.
 
 ### Codex Fix-Loop Gate (#1465)

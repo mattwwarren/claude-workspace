@@ -123,6 +123,12 @@ def _role(launch: _Launch) -> None:
 
 def _engine_turn(launch: _Launch) -> None:
     failure = run_codex_engine_turn(
+        session_round=SessionRound(
+            codex_tracker_client(launch.tmp_path), _task(), TurnLog()
+        ),
+        reviewed_sha="ab" * 20,
+        round_id="round-1",
+        skill="repo-review",
         runner=launch.runner,
         worktree=guard_repo(launch.tmp_path),
         skill_md=launch.tmp_path / "SKILL.md",

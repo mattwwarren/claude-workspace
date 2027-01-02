@@ -24,7 +24,7 @@ from cw.cli.review import attestation as attestation_cli
 from cw.cli.review import converge_delta, converge_tip
 from cw.cli.review.confirm_job import _matches
 from cw.cli.review.converge import _default_branch
-from cw.codex_review import _engine_round
+from cw.codex_review import _engine_round, make_codex_blocked
 from cw.codex_review import core as codex_core
 from cw.codex_review._engine_round import EnginePassInputs, EngineRoundSpec
 from cw.codex_review._engine_start import engine_round_spec
@@ -166,9 +166,15 @@ def test_run_backend_round_diffs_the_row_base_and_reads_config_from_the_trust_ro
     client = make_review_client(tmp_path, default_branch=CLIENT_DEFAULT)
     seen: dict[str, Any] = {}
 
-    def _spy(**kwargs: Any) -> str:
+    expected = confirm_cli.RoundOutcome(
+        make_codex_blocked(ticket_id="T-1", worktree=tmp_path, reason="agent_block"),
+        None,
+        None,
+    )
+
+    def _spy(**kwargs: Any) -> confirm_cli.RoundOutcome:
         seen.update(kwargs)
-        return "round"
+        return expected
 
     monkeypatch.setattr(confirm_cli, "_run_round", _spy)
     monkeypatch.setattr(confirm_cli, "get_client", lambda _name: client)
@@ -184,7 +190,7 @@ def test_run_backend_round_diffs_the_row_base_and_reads_config_from_the_trust_ro
         snapshots=DEFAULT_SNAPSHOT_CONTEXT,
     )
 
-    assert result == "round"
+    assert result is expected
     assert seen["base_branch"] == ROW_BASE
     assert seen["config_branch"] == CLIENT_DEFAULT
     assert seen["base_ref"] == "base-sha"
@@ -791,7 +797,7 @@ def test_engine_diff_base_diffs_the_base_not_the_trust_root(
     wt = engine_repo.worktree
     git_in(wt, "checkout", "-q", "-B", "dev/1", f"origin/{ROW_BASE}")
     commit_tracked_file(wt, "src/b.py", "y = 2\n")
-    spec = EngineRoundSpec(context=_engine_context(engine_repo))
+    spec = EngineRoundSpec(mode="roles", context=_engine_context(engine_repo))
 
     on_base = _engine_round._diff_base(
         spec, _pass_inputs(engine_repo, base_branch=ROW_BASE), 0
@@ -990,6 +996,7 @@ def test_verify_tip_rejection_names_the_base(tmp_path: Path) -> None:
         assess_resolution=False,
     )
 
+    assert check.detail is not None
     assert f"not a clean merge of origin/{ROW_BASE}:" in check.detail
     assert CLIENT_DEFAULT not in check.detail
 
@@ -1066,7 +1073,9 @@ def _attestation_tolerance(
 
     attestation_cli.attestation_verdict(tmp_path, None, "T-1", "test-client")
 
-    return captured["merge_tolerance_for"]("c" * 40)
+    tolerance = captured["merge_tolerance_for"]("c" * 40)
+    assert tolerance is None or isinstance(tolerance, MergeTolerance)
+    return tolerance
 
 
 def test_attestation_applies_the_context_base_to_the_client_tolerance(

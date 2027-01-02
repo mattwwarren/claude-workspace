@@ -4576,11 +4576,12 @@ class TestEngineThreadedThroughTheLoop:
     """#3216: the driver's ``engine`` reaches cycle 0 and every re-review."""
 
     _SPEC = EngineRoundSpec(
+        mode="roles",
         context=EngineContext(
             skill="repo-review",
             ticket_id="T-1",
             default_branch="main",
-        )
+        ),
     )
 
     def _loop_with_spies(

@@ -17,8 +17,9 @@ from cw.ticket_snapshot import read_for_stage
 
 if TYPE_CHECKING:
     from cw.codex_plan._turn_io import TurnLog
+    from cw.codex_review._engine_round import EngineRoundSpec
     from cw.models import ClientConfig, TicketTask
-    from cw.ticket_snapshot import SnapshotContext
+    from cw.ticket_snapshot import SnapshotContext, TicketSnapshot
 
 _log = logging.getLogger(__name__)
 
@@ -30,7 +31,7 @@ def session_round_for(
     engine_configured: bool,
     posts: TurnLog,
 ) -> SessionRound | None:
-    """The one-turn round *task*'s lane runs; ``None`` for the other two modes.
+    """The candidate session for a built-in one-turn or repository engine run.
 
     A repo review engine wins over the lane key. *posts* collects what the
     session's turns report posting.
@@ -48,11 +49,20 @@ def session_round_for(
         client.name,
         task.lane,
     )
-    return SessionRound(client, task, posts) if mode == "one_turn" else None
+    return SessionRound(client, task, posts) if mode != "per_role" else None
+
+
+def active_session(
+    candidate: SessionRound | None, engine: EngineRoundSpec | None
+) -> SessionRound | None:
+    """Only a materialized manifest routes an engine pass through legacy roles."""
+    return None if engine is not None and engine.mode == "roles" else candidate
 
 
 def loop_snapshot_context(
-    snapshots: SnapshotContext, session_round: SessionRound | None
+    snapshots: SnapshotContext,
+    session_round: SessionRound | None,
+    engine: EngineRoundSpec | None = None,
 ) -> SnapshotContext:
     """The ticket context the review passes resolve through, confirm rounds included.
 
@@ -61,7 +71,16 @@ def loop_snapshot_context(
     """
     if session_round is None or snapshots.github:
         return snapshots
-    return dataclasses.replace(snapshots, resolve=read_for_stage)
+    if engine is None:
+        return dataclasses.replace(snapshots, resolve=read_for_stage)
+
+    def resolve(task: TicketTask, stage: str) -> TicketSnapshot | None:
+        # Materialization can change the mode between passes.
+        if active_session(session_round, engine) is not None:
+            return read_for_stage(task, stage)
+        return snapshots.resolve(task, stage)
+
+    return dataclasses.replace(snapshots, resolve=resolve)
 
 
-__all__ = ["loop_snapshot_context", "session_round_for"]
+__all__ = ["active_session", "loop_snapshot_context", "session_round_for"]

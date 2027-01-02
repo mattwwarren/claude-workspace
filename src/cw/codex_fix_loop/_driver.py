@@ -184,8 +184,8 @@ def _record_cycle0_snapshot(
     """Wrap *ctx*'s resolver so cycle 0's resolved snapshot is kept in *seen*.
 
     The loop's one-time constraint load reuses that value instead of reading
-    again (#3712). The latest read is kept: a per-role or engine cycle 0 reads
-    once, a one-turn round (#4603) again after its session read the ticket.
+    again (#3712). Keep the last read. Built-in and engine skill sessions
+    resolve again after submitting the live ticket. Manifest roles read once.
     """
     inner = ctx.resolve
 

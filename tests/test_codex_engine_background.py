@@ -9,6 +9,9 @@ backend leads to the confirm round's Claude calls and nothing else.
 
 from __future__ import annotations
 
+import dataclasses
+import json
+import shlex
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -21,26 +24,75 @@ from cw.claude_review._runner import FakeClaudeRunner, RealClaudeRunner
 from cw.codex_background import _review_and_confirm, _run_codex_review_and_complete
 from cw.codex_background_types import ReviewOutcome
 from cw.codex_plan._turn_io import TurnLog
-from cw.config import load_state, save_state
-from cw.models import ClientConfig, CwState, OrchestratorConfig, Stage, TicketTask
+from cw.codex_runner import CodexRunResult
+from cw.codex_usage import UsageAccumulator
+from cw.config import get_client, load_state, save_state
+from cw.dev_queue import load_dev_queue
+from cw.events import read_events
+from cw.gh.issues import RESOLUTIONS_MARKER
+from cw.models import (
+    ClientConfig,
+    CwState,
+    LaneConfig,
+    OrchestratorConfig,
+    OrchestratorEventType,
+    Stage,
+    TicketTask,
+)
 from cw.models.client import ReviewConfig
+from cw.models.engine_round import EngineRoundInput, summary_sha256
+from cw.models.usage import UsageStage
+from cw.posted_comments import claimed_ids
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE
+from cw.review_convergence import LEDGER_RELATIVE_PATH, load_ledger
 from cw.review_engine.constants import (
     ENGINE_AGGREGATOR_PREAMBLE,
+    ENGINE_PREAMBLE,
     ENGINE_ROLE,
     ENGINE_ROLE_PREAMBLE,
 )
+from cw.review_engine.materialize import engine_paths
+from cw.review_engine.prior import round_input_path
+from cw.review_engine.validate import (
+    ValidatedSummary,
+    engine_precheck,
+    validate_engine_summary,
+)
+from cw.review_findings import REVIEW_VERDICT_JSON_RELATIVE_PATH
 from cw.stage_preamble import CW_POSTS_RULE
+from cw.ticket_snapshot import StdinDocument, append_pending, read_for_stage
 from tests._claude_review_helpers import RoleAwareClaudeRunner, review_envelope
-from tests._codex_review_helpers import _doc_json
+from tests._clients_yaml import write_clients_yaml
+from tests._codex_review_helpers import (
+    _FIX_NOOP,
+    _doc_json,
+    _finding_payload,
+    _is_fix_argv,
+    seed_codex_stage_run,
+)
 from tests._review_engine_helpers import (
     EngineRepo,
+    StubEngine,
     copy_engine_fixture,
+    engine_finding,
+    invoke,
     make_engine_repo,
+    make_summary,
 )
+from tests._shared.bindings_builders import LINEAR_RENAMED_TOOLS, bindings_linear_mcp
+from tests._shared.cli_preflight import _write_tracker_config
+from tests._shared.codex_limit_streams import usage_limit_result
 from tests._shared.engine_round_helpers import ENGINE_ROUND_STUB, SKILL, engine_runner
 from tests._shared.git_repos import git_in
+from tests._shared.outbox_builders import entries_for
+from tests._shared.session_round import SessionClaudeRunner, prompt_sha, session_doc
 from tests._shared.session_seeding import _make_daemon_session
-from tests._tool_fakes import ScriptedCodexRunner
+from tests._tool_fakes import (
+    ScriptedCodexRunner,
+    WritingReply,
+    codex_usage_stdout,
+    stdin_contains,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -250,7 +302,7 @@ class TestStagedSentinel:
             engine_repo.worktree, "merge-base", "origin/main", "HEAD"
         )
         assert persisted.commits == []
-        # An engine lane runs no one-turn session, so cw still posts (#4603).
+        # Manifest roles still use daemon delivery.
         post.assert_called_once()
 
     def test_a_startup_refusal_is_persisted_as_the_sessions_result(
@@ -266,7 +318,7 @@ class TestStagedSentinel:
                 "cw.codex_background.load_effective_config",
                 return_value=OrchestratorConfig(),
             ),
-            patch("cw.codex_background._post_daemon_verdict_comment"),
+            patch("cw.codex_background._post_daemon_verdict_comment") as post,
             patch("cw.codex_background.resume_pending_confirm") as resume,
         ):
             _run_codex_review_and_complete(
@@ -281,6 +333,7 @@ class TestStagedSentinel:
                 config_reasoning_effort=None,
             )
 
+        post.assert_not_called()
         resume.assert_not_called()
         assert runner.calls == []
         persisted = AutoDevResult.model_validate(load_state().sessions[0].last_result)
@@ -288,3 +341,447 @@ class TestStagedSentinel:
         assert persisted.blocker is not None
         assert persisted.blocker.reason == "review_engine_unsupported_backend"
         assert persisted.blocker.retry_eligible is False
+
+
+def _submit(repo: EngineRepo, *ids: str) -> None:
+    body = (
+        RESOLUTIONS_MARKER
+        + "\n## Pre-flight Resolutions (operator)\n\n1. Do not touch the "
+        + "`widget_registry` table."
+    )
+    document = StdinDocument.model_validate(
+        {
+            "title": "Review",
+            "body": "Body",
+            "comments": [
+                {
+                    "id": "post-1",
+                    "author": "operator",
+                    "author_id": "operator",
+                    "created_at": "2026-04-12T01:00:00Z",
+                    "body": body,
+                }
+            ],
+        }
+    )
+    result = invoke(
+        "ticket",
+        "snapshot",
+        repo.ticket,
+        "-c",
+        repo.client,
+        "--json",
+        "--from-json",
+        "-",
+        *(arg for value in ids for arg in ("--posted-id", value)),
+        input_text=document.model_dump_json(),
+    )
+    assert result.exit_code == 0, result.output
+    record = json.loads(result.stdout)
+    assert record["row_found"]
+    (trust,) = record["trust"]["comments"]
+    assert trust["binding"] == ("post-1" not in ids)
+
+
+def _emit(repo: EngineRepo, summary: dict[str, object], index: int) -> None:
+    directory = repo.worktree.parent / f"parts-{index}"
+    directory.mkdir()
+    body = directory / "body"
+    body.write_text(
+        "Engine result before ledger and confirmation\n" + json.dumps(summary)
+    )
+    result = invoke(
+        "post-comment",
+        repo.ticket,
+        "-c",
+        repo.client,
+        "--body-file",
+        str(body),
+        "--emit-only",
+        "--out-dir",
+        str(directory),
+    )
+    assert result.exit_code == 0, result.output
+    parts = json.loads(result.stdout)["out_files"]
+    assert parts
+    for path in parts:
+        text = Path(path).read_text()
+        assert text.rstrip().endswith("\n\n<!-- cw-agent-authored -->")
+        assert str(summary["head_sha"]) in text
+        assert str(summary["verdict"]) in text
+
+
+class _Skill:
+    def __init__(self, repo: EngineRepo, case: str) -> None:
+        self.repo = repo
+        self.case = case
+        self.heads: list[str] = []
+        self.digests: list[str] = []
+        self.ids: list[str] = []
+        self.runner = (
+            ScriptedCodexRunner()
+            .add(stdin_contains(ENGINE_PREAMBLE), self.turn)
+            .add(
+                lambda argv, _stdin: _is_fix_argv(argv),
+                WritingReply({"src/a.py": "x = 2\n"}, _FIX_NOOP),
+            )
+        )
+
+    def turn(self, _argv: list[str], stdin: str | None) -> CodexRunResult:
+        assert stdin
+        assert all(tool in stdin for tool in LINEAR_RENAMED_TOOLS.values())
+        assert "--emit-only" in stdin
+        assert "--posted-id" in stdin
+        line = next(
+            s for s in stdin.splitlines() if s.startswith("cw review engine preview")
+        )
+        args = shlex.split(line)[1:]
+        head = prompt_sha(stdin)
+        assert head == git_in(self.repo.worktree, "rev-parse", "HEAD")
+        repo = dataclasses.replace(self.repo, head=head)
+        rid = args[args.index("--round-id") + 1]
+        setup = json.loads(
+            round_input_path(engine_paths(repo.worktree, rid).round_dir).read_bytes()
+        )
+        assert setup["basis"]["mode"] == ("delta" if self.heads else "full")
+        if self.heads:
+            assert setup["basis"]["prior_head"] == self.heads[-1]
+            assert setup["acceptance_ids"] == ["ac"]
+            assert "--posted-id=post-1" in stdin
+        self.heads.append(head)
+        output = self.answer(repo, rid, args)
+        if self.case == "guard":
+            (repo.worktree / "src/a.py").write_text("x = 3\n")
+        if self.case == "limit":
+            return dataclasses.replace(usage_limit_result(), output_file_content=output)
+        timeout = self.case == "timeout"
+        return CodexRunResult(
+            -1 if timeout else 0,
+            codex_usage_stdout(input_tokens=50, output_tokens=5),
+            "",
+            timed_out=timeout,
+            output_file_content=output,
+        )
+
+    def answer(self, repo: EngineRepo, rid: str, args: list[str]) -> str | None:
+        case = self.case
+        index = len(self.heads)
+        if case == "read":
+            StubEngine(repo).run(rid)
+            return json.dumps(
+                {
+                    "reviewed_sha": repo.head,
+                    "ticket_read_error": "linear_get_issue failed",
+                    "summary_sha256": None,
+                }
+            )
+        if case == "timeout":
+            context = json.loads(
+                (repo.worktree / ".claude/cw-context.json").read_bytes()
+            )
+            append_pending(
+                repo.worktree,
+                client=repo.client,
+                ticket_id=repo.ticket,
+                session_id=context["session_id"],
+                document=StdinDocument(title="Review", body="Pending submission"),
+            )
+        else:
+            _submit(repo, *self.ids)
+        blocking = index == 1 and case in ("fix", "blocking", "change-finding")
+        findings = [engine_finding("MUST_FIX")] if blocking else []
+        criteria = [{"id": "ac", "status": "PASS", "evidence": None}]
+        path = StubEngine(repo).run(rid, make_summary(findings, acceptance=criteria))
+        result = invoke(*args)
+        assert result.exit_code == 0, result.output
+        preview = json.loads(result.stdout)
+        self.digests.append(preview["summary_sha256"])
+        summary = preview["summary"]
+        assert summary["head_sha"] == repo.head
+        assert summary["verdict"] == ("FAIL" if blocking else "PASS")
+        _emit(repo, summary, index)
+        ids = [] if case in ("failed", "silent") else [f"post-{index}"]
+        if ids:
+            self.ids.extend(ids)
+            if case != "timeout":
+                _submit(repo, *self.ids)
+        if case in ("change-verdict", "change-finding"):
+            StubEngine(repo).run(
+                rid,
+                make_summary(
+                    [engine_finding("MUST_FIX", summary="Changed finding")],
+                    acceptance=criteria,
+                ),
+            )
+            # The replacement passes the same independent checks at this head.
+            assert engine_precheck(repo.worktree, repo.head) is None
+            other = validate_engine_summary(
+                path,
+                expect_head=repo.head,
+                skill=SKILL,
+                setup=EngineRoundInput.model_validate_json(
+                    round_input_path(path.parent).read_bytes()
+                ),
+            )
+            assert isinstance(other, ValidatedSummary)
+            assert summary_sha256(other.summary) != self.digests[-1]
+        elif case == "reformat":
+            path.write_text(json.dumps(json.loads(path.read_bytes()), indent=4))
+        elif case == "invalid":
+            path.write_text("{}")
+        elif case == "missing":
+            return None
+        elif case == "malformed":
+            return "{"
+        return json.dumps(
+            {
+                "reviewed_sha": repo.head if case != "wrong" else "b" * 40,
+                "ticket_read_error": None,
+                "summary_sha256": self.digests[-1],
+                "posted_comment_ids": ids,
+                "post_failure_reason": "delivery failed"
+                if case in ("failed", "partial")
+                else None,
+            }
+        )
+
+
+@pytest.fixture
+def skill_repo(
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_config_dir: Path,
+    no_real_claude: None,
+) -> EngineRepo:
+    repo = make_engine_repo(make_git_repo)
+    monkeypatch.chdir(repo.worktree)
+    return repo
+
+
+def _background(
+    skill: _Skill, *, per_role: bool | None = None, confirm: bool = False
+) -> AutoDevResult:
+    repo = skill.repo
+    sid = json.loads((repo.worktree / ".claude/cw-context.json").read_bytes())[
+        "session_id"
+    ]
+    seed_codex_stage_run(
+        worktree=repo.worktree,
+        client_name=repo.client,
+        ticket_id=repo.ticket,
+        session_id=sid,
+        task_updates={"scope_hint": "small"},
+    )
+    root = repo.worktree.parent / "workspace"
+    root.mkdir()
+    _write_tracker_config(root, "linear")
+    client = _client(repo, confirm_backend=None if confirm else "none").model_copy(
+        update={
+            "workspace_path": root,
+            "bindings": bindings_linear_mcp(
+                tools=LINEAR_RENAMED_TOOLS,
+                operator_ids=("operator",),
+                harnesses=("codex", "claude-native"),
+            ),
+            "lanes": [
+                LaneConfig(
+                    name="default",
+                    codex_review_per_role=per_role,
+                    codex_fix_loop_enabled=skill.case == "fix",
+                )
+            ],
+        }
+    )
+    write_clients_yaml(client)
+    (task,) = [row for row in load_dev_queue().tasks if row.stage == Stage.REVIEW]
+    assert (task.client, task.ticket_id, task.session_id) == (
+        repo.client,
+        repo.ticket,
+        sid,
+    )
+    assert task.snapshot_digest is None
+    if skill.case == "read":
+        _submit(repo)
+    session = next(s for s in load_state().sessions if s.id == sid)
+    usage = UsageAccumulator(sid, repo.ticket, {})
+    _run_codex_review_and_complete(
+        runner=usage.recording_runner(UsageStage.REVIEW_ROLE, skill.runner),
+        task=task,
+        worktree=repo.worktree,
+        client=client,
+        wall_clock_budget_seconds=None,
+        sid=sid,
+        sess_name=session.name,
+        config_model=None,
+        config_reasoning_effort=None,
+        usage=usage,
+    )
+    persisted = next(s for s in load_state().sessions if s.id == sid)
+    result = AutoDevResult.model_validate(persisted.last_result)
+    assert claimed_ids(task) == set(result.posted_comment_ids).intersection(skill.ids)
+    events = [e.type for e in read_events()]
+    assert events.count(OrchestratorEventType.SESSION_COMPLETED) == 1
+    assert OrchestratorEventType.TICKET_SNAPSHOT_RECORDED in events
+    assert OrchestratorEventType.REVIEW_VERDICT_COMMENT_SKIPPED not in events
+    assert not any(e.value.startswith("outbox.") for e in events)
+    assert not entries_for(repo.client, ticket=repo.ticket)
+    snapshot = usage.snapshot()
+    if skill.case == "limit":
+        assert snapshot is None
+    else:
+        assert snapshot is not None
+        assert set(snapshot.usage.by_stage) == {UsageStage.ENGINE_TURN}
+    assert len(skill.runner.calls) == (3 if skill.case == "fix" else 1)
+    return result
+
+
+@pytest.mark.parametrize("per_role", [True, False, None])
+@pytest.mark.parametrize("case", ["clean", "fix"])
+def test_session_delivery(
+    skill_repo: EngineRepo, case: str, per_role: bool | None
+) -> None:
+    skill = _Skill(skill_repo, case)
+    result = _background(skill, per_role=per_role)
+    assert result.status == "stage_complete", result.blocker
+    assert result.posted_comment_ids == (
+        ["post-1", "post-2"] if case == "fix" else ["post-1"]
+    )
+    assert (skill_repo.worktree / REVIEW_VERDICT_JSON_RELATIVE_PATH).is_file()
+    if case == "fix":
+        assert "widget_registry" in str(skill.runner.calls[1]["stdin"])
+        assert result.review.fix_cycles_used == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["clean", "partial", "failed", "silent", "reformat", "blocking"]
+)
+def test_delivery_does_not_change_engine_decision(
+    skill_repo: EngineRepo, case: str
+) -> None:
+    skill = _Skill(skill_repo, case)
+    result = _background(skill)
+    assert result.posted_comment_ids == (
+        [] if case in ("failed", "silent") else ["post-1"]
+    )
+    if case == "silent":
+        assert (
+            result.post_failure_reason
+            == "the REVIEW turn reported neither a comment id nor a post failure"
+        )
+    elif case in ("failed", "partial"):
+        assert result.post_failure_reason == "delivery failed"
+    assert result.status == ("blocked" if case == "blocking" else "stage_complete")
+    ledger = load_ledger(skill_repo.worktree / LEDGER_RELATIVE_PATH)
+    if case == "blocking":
+        assert ledger is None
+        assert result.blocker is not None
+        assert result.blocker.reason == "codex_must_fix_findings"
+        return
+    assert ledger is not None
+    checkpoint = ledger.rounds[0].engine_review
+    assert checkpoint is not None
+    assert checkpoint.acceptance_ids == ["ac"]
+    assert checkpoint.basis.mode == "full"
+    assert checkpoint.skill == SKILL
+    assert not checkpoint.findings
+    assert ledger.rounds[0].reviewed_sha == skill_repo.head
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "read",
+        "missing",
+        "malformed",
+        "wrong",
+        "invalid",
+        "change-verdict",
+        "change-finding",
+    ],
+)
+def test_untrusted_round_never_reaches_confirmation(
+    skill_repo: EngineRepo, case: str
+) -> None:
+    skill = _Skill(skill_repo, case)
+    result = _background(skill, confirm=True)
+    assert result.blocker is not None
+    assert result.posted_comment_ids == (
+        [] if case in ("read", "missing", "malformed") else ["post-1"]
+    )
+    if case == "read":
+        assert result.blocker.reason == "plan_missing_context"
+        assert not result.blocker.retry_eligible
+        assert "linear_get_issue" in result.blocker.details
+    elif case == "invalid":
+        assert result.blocker.details.startswith("engine_summary_invalid:")
+    else:
+        assert result.blocker.details == "engine_turn_failed: codex_review_unparseable"
+    ledger = load_ledger(skill_repo.worktree / LEDGER_RELATIVE_PATH)
+    assert ledger is None or not ledger.rounds
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("guard", READ_ONLY_ROLE_WROTE),
+        ("timeout", "agent_block"),
+        ("limit", "codex_usage_limit"),
+    ],
+)
+def test_failed_turn_preserves_delivery(
+    skill_repo: EngineRepo, case: str, reason: str
+) -> None:
+    with patch("cw.codex_usage.arm_codex_usage_limit"):
+        result = _background(_Skill(skill_repo, case), confirm=True)
+    assert result.blocker is not None
+    assert result.blocker.reason == reason
+    assert result.posted_comment_ids == ["post-1"]
+    if case == "timeout":
+        assert "codex_timeout" in result.blocker.details
+        snapshot = read_for_stage(_task(skill_repo), "review")
+        assert snapshot is not None
+        assert snapshot.body == "Pending submission"
+
+
+def test_session_confirmation(skill_repo: EngineRepo) -> None:
+    confirm = SessionClaudeRunner(posted=("IC_confirm",))
+    with patch("cw.codex_background.RealClaudeRunner", lambda: confirm):
+        result = _background(_Skill(skill_repo, "clean"), confirm=True)
+    assert len(confirm.stdins) == 1
+    assert result.posted_comment_ids == ["post-1", "IC_confirm"]
+
+
+def test_resumed_engine_confirmation_keeps_its_park_and_session(
+    skill_repo: EngineRepo,
+) -> None:
+    down = SessionClaudeRunner(raw_result=ClaudeRunResult(1, "", "overloaded"))
+    with patch("cw.codex_background.RealClaudeRunner", lambda: down):
+        first = _background(_Skill(skill_repo, "clean"), confirm=True)
+    assert first.blocker is not None
+    assert first.blocker.reason == "confirm_backend_unavailable"
+    runner = ScriptedCodexRunner()
+    role = "Code Quality Reviewer"
+    finding = _finding_payload(
+        file="src/a.py", line_start=1, line_end=1, evidence="x = 1"
+    )
+    confirm = SessionClaudeRunner({role: session_doc(role, finding)})
+    posts = TurnLog()
+    with patch("cw.codex_background.RealClaudeRunner", lambda: confirm):
+        outcome = _review_and_confirm(
+            runner=runner,
+            task=load_dev_queue().tasks[0],
+            worktree=skill_repo.worktree,
+            client=get_client(skill_repo.client),
+            wall_clock_budget_seconds=None,
+            deadline=None,
+            sid="resume",
+            config_model=None,
+            config_reasoning_effort=None,
+            posts=posts,
+        )
+    assert not runner.calls
+    assert len(confirm.stdins) == 1
+    assert not outcome.cw_posts
+    assert posts.ids == ["IC_1"]
+    assert outcome.result.blocker is not None
+    assert outcome.result.blocker.reason == "review_confirm_must_fix"

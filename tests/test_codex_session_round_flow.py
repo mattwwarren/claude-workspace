@@ -605,18 +605,20 @@ class TestLane:
         assert len(entries_for("test", producer="codex-verdict")) == 1
         assert result.posted_comment_ids == []
 
+    @pytest.mark.parametrize("per_role", [True, False, None])
     def test_an_engine_lane_ignores_the_key(
-        self, worktree: Path, caplog: pytest.LogCaptureFixture
+        self, worktree: Path, caplog: pytest.LogCaptureFixture, per_role: bool | None
     ) -> None:
         task = _seed(worktree)
-        client = _client(worktree, per_role=False)
-
+        client = _client(worktree, per_role=per_role)
+        posts = TurnLog()
         with caplog.at_level(logging.INFO):
             chosen = session_round_for(
-                client, task, engine_configured=True, posts=TurnLog()
+                client, task, engine_configured=True, posts=posts
             )
 
-        assert chosen is None
+        assert chosen == SessionRound(client, task, posts)
+        assert chosen.posts is posts
         assert "codex review round mode=engine" in caplog.text
 
 

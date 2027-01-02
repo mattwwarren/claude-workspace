@@ -8,12 +8,12 @@ reviews the pinned head, reusing compatible prior state for a delta (#3727):
 3. with a manifest, run one ``codex exec`` per manifest role through the shared
    pass (``_prepare_review_pass`` with the engine roster, ``run_prepared_roles``),
    then the read-only aggregation turn, which writes the summary; with no
-   manifest (#4332, RFC 0025 A1), run the skill as one codex turn that writes
-   the summary itself;
+   manifest (#4332, RFC 0025 A1), run the skill inside a REVIEW session
+   that reads the ticket and posts the validated result;
 4. validate the summary through the shared core and synthesize the verdict
    from the one ``Repo Review Engine`` document.
 
-Every failure is a blocked result; none records an event. Only a prompt that
+Failures return a blocked result. Only a prompt that
 cannot fit propagates, as :class:`~cw.codex_review.ReviewInputTooLargeError`,
 to the fix loop's ``review_pass`` wrapper, which owns that park.
 """
@@ -23,19 +23,32 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
 from cw.auto_dev_result import REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON
-from cw.auto_dev_result.schema._vocab import AGENT_BLOCK_BLOCKER_REASON
-from cw.codex_review._const import _TRANSIENT_FAILURE_REASONS, CODEX_USAGE_LIMIT
+from cw.auto_dev_result.schema._vocab import (
+    AGENT_BLOCK_BLOCKER_REASON,
+    PLAN_MISSING_CONTEXT_BLOCKER_REASON,
+)
+from cw.codex_review._const import (
+    _TRANSIENT_FAILURE_REASONS,
+    CODEX_REVIEW_UNPARSEABLE,
+    CODEX_USAGE_LIMIT,
+)
 from cw.codex_review._context import EngineRoster, _prepare_review_pass
 from cw.codex_review._diff import _capture_head_sha
 from cw.codex_review._engine_aggregate import run_codex_aggregator
 from cw.codex_review._engine_completion import run_completion_check
-from cw.codex_review._engine_turn import run_codex_engine_turn
+from cw.codex_review._engine_turn import (
+    EngineTurnReport,
+    _turn_failure,
+    run_codex_engine_turn,
+)
 from cw.codex_review._role_persist import StreamKeepingRunner, persist_turn_stream
-from cw.codex_review._roles import stream_failure_category
+from cw.codex_review._roles import _parse_codex_output, stream_failure_category
+from cw.codex_review._session_round import _check_snapshot, _clean
 from cw.codex_review._shard_run import ShardedRun
 from cw.codex_review._verdict import (
     make_codex_blocked,
@@ -45,7 +58,10 @@ from cw.codex_review.core import run_prepared_roles
 from cw.codex_runner import relabeled
 from cw.exceptions import CwError
 from cw.models import CODEX_BACKEND
+from cw.models.engine_round import summary_sha256
 from cw.models.usage import UsageStage
+from cw.plan_review._post_report import PostReportFields
+from cw.posted_comments import union_posted_comments
 from cw.read_only_guard import (
     AGGREGATOR_ROLE,
     ENGINE_TURN_ROLE,
@@ -83,14 +99,16 @@ from cw.review_engine.validate import (
     engine_precheck,
     validate_engine_summary,
 )
-from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT
+from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT, ingest_pending
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_review._context import _ReviewPassInputs
+    from cw.codex_review._session_round import SessionRound
     from cw.codex_runner import CodexRunner
+    from cw.executor_diagnostics import ExecutorFailureCategory
     from cw.models import TicketTask
     from cw.models.engine_round import EngineRoundInput
     from cw.review_engine.context import EngineContext
@@ -104,11 +122,12 @@ _log = logging.getLogger(__name__)
 _UNREVIEWED_SHARD_ROLE = "*"
 
 
-@dataclass(frozen=True)
+@dataclass
 class EngineRoundSpec:
     """The engine a codex lane runs, built in-process at the run's start."""
 
-    context: EngineContext
+    context: Final[EngineContext]
+    mode: Literal["skill", "roles"]
 
 
 class EnginePassOutcome(NamedTuple):
@@ -142,6 +161,7 @@ class EnginePassInputs:
     disposition_drift_check_enabled: bool
     settled_suppression: Callable[[ReviewVerdict], ReviewVerdict] | None
     max_prompt_chars: int | None
+    session_round: SessionRound | None = None
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT
     # The fix loop's tolerated paths (#3693), filtered by every role's and the
     # aggregator's read-only guard (#4249).
@@ -504,6 +524,7 @@ def _keeping_stream[T](
     runner: StreamKeepingRunner,
     *,
     refused: bool = False,
+    category: ExecutorFailureCategory | None = None,
 ) -> T | _Failure:
     """*outcome*, after a failed turn's event stream was persisted (#4603).
 
@@ -516,7 +537,7 @@ def _keeping_stream[T](
             role=role,
             category="runtime_error"
             if refused
-            else stream_failure_category(runner.kept.result),
+            else category or stream_failure_category(runner.kept.result),
             turn=runner.kept,
         )
     return outcome
@@ -583,6 +604,83 @@ def _run_manifest_turns(
     return validated, ran
 
 
+def _check_session(
+    spec: EngineRoundSpec,
+    inputs: EnginePassInputs,
+    cycle: int,
+    loaded: _Loaded,
+    failure: SummaryFailure | None,
+    report: EngineTurnReport | None,
+) -> ValidatedSummary | _Failure:
+    """A process error outranks the report. Only the previewed summary may advance."""
+    limited = _turn_usage_limit(inputs, cycle, ENGINE_TURN_ROLE, failure)
+    if limited is not None:
+        return limited
+    if (
+        failure is None
+        and report
+        and report.ticket_read_error
+        and report.ticket_read_error.strip()
+    ):
+        return _park(
+            inputs,
+            cycle,
+            PLAN_MISSING_CONTEXT_BLOCKER_REASON,
+            _clean(report.ticket_read_error),
+        )
+    checked = _checked_summary(
+        spec,
+        inputs,
+        cycle,
+        loaded,
+        failure,
+        also_retryable=frozenset({EngineRoundFailure.ENGINE_NO_SUMMARY}),
+    )
+    if isinstance(checked, _Failure):
+        return checked
+    if (
+        report is None
+        or report.reviewed_sha != loaded.head
+        or report.summary_sha256 != summary_sha256(checked.summary)
+    ):
+        invalid = _turn_failure(CODEX_REVIEW_UNPARSEABLE)
+        return _agent_block(
+            inputs,
+            cycle,
+            invalid.reason,
+            invalid.detail,
+            failure_reason=invalid.failure_reason,
+        )
+    return checked
+
+
+def _record_delivery(
+    inputs: EnginePassInputs,
+    session: SessionRound,
+    content: str | None,
+    accepted: EngineTurnReport | None,
+) -> None:
+    """Rejected evidence can still identify comments that must never grant authority."""
+    posts = session.posts
+    if accepted is None:
+        recovered, _ = _parse_codex_output(
+            content, validator=PostReportFields.model_validate
+        )
+        if recovered is None:
+            return
+        posts.add(recovered.posted_comment_ids, recovered.post_failure_reason)
+    else:
+        posts.report(
+            accepted.posted_comment_ids,
+            accepted.post_failure_reason,
+            label="REVIEW",
+            expected=True,
+        )
+    union_posted_comments(
+        inputs.task, {"posted_comment_ids": posts.ids}, session_id=inputs.session_id
+    )
+
+
 def _run_one_turn(
     spec: EngineRoundSpec, inputs: EnginePassInputs, cycle: int, loaded: _Loaded
 ) -> tuple[ValidatedSummary, ShardedRun] | _Failure:
@@ -594,9 +692,24 @@ def _run_one_turn(
     claude-native; on the manifest path cw writes the summary, so the same
     failure there is an environment fault and stays non-retryable.
     """
+    session = inputs.session_round
+    if session is None:
+        return _park(
+            inputs,
+            cycle,
+            PLAN_MISSING_CONTEXT_BLOCKER_REASON,
+            "engine skill requires a REVIEW session",
+        )
     runner = StreamKeepingRunner(relabeled(inputs.runner, UsageStage.ENGINE_TURN))
+    launched = datetime.now(UTC)
+    refused: _Failure | None = None
+    failure = None
     try:
         failure = run_codex_engine_turn(
+            session_round=session,
+            reviewed_sha=loaded.head,
+            round_id=loaded.round_id,
+            skill=spec.context.skill,
             runner=runner,
             worktree=inputs.worktree,
             skill_md=loaded.skill_md,
@@ -608,18 +721,36 @@ def _run_one_turn(
             owner=inputs.owner,
         )
     except ReadOnlyTurnRefusedError as exc:
-        parked = _park(inputs, cycle, exc.reason, exc.details)
-        return _keeping_stream(parked, inputs, ENGINE_TURN_ROLE, runner, refused=True)
-    limited = _turn_usage_limit(inputs, cycle, ENGINE_TURN_ROLE, failure)
-    checked = limited or _checked_summary(
-        spec,
-        inputs,
-        cycle,
-        loaded,
-        failure,
-        also_retryable=frozenset({EngineRoundFailure.ENGINE_NO_SUMMARY}),
+        refused = _park(inputs, cycle, exc.reason, exc.details)
+    finally:
+        ingest_pending(
+            inputs.worktree,
+            client=session.client,
+            ticket_id=inputs.task.ticket_id,
+            allow_fetch=True,
+        )
+    content = runner.kept.result.output_file_content if runner.kept else None
+    report, category = _parse_codex_output(
+        content, validator=EngineTurnReport.model_validate
     )
-    validated = _keeping_stream(checked, inputs, ENGINE_TURN_ROLE, runner)
+    checked = refused or _check_session(spec, inputs, cycle, loaded, failure, report)
+    _record_delivery(
+        inputs,
+        session,
+        content,
+        report if isinstance(checked, ValidatedSummary) else None,
+    )
+    if runner.kept:
+        _check_snapshot(session, launched)
+        inputs.snapshots.resolve(inputs.task, "review")
+    validated = _keeping_stream(
+        checked,
+        inputs,
+        ENGINE_TURN_ROLE,
+        runner,
+        refused=refused is not None,
+        category=category if failure is None else None,
+    )
     if isinstance(validated, _Failure):
         return validated
     return validated, ShardedRun([], [], {}, [], [])
@@ -699,6 +830,17 @@ def run_engine_pass(
         0 if loaded.manifest is None else len(loaded.manifest.agent_specs),
         rid,
     )
+    previous = spec.mode
+    current: Literal["skill", "roles"] = "skill" if loaded.manifest is None else "roles"
+    if previous != current:
+        _log.info(
+            "codex engine mode changed ticket=%s cycle=%d previous=%s current=%s",
+            inputs.task.ticket_id,
+            cycle,
+            previous,
+            current,
+        )
+    spec.mode = current
     prepared = _prepare(inputs, loaded)
     turns = (
         _run_one_turn(spec, inputs, cycle, loaded)

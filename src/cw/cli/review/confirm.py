@@ -539,10 +539,13 @@ def _session_round_of(
     from cw.codex_background_session import session_round_for
     from cw.codex_plan._turn_io import TurnLog
 
+    # Standalone confirmation invokes no repository skill.
+    if client_config.review.engine is not None:
+        return None
     return session_round_for(
         client_config,
         task,
-        engine_configured=client_config.review.engine is not None,
+        engine_configured=False,
         posts=TurnLog(),
     )
 

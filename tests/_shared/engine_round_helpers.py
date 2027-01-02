@@ -21,14 +21,17 @@ from unittest.mock import MagicMock
 import pytest
 
 from cw.codex_fix_loop import run_review_with_fix_loop
-from cw.codex_review import _engine_round
+from cw.codex_plan._turn_io import TurnLog
+from cw.codex_review import SessionRound, _engine_round
 from cw.codex_review._engine_round import (
     EnginePassInputs,
     EnginePassOutcome,
     EngineRoundSpec,
     run_engine_pass,
 )
-from cw.models import CODEX_BACKEND, Stage
+from cw.codex_review.core import run_prepared_roles
+from cw.models import CODEX_BACKEND, ClientConfig, Stage
+from cw.models.engine_round import summary_sha256
 from cw.review_convergence import (
     LEDGER_RELATIVE_PATH,
     ResolvedBackend,
@@ -40,6 +43,7 @@ from cw.review_convergence import (
 from cw.review_engine.constants import ENGINE_AGGREGATOR_PREAMBLE, ENGINE_ROLE
 from cw.review_engine.context import EngineContext
 from cw.review_engine.materialize import engine_paths
+from cw.review_engine.validate import SummaryFailure, load_summary
 from tests._codex_review_helpers import _ok_result
 from tests._review_engine_helpers import (
     EngineRepo,
@@ -94,11 +98,12 @@ def spec_for(
     repo: EngineRepo, *, skill: str = SKILL, default_branch: str = "main"
 ) -> EngineRoundSpec:
     return EngineRoundSpec(
+        mode="roles",
         context=EngineContext(
             skill=skill,
             ticket_id=repo.ticket,
             default_branch=default_branch,
-        )
+        ),
     )
 
 
@@ -110,9 +115,12 @@ def inputs_for(
     wall_clock_budget_seconds: int | None = None,
     max_prompt_chars: int | None = None,
 ) -> EnginePassInputs:
+    task = task or task_for(repo)
+    client = ClientConfig(name=repo.client, workspace_path=repo.worktree)
     return EnginePassInputs(
+        session_round=SessionRound(client, task, TurnLog()),
         runner=runner,
-        task=task or task_for(repo),
+        task=task,
         worktree=repo.worktree,
         base_branch="main",
         config_branch="main",
@@ -126,6 +134,22 @@ def inputs_for(
         disposition_drift_check_enabled=True,
         settled_suppression=None,
         max_prompt_chars=max_prompt_chars,
+    )
+
+
+def engine_report(repo: EngineRepo, path: Path, **overrides: object) -> str:
+    summary = load_summary(path)
+    return json.dumps(
+        {
+            "reviewed_sha": repo.head,
+            "ticket_read_error": None,
+            "summary_sha256": None
+            if isinstance(summary, SummaryFailure)
+            else summary_sha256(summary),
+            "posted_comment_ids": ["IC_engine"],
+            "post_failure_reason": None,
+            **overrides,
+        }
     )
 
 
@@ -327,7 +351,7 @@ def tamper_roles(
     action: Callable[[Path], None],
 ) -> None:
     """Run *action* on *worktree* right after the real role turns finish."""
-    real = _engine_round.run_prepared_roles
+    real = run_prepared_roles
 
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         result = real(*args, **kwargs)
@@ -386,6 +410,7 @@ def checker_tmpdir(
 
     def spy(*args: Any, **kwargs: Any) -> str:
         path = real_mkdtemp(*args, **kwargs)
+        assert isinstance(path, str)
         if Path(path).name.startswith("cw-engine-check-"):
             recorded.append(path)
         return path

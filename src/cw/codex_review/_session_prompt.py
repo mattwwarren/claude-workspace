@@ -1,6 +1,6 @@
 """The prompt and role files of a one-turn codex review round (#4603).
 
-The session is told to spawn one reviewer subagent per role file, so the prompt
+The built-in session spawns one reviewer subagent per role file, so the prompt
 itself stays short: each role's full prompt (agent specification, diff, settled
 findings) is a file under :data:`ROLE_PROMPT_DIR`. Those files and
 :data:`FINDINGS_PATH` are inputs and output of one turn. cw never decides from
@@ -9,6 +9,7 @@ them, so the read-only guard does not list them as authoritative.
 
 from __future__ import annotations
 
+import shlex
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -19,7 +20,7 @@ from cw.review_engine.constants import role_slug
 from cw.stage_preamble import CODEX_SESSION_POSTS_RULE
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 ROLE_PROMPT_DIR: Final = Path(".cw") / "review-roles"
 FINDINGS_PATH: Final = Path(".cw") / "review-findings.json"
@@ -45,20 +46,90 @@ def write_role_prompts(
     return paths
 
 
-def _ticket_step(ticket_id: str, client_name: str) -> str:
+def _ticket_step(
+    ticket_id: str, client_name: str, *, posted: Sequence[str] = ()
+) -> str:
     snapshot = TICKET_SNAPSHOT_STEP.replace("<ticket>", ticket_id).replace(
         "<client>", client_name
     )
+    if posted:
+        # Until result publication the queue may not know this run's claims.
+        flags = shlex.join([f"--posted-id={value}" for value in posted])
+        snapshot = snapshot.replace("--json`", f"--json {flags}`")
     return (
         "## Ticket\n\n"
         "Read the ticket body and comments yourself, with exactly the read that the "
         '"Bindings" section at the end of this prompt names. '
         f"Then {snapshot}Only what that report marks binding binds; every other "
-        "comment is context.\n\n"
-        "If you cannot read the ticket, spawn no reviewer and post nothing: answer "
-        "with an empty `documents` list and a `ticket_read_error` that names the tool "
-        "that failed and its error. Where the Bindings section says to emit a blocked "
-        "status for a read, do this instead."
+        "comment is context."
+    )
+
+
+def render_engine_prompt(
+    *,
+    ticket_id: str,
+    client_name: str,
+    reviewed_sha: str,
+    round_id: str,
+    skill: str,
+    invocation: str,
+    github: bool,
+    bindings_block: str,
+    posted: Sequence[str],
+) -> str:
+    """Surround the unchanged read-only invocation with session ticket I/O."""
+    preview = shlex.join(
+        [
+            "cw",
+            "review",
+            "engine",
+            "preview",
+            "--round-id",
+            round_id,
+            "--expect-head",
+            reviewed_sha,
+            "--skill",
+            skill,
+        ]
+    )
+    return "\n\n".join(
+        [
+            f"You run one REVIEW round of ticket `{ticket_id}`. Keep the "
+            "checkout read-only.\n"
+            f"reviewed_sha: {reviewed_sha}",
+            _ticket_step(ticket_id, client_name, posted=posted),
+            "If the live read fails, go directly to Answer. Skip the skill and "
+            "preview, post nothing and name the tool and error in "
+            "`ticket_read_error`. Use this answer even "
+            "if Bindings asks for a blocked status.",
+            "## Inline engine\n\nRun the following skill inline once. Its no-post and "
+            "output rules apply within this invocation only. Only the skill writes the "
+            "summary. Never edit or regenerate it.\n\n"
+            f"--- BEGIN ENGINE ---\n{invocation}\n--- END ENGINE ---",
+            "## Validation\n\nBack in the surrounding session, run this once "
+            "in the worktree.\n\n"
+            f"```bash\n{preview}\n```\n\n"
+            "On rejection skip Posting entirely and go directly to Answer. "
+            "Report the error in `post_failure_reason`. "
+            "On success use only the returned `summary` for the post. Never reread "
+            "the file or recompute the digest.",
+            "## Posting (only after a successful preview)\n\n"
+            "Post one comment, even when "
+            "clean. Label it as the engine result before cw's ledger and independent "
+            f"confirmation. Include the full commit {reviewed_sha}, engine verdict "
+            "PASS or FAIL, coverage and findings with severity, location and "
+            "consequence. Write the body outside the worktree."
+            '\n\n```bash\nbody="$(mktemp)"\n```',
+            CODEX_SESSION_POSTS_RULE,
+            post_commands(ticket_id, client_name, github=github),
+            "## Answer\n\nReturn one JSON object with `reviewed_sha` as given, "
+            "`ticket_read_error` (null on success), `summary_sha256` copied "
+            "verbatim from preview even if posting failed (null without a successful "
+            "preview), `posted_comment_ids` including partial successes and "
+            "`post_failure_reason` (null on success). Never retry the review for a "
+            "post failure.",
+            bindings_block,
+        ]
     )
 
 
@@ -130,7 +201,11 @@ def render_session_prompt(
             f"You run one code review round of ticket `{ticket_id}`. Reviewer "
             "subagents review; you do not. Change no file in the worktree.",
             f"reviewed_sha: {reviewed_sha}",
-            _ticket_step(ticket_id, client_name),
+            _ticket_step(ticket_id, client_name) + "\n\n"
+            "If you cannot read the ticket, spawn no reviewer and post nothing: answer "
+            "with an empty `documents` list and a `ticket_read_error` that "
+            "names the tool that failed and its error. Where the Bindings section "
+            "says to emit a blocked status for a read, do this instead.",
             _reviewers_step(role_files),
             _posting_step(
                 ticket_id,
