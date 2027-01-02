@@ -1,4 +1,4 @@
-"""CodexExecutor — detached ``cw codex run`` PLAN/REVIEW backend (#1236, #3060)."""
+"""CodexExecutor — detached ``cw codex run`` stage backend."""
 
 from __future__ import annotations
 
@@ -150,9 +150,13 @@ class CodexExecutor:
     checks, it launches ``cw codex run`` via ``RealCodexJobRunner.launch``
     (Popen in its own session, no wait), records a ``Session.local_liveness``
     handle (PID + start-time, ``backend="codex"``), leaves the session ACTIVE,
-    and returns the sid immediately. The subprocess runs the per-reviewer-role
-    ``codex exec`` loop and fix loop (the ``cw codex run`` driver), posts the
-    consolidated verdict, and completes the session itself through the door
+    and returns the sid immediately. Today PLAN, IMPL and FINALIZE use
+    rendered prompts. REVIEW can run a session with reviewer subagents,
+    individual roles or a repository engine. A round session posts its own
+    findings. Remove this transition note as the launchers delegate to
+    shared stage skills (ADR-0030, #4721 through #4724).
+
+    The subprocess completes the session itself through the door
     (``emit_result_locked``, source=EXECUTOR_DIRECT — RFC 0012 A2, #1458) —
     the sole normal completion path, which survives a serve restart. If the
     process dies without completing, reconcile/local's codex branch (A1,

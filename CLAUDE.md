@@ -72,6 +72,13 @@ repo is the ground truth for what a worker will load. `cw doctor`'s
 `skills-commands-drift` check automates the comparison — see
 [docs/INSTALL.md](docs/INSTALL.md#verify-with-cw-doctor).
 
+For stage changes, read [ADR-0030](docs/adr/0030-one-skill-per-stage.md)
+and the current `ARCHITECTURE.md` §7/§8. Each migrated stage delegates to
+one tracked skill. Today, retain command tags and the Codex renderer for
+unmigrated stages (headless contract §4.5). Keep new procedure in the shared
+source and launch arguments in the harness builder. Verify actual launch
+inputs and remove each migration exception with its last caller.
+
 ## Development
 
 ```bash

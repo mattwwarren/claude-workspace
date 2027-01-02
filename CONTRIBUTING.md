@@ -49,4 +49,17 @@ CI runs the gates on the pull request. Merging is a person's decision.
 apart from the gate list linked above. The docs index lists them under
 [Agent-facing contracts](docs/README.md#agent-facing-contracts).
 
+### Changing a stage
+
+Follow [ADR-0030](docs/adr/0030-one-skill-per-stage.md). Each stage has one
+procedure. Put reviewer selection in the shared REVIEW skill and model or
+output-file arguments in the harness builder. Test what the launch actually
+delivers, including prompt input and any role files.
+
+During migration, keep tagging rules in existing command docs as described
+in [the headless contract](docs/headless-contract.md#45-contract-element-manifest-rfc-0018-s1).
+Codex still renders tagged blocks for PLAN, IMPL and FINALIZE. Keep current
+exceptions bounded. When a skill takes over, remove the duplicate with its
+last caller and retire its entry in the [test inventory](tests/fixtures/stage_workflow_exceptions.json).
+
 If you run a queue of tickets with cw, start at [Run a queue](docs/README.md#run-a-queue).

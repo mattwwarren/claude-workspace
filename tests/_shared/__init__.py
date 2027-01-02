@@ -8,6 +8,8 @@ the ~1000-line ceiling (pinned by ``tests/test_shared_layer.py``).
 
 Concern -> module:
 
+- stage procedure ownership, launch sites and deferred REVIEW cells:
+  ``stage_ownership``
 - repo paths, ``src/`` walk, workflow/command prose and fence readers
   (``_REPO_ROOT``, ``_cmd``, ``_bash_fences``), the single-yaml-fence parser
   (``yaml_fence_containing``), and the whole-CHANGELOG reader

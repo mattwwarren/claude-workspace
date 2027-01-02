@@ -1,5 +1,4 @@
 # Project review rubrics
-
 ## Shipped skills and commands carry no internal project state
 
 Files under `.claude/skills/` and `.claude/commands/` ship to every operator and are loaded into every worker's context. Flag as MUST_FIX any line a diff adds or edits there that carries a ticket number (a hash sign followed by digits, a GH-number, or an issue or pull URL), a dated operator note, or an incident narrative ("when X broke on <date>", "added after ...").
@@ -25,6 +24,7 @@ On a diff under `.claude/skills/`, `.claude/commands/` or `.claude/agents/`, fla
 
 For a removal, quote one removed line as `evidence` and leave `line_start` and `line_end` null. Text that moved or was reworded with the same force is not removed. Only an operator-authored decision that explicitly asks for a gate removal or weakening, or an outward action, waives the finding for it: an entry under `Binding Operator Constraints` or `Operator constraints`, or a ticket comment the operator wrote. A comment that carries the `cw-agent-authored` marker, or says an agent wrote or relayed it, is not one. The ticket title or body, the approved plan, and a `Decided Scope` or `Plan decisions` entry naming it do not waive it: file the finding, and if such an entry names it, set `contests_decision` to a quote of the entry plus the harm. State in `consequence` what a worker would now do differently.
 
+### Stage ownership
+For new PLAN, IMPL, REVIEW or FINALIZE behavior in the paths above, apply the one-skill rule in `ARCHITECTURE.md` §7/§8. Flag a second workflow or a wider exception. Check actual launch evidence (command, prompt and role files) for delivery of the shared stage skill and task context. Model and output-file arguments belong in the harness.
 ### Trusting the harness
-
 On a diff under `src/cw/`, flag as MUST_FIX only what the diff adds that restricts what a harness can do (a sandbox, guard, tool or permission deny, stripped configuration or skills, a hardening layer) or that solves a problem existing only because this repository develops cw with cw; that belongs in this repository's configuration. Extending a guard that this repository's tests already require to a new launch site is not a new layer. Operator gates are outside this check. Cite `ARCHITECTURE.md` section 7, principle 17.

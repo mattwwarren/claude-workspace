@@ -34,6 +34,11 @@ plan render and the codex IMPL executor (``cw.codex_impl``, C2, #3061) the impl
 render; the FINALIZE runner (C3, #3062) its own. A stage-specific codex addendum
 (:func:`_stage_addendum`) is appended last; all three stages have one, so each
 golden carries its stage's.
+
+ADR-0030 transition only. Remove each addendum and this guidance with
+its caller (PLAN #4722, IMPL #4723, FINALIZE and ship fallback #4724).
+Retire shared render glue with its last caller under #4718. New procedure
+belongs in the shared stage skill.
 """
 
 from __future__ import annotations

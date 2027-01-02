@@ -45,6 +45,9 @@ ADR-0023's invariants.
 - Stage prompts tell the session to fetch the ticket, pass it to
   `cw ticket snapshot`, post its own comments with the agent marker, and report
   the ids it posted.
+  Under [ADR-0030](0030-one-skill-per-stage.md) the shared stage skill
+  supplies those instructions after migration. The session still owns
+  ticket I/O and only decisions on the row bind.
 - `cw dev-queue approve`, `cw dev-queue resolve` and `cw review settle` write
   the row and print comment text. The calling session posts it.
 - A new launch site uses the harness's shared builder.

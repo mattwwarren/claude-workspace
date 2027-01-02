@@ -85,6 +85,7 @@ from tests._codex_review_helpers import (
     switch_branch_write,
 )
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
+from tests._shared.stage_ownership import architecture_pair
 from tests._shared.workflow_text import _REPO_ROOT, _section_between
 from tests._tool_fakes import (
     ScriptedCodexRunner,
@@ -576,6 +577,29 @@ class TestLaunch:
 
 
 class TestSpecResolution:
+    def test_stations_receive_current_architecture_instruction(
+        self, tmp_path: Path
+    ) -> None:
+        repo = guard_repo(tmp_path)
+        agents = repo / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        for filename in PLAN_STATION_AGENT_FILES.values():
+            source = _REPO_ROOT / ".claude" / "agents" / filename
+            (agents / filename).write_bytes(source.read_bytes())
+        architecture = repo / "ARCHITECTURE.md"
+        architecture.write_bytes((_REPO_ROOT / architecture.name).read_bytes())
+
+        runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
+        _stations(runner, repo)
+        for call, role in zip(runner.calls, PLAN_STATIONS, strict=True):
+            spec = _section_between(
+                str(call["stdin"]), "## Agent Specification", "## Plan Under Review"
+            )
+            assert (agents / PLAN_STATION_AGENT_FILES[role]).read_text().strip() in spec
+            assert "ARCHITECTURE.md" in spec
+            assert "Read the *current* §7/§8" in spec
+        architecture_pair(architecture)
+
     def test_repo_spec_wins(self, tmp_path: Path) -> None:
         agents = guard_repo(tmp_path) / ".claude" / "agents"
         agents.mkdir(parents=True)

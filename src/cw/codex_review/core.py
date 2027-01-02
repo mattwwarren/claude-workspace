@@ -1,11 +1,13 @@
 """Top-level review orchestration for the codex-review package.
 
-``run_review`` is ``CodexExecutor.spawn()``'s Step 3 delegation target: it
-assembles one review pass's inputs (via :func:`_prepare_review_pass` — capture
-the diff, select reviewers, materialize prompts), runs the shared-deadline
-per-role loop, and synthesizes the typed result. ``_prepare_review_pass`` is
-shared with ``cw.codex_fix_loop``'s per-cycle re-review (#1392), and so is
-:func:`run_prepared_roles`, the plan/shard/run branch (#2877).
+Today ``run_review`` prepares the diff, roster and prompts and runs a session
+round or the shared-deadline per-role loop. ADR-0030 moves round procedure
+to the REVIEW skill (#4719), then fixes and rereview (#4720). Remove this
+note with the duplicate driver (#4721). Per-role retirement still depends
+on #4608 and #4609.
+
+The fix loop's per-cycle re-review (#1392) shares ``_prepare_review_pass``
+and :func:`run_prepared_roles`, the plan/shard/run branch (#2877).
 """
 
 from __future__ import annotations
@@ -139,11 +141,10 @@ def run_review(
     recovery_refs: list[str] | None = None,
     session_round: SessionRound | None = None,
 ) -> tuple[AutoDevResult, ReviewVerdict | None]:
-    """Run the full per-role review pass; return ``(result, verdict)``.
+    """Run a built-in review pass and return ``(result, verdict)``.
 
-    This is ``CodexExecutor.spawn()``'s Step 3 delegation target: capture the
-    diff, select reviewers, materialize prompts, run the shared-deadline loop,
-    and synthesize the typed result.
+    Capture the diff, select reviewers, materialize prompts, run the selected
+    session or per-role path and synthesize the typed result.
 
     ``fix_loop_enabled`` (#1705) is forwarded to
     :func:`synthesize_codex_review_result`, which threads it into

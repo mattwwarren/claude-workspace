@@ -36,6 +36,8 @@ The agent receives:
 - Full plan text (with any ambiguity resolutions already merged in)
 - Linear ticket ID and description (if applicable)
 - Target repo path (worktree root)
+- Read the *current* §7/§8 of the target repo's `ARCHITECTURE.md` when present
+  for Check 1, Contract Specificity. Leave direction judgments to Plan Soundness.
 - Current marker version (so the agent can call `v2` a stale `v1`)
 - Operator decisions on record (optional input): the `Decided:` lines the orchestrator supplies, each an identifier and a verbatim quote from an operator decision. The input may be absent. Label a finding `Decided` only when a supplied decision fully answers it and you can quote that decision from this input; an unquoted claim must not be labelled `Decided`. Decided does not change the verdict tier.
 - Mechanical ticket-quote verdicts (optional input): the JSON `unmatched` list the orchestrator produced by running `check_ticket_quotes.py` against the live ticket text, or `none` (the script ran and found nothing unmatched), or `unavailable` (the script was absent, stale or errored), or not supplied. You do not have the ticket comments, so you cannot verify a quote yourself; render this input under Check 5 and never re-verify it.
