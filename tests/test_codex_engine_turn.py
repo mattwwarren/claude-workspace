@@ -20,6 +20,7 @@ import pytest
 from cw.codex_review._roles import _role_message_detail
 from cw.codex_runner import _AUDIT_ARGV_FLAGS, CodexRunResult
 from cw.codex_usage import UsageAccumulator
+from cw.config import state_dir
 from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.models.review_engine_summary import REVIEW_ENGINE_SUMMARY_SCHEMA_VERSION
 from cw.models.usage import UsageStage
@@ -132,6 +133,8 @@ class TestOneTurnRound:
 
         def skill(argv: list[str], stdin: str | None) -> CodexRunResult:
             scratch = Path(argv[-1])
+            # Like the role launcher, share files across Snap's private /tmp.
+            assert scratch.parent == (state_dir() / "codex-review").resolve()
             schema = Path(argv[argv.index("--output-schema") + 1])
             assert schema.parent == scratch
             assert Path(argv[argv.index("-o") + 1]).parent == scratch
@@ -171,6 +174,17 @@ class TestOneTurnRound:
         assert run_pass(skill_repo, runner).result.status == "stage_complete"
         assert engine_tmpdir.get() is None
         assert not Path(_argv(runner)[-1]).exists()
+
+    def test_scratch_rejects_state_link_into_checkout(
+        self, skill_repo: EngineRepo
+    ) -> None:
+        (state_dir() / "codex-review").symlink_to(skill_repo.worktree)
+        runner = _runner(_turn(skill_repo))
+        assert (
+            blocked_details(run_pass(skill_repo, runner), retry=False)
+            == "engine_turn_failed: engine_scratch_unavailable"
+        )
+        assert not runner.calls
 
     def test_scratch_unavailable(
         self, skill_repo: EngineRepo, monkeypatch: pytest.MonkeyPatch
@@ -612,6 +626,7 @@ class TestOneTurnFailures:
         outcome = run_pass(skill_repo, runner)
 
         details = blocked_details(outcome, reason=READ_ONLY_ROLE_WROTE, retry=False)
+        assert not Path(_argv(runner)[-1]).exists()
         assert "engine-turn" in details
         assert "src/a.py" in details
         assert git_in(skill_repo.worktree, "status", "--porcelain") == ""

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import shlex
 import shutil
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -20,10 +22,21 @@ from cw.review_engine.constants import role_slug
 from cw.stage_preamble import CODEX_SESSION_POSTS_RULE
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
 ROLE_PROMPT_DIR: Final = Path(".cw") / "review-roles"
 FINDINGS_PATH: Final = Path(".cw") / "review-findings.json"
+_CONFIRM_POSTS: ContextVar[tuple[str, ...]] = ContextVar("confirm_posts", default=())
+
+
+@contextmanager
+def confirmation_posts(ids: Sequence[str]) -> Iterator[None]:
+    """Expose unpublished IDs only during this run's synchronous confirmation."""
+    token = _CONFIRM_POSTS.set(tuple(ids))
+    try:
+        yield
+    finally:
+        _CONFIRM_POSTS.reset(token)
 
 
 def write_role_prompts(
@@ -201,7 +214,7 @@ def render_session_prompt(
             f"You run one code review round of ticket `{ticket_id}`. Reviewer "
             "subagents review; you do not. Change no file in the worktree.",
             f"reviewed_sha: {reviewed_sha}",
-            _ticket_step(ticket_id, client_name) + "\n\n"
+            _ticket_step(ticket_id, client_name, posted=_CONFIRM_POSTS.get()) + "\n\n"
             "If you cannot read the ticket, spawn no reviewer and post nothing: answer "
             "with an empty `documents` list and a `ticket_read_error` that "
             "names the tool that failed and its error. Where the Bindings section "

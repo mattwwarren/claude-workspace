@@ -343,7 +343,8 @@ class TestStagedSentinel:
         assert persisted.blocker.retry_eligible is False
 
 
-def _submit(repo: EngineRepo, *ids: str) -> None:
+def _snapshot_binds(*args: str) -> bool:
+    """Submit an eligible, unmarked hardening comment with id post-1."""
     body = (
         RESOLUTIONS_MARKER
         + "\n## Pre-flight Resolutions (operator)\n\n1. Do not touch the "
@@ -364,23 +365,28 @@ def _submit(repo: EngineRepo, *ids: str) -> None:
             ],
         }
     )
-    result = invoke(
+    result = invoke(*args, "--from-json", "-", input_text=document.model_dump_json())
+    assert result.exit_code == 0, result.output
+    record = json.loads(result.stdout)
+    assert record["row_found"]
+    (trust,) = record["trust"]["comments"]
+    binding = trust["binding"]
+    assert isinstance(binding, bool)
+    assert trust["reason"] == ("bound" if binding else "claimed")
+    return binding
+
+
+def _submit(repo: EngineRepo, *ids: str) -> None:
+    binding = _snapshot_binds(
         "ticket",
         "snapshot",
         repo.ticket,
         "-c",
         repo.client,
         "--json",
-        "--from-json",
-        "-",
         *(arg for value in ids for arg in ("--posted-id", value)),
-        input_text=document.model_dump_json(),
     )
-    assert result.exit_code == 0, result.output
-    record = json.loads(result.stdout)
-    assert record["row_found"]
-    (trust,) = record["trust"]["comments"]
-    assert trust["binding"] == ("post-1" not in ids)
+    assert binding == ("post-1" not in ids)
 
 
 def _emit(repo: EngineRepo, summary: dict[str, object], index: int) -> None:
@@ -743,12 +749,36 @@ def test_failed_turn_preserves_delivery(
         assert snapshot.body == "Pending submission"
 
 
-def test_session_confirmation(skill_repo: EngineRepo) -> None:
-    confirm = SessionClaudeRunner(posted=("IC_confirm",))
+@pytest.mark.parametrize(
+    ("case", "ids"),
+    [
+        ("clean", ["post-1"]),
+        ("fix", ["post-1", "post-2"]),
+        ("partial", ["post-1"]),
+        ("failed", []),
+    ],
+)
+def test_session_confirmation(
+    skill_repo: EngineRepo, case: str, ids: list[str]
+) -> None:
+    binding: list[bool] = []
+
+    def read_ticket(_worktree: Path) -> None:
+        # The result hasn't been published. Only the live read's command can
+        # tell the snapshot helper that the unmarked resolution is ours.
+        assert not claimed_ids(load_dev_queue().tasks[0])
+        ticket = confirm.stdins[0].split("## Reviewers", 1)[0]
+        command = ticket.split("`cw ", 1)[1].split("`", 1)[0]
+        binding.append(_snapshot_binds(*shlex.split(command)))
+
+    confirm = SessionClaudeRunner(posted=("IC_confirm",), side_effect=read_ticket)
     with patch("cw.codex_background.RealClaudeRunner", lambda: confirm):
-        result = _background(_Skill(skill_repo, "clean"), confirm=True)
+        result = _background(_Skill(skill_repo, case), confirm=True)
     assert len(confirm.stdins) == 1
-    assert result.posted_comment_ids == ["post-1", "IC_confirm"]
+    ticket = confirm.stdins[0].split("## Reviewers", 1)[0]
+    assert all(f"--posted-id={value}" in ticket for value in ids)
+    assert binding == [not ids]
+    assert result.posted_comment_ids == [*ids, "IC_confirm"]
 
 
 def test_resumed_engine_confirmation_keeps_its_park_and_session(
@@ -781,6 +811,8 @@ def test_resumed_engine_confirmation_keeps_its_park_and_session(
         )
     assert not runner.calls
     assert len(confirm.stdins) == 1
+    # A new run relies on persisted claims, never the previous run's context.
+    assert "--posted-id=post-1" not in confirm.stdins[0]
     assert not outcome.cw_posts
     assert posts.ids == ["IC_1"]
     assert outcome.result.blocker is not None

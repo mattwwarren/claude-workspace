@@ -233,7 +233,7 @@
       "src/cw/codex_review/_session_prompt.py::_posting_step": "a160a556a772e9044f69",
       "src/cw/codex_review/_session_prompt.py::_reviewers_step": "60f1d92342596ac265ff",
       "src/cw/codex_review/_session_prompt.py::_ticket_step": "8f84e0aebd41ca79e9fb",
-      "src/cw/codex_review/_session_prompt.py::render_session_prompt": "396002d292dd9366d575",
+      "src/cw/codex_review/_session_prompt.py::render_session_prompt": "7c6003b180acfa4d394d",
       "src/cw/codex_review/_session_round.py::_run_turn": "8bfa85d5abfda2c018b2",
       "src/cw/codex_review/_shard_run.py::run_sharded_roles": "dcdf2d6cc54871edfcd1"
     },

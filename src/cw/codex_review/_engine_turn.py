@@ -29,6 +29,7 @@ from cw.codex_review._roles import (
 )
 from cw.codex_review._session_prompt import render_engine_prompt
 from cw.codex_runner import build_codex_exec_argv, engine_tmpdir
+from cw.config import state_dir
 from cw.models.bindings import Harness
 from cw.models.enums import Stage
 from cw.openai_strict_schema import to_openai_strict_schema
@@ -73,7 +74,7 @@ def _turn_failure(reason: str, message: str = "") -> SummaryFailure:
 
 
 def _private_scratch(worktree: Path) -> tempfile.TemporaryDirectory[str] | None:
-    """Avoid the worker's checkout-local TMPDIR, even for linked worktrees."""
+    """Share the schema and report with Snap Codex outside checkout and Git data."""
     try:
         result = run_git(
             ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
@@ -86,17 +87,15 @@ def _private_scratch(worktree: Path) -> tempfile.TemporaryDirectory[str] | None:
         excluded = [
             p.resolve(strict=True) for p in (worktree, Path(git_dir), Path(common))
         ]
+        # Use the role runner's state tree because Snap has a private /tmp.
+        # Check before mkdir, then allocate a fresh mode-0700 child atomically.
+        root = (state_dir() / "codex-review").resolve()
+        if any(root.is_relative_to(path) for path in excluded):
+            return None
+        root.mkdir(parents=True, exist_ok=True)
+        return tempfile.TemporaryDirectory(prefix="cw-engine-", dir=str(root))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return None
-    # TemporaryDirectory creates a random private child atomically.
-    for parent in (Path("/var/tmp"), Path("/tmp")):  # noqa: S108
-        try:
-            root = parent.resolve(strict=True)
-            if not any(root.is_relative_to(path) for path in excluded):
-                return tempfile.TemporaryDirectory(prefix="cw-engine-", dir=str(root))
-        except (OSError, RuntimeError):
-            continue
-    return None
 
 
 def run_codex_engine_turn(

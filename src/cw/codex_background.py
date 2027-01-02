@@ -70,6 +70,7 @@ from cw.codex_review import (
     render_verdict_comment,
 )
 from cw.codex_review._engine_start import engine_round_spec
+from cw.codex_review._session_prompt import confirmation_posts
 from cw.codex_review_persist import (
     _persist_review_verdict,
     _persist_structured_review_verdict,
@@ -343,18 +344,21 @@ class _ConfirmLoop:
         )
         if recorder is not None:
             self.tokens.extend(recorder.tokens)
-        return apply_clean_confirm(
-            task=self.task,
-            worktree=self.worktree,
-            client=self.client,
-            sid=self.sid,
-            runner=runner,
-            deadline=self.deadline,
-            result=result,
-            verdict=verdict,
-            snapshots=self.snapshots,
-            session_round=active_session(self.session_round, self.engine),
-        )
+        session = active_session(self.session_round, self.engine)
+        # The snapshot subprocess can't see the engine's unpublished claims.
+        with confirmation_posts(session.posts.ids if session and self.engine else ()):
+            return apply_clean_confirm(
+                task=self.task,
+                worktree=self.worktree,
+                client=self.client,
+                sid=self.sid,
+                runner=runner,
+                deadline=self.deadline,
+                result=result,
+                verdict=verdict,
+                snapshots=self.snapshots,
+                session_round=session,
+            )
 
     def reentry(self, gated: CleanConfirmOutcome) -> ConfirmFeedback | None:
         """The Claude feedback to re-enter the loop with after *gated*, if any."""
