@@ -108,6 +108,7 @@ The [decision record guide](adr/README.md) says when to write one. Copy the
   directory
 - [0029](adr/0029-the-session-owns-ticket-io.md): The stage session reads and posts to
   its ticket; cw receives an outcome
+- [0030](adr/0030-one-skill-per-stage.md): One skill owns each stage's procedure
 
 ### RFCs
 

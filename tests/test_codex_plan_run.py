@@ -333,6 +333,8 @@ def test_small_stage_complete_writes_the_marked_plan(
     assert result.status == "stage_complete"
     assert result.stage_reached == "stage1_plan"
     assert result.ticket_id == TICKET
+    (initial,) = h.plan_calls
+    assert "read CLAUDE.md and ARCHITECTURE.md if present" in str(initial["stdin"])
     plan = h.plan_md()
     assert _plan_body_signoff_ok(plan)
     assert plan.splitlines()[0] == "<!-- plan-spec-reviewed: 2026-11-10 v2 -->"

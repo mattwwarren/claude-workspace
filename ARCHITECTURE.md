@@ -525,6 +525,13 @@ cites one of these.
 21. One dispatch loop serves a state directory, and clients differ by settings
     rather than by dispatcher. — Source:
     `docs/adr/0028-one-dispatcher-per-state-directory.md`
+22. One tracked skill owns each stage's procedure. Put a new reviewer
+    selection condition in the shared REVIEW skill. The session follows it,
+    delegates, runs fix cycles, reads the ticket and posts its own work.
+    The harness builder passes the model and output-file arguments. cw
+    checks the evidence independently and enforces configured stops.
+    Existing exceptions shrink as stages migrate. — Source:
+    [ADR-0030](docs/adr/0030-one-skill-per-stage.md)
 
 ## §8 Anti-patterns
 
@@ -646,6 +653,12 @@ principle, grounded in the same source document.
 21. A dispatcher per client, or `--force` as a routine way to run a second loop
     against the same state directory. — Source:
     `docs/adr/0028-one-dispatcher-per-state-directory.md`
+22. After resolving the REVIEW skill, a Codex harness appends a condition
+    that selects another reviewer only on Codex. Passing a model argument
+    in that builder is transport. Choosing who reviews there, supplying a
+    fallback workflow or counting a missing capability as success splits
+    the procedure across harnesses. — Source:
+    [ADR-0030](docs/adr/0030-one-skill-per-stage.md)
 
 ## Reference Table
 

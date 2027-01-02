@@ -13,6 +13,11 @@ sentinel block.
 opencode has no ``--output-schema`` (unlike codex); the result travels as
 free-form text in ``text`` event payloads, harvested via the sentinel pattern
 (#1669 R3, probe-confirmed).
+
+ADR-0030 preserves self-contained PLAN, IMPL and REVIEW (including clean
+review). Pre-flight refuses FINALIZE even though its builder exists. #4725
+verifies compatibility only. Remove this note with those paths after a
+separately authorized skill migration with equivalent coverage.
 """
 
 from __future__ import annotations

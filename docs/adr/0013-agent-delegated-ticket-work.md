@@ -156,6 +156,9 @@ superseded by the rescope this ADR records.
   record's decision stands: ticket work is agent work, and `cw/gh/` is the only
   programmatic tracker client. The courier and the outbox drain run until
   RFC 0028 X1 and X2 delete them.
+  [ADR-0030](0030-one-skill-per-stage.md) puts those session instructions
+  in each migrated stage's skill. Existing callers retain the same ticket
+  authority during migration.
 
 ## Alternatives considered
 

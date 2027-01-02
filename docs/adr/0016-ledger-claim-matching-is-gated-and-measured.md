@@ -217,6 +217,9 @@ engine's `coverage.*` or `acceptance.*` finding is never cleared by a record.
   {`run_review` (cycle 0 and the whole fix-loop-disabled lane), `_rereview`
   (cycles 1+)} → `synthesize_codex_review_result` →
   `suppress_adjudicated_findings`.
+  This Codex call chain describes the implementation before migration.
+  [ADR-0030](0030-one-skill-per-stage.md) moves procedure into the REVIEW
+  skill. cw still resolves the ledger gate and checks claims independently.
 - The Claude-native lane never calls the ledger, so the gate is codex-only by
   construction.
 - `codex_fix_loop.py` carries the keyword and takes no decision with it;

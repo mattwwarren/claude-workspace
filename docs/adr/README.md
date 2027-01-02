@@ -72,6 +72,7 @@ When an ADR is superseded, edit the old one's status line — don't delete it.
 | [0027](0027-training-approvals-apply-once-and-the-dispatcher-enforces-stops.md) | Training approvals apply once, and the dispatcher enforces stage stops | Accepted |
 | [0028](0028-one-dispatcher-per-state-directory.md) | One dispatcher per state directory | Accepted |
 | [0029](0029-the-session-owns-ticket-io.md) | The stage session reads and posts to its ticket; cw receives an outcome | Accepted |
+| [0030](0030-one-skill-per-stage.md) | One skill owns each stage's procedure | Accepted |
 
 ADR-0000 is the foundational record — the trajectory it captures is
 assumed as ground truth by every subsequent ADR.
